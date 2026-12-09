@@ -19,7 +19,8 @@ internal sealed record ReserveSpec(
     string? Program = null,
     string? AgentLabel = null,
     string? Parent = null,
-    TimeSpan? Ttl = null);
+    TimeSpan? Ttl = null,
+    bool Running = false);
 
 /// <summary>A tman hold this daemon started and supervises. Mutable only under <see cref="FleetHolds"/>' lock.</summary>
 internal sealed class FleetHold
@@ -365,6 +366,108 @@ internal sealed class FleetHolds : IDisposable
         lock (_gate) hold.BoundProcessId = processId;
     }
 
+    // ---- handing a booking to another daemon (live upgrade) ----------------------------------------
+
+    /// <summary>How long one <c>tman hold transfer</c> may take.</summary>
+    internal static readonly TimeSpan TransferTimeout = TimeSpan.FromSeconds(15);
+
+    /// <summary>
+    /// The donor: hands an admitted <c>--wait</c> hold to <paramref name="toPid"/> in tman
+    /// (<c>tman hold transfer &lt;id&gt; --from &lt;us&gt; --to &lt;pid&gt;</c>) and forgets it here WITHOUT ending it:
+    /// the booking never leaves tman's queue, so no waiter can take it between this daemon's exit and the
+    /// successor's claim. Not retired either — a retired label tman still lists is ended as a stray. False (the
+    /// hold is untouched and still ours) when it is not a local detached hold, the tman cannot transfer, or the
+    /// transfer failed; the caller then gives it back as before.
+    /// </summary>
+    public async Task<bool> TransferAwayAsync(string id, int toPid, CancellationToken ct)
+    {
+        FleetHold? hold;
+        lock (_gate) hold = _holds.GetValueOrDefault(id);
+        if (hold is not { State: "held", Detached: true, TmanId: { } tmanId } || !TmanExec.IsPlainWord(tmanId)) return false;
+        if (_transportFor(hold.Spec.Machine) is not { ViaSsh: false } transport || !_capsOf(hold.Spec.Machine).HoldTransfer) return false;
+        TmanResult r;
+        try
+        {
+            r = await RunTman(transport, ["hold", "transfer", tmanId, "--from", Pid(OwnerPid), "--to", Pid(toPid)], TransferTimeout, ct)
+                .ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"fleet: handing hold {tmanId} to pid {toPid}: {ex.GetType().Name}");
+            return false;
+        }
+        if (r.ExitCode != 0)
+        {
+            ServerLog.Log($"fleet: hold {tmanId} was not handed to pid {toPid} (exit {r.ExitCode})");
+            return false;
+        }
+        lock (_gate)
+        {
+            if (!_holds.Remove(id)) return true;
+            hold.State = "ended";
+            hold.EndedWhy = "handed-over";
+        }
+        hold.Expiry?.Dispose();
+        hold.Process?.Dispose();
+        Changed?.Invoke(hold, "ended");
+        return true;
+    }
+
+    /// <summary>
+    /// The adopter: claims a booking its donor handed it (<see cref="TransferAwayAsync"/>) — or one the donor
+    /// could not move before it went, while tman still lists it — with <c>tman hold transfer &lt;id&gt; --to
+    /// &lt;us&gt;</c>, which succeeds for a hold already ours as well. Kept under the donor's hold id and booking,
+    /// so its <c>bthold</c> label still names it in tman's reports. Null when it is gone (the donor gave it
+    /// back, or an older tman), and the caller books the slot again.
+    /// </summary>
+    public async Task<FleetHold?> ClaimHandedAsync(ReserveSpec spec, string tmanId, string label, CancellationToken ct)
+    {
+        if (!TmanExec.IsPlainWord(tmanId) || !TmanExec.IsPlainWord(label)) return null;
+        if (_transportFor(spec.Machine) is not { ViaSsh: false } transport || !_capsOf(spec.Machine).HoldTransfer) return null;
+        TmanResult r;
+        try
+        {
+            r = await RunTman(transport, ["hold", "transfer", tmanId, "--to", Pid(OwnerPid)], TransferTimeout, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"fleet: claiming handed hold {tmanId}: {ex.GetType().Name}");
+            return null;
+        }
+        if (r.ExitCode != 0) return null;
+        var (id, generation) = ParseLabel(label);
+        var hold = new FleetHold
+        {
+            Id = id,
+            Spec = spec,
+            QueuedAt = _time.GetUtcNow(),
+            State = "held",
+            TmanId = tmanId,
+            AdmittedAt = _time.GetUtcNow(),
+            Detached = true,
+            Generation = generation,
+            BookedQueue = spec.Queue,
+            BookedSlots = spec.Slots,
+        };
+        lock (_gate)
+        {
+            // never two records for one booking
+            if (_holds.TryGetValue(id, out var known)) return known;
+            if (_holds.Count >= MaxHolds)
+            {
+                // one we cannot keep goes back to tman rather than standing booked for nobody
+                _ = EndByIdAsync(transport, tmanId);
+                return null;
+            }
+            _holds[id] = hold;
+        }
+        hold.Admission.TrySetResult(true);
+        Changed?.Invoke(hold, "admitted");
+        return hold;
+    }
+
+    private static string Pid(int pid) => pid.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
     /// <summary>
     /// What a machine's tman report says about our holds: its id and place in line, found by the
     /// <c>bthold</c> label every hold carries — the only way to learn them from a tman whose
@@ -548,6 +651,8 @@ internal sealed class FleetHolds : IDisposable
         if (cores is { } c) { args.Add("--cores"); args.Add(Math.Clamp(c, 0.1, 1024).ToString("0.##", System.Globalization.CultureInfo.InvariantCulture)); }
         if (mem is { } m) { args.Add("--mem"); args.Add(Math.Clamp(m, 16, 16L * 1024 * 1024).ToString(System.Globalization.CultureInfo.InvariantCulture) + "m"); }
         if (ownerPid is { } pid) { args.Add("--pid"); args.Add(pid.ToString(System.Globalization.CultureInfo.InvariantCulture)); }
+        // Work that is already running (an agent a live upgrade handed over): admitted past the cores and memory budget.
+        if (spec.Running && caps.HoldRunning) args.Add("--running");
         void Label(string k, string? v)
         {
             if (Word(v) is { } w) { args.Add("--label"); args.Add(k + "=" + w); }
@@ -608,16 +713,19 @@ internal sealed record TmanCaps(
     IReadOnlySet<string> SlotQueues,
     bool HoldJson,
     bool Watch,
-    bool HoldWait = false)
+    bool HoldWait = false,
+    bool HoldRunning = false,
+    bool HoldTransfer = false)
 {
     public bool HasTman => State == "ok";
     public static readonly TmanCaps Unknown = new("unknown", new HashSet<string>(), new HashSet<string>(), false, false);
     public static readonly TmanCaps NoTman = new("no-tman", new HashSet<string>(), new HashSet<string>(), false, false);
 
-    public static TmanCaps From(TmanQueueReport report, bool holdJson, bool watch, bool holdWait = false) => new("ok",
+    public static TmanCaps From(TmanQueueReport report, bool holdJson, bool watch, bool holdWait = false, bool holdRunning = false,
+        bool holdTransfer = false) => new("ok",
         report.Queues.Select(q => q.Name).ToHashSet(StringComparer.Ordinal),
         report.Queues.Where(q => q.Budget.Slots is not null).Select(q => q.Name).ToHashSet(StringComparer.Ordinal),
-        holdJson, watch, holdWait);
+        holdJson, watch, holdWait, holdRunning, holdTransfer);
 }
 
 /// <summary>Starts <c>tman hold</c> as a real child process, reading both of its streams line by line.</summary>

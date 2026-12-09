@@ -23,6 +23,13 @@ internal sealed record HandoverManifest
     /// <summary>Every format this build can read, offered in its <c>hello</c>.</summary>
     internal static readonly int[] ReadableFormats = [Format, HostFormat];
 
+    /// <summary>
+    /// What an adopter says in its <c>hello</c> (<c>slots</c>) when it claims agent slots the donor hands it in
+    /// place (<see cref="HandedAgentSlot.TmanId"/>). A donor moves a slot only to an adopter that says this: an
+    /// older one would book the slot again beside the moved booking.
+    /// </summary>
+    internal const string SlotTransfer = "transfer";
+
     public int FormatVersion { get; init; } = Format;
     public string DonorInstanceId { get; init; } = "";
     /// <summary>
@@ -109,6 +116,12 @@ internal sealed record HandedProcess
     public int? ExitCode { get; init; }
     /// <summary>Format 2: where the terminal lives in the PTY host, and the offset its successor resumes from.</summary>
     public HostTerminal? Host { get; init; }
+    /// <summary>
+    /// The agent slot the terminal ran under (a tman hold of the donor's). Where tman can hand a hold to another pid
+    /// (<c>tman hold transfer</c>) the donor moves it to the adopter and the adopter claims it; otherwise the adopter
+    /// books it again once the donor has gone. Absent for a terminal with no slot, and from an older donor.
+    /// </summary>
+    public HandedAgentSlot? AgentSlot { get; init; }
     /// <summary>What the program said about itself (<see cref="HandedProgramState"/>); absent when it said nothing, and from an older donor.</summary>
     public HandedProgramState? Program { get; init; }
     /// <summary>What the daemon holds about the agent's activity (<see cref="HandedActivity"/>); absent when nothing, and from an older donor.</summary>
@@ -191,6 +204,15 @@ internal sealed record HandedProgramState
     /// <summary>A real OSC 7501 report had muted the alias sequences.</summary>
     public bool AliasesMuted { get; init; }
 }
+
+/// <summary>
+/// What an agent terminal's slot was booked for: what the adopter books it again with. <see cref="TmanId"/> and
+/// <see cref="HoldLabel"/> name the donor's booking itself (a <c>tman hold --wait</c>, by its tman id and its
+/// <c>bthold</c> label), which a donor and adopter that both know how hand over in place
+/// (<see cref="HandoverManifest"/>'s hello: <c>slots: "transfer"</c>) instead of releasing and rebooking it. Absent
+/// from an older donor, and for a booking a <c>tman hold</c> process keeps.
+/// </summary>
+internal sealed record HandedAgentSlot(string Program, string? AgentLabel, string? Parent, string? TmanId = null, string? HoldLabel = null);
 
 /// <summary>A <c>session.*</c> PTY session.</summary>
 internal sealed record HandedSession

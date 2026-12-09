@@ -102,8 +102,23 @@ internal sealed record Post(
     string? Cwd = null,
     RepoIdentity? Repo = null,
     DateTime? DismissedAt = null,
-    ProgramQuestion.PostRound? Round = null)
+    ProgramQuestion.PostRound? Round = null,
+    string? Scope = null,
+    string? Demand = null)
 {
+    /// <summary><see cref="Scope"/>: about the host as a whole (a server, a disk), not one project. Filed under <see cref="HostProjectKey"/>.</summary>
+    internal const string HostScope = "host";
+
+    /// <summary>The queue a host-scoped post is filed in, beside the projects.</summary>
+    internal const string HostProjectKey = "host:";
+
+    /// <summary>
+    /// What a post asks of the user, which decides where the window shows it. <c>ambient</c>: only in its queue and
+    /// the history; <c>outcome</c>: To review; <c>decide</c> / <c>blocked</c>: Needs you. Null: from <see cref="Kind"/>
+    /// (<c>action</c> is decide, anything else outcome).
+    /// </summary>
+    internal static readonly HashSet<string> Demands = new(StringComparer.Ordinal) { "ambient", "outcome", "decide", "blocked" };
+
     internal const string Open = "open";
     internal const string Answered = "answered";
     internal const string Dismissed = "dismissed";

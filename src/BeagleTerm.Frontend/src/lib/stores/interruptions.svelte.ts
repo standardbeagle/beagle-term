@@ -331,8 +331,6 @@ function createInterruptionStore() {
    */
   const hostRestarts = new Map<string, number>();
   const hostRestartDaemons = new Map<string, string>();
-  /** Hosts whose daemon was seen upgraded live, with the successor's id: the note is said once per upgrade. */
-  const hostUpgradeDaemons = new Map<string, string>();
   const HOST_RESTART_WINDOW_MS = 120_000;
   const hostOf = (i: { connectionKey?: string; sessionManagerId: string }) =>
     i.connectionKey ?? hostKeyOfSessionManager(i.sessionManagerId) ?? i.sessionManagerId;
@@ -677,29 +675,6 @@ function createInterruptionStore() {
     },
 
     /**
-     * The daemon on one host was replaced by LIVE UPGRADE (the backend saw the new daemon name the old
-     * one among its predecessors — EventBridge, `connection:daemonUpgraded`). Not a restart: every
-     * terminal it carried still runs, and the reconnect reattaches each pane to it. A quiet, passing
-     * note, never the "Session daemon restarted" warning — that one tells the user their work is gone,
-     * and here it is not. What did not move (an agent chat, a runspace's running command) is still
-     * reported by its own pane's verdict. Once per host and daemon.
-     */
-    noticeDaemonUpgraded(input: { connectionKey: string; daemonInstanceId?: string; what?: string }) {
-      if (!input.connectionKey) return;
-      const seen = hostUpgradeDaemons.get(input.connectionKey);
-      if (seen !== undefined && seen === (input.daemonInstanceId ?? '')) return;
-      hostUpgradeDaemons.set(input.connectionKey, input.daemonInstanceId ?? '');
-      const host = input.what ?? input.connectionKey;
-      notificationStore.showToast(
-        'Session server upgraded',
-        `The session server on ${host} was upgraded. Your terminals kept running.`,
-        'info',
-        // One history entry per host, counted, however many upgrades it has seen.
-        { scope: 'host', dedupeKey: `daemon-upgraded:${input.connectionKey}` }
-      );
-    },
-
-    /**
      * The user chose to replace these hosts' servers: what that ends is expected, so it is
      * restarted rather than reported (see {@link expectedReplacements}).
      */
@@ -794,7 +769,6 @@ function createInterruptionStore() {
       interruptions = [];
       lostSessions = new Map();
       hostRestarts.clear();
-      hostUpgradeDaemons.clear();
       hostRestartDaemons.clear();
       expectedReplacements.clear();
     }
@@ -870,43 +844,7 @@ try {
   console.warn('[interruptions] could not subscribe to connection:daemonRestarted', err);
 }
 
-/**
- * `connection:daemonUpgraded` — the reconnected host answers from the successor of the daemon that
- * answered before (a live upgrade): a quiet note, not a restart (see noticeDaemonUpgraded).
- */
-try {
-  on<{ connectionKey?: string; daemonInstanceId?: string }>('connection:daemonUpgraded', (payload) => {
-    if (!payload?.connectionKey) return;
-    interruptions.noticeDaemonUpgraded({
-      connectionKey: payload.connectionKey,
-      daemonInstanceId: payload.daemonInstanceId,
-      what: hostLabelOf(payload.connectionKey)
-    });
-    flushSync();
-  });
-} catch (err) {
-  // eslint-disable-next-line no-console
-  console.warn('[interruptions] could not subscribe to connection:daemonUpgraded', err);
-}
-
-/**
- * `sm:server-busy` — the daemon refused a NOTIFICATION for lack of room and had no id to answer,
- * so it sent this instead of nothing (SessionServer.ReplyBusyAsync → SmHandler's map). The
- * payload names the dropped method. Toast it: a dropped notification is lost live state — a
- * keystroke, a permission answer — and silence is how a refused one used to die.
- */
-try {
-  on<{ method?: string }>('sm:server-busy', (payload) => {
-    notificationStore.showToast(
-      'Server busy',
-      `The daemon dropped a ${payload?.method ?? 'notification'} for lack of room — repeat what it carried (e.g. answer the prompt again).`,
-      'warning',
-      // A busy daemon drops many in a row: one entry per method, counted.
-      { scope: 'host', dedupeKey: `server-busy:${payload?.method ?? 'notification'}` }
-    );
-    flushSync();
-  });
-} catch (err) {
-  // eslint-disable-next-line no-console
-  console.warn('[interruptions] could not subscribe to sm:server-busy', err);
-}
+// A live upgrade and a notification the daemon had no room for are the DAEMON's notices: it posts them to the host's
+// queue (HostNotices: `beagleterm.server.upgraded`, `beagleterm.server.busy.<method>`), and the window shows them from
+// the post feed like any other post. The window used to toast its own sighting of each, so a window that was away
+// heard of neither.

@@ -1,0 +1,161 @@
+using BeagleTerm.SessionServer.Shutdown;
+
+namespace BeagleTerm.SessionServer.Posts;
+
+/// <summary>
+/// The daemon's own notices about its host (a shutdown it plans, a live upgrade it came from, a notification it had no
+/// room for), posted to the host's queue (<see cref="Post.HostProjectKey"/>, <see cref="Post.HostScope"/>) with a
+/// demand that says where the window shows each. The daemon decides what each notice is and when it ends; the window
+/// renders the post feed and keeps no handler of its own for them. They used to be the window's: it toasted
+/// <c>sm:server-busy</c> and its own sighting of an upgrade, so a window that was away heard of neither, and every
+/// window decided for itself what the news was worth.
+///
+/// <para>Each notice has one key (<see cref="Post.Key"/> de-duplicates), so a repeat updates it in place.</para>
+/// </summary>
+internal sealed class HostNotices
+{
+    internal const string Category = "beagleterm.server";
+    internal const string ShutdownKey = "beagleterm.server.shutdown";
+    internal const string UpgradedKey = "beagleterm.server.upgraded";
+    internal const string BusyKeyPrefix = "beagleterm.server.busy.";
+
+    internal const string ActNow = "now";
+    internal const string ActIdle = "idle";
+    internal const string ActCancel = "cancel";
+
+    /// <summary>A busy daemon refuses many notifications in a row: one write per method this often, at most.</summary>
+    internal static readonly TimeSpan BusyEvery = TimeSpan.FromSeconds(10);
+
+    /// <summary>Methods remembered for <see cref="BusyEvery"/>; a method name comes from a client, so the set is bounded.</summary>
+    internal const int MaxBusyMethods = 32;
+
+    private readonly PostStore _store;
+    private readonly TimeProvider _time;
+    private readonly string _hostName;
+    private readonly object _lock = new();
+    private readonly Dictionary<string, DateTimeOffset> _busyAt = new(StringComparer.Ordinal);
+    private ShutdownNotice? _plan;
+
+    public HostNotices(PostStore store, TimeProvider? time = null, string? hostName = null)
+    {
+        _store = store;
+        _time = time ?? TimeProvider.System;
+        _hostName = hostName ?? PostRpcHandler.HostName();
+    }
+
+    /// <summary>What a button on the shutdown notice does: the planner's choice for the plan it names (action, plan id).</summary>
+    public Func<string, ShutdownNotice, Task>? ShutdownChoice { get; set; }
+
+    /// <summary>
+    /// A shutdown plan began, changed or ended. Pending with a deadline: the user decides (now, when idle, cancel).
+    /// Pending until idle: nothing left to decide, so it is ambient. Proceeding or cancelled: the notice is taken back.
+    /// </summary>
+    public void Shutdown(ShutdownNotice notice)
+    {
+        lock (_lock)
+        {
+            if (notice.State != ShutdownPlanner.StatePending)
+            {
+                if (_plan is not null && _plan.Id != notice.Id) return;
+                _plan = null;
+            }
+            else _plan = notice;
+        }
+        if (notice.State != ShutdownPlanner.StatePending) { Withdraw(ShutdownKey); return; }
+
+        var replace = notice.Action == ShutdownPlanner.ActionReplace;
+        var what = replace ? (notice.Live ? "upgraded" : "replaced") : "stopped";
+        var title = $"Session server will be {what}";
+        var body = $"The session server on {_hostName} will be {what}: {notice.Reason}.";
+        if (notice.UntilIdle) body += " It waits until no terminal is working or waiting on you.";
+        else if (replace && notice.Live) body += " Your terminals keep running on the new server.";
+        else body += " Terminals still working are given until the deadline.";
+        var actions = new List<PostAction>();
+        if (!notice.UntilIdle)
+        {
+            actions.Add(new PostAction(ActNow, replace ? "Replace now" : "Stop now", "event"));
+            if (replace) actions.Add(new PostAction(ActIdle, "When idle", "event"));
+            actions.Add(new PostAction(ActCancel, "Cancel", "event"));
+        }
+        Write(ShutdownKey, "warning", notice.UntilIdle ? "ambient" : "decide", title, body, actions);
+    }
+
+    /// <summary>
+    /// At start: a plan lives only in its daemon's memory, so a shutdown notice a previous daemon left in the queue is
+    /// about a plan that is over.
+    /// </summary>
+    public void ClearStale()
+    {
+        lock (_lock) if (_plan is not null) return;
+        Withdraw(ShutdownKey);
+    }
+
+    /// <summary>This daemon took <paramref name="terminals"/> terminals over by live upgrade. A passing note, never a warning: nothing was lost.</summary>
+    public void Upgraded(int terminals)
+        => Write(UpgradedKey, "info", "ambient", "Session server upgraded",
+            $"The session server on {_hostName} was upgraded. " + terminals switch
+            {
+                0 => "No terminal was running.",
+                1 => "Your terminal kept running.",
+                _ => $"Your {terminals} terminals kept running.",
+            },
+            []);
+
+    /// <summary>
+    /// The daemon dropped a notification for lack of room (<c>server.busy</c>): lost live state, a keystroke or a
+    /// permission answer, that the user has to repeat. One notice per method, written at most every <see cref="BusyEvery"/>.
+    /// </summary>
+    public bool Busy(string method)
+    {
+        var now = _time.GetUtcNow();
+        lock (_lock)
+        {
+            if (_busyAt.TryGetValue(method, out var last) && now - last < BusyEvery) return false;
+            if (_busyAt.Count >= MaxBusyMethods && !_busyAt.ContainsKey(method)) _busyAt.Clear();
+            _busyAt[method] = now;
+        }
+        Write(BusyKeyPrefix + method, "warning", "blocked", "Server busy",
+            $"The session server on {_hostName} was too busy and dropped a `{method}` — repeat what it carried (for example, answer the prompt again).",
+            []);
+        return true;
+    }
+
+    /// <summary>A button on one of these notices was pressed. True when it was this daemon's own notice.</summary>
+    public bool OnPressed(Post post)
+    {
+        if (!IsOurs(post) || post.Key != ShutdownKey || post.Pressed is not { } pressed) return false;
+        ShutdownNotice? plan;
+        lock (_lock) plan = _plan;
+        if (plan is null || ShutdownChoice is not { } choose) return true;
+        _ = Task.Run(async () =>
+        {
+            try { await choose(pressed.ActionId, plan).ConfigureAwait(false); }
+            catch (Exception ex) { ServerLog.Log($"host notice: shutdown choice {pressed.ActionId} failed: {ex.GetType().Name}"); }
+        });
+        return true;
+    }
+
+    /// <summary>The daemon's own notice: no terminal posted it (a terminal cannot use the reserved prefix).</summary>
+    internal static bool IsOurs(Post post) => post.From.ProcessId is null && post.Category == Category;
+
+    private void Write(string key, string severity, string demand, string title, string body, IReadOnlyList<PostAction> actions)
+    {
+        try
+        {
+            _store.Add(new Post("", Post.HostProjectKey, _hostName, actions.Count > 0 ? "action" : "update", severity, Category, key,
+                title, body, null, actions, new PostFrom(null, "BeagleTerm", null), default, default, null, null,
+                Scope: Post.HostScope, Demand: demand));
+        }
+        catch (Exception ex) { ServerLog.Log($"host notice {key} was not written: {ex.GetType().Name}"); }
+    }
+
+    private void Withdraw(string key)
+    {
+        try
+        {
+            var ids = _store.List(Post.HostProjectKey, filter: p => IsOurs(p) && p.Key == key && p.InQueue).Select(p => p.Id).ToList();
+            if (ids.Count > 0) _store.Dismiss(ids, null, reason: "withdrawn");
+        }
+        catch (Exception ex) { ServerLog.Log($"host notice {key} was not withdrawn: {ex.GetType().Name}"); }
+    }
+}

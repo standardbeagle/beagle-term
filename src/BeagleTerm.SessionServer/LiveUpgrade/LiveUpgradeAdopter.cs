@@ -112,6 +112,7 @@ internal sealed class LiveUpgradeAdopter : IDisposable
                 format = HandoverManifest.ReadableFormats,
                 features = HandoverManifest.ReadableFeatures,
                 pid = Environment.ProcessId,
+                slots = HandoverManifest.SlotTransfer,
             }, step.Token).ConfigureAwait(false);
             var doc = await channel.ExpectAsync("manifest", step.Token).ConfigureAwait(false);
             var manifest = doc.Deserialize<HandoverManifest>(HandoverManifest.Json)
