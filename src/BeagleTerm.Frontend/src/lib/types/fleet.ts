@@ -241,14 +241,32 @@ export interface FleetOrigin {
   hostKey?: string;
 }
 
-/** A run using well over what it booked (the daemon's `FleetOveruse`). */
+/** A run using well over what it booked (the daemon's `FleetOveruse`): one incident. */
 export interface FleetOveruse {
   since: FleetTime;
   booked: number;
   measured: number;
-  /** started | told (its agent was messaged) | asked (the user) | left | cancelling */
+  /**
+   * started | told (its agent was messaged) | replied (its agent answered: `reply`) | asked (escalated to the user:
+   * `escalated` says why) | left | raised (its booking was raised) | cancelling
+   */
   stage: string;
   owner?: string;
+  /** The incident id the agent's reply names. */
+  incident?: string;
+  /** What it is over on: `cores`, `memory`. */
+  reasons?: string[];
+  bookedMemMb?: number;
+  memMb?: number;
+  /** Starving the machine or risking an OOM: the user is asked without waiting for the agent. */
+  severe?: boolean;
+  /** The agent's answer: killed | finishing | fixed-future | restarting | needs-user. */
+  reply?: string;
+  replyNote?: string;
+  /** Why the user was asked: no-agent | needs-user | no-reply | not-killed | starving | oom-risk. */
+  escalated?: string;
+  /** The told agent's message address on another host (`<hostKey>/<processId>`). */
+  ownerAddress?: string;
 }
 
 /** The owner of the over-use questions no terminal carries; the Fleet panel shows them. */

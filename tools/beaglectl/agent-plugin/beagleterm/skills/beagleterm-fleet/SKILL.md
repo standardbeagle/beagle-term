@@ -1,6 +1,6 @@
 ---
 name: beagleterm-fleet
-description: Take turns on shared machines with other agents - beaglectl fleet lease waits for a named machine or the first free one of a kind (the Windows E2E boxes, a mac), holds it while your terminal lives and releases it when your command exits; fleet status shows who holds what and who is waiting; fleet top shows what every machine's tman runs and fleet reserve books capacity before heavy work; fleet stats shows the fleet's builds, tests and CI per host per day (runs, cpu-hours, queue waits, utilisation, trend); also the fleet_lease, fleet_renew, fleet_release, fleet_status, fleet_allocation, fleet_stats, fleet_reserve, fleet_unreserve and fleet_cancel MCP tools; beaglectl provenance (and provenance_of) says which terminal, agent and project started any run. Use when you are about to run E2E, a build or anything heavy on a machine other agents also use, before touching a shared Windows E2E machine, or when a shared box seems busy or broken by someone else's run.
+description: Take turns on shared machines with other agents - beaglectl fleet lease waits for a named machine or the first free one of a kind, holds it while your terminal lives and releases it when your command exits; fleet status shows who holds what and who is waiting; fleet top shows what every machine's tman runs and fleet reserve books capacity before heavy work; fleet stats shows builds, tests and CI per host per day; also the fleet_lease, fleet_renew, fleet_release, fleet_status, fleet_allocation, fleet_stats, fleet_reserve, fleet_unreserve, fleet_cancel and fleet_overuse_reply MCP tools; beaglectl provenance (and provenance_of) says which terminal, agent and project started any run. Use when you are about to run E2E, a build or anything heavy on a machine other agents also use, before touching a shared Windows E2E machine, , when a shared box seems busy or broken by someone else's run, or to answer BeagleTerm's message that your run uses more than it booked (fleet overuse reply).
 ---
 
 # Fleet leases
@@ -77,10 +77,32 @@ cancels it from the window. `beaglectl fleet cancel <id>` ends an allocation thi
 agent session) owns; another agent's is refused - only the user may cancel anyone's.
 
 MCP tools: `fleet_allocation` (the snapshot), `fleet_reserve` (kind, machine, cores, mem_mb, slots,
-wait_seconds), `fleet_unreserve` and `fleet_cancel`.
+wait_seconds), `fleet_unreserve`, `fleet_cancel` and `fleet_overuse_reply` (incident, action, note).
 
 Subagents: with `BEAGLE_FLEET_SUBAGENTS=1` set, the beagleterm plugin's hooks take a subagent slot
 before each Agent/Task call and give it back when the subagent stops. Off by default.
+
+## When BeagleTerm says your run uses more than it booked
+
+The fleet's over-use check messages the agent that started a run (found by its labels, or traced by
+provenance even across `ssh`) when it has used more cores or memory than it booked for a minute. The
+message carries an incident id (`ov-…`), booked against used, and the options. Decide, act, and answer —
+the user is asked only if you do not answer in 5 minutes, ask for them, or the run is starving the machine:
+
+```
+beaglectl fleet overuse reply ov-0123456789ab --action finishing --note "2 min left, next run uses fleet-run --cores 8"
+```
+
+| action | means | the user is asked? |
+|---|---|---|
+| `killed` | you ended it (`tman kill <id>` on the machine, or `beaglectl fleet cancel <id> --machine m`) | only if it is still running 5 min later |
+| `finishing` | it is nearly done; let it end | no (unless severe) |
+| `fixed-future` | future runs book what they need / cap their tools | no (unless severe) |
+| `restarting` | you killed it and re-run it fixed | no (unless severe) |
+| `needs-user` | the user should decide | yes, now |
+
+Restarting pays when most of the run is still ahead; a run near its end is cheaper to let finish and fix
+for next time. MCP: `fleet_overuse_reply {incident, action, note}`.
 
 ## Whose run is this: provenance
 

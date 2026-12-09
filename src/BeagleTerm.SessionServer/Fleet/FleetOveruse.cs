@@ -28,7 +28,28 @@ internal interface IFleetOveruseHost
 
     /// <summary>A bus event; <paramref name="processId"/> is the subject terminal, if any.</summary>
     void Emit(string type, string? processId, object data);
+
+    /// <summary>
+    /// Where a run came from, traced now (core's <c>provenance.of</c>): the terminal that started it, on this daemon
+    /// or another host the window reaches. Null when it cannot be traced.
+    /// </summary>
+    Task<OveruseTrace?> TraceAsync(string machine, string runId, CancellationToken ct);
+
+    /// <summary>A note from BeagleTerm into a terminal on another host's daemon (its mailbox, through the window).</summary>
+    Task<bool> SendRemoteAsync(string hostKey, string processId, string text, CancellationToken ct);
+
+    /// <summary>
+    /// Books the extra a run uses in its machine's queue for as long as its process lives (<c>tman hold --running
+    /// --pid</c>), so the queue stops admitting work into room it does not have. True when tman took it.
+    /// </summary>
+    Task<bool> RaiseBookingAsync(string machine, string? queue, int pid, double cores, long memMb, string incident, CancellationToken ct);
 }
+
+/// <summary>
+/// The terminal a run traces back to. <see cref="Local"/>: a terminal of this daemon (<see cref="ProcessId"/> is its id);
+/// else <see cref="HostKey"/> names its host for a message (<c>&lt;hostKey&gt;/&lt;processId&gt;</c>).
+/// </summary>
+internal sealed record OveruseTrace(bool Local, string ProcessId, string? HostKey, string? Name, string How);
 
 /// <summary>A question for the user. <see cref="OwnerProcessId"/> is the terminal it is shown on, or <see cref="FleetOveruse.WindowOwner"/>.</summary>
 internal sealed record OveruseQuestion(string Id, string OwnerProcessId, string Title, string Markdown, IReadOnlyList<OveruseChoice> Choices);
@@ -36,34 +57,55 @@ internal sealed record OveruseQuestion(string Id, string OwnerProcessId, string 
 internal sealed record OveruseChoice(string Id, string Label, string Style);
 
 /// <summary>
-/// The detection rule, in one place. A tman run is over its booking when the cores it MEASURABLY keeps busy
-/// exceed <see cref="Threshold"/> — the larger of booked × <see cref="Factor"/>, booked + <see cref="Slack"/>
-/// and <see cref="Floor"/> — on every observation for at least <see cref="SustainFor"/>, across at least
-/// <see cref="MinObservations"/> polls. The measure is the run's MEAN over the interval between two polls
-/// (tman's <c>cpuSeconds</c> delta over the elapsed time), and only for a run seen once so far tman's
-/// <c>currentCores</c> (a 1-second sample, which a compile burst can spike). An episode ends after
-/// <see cref="EndAfter"/> observations in a row at or under the threshold, or when the run is gone.
+/// The over-use policy, in one place (docs/features/fleet-allocation.md, "Over-use"). A tman run is over its booking
+/// when, on every observation for at least <see cref="SustainFor"/> across at least <see cref="MinObservations"/>
+/// polls, EITHER the cores it measurably keeps busy exceed <see cref="Threshold"/> — booked × <see cref="Factor"/>
+/// AND booked + <see cref="Slack"/>, so a 1-core booking is not flagged under 3 cores and an 8-core one not under 12 —
+/// OR its memory exceeds <see cref="MemThreshold"/> — booked × <see cref="MemFactor"/> and booked +
+/// <see cref="MemSlackMb"/>. The cores measure is the MEAN over the interval between two polls (tman's
+/// <c>cpuSeconds</c> delta over the elapsed time) and only for a run seen once so far tman's <c>currentCores</c>
+/// (a 1-second sample, which a compile burst can spike); memory is tman's <c>currentMemMb</c>. An episode ends after
+/// <see cref="EndAfter"/> observations in a row under both, or when the run is gone. It is SEVERE — the user is
+/// asked without waiting for the agent — when it starves the machine (<see cref="SevereCoresShare"/> of the
+/// machine's cores while other runs wait in its queue) or risks an OOM (memory at least <see cref="SevereMemFactor"/>
+/// × its booking and <see cref="SevereMemShare"/> of the machine's memory).
 /// </summary>
 internal static class OveruseRule
 {
     /// <summary>Proportional headroom: a capped tool still overshoots a little (the compiler server, GC threads).</summary>
     internal const double Factor = 1.5;
-    /// <summary>Absolute headroom, so a 1-core booking is not flagged for 1.6 cores.</summary>
-    internal const double Slack = 1.0;
-    /// <summary>What a run booked at 0 cores is measured against.</summary>
-    internal const double Floor = 1.5;
+    /// <summary>Absolute headroom, so a small booking is not flagged for a core or two of noise.</summary>
+    internal const double Slack = 2.0;
+    internal const double MemFactor = 1.25;
+    internal const long MemSlackMb = 512;
     internal const int MinObservations = 2;
     internal const int EndAfter = 2;
-    /// <summary>Restore, link and test-discovery phases burst for well under this; a tool running uncapped does not stop.</summary>
-    internal static readonly TimeSpan SustainFor = TimeSpan.FromMinutes(3);
+    /// <summary>Restore, link and test-discovery bursts are seconds long and the cores measure is a mean between polls; a tool running uncapped does not stop.</summary>
+    internal static readonly TimeSpan SustainFor = TimeSpan.FromSeconds(60);
     /// <summary>The shortest interval a cpu delta is trusted over.</summary>
     internal static readonly TimeSpan MinMeanSpan = TimeSpan.FromSeconds(10);
+
+    internal const double SevereCoresShare = 0.5;
+    internal const double SevereMemFactor = 2.0;
+    internal const double SevereMemShare = 0.25;
 
     /// <summary>Machine-wide load nobody booked counts as large from this many cores, or a quarter of the machine.</summary>
     internal const double UnattributedFloor = 4;
     internal const double UnattributedShare = 0.25;
 
-    public static double Threshold(double booked) => Math.Max(Math.Max(booked * Factor, booked + Slack), Floor);
+    public static double Threshold(double booked) => Math.Max(Math.Max(booked, 0) * Factor, Math.Max(booked, 0) + Slack);
+
+    /// <summary>The memory over which a run is over its booking; null when it booked none (nothing to be over).</summary>
+    public static double? MemThreshold(long? bookedMb) =>
+        bookedMb is > 0 and { } b ? Math.Max(b * MemFactor, b + MemSlackMb) : null;
+
+    /// <summary>Starving the machine: half its cores or more, while other work waits in the run's queue.</summary>
+    public static bool StarvesMachine(double? measuredCores, double? machineCores, int waiting) =>
+        measuredCores is { } m && machineCores is > 0 and { } c && m >= c * SevereCoresShare && waiting > 0;
+
+    /// <summary>An OOM risk: twice its booking or more, and a quarter of the machine's memory or more.</summary>
+    public static bool RisksOom(long? memMb, long? bookedMb, long? machineMemMb) =>
+        memMb is { } m && machineMemMb is > 0 and { } total && m >= total * SevereMemShare && m >= (bookedMb ?? 0) * SevereMemFactor;
 
     public static double UnattributedThreshold(double? capacityCores) =>
         Math.Max(UnattributedFloor, (capacityCores ?? 0) * UnattributedShare);
@@ -86,11 +128,19 @@ internal sealed class OveruseMeter
     private int _overCount, _underCount;
 
     public double? Measured { get; private set; }
+    public long? MemMb { get; private set; }
+    /// <summary>What the latest reading over was over on: cores, memory, or both.</summary>
+    public bool CoresOver { get; private set; }
+    public bool MemOver { get; private set; }
     /// <summary>A streak over the threshold is open (the machine is worth polling at full rate).</summary>
     public bool Suspect => _overSince is not null;
 
-    /// <summary>One poll's reading at <paramref name="at"/>. A poll already seen changes nothing.</summary>
-    public Change Observe(DateTimeOffset at, double? cpuSeconds, double? sample, double threshold, bool inEpisode)
+    /// <summary>
+    /// One poll's reading at <paramref name="at"/>. A poll already seen changes nothing. Over is cores over
+    /// <paramref name="threshold"/> or memory over <paramref name="memThreshold"/> (when there is one).
+    /// </summary>
+    public Change Observe(DateTimeOffset at, double? cpuSeconds, double? sample, double threshold, bool inEpisode,
+        long? memMb = null, double? memThreshold = null)
     {
         if (LastAt is { } last && at <= last) return Change.None;
         double? measured = null;
@@ -104,11 +154,16 @@ internal sealed class OveruseMeter
         else if (sample is { } s) measured = s;
         LastAt = at;
         _lastCpu = cpuSeconds ?? _lastCpu;
-        if (measured is not { } m) return Change.None;
-        Measured = Math.Round(m, 1);
+        if (measured is null && memMb is null) return Change.None;
+        if (measured is { } m) Measured = Math.Round(m, 1);
+        if (memMb is { } mem) MemMb = mem;
 
-        if (m > threshold)
+        var coresOver = measured is { } c && c > threshold;
+        var memOver = memMb is { } mm && memThreshold is { } mt && mm > mt;
+        if (coresOver || memOver)
         {
+            CoresOver = coresOver;
+            MemOver = memOver;
             _overSince ??= spanStart;
             _overCount++;
             _underCount = 0;
@@ -117,25 +172,30 @@ internal sealed class OveruseMeter
         }
         _overSince = null;
         _overCount = 0;
+        CoresOver = MemOver = false;
         if (!inEpisode) return Change.None;
         return ++_underCount >= OveruseRule.EndAfter ? Change.End : Change.None;
     }
 }
 
 /// <summary>
-/// The fleet's over-use check (docs/features/fleet-allocation.md, "Over-use"). On the aggregating daemon it
-/// reads the snapshot every <see cref="TickEvery"/>, measures every running tman run against what it booked
-/// (<see cref="OveruseRule"/>), and runs one EPISODE per offence: the terminal that started the run is told,
-/// as user input (typed when it is idle; else its mailbox now and one typed nudge when it next goes idle),
-/// and if the run is still over <see cref="EscalateAfter"/> later — or nobody can be told — the user is
-/// asked in the window whether to cancel it or leave it. The user's answer ends the episode's actions; a
-/// run that drops back under re-arms. Load nobody booked (tman's <c>unattributed</c>) has no one to tell,
-/// so a large, sustained amount of it is a note to the user, once per episode.
+/// The fleet's over-use check (docs/features/fleet-allocation.md, "Over-use"). On the aggregating daemon it reads
+/// the snapshot every <see cref="TickEvery"/>, measures every running tman run against what it booked
+/// (<see cref="OveruseRule"/>), and runs one INCIDENT per offence. The agent that started the run is told first —
+/// found by the run's labels, else traced through core's provenance (<see cref="IFleetOveruseHost.TraceAsync"/>),
+/// on this daemon or another host — with what it booked and uses, the options (kill it, let it finish, fix the
+/// booking for future runs, restart it fixed) and how to answer (<c>beaglectl fleet overuse reply</c>). The user
+/// is asked only when the incident merits it: the agent answers <c>needs-user</c>, nobody can be told, nobody
+/// answers within <see cref="EscalateAfter"/> while it stays over, an agent that said it killed the run has not,
+/// or it is severe (<see cref="OveruseRule.StarvesMachine"/>, <see cref="OveruseRule.RisksOom"/>). One incident
+/// is one question, with a recommended choice; it is taken down when the run ends or drops back under. Load
+/// nobody booked (tman's <c>unattributed</c>) has no one to tell, so a large, sustained amount of it is a note to
+/// the user, once per episode.
 /// </summary>
 internal sealed class FleetOveruse : IDisposable
 {
     internal static readonly TimeSpan TickEvery = TimeSpan.FromSeconds(5);
-    /// <summary>How long the agent has to fix it before the user is asked.</summary>
+    /// <summary>How long the agent has to answer (or, having said it killed the run, to have done it) before the user is asked.</summary>
     internal static readonly TimeSpan EscalateAfter = TimeSpan.FromMinutes(5);
     /// <summary>How often a machine with a suspect run is polled (its own interval may be the idle 5 minutes).</summary>
     internal static readonly TimeSpan SuspectPollEvery = FleetAllocations.RemoteInterval;
@@ -143,12 +203,25 @@ internal sealed class FleetOveruse : IDisposable
     [Events.DaemonEventType]
     internal const string EventType = "fleet.overuse";
     internal const string QuestionIdPrefix = "beagle-overuse-";
+    internal const string IncidentPrefix = "ov-";
     /// <summary>The owner of a question no terminal of this daemon can carry: the Fleet panel shows it.</summary>
     internal const string WindowOwner = "fleet-overuse";
     internal const string SenderName = "BeagleTerm fleet";
     internal const string CancelChoice = "cancel";
     internal const string LeaveChoice = "leave";
+    internal const string RaiseChoice = "raise";
     internal const string OkChoice = "ok";
+
+    /// <summary>What an agent may answer (<c>beaglectl fleet overuse reply &lt;incident&gt; --action …</c>).</summary>
+    internal const string Killed = "killed";
+    internal const string Finishing = "finishing";
+    internal const string FixedFuture = "fixed-future";
+    internal const string Restarting = "restarting";
+    internal const string NeedsUser = "needs-user";
+    internal static readonly string[] Actions = [Killed, Finishing, FixedFuture, Restarting, NeedsUser];
+    internal const int MaxNoteChars = 500;
+    /// <summary>Ended incidents still accept a late reply (and say it changed nothing).</summary>
+    private const int EndedKept = 64;
 
     /// <summary><c>BEAGLE_FLEET_OVERUSE=off</c> switches the check off.</summary>
     internal static bool EnabledByEnvironment =>
@@ -159,39 +232,73 @@ internal sealed class FleetOveruse : IDisposable
     private readonly object _gate = new();
     private readonly Dictionary<string, OveruseMeter> _meters = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Episode> _episodes = new(StringComparer.Ordinal);
+    private readonly Queue<string> _ended = new();
     private readonly SemaphoreSlim _ticking = new(1, 1);
     private readonly ITimer? _timer;
     private long _seq;
 
+    internal sealed record AgentReply(string Action, string? Note, DateTimeOffset At, string? By);
+
     internal sealed class Episode
     {
         public required string Key { get; init; }
+        public required string Incident { get; init; }
         public required string Machine { get; init; }
         public string? RunId { get; init; }          // null: the machine's unattributed load
         public string? Name { get; init; }
+        public string? Queue { get; init; }
+        public int? Pid { get; set; }
         public double Booked { get; init; }
+        public long? BookedMemMb { get; init; }
         public double Threshold { get; init; }
         public double Measured { get; set; }
+        public long? MemMb { get; set; }
+        public bool CoresOver { get; set; }
+        public bool MemOver { get; set; }
+        public bool Severe { get; set; }
+        public string? SevereWhy { get; set; }
+        public long? AdmittedAt { get; init; }
         public required DateTimeOffset Since { get; init; }
-        public string? Owner { get; set; }
+        public string? Owner { get; set; }           // a terminal of this daemon
+        public string? RemoteHost { get; set; }      // or one on another host: RemoteHost/RemoteOwner
+        public string? RemoteOwner { get; set; }
         public string OwnerHow { get; set; } = "none";
         public string? OwnerName { get; set; }
+        public bool Traced { get; set; }
         public bool Told { get; set; }
         public DateTimeOffset? ToldAt { get; set; }
         public bool NudgePending { get; set; }
         public bool Typed { get; set; }
+        public AgentReply? Reply { get; set; }
         public string? QuestionId { get; set; }
         public string? QuestionOwner { get; set; }
         public bool Asked { get; set; }
-        public string? Decision { get; set; }        // cancel | leave
+        public string? Escalated { get; set; }       // why the user was asked
+        public string? Recommended { get; set; }
+        public string? Decision { get; set; }        // cancel | leave | raise
         public bool Busy { get; set; }              // an action is in flight
+
+        public bool HasAgent => Owner is not null || RemoteOwner is not null;
+        public string? OwnerAddress => RemoteOwner is { } r ? RemoteHost + "/" + r : Owner;
 
         public string Stage => Decision switch
         {
             CancelChoice => "cancelling",
             LeaveChoice => "left",
-            _ => Asked ? "asked" : Told ? "told" : "started",
+            RaiseChoice => "raised",
+            _ => Asked ? "asked" : Reply is not null ? "replied" : Told ? "told" : "started",
         };
+
+        public List<string> Reasons
+        {
+            get
+            {
+                var r = new List<string>();
+                if (RunId is null || CoresOver || !MemOver) r.Add("cores");
+                if (MemOver) r.Add("memory");
+                return r;
+            }
+        }
     }
 
     public FleetOveruse(IFleetOveruseHost host, TimeProvider? time = null, bool startTimer = true)
@@ -257,14 +364,15 @@ internal sealed class FleetOveruse : IDisposable
                 var booked = run.Cores ?? 0;
                 var threshold = OveruseRule.Threshold(booked);
                 _episodes.TryGetValue(key, out var ep);
-                var change = meter.Observe(at, run.CpuSeconds, run.CurrentCores, threshold, ep is not null);
-                if (ep is not null && meter.Measured is { } m) ep.Measured = m;
+                var change = meter.Observe(at, run.CpuSeconds, run.CurrentCores, threshold, ep is not null,
+                    run.CurrentMemMb, OveruseRule.MemThreshold(run.MemMb));
                 if (change == OveruseMeter.Change.Start)
                 {
                     ep = new Episode
                     {
-                        Key = key, Machine = machine.Name, RunId = run.Id, Name = run.Name ?? run.Program ?? run.Id,
-                        Booked = booked, Threshold = threshold, Measured = meter.Measured ?? 0, Since = now,
+                        Key = key, Incident = NewIncident(), Machine = machine.Name, RunId = run.Id, Name = run.Name ?? run.Program ?? run.Id,
+                        Queue = run.Queue, Booked = booked, BookedMemMb = run.MemMb, Threshold = threshold, Since = now,
+                        AdmittedAt = run.AdmittedAt,
                     };
                     _episodes[key] = ep;
                     started.Add(ep);
@@ -273,6 +381,18 @@ internal sealed class FleetOveruse : IDisposable
                 {
                     _episodes.Remove(key);
                     ended.Add(ep);
+                    ep = null;
+                }
+                if (ep is not null)
+                {
+                    ep.Measured = meter.Measured ?? ep.Measured;
+                    ep.MemMb = meter.MemMb ?? ep.MemMb;
+                    if (meter.CoresOver || meter.MemOver) (ep.CoresOver, ep.MemOver) = (meter.CoresOver, meter.MemOver);
+                    ep.Pid = run.Pid ?? ep.Pid;
+                    var waiting = machine.Queues.FirstOrDefault(q => string.Equals(q.Name, run.Queue ?? "default", StringComparison.Ordinal))?.WaitingCount ?? 0;
+                    var severe = OveruseRule.RisksOom(ep.MemMb, run.MemMb, machine.Capacity?.MemMb) ? "oom-risk"
+                        : OveruseRule.StarvesMachine(ep.Measured, machine.Capacity?.Cores, waiting) ? "starving" : null;
+                    if (severe is not null && !ep.Severe) (ep.Severe, ep.SevereWhy) = (true, severe);
                 }
                 suspect |= meter.Suspect || _episodes.ContainsKey(key);
             }
@@ -289,7 +409,7 @@ internal sealed class FleetOveruse : IDisposable
                 if (ep is not null && meter.Measured is { } m) ep.Measured = m;
                 if (change == OveruseMeter.Change.Start)
                 {
-                    ep = new Episode { Key = key, Machine = machine.Name, Threshold = threshold, Measured = meter.Measured ?? 0, Since = now };
+                    ep = new Episode { Key = key, Incident = NewIncident(), Machine = machine.Name, Threshold = threshold, Measured = meter.Measured ?? 0, Since = now };
                     _episodes[key] = ep;
                     started.Add(ep);
                 }
@@ -308,45 +428,65 @@ internal sealed class FleetOveruse : IDisposable
             _meters.Remove(key);
             if (_episodes.Remove(key, out var ep)) ended.Add(ep);
         }
+        foreach (var ep in ended)
+        {
+            _ended.Enqueue(ep.Incident);
+            while (_ended.Count > EndedKept) _ended.Dequeue();
+        }
     }
+
+    /// <summary>An incident id: unguessable, because naming it is what lets a reply through.</summary>
+    private static string NewIncident() => IncidentPrefix + Guid.NewGuid().ToString("N")[..12];
 
     private void Begin(Episode ep, FleetSnapshotWire snap)
     {
-        if (ep.RunId is { } runId && snap.Allocations.FirstOrDefault(a => a.Id == runId
-                && string.Equals(a.Machine, ep.Machine, StringComparison.OrdinalIgnoreCase)) is { } run)
+        if (ep.RunId is { } runId && FindRun(snap, ep) is { } run)
         {
             var (owner, how) = ResolveOwner(run, snap.Agents, LocalMachineOf(snap), pid => _host.ActivityOf(pid) is not null);
             ep.Owner = owner;
             ep.OwnerHow = how;
             ep.OwnerName = owner is null ? null : snap.Agents.FirstOrDefault(a => a.ProcessId == owner)?.Name;
+            ep.Traced = owner is not null;
         }
+        else ep.Traced = true; // the machine's unattributed load: there is nobody to trace
         var what = ep.RunId is null
             ? $"{ep.Machine}: {Cores(ep.Measured)} cores busy outside any tman run (large from {Cores(ep.Threshold)})"
-            : $"{ep.Machine}/{ep.RunId} ({ep.Name}) booked {Cores(ep.Booked)} cores, measured {Cores(ep.Measured)} (threshold {Cores(ep.Threshold)}); owner {ep.Owner ?? "none"} by {ep.OwnerHow}";
-        ServerLog.Log($"fleet.overuse: started {what}");
+            : $"{ep.Machine}/{ep.RunId} ({ep.Name}) booked {Cores(ep.Booked)} cores/{Mem(ep.BookedMemMb)}, measured {Cores(ep.Measured)}/{Mem(ep.MemMb)} "
+              + $"(threshold {Cores(ep.Threshold)}); owner {ep.Owner ?? "not yet"} by {ep.OwnerHow}";
+        ServerLog.Log($"fleet.overuse: {ep.Incident} started {what}");
         Announce(ep, "started");
     }
+
+    private static FleetAllocationWire? FindRun(FleetSnapshotWire snap, Episode ep) =>
+        snap.Allocations.FirstOrDefault(a => a.Id == ep.RunId && a.Source == "tman"
+            && string.Equals(a.Machine, ep.Machine, StringComparison.OrdinalIgnoreCase));
 
     private void End(Episode ep)
     {
         if (ep.QuestionId is { } q && ep.QuestionOwner is { } qo && ep.Decision is null) _host.Withdraw(qo, q);
-        ServerLog.Log($"fleet.overuse: ended {ep.Machine}/{ep.RunId ?? "unattributed"} after {(_time.GetUtcNow() - ep.Since).TotalMinutes:0.#}m stage={ep.Stage}");
+        ServerLog.Log($"fleet.overuse: {ep.Incident} ended {ep.Machine}/{ep.RunId ?? "unattributed"} after {(_time.GetUtcNow() - ep.Since).TotalMinutes:0.#}m stage={ep.Stage}");
         Announce(ep, "ended");
     }
 
-    /// <summary>One episode's next step: tell its terminal, nudge it once it is idle, or ask the user.</summary>
+    /// <summary>One episode's next step: find its agent, tell it, nudge it once it is idle, or ask the user.</summary>
     private async Task AdvanceAsync(Episode ep, FleetSnapshotWire snap, DateTimeOffset now, CancellationToken ct)
     {
         if (ep.Decision is not null || ep.Busy) return;
         ep.Busy = true;
         try
         {
+            if (!ep.Traced)
+            {
+                ep.Traced = true;
+                await TraceAsync(ep, snap, ct).ConfigureAwait(false);
+            }
+
             if (ep.Owner is { } owner && !ep.Asked)
             {
                 var activity = _host.ActivityOf(owner);
                 if (activity is null)
                 {
-                    // The terminal went: nobody is left to tell, so the user is asked now.
+                    // The terminal went: nobody is left to answer, so the user is asked now.
                     ep.Owner = null;
                 }
                 else if (!ep.Told)
@@ -366,9 +506,9 @@ internal sealed class FleetOveruse : IDisposable
                         ep.NudgePending = true;
                         Announce(ep, "told", new { mode = mailed ? "mailbox" : "pending" });
                     }
-                    return;
+                    if (!ep.Severe) return;
                 }
-                else if (ep.NudgePending && !ep.Typed && activity == ActivityClassifier.Idle)
+                else if (ep.NudgePending && !ep.Typed && ep.Reply is null && activity == ActivityClassifier.Idle)
                 {
                     if (await _host.SendAsync(owner, Nudge(ep, now), typed: true, ct).ConfigureAwait(false))
                     {
@@ -378,30 +518,124 @@ internal sealed class FleetOveruse : IDisposable
                     }
                 }
             }
-            if (!ep.Asked && (ep.Owner is null || ep.ToldAt is { } told && now - told >= EscalateAfter)) Ask(ep, snap, now);
+            else if (ep.RemoteOwner is { } remote && !ep.Told && !ep.Asked)
+            {
+                ep.Told = true;
+                ep.ToldAt = now;
+                if (await _host.SendRemoteAsync(ep.RemoteHost!, remote, AgentNote(ep, now), ct).ConfigureAwait(false))
+                {
+                    Announce(ep, "told", new { mode = "mailbox", host = ep.RemoteHost });
+                    if (!ep.Severe) return;
+                }
+                else
+                {
+                    // The window could not reach its host: nobody can be told.
+                    ServerLog.Log($"fleet.overuse: {ep.Incident} could not reach {ep.OwnerAddress}");
+                    ep.RemoteOwner = ep.RemoteHost = null;
+                }
+            }
+            if (!ep.Asked && EscalationOf(ep, now) is { } why) Ask(ep, snap, now, why);
         }
         finally { ep.Busy = false; }
     }
 
-    private void Ask(Episode ep, FleetSnapshotWire snap, DateTimeOffset now)
+    /// <summary>
+    /// Why the user must be asked now, or null while the agent has it in hand: nobody to tell; the agent asked
+    /// for the user; severe; no answer within <see cref="EscalateAfter"/>; or "killed" and the run still over
+    /// <see cref="EscalateAfter"/> after saying so. Any other answer (finishing, fixed for future runs,
+    /// restarting) is the agent handling it, and the user is not asked.
+    /// </summary>
+    internal static string? EscalationOf(Episode ep, DateTimeOffset now)
+    {
+        if (!ep.HasAgent) return ep.RunId is null ? "unattributed" : "no-agent";
+        if (ep.Reply?.Action == NeedsUser) return "needs-user";
+        if (ep.Severe) return ep.SevereWhy ?? "severe";
+        if (ep.Reply is null) return ep.ToldAt is { } told && now - told >= EscalateAfter ? "no-reply" : null;
+        if (ep.Reply.Action == Killed && now - ep.Reply.At >= EscalateAfter) return "not-killed";
+        return null;
+    }
+
+    /// <summary>
+    /// The run's agent when its labels did not name a terminal here: the origin the snapshot already traced
+    /// (FleetOrigins), else core's provenance asked now — a terminal of this daemon, or one on another host the
+    /// window reaches.
+    /// </summary>
+    private async Task TraceAsync(Episode ep, FleetSnapshotWire snap, CancellationToken ct)
+    {
+        OveruseTrace? trace = null;
+        var origin = FindRun(snap, ep)?.Origin;
+        if (origin is { ProcessId: { } op } && origin.Method != "unknown")
+        {
+            if (_host.ActivityOf(op) is not null) trace = new(true, op, null, origin.Name ?? origin.Agent, "provenance:" + origin.Method);
+            else if (origin.HostKey is { } hk) trace = new(false, op, hk, origin.Name ?? origin.Agent, "provenance:" + origin.Method);
+        }
+        if (trace is null && origin is null && ep.RunId is { } id)
+        {
+            try { trace = await _host.TraceAsync(ep.Machine, id, ct).ConfigureAwait(false); }
+            catch (Exception ex) when (ex is not OperationCanceledException) { ServerLog.Log($"fleet.overuse: trace failed: {ex.GetType().Name}"); }
+        }
+        if (trace is null) return;
+        if (trace.Local) ep.Owner = trace.ProcessId;
+        else (ep.RemoteHost, ep.RemoteOwner) = (trace.HostKey, trace.ProcessId);
+        ep.OwnerHow = trace.How;
+        ep.OwnerName = trace.Name;
+        ServerLog.Log($"fleet.overuse: {ep.Incident} traced to {ep.OwnerAddress} by {trace.How}");
+    }
+
+    private void Ask(Episode ep, FleetSnapshotWire snap, DateTimeOffset now, string why)
     {
         var id = QuestionIdPrefix + Interlocked.Increment(ref _seq).ToString(CultureInfo.InvariantCulture);
         var owner = ep.Owner ?? WindowOwner;
-        var question = ep.RunId is null
-            ? new OveruseQuestion(id, owner, $"{Cores(ep.Measured)} cores busy on {ep.Machine} outside any booking",
-                MachineNote(ep, now), [new(OkChoice, "OK", "primary")])
-            : new OveruseQuestion(id, owner, $"A run is using more cores than it booked on {ep.Machine}",
-                UserNote(ep, snap, now), [new(CancelChoice, "Cancel the run", "danger"), new(LeaveChoice, "Leave it", "primary")]);
-        ep.Asked = true; // once per episode, whether or not the window took it
+        ep.Escalated = why;
+        OveruseQuestion question;
+        if (ep.RunId is null)
+            question = new OveruseQuestion(id, owner, $"{Cores(ep.Measured)} cores busy on {ep.Machine} outside any booking",
+                MachineNote(ep, now), [new(OkChoice, "OK", "primary")]);
+        else
+        {
+            ep.Recommended = RecommendationOf(ep);
+            var choices = new List<(string Id, string Label, string Style)>
+            {
+                (CancelChoice, "Kill it now", "danger"),
+                (LeaveChoice, "Let it finish", "default"),
+            };
+            if (ep.Pid is not null) choices.Add((RaiseChoice, $"Raise its booking to {RaiseTo(ep).Cores} cores" + (RaiseTo(ep).MemMb is { } rm ? $" / {Mem(rm)}" : ""), "default"));
+            question = new OveruseQuestion(id, owner, $"A run is using more than it booked on {ep.Machine}",
+                UserNote(ep, snap, now),
+                choices.Select(c => c.Id == ep.Recommended
+                    ? new OveruseChoice(c.Id, c.Label + " (recommended)", "primary")
+                    : new OveruseChoice(c.Id, c.Label, c.Style)).ToList());
+        }
+        ep.Asked = true; // once per incident, whether or not the window took it
         if (!_host.Ask(question))
         {
-            ServerLog.Log($"fleet.overuse: could not ask about {ep.Machine}/{ep.RunId ?? "unattributed"} (surface refused)");
+            ServerLog.Log($"fleet.overuse: {ep.Incident} could not ask about {ep.Machine}/{ep.RunId ?? "unattributed"} (surface refused)");
             return;
         }
         ep.QuestionId = id;
         ep.QuestionOwner = owner;
-        ServerLog.Log($"fleet.overuse: asked {id} about {ep.Machine}/{ep.RunId ?? "unattributed"} on {owner}");
-        Announce(ep, "asked");
+        ServerLog.Log($"fleet.overuse: {ep.Incident} asked {id} about {ep.Machine}/{ep.RunId ?? "unattributed"} on {owner} ({why})");
+        Announce(ep, "asked", new { why, recommended = ep.Recommended });
+    }
+
+    /// <summary>
+    /// The choice the question recommends: kill a severe run (it is hurting the machine now); let a run finish
+    /// that its agent says is finishing or fixed for next time; otherwise raise its booking to what it uses, so the
+    /// queue stops admitting work into room it does not have — when that can be done (its process is known),
+    /// else kill it.
+    /// </summary>
+    internal static string RecommendationOf(Episode ep) =>
+        ep.Severe ? CancelChoice
+        : ep.Reply?.Action is Finishing or FixedFuture or Restarting ? LeaveChoice
+        : ep.Pid is not null ? RaiseChoice
+        : CancelChoice;
+
+    /// <summary>What a raised booking adds: the cores it uses over its booking (rounded up), and the memory likewise.</summary>
+    internal static (int Cores, long? MemMb) RaiseTo(Episode ep)
+    {
+        var cores = Math.Max(1, (int)Math.Ceiling(ep.Measured - ep.Booked));
+        long? mem = ep.MemMb is { } m && m > (ep.BookedMemMb ?? 0) ? (long)Math.Ceiling((m - (ep.BookedMemMb ?? 0)) / 256.0) * 256 : null;
+        return (cores, mem);
     }
 
     /// <summary>The window answered (or dismissed: <paramref name="choice"/> null). False when it is not one of these questions.</summary>
@@ -413,13 +647,15 @@ internal sealed class FleetOveruse : IDisposable
         {
             ep = _episodes.Values.FirstOrDefault(e => e.QuestionId == questionId && e.QuestionOwner == ownerProcessId);
             if (ep is null || ep.Decision is not null) return false;
-            if (choice is not (null or CancelChoice or LeaveChoice or OkChoice)) return false;
-            if (choice == CancelChoice && ep.RunId is null) return false;
-            ep.Decision = choice == CancelChoice ? CancelChoice : LeaveChoice;
+            if (choice is not (null or CancelChoice or LeaveChoice or RaiseChoice or OkChoice)) return false;
+            if (choice is CancelChoice or RaiseChoice && ep.RunId is null) return false;
+            if (choice == RaiseChoice && ep.Pid is null) return false;
+            ep.Decision = choice is CancelChoice or RaiseChoice ? choice : LeaveChoice;
         }
         _host.Withdraw(ownerProcessId, questionId);
-        ServerLog.Log($"fleet.overuse: {questionId} answered {(choice ?? "dismissed")} for {ep.Machine}/{ep.RunId ?? "unattributed"}");
+        ServerLog.Log($"fleet.overuse: {ep.Incident} {questionId} answered {(choice ?? "dismissed")} for {ep.Machine}/{ep.RunId ?? "unattributed"}");
         if (ep.Decision == CancelChoice) _ = CancelAsync(ep);
+        else if (ep.Decision == RaiseChoice) _ = RaiseAsync(ep);
         else Announce(ep, "left");
         return true;
     }
@@ -429,8 +665,47 @@ internal sealed class FleetOveruse : IDisposable
         bool ok;
         try { ok = await _host.CancelRunAsync(ep.Machine, ep.RunId!, CancellationToken.None).ConfigureAwait(false); }
         catch (Exception ex) { ServerLog.Log($"fleet.overuse: cancel failed: {ex.GetType().Name}"); ok = false; }
-        ServerLog.Log($"fleet.overuse: cancel of {ep.Machine}/{ep.RunId} {(ok ? "sent" : "failed")}");
+        ServerLog.Log($"fleet.overuse: {ep.Incident} cancel of {ep.Machine}/{ep.RunId} {(ok ? "sent" : "failed")}");
         Announce(ep, ok ? "cancelled" : "cancel-failed");
+    }
+
+    private async Task RaiseAsync(Episode ep)
+    {
+        var (cores, mem) = RaiseTo(ep);
+        bool ok;
+        try { ok = await _host.RaiseBookingAsync(ep.Machine, ep.Queue, ep.Pid!.Value, cores, mem ?? 0, ep.Incident, CancellationToken.None).ConfigureAwait(false); }
+        catch (Exception ex) { ServerLog.Log($"fleet.overuse: raise failed: {ex.GetType().Name}"); ok = false; }
+        ServerLog.Log($"fleet.overuse: {ep.Incident} raised {ep.Machine}/{ep.RunId} by {cores} cores/{Mem(mem)} {(ok ? "booked" : "failed")}");
+        Announce(ep, ok ? "raised" : "raise-failed", new { cores, memMb = mem });
+    }
+
+    // ---- the agent's answer -------------------------------------------------------------------------
+
+    /// <summary>The outcome of <see cref="Reply"/>: accepted (and whether the incident is still open), or a refusal reason.</summary>
+    internal sealed record ReplyOutcome(bool Ok, string? Reason, string? Stage = null, bool Open = false);
+
+    /// <summary>
+    /// An agent's answer to an incident (<c>fleet.overuseReply</c>). Naming the incident id — sent only to the agent
+    /// told — is what lets it through. <c>needs-user</c> puts the question to the user on the next tick; the
+    /// others stand the escalation down (except a severe incident, and a "killed" that does not happen).
+    /// A reply to an incident that has already ended is accepted and changes nothing.
+    /// </summary>
+    public ReplyOutcome Reply(string? incident, string? action, string? note, string? by)
+    {
+        if (string.IsNullOrEmpty(incident) || incident.Length > 64 || action is null || !Actions.Contains(action, StringComparer.Ordinal))
+            return new(false, "bad-request");
+        var clean = note is null ? null : new string(note.Where(c => !char.IsControl(c)).Take(MaxNoteChars).ToArray()).Trim();
+        Episode? ep;
+        lock (_gate)
+        {
+            ep = _episodes.Values.FirstOrDefault(e => e.Incident == incident);
+            if (ep is null) return _ended.Contains(incident) ? new(true, null, "ended", false) : new(false, "not-found");
+            if (ep.RunId is null) return new(false, "not-found");
+            ep.Reply = new AgentReply(action, string.IsNullOrEmpty(clean) ? null : clean, _time.GetUtcNow(), by);
+        }
+        ServerLog.Log($"fleet.overuse: {incident} agent replied {action}{(by is null ? "" : " by " + by)}");
+        Announce(ep, "replied", new { action });
+        return new(true, null, ep.Stage, true);
     }
 
     // ---- owner -------------------------------------------------------------------------------------
@@ -440,7 +715,7 @@ internal sealed class FleetOveruse : IDisposable
     /// <c>BEAGLE_PROCESS_ID</c>, which fleet-run stamps), else the owner the snapshot already knows (a
     /// launcher-started run, <c>btop</c>), else the agent terminal whose Claude session is the run's
     /// (<c>session</c> label, else tman's <c>agentSession</c>), else the one agent terminal whose name is the
-    /// run's <c>agent</c> / <c>parent</c> label. Ambiguity is no answer.
+    /// run's <c>agent</c> / <c>parent</c> label. Ambiguity is no answer; provenance is asked next.
     /// </summary>
     internal static (string? ProcessId, string How) ResolveOwner(FleetAllocationWire run, IReadOnlyList<FleetAgentWire> agents,
         string? localMachine, Func<string, bool> isLive)
@@ -473,39 +748,70 @@ internal sealed class FleetOveruse : IDisposable
     /// <summary>The cores to cap a tool to: what was booked, at least one.</summary>
     internal static int CapOf(double booked) => Math.Max(1, (int)Math.Floor(booked));
 
-    /// <summary>The note the agent gets. One line (typed delivery flattens it anyway); names the fix.</summary>
+    /// <summary>
+    /// The note the agent gets: one paragraph (typed delivery flattens it anyway) with the incident, booked against
+    /// used, the options with the exact commands, a word on whether a restart pays, and how to answer.
+    /// </summary>
     internal static string AgentNote(Episode ep, DateTimeOffset now)
     {
         var n = CapOf(ep.Booked);
         var m = Math.Max(n + 1, (int)Math.Ceiling(ep.Measured));
-        return $"Your tman run '{ep.Name}' ({ep.RunId}) on {ep.Machine} booked {Cores(ep.Booked)} cores but has kept {Cores(ep.Measured)} busy for "
-            + $"{Minutes(ep, now)}, starving other work on that machine. Hold it to its booking: cap the tool to $FLEET_RUN_CORES ({n}) "
-            + $"(dotnet -m:{n} / DOTNET_PROCESSOR_COUNT={n}, xunit maxParallelThreads={n}, vitest --maxWorkers={n}, cargo -j {n}, go -p {n}) "
-            + $"and run it again, or re-run it with fleet-run --cores {m}; if you cannot, cancel it (beaglectl fleet cancel {ep.RunId} --machine {ep.Machine}). "
-            + "If nothing changes the user will be asked whether to cancel it.";
+        var memFix = ep.MemOver && ep.MemMb is { } used ? $" --mem {Math.Max(1, (int)Math.Ceiling(used / 1024.0 * 1.25))}G" : "";
+        var ran = ep.AdmittedAt is { } a ? MinutesOf(now - DateTimeOffset.FromUnixTimeMilliseconds(a)) : null;
+        var over = ep.MemOver && !ep.CoresOver
+            ? $"memory {Mem(ep.MemMb)} against {Mem(ep.BookedMemMb)} booked"
+            : ep.MemOver
+                ? $"{Cores(ep.Measured)} cores and {Mem(ep.MemMb)} against {Cores(ep.Booked)} cores/{Mem(ep.BookedMemMb)} booked"
+                : $"{Cores(ep.Measured)} cores against {Cores(ep.Booked)} booked";
+        return $"BeagleTerm over-use incident {ep.Incident}: your tman run '{ep.Name}' ({ep.RunId}) on {ep.Machine} has used {over} for "
+            + $"{Minutes(ep, now)}{(ep.Severe ? $" ({SevereText(ep.SevereWhy)} - the user is being asked as well)" : "")}. "
+            + $"Options: (1) kill it: tman kill {ep.RunId} on {ep.Machine} (or beaglectl fleet cancel {ep.RunId} --machine {ep.Machine}); "
+            + "(2) let it finish, if it is nearly done; "
+            + $"(3) fix future runs: cap the tool to $FLEET_RUN_CORES ({n}) (dotnet -m:{n} / DOTNET_PROCESSOR_COUNT={n}, xunit maxParallelThreads={n}, "
+            + $"vitest --maxWorkers={n}, cargo -j {n}, go -p {n}) or book what it needs (fleet-run --cores {m}{memFix}); "
+            + $"(4) kill it and restart it fixed - worth it when most of the run is still ahead{(ran is null ? "" : $" (it has run {ran})")}. "
+            + $"Answer with: beaglectl fleet overuse reply {ep.Incident} --action killed|finishing|fixed-future|restarting|needs-user --note \"...\" "
+            + $"(MCP: fleet_overuse_reply). With no answer in {MinutesOf(EscalateAfter)} while it stays over, the user is asked.";
     }
 
     internal static string Nudge(Episode ep, DateTimeOffset now) =>
-        $"Your tman run '{ep.Name}' on {ep.Machine} is using {Cores(ep.Measured)} cores but booked {Cores(ep.Booked)}; "
-        + "what to do is in your BeagleTerm mailbox (beaglectl msg recv).";
+        $"Your tman run '{ep.Name}' on {ep.Machine} is using {Cores(ep.Measured)} cores but booked {Cores(ep.Booked)} (incident {ep.Incident}); "
+        + "what to do and how to answer is in your BeagleTerm mailbox (beaglectl msg recv).";
 
     internal static string UserNote(Episode ep, FleetSnapshotWire snap, DateTimeOffset now)
     {
+        var used = ep.MemOver
+            ? $"**{Cores(ep.Measured)} cores / {Mem(ep.MemMb)}** against **{Cores(ep.Booked)} cores / {Mem(ep.BookedMemMb)}** booked"
+            : $"**{Cores(ep.Measured)} cores** against **{Cores(ep.Booked)}** booked";
         var lines = new List<string>
         {
-            $"**{Md(ep.Name)}** (tman run `{Md(ep.RunId)}`) on **{Md(ep.Machine)}** booked **{Cores(ep.Booked)} cores** and has kept "
-            + $"**{Cores(ep.Measured)}** busy for {Minutes(ep, now)}, which slows everything else on {Md(ep.Machine)}.",
+            $"**{Md(ep.Name)}** (tman run `{Md(ep.RunId)}`) on **{Md(ep.Machine)}** has used {used} for {Minutes(ep, now)}, "
+            + $"which slows everything else on {Md(ep.Machine)}.",
         };
-        lines.Add(ep.Owner is null
-            ? "No terminal of this BeagleTerm started it, so nobody has been told."
-            : ep.Typed
-                ? $"Its terminal ({Md(ep.OwnerName ?? "agent")}) was told {Ago(ep, now)} and the run is still over."
-                : $"Its terminal ({Md(ep.OwnerName ?? "agent")}) was sent a note {Ago(ep, now)}, but has stayed busy and the run is still over.");
+        if (ep.Severe) lines.Add($"This is severe: {SevereText(ep.SevereWhy)}.");
+        var who = Md(ep.OwnerName ?? "its agent") + (ep.RemoteOwner is not null ? $" on {Md(ep.RemoteHost)}" : "");
+        lines.Add(ep.Escalated switch
+        {
+            "no-agent" => "Nothing traces it to a terminal BeagleTerm can reach, so no agent has been told.",
+            "needs-user" => $"Its agent ({who}) was told and asks you to decide" + (ep.Reply?.Note is { } n1 ? $": “{Md(n1)}”" : "."),
+            "not-killed" => $"Its agent ({who}) said it killed the run {Ago(ep.Reply!.At, now)}, but it is still running and still over.",
+            "no-reply" => $"Its agent ({who}) was told {Ago(ep.ToldAt, now)} and has not answered; the run is still over.",
+            _ => ep.HasAgent ? $"Its agent ({who}) has been told" + (ep.Reply is { } r ? $" and answered “{r.Action}”." : ".") : "No agent could be told.",
+        });
         if (Unattributed(snap, ep.Machine) is { } un && un.Cores >= OveruseRule.UnattributedThreshold(un.Capacity))
             lines.Add($"Also on {Md(ep.Machine)}: {Cores(un.Cores)} cores busy outside any tman run.");
-        lines.Add("Cancel the run, or leave it to finish.");
+        lines.Add(ep.Pid is null
+            ? "Kill it now, or let it finish."
+            : $"Kill it now, let it finish, or raise its booking by what it uses over ({RaiseTo(ep).Cores} cores{(RaiseTo(ep).MemMb is { } rm ? $", {Mem(rm)}" : "")}) so the queue stops admitting work into room it does not have.");
         return string.Join("\n\n", lines);
     }
+
+    private static string SevereText(string? why) => why switch
+    {
+        "oom-risk" => "its memory risks running the machine out (twice its booking and a quarter of the machine or more)",
+        "starving" => "it holds half the machine's cores or more while other runs wait",
+        _ => "it is hurting the machine",
+    };
 
     internal static string MachineNote(Episode ep, DateTimeOffset now) =>
         $"**{Md(ep.Machine)}** has had **{Cores(ep.Measured)} cores** busy outside any tman run for {Minutes(ep, now)} "
@@ -520,9 +826,11 @@ internal sealed class FleetOveruse : IDisposable
     /// <summary>How long it has been over: the sustain window before the episode began, and the episode since.</summary>
     private static string Minutes(Episode ep, DateTimeOffset now) => MinutesOf(OveruseRule.SustainFor + (now - ep.Since));
     private static string MinutesOf(TimeSpan t) => $"{Math.Max(1, (int)Math.Round(t.TotalMinutes))} min";
-    private static string Ago(Episode ep, DateTimeOffset now) => ep.ToldAt is { } t ? MinutesOf(now - t) + " ago" : "earlier";
+    private static string Ago(DateTimeOffset? at, DateTimeOffset now) => at is { } t ? MinutesOf(now - t) + " ago" : "earlier";
 
     internal static string Cores(double c) => c.ToString("0.#", CultureInfo.InvariantCulture);
+    internal static string Mem(long? mb) => mb is not { } m ? "?" : m >= 1024
+        ? (m / 1024.0).ToString("0.#", CultureInfo.InvariantCulture) + "G" : m.ToString(CultureInfo.InvariantCulture) + "M";
 
     private static string Md(string? s)
     {
@@ -537,15 +845,23 @@ internal sealed class FleetOveruse : IDisposable
         {
             state,
             stage = ep.Stage,
+            incident = ep.Incident,
             machine = ep.Machine,
             runId = ep.RunId,
             name = ep.Name,
             booked = ep.RunId is null ? (double?)null : ep.Booked,
             measured = ep.Measured,
             threshold = ep.Threshold,
+            bookedMemMb = ep.BookedMemMb,
+            memMb = ep.MemMb,
+            reasons = ep.Reasons,
+            severe = ep.Severe,
             since = ep.Since.ToUnixTimeMilliseconds(),
             owner = ep.Owner,
+            ownerAddress = ep.OwnerAddress,
             ownerHow = ep.OwnerHow,
+            reply = ep.Reply?.Action,
+            escalated = ep.Escalated,
             questionId = ep.QuestionId,
             detail = extra,
         });
@@ -558,7 +874,9 @@ internal sealed class FleetOveruse : IDisposable
         {
             if (_episodes.Count == 0) return snap;
             marks = _episodes.Values.Where(e => e.RunId is not null).ToDictionary(
-                e => e.Key, e => new FleetOveruseWire(e.Since.ToUnixTimeMilliseconds(), e.Booked, e.Measured, e.Stage, e.Owner),
+                e => e.Key, e => new FleetOveruseWire(e.Since.ToUnixTimeMilliseconds(), e.Booked, e.Measured, e.Stage, e.Owner,
+                    e.Incident, e.Reasons, e.BookedMemMb, e.MemMb, e.Severe, e.Reply?.Action, e.Reply?.Note, e.Escalated,
+                    e.RemoteOwner is null ? null : e.OwnerAddress),
                 StringComparer.OrdinalIgnoreCase);
         }
         if (marks.Count == 0) return snap;

@@ -219,6 +219,28 @@ func fleetMCPTools() []mcpTool {
 				})
 			},
 		},
+		{
+			Name: "fleet_overuse_reply",
+			Description: "Answer BeagleTerm's message that a run you started uses more cores or memory than it booked. " +
+				"incident is the id in the message. action: killed (you ended it), finishing (let it end), fixed-future " +
+				"(future runs book what they need), restarting (killed and re-run fixed), needs-user (the user should decide). " +
+				"needs-user asks the user now; the others stand the question down unless the run is starving the machine.",
+			InputSchema: noHost(map[string]map[string]any{
+				"incident": str("The incident id from the message (ov-...)."),
+				"action":   {"type": "string", "enum": overuseActions, "description": "What you did or decided."},
+				"note":     str("One line for the user: why, or what you changed."),
+			}, "incident", "action"),
+			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				return own(s, func(c *Client) (string, error) {
+					p := map[string]any{"incident": strArg(a, "incident"), "action": strArg(a, "action")}
+					if n := strArg(a, "note"); n != "" {
+						p["note"] = n
+					}
+					r, err := c.Call("fleet.overuseReply", p)
+					return string(r), err
+				})
+			},
+		},
 	}
 }
 

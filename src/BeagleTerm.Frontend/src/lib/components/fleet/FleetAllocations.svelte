@@ -10,7 +10,7 @@
    */
   import type { FleetAllocation } from '$lib/types/fleet';
   import {
-    ageText, allocationActions, allocationAgent, allocationChips, allocationOrigin, allocationOriginTitle, allocationTitle, coresText, distinct,
+    ageText, allocationActions, allocationAgent, allocationChips, allocationOrigin, allocationOriginTitle, allocationTitle, coresText, distinct, overuseText, overuseTitle,
     filterAllocations, memText, sortAllocations, type AllocationSortKey
   } from '$lib/utils/fleet-view';
 
@@ -144,8 +144,8 @@
               {#if a.hold}<span class="chip">hold</span>{/if}
               {#if a.service}<span class="chip">service</span>{/if}
               {#if a.overuse}
-                <span class="chip warn" data-testid="fleet-overuse"
-                  title="Using {coresText(a.overuse.measured)} cores against {coresText(a.overuse.booked)} booked ({a.overuse.stage})">over booking: {coresText(a.overuse.measured)}/{coresText(a.overuse.booked)}c</span>
+                <span class="chip warn" class:severe={a.overuse.severe} data-testid="fleet-overuse" data-stage={a.overuse.stage}
+                  data-incident={a.overuse.incident} title={overuseTitle(a)}>over booking: {overuseText(a)}</span>
               {/if}
               {#each allocationChips(a) as [k, v] (k)}
                 <span class="chip" title="{k}={v}">{k}={v}</span>
@@ -298,6 +298,10 @@
   .chip.warn {
     color: var(--tx-warn);
     border-color: var(--st-stalled);
+  }
+
+  .chip.warn.severe {
+    color: var(--tx-error);
   }
 
   .origin {

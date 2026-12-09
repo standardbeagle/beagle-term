@@ -284,6 +284,52 @@ export function allocationAgent(a: FleetAllocation): string {
   return a.agentLabel || a.labels?.agent || a.owner?.name || '';
 }
 
+const OVERUSE_STAGE: Record<string, string> = {
+  started: 'over booking',
+  told: 'agent notified',
+  replied: 'agent replied',
+  asked: 'asked you',
+  left: 'left to finish',
+  raised: 'booking raised',
+  cancelling: 'cancelling',
+};
+
+const OVERUSE_ESCALATED: Record<string, string> = {
+  'no-agent': 'no agent could be told',
+  'needs-user': 'its agent asked for you',
+  'no-reply': 'its agent did not answer',
+  'not-killed': 'its agent said it killed it, but it still runs',
+  starving: 'it is starving the machine',
+  'oom-risk': 'its memory risks an OOM',
+};
+
+/**
+ * The over-use marker's text: what it uses against what it booked, then where the incident is —
+ * "7/2c · agent notified", "7/2c 5.4 GB/1.0 GB · agent replied: finishing", "… · asked you". '' when not over.
+ */
+export function overuseText(a: FleetAllocation): string {
+  const o = a.overuse;
+  if (!o) return '';
+  const parts = [`${coresText(o.measured)}/${coresText(o.booked)}c`];
+  if (o.reasons?.includes('memory') && o.memMb !== undefined) parts.push(`${memText(o.memMb)}/${memText(o.bookedMemMb)}`);
+  const stage = OVERUSE_STAGE[o.stage] ?? o.stage;
+  return `${parts.join(' ')} · ${o.stage === 'replied' && o.reply ? `${stage}: ${o.reply}` : stage}`;
+}
+
+/** The marker's tooltip: the incident, its agent's answer and why it reached the user. */
+export function overuseTitle(a: FleetAllocation): string {
+  const o = a.overuse;
+  if (!o) return '';
+  const lines = [`Using ${coresText(o.measured)} cores against ${coresText(o.booked)} booked`];
+  if (o.memMb !== undefined) lines[0] += `, ${memText(o.memMb)} against ${memText(o.bookedMemMb) || 'none'} booked`;
+  if (o.incident) lines.push(`incident ${o.incident}`);
+  if (o.severe) lines.push('severe');
+  if (o.ownerAddress ?? o.owner) lines.push(`agent ${o.ownerAddress ?? o.owner}${o.reply ? ` answered ${o.reply}` : ''}`);
+  if (o.replyNote) lines.push(`"${o.replyNote}"`);
+  if (o.escalated) lines.push(`asked you: ${OVERUSE_ESCALATED[o.escalated] ?? o.escalated}`);
+  return lines.join('\n');
+}
+
 /**
  * "started by <project> · <agent> %N" for a run the daemon traced; "started by <terminal> on <host>" when it knows
  * only the terminal; "origin unknown" when it looked and found nothing; '' before it has looked.

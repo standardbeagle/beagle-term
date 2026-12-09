@@ -370,6 +370,39 @@ func (f *fleetCLI) cancel(args []string) int {
 	return 0
 }
 
+// overuseActions are the answers the daemon accepts (FleetOveruse.Actions); it is the judge, this only spares a round trip.
+var overuseActions = []string{"killed", "finishing", "fixed-future", "restarting", "needs-user"}
+
+func (f *fleetCLI) overuse(args []string) int {
+	if len(args) < 2 || args[0] != "reply" || strings.HasPrefix(args[1], "-") {
+		return f.fail("usage: beaglectl fleet overuse reply <incident> --action %s [--note text]", strings.Join(overuseActions, "|"))
+	}
+	incident, rest := args[1], args[2:]
+	action := flagValue(rest, "--action")
+	if !contains(overuseActions, action) {
+		return f.fail("--action must be one of %s", strings.Join(overuseActions, ", "))
+	}
+	p := map[string]any{"incident": incident, "action": action}
+	if note := flagValue(rest, "--note"); note != "" {
+		p["note"] = note
+	}
+	raw, err := f.c.Call("fleet.overuseReply", p)
+	if err != nil {
+		return f.failRPC("overuse reply", err)
+	}
+	var r struct {
+		Stage string `json:"stage"`
+		Open  bool   `json:"open"`
+	}
+	_ = json.Unmarshal(raw, &r)
+	if !r.Open {
+		fmt.Fprintf(f.out, "%s: recorded %s (the incident had already ended)\n", incident, action)
+		return 0
+	}
+	fmt.Fprintf(f.out, "%s: recorded %s (%s)\n", incident, action, r.Stage)
+	return 0
+}
+
 // ---- Claude Code subagent hooks (opt-in: BEAGLE_FLEET_SUBAGENTS=1) -------------------------------
 //
 // PreToolUse on Agent|Task reserves a subagent slot for the terminal the agent runs in, waiting for

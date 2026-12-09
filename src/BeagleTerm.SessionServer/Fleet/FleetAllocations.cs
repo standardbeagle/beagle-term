@@ -114,6 +114,12 @@ internal sealed partial class FleetAllocations : IDisposable
 
     private IDisposable? _provenance;
 
+    /// <summary>Core's provenance, once <see cref="StartProvenance"/> has run: the over-use check traces a run's agent with it.</summary>
+    internal Provenance.ProvenanceRpcHandler? ProvenanceHandler { get; private set; }
+
+    /// <summary>The over-use check, on the aggregating daemon once started (its agents' replies go to it).</summary>
+    internal FleetOveruse? Overuse => _overuse;
+
     /// <summary>
     /// Registers the inventory's machines and tman runs with core's provenance (<see cref="FleetProvenanceSource"/>),
     /// and on the aggregating daemon marks every run with where it came from (<see cref="FleetOrigins"/>).
@@ -122,6 +128,7 @@ internal sealed partial class FleetAllocations : IDisposable
     {
         if (_provenance is not null) return;
         _provenance = provenance.RegisterSource(new FleetProvenanceSource(this));
+        ProvenanceHandler = provenance;
         if (!Aggregates) return;
         // relayed: the source reads every machine this daemon polls, so a run it cannot find is not the window's to find.
         var origins = new FleetOrigins(async (machine, id, ct) =>
