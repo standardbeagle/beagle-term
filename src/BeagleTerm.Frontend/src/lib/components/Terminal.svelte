@@ -1042,7 +1042,9 @@ import type { Execution } from '$lib/types';
     return out;
   });
   /** The layout as drawn: unpinned splits sized from focus and states. */
-  const drawnLayout = $derived(autoSizeLayout(paneLayout, { focus: foregroundId, states: paneStates, area: paneArea }));
+  /** Pages: a glance parks a page and shows only its address, so they keep a live size (pane-sizing). */
+  const livePanes = $derived(new Set(paneIds.filter((id) => isBrowser(id))));
+  const drawnLayout = $derived(autoSizeLayout(paneLayout, { focus: foregroundId, states: paneStates, area: paneArea, live: livePanes }));
   const paneBoxes = $derived(new Map(rects(drawnLayout).map((r) => [r.id, r])));
   const paneHandles = $derived(handles(drawnLayout));
   /** Live xterm, the daemon's screen as text, or a strip — by the size each pane is drawn at. */
