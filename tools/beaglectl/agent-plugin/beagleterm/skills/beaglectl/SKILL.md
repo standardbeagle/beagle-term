@@ -74,7 +74,10 @@ panes; and custom events (`beaglectl events emit`). See the beagleterm-operation
     beaglectl notice post --title "Which database?" --option pg=Postgres --option sqlite=SQLite --recommend pg
 
 Status updates, finished reports, direct answers, questions and anything the user must act on go to
-the project's notice queue in the window (MCP: notice_post, notice_wait, notice_list). The same
+the project's notice queue in the window (MCP: notice_post, notice_wait, notice_list). When an update
+needs a decision, post the decision as the question: `--option` for one (recommended first), an
+interview (`beaglectl interview ask`, one card per decision) for several - never a "Decide" list in a
+body. The same
 `--key` updates a notice in place; `--html report.html` posts a full page; `--option` makes it a
 question the user answers in place, read back with `beaglectl notice wait <id>`. See the
 beagleterm-notices skill.

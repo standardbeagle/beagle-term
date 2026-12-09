@@ -238,6 +238,58 @@ public sealed class PostTests : IDisposable
     }
 
     [Fact]
+    public async Task An_action_that_asks_without_options_is_told_the_better_shapes_and_only_it_is()
+    {
+        var rig = NewRig();
+        var repo = Repo("app");
+        // n-ee7229dc304f43af's shape: three decisions in a body, nothing to choose.
+        var posted = Result(await CallAsync(rig, rig.Agent, "notice.post", new
+        {
+            cwd = repo, kind = "action", title = "Fix is on a branch: merge and deploy?",
+            body = "**Decide**\n1. Merge and deploy?\n2. Add UnsetEnvironment?\n3. Add a /tmp sweep?",
+        }));
+        var hint = posted.GetProperty("hint").GetString()!;
+        Assert.Contains("interview_ask", hint);
+        Assert.Contains("question.options", hint);
+        Assert.True(posted.GetProperty("notice").GetProperty("replyable").GetBoolean());
+        Assert.True(posted.GetProperty("notice").GetProperty("answerable").GetBoolean());
+
+        // A question, an action with buttons and an update are already the right shape: no hint.
+        Assert.False(Result(await CallAsync(rig, rig.Agent, "notice.post", Question(repo))).TryGetProperty("hint", out _));
+        Assert.False(Result(await CallAsync(rig, rig.Agent, "notice.post", new
+        {
+            cwd = repo, kind = "action", title = "Sign in", actions = new[] { new { id = "done", label = "Done", effect = "event" } },
+        })).TryGetProperty("hint", out _));
+        Assert.False(Result(await CallAsync(rig, rig.Agent, "notice.post", new { cwd = repo, title = "Gate green" })).TryGetProperty("hint", out _));
+    }
+
+    [Fact]
+    public async Task A_reply_to_an_action_without_options_reaches_the_posters_wait_and_its_mailbox_once()
+    {
+        var rig = NewRig();
+        var id = Result(await CallAsync(rig, rig.Agent, "notice.post", new { cwd = Repo("app"), kind = "action", title = "Merge and deploy the fix?" }))
+            .GetProperty("notice").GetProperty("id").GetString()!;
+        var waiter = NewPeer(token: rig.Agent.Token);
+        var wait = CallAsync(rig, waiter, "notice.waitAction", new { id, timeoutMs = 60_000 });
+
+        var reply = Result(await CallAsync(rig, rig.Window, "notice.answer", new { id, text = "yes, deploy after the gate" }));
+        Assert.Equal("mailbox", reply.GetProperty("via").GetString());
+
+        var got = Result(await wait.WaitAsync(Bound));
+        Assert.Equal("answer", got.GetProperty("actionId").GetString());
+        Assert.Equal("yes, deploy after the gate", got.GetProperty("answer").GetProperty("text").GetString());
+        var (pid, text) = Assert.Single(rig.Mail);
+        Assert.Equal(Agent, pid);
+        Assert.Contains("yes, deploy after the gate", text);
+        // The wait took the queued answer: the poster hears it once there.
+        Assert.Equal(0, rig.Surfaces.EventCount(Agent));
+        var stored = rig.Handler.Store.Get(id)!;
+        Assert.Equal(Post.Answered, stored.State);
+        Assert.Equal(InboxRule.Answered, stored.Resolved!.Reason);
+        Assert.False(PostAsks.TakesAnswer(stored));
+    }
+
+    [Fact]
     public async Task An_answer_for_a_terminal_that_has_ended_is_refused_not_lost()
     {
         var alive = true;

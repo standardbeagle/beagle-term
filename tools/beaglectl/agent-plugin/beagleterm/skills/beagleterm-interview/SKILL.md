@@ -1,6 +1,6 @@
 ---
 name: beagleterm-interview
-description: Interview the user in a page beside your BeagleTerm terminal - rounds of questions with your recommendation on each, shown as option cards, side-by-side mockups, sliders and rankings, with the answers coming straight back to you (no copy and paste, from any WSL/SSH host) - then a summary they confirm or correct, with the interview_ask, interview_summary and interview_done MCP tools or beaglectl interview. Use when a task has open decisions only the user can make, before writing a plan or spec, when choosing between designs or UI variants, or when the user says grill me, interview me or ask me questions.
+description: Interview the user in a page beside your BeagleTerm terminal - rounds of questions with your recommendation on each, shown as option cards, side-by-side mockups, sliders and rankings, with the answers coming straight back to you (no copy and paste, from any WSL/SSH host) - then a summary they confirm or correct, with the interview_ask, interview_summary and interview_done MCP tools or beaglectl interview. Use when a status update or report needs the user to decide anything (several decisions - one card each), when a task has open decisions only the user can make, before writing a plan or spec, when choosing between designs or UI variants, or when the user says grill me, interview me or ask me questions.
 ---
 
 # Interview the user
@@ -36,6 +36,26 @@ from a WSL or SSH host as locally, because the page travels through BeagleTerm, 
 - **End on a summary.** When the frontier is empty, `interview_summary` lists what you understood,
   one editable line each, tagged with where it came from (`file:docs/x.md`, `git:`, `answer`,
   `guess`). Act only on `confirmed`. Then `interview_done` with what you are doing next.
+
+## An update that needs decisions is a round
+
+When the news you are about to post needs the user to decide two or more things, do not write them
+into a notice body as a "Decide" list - ask them as one round, one card per decision, and post the
+findings separately as a plain update (beagleterm-notices). A yes/no decision is a `confirm` card:
+the title is the question (under ~80 characters), `recommended` is the answer you would give, and
+`why` is one line on what it buys or costs.
+
+    interview_ask {title: "fleet-run placement", intro: "The placement fix is on fix/placement, gate green.",
+      questions: [
+        {id: "deploy", kind: "confirm", title: "Merge and deploy the fleet-run placement fix?",
+         recommended: "yes", why: "Runs land on the runner they booked, and the gate is green."},
+        {id: "unset", kind: "confirm", title: "Add UnsetEnvironment=TMAN_LABELS to the worktrack unit?",
+         recommended: "yes", why: "The unit leaked its labels into every run it started; this stops it at the source."},
+        {id: "sweep", kind: "confirm", title: "Add a self-pruning /tmp sweep on the runners?",
+         recommended: "no", why: "Nice to have: nothing has failed on space yet, and a sweep is one more unit to own."}]}
+
+Not: one card titled "Placement fixed on a branch: merge and deploy? The leak was the worktrack unit"
+with forty lines of bold headings and a numbered list the user must answer by typing "yes, yes, no".
 
 ## The tools
 

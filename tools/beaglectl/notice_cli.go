@@ -578,9 +578,15 @@ func runNotice(c caller, sub string, args []string, asJSON bool, env noticeEnv, 
 			Notice struct {
 				ID string `json:"id"`
 			} `json:"notice"`
+			Hint string `json:"hint"`
 		}
 		_ = json.Unmarshal(raw, &reply)
 		fmt.Fprintln(out, reply.Notice.ID)
+		// The daemon's note on the post's shape (an action that asks with no options) goes to stderr, so a
+		// script reading the id from stdout is unaffected.
+		if reply.Hint != "" {
+			fmt.Fprintln(errOut, "hint: "+reply.Hint)
+		}
 		return 0
 
 	case "list", "ls":
