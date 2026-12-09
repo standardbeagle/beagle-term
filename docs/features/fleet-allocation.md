@@ -294,47 +294,78 @@ answers to it), its notes through `MessageRpcHandler.SendFromDaemonAsync` (the s
 parameter), its event type through `[DaemonEventType]` (`EventTypes.Catalog`), and its Inbox item
 through `review-homes.ts`, where the Fleet store registers the panel as the home of its questions.
 
-**Detection** (`OveruseRule`). Every running tman run except holds, reservations, the `agents` queue
-and agent/subagent kinds is measured on every poll of its machine. The measure is the run's MEAN
-cores over the interval since the previous poll — tman's `cpuSeconds` delta over the elapsed time —
-because `currentCores` is a single 1-second sample a compile burst can spike; `currentCores` is used
-only for a run's first reading. The threshold is `max(booked × 1.5, booked + 1, 1.5)` (1.5 tolerates
-a capped tool's overshoot, +1 keeps a 1-core booking from tripping at 1.6, the floor is what a run
-booked at 0 is held to). An episode starts when every reading has been over for at least 3 minutes
-across at least 2 polls, and ends after 2 readings in a row at or under, or when tman stops listing
-the run (an unreachable machine ends nothing). One episode per offence; it re-arms once it ends.
-A machine with a run over the threshold is polled at the full remote rate (15s) while it is suspect,
-even when nobody looks at the fleet (the idle rate is 5 minutes).
+**Detection** (`OveruseRule`, the one policy class). Every running tman run except holds, reservations,
+the `agents` queue and agent/subagent kinds is measured on every poll of its machine. The cores measure is
+the run's MEAN cores over the interval since the previous poll — tman's `cpuSeconds` delta over the elapsed
+time — because `currentCores` is a single 1-second sample a compile burst can spike; `currentCores` is used
+only for a run's first reading. Memory is tman's `currentMemMb`. A reading is over when EITHER
 
-**Owner** (`FleetOveruse.ResolveOwner`), a terminal of this daemon: the run's `btproc` label
-(fleet-run stamps the starting terminal's `BEAGLE_PROCESS_ID`), else the snapshot's owner (a
-launcher-wrapped run, `btop`), else the one agent terminal with the run's Claude session (`session`
-label, else tman's `agentSession`), else the one agent terminal named by its `agent` / `parent` label.
-Ambiguous is none. A `btproc` terminal may also `fleet.cancel` that run itself.
+- cores > `max(booked × 1.5, booked + 2)` — both margins, so a 1-core booking is not flagged under 3 cores,
+  a 2-core one under 4, an 8-core one under 12 (and a run booked at 0 is held to 2); or
+- memory > `max(bookedMem × 1.25, bookedMem + 512 MB)` — only when it booked memory.
 
-**Telling the agent** — as user input, from "BeagleTerm fleet" (`MessageRpcHandler.SendFromDaemonAsync`,
-no ownership check: the daemon speaks for the user). Idle → the whole note typed as one line. Busy, or
-at a `needs-input` prompt (where Enter would answer whatever is highlighted) → the note in its mailbox
-now, and one typed nudge pointing at the mailbox the first time it is idle. At most one typed line
-per episode. The note names the machine, the run, booked vs measured cores, the cap
-(`$FLEET_RUN_CORES`; `dotnet -m:N`, `DOTNET_PROCESSOR_COUNT`, xunit `maxParallelThreads`, vitest
-`--maxWorkers`, `cargo -j`, `go -p`), `fleet-run --cores M`, and how to cancel.
+An episode (an **incident**, id `ov-<12 hex>`) starts when every reading has been over for at least
+**60 s** across at least 2 polls, and ends after 2 readings in a row under both, or when tman stops listing
+the run (an unreachable machine ends nothing). One incident per offence; it re-arms once it ends. A machine
+with a suspect run is polled at the full remote rate (15s), even when nobody looks at the fleet.
 
-**Asking the user** — 5 minutes after the agent was told and still over, or at once when there is no
-owner (or its terminal went): one question per episode, a daemon-owned markdown surface (consent
-carrier, so no emitter can change or close it) with **Cancel the run** / **Leave it**, listed under
-the Inbox's To review. It is on the owner's terminal, or for an owner-less run on `fleet-overuse`,
-which the Fleet panel shows (the Inbox's Open opens the panel). Cancel runs `tman kill` on that
-machine (and `fleet.cancelled`); Leave or dismiss leaves it. The answer is final for the episode;
-an episode that ends first takes its question down.
+It is **severe** when it hurts the machine now: it holds half the machine's cores or more while other runs
+wait in its queue (`starving`), or its memory is at least twice its booking and a quarter of the machine
+(`oom-risk`).
+
+**Whose run** — the agent first. A terminal of this daemon named by the run (`FleetOveruse.ResolveOwner`:
+its `btproc` label, the snapshot's owner `btop`, the one agent terminal with its Claude `session`, the one
+named by its `agent` / `parent` label; ambiguous is none). Else core's provenance ([provenance.md](provenance.md)):
+the origin the snapshot already carries (`FleetOrigins`), else `provenance.of {host, run}` asked now — which
+finds a terminal on this daemon or on another host the window reaches (by its `origin` label, its process
+ancestry, or back through ssh). That is how a run started with a raw `ssh runner 'tman run …'` still reaches
+the agent that typed it.
+
+**Telling the agent** — from "BeagleTerm fleet". A terminal here: idle → the whole note typed as one line;
+busy or at a `needs-input` prompt → its mailbox now and one typed nudge when it is next idle (at most one
+typed line per incident). A terminal on another host: its mailbox, relayed through the window
+(`MessageRpcHandler.SendFromDaemonToHostAsync`, the same relay as cross-host mail). The note gives the
+incident id, booked against used (cores and/or memory), how long, and the options with exact commands:
+kill it (`tman kill <id>` on the machine, or `beaglectl fleet cancel`); let it finish; fix future runs (cap
+the tool to `$FLEET_RUN_CORES` — `dotnet -m:N`, xunit `maxParallelThreads`, vitest `--maxWorkers`, `cargo -j`,
+`go -p` — or book what it needs, `fleet-run --cores M --mem G`); kill and restart it fixed, which pays when
+most of the run is still ahead (the note says how long it has run). And how to answer:
+
+    beaglectl fleet overuse reply <incident> --action killed|finishing|fixed-future|restarting|needs-user [--note …]
+
+(MCP `fleet_overuse_reply`; RPC `fleet.overuseReply {incident, action, note}`, forwarded through the window
+from another host's daemon). Naming the incident, which only the told agent was sent, is what lets a reply
+through; a reply to an incident that has ended is accepted and changes nothing.
+
+**Asking the user** — only when it merits it (`FleetOveruse.EscalationOf`):
+
+| why (`escalated`) | when |
+|---|---|
+| `no-agent` | nothing traces the run to a terminal BeagleTerm can reach, or the told terminal went / could not be reached |
+| `needs-user` | the agent answered `needs-user` |
+| `no-reply` | no answer 5 minutes after it was told, and still over |
+| `not-killed` | the agent answered `killed`, and 5 minutes later it is still running and over |
+| `starving` / `oom-risk` | severe: asked as soon as the agent has been told, whatever it answers |
+
+`finishing`, `fixed-future` and `restarting` are the agent handling it: the user is not asked (unless severe).
+One question per incident — a daemon-owned markdown surface (consent carrier) under the Inbox's To review, on
+the agent's terminal here, else on `fleet-overuse`, which the Fleet panel shows — with **Kill it now**,
+**Let it finish** and, when the run's process is known, **Raise its booking to N cores / M** (a
+`tman hold --running --pid <run pid> --cores … --mem …` on that machine, labelled `overuse=<incident>`, which
+lasts as long as the run, so the queue stops admitting work into room it does not have). One is marked
+recommended: kill a severe run; let a run finish whose agent said finishing / fixed-future / restarting;
+otherwise raise its booking (kill when its process is unknown). The answer is final for the incident; an
+incident that ends first takes its question down.
 
 **Load nobody booked.** tman's machine-wide `unattributed` cores is measured the same way; large is
 `max(4, 25% of the machine)`. Sustained, it is one note to the user per episode (OK only — there is
 no one to tell and nothing to cancel), and the run question mentions it when large.
 
-**Observable**: a `fleet.overuse` bus event per step ([events.md](events.md)), a `fleet.overuse:` daemon
-log line per start, ask, answer and end, and `overuse {since, booked, measured, stage, owner}` on the
-run in the snapshot, drawn as a chip on its row with `now Nc` beside the peak (`currentCores`).
+**Observable**: a `fleet.overuse` bus event per step (`started`, `told`, `nudged`, `replied`, `asked`,
+`left`, `raised`, `cancelled`, `ended`; [events.md](events.md)), a `fleet.overuse:` daemon log line per
+step, and `overuse {since, booked, measured, stage, owner, incident, reasons, bookedMemMb, memMb, severe,
+reply, replyNote, escalated, ownerAddress}` on the run in the snapshot, drawn as a marker on its row that
+follows the incident: `over booking: 11/1c · agent notified` → `· agent replied: finishing` → `· asked you`.
 
 ## Holds
 

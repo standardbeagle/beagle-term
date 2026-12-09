@@ -41,7 +41,10 @@ internal sealed record FleetAllocationWire(
     string? Group = null, string? Attention = null,
     string? Repo = null,
     // Where the run came from (FleetOrigins, docs/features/provenance.md): the terminal that started it, when known.
-    FleetOriginWire? Origin = null);
+    FleetOriginWire? Origin = null,
+    // The over-use check's inputs too: the run's process (a raised booking is held for its life) and its memory now.
+    [property: System.Text.Json.Serialization.JsonIgnore] int? Pid = null,
+    [property: System.Text.Json.Serialization.JsonIgnore] long? CurrentMemMb = null);
 
 /// <summary>
 /// Where a run or hold came from: how it was traced (<c>label</c> | <c>ancestry</c> | <c>ssh-socket</c> | <c>unknown</c>),
@@ -52,10 +55,15 @@ internal sealed record FleetOriginWire(string Method, string? Host = null, strin
 
 /// <summary>
 /// A run using well over what it booked (<see cref="FleetOveruse"/>): since when, booked vs measured cores,
-/// and how far the episode has gone — <c>told</c> (its agent was messaged), <c>asked</c> (the user was asked),
-/// <c>left</c> (the user chose to leave it), <c>cancelling</c>. <c>owner</c> is the terminal told, if any.
+/// its memory against what it booked when that is over too (<c>reasons</c>: <c>cores</c>, <c>memory</c>), and how far
+/// the incident has gone — <c>told</c> (its agent was messaged), <c>replied</c> (the agent answered: <c>reply</c>),
+/// <c>asked</c> (the user was asked: <c>escalated</c> says why), <c>left</c>, <c>raised</c> (its booking was raised),
+/// <c>cancelling</c>. <c>owner</c> is the terminal told on this daemon; <c>ownerAddress</c> a message address on
+/// another host. <c>incident</c> is what the agent's reply names.
 /// </summary>
-internal sealed record FleetOveruseWire(long Since, double Booked, double Measured, string Stage, string? Owner = null);
+internal sealed record FleetOveruseWire(long Since, double Booked, double Measured, string Stage, string? Owner = null,
+    string? Incident = null, List<string>? Reasons = null, long? BookedMemMb = null, long? MemMb = null, bool Severe = false,
+    string? Reply = null, string? ReplyNote = null, string? Escalated = null, string? OwnerAddress = null);
 
 internal sealed record FleetAgentWire(
     string Id, string Host, string? ProcessId, string Name, string? Tool, string? Activity,
@@ -137,7 +145,7 @@ internal static class FleetAggregator
                     e.Cores, e.MemMb, e.Slots, e.PeakCores, e.PeakMemMb,
                     e.QueuedAt?.ToUnixTimeMilliseconds(), e.AdmittedAt?.ToUnixTimeMilliseconds(), e.Position,
                     e.Hold, e.Service, e.Exclusive, "tman", TmanId: e.Id, Actions: e.State == "exited" ? null : ["cancel"],
-                    CurrentCores: e.CurrentCores, CpuSeconds: e.CpuSeconds, Repo: e.Repo));
+                    CurrentCores: e.CurrentCores, CpuSeconds: e.CpuSeconds, Repo: e.Repo, Pid: e.Pid, CurrentMemMb: e.CurrentMemMb));
             }
         }
 
@@ -271,6 +279,7 @@ internal static class FleetAggregator
         CpuSeconds = fromQueue.CpuSeconds ?? fromLs.CpuSeconds,
         Repo = fromQueue.Repo ?? fromLs.Repo,
         RunnerPid = fromQueue.RunnerPid ?? fromLs.RunnerPid,
+        CurrentMemMb = fromQueue.CurrentMemMb ?? fromLs.CurrentMemMb,
         QueuedAt = fromQueue.QueuedAt ?? fromLs.QueuedAt,
         AdmittedAt = fromQueue.AdmittedAt ?? fromLs.AdmittedAt,
         Labels = fromQueue.Labels.Count > 0 ? fromQueue.Labels : fromLs.Labels,

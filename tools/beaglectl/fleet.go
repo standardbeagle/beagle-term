@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-const fleetUsage = `Usage: beaglectl fleet <lease|renew|release|status|resources|top|stats|reserve|unreserve|cancel> ...
+const fleetUsage = `Usage: beaglectl fleet <lease|renew|release|status|resources|top|stats|reserve|unreserve|cancel|overuse> ...
 
 Take turns on shared machines (the Windows E2E boxes, a mac, ...). The lease table lives in the
 session server beside the BeagleTerm window; from a WSL/SSH terminal the request goes through the
@@ -49,6 +49,10 @@ Allocation - what every machine's tman runs, and the holds BeagleTerm takes for 
   beaglectl fleet unreserve [allocation-id]       End this terminal's reservations (or one)
   beaglectl fleet cancel <allocation-id> [--machine m]
       End an allocation this terminal (or its agent session) owns: a hold, a tman run, a lease.
+  beaglectl fleet overuse reply <incident> --action killed|finishing|fixed-future|restarting|needs-user [--note text]
+      Answer BeagleTerm's message that a run you started uses more than it booked (the incident id is in
+      the message). needs-user puts it to the user now; any other answer stands the question down unless
+      the run is starving the machine. With no answer in 5 minutes while it stays over, the user is asked.
   beaglectl fleet hook pre-agent|subagent-stop    Claude Code hooks (the beagleterm plugin's); they act
       only when BEAGLE_FLEET_SUBAGENTS=1 and never block the agent`
 
@@ -186,6 +190,8 @@ func (f *fleetCLI) run(args []string) int {
 		return f.unreserve(rest)
 	case "cancel":
 		return f.cancel(rest)
+	case "overuse":
+		return f.overuse(rest)
 	default:
 		fmt.Fprintf(f.errOut, "beaglectl: fleet: unknown command %q\n%s\n", sub, fleetUsage)
 		return 1

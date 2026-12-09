@@ -13,12 +13,13 @@ internal sealed partial class DaemonDesktopBackend
     /// <summary>The methods a remote daemon may have this window perform; nothing else is relayed.</summary>
     private static readonly HashSet<string> FleetForwardable =
         ["fleet.lease", "fleet.renew", "fleet.release", "fleet.status", "fleet.resources", "fleet.addResource", "fleet.removeResource",
-         "fleet.allocation", "fleet.reserve", "fleet.unreserve", "fleet.cancel", "fleet.stats"];
+         "fleet.allocation", "fleet.reserve", "fleet.unreserve", "fleet.cancel", "fleet.stats",
+         "fleet.overuseReply"];
 
     /// <summary>The reasons a forward answer may carry back; the daemon's own fixed set, nothing else.</summary>
     private static readonly HashSet<string> FleetReasons =
         ["bad-request", "no-identity", "unknown", "busy", "not-found", "not-yours", "in-use", "invalid", "not-saved", "unreachable", "failed",
-         "force-required", "no-tman", "not-here", "refused", "cancelled"];
+         "force-required", "no-tman", "not-here", "refused", "cancelled", "no-incident"];
 
     internal const string FleetSubscriptionId = "window-fleet";
     private static readonly TimeSpan FleetDebounce = TimeSpan.FromMilliseconds(150);

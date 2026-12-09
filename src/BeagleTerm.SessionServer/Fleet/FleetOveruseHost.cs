@@ -59,4 +59,42 @@ internal sealed class FleetOveruseHost(
 
     public void Emit(string type, string? processId, object data) =>
         bus?.Emit(type, processId is null ? EventSubject.None : new EventSubject(processId), data);
+
+    /// <summary>How long a trace may take: the run's host is read over ssh, and an ssh hop asks every host through the window.</summary>
+    internal static readonly TimeSpan TraceTimeout = TimeSpan.FromSeconds(60);
+
+    public async Task<OveruseTrace?> TraceAsync(string machine, string runId, CancellationToken ct)
+    {
+        if (allocations.ProvenanceHandler is not { } provenance) return null;
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        cts.CancelAfter(TraceTimeout);
+        BeagleTerm.SessionServer.Provenance.ProvenanceAnswer? answer;
+        try { answer = (await provenance.OfAsync(machine, null, runId, relayed: true, cts.Token).ConfigureAwait(false)).Answer; }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return null; }
+        if (answer?.Terminal is not { } t) return null;
+        var how = "provenance:" + answer.Method;
+        var name = t.Name ?? t.Agent;
+        if (processes.TryGetLiveProcess(t.ProcessId, out _)) return new OveruseTrace(true, t.ProcessId, null, name, how);
+        return t.HostKey is { } hk ? new OveruseTrace(false, t.ProcessId, hk, name, how) : null;
+    }
+
+    public Task<bool> SendRemoteAsync(string hostKey, string processId, string text, CancellationToken ct) =>
+        messages.SendFromDaemonToHostAsync(hostKey, processId, FleetOveruse.SenderName, text, ct);
+
+    public async Task<bool> RaiseBookingAsync(string machine, string? queue, int pid, double cores, long memMb, string incident, CancellationToken ct)
+    {
+        if (allocations.Poller(machine) is not { } poller || pid <= 0 || cores <= 0) return false;
+        var args = new List<string>
+        {
+            "hold", "--wait", "--running", "--pid", pid.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            "--cores", ((int)Math.Ceiling(cores)).ToString(System.Globalization.CultureInfo.InvariantCulture),
+            "--label", "overuse=" + incident, "--label", "kind=other",
+        };
+        if (memMb > 0) args.AddRange(["--mem", memMb.ToString(System.Globalization.CultureInfo.InvariantCulture)]);
+        if (queue is { Length: > 0 } q && TmanExec.IsPlainWord(q)) args.AddRange(["--queue", q]);
+        var result = await TmanExec.RunAsync(poller.Transport, args, FleetMachinePoller.CallTimeout, ct).ConfigureAwait(false);
+        if (result.Verdict(poller.Transport.ViaSsh) != "ok" || result.ExitCode != 0) return false;
+        poller.Wake();
+        return true;
+    }
 }
