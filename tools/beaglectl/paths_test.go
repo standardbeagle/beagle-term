@@ -136,11 +136,7 @@ func TestDiscoverDaemonFindsAShortenedDiscoveryFile(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("os.TempDir reads TMP/TEMP there; the rule itself is covered by the shared vectors")
 	}
-	base, err := os.MkdirTemp("", "bt")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(base) })
+	base := shortTempDir(t)
 	// 65 bytes: <tmp>/beagle-term-beagle/local-server.sock no longer fits, <tmp>/bt-xxxxxxxx/<digest>.sock does.
 	tmp := filepath.Join(base, strings.Repeat("t", 65-len(base)-1))
 	if len(tmp) != 65 {

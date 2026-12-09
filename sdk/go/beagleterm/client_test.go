@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -61,7 +62,19 @@ func (mc *mockClient) writeJSON(v any) {
 func newMockServer(t *testing.T, authKey string) *mockServer {
 	t.Helper()
 
-	socketPath := filepath.Join(t.TempDir(), "test.sock")
+	// Not t.TempDir(): under a task runner's nested TMPDIR that path, with the test's name in it, is
+	// past sun_path's 108 bytes and the bind fails with "bind: invalid argument". /tmp when TMPDIR
+	// is long (as SocketPathBuilder's short-folder fallback does); TMPDIR otherwise and on Windows.
+	root := os.TempDir()
+	if len(root) > 40 && runtime.GOOS != "windows" {
+		root = "/tmp"
+	}
+	dir, err := os.MkdirTemp(root, "bt")
+	if err != nil {
+		t.Fatalf("temp dir: %v", err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	socketPath := filepath.Join(dir, "test.sock")
 
 	listener, err := net.Listen("unix", socketPath)
 	if err != nil {
