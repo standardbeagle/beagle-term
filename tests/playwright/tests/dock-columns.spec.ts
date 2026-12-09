@@ -127,11 +127,14 @@ test.describe('Dock columns', () => {
     await expect(cardsIn(page, 1)).toHaveCount(2, { timeout: 15_000 });
     const ids = await cardsIn(page, 1).evaluateAll((els) => els.map((e) => e.getAttribute('data-process-id')));
     expect(ids.sort()).toEqual([first, second].sort());
+    // For review: the window with a preview column and a compact one.
+    await page.screenshot({ path: test.info().outputPath('dock-columns-window.png') });
 
     // A column's type changes in place: its cards become previews.
     await column(page, 1).getByTestId('dock-column-menu').click();
     await page.getByTestId('dock-column-type-preview').click();
     await expect(column(page, 1)).toHaveAttribute('data-column-type', 'preview');
     await expect(cardsIn(page, 1).first()).toHaveAttribute('data-view', 'preview');
+    await page.screenshot({ path: test.info().outputPath('dock-columns-two-previews.png') });
   });
 });
