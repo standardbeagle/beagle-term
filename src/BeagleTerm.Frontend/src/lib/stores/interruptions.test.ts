@@ -617,6 +617,20 @@ describe('a host whose daemon was upgraded live', () => {
     expect(interruptions.interruptions.length).toBe(before);
   });
 
+  it('an automatic upgrade that cut nothing off (quiet) posts nothing: the badge status is all it says', () => {
+    const toast = vi.mocked(notificationStore.showToast);
+    const record = vi.mocked(notificationStore.record);
+    toast.mockClear();
+    record.mockClear();
+    const before = interruptions.interruptions.length;
+
+    emit('connection:daemonUpgraded', { connectionKey: 'me@quiethost:22', daemonInstanceId: 'q-1', quiet: true });
+
+    expect(toast).not.toHaveBeenCalled();
+    expect(record).not.toHaveBeenCalled();
+    expect(interruptions.interruptions.length).toBe(before);
+  });
+
   it('a second upgrade of the same host is said again', () => {
     const toast = vi.mocked(notificationStore.showToast);
     toast.mockClear();

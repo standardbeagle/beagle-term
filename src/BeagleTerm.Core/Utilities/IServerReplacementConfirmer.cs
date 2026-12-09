@@ -38,6 +38,15 @@ public interface IServerReplacementConfirmer
         => await ConfirmReplaceAsync(connectionKey, context, ct).ConfigureAwait(false)
             ? ServerReplacementAnswer.Approved
             : ServerReplacementAnswer.Declined;
+
+    /// <summary>
+    /// Whether a connect that finds a SERVING session server on an older build may skip the question and attach first,
+    /// leaving its manager to upgrade it live when the daemon's preview says nothing would be cut off
+    /// (<see cref="LiveUpgradePolicy"/>), and to ask — this confirmer, with <see cref="ServerReplacementQuestion.UpgradeImpact"/>
+    /// — when something would. True only for a confirmer that can put that question to a person (the GUI's); every
+    /// other one keeps its historical answer: a headless auto-approve replaces in the connect, a refusal keeps the server.
+    /// </summary>
+    bool AutoUpgradesLive => false;
 }
 
 /// <summary>
@@ -55,8 +64,13 @@ public interface IServerReplacementConfirmer
 /// text and checked numbers (<c>StagedDeploy.Report.UserPhrase</c>), never host output. The
 /// previous server is running; replacing it later retries the upgrade.
 /// </param>
+/// <param name="LiveUpgradeRefused">
+/// The upgrade was to be live only (nothing may be cut off) and the daemon refused the handover at swap time, so the
+/// install was put back and the server kept SERVING rather than restarted. The window asks before restarting it.
+/// </param>
 public sealed record OlderServerNotice(
-    string? LocalVersion, string? RemoteVersion, ServerReplacementAnswer Answer, string? UpgradeFailure = null);
+    string? LocalVersion, string? RemoteVersion, ServerReplacementAnswer Answer, string? UpgradeFailure = null,
+    bool LiveUpgradeRefused = false);
 
 /// <summary>Who decided a replace-the-server question, and what.</summary>
 public enum ServerReplacementAnswer
@@ -86,6 +100,14 @@ public enum ServerReplacementAnswer
     /// user can still cancel, and proceeds after its grace. A connect never ends a serving daemon's work unannounced.
     /// </summary>
     ReplaceAfterWarning = 4,
+
+    /// <summary>
+    /// Nobody was asked: the confirmer upgrades live automatically (<see cref="IServerReplacementConfirmer.AutoUpgradesLive"/>).
+    /// The connect attaches to the running server; its manager then reads the daemon's upgrade preview and upgrades
+    /// live, silently, when nothing would be cut off — and asks (<see cref="ServerReplacementQuestion.UpgradeImpact"/>)
+    /// when something would.
+    /// </summary>
+    UpgradeLiveIfNoImpact = 5,
 }
 
 /// <summary>
@@ -116,6 +138,14 @@ public enum ServerReplacementQuestion
     /// working daemon gets killed for a transport fault.</para>
     /// </summary>
     UnreachableRelay = 2,
+
+    /// <summary>
+    /// "Upgrading this server would cut off what is listed — upgrade now, or later?" Asked after the connect attached,
+    /// with the daemon's own account of what would restart (<see cref="ServerReplacementContext.Impact"/>): an upgrade
+    /// that would cut nothing off is never asked about. Also asked, with <see cref="ServerReplacementContext.Detail"/>,
+    /// when a live-only upgrade was refused at swap time and the server was kept running instead of restarted.
+    /// </summary>
+    UpgradeImpact = 3,
 }
 
 /// <summary>What the user needs in order to answer the question.</summary>
@@ -129,11 +159,17 @@ public enum ServerReplacementQuestion
 /// The host's display name, so the question can name it beside its connection key. Not part of
 /// what a remembered answer is keyed on: it describes the host, it does not change the question.
 /// </param>
+/// <param name="Impact">For <see cref="ServerReplacementQuestion.UpgradeImpact"/>: one line per kind of thing the upgrade cuts off (<see cref="UpgradeImpact.Phrases"/>).</param>
+/// <param name="RecommendLater">For <see cref="ServerReplacementQuestion.UpgradeImpact"/>: what is cut off is busy, so Later is the recommended answer.</param>
+/// <param name="Detail">For <see cref="ServerReplacementQuestion.UpgradeImpact"/>: why the live upgrade did not happen, when it was refused.</param>
 public readonly record struct ServerReplacementContext(
     string? LocalVersion,
     string? RemoteVersion,
     ServerReplacementQuestion Question = ServerReplacementQuestion.VersionMismatch,
-    string? HostLabel = null);
+    string? HostLabel = null,
+    IReadOnlyList<string>? Impact = null,
+    bool RecommendLater = false,
+    string? Detail = null);
 
 /// <summary>
 /// The default when nobody has wired a UI to ask through.

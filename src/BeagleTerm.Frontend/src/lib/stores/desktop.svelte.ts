@@ -8,6 +8,7 @@
  * lost on every switch. Use updateExecutionRenderState() / getExecutionRenderState()
  * to persist and restore visual state like shrunk heights, scroll positions, etc.
  */
+import { liveUpgradeStore } from './live-upgrade.svelte';
 import { flushSync } from 'svelte';
 import { send, on, onConnectionChange } from '$lib/stores/messages';
 import { attentionStore } from '$lib/stores/attention.svelte';
@@ -1842,7 +1843,9 @@ function createDesktopStore() {
         // six machines at once, and that is ONE event to the user however many it is to us.
         // Ungrouped it buried what they had actually done under six announcements; grouped by a
         // bare count it named only the last host.
-        if (alive.length > 0) {
+        // Not for a host being upgraded live with nothing cut off: that reconnect is the upgrade, and its badge's
+        // status is all it says (live-upgrade store).
+        if (alive.length > 0 && !liveUpgradeStore.statusOf(connectionKey)) {
           notificationStore.showToast(
             'Reconnected',
             `Reconnected to ${hostname} \u2014 ${alive.length} ${alive.length === 1 ? 'session' : 'sessions'} restored`,

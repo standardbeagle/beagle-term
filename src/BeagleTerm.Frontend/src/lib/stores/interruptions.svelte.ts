@@ -875,8 +875,10 @@ try {
  * answered before (a live upgrade): a quiet note, not a restart (see noticeDaemonUpgraded).
  */
 try {
-  on<{ connectionKey?: string; daemonInstanceId?: string }>('connection:daemonUpgraded', (payload) => {
+  on<{ connectionKey?: string; daemonInstanceId?: string; quiet?: boolean }>('connection:daemonUpgraded', (payload) => {
     if (!payload?.connectionKey) return;
+    // An automatic upgrade that cut nothing off: its badge's status is all it says (live-upgrade store). No note.
+    if (payload.quiet === true) return;
     interruptions.noticeDaemonUpgraded({
       connectionKey: payload.connectionKey,
       daemonInstanceId: payload.daemonInstanceId,

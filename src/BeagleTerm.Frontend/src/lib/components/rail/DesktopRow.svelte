@@ -1,5 +1,6 @@
 <script lang="ts" module>
   import type { SessionManagerState } from '$lib/types/session-models';
+  import type { LiveUpgradeStatus } from '$lib/utils/live-upgrade';
 
   /** Where a desktop runs, as its host tag shows it. Absent for a local desktop. */
   export interface DesktopRowHost {
@@ -8,6 +9,8 @@
     title: string;
     state?: SessionManagerState;
     color?: string;
+    /** The host's server being (or just) upgraded live: a status on the tag, never a message. */
+    upgrade?: LiveUpgradeStatus | null;
   }
 </script>
 
@@ -35,6 +38,7 @@
   import { aggregatePhrases, EMPTY_AGGREGATE, type NodeAggregate } from '$lib/utils/rail-nodes';
   import Monogram from './Monogram.svelte';
   import HostTag from './HostTag.svelte';
+  import { upgradeLabel, upgradeTooltip } from '$lib/utils/live-upgrade';
   import MetaLine, { type MetaPhrase } from './MetaLine.svelte';
   import RailIcon from './rail-icons.svelte';
   import ActivityBadges from '../ActivityBadges.svelte';
@@ -56,6 +60,8 @@
     /** The worst connection state across the desktop's remote session managers, if any. */
     connectionIndicator?: SessionManagerState;
     host?: DesktopRowHost;
+    /** A local desktop (no host tag) while this computer's own server is being, or was just, upgraded live. */
+    localUpgrade?: LiveUpgradeStatus | null;
     profileColor?: string;
     gitBranch?: string;
     cwd?: string;
@@ -100,6 +106,7 @@
     unreadCount = 0,
     connectionIndicator,
     host,
+    localUpgrade = null,
     profileColor,
     gitBranch,
     cwd,
@@ -300,7 +307,7 @@
           <span class="t tab-name">{desktop.name}</span>
         {/if}
       </span>
-      <MetaLine {phrases} lead={host ? hostLead : undefined} />
+      <MetaLine {phrases} lead={host || localUpgrade ? hostLead : undefined} />
       {#if badges.length > 0}
         <ActivityBadges {badges} inert />
       {/if}
@@ -337,11 +344,31 @@
 
 {#snippet hostLead()}
   {#if host}
-    <HostTag label={host.label} title={host.title} state={host.state} color={host.color} />
+    <HostTag label={host.label} title={host.title} state={host.state} color={host.color} upgrade={host.upgrade} />
+  {:else if localUpgrade}
+    <!-- This computer's own server upgraded live: the same status, on a local desktop that has no host tag. -->
+    <span class="local-upgrade" data-upgrade={localUpgrade.phase} title={upgradeTooltip(localUpgrade)} data-testid="local-upgrade">
+      {upgradeLabel(localUpgrade)}
+    </span>
   {/if}
 {/snippet}
 
 <style>
+  .local-upgrade {
+    display: inline-flex;
+    align-items: center;
+    height: 1.5em;
+    padding: 0 5px;
+    border-radius: 4px;
+    border: 1px solid var(--border-strong);
+    color: var(--text-subtle);
+    white-space: nowrap;
+  }
+
+  .local-upgrade[data-upgrade='upgraded'] {
+    color: var(--st-ready, var(--text-subtle));
+  }
+
   .card {
     position: relative;
     display: flex;

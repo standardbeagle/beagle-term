@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { ServerReplacePrompt } from '$lib/stores/server-replace-prompt.svelte';
   import {
-    REPLACE_ANSWER_AFTER_WARNING, REPLACE_ANSWER_NO, REPLACE_ANSWER_WHEN_IDLE
+    REPLACE_ANSWER_AFTER_WARNING, REPLACE_ANSWER_NO, REPLACE_ANSWER_WHEN_IDLE, REPLACE_ANSWER_YES
   } from '$lib/stores/server-replace-prompt.svelte';
   import type { DesktopOnConnection } from '$lib/stores/connection.svelte';
   import { focusTrap } from '$lib/utils/focus-trap';
@@ -31,6 +31,20 @@
 
   let idleRef: HTMLButtonElement | undefined = $state();
   const many = $derived(prompts.length > 1);
+
+  /**
+   * Every question is an upgrade that would cut something off (`UpgradeImpact`): the choice is Upgrade now or Later,
+   * worded from what each daemon said it would cut off. An upgrade that cuts nothing off is never asked — it just
+   * happens, with a status on the host's tag.
+   */
+  const upgradeOnly = $derived(prompts.length > 0 && prompts.every((p) => p.question === 'UpgradeImpact'));
+  /** Recommend Later when any host's daemon said what it would cut off is busy. */
+  const recommendLater = $derived(prompts.some((p) => p.recommend !== 'now'));
+  /** A host that cannot be upgraded live (or refused to be): its Upgrade now is a restart, and says so. */
+  const restarts = $derived(prompts.some((p) => !!p.detail));
+  const upgradeNowLabel = $derived(
+    restarts ? (many ? 'Restart all now' : 'Restart now') : (many ? 'Upgrade all now' : 'Upgrade now')
+  );
 
   /**
    * The countdowns. Each question carries the BACKEND's deadline (stamped on arrival from its
@@ -90,6 +104,9 @@
       return 'Its daemon answered, but the health reply was not understood.';
     if (p.question === 'UnreachableRelay')
       return 'Its daemon answers on its socket, but the relay to it keeps dying, so nothing can run through it.';
+    if (p.question === 'UpgradeImpact' && p.detail)
+      return `It was not upgraded live: ${p.detail}. It is still running; restarting it would cut off:`;
+    if (p.question === 'UpgradeImpact') return 'Upgrading it would cut off:';
     return null;
   }
 
@@ -112,6 +129,16 @@
   use:focusTrap
 >
   <div class="confirm-card">
+    {#if upgradeOnly}
+    <h2>
+      {many ? `Upgrade the session servers on ${prompts.length} connections?` : 'Upgrade the session server?'}
+    </h2>
+    <p class="lead">
+      This app has a newer build. {many ? 'These servers' : 'This server'} can be upgraded with everything else
+      still running, but the upgrade would cut off what is listed below. Upgrade now, or later — Later keeps
+      {many ? 'them' : 'it'} as {many ? 'they are' : 'it is'}, and the host's tag offers the upgrade again.
+    </p>
+    {:else}
     <h2>
       {many ? `Replace the session servers on ${prompts.length} connections?` : 'Replace the session server?'}
     </h2>
@@ -125,6 +152,7 @@
       <strong>Replace now</strong> warns them and lists each one with a countdown you can
       still cancel. Keeping it leaves them alive on the older build.
     </p>
+    {/if}
 
     <ul class="hosts">
       {#each prompts as p (p.requestId)}
@@ -138,6 +166,11 @@
           </div>
           {#if reasonOf(p)}
             <p class="reason">{reasonOf(p)}</p>
+          {/if}
+          {#if p.question === 'UpgradeImpact' && p.impact && p.impact.length > 0}
+            <ul class="impact" data-testid="upgrade-impact">
+              {#each p.impact as line (line)}<li>{line}</li>{/each}
+            </ul>
           {/if}
           <dl class="facts">
             <div class="row">
@@ -153,7 +186,14 @@
               <dd>{p.localVersion || 'unknown'}</dd>
             </div>
           </dl>
-          {#if many}
+          {#if many && upgradeOnly}
+            <div class="row-actions">
+              <button type="button" class="keep-btn" onclick={() => onAnswer(p.requestId, REPLACE_ANSWER_NO)}
+                aria-label={`Upgrade ${hostLabelOf(p.connectionKey)} later`}>Later</button>
+              <button type="button" class="now-btn" onclick={() => onAnswer(p.requestId, REPLACE_ANSWER_YES)}
+                aria-label={`${p.detail ? 'Restart' : 'Upgrade'} ${hostLabelOf(p.connectionKey)} now`}>Now</button>
+            </div>
+          {:else if many}
             <div class="row-actions">
               <button type="button" class="keep-btn" onclick={() => onAnswer(p.requestId, REPLACE_ANSWER_NO)}
                 aria-label={`Keep the older server on ${hostLabelOf(p.connectionKey)}`}>Keep</button>
@@ -167,6 +207,27 @@
       {/each}
     </ul>
 
+    {#if upgradeOnly}
+    <p class="note">Unanswered questions keep the running server; its tag then offers the upgrade again.</p>
+    <div class="actions">
+      <button type="button" class="later-btn" onclick={onPutOff} data-testid="replace-decide-later">
+        Decide later
+      </button>
+      <span class="later-left">keeps the running server in {soonest}s</span>
+      <span class="spacer"></span>
+      {#if recommendLater}
+        <button bind:this={idleRef} type="button" class="replace-btn" data-testid="upgrade-later"
+          onclick={() => onAnswerAll(REPLACE_ANSWER_NO)}>{many ? 'Later for all' : 'Later'}</button>
+        <button type="button" class="now-btn" data-testid="upgrade-now"
+          onclick={() => onAnswerAll(REPLACE_ANSWER_YES)}>{upgradeNowLabel}</button>
+      {:else}
+        <button type="button" class="keep-btn" data-testid="upgrade-later"
+          onclick={() => onAnswerAll(REPLACE_ANSWER_NO)}>{many ? 'Later for all' : 'Later'}</button>
+        <button bind:this={idleRef} type="button" class="replace-btn" data-testid="upgrade-now"
+          onclick={() => onAnswerAll(REPLACE_ANSWER_YES)}>{upgradeNowLabel}</button>
+      {/if}
+    </div>
+    {:else}
     <p class="note">Unanswered questions keep the running server; its tab then offers Replace now.</p>
     <div class="actions">
       <button type="button" class="later-btn" onclick={onPutOff} data-testid="replace-decide-later">
@@ -185,6 +246,7 @@
         {many ? 'Drain all, then replace' : 'Drain, then replace'}
       </button>
     </div>
+    {/if}
   </div>
 </div>
 
@@ -209,6 +271,13 @@
     max-height: 85vh;
     overflow-y: auto;
     box-shadow: 0 8px 32px var(--scrim-overlay);
+  }
+
+  .impact {
+    margin: 4px 0 8px;
+    padding-left: 18px;
+    font-size: 0.85em;
+    color: var(--text-primary);
   }
 
   h2 {
