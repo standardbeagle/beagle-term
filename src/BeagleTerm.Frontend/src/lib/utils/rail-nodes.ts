@@ -557,7 +557,9 @@ export const STATUS_WORD: Record<LeafStatus, string> = {
   quiet: '',
   done: 'finished',
   failed: 'failed',
-  exited: 'exited',
+  // "ended", as the tile's own badge says (ExecutionBlock): a row has no exit code to show, and an
+  // adopted terminal's end has none to know (exitCodeKnown: false) — "exited" read as a verdict.
+  exited: 'ended',
   lost: 'lost',
   unverified: "can't verify"
 };
