@@ -10,6 +10,7 @@
   import StateRing from '$lib/components/StateRing.svelte';
   import AgentStatsStrip from '$lib/components/AgentStatsStrip.svelte';
   import { demandsAttention } from '$lib/utils/activity-state';
+  import { highlightsQuestion } from '$lib/utils/question-placement';
   import { attentionReason } from '$lib/utils/attention-message';
   import { resolveChatEscapeAction, resolveChatCtrlC, CTRL_C_EXIT_WINDOW_MS } from '$lib/utils/chat-escape';
   import { chatActivityState, chatNeedsClock, type AiChatSession } from '$lib/stores/ai-chat.svelte';
@@ -195,6 +196,11 @@
   });
 
   const panelState = $derived(chatActivityState(session, activityClock.now));
+  /**
+   * Focus is inside this chat. A question it asks lights its ring only while the user is elsewhere
+   * (question-placement.ts): they are not pulled here, and once here the alarm has done its work.
+   */
+  let userInChat = $state(false);
 
   // The user opened this chat, or brought it forward (a tab, a dock card's Foreground, Split):
   // it takes the keyboard. The request lives on the session, so it also reaches a chat that is
@@ -622,8 +628,11 @@
 
 <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
 <div class="ai-chat" style="--provider-accent: var(--{provider.accentColor})" bind:this={rootRef} tabindex="-1" role="group" aria-label="{provider.title} chat"
-  onkeydown={handleChatKeydown}>
-  <StateRing state={panelState} />
+  onkeydown={handleChatKeydown}
+  onfocusin={() => (userInChat = true)}
+  onfocusout={(e) => { if (!(e.relatedTarget instanceof Node && rootRef?.contains(e.relatedTarget))) userInChat = false; }}
+  data-asking={highlightsQuestion(panelState, userInChat) ? '' : undefined}>
+  <StateRing state={panelState} seen={!highlightsQuestion(panelState, userInChat)} />
   <div class="chat-header">
     <div class="header-left">
       <span class="provider-icon">{provider.icon}</span>

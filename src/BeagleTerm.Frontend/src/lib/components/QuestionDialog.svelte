@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { centerFocus } from '$lib/stores/center-focus.svelte';
+  import { placeQuestion, type QuestionPlacement } from '$lib/utils/question-placement';
 
   interface Props {
     question: string;
@@ -11,7 +12,11 @@
   let { question, onSubmit, onCancel }: Props = $props();
 
   let inputRef: HTMLTextAreaElement;
+  let rootRef: HTMLDivElement;
   let value = $state('');
+  // In place until the chat is known to be off screen: the first paint never puts a scrim over a
+  // chat the user is looking at (question-placement.ts owns the rule).
+  let placement = $state<QuestionPlacement>('in-place');
 
   function handleSubmit(event: Event) {
     event.preventDefault();
@@ -29,15 +34,19 @@
   }
 
   onMount(() => {
-    // It appeared on its own: it takes the keyboard unless the user is typing somewhere, and then
-    // waits to be clicked or reached with the jump-to-blocked shortcut (center-focus claimDialog).
+    // On screen, the chat's ring is the signal and the card waits at the bottom of the chat for the
+    // user to come to it: nothing takes the keyboard. Off screen it is a dialog, and takes the
+    // keyboard unless the user is typing somewhere (center-focus claimDialog).
+    placement = placeQuestion(rootRef.parentElement?.closest('.ai-chat') ?? rootRef.parentElement);
+    if (placement === 'in-place') return;
     centerFocus.claimDialog(inputRef);
     const asked = inputRef;
     return () => centerFocus.releaseDialog(asked);
   });
 </script>
 
-<div class="question-overlay" role="dialog" aria-label="Claude is asking a question">
+<div class="question-overlay" class:in-place={placement === 'in-place'} bind:this={rootRef} data-placement={placement}
+  role={placement === 'dialog' ? 'dialog' : 'group'} aria-label="Claude is asking a question">
   <form class="question-card" onsubmit={handleSubmit}>
     <h2>Claude is asking</h2>
     <p class="question-text">{question}</p>
@@ -65,6 +74,23 @@
     align-items: center;
     justify-content: center;
     background-color: var(--scrim-overlay);
+  }
+
+  /* In place: a card docked at the bottom of the chat, over nothing — the chat stays readable and
+     clickable above it, and the ring around the chat is what says it is waiting. */
+  .question-overlay.in-place {
+    inset: auto 0 0 0;
+    padding: 8px;
+    background-color: transparent;
+  }
+
+  .question-overlay.in-place .question-card {
+    max-width: none;
+    width: 100%;
+    padding: 12px 16px;
+    box-sizing: border-box;
+    border-color: var(--accent-orange);
+    box-shadow: 0 -2px 12px var(--scrim-overlay);
   }
 
   .question-card {

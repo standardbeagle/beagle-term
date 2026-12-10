@@ -121,6 +121,11 @@ export interface PtyContextListener {
    * what it always did: xterm pastes the clipboard's text, of which there is none.
    */
   onImagePaste?: (image: File) => void;
+  /**
+   * The daemon process id of the program in this terminal, for a question it asks the user (an OSC 52
+   * read): the id whose ring lights while it waits (question-placement.ts).
+   */
+  asker?: () => string | null;
 }
 
 function isWebUri(uri: string): boolean {
@@ -231,7 +236,7 @@ export function createPtyInstance(
         readPolicy: () => settingsStore.clipboardRead,
         readClipboard: () => navigator.clipboard.readText(),
         writeClipboard: (text) => navigator.clipboard.writeText(text),
-        confirm: (c) => clipboardPrompt.ask(c),
+        confirm: (c) => clipboardPrompt.ask(c, { el: container, activityId: context?.asker?.() ?? null }),
         reply: (reply) => terminal.input(reply, false)
       });
     }
