@@ -32,6 +32,7 @@ import { formatUserVars } from '$lib/terminal/user-vars';
 import { processActivityState } from '$lib/utils/process-activity-state';
 import { chosenName, dockIdentity, type DockIdentity } from '$lib/utils/dock-identity';
 import { dockHoverRows, lastNonBlank, type HoverRow } from '$lib/utils/dock-hover';
+import { collapseHome, isCaseInsensitivePlatform } from '$lib/utils/path-display';
 
 /** The id the daemon reports this process's activity and screen under. */
 function activityIdOf(process: DesktopProcess): string {
@@ -56,6 +57,23 @@ export function processWhere(process: DesktopProcess, chat?: AgentChatSlot): Pro
   }
   const cwd = process.startCwd ?? process.source?.cwd;
   return { cwd, repo: process.startRepo ?? (cwd ? projectsStore().identityOf(hostKey, cwd) : undefined) };
+}
+
+/**
+ * Where a process runs, as a header shows it: `processWhere`'s directory — for a terminal the one
+ * its row records it started in (`startCwd`, kept by the daemon's layout), so it is known for a
+ * terminal that ended or was lost with its daemon — with the host's home shown as `~` by that host's
+ * own rules (`collapseHome`, as the block header does). The home comes from the process's session
+ * manager, else from any manager on its host (a lost terminal's manager is usually gone); without
+ * one nothing is collapsed. Null when no directory is known.
+ */
+export function processCwdDisplay(process: DesktopProcess, chat?: AgentChatSlot): { text: string; raw: string } | null {
+  const raw = processWhere(process, chat).cwd;
+  if (!raw) return null;
+  const own = process.sessionManagerId ? sessionManagerStore.getSessionManager(process.sessionManagerId) : undefined;
+  const env = own?.env?.home ? own.env
+    : sessionManagerStore.managersOn(processConnectionKey(process)).find((m) => m.env?.home)?.env;
+  return { text: collapseHome(raw, env?.home, isCaseInsensitivePlatform(env?.platform)) || raw, raw };
 }
 
 /**

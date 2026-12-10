@@ -19,6 +19,7 @@ vi.mock('$lib/stores/interruptions.svelte', () => ({ interruptions: { forOwner: 
 
 import { mount, unmount, tick } from 'svelte';
 import NodeRow from './NodeRow.svelte';
+import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 import type { RailNode } from '$lib/utils/rail-nodes';
 
 let host: HTMLElement | null = null;
@@ -176,5 +177,57 @@ describe('NodeRow identity', () => {
     row().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
     await settle();
     expect(tip()).toBeNull();
+  });
+});
+
+describe('NodeRow — where a terminal that is not running ran', () => {
+  const lostNode = {
+    ...node, title: 'cdsp -c', detail: 'cdsp -c', status: 'lost',
+    facts: { interruption: 'daemon-restarted' }, interruption: 'daemon-restarted'
+  } as unknown as RailNode;
+  const tdo = {
+    ...claude, name: 'cdsp -c', command: 'cdsp', args: ['-c'], startRepo: undefined,
+    startCwd: '/home/beagle/work/client/tdo-2020', sessionManagerId: 'sm-cwd'
+  };
+
+  beforeEach(() => {
+    sessionManagerStore.adoptSessionManager({
+      id: 'sm-cwd', connectionKind: 'local', connectionUri: null, connectionKey: 'local', cwd: '/home/beagle',
+      env: { home: '/home/beagle', platform: 'Unix' }, shellPath: '/bin/bash', state: 'connected'
+    } as never);
+  });
+
+  const cwdPhrase = () => [...row().querySelectorAll('.sg')].find((e) => e.textContent?.startsWith('~')) as HTMLElement | undefined;
+
+  it('a lost tile says the directory it ran in, home collapsed, beside why it was lost', async () => {
+    render({ process: tdo, node: lostNode });
+    await settle();
+    expect(row().textContent).toContain('lost');
+    expect(row().textContent).toContain('daemon restarted');
+    expect(cwdPhrase()?.textContent).toBe('~/work/client/tdo-2020');
+    expect(cwdPhrase()?.title).toBe('/home/beagle/work/client/tdo-2020');
+  });
+
+  it('an ended, a disconnected and an unverifiable row say it too', async () => {
+    for (const status of ['exited', 'disconnected', 'unverified'] as const) {
+      render({ process: tdo, node: { ...lostNode, status, interruption: undefined, facts: {} } });
+      await settle();
+      expect(cwdPhrase()?.textContent).toBe('~/work/client/tdo-2020');
+      unmount(mounted!);
+      mounted = null;
+      host?.remove();
+    }
+  });
+
+  it('a host whose home is not known shows the whole path', async () => {
+    render({ process: { ...tdo, sessionManagerId: 'gone', source: { kind: 'ssh', uri: 'ssh://elsewhere' } }, node: lostNode });
+    await settle();
+    expect(row().textContent).toContain('/home/beagle/work/client/tdo-2020');
+  });
+
+  it('a running row is left as it was: its pane shows where it is', async () => {
+    render({ process: tdo, node: { ...lostNode, status: 'quiet', interruption: undefined, facts: {} } });
+    await settle();
+    expect(row().textContent).not.toContain('work/client/tdo-2020');
   });
 });
