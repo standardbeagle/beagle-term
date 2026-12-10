@@ -54,6 +54,7 @@
   import { processActivity } from '$lib/stores/process-activity.svelte';
   import { desktopBadges } from '$lib/terminal/activity-badges';
   import { clearActionFor } from '$lib/stores/process-clear';
+  import EndedTileActions from '../EndedTileActions.svelte';
   import { buildProcessMenu } from '$lib/utils/process-menu';
   import { closeActFor, endProcess, processMenuFacts } from '$lib/stores/process-close';
 
@@ -779,7 +780,11 @@
             onPressDrag={pid ? (e) => pressProcess(e, desktop.id, node, pid) : undefined}
             dragOffset={drag?.kind === 'process' && drag.key === node.key ? { x: 0, y: drag.dy } : null}
             settling={settlingKey === node.key}
+            actions={pid && proc?.type === 'pty' && proc.state === 'exited' ? endedActions : undefined}
           />
+          {#snippet endedActions()}
+            <EndedTileActions desktopId={desktop.id} processId={pid!} compact />
+          {/snippet}
         {/each}
         {#if kids.hidden > 0}
           <!-- svelte-ignore a11y_click_events_have_key_events (the tree owns the keys) -->
