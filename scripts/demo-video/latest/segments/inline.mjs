@@ -15,7 +15,8 @@ export default async (d) => {
   await installCursor(page);
   const web = stackSpawn(`mkdir -p ~/site && cd ~/site && ${PAGES} && exec python3 -m http.server 8099 --bind 127.0.0.1`);
   await bridgeLoopback(page);
-  await openApp(page, d.env.UPSTREAM_URL);
+  // The restored desktop may have a terminal in front (no "Enter command"): wait for the app, not a ready bar.
+  await openApp(page, d.env.UPSTREAM_URL, {ready: false});
   await newDesktop(page);
   await runCommand(page, 'cd ~/beagle-demo', {delay: 0, jitter: 0});
   await runCommand(page, 'htop', {wait: 'started'});

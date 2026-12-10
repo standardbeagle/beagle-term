@@ -8,7 +8,8 @@ const ACTIVE = '.desktop-content:not(.hidden) ';
 export default async (d) => {
   const {page} = d;
   await installCursor(page);
-  await openApp(page, d.env.UPSTREAM_URL);
+  // The restored desktop may have a terminal in front (no "Enter command"): wait for the app, not a ready bar.
+  await openApp(page, d.env.UPSTREAM_URL, {ready: false});
   await newDesktop(page);
   await runCommand(page, 'cd ~/beagle-demo', {delay: 0, jitter: 0});
   for (const [sid, task] of [['7c9e6679-7425-40de-944b-e07fc1f90ae7', 'Update the changelog'],
