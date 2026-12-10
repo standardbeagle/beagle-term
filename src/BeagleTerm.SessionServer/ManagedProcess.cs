@@ -69,6 +69,12 @@ internal sealed class ManagedProcess : IExitedPtyHolder
 
     /// <summary>Fed by a client rather than run: nothing typed into it goes anywhere.</summary>
     internal bool IsReadOnly => _connection is FeedConnection;
+
+    /// <summary>
+    /// False when the code this process exited with is a placeholder, not its program's (an adopted
+    /// terminal whose status this daemon could not collect — <see cref="IExitStatusKnowledge"/>).
+    /// </summary>
+    internal bool ExitCodeKnown => _connection is not IExitStatusKnowledge k || k.ExitCodeKnown;
     public bool IsRunning => Model.State == ProcessModelState.Running;
 
     /// <summary>

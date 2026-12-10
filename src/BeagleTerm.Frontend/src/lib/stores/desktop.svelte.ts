@@ -10,6 +10,7 @@
  */
 import { liveUpgradeStore } from './live-upgrade.svelte';
 import { flushSync } from 'svelte';
+import { reportedExitCode, type ExitReport } from '$lib/utils/exit-status';
 import { send, on, onConnectionChange } from '$lib/stores/messages';
 import { attentionStore } from '$lib/stores/attention.svelte';
 import { environmentStore } from '$lib/stores/environment.svelte';
@@ -1472,12 +1473,13 @@ function createDesktopStore() {
       // stayed live for good: the block never ended, its restore record was never forgotten, and
       // the remount sent `process:attach` to a dead process. The store outlives the component,
       // so the store ends the block. A mounted terminal then hears it too and finds it done.
-      on<{ processId?: string; exitCode?: number | null }>('process:exited', (payload) => {
+      on<{ processId?: string } & ExitReport>('process:exited', (payload) => {
         if (!payload.processId) return;
+        const exitCode = reportedExitCode(payload);
         // The turn ends by its work key: an inline block's and an adopted tile's by one line.
         turnIndex.finishedByWorkKey(ptyWorkKey(payload.processId),
-          { exit: payload.exitCode ?? undefined, reason: 'pty-exit' });
-        if (settleExitedInlinePty(payload.processId, payload.exitCode ?? null)) flushSync();
+          { exit: exitCode ?? undefined, reason: 'pty-exit' });
+        if (settleExitedInlinePty(payload.processId, exitCode)) flushSync();
       }),
       // The daemon restarted under these processes: NOT an exit, so not the path above (which
       // forgets the layout record). See inline-pty-interruption.ts.
