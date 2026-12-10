@@ -1,6 +1,6 @@
 // A running inline terminal block carries the grip and the × a tile has (#169); a browser page
 // beside it closes without rearranging anything else (#166).
-import {installCursor, openApp, runCommand, newDesktop, waitForPty, clickOn, spotlight, say} from '../../lib/beagle.mjs';
+import {installCursor, openApp, runCommand, newDesktop, clickOn, spotlight, say} from '../../lib/beagle.mjs';
 import {beaglectl, stackSpawn, bridgeLoopback} from '../../lib/stack.mjs';
 
 const ACTIVE = '.desktop-content:not(.hidden) ';
@@ -20,7 +20,13 @@ export default async (d) => {
   await newDesktop(page);
   await runCommand(page, 'cd ~/beagle-demo', {delay: 0, jitter: 0});
   await runCommand(page, 'htop', {wait: 'started'});
-  await waitForPty(page);
+  const shown = page.locator(`${ACTIVE}.inline-pty:not(.exited) .xterm:visible`).last();
+  if (!(await shown.waitFor({timeout: 30_000}).then(() => true, () => false))) {
+    // Diagnose rather than abort the whole take: what is on screen, and where the htop block went.
+    await page.screenshot({path: new URL('../../out/diag-inline.png', import.meta.url).pathname}).catch(() => {});
+    console.log('  inline: htop block not visible;', await page.evaluate(() => [...document.querySelectorAll('.desktop-content:not(.hidden) .execution-block')]
+      .map((b) => `${b.dataset.executionId?.slice(0, 8)} ${b.className} parked=${!!b.closest('.parked')} vis=${!!b.offsetParent}`).join(' | ')));
+  }
   await page.waitForTimeout(2500);
   d.mark('go');
   const block = page.locator(`${ACTIVE}.execution-block`).filter({has: page.locator('.inline-pty')}).last();
