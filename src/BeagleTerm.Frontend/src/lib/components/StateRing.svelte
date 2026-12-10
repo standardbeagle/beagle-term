@@ -26,14 +26,19 @@
     announce?: boolean;
     /** Overrides the tooltip/announcement text when the host has a more specific reason. */
     label?: string;
+    /**
+     * A native tooltip with the state's words. Off where the host has its own hover card that
+     * already says it (the dock's cards): two hover surfaces drawn over each other.
+     */
+    tooltip?: boolean;
   }
 
-  let { state, announce = true, label }: Props = $props();
+  let { state, announce = true, label, tooltip = true }: Props = $props();
 
   const text = $derived(label ?? ACTIVITY_STATE_LABEL[state]);
 </script>
 
-<div class="state-ring" data-state={state} title={text} aria-hidden="true"></div>
+<div class="state-ring" data-state={state} title={tooltip ? text : undefined} aria-hidden="true"></div>
 {#if announce}
   <span class="sr-only" role="status">{text}</span>
 {/if}

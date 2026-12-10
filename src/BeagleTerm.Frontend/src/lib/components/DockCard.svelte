@@ -337,7 +337,7 @@
   onfocusin={onFocusIn}
   onfocusout={() => hover.leave('focus')}
 >
-  <StateRing state={ringState} announce={false} />
+  <StateRing state={ringState} announce={false} tooltip={false} />
 
   <!-- Who runs: the agent's mark in its colour, or a plain program's monogram (dock-identity.ts). -->
   <span
