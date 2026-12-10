@@ -138,9 +138,14 @@ test('a pane header splits THAT pane: Split down opens a new terminal below it, 
   const fresh = page.locator('[data-testid="layout-pane"]').filter({ has: page.locator('.pane.focused') });
   await expect(fresh).toHaveCount(1);
   expect(await fresh.getAttribute('data-process-id')).not.toBe(leftId);
+  // Measured against the left pane as it is NOW: the columns' widths follow focus, so the column the
+  // focused new pane sits in widens as it takes the focus. Same column (x and width), below it, and the
+  // left pane gave up height for it.
   await expect.poll(async () => {
     const b = (await fresh.boundingBox())!;
-    return Math.abs(b.x - leftBox.x) < 4 && b.y > leftBox.y + 20 && Math.abs(b.width - leftBox.width) < 8;
+    const l = (await left.boundingBox())!;
+    return Math.abs(b.x - l.x) < 4 && b.y >= l.y + l.height - 4 && Math.abs(b.width - l.width) < 8
+      && l.height < leftBox.height - 20;
   }, { timeout: 10_000 }).toBe(true);
 });
 

@@ -160,9 +160,16 @@ test.describe('a browser panel is placed like a terminal tile', () => {
       await expect(slot(page, id)).toHaveCount(0);
 
       // ---- tidy ------------------------------------------------------------------------------
+      // After the reload the other desktop's shell is in front and the page is parked behind it, so its
+      // Close is not on screen: close it the way that button does.
       await tabs(page).nth(otherTab).click();
-      await slot(page, id).getByRole('button', { name: 'Close panel' }).click();
-      await expect(slot(page, id)).toHaveCount(0);
+      await page.evaluate(async (panelId) => {
+        const ds = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as {
+          desktopStore: { activeDesktopId: string | null; killProcess(desktopId: string, processId: string): void };
+        };
+        ds.desktopStore.killProcess(ds.desktopStore.activeDesktopId!, panelId);
+      }, id);
+      await expect(slot(page, id)).toHaveCount(0, { timeout: 10_000 });
     } finally {
       await closeAllSessions().catch(() => {});
     }

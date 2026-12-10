@@ -424,8 +424,16 @@ test('the backend expiring a replace-server question takes the dialog down and s
     // into a request nobody is waiting for.
     await deliverInbound(page, { type: 'auth:confirm-expired', payload: { requestId, connectionKey: 'testuser@e2e-replace:22' } });
     await expect(dialog, 'an expired question stayed on screen').toHaveCount(0, { timeout: 5_000 });
-    // (Shown as a toast and kept in the notification list — either says it.)
-    await expect(page.locator('text=Session server left running >> visible=true').first()).toBeVisible({ timeout: 5_000 });
+    // The Inbox's History says it — only the history: the header line already offers Replace for a
+    // host left on an older server, so there is no toast (auth-prompts.svelte.ts).
+    await page.getByTestId('rail-lenses').getByRole('tab', { name: /Inbox/ }).click();
+    const history = page.getByTestId('inbox-history');
+    await expect(history).toBeVisible({ timeout: 5_000 });
+    const fold = history.locator('#inbox-sec-history');
+    if ((await fold.getAttribute('aria-expanded')) !== 'true') await fold.click();
+    await expect(history.getByTestId('inbox-history-entry').filter({ hasText: 'Session server left running' }).first())
+      .toBeVisible({ timeout: 5_000 });
+    await page.getByTestId('rail-lenses').getByRole('tab', { name: /Sessions/ }).click();
   } finally {
     await dropOutbound(page, []);
   }

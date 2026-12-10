@@ -5,7 +5,8 @@
  *
  * The web host is the optional add-on, so this spec starts it itself (the e2e instance's `beagle-web`, on
  * loopback, sharing the backend's database and daemon) and skips, saying why, when the add-on or the built
- * pair page is not there. Tailscale is not involved: with no tailnet the pairing URL is the loopback one.
+ * pair page is not there. Tailscale is not involved: the pairing URL is the loopback one with no tailnet and the
+ * tailnet name on a machine on one, and the phone opens its code on loopback either way.
  */
 import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -65,12 +66,16 @@ test('a phone pairs with a code, is allowed on the desktop, and a revoked phone 
   await openRemoteAccess(desktop);
   await desktop.getByTestId('remote-pair-code').click();
   const url = (await desktop.getByTestId('remote-pair-url').textContent())!.trim();
-  expect(url).toMatch(new RegExp(`^${origin}/pair#c=[0-9a-z]{26}$`));
+  // The loopback origin with no tailnet; on a machine on one, the tailnet's HTTPS name (tailscale serve).
+  // Either way the code is in the fragment, and the phone here opens it on the loopback host this spec runs.
+  const pairing = new RegExp(`^(?:${origin.replace(/[.]/g, '\\.')}|https://[a-z0-9.-]+(?::\\d+)?)/pair#c=([0-9a-z]{26})$`).exec(url);
+  expect(pairing, url).not.toBeNull();
+  const local = `${origin}/pair#c=${pairing![1]}`;
 
   const phoneContext = await browser.newContext({ ...devices['iPhone 13'] });
   try {
     const phone = await phoneContext.newPage();
-    await phone.goto(url);
+    await phone.goto(local);
     // The code is read once and dropped from the address bar before anything else.
     await expect.poll(() => phone.url()).toBe(`${origin}/pair`);
     await expect(phone.locator('#pair-label')).toHaveValue('iPhone');

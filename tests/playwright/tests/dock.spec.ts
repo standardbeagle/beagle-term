@@ -146,7 +146,10 @@ test.describe('Process docking', () => {
     await expect.poll(async () => (await order()).at(-1)).toBe(id);
     await expect(rows.last()).toHaveAttribute('data-foreground', /.*/);
 
-    // The daemon moved its row to the end with the placement: a reload agrees.
+    // The daemon moved its row to the end with the placement: a reload agrees. The page's URL is
+    // `?auto-session`, so the reload opens a fresh shell of its own, last; the order that must hold
+    // is among the processes that were there before it.
+    const known = await order();
     await page.reload();
     await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 45_000 });
     await expect(dockCards(page)).toHaveCount(0);
@@ -155,7 +158,7 @@ test.describe('Process docking', () => {
       await folded.first().focus();
       await page.keyboard.press('ArrowRight');
     }
-    await expect.poll(async () => (await order()).at(-1), { timeout: 15_000 }).toBe(id);
+    await expect.poll(async () => (await order()).filter((p) => known.includes(p)).at(-1), { timeout: 15_000 }).toBe(id);
   });
 
   test('a docked process keeps running and its output survives restore', async ({
