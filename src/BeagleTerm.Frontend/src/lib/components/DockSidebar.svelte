@@ -439,10 +439,15 @@
   const backgroundCount = $derived(processTotal + jobTotal);
   /** Notifications are not counted: they have the bell, and they are not running work. */
   const contentCount = $derived(dockedProcesses.length + taskCount + backgroundCount + unplacedCount);
+  /** What the Background column holds: its strip's badge. */
+  const backgroundItems = $derived(taskCount + backgroundCount + unplacedCount);
+  /** The Background column as the user set it. What it holds never changes this (dockStore.backgroundColumn). */
+  const backgroundMode = $derived(dockStore.backgroundColumn);
 
-  // The store decides visibility from this, and the status bar reads it for its indicator.
+  // The status bar reads the count for its indicator; the store shows the rail only for what the
+  // user put there (docked processes, tasks) — never for work that comes and goes with process state.
   $effect(() => {
-    dockStore.setContentCount(contentCount, desktop.id, dockedProcesses.length);
+    dockStore.setContentCount(contentCount, desktop.id, dockedProcesses.length + taskCount, backgroundItems);
   });
 
   function stopAll() {
@@ -668,15 +673,28 @@
     {/each}
 
     <!-- The Background column: work out of the way that is not a docked terminal. Mounted always
-         (the lists subscribe in onMount); hidden when it holds nothing, or the dock is a strip. -->
+         (the lists subscribe in onMount). How it is drawn — in full, a strip with a count, or not at
+         all — is the user's choice alone, at a fixed width: it used to appear whenever it held
+         something, so a terminal going back into the CLI flow (an Unplaced row for a moment)
+         dropped it in and out and reflowed the desktop. -->
     <section
       class="dock-column dock-background"
       data-testid="dock-background"
-      class:hidden-section={narrow || taskCount + backgroundCount + unplacedCount === 0}
-      aria-label="Background work"
-      style:width="{dockStore.width}px"
+      data-mode={backgroundMode}
+      class:hidden-section={narrow || backgroundMode === 'hidden'}
+      class:collapsed={backgroundMode === 'collapsed'}
+      aria-label="Background work, {backgroundItems} {backgroundItems === 1 ? 'item' : 'items'}"
+      style:width="{backgroundMode === 'collapsed' ? DOCK_COLUMN_COLLAPSED_WIDTH : dockStore.width}px"
     >
       <div class="dock-column-head">
+        {#if backgroundMode === 'collapsed'}
+          <button type="button" class="dock-icon-btn" data-testid="dock-background-expand"
+            aria-label="Expand the Background column, {backgroundItems} {backgroundItems === 1 ? 'item' : 'items'}"
+            onclick={() => dockStore.setBackgroundColumn('shown')}>‹</button>
+          {#if backgroundItems > 0}
+            <span class="dock-background-badge" data-testid="dock-background-badge" aria-hidden="true">{backgroundItems}</span>
+          {/if}
+        {:else}
         <span class="dock-title">Background</span>
         {#if backgroundCount > 0}
           <button type="button" class="dock-action" onclick={clearAll}
@@ -685,6 +703,13 @@
             <button type="button" class="dock-action" onclick={stopAll}
               title="Stop running background commands and jobs">Stop</button>
           {/if}
+        {/if}
+        <button type="button" class="dock-icon-btn" data-testid="dock-background-collapse"
+          aria-label="Collapse the Background column to a strip"
+          onclick={() => dockStore.setBackgroundColumn('collapsed')}>›</button>
+        <button type="button" class="dock-icon-btn" data-testid="dock-background-hide"
+          aria-label="Hide the Background column (the status bar's ⋯ menu brings it back)"
+          onclick={() => dockStore.setBackgroundColumn('hidden')}>×</button>
         {/if}
       </div>
       <div class="dock-column-body">
@@ -792,6 +817,18 @@
   .dock-sidebar.resizing .dock-column { transition: none; }
 
   .dock-background.hidden-section { display: none; }
+  /* A strip: its head only. The body stays mounted (its lists report the count), just not drawn. */
+  .dock-background.collapsed .dock-column-body { display: none; }
+
+  .dock-background-badge {
+    font-size: 10px;
+    min-width: 16px;
+    padding: 0 4px;
+    border-radius: 8px;
+    text-align: center;
+    background: var(--accent, #4a9eff);
+    color: var(--bg-primary, #fff);
+  }
 
   .drop-hint {
     margin: 4px;

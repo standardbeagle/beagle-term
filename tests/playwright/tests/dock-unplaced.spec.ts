@@ -13,7 +13,7 @@
 
 import { test, expect, type Page } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
-import { closeAllSessions, textarea, tabs, addDesktop, statusMenu } from '../fixtures';
+import { closeAllSessions, textarea, tabs, addDesktop, showDock } from '../fixtures';
 
 const active = '.desktop-content:not(.hidden)';
 const dock = (page: Page) => page.locator('aside.dock-sidebar');
@@ -58,8 +58,7 @@ async function refreshUnplaced(page: Page): Promise<void> {
 }
 
 async function openDock(page: Page): Promise<void> {
-  if (!(await dock(page).isVisible())) await statusMenu(page, 'dock');
-  await expect(dock(page)).toBeVisible({ timeout: 5_000 });
+  await showDock(page);
 }
 
 /** The row for a process, once the daemon lists it (a new terminal is given 10s to be recorded first). */

@@ -64,12 +64,27 @@ export const statusBar = (page: Page): Locator => page.locator(".status-bar");
  */
 export const sidebar = (page: Page): Locator => page.locator("aside.dock-sidebar");
 
-/** Brings the dock out the way a user does — the status bar's ⋯ > Show the dock — unless it is already showing. */
+/**
+ * Brings the dock out the way a user does — the status bar's ⋯ > Show the dock — unless it is already
+ * showing, and opens its Background column if it is a strip (it is a strip until the user expands it:
+ * what it holds never opens it).
+ */
 export async function showDock(page: Page): Promise<void> {
   const rail = sidebar(page);
-  if (await rail.isVisible().catch(() => false)) return;
-  await statusMenu(page, "dock");
-  await expect(rail).toBeVisible({ timeout: 5_000 });
+  if (!(await rail.isVisible().catch(() => false))) {
+    await statusMenu(page, "dock");
+    await expect(rail).toBeVisible({ timeout: 5_000 });
+  }
+  await showBackgroundColumn(page);
+}
+
+/** Opens the dock's Background column in full: its strip's ‹, or the ⋯ menu's item when it is hidden. */
+export async function showBackgroundColumn(page: Page): Promise<void> {
+  const column = sidebar(page).getByTestId("dock-background");
+  const mode = await column.getAttribute("data-mode").catch(() => null);
+  if (mode === "collapsed") await column.getByTestId("dock-background-expand").click();
+  else if (mode === "hidden") await statusMenu(page, "background");
+  await expect(column).toHaveAttribute("data-mode", "shown", { timeout: 5_000 });
 }
 
 /** The desktop switcher — `<nav class="sidebar">`, the thing the prefix key then b (Ctrl+B b) collapses. */
@@ -238,7 +253,7 @@ async function expectActiveTabOn(page: Page, remoteUri: string, timeoutMs: numbe
  * The status bar's ⋯ menu (App.svelte): the dock, the file tree, plugins, modules, environment and
  * New session live there since the bar was pared down. Opens the menu and picks the item.
  */
-export type StatusMenuItem = "new" | "filetree" | "dock" | "plugins" | "modules" | "env";
+export type StatusMenuItem = "new" | "filetree" | "dock" | "plugins" | "modules" | "env" | "background";
 
 export async function statusMenu(page: Page, item: StatusMenuItem): Promise<void> {
   const menu = page.getByTestId("status-more-menu");

@@ -12,7 +12,9 @@
    *   lost, exited — with its words as the caption and in the tooltip.
    *
    * A click (or Enter) brings the terminal forward; the long-press/right-click/⋯ menu moves it to
-   * another column. The hover card carries everything else.
+   * another column. The hover card carries everything else, and it is the ONLY hover surface: no
+   * native `title` on the icon, its badges or its ⋯ — a browser tooltip drawn over the card was the
+   * "two hover effects overlap" report. Names reach assistive tech through aria-label.
    */
   import type { DesktopProcess } from '$lib/types/desktop';
   import { processTitle } from '$lib/stores/process-title';
@@ -112,6 +114,14 @@
   $effect(() => {
     if (dragging) hover.cancel();
   });
+  /** The status mark and badges stand out past the icon's box (up to 8px); the card is placed clear of them too. */
+  const BADGE_OVERHANG = 8;
+  const cardAnchor = $derived({
+    top: hover.anchor.top - BADGE_OVERHANG,
+    left: hover.anchor.left - BADGE_OVERHANG,
+    right: hover.anchor.right + BADGE_OVERHANG,
+    bottom: hover.anchor.bottom + BADGE_OVERHANG
+  });
   const hoverRows = $derived(hover.open ? processHoverRows(process, { identity, state: ringState, chat, desktopName }) : []);
 
   let menu = $state<{ x: number; y: number; items: ContextMenuItem[] } | null>(null);
@@ -137,7 +147,6 @@
   tabindex={tabIndex}
   aria-label={accessibleName}
   aria-describedby={[hover.open ? hover.id : null, describedBy ?? null].filter(Boolean).join(' ') || undefined}
-  title={`${name} — ${status?.label ?? ACTIVITY_STATE_LABEL[ringState]}`}
   bind:this={iconEl}
   onclick={onUndock}
   onkeydown={(e) => {
@@ -155,15 +164,15 @@
   onpointerdown={() => hover.cancel()}
 >
   <div class="icon-face">
-    <StateRing state={ringState} announce={false} />
+    <StateRing state={ringState} announce={false} tooltip={false} />
     <span class="icon-mark" data-testid="dock-mark" data-mark={identity.mark} aria-hidden="true"></span>
     {#if status}
-      <span class="icon-status" data-testid="dock-icon-status" data-tone={status.tone} title={status.label} aria-hidden="true">{status.icon}</span>
+      <span class="icon-status" data-testid="dock-icon-status" data-tone={status.tone} aria-hidden="true">{status.icon}</span>
     {/if}
     {#if badges.length > 0}
       <span class="icon-badges" aria-hidden="true">
         {#each badges as b (b.kind + b.text)}
-          <span class="icon-badge" data-kind={b.kind} data-testid="dock-icon-badge" title={b.title}>{b.text}</span>
+          <span class="icon-badge" data-kind={b.kind} data-testid="dock-icon-badge">{b.text}</span>
         {/each}
       </span>
     {/if}
@@ -173,7 +182,6 @@
       data-testid="dock-tile-menu"
       aria-label={`Menu for ${name}`}
       aria-haspopup="menu"
-      title="Move to another column, restore, close"
       onclick={(e) => {
         e.stopPropagation();
         const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
@@ -186,7 +194,7 @@
 </div>
 
 {#if hover.open}
-  <DockHoverCard id={hover.id} {identity} activity={ringState} rows={hoverRows} anchor={hover.anchor}
+  <DockHoverCard id={hover.id} {identity} activity={ringState} rows={hoverRows} anchor={cardAnchor}
     onEnter={() => hover.enter('card')} onLeave={() => hover.leave('card')} />
 {/if}
 {#if menu}

@@ -33,12 +33,17 @@ export interface UnplacedProcess {
 
 /**
  * Every daemon process id this window can see on a desktop: its tabs' terminals and the processes
- * in other hosts' last listings (a detached desktop's included). The daemon subtracts its own rows
+ * in other hosts' last listings (a detached desktop's included), and the terminals its blocks show
+ * (an inline terminal is not a desktop process; one just put back from a tile has no row yet). The daemon subtracts its own rows
  * too; this covers a terminal whose desktop another host owns, and a spawn whose row is not
  * written yet.
  */
-export function collectPlaced(desktops: readonly Desktop[], listingRecords: readonly unknown[]): string[] {
-  const ids = new Set<string>();
+export function collectPlaced(
+  desktops: readonly Desktop[],
+  listingRecords: readonly unknown[],
+  inlineTerminals: readonly string[] = []
+): string[] {
+  const ids = new Set<string>(inlineTerminals);
   for (const d of desktops) for (const p of d.processes) if (p.daemonProcessId) ids.add(p.daemonProcessId);
   for (const record of listingRecords) {
     const processes = (record as { processes?: unknown })?.processes;
