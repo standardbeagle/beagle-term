@@ -6,7 +6,7 @@
   "poster": 10,
   "brand": {"image": "../assets/sb-logo-light.png", "position": "band"},
   "cardBrand": {"name": "BeagleTerm", "sub": "standard beagle"},
-  "setup": {"upstream": "../start-demo-stack.mjs", "waitFor": "http://127.0.0.1:5373/", "upstreamReadyMs": 180000},
+  "setup": {"upstream": "../start-demo-stack.mjs", "waitFor": "http://127.0.0.1:5373/", "upstreamReadyMs": 180000, "pageLoadMs": 180000},
   "segments": [
     {"id": "card-intro", "type": "card", "dur": 3.4, "kicker": "BeagleTerm · what's new",
      "title": "The latest in BeagleTerm",
