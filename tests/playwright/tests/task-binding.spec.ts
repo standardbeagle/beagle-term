@@ -7,6 +7,7 @@ import {
   desktopSidebar,
   getDefaultWslDistro,
   checkWslSessionServer,
+  checkWslFixture,
   runCommand,
   tabs,
   textarea,
@@ -190,6 +191,7 @@ test.describe('task binding across hosts', () => {
   let context: BrowserContext;
   let page: Page;
   let distro = '';
+  let wslDown = false;
   let desktopId = '';
   let pids = { local: '', wsl: '' };
   const LOCAL_MARK = `TASKMARK-local-${Date.now()}`;
@@ -197,6 +199,12 @@ test.describe('task binding across hosts', () => {
 
   test.beforeAll(async ({ browser }: { browser: Browser }) => {
     distro = (await getDefaultWslDistro()) ?? '';
+    // A registered distro that does not answer (the WSL service timing out, as it does for a session with
+    // no desktop) is an absent fixture: skip, saying so, rather than fail on a connect that cannot land.
+    if (distro && !(await checkWslFixture())) {
+      wslDown = true;
+      return;
+    }
     if (!distro || !(await checkWslSessionServer())) return;
     test.setTimeout(420_000);
 
@@ -241,6 +249,7 @@ test.describe('task binding across hosts', () => {
 
   test.beforeEach(() => {
     test.skip(!distro, 'WSL is not available on this machine');
+    test.skip(wslDown, `WSL distro ${distro} does not answer (wsl -d ${distro} which pwsh failed)`);
     test.skip(!pids.wsl, `no WSL session server payload to deploy to ${distro}`);
     test.setTimeout(360_000);
   });

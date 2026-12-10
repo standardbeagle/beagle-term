@@ -2,7 +2,7 @@ import type { Page } from '@playwright/test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { test, expect } from '../fixtures/shared';
-import { resetAppState, textarea, runCommand, tabs, gotoAppWithConnection, checkSshFixture, closeAllSessions, showDock } from '../fixtures';
+import { resetAppState, textarea, runCommand, tabs, gotoAppWithConnection, checkSshFixture, closeAllSessions, showDock, statusMenu } from '../fixtures';
 import { installGitSocketCapture } from '../fixtures/git-capability';
 import { e2eTmpdir } from '../fixtures/temp';
 
@@ -92,7 +92,8 @@ test('the plugins panel ends an unanswered load in an error, and Retry recovers 
   await dropOutbound(page, ['plugins:list', 'plugins:refresh']);
   await scaleSilence(page);
   try {
-    await page.locator('.status-bar').getByRole('button', { name: 'PLG' }).click();
+    // The status bar's ⋯ menu opens the plugins panel (the bare PLG button went with the slim bar).
+    await statusMenu(page, 'plugins');
     const panel = page.locator('.plugins-panel');
     await expect(panel).toBeVisible({ timeout: 5_000 });
     await expect(panel).toContainText('Loading plugins');
@@ -208,7 +209,8 @@ test('a file tree whose listing gets no answer says so, and Retry lists it', asy
   await page.reload();
   await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
   const tree = page.locator('.filetree');
-  const toggle = page.locator('.status-bar').getByRole('button', { name: 'Toggle file tree' });
+  // The status bar's ⋯ menu shows and hides the file tree.
+  const toggle = { click: () => statusMenu(page, 'filetree') };
   await dropOutbound(page, ['filetree:list']);
   await scaleSilence(page);
   try {
@@ -422,8 +424,16 @@ test('the backend expiring a replace-server question takes the dialog down and s
     // into a request nobody is waiting for.
     await deliverInbound(page, { type: 'auth:confirm-expired', payload: { requestId, connectionKey: 'testuser@e2e-replace:22' } });
     await expect(dialog, 'an expired question stayed on screen').toHaveCount(0, { timeout: 5_000 });
-    // (Shown as a toast and kept in the notification list — either says it.)
-    await expect(page.locator('text=Session server left running >> visible=true').first()).toBeVisible({ timeout: 5_000 });
+    // The Inbox's History says it — only the history: the header line already offers Replace for a
+    // host left on an older server, so there is no toast (auth-prompts.svelte.ts).
+    await page.getByTestId('rail-lenses').getByRole('tab', { name: /Inbox/ }).click();
+    const history = page.getByTestId('inbox-history');
+    await expect(history).toBeVisible({ timeout: 5_000 });
+    const fold = history.locator('#inbox-sec-history');
+    if ((await fold.getAttribute('aria-expanded')) !== 'true') await fold.click();
+    await expect(history.getByTestId('inbox-history-entry').filter({ hasText: 'Session server left running' }).first())
+      .toBeVisible({ timeout: 5_000 });
+    await page.getByTestId('rail-lenses').getByRole('tab', { name: /Sessions/ }).click();
   } finally {
     await dropOutbound(page, []);
   }

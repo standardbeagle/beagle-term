@@ -2,7 +2,7 @@ import { test, expect } from '../fixtures/shared';
 import type { Page } from '@playwright/test';
 import fs from 'node:fs';
 import path from 'node:path';
-import { textarea, addDesktop, tabs } from '../fixtures';
+import { textarea, addDesktop, tabs, selectSessionsLens } from '../fixtures';
 
 /**
  * Fleet allocation, end to end, against a FAKE tman (fixtures/fake-tman), so this runs on any
@@ -46,7 +46,10 @@ function holdEvents(): HoldEvent[] {
 /** Types an agent command and waits for its block to wait for a slot, 2nd in line; returns the strip and its allocation id. */
 async function startWaitingAgent(page: Page) {
   await openFleetLens(page);
-  await expect(page.getByTestId('dock-fleet-line')).toContainText('e2e-box 1/1 agents', { timeout: POLL_BUDGET });
+  // The host's line in the lens says the agents queue is full (its one slot used) once the daemon has
+  // polled the fake. (The lens draws one line per host; its words are the line's label.)
+  await expect(page.locator('[data-testid="dock-fleet-host"][data-host="e2e-box"]'))
+    .toHaveAttribute('aria-label', /agents 1 of 1/, { timeout: POLL_BUDGET });
   const before = await page.locator(`${ACTIVE} [data-testid="pty-slot-wait"]`).count();
   // --version: if the box has a real claude, what starts ends at once.
   await textarea(page).fill('/x claude --version');
@@ -249,7 +252,9 @@ test.describe('fleet allocation (fake tman)', () => {
     const startAgain = block.getByTestId('pty-slot-start-again');
     await expect(startAgain).toBeVisible();
 
-    // The note lives on the execution in the store: away and back, it is still there.
+    // The note lives on the execution in the store: away and back, it is still there. The desktops are
+    // listed under the rail's Sessions lens (the wait was read from its Fleet lens).
+    await selectSessionsLens(page);
     const activeIndex = await tabs(page).evaluateAll((els) => els.findIndex((e) => e.classList.contains('active')));
     expect(activeIndex).toBeGreaterThanOrEqual(0);
     await addDesktop(page);
