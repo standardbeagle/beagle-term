@@ -702,6 +702,10 @@ side: a held screen process whose ring overflowed is sent RIS + its screen
 spliced text into a full-screen UI; a pipe still gets neither. `pty-draw-once.spec.ts` is the
 regression: a fake that sends agy's terminal queries, draws one alternate-screen menu and then only
 re-asserts modes. A new way to lose output gets a trigger here, never its own repair.
+The attach paint itself starts with RIS too (`PtyOutputPump.ResumeAsync`, the same frame): output
+the pump delivered before a resync's claim is still in flight when the window resets, lands on the
+cleared terminal, and a paint without its own reset was then drawn after it — a restarted shell's
+prompt twice on one line (`PtyOutputResyncPaintTests`).
 
 **Signal dispositions are inherited, and `SIG_IGN` survives `exec`.** The daemon is started as a
 background job over SSH/WSL, and a shell sets `SIGINT`/`SIGQUIT` to `SIG_IGN` for background
