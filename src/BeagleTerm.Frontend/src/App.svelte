@@ -88,6 +88,9 @@
   import '$lib/stores/assist-preferences.svelte';
   import AssistTour from '$lib/components/assist/AssistTour.svelte';
   import { registerAssistSearch } from '$lib/components/assist/assist-search';
+  import { registerAppSearch } from '$lib/utils/app-search';
+  import { POWER_ACTIONS, type PowerActionId } from '$lib/utils/power-actions';
+  import StatusPowerMenu from '$lib/components/StatusPowerMenu.svelte';
   import { defaultOpenTarget } from '$lib/stores/browser-preferences.svelte';
   import { preferences } from '$lib/stores/preferences.svelte';
   import FileTree from '$lib/components/FileTree.svelte';
@@ -179,7 +182,6 @@
   let showKeybindingsHelp = $state(false);
   /** The help opened filtered to one section (the prefix key's `?` opens it on "Prefix"). */
   let keybindingsHelpQuery = $state('');
-  let showPowerMenu = $state(false);
   /** The status bar's ⋯ menu: what the bar carried before it was pared down to state and the main entries. */
   let showMoreMenu = $state(false);
   /** The foreground process's PowerShell, for the ⋯ menu's version line. */
@@ -197,14 +199,17 @@
     else if (credential === REPLACE_ANSWER_AFTER_WARNING) for (const k of keys) connectionStore.noteReplaceChosen(k, 'now');
   }
 
-  function appExit() {
-    showPowerMenu = false;
-    sendMessage('app:exit', {});
+  /** One of the ways of leaving (power-actions.ts). A destructive one has been confirmed by the caller. */
+  function runPowerAction(id: PowerActionId) {
+    if (id === 'exit') sendMessage('app:exit', {});
+    else if (id === 'close-all') sendMessage('app:closeAll', {});
+    else if (id === 'reload') location.reload();
   }
-  function appCloseAll() {
-    showPowerMenu = false;
-    if (!confirm('Stop every session and the background server, then exit?\n\nRunning commands and terminals will end.')) return;
-    sendMessage('app:closeAll', {});
+  /** Go to's entry: asks exactly as the menu does before an act that ends work. */
+  function powerFromPalette(id: PowerActionId) {
+    const action = POWER_ACTIONS.find((a) => a.id === id);
+    if (action?.confirm && !confirm(action.confirm)) return;
+    runPowerAction(id);
   }
   let showProcessPicker = $state(false);
   let showGoto = $state(false);
@@ -376,6 +381,7 @@
     const desktop = desktopStore.activeDesktop;
     switch (action) {
       case 'desktop:new': desktopStore.createDesktop(); break;
+      case 'app:settings': settingsDialog.open(); break;
       case 'desktop:close':
         if (desktop) {
           if (desktop.processes.length > 0 && !confirm(`"${desktop.name}" has ${desktop.processes.length} running process(es). Close anyway?`)) break;
@@ -643,6 +649,7 @@
 
   onMount(() => {
     registerAssistSearch();
+    registerAppSearch({ openSettings: () => settingsDialog.open(), power: powerFromPalette });
     // A dialog that closes with nowhere to give focus back to hands it to the work (§3.6).
     setFocusTrapFallback(() => centerFocus.request(desktopStore.activeDesktopId));
     // The focus owner's window listeners: what had focus on each desktop, and keys typed while a
@@ -1143,6 +1150,10 @@
               onclick={() => { showMoreMenu = false; showEnvVars = !showEnvVars; }}>
               Environment variables <small>ENV</small>
             </button>
+            <button type="button" role="menuitem" class="settings-item" data-testid="status-menu-settings"
+              onclick={() => { showMoreMenu = false; settingsDialog.open(); }}>
+              Settings… <small>Ctrl+,</small>
+            </button>
             <div class="more-info" role="none" data-testid="status-menu-ps-version">
               PowerShell {foregroundEnv?.powerShellVersion ?? '…'}
             </div>
@@ -1150,45 +1161,20 @@
         {/if}
       </span>
       <span class="status-separator">|</span>
+      <!-- Named, not bare glyphs: the label goes on a narrow window (the tablet), the tooltip stays. -->
       <button
         type="button"
         class="status-btn settings-btn"
+        data-testid="status-settings"
         class:active={settingsDialog.isOpen}
         onclick={() => settingsDialog.toggle()}
-        title="Settings"
+        title="Settings (Ctrl+,)"
         aria-label="Settings"
+        aria-keyshortcuts="Control+Comma"
       >
-        &#x2699;
+        <span class="status-glyph" aria-hidden="true">&#x2699;</span><span class="status-label" aria-hidden="true">Settings</span>
       </button>
-      <span class="status-separator">|</span>
-      <span
-        class="power-wrap"
-        role="presentation"
-        onfocusout={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) showPowerMenu = false; }}
-      >
-        <button
-          type="button"
-          class="status-btn power-btn"
-          class:active={showPowerMenu}
-          onclick={() => { showPowerMenu = !showPowerMenu; }}
-          title="Exit or close everything"
-          aria-label="Exit menu"
-          aria-haspopup="menu"
-          aria-expanded={showPowerMenu}
-        >
-          &#x23FB;
-        </button>
-        {#if showPowerMenu}
-          <div class="power-menu" role="menu" data-testid="power-menu">
-            <button type="button" role="menuitem" data-testid="app-exit" onclick={appExit}>
-              Exit <small>sessions keep running</small>
-            </button>
-            <button type="button" role="menuitem" data-testid="app-close-all" onclick={appCloseAll}>
-              Close all <small>stop every session, then exit</small>
-            </button>
-          </div>
-        {/if}
-      </span>
+      <StatusPowerMenu onAction={runPowerAction} />
     {/snippet}
   </StatusBar>
   </IsolatedRegion>
@@ -1532,7 +1518,8 @@
     margin: 0 var(--spacing-xs);
   }
 
-  .status-btn {
+  /* Shared with the components the bar holds (StatusPowerMenu, UpdateButton). */
+  :global(.status-btn) {
     padding: 2px 8px;
     background: transparent;
     border: 1px solid var(--border-color);
@@ -1544,14 +1531,20 @@
     transition: all 0.15s;
   }
 
-  .status-btn:hover {
+  :global(.status-btn:hover) {
     background-color: var(--bg-hover);
     color: var(--fg-primary);
   }
 
-  .status-btn.active {
+  :global(.status-btn.active) {
     background-color: var(--bg-tertiary);
     color: var(--fg-primary);
     border-color: var(--accent-blue);
+  }
+
+  :global(.status-btn .status-label) { margin-left: 4px; }
+  /* A narrow window (the tablet) keeps the glyphs; the names are in the tooltip and aria-label. */
+  @media (max-width: 900px) {
+    :global(.status-btn .status-label) { display: none; }
   }
 </style>

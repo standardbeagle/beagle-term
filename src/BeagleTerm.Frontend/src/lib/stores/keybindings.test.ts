@@ -172,6 +172,9 @@ describe('keybindings — the rail context (spec §5.1)', () => {
     expect(keybindingsStore.matchRailAction(kev({ key: '/', shift: true }))).toBe('rail:filter');
     expect(keybindingsStore.matchRailAction(kev({ key: '/', ctrl: true }))).toBeNull();
     expect(keybindingsStore.processKeyEvent(kev({ key: '/', ctrl: true }))).toBe('command:focus');
+    // Settings answers the convention every editor and browser shares, and the help lists it.
+    expect(keybindingsStore.processKeyEvent(kev({ key: ',', ctrl: true }))).toBe('app:settings');
+    expect(keybindingsStore.getKeysForAction('app:settings')).toBe('Ctrl+,');
     expect(keybindingsStore.getRailBindings().some((b) => b.keys === '/' && b.action === 'rail:filter')).toBe(true);
   });
 
