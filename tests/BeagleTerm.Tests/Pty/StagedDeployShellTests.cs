@@ -334,6 +334,45 @@ public sealed class StagedDeployShellTests : IDisposable
         GC.KeepAlive(socket);
     }
 
+    /// <summary>
+    /// The new daemon of a live upgrade opens <c>server.log</c> in the install as it starts, and keeps
+    /// writing to it. The previous install's log used to be moved across AFTER that, renaming the old file
+    /// over the one the new daemon held: the old text survived and everything the running daemon wrote
+    /// from then on went into a deleted file (build2, Dec 9). The log now moves across at the swap, so the
+    /// new daemon appends to it and every line lands in the one file.
+    /// </summary>
+    [SkippableFact]
+    public async Task LiveSwap_TheUpgradedDaemonKeepsWritingToTheLogThatSurvives()
+    {
+        var sh = RequireShell();
+        Skip.IfNot(OperatingSystem.IsLinux(), "a live upgrade is Linux-only");
+        await WriteOldFdInstallAsync();
+        WritePayload(Upload, ("BeagleTerm.SessionServer", FakeServer));
+        var daemon = FakeDaemon(out var socket);
+        // The "new daemon": holds the install's server.log open and writes to it before and after the swap ends.
+        var upgrade = FakeUpgradeCommand(
+            "( exec 3>>\"$HOME/.beagle-term/server.log\"; echo 'new daemon started' >&3; " +
+            "while [ ! -e \"$HOME/swap-done\" ]; do sleep 0.05; done; echo 'new daemon later' >&3; " +
+            "echo done > \"$HOME/writer-done\" ) </dev/null >/dev/null 2>&1 &\n" +
+            "echo BEAGLE_UPGRADE=OK pid=1 moved=2", endsDaemon: true);
+
+        var output = Run(sh, Prepare(useFd: false, "sc-hash") + "; " + LiveSwap(useFd: false, upgrade) + "; : > \"$HOME/swap-done\"");
+
+        Assert.True(StagedDeploy.Parse(output).Upgraded, output);
+        var writerDone = Path.Combine(_home, "writer-done");
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(20);
+        while (!File.Exists(writerDone) && DateTime.UtcNow < deadline) await Task.Delay(50);
+        Assert.True(File.Exists(writerDone), "the new daemon's writer never finished");
+        var log = await File.ReadAllTextAsync(Path.Combine(Install, "server.log"));
+        Assert.StartsWith("keep me", log);
+        Assert.Contains("new daemon started", log);
+        Assert.Contains("new daemon later", log);
+        Assert.Equal("rotated", await File.ReadAllTextAsync(Path.Combine(Install, "server.log.1")));
+        AssertNoLeftovers();
+        GC.KeepAlive(socket);
+        GC.KeepAlive(daemon);
+    }
+
     /// <summary>A daemon that cannot be upgraded live (an older build, a refusal) is stopped as before.</summary>
     [SkippableFact]
     public async Task LiveSwap_FallsBackToStoppingTheDaemon_WhenTheUpgradeIsRefused()
@@ -385,6 +424,9 @@ public sealed class StagedDeployShellTests : IDisposable
         // The previous (FD) install is back in place, and the staged one is gone.
         Assert.Equal("fd-hash", (await File.ReadAllTextAsync(Path.Combine(Install, ".version-fd"))).Trim());
         Assert.False(File.Exists(Path.Combine(Install, ".version")));
+        // Its logs, moved across at the swap, came back with it.
+        Assert.Equal("keep me", await File.ReadAllTextAsync(Path.Combine(Install, "server.log")));
+        Assert.Equal("rotated", await File.ReadAllTextAsync(Path.Combine(Install, "server.log.1")));
         Assert.Equal("the session server could not be upgraded live, so it was kept running", report.UserPhrase());
         GC.KeepAlive(socket);
     }

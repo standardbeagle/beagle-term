@@ -295,6 +295,8 @@ internal static class StagedDeploy
                   // Live only: put the previous install back under the daemon, which keeps serving; say why.
                   ? "*) _UPR=$(printf '%s' \"$_UP\" | tr -d '\\n' | cut -c1-300); " +
                     "if [ -e \"$_BK\" ] && rm -rf \"$_ST\" 2>/dev/null && mv \"$_D\" \"$_ST\" 2>/dev/null && mv \"$_BK\" \"$_D\" 2>/dev/null; then " +
+                    // The logs went across with the swap: they come back with the install they belong to.
+                    MoveLogsScript("$_ST", "$_D") +
                     "_DS=kept; _LIVEKEPT=1; _FS=upgrade; _F=\"live upgrade refused; the running server was kept: $_UPR\"; " +
                     $"else echo \"{WarnMarker}live upgrade did not happen and the previous install could not be put back; restarting the server instead: $_UPR\"; " +
                     $"{{ {RemoteConnectionBase.KillDaemonByPidFileScript}; }}; fi;; esac; fi; "
@@ -312,14 +314,19 @@ internal static class StagedDeploy
             "elif ! mv \"$_ST\" \"$_D\" 2>/dev/null; then " +
             "_F='the staged install could not be moved into place'; " +
             "if [ -e \"$_BK\" ] && [ ! -e \"$_D\" ] && mv \"$_BK\" \"$_D\" 2>/dev/null; then _DS=kept; fi; " +
-            "else _DS=installed; fi; " +
+            // The daemon logs into its install directory, and its log is the evidence for whatever the
+            // redeploy was answering, so it moves across rather than going with the old payload. NOW,
+            // before anything starts on the new install: a live upgrade's new daemon opens
+            // `server.log` in `$_D` as it starts, and a move made after it (as this was) renamed the
+            // old log over the file the new daemon held — the old text survived, and every line the
+            // running daemon wrote from then on went into a deleted file. Moved first, the donor keeps
+            // writing to the same file under its new name and the new daemon appends to it.
+            "else _DS=installed; " + MoveLogsScript("$_BK", "$_D") + "fi; " +
             "fi; " +
             upgrade +
             "if [ \"$_DS\" = installed ]; then " +
-            // The daemon logs into its install directory; its log is the evidence for whatever the
-            // redeploy was answering, so it moves across rather than going with the old payload.
+            // The logs moved across at the swap; never again here — a daemon may hold them open by now.
             "if [ -d \"$_BK\" ]; then " +
-            "find \"$_BK\" -maxdepth 1 -type f \\( -name '*.log' -o -name '*.log.1' \\) -exec mv -f {} \"$_D\"/ \\; 2>/dev/null; " +
             $"rm -rf \"$_BK\" 2>/dev/null || echo \"{WarnMarker}could not remove the previous install\"; fi; " +
             removeTar +
             $"echo '{Marker}INSTALLED'; " +
@@ -331,6 +338,15 @@ internal static class StagedDeploy
             (liveUpgrade is null ? string.Empty : $"if [ \"$_UPG\" = 1 ]; then echo '{Marker}UPGRADED'; fi; ") +
             "}";
     }
+
+    /// <summary>
+    /// Shell: move the daemon's logs (<c>*.log</c>, <c>*.log.1</c>) from one install directory into another,
+    /// never over a log already there — the target's own is the one a running daemon may hold open.
+    /// Both arguments are shell words (<c>"$_BK"</c>).
+    /// </summary>
+    internal static string MoveLogsScript(string from, string to) =>
+        $"if [ -d \"{from}\" ]; then for _LG in \"{from}\"/*.log \"{from}\"/*.log.1; do " +
+        $"[ -f \"$_LG\" ] || continue; [ -e \"{to}/${{_LG##*/}}\" ] || mv \"$_LG\" \"{to}\"/ 2>/dev/null; done; fi; ";
 
     /// <summary>The line the new build's <c>--upgrade-daemon</c> prints when the terminals moved (LiveUpgradeClient.OkMarker).</summary>
     internal const string LiveUpgradeOkMarker = "BEAGLE_UPGRADE=OK";
