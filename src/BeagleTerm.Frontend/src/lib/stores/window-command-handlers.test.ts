@@ -97,6 +97,9 @@ function setup() {
     browsers: { panelsFor: (d) => (d === 'd1' ? [{ id: 'browser-1', url: 'http://x', title: 'X' }] : []) },
     dock: {
       dockedFor: (d) => (d === 'd2' ? ['s'] : []),
+      columnsFor: () => [{ id: 'main', type: 'preview' as const }, { id: 'icons', type: 'compact' as const }],
+      columnOf: () => 'main',
+      moveToColumn: vi.fn(),
       get visible() { return dockVisible; },
       open: vi.fn(() => { dockVisible = true; }),
       toggleVisible: vi.fn(() => { dockVisible = !dockVisible; })
@@ -348,10 +351,18 @@ describe('overlay and dock', () => {
     expect(t.overlays.get('d1')!.selectChat).not.toHaveBeenCalled();
   });
 
+  it('moves a terminal to a dock column named by id, position or type', async () => {
+    const t = setup();
+    expect(await t.call('dock', 'move', { process: 'proc-s', column: 'compact' }))
+      .toMatchObject({ result: { processId: 's', desktop: 'd2', column: 'icons', type: 'compact' } });
+    expect(t.deps.dock.moveToColumn).toHaveBeenCalledWith('d2', 's', 'icons');
+    expect(await t.call('dock', 'move', { process: 's', column: '9' })).toMatchObject({ ok: false, reason: 'not-found' });
+  });
+
   it('lists the dock and shows and hides it', async () => {
     const t = setup();
     expect(await t.call('dock', 'list')).toMatchObject({
-      result: { docked: [{ processId: 's', daemonProcessId: 'proc-s', desktop: 'd2', label: 's' }], visible: false }
+      result: { docked: [{ processId: 's', daemonProcessId: 'proc-s', desktop: 'd2', label: 's', column: 'main' }], visible: false }
     });
     expect(await t.call('dock', 'show')).toMatchObject({ result: { visible: true } });
     expect(await t.call('dock', 'show')).toMatchObject({ result: { visible: true } });

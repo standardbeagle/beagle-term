@@ -43,6 +43,11 @@ export interface DockDropZone {
   contains(x: number, y: number): boolean;
   /** The drop index among the docked cards other than `exceptId`, for a pointer at `y`. */
   indexAt(y: number, exceptId: string): number;
+  /**
+   * The dock column under (x, y) and the docked card a drop there lands before (null: its end).
+   * Absent, or null back: the drop docks into the first column, at `indexAt`.
+   */
+  columnAt?(x: number, y: number, exceptId: string): { column: string; before: string | null } | null;
 }
 
 /** One desktop's panes, as drawn now (Terminal.svelte registers the panes of its desktop). */
@@ -83,6 +88,8 @@ export interface ProcessDragState {
   overDock: boolean;
   /** Where among the dock's cards it would land (counted among the others); null when not over it. */
   index: number | null;
+  /** The dock column it is over, and the card it would land before; null when not over one. */
+  column?: { column: string; before: string | null } | null;
   /** Draw the following chip (a rail row lifts itself instead). */
   ghost: boolean;
   /** The chip's name when the thing carried is not a process yet (a terminal block, `press`'s `resolve`). */
@@ -99,6 +106,8 @@ export interface ProcessDragDeps {
   isDocked(desktopId: string, processId: string): boolean;
   dockedFor(desktopId: string): string[];
   reorder(desktopId: string, ids: string[]): void;
+  /** Puts a process in a dock column, before `before` (null: at its end), docking it if it was not. */
+  moveToColumn?(desktopId: string, processId: string, column: string, before: string | null): void;
   /** The desktop on screen: only its panes take a drop. */
   activeDesktopId?(): string | null;
   /**
@@ -119,8 +128,8 @@ export function createProcessDrag(deps: ProcessDragDeps) {
 
   function hit(x: number, y: number, d: { desktopId: string; processId: string }) {
     const z = zone;
-    if (!z || z.desktopId !== d.desktopId || !z.contains(x, y)) return { overDock: false, index: null };
-    return { overDock: true, index: z.indexAt(y, d.processId) };
+    if (!z || z.desktopId !== d.desktopId || !z.contains(x, y)) return { overDock: false, index: null, column: null };
+    return { overDock: true, index: z.indexAt(y, d.processId), column: z.columnAt?.(x, y, d.processId) ?? null };
   }
 
   /** The pane zone under the pointer, if a release there would place the process. */
@@ -151,8 +160,13 @@ export function createProcessDrag(deps: ProcessDragDeps) {
    * Dock `processId` at `index` among the cards (null: the end). A process already docked (a rail
    * row for a docked process) only moves to the new place.
    */
-  function dropOnDock(desktopId: string, processId: string, index: number | null): void {
+  function dropOnDock(desktopId: string, processId: string, index: number | null,
+    column?: { column: string; before: string | null } | null): void {
     if (!deps.isDocked(desktopId, processId)) deps.dockProcess(desktopId, processId);
+    if (column && deps.moveToColumn && deps.isDocked(desktopId, processId)) {
+      deps.moveToColumn(desktopId, processId, column.column, column.before);
+      return;
+    }
     if (!deps.isDocked(desktopId, processId) || index === null) return;
     const order = deps.dockedFor(desktopId);
     const next = moveTo(order, processId, index);
@@ -160,7 +174,7 @@ export function createProcessDrag(deps: ProcessDragDeps) {
   }
 
   function begin(desktopId: string, processId: string, x: number, y: number, ghost = true, label?: string): void {
-    current = { desktopId, processId, x, y, ghost, ...(label ? { label } : {}), overDock: false, index: null, pane: null, desktop: null };
+    current = { desktopId, processId, x, y, ghost, ...(label ? { label } : {}), overDock: false, index: null, column: null, pane: null, desktop: null };
     // From a window pointer listener, outside Svelte's events: draw now, so the dock (shown for the
     // drop while it was put away) has a place on screen before the next move is measured.
     flushSync();
@@ -170,12 +184,12 @@ export function createProcessDrag(deps: ProcessDragDeps) {
   function move(x: number, y: number): void {
     const d = current;
     if (!d) return;
-    const { overDock, index } = hit(x, y, d);
+    const { overDock, index, column } = hit(x, y, d);
     const pane = overDock ? null : paneHit(x, y, d);
     const desktop = overDock || pane ? null : desktopHit(x, y, d);
     if (d.x === x && d.y === y && d.overDock === overDock && d.index === index && samePane(d.pane, pane)
-      && d.desktop === desktop) return;
-    current = { ...d, x, y, overDock, index, pane, desktop };
+      && d.desktop === desktop && d.column?.column === column?.column && d.column?.before === column?.before) return;
+    current = { ...d, x, y, overDock, index, column, pane, desktop };
     flushSync();
   }
 
@@ -186,7 +200,7 @@ export function createProcessDrag(deps: ProcessDragDeps) {
     flushSync();
     if (!d || !commit) return null;
     if (d.overDock) {
-      dropOnDock(d.desktopId, d.processId, d.index);
+      dropOnDock(d.desktopId, d.processId, d.index, d.column);
       return 'dock';
     }
     if (d.pane) {

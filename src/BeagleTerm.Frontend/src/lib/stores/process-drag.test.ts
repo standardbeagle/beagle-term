@@ -259,3 +259,28 @@ describe('dragging a pane onto a pane: snap zones', () => {
     expect(drag.current?.pane).toBeNull();
   });
 });
+
+describe('dragging a process onto a dock column', () => {
+  it('a drop over a column docks it there, before the card it was dropped on', () => {
+    const state = { docked: ['c1'] };
+    const moveToColumn = vi.fn();
+    const drag = createProcessDrag({
+      dockProcess: vi.fn((_d: string, p: string) => { state.docked.push(p); }),
+      isDocked: (_d, p) => state.docked.includes(p),
+      dockedFor: () => state.docked.slice(),
+      reorder: vi.fn(),
+      moveToColumn
+    });
+    drag.registerDock({
+      desktopId: 'd1',
+      contains: (x) => x >= 800,
+      indexAt: () => 0,
+      columnAt: (x) => (x >= 900 ? { column: 'icons', before: 'c1' } : { column: 'main', before: null })
+    });
+    drag.begin('d1', 'p', 100, 100);
+    drag.move(950, 10);
+    expect(drag.current?.column).toEqual({ column: 'icons', before: 'c1' });
+    drag.end(true);
+    expect(moveToColumn).toHaveBeenCalledWith('d1', 'p', 'icons', 'c1');
+  });
+});

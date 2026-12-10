@@ -931,6 +931,9 @@
       <!-- The one Action bar: what waits on the user's decision about a host or the window (a held local server,
            a shutdown countdown, older servers, a restore that did not finish), most urgent first. -->
       <ActionBar />
+      <!-- The desktop's tiles and its dock side by side: the dock's columns take their width from the
+           tiles, like a split, inside the content area (DockSidebar). -->
+      <div class="desktops-row">
       {#each desktopStore.desktops as desktop (desktop.id)}
         {@const overlay = overlayManager.getOrCreateOverlay(desktop.id)}
         {@const isActive = desktop.id === desktopStore.activeDesktopId}
@@ -997,16 +1000,17 @@
           {/if}
         </div>
       {/each}
+      {#if desktopStore.activeDesktop}
+        <IsolatedRegion name="dock">
+        <DockSidebar
+          desktop={desktopStore.activeDesktop}
+          onForeground={handleProcessForeground}
+          onLeave={leaveDock}
+        />
+        </IsolatedRegion>
+      {/if}
+      </div>
     </main>
-    {#if desktopStore.activeDesktop}
-      <IsolatedRegion name="dock">
-      <DockSidebar
-        desktop={desktopStore.activeDesktop}
-        onForeground={handleProcessForeground}
-        onLeave={leaveDock}
-      />
-      </IsolatedRegion>
-    {/if}
     <ProcessDragGhost />
     {#if showEnvVars}
       <div class="env-panel-container">
@@ -1323,6 +1327,15 @@
     display: flex;
     flex-direction: column;
     position: relative;
+  }
+
+  .desktops-row {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: row;
+    overflow: clip;
   }
 
   .desktop-content {

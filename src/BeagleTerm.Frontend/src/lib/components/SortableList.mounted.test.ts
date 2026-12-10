@@ -150,7 +150,8 @@ describe('SortableList: dragging out, and marking a drop place', () => {
     expect(itemEl('a').classList).toContain('outside');
     up(600, 60);
     await tick();
-    expect(onDropOutside).toHaveBeenCalledWith('a');
+    // With where it was released: a dock column under that point takes it.
+    expect(onDropOutside).toHaveBeenCalledWith('a', { x: 600, y: 60 });
     expect(onReorder).not.toHaveBeenCalled();
   });
 
@@ -161,7 +162,7 @@ describe('SortableList: dragging out, and marking a drop place', () => {
     handleDown('a');
     move(600, 5);
     up(600, 5);
-    expect(onDropOutside).toHaveBeenCalledWith('a');
+    expect(onDropOutside).toHaveBeenCalledWith('a', { x: 600, y: 5 });
   });
 
   it('Esc mid-drag cancels: neither a reorder nor a drop outside', async () => {

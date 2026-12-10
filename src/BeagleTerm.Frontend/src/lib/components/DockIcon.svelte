@@ -1,0 +1,340 @@
+<script lang="ts">
+  /**
+   * One terminal in a COMPACT dock column: an icon about the size of a phone app's, for work you
+   * only need to keep an eye on.
+   *
+   * - The process's kind (its mark: the agent's, else the program's monogram) inside the activity
+   *   ring (StateRing, the app's one vocabulary for "what is it doing").
+   * - Floating badges like an app's notification badge (dock-tile.ts dockBadges): questions it asks
+   *   you, messages it received, its own status badges (activity_report / OSC 7501), and CPU and
+   *   memory when the daemon measured them (project.summary's terminal figures).
+   * - One status mark for the most urgent state (dockStatusMark): needs input, gone quiet, failed,
+   *   lost, exited — with its words as the caption and in the tooltip.
+   *
+   * A click (or Enter) brings the terminal forward; the long-press/right-click/⋯ menu moves it to
+   * another column. The hover card carries everything else.
+   */
+  import type { DesktopProcess } from '$lib/types/desktop';
+  import { processTitle } from '$lib/stores/process-title';
+  import { ACTIVITY_STATE_LABEL } from '$lib/utils/activity-state';
+  import { processActivity } from '$lib/stores/process-activity.svelte';
+  import { processSuspension } from '$lib/stores/process-suspension.svelte';
+  import { interruptions } from '$lib/stores/interruptions.svelte';
+  import { processMessages } from '$lib/stores/process-messages.svelte';
+  import { surfaces } from '$lib/stores/surfaces.svelte';
+  import { isInterview } from '$lib/stores/interview-popup.svelte';
+  import { posts } from '$lib/stores/posts.svelte';
+  import { askingPostsOf } from '$lib/utils/post-placement';
+  import { projectSummaryStore } from '$lib/stores/project-summary.svelte';
+  import { INTERRUPTION_LABEL, processHoverRows, processIdentity, processRingState } from '$lib/stores/process-identity';
+  import type { AgentChatSlot } from '$lib/stores/desktop-overlay.svelte';
+  import { chatNeedsClock } from '$lib/stores/ai-chat.svelte';
+  import { activityClock } from '$lib/stores/activity-clock.svelte';
+  import { createHoverCard } from '$lib/utils/hover-card.svelte';
+  import { dockBadges, dockStatusMark } from '$lib/utils/dock-tile';
+  import StateRing from './StateRing.svelte';
+  import DockHoverCard from './DockHoverCard.svelte';
+  import ContextMenu, { type ContextMenuItem } from './ContextMenu.svelte';
+
+  interface Props {
+    process: DesktopProcess;
+    isForeground: boolean;
+    executing: boolean;
+    hasError?: boolean;
+    chat?: AgentChatSlot;
+    desktopName?: string;
+    dragging?: boolean;
+    tabIndex?: number;
+    describedBy?: string;
+    onUndock: () => void;
+    menuItems: () => ContextMenuItem[];
+  }
+
+  let {
+    process, isForeground, executing, hasError = false, chat, desktopName, dragging = false,
+    tabIndex = 0, describedBy, onUndock, menuItems
+  }: Props = $props();
+
+  const name = $derived(processTitle(process));
+  const identity = $derived(processIdentity(process, chat));
+  const ringState = $derived(processRingState(process, { chat, executing }));
+  const activityId = $derived(process.daemonProcessId ?? process.id);
+  const daemon = $derived(processActivity.get(activityId));
+  const interrupted = $derived(interruptions.forOwner(process.id));
+
+  $effect(() => {
+    if (!chat || !chatNeedsClock(chat.session)) return;
+    return activityClock.acquire();
+  });
+
+  const status = $derived(dockStatusMark({
+    state: ringState,
+    exited: process.state === 'exited',
+    exitCode: process.exitCode,
+    interrupted: interrupted ? INTERRUPTION_LABEL[interrupted] ?? interrupted : undefined,
+    suspended: process.state !== 'exited' && processSuspension.isSuspended(process.daemonProcessId),
+    hasError
+  }));
+
+  /** The terminal's own figures from its project's summary (the daemon measured its process tree). */
+  const usage = $derived.by(() => {
+    if (!process.daemonProcessId) return undefined;
+    for (const h of projectSummaryStore.hosts) {
+      for (const p of h.summary?.projects ?? []) {
+        const t = p.terminals?.find((x) => x.processId === process.daemonProcessId);
+        if (t) return t;
+      }
+    }
+    return undefined;
+  });
+
+  const asks = $derived(
+    surfaces.forProcess(process.id, undefined, process.daemonProcessId).filter((s) => isInterview(s)).length
+      + askingPostsOf(posts.all, [process.daemonProcessId]).length
+  );
+
+  const badges = $derived(dockBadges({
+    asks,
+    messages: processMessages.recent(process.daemonProcessId).length,
+    cpuPercent: usage?.cpuPercent,
+    rssBytes: usage?.rssBytes,
+    status: daemon?.badges ?? []
+  }));
+
+  const caption = $derived(status?.label ?? (identity.leadKind === 'project' ? identity.lead : name));
+  const accessibleName = $derived(
+    `${name}${identity.leadKind === 'project' ? `, ${identity.lead}` : ''} — ${status?.label ?? ACTIVITY_STATE_LABEL[ringState]}`
+    + (badges.length ? `; ${badges.map((b) => b.title).join(', ')}` : '')
+  );
+
+  let iconEl = $state<HTMLElement | undefined>(undefined);
+  const hover = createHoverCard(() => iconEl);
+  $effect(() => {
+    if (dragging) hover.cancel();
+  });
+  const hoverRows = $derived(hover.open ? processHoverRows(process, { identity, state: ringState, chat, desktopName }) : []);
+
+  let menu = $state<{ x: number; y: number; items: ContextMenuItem[] } | null>(null);
+  function openMenu(x: number, y: number) {
+    hover.cancel();
+    menu = { x, y, items: menuItems() };
+  }
+</script>
+
+<div
+  class="dock-icon dock-card"
+  data-testid="dock-card"
+  data-view="compact"
+  data-process-type={process.type}
+  data-process-id={process.id}
+  data-agent={identity.agent}
+  data-status={status?.key ?? null}
+  class:foreground={isForeground}
+  class:exited={process.state === 'exited'}
+  class:agent={identity.color !== null}
+  style:--agent-color={identity.color}
+  role="button"
+  tabindex={tabIndex}
+  aria-label={accessibleName}
+  aria-describedby={[hover.open ? hover.id : null, describedBy ?? null].filter(Boolean).join(' ') || undefined}
+  title={`${name} — ${status?.label ?? ACTIVITY_STATE_LABEL[ringState]}`}
+  bind:this={iconEl}
+  onclick={onUndock}
+  onkeydown={(e) => {
+    if (e.key === 'Escape' && hover.open) { hover.cancel(); return; }
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onUndock(); }
+    if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
+      e.preventDefault();
+      const r = iconEl?.getBoundingClientRect();
+      openMenu(r ? r.right : 0, r ? r.top : 0);
+    }
+  }}
+  oncontextmenu={(e) => { e.preventDefault(); openMenu(e.clientX, e.clientY); }}
+  onpointerenter={(e) => { if (e.pointerType !== 'touch') hover.enter('anchor'); }}
+  onpointerleave={() => hover.leave('anchor')}
+  onpointerdown={() => hover.cancel()}
+>
+  <div class="icon-face">
+    <StateRing state={ringState} announce={false} />
+    <span class="icon-mark" data-testid="dock-mark" data-mark={identity.mark} aria-hidden="true"></span>
+    {#if status}
+      <span class="icon-status" data-testid="dock-icon-status" data-tone={status.tone} title={status.label} aria-hidden="true">{status.icon}</span>
+    {/if}
+    {#if badges.length > 0}
+      <span class="icon-badges" aria-hidden="true">
+        {#each badges as b (b.kind + b.text)}
+          <span class="icon-badge" data-kind={b.kind} data-testid="dock-icon-badge" title={b.title}>{b.text}</span>
+        {/each}
+      </span>
+    {/if}
+    <button
+      type="button"
+      class="icon-menu"
+      data-testid="dock-tile-menu"
+      aria-label={`Menu for ${name}`}
+      aria-haspopup="menu"
+      title="Move to another column, restore, close"
+      onclick={(e) => {
+        e.stopPropagation();
+        const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+        openMenu(r.left, r.bottom + 2);
+      }}
+    >⋯</button>
+  </div>
+  <span class="icon-caption" data-testid="dock-icon-caption" class:status={!!status}>{caption}</span>
+  <span class="sr-only" role="status">{name}: {status?.label ?? ACTIVITY_STATE_LABEL[ringState]}</span>
+</div>
+
+{#if hover.open}
+  <DockHoverCard id={hover.id} {identity} activity={ringState} rows={hoverRows} anchor={hover.anchor}
+    onEnter={() => hover.enter('card')} onLeave={() => hover.leave('card')} />
+{/if}
+{#if menu}
+  <ContextMenu items={menu.items} x={menu.x} y={menu.y} label={`${name} in the dock`} onClose={() => { menu = null; iconEl?.focus(); }} />
+{/if}
+
+<style>
+  .dock-icon {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 3px;
+    padding: 6px 2px 4px;
+    border-radius: 8px;
+    cursor: pointer;
+    user-select: none;
+    min-width: 0;
+  }
+
+  .dock-icon:hover { background-color: var(--bg-hover, var(--bg-secondary)); }
+  .dock-icon:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--accent, #4a9eff); }
+  .dock-icon.exited { opacity: 0.6; }
+
+  .icon-face {
+    position: relative; /* StateRing anchors to this */
+    width: 52px;
+    height: 52px;
+    border-radius: 14px;
+    display: grid;
+    place-items: center;
+    background: var(--bg-primary);
+    border: 1px solid var(--border-color);
+  }
+
+  .dock-icon.foreground .icon-face { border-color: var(--accent, #4a9eff); }
+
+  .dock-icon.agent .icon-face {
+    background: color-mix(in srgb, var(--agent-color) 22%, var(--bg-primary));
+    border-color: color-mix(in srgb, var(--agent-color) 60%, transparent);
+  }
+
+  .icon-mark {
+    font-size: 17px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.02em;
+  }
+
+  .icon-mark::before { content: attr(data-mark); }
+
+  .icon-status {
+    position: absolute;
+    left: -5px;
+    top: -5px;
+    min-width: 17px;
+    height: 17px;
+    border-radius: 9px;
+    display: grid;
+    place-items: center;
+    font-size: 10px;
+    font-weight: 700;
+    color: #fff;
+    background: var(--fg-muted);
+    border: 2px solid var(--bg-secondary);
+    z-index: 6;
+  }
+
+  .icon-status[data-tone='attention'] { background: var(--accent-orange); }
+  .icon-status[data-tone='error'] { background: var(--accent-red, #d9534f); }
+  .icon-status[data-tone='warning'] { background: var(--accent-yellow, #c99a00); color: #000; }
+
+  .icon-badges {
+    position: absolute;
+    right: -8px;
+    top: -6px;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 2px;
+    z-index: 6;
+    pointer-events: auto;
+  }
+
+  .icon-badge {
+    max-width: 64px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 9px;
+    line-height: 13px;
+    padding: 0 4px;
+    border-radius: 7px;
+    background: var(--bg-secondary);
+    border: 1px solid var(--border-color);
+    color: var(--text-primary, inherit);
+  }
+
+  .icon-badge[data-kind='asks'] {
+    background: var(--accent-red, #d9534f);
+    border-color: transparent;
+    color: #fff;
+    font-weight: 700;
+  }
+
+  .icon-badge[data-kind='messages'] { background: var(--accent-blue, #4a9eff); border-color: transparent; color: #fff; }
+
+  .icon-menu {
+    position: absolute;
+    right: -6px;
+    bottom: -6px;
+    width: 20px;
+    height: 20px;
+    border-radius: 10px;
+    border: 1px solid var(--border-color);
+    background: var(--bg-secondary);
+    color: inherit;
+    font-size: 11px;
+    line-height: 1;
+    padding: 0;
+    cursor: pointer;
+    opacity: 0;
+    z-index: 7;
+  }
+
+  /* Shown on hover and focus; always on a touch screen, where there is no hover. */
+  .dock-icon:hover .icon-menu,
+  .dock-icon:focus-within .icon-menu,
+  .icon-menu:focus-visible { opacity: 1; }
+
+  @media (hover: none) {
+    .icon-menu { opacity: 1; }
+  }
+
+  .icon-caption {
+    max-width: 100%;
+    font-size: 10px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--fg-muted);
+    text-align: center;
+  }
+
+  .icon-caption.status { color: var(--text-primary, inherit); }
+
+  .sr-only {
+    position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+    overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+  }
+</style>
