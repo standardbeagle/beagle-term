@@ -100,7 +100,8 @@
   import ProjectNotices from './ProjectNotices.svelte';
   import { notices } from '$lib/stores/posts.svelte';
   import { runLineSources } from '$lib/stores/run-line-sources.svelte';
-  import { projectPanel } from '$lib/stores/project-summary.svelte';
+  import { projectPanel, projectSummaryStore } from '$lib/stores/project-summary.svelte';
+  import ProjectDockLines from '../project/ProjectDockLines.svelte';
 
   interface Props {
     onFocusWork?: () => void;
@@ -464,9 +465,20 @@
     if (s < 86400 * 1.5) return `${Math.round(s / 3600)} h ago`;
     return `${Math.round(s / 86400)} days ago`;
   }
+
+  // The live gauges' source: each viewer counts (projectSummaryStore.start), the dock's icons included.
+  $effect(() => projectSummaryStore.start());
+  const summaryProjects = $derived(projectSummaryStore.projects);
 </script>
 
 <div class="projects" bind:this={rootEl} data-testid="projects-lens">
+  <!-- The live per-project gauges (what used to sit at the foot of the dock): each host's
+       project.summary, merged; a line opens the project's detail panel. -->
+  {#if summaryProjects.length > 0}
+    <section class="live" aria-label="Projects at a glance" data-testid="dock-projects-summary">
+      <ProjectDockLines projects={summaryProjects} onOpen={(key) => projectPanel.open(key)} limit={6} />
+    </section>
+  {/if}
   {#if empty}
     <div class="empty" data-testid="projects-empty">
       <span>Projects appear when a session is open in a repository, or in a folder you pin.</span>
@@ -743,6 +755,12 @@
     display: flex;
     flex-direction: column;
     padding-bottom: 8px;
+  }
+
+  .live {
+    padding: 4px 8px 6px;
+    border-bottom: 1px solid var(--border-color);
+    margin-bottom: 4px;
   }
 
   .sec {

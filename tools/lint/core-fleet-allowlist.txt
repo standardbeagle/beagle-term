@@ -32,29 +32,6 @@ src/BeagleTerm.Frontend/src/App.svelte::{#if fleetPanel.isOpen}  # phase 1/4: UI
 src/BeagleTerm.Frontend/src/App.svelte::import FleetPanel from '$lib/components/fleet/FleetPanel.svelte';  # phase 1/4: UI contribution points; the slot wait becomes the generic admission strip
 src/BeagleTerm.Frontend/src/App.svelte::import { fleetPanel } from '$lib/stores/fleet-allocation.svelte';  # phase 1/4: UI contribution points; the slot wait becomes the generic admission strip
 src/BeagleTerm.Frontend/src/App.svelte::import type { FleetAgent } from '$lib/types/fleet';  # phase 1/4: UI contribution points; the slot wait becomes the generic admission strip
-src/BeagleTerm.Frontend/src/lib/components/DockSidebar.svelte::<div class="unplaced-row" data-testid="fleet-lease-row" data-lease-id={l.id}>  # phase 1: the Fleet UI becomes the plugin's frontend
-src/BeagleTerm.Frontend/src/lib/components/DockSidebar.svelte::<div class="unplaced-title" title="Shared machines agents are holding or waiting for (beaglectl fleet)">Leases</div>  # phase 1: the Fleet UI becomes the plugin's frontend
-src/BeagleTerm.Frontend/src/lib/components/DockSidebar.svelte::<FleetDockLines snapshot={fleetAllocationStore.snapshot} onOpen={(host) => fleetPanel.open(host)} />  # phase 1: the Fleet UI becomes the plugin's frontend
-src/BeagleTerm.Frontend/src/lib/components/DockSidebar.svelte::<span class="unplaced-host">{fleetHolderLabel(l)} · {fleetAge(l, fleetNow)}</span>  # phase 1: the Fleet UI becomes the plugin's frontend
-src/BeagleTerm.Frontend/src/lib/components/DockSidebar.svelte::$effect(() => fleetAllocationStore.start());  # phase 1: the Fleet UI becomes the plugin's frontend
-src/BeagleTerm.Frontend/src/lib/components/DockSidebar.svelte::$effect(() => fleetLeaseStore.start());  # phase 1: the Fleet UI becomes the plugin's frontend
-src/BeagleTerm.Frontend/src/lib/components/DockSidebar.svelte::async function releaseLease(l: FleetLease) {  # phase 1: the Fleet UI becomes the plugin's frontend
-src/BeagleTerm.Frontend/src/lib/components/DockSidebar.svelte::const contentCount = $derived(dockedProcesses.length + taskCount + backgroundCount + unplacedCount + fleetLeases.length);  # phase 1: the Fleet UI becomes the plugin's frontend
-src/BeagleTerm.Frontend/src/lib/components/DockSidebar.svelte::const fleetLeases = $derived(fleetLeaseStore.leases);  # phase 1: the Fleet UI becomes the plugin's frontend
-src/BeagleTerm.Frontend/src/lib/components/DockSidebar.svelte::const refused = await fleetLeaseStore.release(l.id);  # phase 1: the Fleet UI becomes the plugin's frontend
-src/BeagleTerm.Frontend/src/lib/components/DockSidebar.svelte::const t = setInterval(() => { fleetNow = Date.now(); }, 15_000);  # phase 1: the Fleet UI becomes the plugin's frontend
-src/BeagleTerm.Frontend/src/lib/components/DockSidebar.svelte::{#each fleetLeases as l (l.id)}  # phase 1: the Fleet UI becomes the plugin's frontend
-src/BeagleTerm.Frontend/src/lib/components/DockSidebar.svelte::{#if fleetAllocationStore.available}  # phase 1: the Fleet UI becomes the plugin's frontend
-src/BeagleTerm.Frontend/src/lib/components/DockSidebar.svelte::if (fleetLeases.length === 0) return;  # phase 1: the Fleet UI becomes the plugin's frontend
-src/BeagleTerm.Frontend/src/lib/components/DockSidebar.svelte::{#if fleetLeases.length > 0}  # phase 1: the Fleet UI becomes the plugin's frontend
-src/BeagleTerm.Frontend/src/lib/components/DockSidebar.svelte::import { fleetAllocationStore, fleetPanel } from '$lib/stores/fleet-allocation.svelte';  # phase 1: the Fleet UI becomes the plugin's frontend
-src/BeagleTerm.Frontend/src/lib/components/DockSidebar.svelte::import FleetDockLines from './fleet/FleetDockLines.svelte';  # phase 1: the Fleet UI becomes the plugin's frontend
-src/BeagleTerm.Frontend/src/lib/components/DockSidebar.svelte::import { fleetLeaseStore, fleetHolderLabel, fleetAge, leaseReleaseQuestion, type FleetLease } from '$lib/stores/fleet-leases.svelte';  # phase 1: the Fleet UI becomes the plugin's frontend
-src/BeagleTerm.Frontend/src/lib/components/DockSidebar.svelte::let fleetNow = $state(Date.now());  # phase 1: the Fleet UI becomes the plugin's frontend
-src/BeagleTerm.Frontend/src/lib/components/DockSidebar.svelte::&& dockProjects.length === 0 && !fleetAllocationStore.available)}  # phase 1: the Fleet UI becomes the plugin's frontend
-src/BeagleTerm.Frontend/src/lib/components/DockSidebar.svelte::<section class="dock-unplaced" aria-label="Fleet leases" data-testid="dock-fleet">  # phase 1: the Fleet UI becomes the plugin's frontend
-src/BeagleTerm.Frontend/src/lib/components/DockSidebar.svelte::<section class="dock-unplaced" aria-label="Fleet" data-testid="dock-fleet-summary">  # phase 1: the Fleet UI becomes the plugin's frontend
-src/BeagleTerm.Frontend/src/lib/components/DockSidebar.svelte::class:hidden-section={narrow || (taskCount + backgroundCount + unplacedCount + fleetLeases.length === 0  # phase 1: the Fleet UI becomes the plugin's frontend
 src/BeagleTerm.Frontend/src/lib/components/fleet::**  # phase 1: the Fleet UI becomes the plugin's frontend
 src/BeagleTerm.Frontend/src/lib/components/SlotWaitStrip.mounted.test.ts::answers['fleet:cancel'] = async () => ({ ok: false, error: { message: 'That allocation is not here' } });  # phase 1/4: UI contribution points; the slot wait becomes the generic admission strip
 src/BeagleTerm.Frontend/src/lib/components/SlotWaitStrip.mounted.test.ts::expect(asked).toEqual([{ type: 'fleet:cancel', payload: { allocationId: 'fa-abc', machine: 'basebox', sessionManagerId: 'sm-1', force: 'user' } }]);  # phase 1/4: UI contribution points; the slot wait becomes the generic admission strip
@@ -128,3 +105,10 @@ src/BeagleTerm.Frontend/src/lib/stores/slot-waits.svelte.ts::const outcome = awa
 src/BeagleTerm.SessionServer/DispatchOrdering.cs::"fleet.allocation", "fleet.subscribe", "fleet.unsubscribe", "fleet.reserve", "fleet.unreserve", "fleet.cancel",  # phase 4: fleet daemon code becomes the plugin process
 src/BeagleTerm.SessionServer/DispatchOrdering.cs::"fleet.retry", "fleet.stats");  # phase 4: fleet daemon code becomes the plugin process
 src/BeagleTerm.SessionServer/DispatchOrdering.cs::Add(Unordered, "fleet.overuseReply");  # phase 4: fleet daemon code becomes the plugin process; a new RPC must declare its ordering here until then
+src/BeagleTerm.Frontend/src/lib/components/DesktopSidebar.svelte::<FleetLens bind:this={fleetLens} />  # phase 1: the Fleet UI becomes the plugin's frontend
+src/BeagleTerm.Frontend/src/lib/components/DesktopSidebar.svelte::if (lens === 'fleet' && !collapsed) return fleetLens?.focusFirst() ?? false;  # phase 1: the Fleet UI becomes the plugin's frontend
+src/BeagleTerm.Frontend/src/lib/components/DesktopSidebar.svelte::import FleetLens from './fleet/FleetLens.svelte';  # phase 1: the Fleet UI becomes the plugin's frontend
+src/BeagleTerm.Frontend/src/lib/components/DesktopSidebar.svelte::let fleetLens: FleetLens | undefined = $state();  # phase 1: the Fleet UI becomes the plugin's frontend
+src/BeagleTerm.Frontend/src/lib/components/DesktopSidebar.svelte::{ id: 'fleet', label: 'Fleet', icon: 'fleet', tip: 'Fleet — shared machines: load per host, what agents hold or wait for' }  # phase 1: the Fleet UI becomes the plugin's frontend
+src/BeagleTerm.Frontend/src/lib/components/DesktopSidebar.svelte::{#if lens === 'fleet' && !collapsed}  # phase 1: the Fleet UI becomes the plugin's frontend
+src/BeagleTerm.Frontend/src/lib/components/rail/rail-icons.svelte::fleet: { box: 16, shapes: [{ r: [2, 2.5, 12, 4, 1] }, { r: [2, 9.5, 12, 4, 1] }, { p: 'M4.5 4.5h.01M4.5 11.5h.01' }] },  # phase 1: the Fleet UI becomes the plugin's frontend
