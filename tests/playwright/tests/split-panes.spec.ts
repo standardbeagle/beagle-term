@@ -35,21 +35,30 @@ test.afterEach(async ({ localPage: page }) => {
   // Ended the way a tile's Close does (desktopStore.killProcess), not by a middle-click on its rail row:
   // that row also starts a drag on pointerdown, and a click landing while the tile was still spawning
   // left it open.
-  const ids = (await tiles.evaluateAll((rows) => rows.map((r) => r.getAttribute('data-process-id'))))
-    .filter((id): id is string => !!id);
-  await endProcesses(page, ids);
-  await expect(tiles).toHaveCount(0, { timeout: 15_000 });
+  await endAll(page, tiles, 30_000);
 });
 
-/** Ends processes of the active desktop the way their Close does, without the question. */
-async function endProcesses(page: import('@playwright/test').Page, ids: string[]) {
-  if (ids.length === 0) return;
-  await page.evaluate(async (pids) => {
-    const ds = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as {
-      desktopStore: { activeDesktopId: string | null; killProcess(desktopId: string, processId: string): void };
-    };
-    for (const pid of pids) ds.desktopStore.killProcess(ds.desktopStore.activeDesktopId!, pid);
-  }, ids);
+/**
+ * Ends every process `rows` lists on the active desktop, the way their Close does, without the
+ * question. Each attempt re-reads the rows: the page has been seen to navigate under the evaluate
+ * (run 20261210-154055, "Execution context was destroyed"), and restore brings the rows back.
+ */
+async function endAll(page: import('@playwright/test').Page, rows: import('@playwright/test').Locator, timeout: number) {
+  await expect(async () => {
+    await page.waitForLoadState('domcontentloaded');
+    await unfoldActiveDesktop(page);
+    const ids = (await rows.evaluateAll((els) => els.map((r) => r.getAttribute('data-process-id'))))
+      .filter((id): id is string => !!id);
+    if (ids.length > 0) {
+      await page.evaluate(async (pids) => {
+        const ds = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as {
+          desktopStore: { activeDesktopId: string | null; killProcess(desktopId: string, processId: string): void };
+        };
+        for (const pid of pids) ds.desktopStore.killProcess(ds.desktopStore.activeDesktopId!, pid);
+      }, ids);
+    }
+    await expect(rows).toHaveCount(0, { timeout: 5_000 });
+  }).toPass({ timeout });
 }
 
 // The worker page outlives this file, and these tests leave Desktop 1 with the terminals they added
@@ -61,10 +70,7 @@ test.afterAll(async ({ localPage: page }) => {
   await unfoldActiveDesktop(page);
   const others = page.locator('.children[data-active] [data-testid="process-row"]:not([data-foreground])');
   // Ended through the store, as the afterEach does: a middle-click on a rail row is fragile.
-  const ids = (await others.evaluateAll((rows) => rows.map((r) => r.getAttribute('data-process-id'))))
-    .filter((id): id is string => !!id);
-  await endProcesses(page, ids);
-  await expect(others).toHaveCount(0, { timeout: 30_000 });
+  await endAll(page, others, 60_000);
   await expect(page.locator('.desktop-content:not(.hidden) [data-testid="split-panes"]')).toHaveCount(0, { timeout: 5_000 });
   await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
 });
