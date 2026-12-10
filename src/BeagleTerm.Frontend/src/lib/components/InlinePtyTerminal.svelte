@@ -359,6 +359,7 @@
       ...(overlayManager ? { onPath: (match: PathMatch) => { void openPath(match); } } : {}),
       onLink: (uri: string, event: MouseEvent) => { void openLink(uri, linkOrigin(), targetFromModifiers(event)); },
       onLinkMenu: (uri: string, at: { x: number; y: number }) => linkMenu.show(uri, linkOrigin(), at),
+      asker: () => processId,
       onLinksRequested: (rows: string[], at: { x: number; y: number }) => {
         const urls = linksOnScreen(rows);
         if (urls.length > 0) linkMenu.pick(urls, linkOrigin(), at);

@@ -31,14 +31,20 @@
      * already says it (the dock's cards): two hover surfaces drawn over each other.
      */
     tooltip?: boolean;
+    /**
+     * The user is in this panel already: a needs-input ring is not lit (question-placement.ts
+     * `highlightsQuestion`). The state is unchanged — it is still announced and still counted —
+     * only the alarm around the place they are typing goes quiet.
+     */
+    seen?: boolean;
   }
 
-  let { state, announce = true, label, tooltip = true }: Props = $props();
+  let { state, announce = true, label, tooltip = true, seen = false }: Props = $props();
 
   const text = $derived(label ?? ACTIVITY_STATE_LABEL[state]);
 </script>
 
-<div class="state-ring" data-state={state} title={tooltip ? text : undefined} aria-hidden="true"></div>
+<div class="state-ring" data-state={state} data-seen={seen && state === 'needs-input' ? '' : undefined} title={tooltip ? text : undefined} aria-hidden="true"></div>
 {#if announce}
   <span class="sr-only" role="status">{text}</span>
 {/if}
@@ -77,6 +83,12 @@
     animation: ring-attention 1.4s ease-in-out infinite;
   }
 
+  /* Seen: the user is in the panel, so the question's alarm is off (it is answered from here). */
+  .state-ring[data-state='needs-input'][data-seen] {
+    --ring-color: transparent;
+    animation: none;
+  }
+
   .state-ring[data-state='disconnected'] {
     --ring-color: color-mix(in srgb, var(--fg-muted) 45%, transparent);
   }
@@ -98,7 +110,7 @@
     .state-ring[data-state='needs-input'] {
       animation: none;
     }
-    .state-ring[data-state='needs-input'] {
+    .state-ring[data-state='needs-input']:not([data-seen]) {
       box-shadow: inset 0 0 0 3px var(--accent-orange);
     }
   }

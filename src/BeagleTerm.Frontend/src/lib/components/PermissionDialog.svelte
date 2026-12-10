@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { centerFocus } from '$lib/stores/center-focus.svelte';
+  import { placeQuestion, type QuestionPlacement } from '$lib/utils/question-placement';
   import type { ClaudePermissionRequest } from '$lib/utils/claude-messages';
 
   interface Props {
@@ -12,6 +13,9 @@
   let { request, onApprove, onDeny }: Props = $props();
 
   let approveRef: HTMLButtonElement;
+  let rootRef: HTMLDivElement;
+  // In place until the chat is known to be off screen (question-placement.ts owns the rule).
+  let placement = $state<QuestionPlacement>('in-place');
 
   function handleKeyDown(event: KeyboardEvent) {
     if (event.key === 'Escape') {
@@ -22,9 +26,12 @@
   }
 
   onMount(() => {
-    // It appeared on its own: it takes the keyboard unless the user is typing somewhere, and then
-    // waits to be clicked or reached with the jump-to-blocked shortcut (center-focus claimDialog).
-    // Enter anywhere in it approves, so a keystroke meant for something else must never land here.
+    // On screen, the chat's ring is the signal and the card waits at the bottom of the chat for the
+    // user to come to it: nothing takes the keyboard. Off screen it is a dialog, and takes the
+    // keyboard unless the user is typing somewhere (center-focus claimDialog). Enter anywhere in it
+    // approves, so a keystroke meant for something else must never land here.
+    placement = placeQuestion(rootRef.parentElement?.closest('.ai-chat') ?? rootRef.parentElement);
+    if (placement === 'in-place') return;
     centerFocus.claimDialog(approveRef);
     const asked = approveRef;
     return () => centerFocus.releaseDialog(asked);
@@ -32,7 +39,8 @@
 </script>
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="permission-overlay" onkeydown={handleKeyDown} role="dialog" aria-label="Permission request" tabindex="-1">
+<div class="permission-overlay" class:in-place={placement === 'in-place'} bind:this={rootRef} data-placement={placement}
+  onkeydown={handleKeyDown} role={placement === 'dialog' ? 'dialog' : 'group'} aria-label="Permission request" tabindex="-1">
   <div class="permission-card">
     <h2>Permission Request</h2>
     <div class="tool-info">
@@ -64,6 +72,22 @@
     align-items: center;
     justify-content: center;
     background-color: var(--scrim-overlay);
+  }
+
+  /* In place: a card docked at the bottom of the chat, over nothing (see QuestionDialog). */
+  .permission-overlay.in-place {
+    inset: auto 0 0 0;
+    padding: 8px;
+    background-color: transparent;
+  }
+
+  .permission-overlay.in-place .permission-card {
+    max-width: none;
+    width: 100%;
+    padding: 12px 16px;
+    box-sizing: border-box;
+    border-color: var(--accent-orange);
+    box-shadow: 0 -2px 12px var(--scrim-overlay);
   }
 
   .permission-card {

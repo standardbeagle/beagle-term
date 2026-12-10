@@ -11,6 +11,7 @@
   import { autoSizeLayout, paneModes, type PaneMode } from '$lib/utils/pane-sizing';
   import { processActivityState } from '$lib/utils/process-activity-state';
   import type { ActivityState } from '$lib/utils/activity-state';
+  import { highlightsQuestion } from '$lib/utils/question-placement';
   import { interruptions } from '$lib/stores/interruptions.svelte';
   import { hiddenNeedingAttention } from '$lib/utils/hidden-attention';
   import { processActivity } from '$lib/stores/process-activity.svelte';
@@ -1049,6 +1050,11 @@ import type { Execution } from '$lib/types';
     });
   }
 
+  /**
+   * The pane holding focus. A pane whose program asks a question lights its ring only while the
+   * user is elsewhere (question-placement.ts): nothing moves them, and once there the alarm is off.
+   */
+  let paneWithFocus = $state<string | null>(null);
   const paneStates = $derived.by(() => {
     const out = new Map<string, ActivityState>();
     for (const id of paneIds) {
@@ -2056,8 +2062,11 @@ import type { Execution } from '$lib/types';
             data-process-id={processId} data-pane-mode={mode} data-pane-state={paneState ?? 'unknown'}
             style:left="{(box?.x ?? 0) * 100}%" style:top="{(box?.y ?? 0) * 100}%"
             style:width="{(box?.w ?? 0) * 100}%" style:height="{(box?.h ?? 0) * 100}%"
-            onpointerdown={() => (mode === 'live' ? focusPane(processId) : focusGlance(processId))}>
-            {#if paneState}<StateRing state={paneState} announce={false} />{/if}
+            onpointerdown={() => (mode === 'live' ? focusPane(processId) : focusGlance(processId))}
+            onfocusin={() => (paneWithFocus = processId)}
+            onfocusout={(e) => { if (paneWithFocus === processId && !(e.relatedTarget instanceof Node && (e.currentTarget as HTMLElement).contains(e.relatedTarget))) paneWithFocus = null; }}
+            data-asking={highlightsQuestion(paneState, paneWithFocus === processId) ? '' : undefined}>
+            {#if paneState}<StateRing state={paneState} announce={false} seen={!highlightsQuestion(paneState, paneWithFocus === processId)} />{/if}
             {@render paneHeader(processId, processId === foregroundId, false)}
             {#if mode === 'live'}<SurfaceStrip {processId} owners={surfaceOwnersOf(processId, processId)} />{/if}
             <LiveShelf bind:this={paneShelves[processId]} rendered={renderedExecutions} pane={processId} paneProcessId={processId}
