@@ -400,7 +400,9 @@ function createDesktopStore() {
       daemonInstanceId: p.daemonInstanceId,
       sessionKey: p.type === 'agent' ? p.agentChatId : p.sessionKey,
       // A desktop-level PTY's argv, so a restart relaunches it with the same arguments.
-      args: p.args
+      args: p.args,
+      // Where the name came from; omitted (an older process) leaves what the row holds.
+      nameSource: p.nameSource
     };
   }
 
@@ -448,6 +450,9 @@ function createDesktopStore() {
    * so the authoritative LayoutService persists the membership for restore.
    */
   function addProcess(desktopId: string, process: DesktopProcess) {
+    // A new process whose creator said nothing about its name was named for it (its program, its
+    // host, its kind): automatic. One already on a desktop keeps what it has.
+    if (!process.nameSource && !membership.ownerOf(process.id)) process = { ...process, nameSource: 'auto' };
     updateDesktop(desktopId, (d) => ({
       ...d,
       processes: [...d.processes, process],

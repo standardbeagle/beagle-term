@@ -39,7 +39,7 @@
   import RailIcon, { type RailIconName } from './rail-icons.svelte';
   import type { DesktopProcess } from '$lib/types/desktop';
   import type { AgentChatSlot } from '$lib/stores/desktop-overlay.svelte';
-  import { processHoverRows, processIdentity, processRingState, processRowName } from '$lib/stores/process-identity';
+  import { daemonProjectName, processHoverRows, processIdentity, processRingState, processRowName } from '$lib/stores/process-identity';
   import { createHoverCard } from '$lib/utils/hover-card.svelte';
   import DockHoverCard from '../DockHoverCard.svelte';
 
@@ -108,7 +108,13 @@
   const who = $derived(identity?.agent ? identity : null);
   // A terminal named only after its command line leads with its project, as its pane title does
   // (an alias such as `cdsp` hides that it runs an agent, so `who` alone cannot name it).
-  const placeName = $derived(!who && process ? processRowName(process, chat) : null);
+  // An inline terminal in a shell's transcript (`claude --continue` typed at a prompt) has no process
+  // of its own: the daemon's project for where it started names it, with its command line below.
+  const placeName = $derived(
+    !who && process ? processRowName(process, chat)
+      : node.kind === 'terminal' && node.pty ? daemonProjectName(node.activityId)
+      : null
+  );
   const title = $derived(who ? who.lead : placeName ?? node.title);
   const whoLine = $derived(who ? [who.branch, who.task].filter(Boolean).join(' · ') : '');
 

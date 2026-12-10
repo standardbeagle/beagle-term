@@ -10,6 +10,9 @@ import type { RepoIdentity } from './terminal';
  * (DesktopOverlayState's slot whose `processId` is this process); what runs is the agent, in the
  * session server — the process row is the view of it, never its lifetime.
  */
+/** Where a process's name came from (`DesktopProcess.nameSource`). */
+export type ProcessNameSource = 'user' | 'auto';
+
 export type ProcessType = 'powershell' | 'pty' | 'agent' | 'browser';
 
 /**
@@ -52,6 +55,13 @@ export interface DesktopProcess {
   correlationId?: string;
   type: ProcessType;
   name: string;
+  /**
+   * Where `name` came from, recorded (persisted as the row's `nameSource`): `user` when someone
+   * chose it (Rename, a pane title set on purpose, a name given at the spawn), `auto` when it is
+   * what the process was launched under — the line typed at a prompt (`cdsp -c`), the program, the
+   * host. Absent on a row written before this was recorded (`chosenName` decides those by shape).
+   */
+  nameSource?: ProcessNameSource;
   command: string;
   state: ProcessState;
   source?: ProcessSource;

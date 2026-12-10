@@ -133,6 +133,31 @@ public sealed record DesktopProcess
     /// CLI on any host can dock and undock.
     /// </summary>
     public ProcessPlacement? Placement { get; init; }
+
+    /// <summary>
+    /// Where <see cref="Name"/> came from: <see cref="ProcessNameSources.User"/> when someone chose it
+    /// (Rename, a pane title set on purpose), <see cref="ProcessNameSources.Auto"/> when it is what the
+    /// process was launched under (the command line typed at a prompt — `cdsp -c` for an alias of
+    /// claude). Null for a row written before this was recorded; the GUI decides those by shape.
+    /// Recorded, never inferred from comparing the name with <see cref="Command"/>: a row's command is
+    /// what the program resolved to, which an alias or a wrapper makes differ from what was typed.
+    /// </summary>
+    public string? NameSource { get; init; }
+}
+
+/// <summary>The values of <see cref="DesktopProcess.NameSource"/>.</summary>
+public static class ProcessNameSources
+{
+    public const string User = "user";
+    public const string Auto = "auto";
+
+    /// <summary>A known value, else null (an unknown one is not stored).</summary>
+    public static string? Normalize(string? value) => value switch
+    {
+        User => User,
+        Auto => Auto,
+        _ => null,
+    };
 }
 
 /// <summary>

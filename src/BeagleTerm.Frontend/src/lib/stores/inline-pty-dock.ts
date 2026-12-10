@@ -199,6 +199,8 @@ export function createInlinePtyDock(deps: InlinePtyDockDeps) {
       id: tileId,
       type: 'pty',
       name: pty.command || block.command || 'terminal',
+      // The line it was launched under, never a choice: its project leads wherever it is listed.
+      nameSource: 'auto',
       command: pty.command ?? '',
       args: pty.args ?? [],
       sessionManagerId,

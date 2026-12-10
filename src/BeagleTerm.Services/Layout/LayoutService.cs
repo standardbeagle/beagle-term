@@ -478,6 +478,9 @@ public sealed class LayoutService
                 Placement = process.Placement ?? prior?.Placement,
                 // Only the daemon writes tags (SetTagsForDaemonProcess); a re-add keeps them.
                 Tags = process.Tags ?? prior?.Tags,
+                // A re-add (a move, a restore) that does not say where the name came from keeps
+                // what was recorded: a chosen name must not turn back into an automatic one.
+                NameSource = ProcessNameSources.Normalize(process.NameSource) ?? prior?.NameSource,
             };
             target.Processes.Add(stored);
             if (stored.DaemonProcessId is { Length: > 0 } dpid && dpid != prior?.DaemonProcessId)
@@ -908,7 +911,7 @@ public sealed class LayoutService
     public void UpdateProcess(
         string processId, string? state = null, int? pid = null, string? cwd = null,
         string? daemonProcessId = null, string? daemonInstanceId = null, string? sessionKey = null,
-        string? name = null, string? command = null)
+        string? name = null, string? command = null, string? nameSource = null)
     {
         (string DaemonProcessId, IReadOnlyList<string>? Tags)? bound = null;
         lock (_lock)
@@ -926,6 +929,9 @@ public sealed class LayoutService
                     // A rename is the user's: it used to stay in the frontend alone, so the
                     // process came back under its old name on every reload.
                     Name = string.IsNullOrWhiteSpace(name) ? p.Name : name,
+                    // Said by the caller, never inferred: a Rename says "user"; a browser panel's
+                    // page title updates the name and says nothing, so it stays as it was.
+                    NameSource = ProcessNameSources.Normalize(nameSource) ?? p.NameSource,
                     State = state ?? p.State,
                     Pid = pid ?? p.Pid,
                     Cwd = cwd ?? p.Cwd,
@@ -1168,7 +1174,8 @@ public sealed class LayoutService
                     p.Id, p.Name, p.Type, p.Command, p.ConnectionProfileId,
                     p.SourceKind, p.SourceUri, p.Cwd, p.State,
                     p.Id == d.ForegroundProcessId, j,
-                    p.DaemonProcessId, p.DaemonInstanceId, p.SessionKey, p.Args, p.Placement, p.Tags));
+                    p.DaemonProcessId, p.DaemonInstanceId, p.SessionKey, p.Args, p.Placement, p.Tags,
+                    p.NameSource));
             }
             // One list, ordered by creation. The kind rides along so restore can dispatch; this
             // is the only place the ordering is established, and the frontend relies on it (an

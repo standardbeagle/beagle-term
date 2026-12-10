@@ -122,6 +122,11 @@ export interface DockIdentityInput {
   /** The window title the program set (OSC 0/2). */
   title?: string;
   /**
+   * The project the daemon names for where the process was started, for a process the page has no
+   * repository for (`process.listActivity`'s `project`).
+   */
+  project?: string;
+  /**
    * A name the user gave the process (Rename, or a pane title set on purpose), as opposed to the one
    * it was spawned under; see `givenName`. It leads over everything the program or its folder says.
    */
@@ -143,6 +148,38 @@ export function givenName(name: string | undefined, command: string | undefined)
   const program = programOf(command);
   if (n === (command ?? '').trim() || (program && programOf(n) === program)) return null;
   return n;
+}
+
+/** The facts `chosenName` reads: a process's name, where it came from, and what it runs. */
+export interface NamedFacts {
+  name?: string;
+  nameSource?: 'user' | 'auto';
+  command?: string;
+}
+
+/**
+ * A line typed to launch something (`cdsp -c`, `claude --dangerously-skip-permissions`): a word
+ * followed by at least one flag. Nobody names a terminal that way, so for a row older than the
+ * recorded name source this is what tells a launch line from a choice.
+ */
+function isLaunchLine(name: string): boolean {
+  const words = name.trim().split(/\s+/);
+  return words.length > 1 && words.slice(1).some((w) => /^--?[A-Za-z0-9]/.test(w));
+}
+
+/**
+ * The process's name when someone CHOSE it, else null — read from where the name came from
+ * (`nameSource`), never from comparing it with the command: a terminal started by an alias
+ * (`cdsp -c`, which runs claude) has a row command (`claude`) that differs from the line that was
+ * typed, and the comparison took that line for a choice, so it led the rail and the dock over the
+ * project. A row written before the source was recorded is a launch line when it is shaped like
+ * one, else the old comparison (`givenName`) decides.
+ */
+export function chosenName(p: NamedFacts): string | null {
+  const n = (p.name ?? '').trim();
+  if (p.nameSource === 'user') return FALLBACK_NAMES.has(n.toLowerCase()) ? null : n;
+  if (p.nameSource === 'auto') return null;
+  return isLaunchLine(n) ? null : givenName(p.name, p.command);
 }
 
 export type DockLeadKind = 'project' | 'task' | 'folder' | 'name';
@@ -196,7 +233,7 @@ export function dockIdentity(input: DockIdentityInput): DockIdentity {
 
   const title = cleanTitle(input.title, program);
   const repo = input.repo?.state === 'repo' ? input.repo : undefined;
-  const project = repo ? projectNameOf(repo) : '';
+  const project = repo ? projectNameOf(repo) : input.project?.trim() ?? '';
   // A tile named after the agent it runs ("claude" on a shell the user typed claude into) names nothing the mark
   // does not: not a choice either.
   const given = input.givenName?.trim();
@@ -209,12 +246,12 @@ export function dockIdentity(input: DockIdentityInput): DockIdentity {
       task: title
     };
   }
-  if (repo && project) {
+  if (project) {
     return {
       agent, who, mark, color,
       lead: project,
       leadKind: 'project',
-      branch: repo.branch ?? (repo.detached ? 'detached' : null),
+      branch: repo ? repo.branch ?? (repo.detached ? 'detached' : null) : null,
       task: title
     };
   }

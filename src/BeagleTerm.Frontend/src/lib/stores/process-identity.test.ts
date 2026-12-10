@@ -12,7 +12,8 @@ vi.mock('$lib/stores/messages', () => ({
   getConnectionStatus: vi.fn(() => 'connected')
 }));
 
-import { processProjectName, processRowName } from './process-identity';
+import { processListName, processProjectName, processRowName } from './process-identity';
+import { processActivity } from './process-activity.svelte';
 import type { DesktopProcess } from '$lib/types/desktop';
 
 const tile = (over: Partial<DesktopProcess>): DesktopProcess => ({
@@ -57,5 +58,32 @@ describe('processRowName (a Sessions row, the same derivation as the pane title)
     expect(processRowName(tile({ name: 'release build', command: 'cdsp -c', startCwd: '/home/u/work/track' }))).toBeNull();
     expect(processRowName(tile({ type: 'powershell', name: 'PS', command: 'pwsh', startCwd: '/x/y' }))).toBeNull();
     expect(processRowName(tile({ name: 'cdsp -c', command: 'cdsp -c' }))).toBeNull();
+  });
+});
+
+describe('an alias-launched agent (`cdsp -c`, which runs claude) is named by its project', () => {
+  const alias = (over: Partial<DesktopProcess> = {}) => tile({
+    name: 'cdsp -c', command: 'claude', daemonProcessId: 'p-alias', startCwd: '/home/u/work/ai-storyteller',
+    startRepo: { state: 'repo', root: '/home/u/work/ai-storyteller', originUrl: 'github.com/acme/ai-storyteller' }, ...over
+  });
+
+  it('its row and its compact dock icon lead with the project, recorded auto or not recorded at all', () => {
+    expect(processRowName(alias({ nameSource: 'auto' }))).toBe('ai-storyteller');
+    expect(processRowName(alias())).toBe('ai-storyteller');
+    expect(processListName(alias())).toBe('ai-storyteller');
+  });
+
+  it('a name the user chose stays', () => {
+    expect(processRowName(alias({ name: 'stories', nameSource: 'user' }))).toBeNull();
+    expect(processListName(alias({ name: 'stories', nameSource: 'user' }))).toBe('stories');
+  });
+
+  it('with no directory recorded (docked from an older block), the daemon\'s project names it', () => {
+    processActivity.apply({ processId: 'p-old', state: 'working', agent: 'claude', project: { key: 'k', name: 'tdo-2020' } });
+    const old = tile({ name: 'cdsp -c', command: 'claude', daemonProcessId: 'p-old' });
+    expect(processRowName(old)).toBe('tdo-2020');
+    // A push says nothing about the project and does not take it away.
+    processActivity.apply({ processId: 'p-old', state: 'idle', agent: 'claude' });
+    expect(processRowName(old)).toBe('tdo-2020');
   });
 });

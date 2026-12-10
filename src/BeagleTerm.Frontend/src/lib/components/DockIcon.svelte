@@ -17,7 +17,6 @@
    * "two hover effects overlap" report. Names reach assistive tech through aria-label.
    */
   import type { DesktopProcess } from '$lib/types/desktop';
-  import { processTitle } from '$lib/stores/process-title';
   import { ACTIVITY_STATE_LABEL } from '$lib/utils/activity-state';
   import { processActivity } from '$lib/stores/process-activity.svelte';
   import { processSuspension } from '$lib/stores/process-suspension.svelte';
@@ -28,7 +27,7 @@
   import { posts } from '$lib/stores/posts.svelte';
   import { askingPostsOf } from '$lib/utils/post-placement';
   import { projectSummaryStore } from '$lib/stores/project-summary.svelte';
-  import { INTERRUPTION_LABEL, processHoverRows, processIdentity, processRingState } from '$lib/stores/process-identity';
+  import { INTERRUPTION_LABEL, processHoverRows, processIdentity, processListName, processRingState } from '$lib/stores/process-identity';
   import type { AgentChatSlot } from '$lib/stores/desktop-overlay.svelte';
   import { chatNeedsClock } from '$lib/stores/ai-chat.svelte';
   import { activityClock } from '$lib/stores/activity-clock.svelte';
@@ -57,7 +56,8 @@
     tabIndex = 0, describedBy, onUndock, menuItems
   }: Props = $props();
 
-  const name = $derived(processTitle(process));
+  // Its launch line (`cdsp -c`) is no name: such a terminal goes by its project, as on its rail row.
+  const name = $derived(processListName(process, chat));
   const identity = $derived(processIdentity(process, chat));
   const ringState = $derived(processRingState(process, { chat, executing }));
   const activityId = $derived(process.daemonProcessId ?? process.id);
@@ -105,7 +105,7 @@
 
   const caption = $derived(status?.label ?? (identity.leadKind === 'project' ? identity.lead : name));
   const accessibleName = $derived(
-    `${name}${identity.leadKind === 'project' ? `, ${identity.lead}` : ''} — ${status?.label ?? ACTIVITY_STATE_LABEL[ringState]}`
+    `${name}${identity.leadKind === 'project' && identity.lead !== name ? `, ${identity.lead}` : ''} — ${status?.label ?? ACTIVITY_STATE_LABEL[ringState]}`
     + (badges.length ? `; ${badges.map((b) => b.title).join(', ')}` : '')
   );
 

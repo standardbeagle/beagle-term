@@ -30,7 +30,7 @@ import { pendingOf, reviewPlaceName } from '$lib/utils/review-list';
 import { hostLabelOf } from '$lib/utils/host-name';
 import { formatUserVars } from '$lib/terminal/user-vars';
 import { processActivityState } from '$lib/utils/process-activity-state';
-import { dockIdentity, givenName, type DockIdentity } from '$lib/utils/dock-identity';
+import { chosenName, dockIdentity, type DockIdentity } from '$lib/utils/dock-identity';
 import { dockHoverRows, lastNonBlank, type HoverRow } from '$lib/utils/dock-hover';
 
 /** The id the daemon reports this process's activity and screen under. */
@@ -66,7 +66,16 @@ export function processWhere(process: DesktopProcess, chat?: AgentChatSlot): Pro
 export function processProjectName(process: DesktopProcess, chat?: AgentChatSlot): string | null {
   if (process.type === 'browser') return null;
   const where = processWhere(process, chat);
-  return reviewPlaceName(where.repo, where.cwd) || null;
+  return reviewPlaceName(where.repo, where.cwd) || daemonProjectName(activityIdOf(process));
+}
+
+/**
+ * The project the daemon names for where a terminal was started (`process.listActivity`), or null.
+ * The fallback for a terminal the page holds no directory for — one docked from an inline block
+ * started before blocks recorded theirs, or an inline block itself, whose rail row has no process.
+ */
+export function daemonProjectName(activityId: string | undefined | null): string | null {
+  return activityId ? processActivity.get(activityId)?.project?.name ?? null : null;
 }
 
 /**
@@ -76,8 +85,17 @@ export function processProjectName(process: DesktopProcess, chat?: AgentChatSlot
  * One derivation for the row and the pane header, so they cannot name a terminal differently.
  */
 export function processRowName(process: DesktopProcess, chat?: AgentChatSlot): string | null {
-  if (process.type !== 'pty' || givenName(process.name, process.command)) return null;
+  if (process.type !== 'pty' || chosenName(process)) return null;
   return processProjectName(process, chat);
+}
+
+/**
+ * A process's name where it is listed by name alone (the dock's compact icon): the Sessions row's
+ * rule (`processRowName`) — a terminal named only by its launch line goes by its project — else its
+ * title.
+ */
+export function processListName(process: DesktopProcess, chat?: AgentChatSlot): string {
+  return processRowName(process, chat) ?? processTitle(process);
 }
 
 /** Who runs in the process and what it is working on (`dockIdentity`, over the stores' facts). */
@@ -93,8 +111,9 @@ export function processIdentity(process: DesktopProcess, chat?: AgentChatSlot): 
     repo: where.repo,
     cwd: where.cwd,
     title: daemon?.title,
+    project: daemon?.project?.name,
     // A terminal's own name only: a PowerShell tab's or a chat's name is its kind's default or its host.
-    givenName: process.type === 'pty' ? givenName(process.name, process.command) ?? undefined : undefined
+    givenName: process.type === 'pty' ? chosenName(process) ?? undefined : undefined
   });
 }
 
