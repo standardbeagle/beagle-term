@@ -244,7 +244,8 @@ internal sealed class PsRpcHandler : RpcHandlerBase
                         _ = client.WriteLineAsync(notification, CancellationToken.None);
                     },
                     cancellationToken,
-                    syncCwd: cwd);
+                    syncCwd: cwd,
+                    executionId: executionId);
 
                 // Read before this work item returns, i.e. before the queue starts the next
                 // command: anything read later can belong to whatever ran next.
@@ -337,6 +338,9 @@ internal sealed class PsRpcHandler : RpcHandlerBase
                 // Composed from fixed text and the config's own names, never an SDK message.
                 return ex.Message;
             case CwdSyncException:
+                return ex.Message;
+            case RunspaceHost.RunspaceHostLostException:
+                // Fixed text composed by the daemon (HostedRunspace): the host's exit, never its output.
                 return ex.Message;
             case InvalidOperationException when ex.Message == SessionManagerInstance.StoppingMessage:
                 return SessionManagerInstance.StoppingMessage;
@@ -512,7 +516,7 @@ internal sealed class PsRpcHandler : RpcHandlerBase
         // that session is what it means by "my editor". Without one, the daemon's.
         var sm = request.GetStringParam("sessionId") is { Length: > 0 } named
             && _registry.TryGet(named, out var found) ? found : null;
-        Func<string, string?> getEnv = sm is null ? Environment.GetEnvironmentVariable : sm.Env.Get;
+        Func<string, string?> getEnv = sm is null ? Environment.GetEnvironmentVariable : sm.GetEnvironmentValue;
 
         // Check $EDITOR environment variable first
         var editorEnv = getEnv("EDITOR");

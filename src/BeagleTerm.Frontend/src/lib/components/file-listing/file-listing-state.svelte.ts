@@ -46,9 +46,29 @@ export class FileListingState {
   #destroyed = false;
   #byId = new Map<string, FileEntry>();
 
-  constructor(getObjects: () => ObjectData[], getSessionManagerId: () => string | undefined) {
+  #getMarked: () => { ids?: ReadonlySet<string>; label?: string };
+
+  constructor(
+    getObjects: () => ObjectData[],
+    getSessionManagerId: () => string | undefined,
+    getMarked: () => { ids?: ReadonlySet<string>; label?: string } = () => ({})
+  ) {
     this.#getObjects = getObjects;
     this.#getSessionManagerId = getSessionManagerId;
+    this.#getMarked = getMarked;
+  }
+
+  /**
+   * A row drawn struck through (an X-ray stage's samples the next stage dropped), in every mode: the listing
+   * is one of the renderers the X-ray detail hands a stage's rows to.
+   */
+  isMarked(id: string): boolean {
+    return this.#getMarked().ids?.has(id) ?? false;
+  }
+
+  /** The tooltip of a marked row. */
+  markedTitle(id: string): string | undefined {
+    return this.isMarked(id) ? this.#getMarked().label : undefined;
   }
 
   /** The session manager whose host the listed paths are on (thumbnails load from it). */

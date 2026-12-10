@@ -245,6 +245,12 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         return new(key, name, null, null);
     }
 
+    internal static string HostName()
+    {
+        try { return string.IsNullOrWhiteSpace(Environment.MachineName) ? "this host" : Environment.MachineName; }
+        catch (InvalidOperationException) { return "this host"; }
+    }
+
     private static bool LooksLikePath(string s) =>
         s.StartsWith('/') || s.StartsWith('~') || s.StartsWith('.') || s.Contains('\\') || (s.Length >= 2 && s[1] == ':');
 
@@ -270,6 +276,12 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         var html = request.GetStringParam("html");
         if (!Kinds.Contains(kind)) { await BadAsync(client, request, "kind is update, answer or action", ct); return; }
         if (!Severities.Contains(severity)) { await BadAsync(client, request, "severity is info, warning or error", ct); return; }
+        var scope = request.GetStringParam("scope");
+        if (scope is not null && scope != "project" && scope != Post.HostScope)
+        { await BadAsync(client, request, "scope is project or host", ct); return; }
+        var demand = request.GetStringParam("demand");
+        if (demand is not null && !Post.Demands.Contains(demand))
+        { await BadAsync(client, request, "demand is ambient, outcome, decide or blocked", ct); return; }
         if (category is not null && (category.Length > MaxCategoryChars || !CategoryPattern().IsMatch(category)))
         { await BadAsync(client, request, "category is <tool>.<kind>, lower case", ct); return; }
         if (key is not null && !IsClean(key, MaxKeyChars)) { await BadAsync(client, request, "key is invalid", ct); return; }
@@ -306,7 +318,10 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         var reference = request.GetStringParam("project");
         if (reference is not null && !IsClean(reference, ProjectRpcHandler.MaxKeyChars))
         { await BadAsync(client, request, "project is invalid", ct); return; }
-        var project = ResolveProject(reference, request.GetStringParam("cwd"), who.LaunchCwd);
+        var host = scope == Post.HostScope;
+        if (host && reference is not null) { await BadAsync(client, request, "A host notice names no project", ct); return; }
+        // A host notice is about the machine (its server, its disk), filed in the host's own queue beside the projects.
+        var project = host ? new(Post.HostProjectKey, HostName(), null, null) : ResolveProject(reference, request.GetStringParam("cwd"), who.LaunchCwd);
         if (project.Key is null)
         {
             await RefuseAsync(client, request, project.Message!, project.Candidates is null
@@ -318,7 +333,8 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         var (stored, replaced) = Store.Add(new Post("", project.Key, project.Name ?? project.Key, kind, severity, category, key,
             string.IsNullOrWhiteSpace(title) ? null : title, body, html, actions, new PostFrom(pid, who.Name, who.Agent),
             default, default, null, null, Summary: string.IsNullOrWhiteSpace(summary) ? null : summary.Trim(), Ask: question,
-            Cwd: request.GetStringParam("cwd") is { } postCwd && IsClean(postCwd, ProjectRpcHandler.MaxPathChars) ? postCwd : who.LaunchCwd));
+            Cwd: request.GetStringParam("cwd") is { } postCwd && IsClean(postCwd, ProjectRpcHandler.MaxPathChars) ? postCwd : who.LaunchCwd,
+            Scope: host ? Post.HostScope : null, Demand: demand));
         // A re-post under the same key asks afresh: an answer to the last one still queued must not answer this.
         if (replaced) Drain(stored);
         var wire = Store.Wire(stored, withHtml: false);
@@ -328,8 +344,23 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
             post = wire,
             replaced,
             answerSurfaceId = stored.Asks ? stored.AnswerThread : null,
+            hint = AskedWithoutOptionsHint(stored),
         }, ct);
     }
+
+    /// <summary>What the poster is told when it asked the user to act with nothing to choose (no question, no actions).</summary>
+    internal const string WithoutOptionsHint =
+        "This action notice asks without options, so the user can only type a reply (it reaches your mailbox and " +
+        "notice_wait). For one decision, post it with question.options (recommended first, a one-line consequence " +
+        "each). For several decisions, use interview_ask: one card per decision. Never list decisions in a body.";
+
+    /// <summary>
+    /// The daemon's note to the poster when an <c>action</c> notice asks with neither a question nor buttons: the user
+    /// can answer it only in free text (<see cref="InboxRule.IsQuestion"/>), which is the worst shape for a decision.
+    /// Null for every other post.
+    /// </summary>
+    internal static string? AskedWithoutOptionsHint(Post p) =>
+        p.Kind == "action" && !p.Asks && p.Actions.Count == 0 ? WithoutOptionsHint : null;
 
     /// <summary>The actions, validated; an empty list when there are none; null when any is invalid.</summary>
     internal static IReadOnlyList<PostAction>? ParseActions(JsonElement? raw)
@@ -553,6 +584,7 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         var removed = ids.Count == 0 ? [] : Store.Dismiss(ids, null, n => n.From.ProcessId == pid && n.Surface is null && n.InQueue, "withdrawn");
         foreach (var r in removed)
         {
+            Delivery.Settle(pid, r.AnswerThread);
             CancelWaiters(r.Id);
             // An answer the poster never collected goes with the question it took back.
             Drain(r);
@@ -592,7 +624,7 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         lock (list) list.Add(tcs);
         // Waiting on the user's answer is waiting on the user: the terminal says so (needs-input), as it does while
         // it waits on one of its surfaces.
-        var endUserWait = post.Asks ? WaitOnUser?.Invoke(pid, $"Waiting for your answer: {post.Title ?? post.Summary ?? "a notice"}") : null;
+        var endUserWait = InboxRule.IsQuestion(post) ? WaitOnUser?.Invoke(pid, post.AnswerThread, $"Waiting for your answer: {post.Title ?? post.Summary ?? "a notice"}") : null;
         var answered = false;
         try
         {

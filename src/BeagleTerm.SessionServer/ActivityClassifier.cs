@@ -205,6 +205,25 @@ internal static class ActivityClassifier
     }
 
     /// <summary>
+    /// The ONE rule for a question the daemon holds open on a terminal (its program waits on a surface or a notice
+    /// the user has not answered yet, <c>ManagedProcess.BeginUserWait</c>), laid over what everything else decided:
+    /// needs-input. Questions waiting on the user outrank everything else the terminal is doing — background work
+    /// the agent has running does not hide one, it is only named beside it in the evidence. A needs-input decided by
+    /// anything else (a permission prompt, a question on screen, the agent's own blocked report) stands as it is.
+    /// A question that has been answered, withdrawn or closed never reaches here: the daemon ends its wait when it
+    /// records that (<c>ManagedProcess.SettleUserWait</c>), however long the caller's long-poll lingers.
+    /// </summary>
+    internal static Verdict OverUserWait(Verdict decided, string? waitEvidence)
+    {
+        if (decided.State == NeedsInput) return decided;
+        var work = decided.Background is { Any: true } w ? w : null;
+        var evidence = work is null ? waitEvidence
+            : string.IsNullOrEmpty(waitEvidence) ? $"{work.Phrase()} running"
+            : $"{waitEvidence} · {work.Phrase()} running";
+        return new Verdict(NeedsInput, evidence, Background: work);
+    }
+
+    /// <summary>
     /// One background agent as Claude Code's panel draws it: "◯ general-purpose  waiting on 2 shells ·
     /// Core correctness leftovers · since 11:09 AM". <paramref name="WaitingOn"/> is the wait ("2 shells"),
     /// <paramref name="Doing"/> what it is about; either may be absent.
@@ -407,7 +426,8 @@ internal static class ActivityClassifier
     /// rules above are agents too.
     /// </summary>
     private static readonly HashSet<string> RulelessAgents = new(StringComparer.OrdinalIgnoreCase)
-        { "opencode", "copilot", "kimi", "goose", "aider", "amp", "crush", "cursor-agent", "qwen" };
+        // agy: Google Antigravity's CLI. It reports its own state over OSC 7501, which outranks any screen reading.
+        { "opencode", "copilot", "kimi", "goose", "aider", "amp", "crush", "cursor-agent", "qwen", "agy" };
 
     /// <summary>Is this executable name an agent CLI this daemon can follow?</summary>
     internal static bool IsAgentProgram(string? name) =>

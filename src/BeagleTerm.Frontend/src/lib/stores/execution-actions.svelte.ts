@@ -1317,10 +1317,16 @@ export function createExecutionActions(ctx: DesktopContext) {
         const command = ctx.getProcessState(processId)?.executions
           .find((e) => e.id === payload.executionId)?.command ?? '';
         processStore.adoptProcess(payload.processId, payload.sessionId, command);
+        // Where the command ran: the session's directory now, while the command holds it. A terminal
+        // born this way (an alias like `cdsp` for claude) had no recorded directory, so its tile and
+        // its Sessions row had no project to name and fell back to the raw command line.
+        const env = environmentStore.getSessionInfo(payload.sessionId);
         bufferOutput(processId, payload.executionId, [{
           type: 'pty',
           command,
           args: [],
+          ...(env?.cwd ? { cwd: env.cwd } : {}),
+          ...(env?.cwd && env.repo ? { repo: env.repo } : {}),
           attachSessionId: payload.processId,
           sessionManagerId: payload.sessionId,
           // The user's command started it: it may take the keyboard, as a spawned TUI does.

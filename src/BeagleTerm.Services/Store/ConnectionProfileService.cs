@@ -205,7 +205,11 @@ public sealed class ConnectionProfileService
             var identityFiles = hostConfig.IdentityFiles is { Count: > 0 }
                 ? string.Join(";", hostConfig.IdentityFiles)
                 : null;
-            var authMethod = hostConfig.IdentityFiles is { Count: > 0 } ? "keyfile" : "agent";
+            // The block's policy, decided where a parse of the same alias decides it: an imported
+            // profile "connects through that Host block", so it must ask for exactly what
+            // `workspace://<alias>` asks for. Deciding "keyfile" here for any block that named an
+            // IdentityFile made the two connects to one host refuse each other.
+            var authMethod = SshHostConfig.ImpliedAuthMethodProfileValue;
 
             if (sshConfigProfiles.TryGetValue(alias, out var existing))
             {

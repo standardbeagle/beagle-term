@@ -72,7 +72,17 @@ public static class LocalServerDiscovery
     /// </param>
     public sealed record Endpoint(string SocketPath, int Pid, long? StartTimeUtcTicks = null);
 
-    /// <summary>Records the running server's socket path + this process's PID and start time. Best-effort.</summary>
+    /// <summary>
+    /// Records the running server's socket path + this process's PID and start time. Throws when it could not be
+    /// written: the caller says so where someone will read it (the daemon's log), since a daemon nobody can discover is
+    /// a daemon every reader below takes for "none".
+    /// </summary>
+    /// <remarks>
+    /// The replace is retried. On Windows a rename over a file another process has open without delete sharing fails
+    /// (a reader in <see cref="ReadLiveFrom"/>, which every <c>--stop-local</c> and window start runs; the indexer; the
+    /// scanner), and the moment a live upgrade's successor publishes itself is exactly when the upgrade's own
+    /// requester reads every entry. One attempt made the entry the donor's for good.
+    /// </remarks>
     public static void Write(string socketPath)
     {
         var path = FilePath;
@@ -86,16 +96,57 @@ public static class LocalServerDiscovery
         // Write atomically via temp + rename so a concurrent reader (a second GUI probing for a
         // live daemon) never observes a half-written entry (e.g. a socket path with no PID line).
         var tmp = $"{path}.{pid}.tmp";
-        OwnerOnlyFile.WriteAllText(tmp, body);
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                OwnerOnlyFile.WriteAllText(tmp, body);
+                File.Move(tmp, path, overwrite: true);
+                return;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && attempt < WriteAttempts)
+            {
+                Thread.Sleep(WriteRetryDelayMs);
+            }
+            catch
+            {
+                try { File.Delete(tmp); } catch { /* best effort */ }
+                throw;
+            }
+        }
+    }
+
+    private const int WriteAttempts = 20;
+    private const int WriteRetryDelayMs = 100;
+
+    /// <summary>
+    /// Makes the discovery entry name THIS process on <paramref name="socketPath"/>, rewriting it when it names
+    /// anything else. Returns what it replaced (the pid the entry named, or -1 for none) when it rewrote it, null when it
+    /// already named this process. Only the daemon serving the socket may call it: it is the one process that knows the
+    /// entry should name it.
+    /// </summary>
+    public static int? EnsurePublished(string socketPath)
+    {
+        int? named = null;
         try
         {
-            File.Move(tmp, path, overwrite: true);
+            var parts = File.Exists(FilePath)
+                ? File.ReadAllText(FilePath).Split('\n', StringSplitOptions.RemoveEmptyEntries)
+                : [];
+            if (parts.Length >= 2 && int.TryParse(parts[1].Trim(), out var pid))
+            {
+                named = pid;
+                if (pid == Environment.ProcessId
+                    && string.Equals(parts[0].Trim(), socketPath, StringComparison.OrdinalIgnoreCase))
+                    return null;
+            }
         }
-        catch
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            try { File.Delete(tmp); } catch { /* best effort */ }
-            throw;
+            // Unreadable now (a writer mid-rename): rewrite it; the write retries its own way through that.
         }
+        Write(socketPath);
+        return named ?? -1;
     }
 
     /// <summary>Removes the discovery file (called on the server's clean shutdown). Best-effort.</summary>
@@ -121,7 +172,7 @@ public static class LocalServerDiscovery
     /// </remarks>
     public static bool StopRunning(string reason = "stop requested", Action<string>? log = null)
     {
-        var endpoint = ReadLive();
+        var endpoint = ReadLiveOrAsk();
         if (endpoint is null)
         {
             Clear();
@@ -162,16 +213,32 @@ public static class LocalServerDiscovery
         {
             try
             {
+                Discovered? hit = null;
                 foreach (var name in DiscoveryFileNames())
                 {
                     var info = Path.Combine(dir, name);
                     if (!File.Exists(info)) continue;
                     if (ReadLiveFrom(info) is { } endpoint)
                     {
-                        found.Add(new Discovered(dir, endpoint, info));
+                        hit = new Discovered(dir, endpoint, info);
                         break;
                     }
                 }
+                // No entry names a live daemon here, but one may still serve this namespace's socket: its entry was
+                // never written, or was overwritten, or names the donor of a live upgrade. Asked, it says who it is.
+                if (hit is null)
+                {
+                    foreach (var name in DiscoveryFileNames())
+                    {
+                        var info = Path.Combine(dir, name);
+                        if (AskSocket(Path.ChangeExtension(info, ".sock")) is { } answered)
+                        {
+                            hit = new Discovered(dir, answered, info);
+                            break;
+                        }
+                    }
+                }
+                if (hit is not null) found.Add(hit);
             }
             catch
             {
@@ -503,6 +570,83 @@ public static class LocalServerDiscovery
     /// probe is still the authoritative check.
     /// </summary>
     public static Endpoint? ReadLive() => ReadLiveFrom(FilePath);
+
+    /// <summary>
+    /// <see cref="ReadLive"/>, else whoever answers on this instance's well-known socket (<see cref="AskSocket"/>).
+    /// </summary>
+    public static Endpoint? ReadLiveOrAsk() => ReadLive() ?? AskSocket(SocketPath);
+
+    /// <summary>How long asking a socket who serves it may take: the connect and the <c>health</c> answer.</summary>
+    private static readonly TimeSpan AskBudget = TimeSpan.FromSeconds(3);
+
+    /// <summary>
+    /// The daemon serving <paramref name="socketPath"/>, by its own answer: <c>health</c> (which a local daemon answers
+    /// before any auth) carries its pid, whose start time is read here. Null when nothing listens, nothing answers within
+    /// <see cref="AskBudget"/>, or the answer names no live process.
+    /// </summary>
+    /// <remarks>
+    /// The discovery file is the daemon's own best-effort note of itself, and the socket is the authority on who serves
+    /// it. After a live upgrade on a Windows tablet (2026-12-09) the entry did not name the successor, and every reader
+    /// took "no entry" for "no daemon": the window started a daemon every ~13s against the live one (each refused the
+    /// bind), and the next install's <c>--stop-local --live-first</c> printed "No running local session daemon" and
+    /// killed the daemon it had kept running to upgrade.
+    /// </remarks>
+    public static Endpoint? AskSocket(string socketPath)
+    {
+        if (!File.Exists(socketPath)) return null;
+        try
+        {
+            // Off the current context: called from synchronous CLI code (see RequestShutdown).
+            return Task.Run(() => AskSocketAsync(socketPath, CancellationToken.None)).GetAwaiter().GetResult();
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <inheritdoc cref="AskSocket"/>
+    /// <exception cref="OperationCanceledException">Only when <paramref name="ct"/> is cancelled.</exception>
+    public static async Task<Endpoint?> AskSocketAsync(string socketPath, CancellationToken ct)
+    {
+        if (!File.Exists(socketPath)) return null;
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        cts.CancelAfter(AskBudget);
+        try
+        {
+            using var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+            await socket.ConnectAsync(new UnixDomainSocketEndPoint(socketPath), cts.Token).ConfigureAwait(false);
+            await using var stream = new NetworkStream(socket, ownsSocket: false);
+            using var reader = new StreamReader(stream);
+            await using var writer = new StreamWriter(stream) { AutoFlush = true };
+            await writer.WriteLineAsync(JsonSerializer.Serialize(new { jsonrpc = "2.0", id = 1, method = "health" }).AsMemory(), cts.Token)
+                .ConfigureAwait(false);
+            using var doc = await ReadReplyAsync(reader, cts.Token).ConfigureAwait(false);
+            if (doc is null
+                || !doc.RootElement.TryGetProperty("result", out var result)
+                || result.ValueKind != JsonValueKind.Object
+                || !result.TryGetProperty("pid", out var p)
+                || !p.TryGetInt32(out var pid)
+                || pid <= 0)
+                return null;
+            var startTicks = ProcessStartTicks(pid);
+            return IsProcessAlive(pid, startTicks) ? new Endpoint(socketPath, pid, startTicks) : null;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Whether the process <paramref name="endpoint"/> names still runs (same pid, same start time).</summary>
+    public static bool IsAlive(Endpoint endpoint) => IsProcessAlive(endpoint.Pid, endpoint.StartTimeUtcTicks);
+
+    /// <summary>Whether anything accepts a connection on <paramref name="socketPath"/> (within a second).</summary>
+    public static bool IsServed(string socketPath) => IsListening(socketPath);
 
     /// <summary>Same as <see cref="ReadLive"/> for a discovery file in any runtime namespace.</summary>
     private static Endpoint? ReadLiveFrom(string filePath)

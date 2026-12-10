@@ -176,7 +176,42 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader
                 return raced;
         }
 
+        // Something serves the socket, and it did not answer as a daemon this process can use: a daemon started now
+        // would only be refused the bind (exit 3) and leave the same question. Ask the incumbent again instead, and
+        // say who holds the socket if it still does not answer — never start a daemon into a live socket. Each caller
+        // used to: after a live upgrade the window started five, one every ~13s, all refused.
+        if (BeagleTerm.Utilities.LocalServerDiscovery.IsServed(BeagleTerm.Utilities.LocalServerDiscovery.SocketPath))
+        {
+            DiagnosticLog.Log("[LocalSessionBridge] The local socket is served by a daemon discovery could not name; connecting to it instead of starting another");
+            return await ConnectToIncumbentAsync(ct);
+        }
+
         return await SpawnFreshAsync(ct);
+    }
+
+    /// <summary>
+    /// Connects to the daemon that holds the local socket — the one a spawn lost the bind to, or one serving it when
+    /// this process looked — retrying while it publishes itself. Throws <see cref="LocalDaemonHeldElsewhereException"/>
+    /// when it never answers as a daemon this process can use.
+    /// </summary>
+    private static async Task<LocalSessionBridge> ConnectToIncumbentAsync(CancellationToken ct)
+    {
+        // mayClearStaleEntry stays false: the entry we are reading is the WINNER's, and the
+        // only reason we might not see it yet is that it has not been written. Deleting it
+        // would orphan the daemon we are trying to reach.
+        var incumbent = await RetryAsync(
+            c => TryConnectExistingAsync(c, mayClearStaleEntry: false),
+            IncumbentRetryAttempts, IncumbentRetryDelayMs, ct);
+
+        if (incumbent is not null)
+            return incumbent;
+
+        // Neither discovery nor the socket itself named a daemon after the incumbent had every chance. NOW it is a
+        // genuine failure and the caller should hear about it. Typed, so the window can say so and offer to stop it
+        // (over the socket, the one way to reach a holder it cannot see or kill) instead of retrying the same race forever.
+        throw new LocalDaemonHeldElsewhereException(
+            new LocalDaemonHolder(null, null, null, BeagleTerm.Utilities.LocalServerDiscovery.SocketPath),
+            LocalDaemonHolderVerdict.Unverifiable);
     }
 
     /// <summary>
@@ -320,23 +355,7 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader
             DiagnosticLog.Log(
                 "[LocalSessionBridge] Lost the spawn race; connecting to the daemon that won");
 
-            // mayClearStaleEntry stays false: the entry we are reading is the WINNER's, and the
-            // only reason we might not see it yet is that it has not been written. Deleting it
-            // would orphan the daemon we are trying to reach.
-            var incumbent = await RetryAsync(
-                c => TryConnectExistingAsync(c, mayClearStaleEntry: false),
-                IncumbentRetryAttempts, IncumbentRetryDelayMs, ct);
-
-            if (incumbent is not null)
-                return incumbent;
-
-            // Discovery still shows nothing after the incumbent had every chance to publish
-            // itself. NOW it is a genuine failure and the caller should hear about it.
-            // Typed, so the window can say so and offer to stop it (over the socket, the one way to
-            // reach a holder it cannot see or kill) instead of retrying the same race forever.
-            throw new LocalDaemonHeldElsewhereException(
-                new LocalDaemonHolder(null, null, null, BeagleTerm.Utilities.LocalServerDiscovery.SocketPath),
-                LocalDaemonHolderVerdict.Unverifiable);
+            return await ConnectToIncumbentAsync(ct);
         }
         catch (Exception ex)
         {
@@ -376,7 +395,17 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader
     {
         var endpoint = BeagleTerm.Utilities.LocalServerDiscovery.ReadLive();
         if (endpoint is null)
-            return null;
+        {
+            // No entry names a live daemon — but one may still be serving the socket: its entry was not written, or
+            // names the donor of a live upgrade. The socket is the authority, so it is asked who serves it. Taking
+            // "no entry" for "no daemon" is what started a daemon every ~13s against a live one after an upgrade.
+            endpoint = await BeagleTerm.Utilities.LocalServerDiscovery.AskSocketAsync(
+                BeagleTerm.Utilities.LocalServerDiscovery.SocketPath, ct);
+            if (endpoint is null)
+                return null;
+            DiagnosticLog.Log(
+                $"[LocalSessionBridge] Discovery names no live daemon, but pid {endpoint.Pid} answers on {endpoint.SocketPath}; connecting to it");
+        }
 
         // A socket that is not there, or that nothing is listening on, is conclusive: whatever
         // the recorded PID is doing, it is not serving this endpoint, and no amount of waiting
@@ -415,8 +444,7 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader
                 // Only clear when this decision cannot be racing a concurrent spawn, or when the
                 // recorded process is provably gone — ECONNREFUSED alone can also mean "a daemon
                 // is starting and has not bound yet", and deleting its entry orphans it.
-                if (mayClearStaleEntry
-                    || BeagleTerm.Utilities.LocalServerDiscovery.ReadLive() is null)
+                if (mayClearStaleEntry || IsGone(endpoint))
                 {
                     BeagleTerm.Utilities.LocalServerDiscovery.Clear();
                 }
@@ -460,7 +488,7 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader
             // a slow health probe against a cold/loaded runspace); clearing here would orphan its
             // sessions (undiscoverable, invisible to --stop-local) AND let the caller spawn a
             // duplicate daemon. Surface the transient failure instead of silently spawning.
-            if (BeagleTerm.Utilities.LocalServerDiscovery.ReadLive() is null)
+            if (IsGone(endpoint))
             {
                 DiagnosticLog.Log(
                     $"[LocalSessionBridge] Recorded local daemon (pid {endpoint.Pid}) is gone: {ex.Message}; spawning fresh");
@@ -475,6 +503,15 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader
                 $"Local session daemon (pid {endpoint.Pid}) is alive but did not respond in time.", ex);
         }
     }
+
+    /// <summary>
+    /// Whether the daemon <paramref name="endpoint"/> named is gone: discovery names no live daemon AND that process no
+    /// longer runs. Both, because the endpoint may have come from asking the socket rather than from the file, and a
+    /// file that names nobody says nothing about a daemon found that way.
+    /// </summary>
+    private static bool IsGone(BeagleTerm.Utilities.LocalServerDiscovery.Endpoint endpoint)
+        => BeagleTerm.Utilities.LocalServerDiscovery.ReadLive() is null
+           && !BeagleTerm.Utilities.LocalServerDiscovery.IsAlive(endpoint);
 
     /// <summary>
     /// A connect failure that proves nothing is serving the socket, as opposed to one that says
@@ -506,7 +543,7 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader
     ///   2. Framework-dependent DLL in app directory (production)
     ///   3. Self-contained apphost in app directory (production)
     /// </summary>
-    private static string? FindServerBinary()
+    internal static string? FindServerBinary()
     {
         var baseDir = AppContext.BaseDirectory;
 
@@ -549,6 +586,35 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader
 
         return null;
     }
+
+    /// <summary>
+    /// The build this app would start as its local daemon: the informational version (version + commit) of the server
+    /// binary <see cref="FindServerBinary"/> finds — the same string the daemon reports as <c>server.capabilities</c>'s
+    /// <c>version</c>. Null when there is no binary or it carries no version.
+    /// </summary>
+    internal static string? ExpectedServerVersion()
+    {
+        try
+        {
+            return FindServerBinary() is { } path
+                ? System.Diagnostics.FileVersionInfo.GetVersionInfo(path).ProductVersion is { Length: > 0 } v ? v : null
+                : null;
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[LocalSessionBridge] Could not read the local server's version: {ex.Message}");
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// The head of the command line a live upgrade asks the running local daemon to become (<c>server.upgrade
+    /// {program}</c>; it appends its own arguments): this app's server binary, run as <see cref="BuildServerStartInfo"/>
+    /// runs it. Null when there is none.
+    /// </summary>
+    internal static string[]? SuccessorProgram()
+        => FindServerBinary() is not { } path ? null
+            : path.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) ? ["dotnet", "exec", path] : [path];
 
     /// <summary>
     /// Builds the start info for the local daemon. Separated from <see cref="StartServerProcess"/>

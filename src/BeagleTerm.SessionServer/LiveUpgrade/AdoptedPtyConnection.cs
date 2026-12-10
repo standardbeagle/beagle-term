@@ -27,7 +27,7 @@ namespace BeagleTerm.SessionServer.LiveUpgrade;
 /// </para>
 /// </remarks>
 [SupportedOSPlatform("linux")]
-internal sealed class AdoptedPtyConnection : IPtyConnection
+internal sealed class AdoptedPtyConnection : IPtyConnection, IExitStatusKnowledge
 {
     /// <summary>The exit code reported when this daemon could not learn it (it is not the child's parent).</summary>
     internal const int UnknownExitCode = -1;
@@ -77,7 +77,7 @@ internal sealed class AdoptedPtyConnection : IPtyConnection
     internal int Pidfd => _pidfd;
 
     /// <summary>Whether the code reported at exit is the child's own (false: <see cref="UnknownExitCode"/>).</summary>
-    internal bool ExitCodeKnown { get; private set; }
+    public bool ExitCodeKnown { get; private set; }
 
     public bool WaitForExit(int milliseconds) => _exited.Wait(milliseconds);
 

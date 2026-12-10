@@ -37,6 +37,7 @@
   import { RAIL_KEYS_ATTR, isTextEntry, recoverFocus } from '$lib/utils/rail-keys';
   import type { Desktop } from '$lib/types/desktop';
   import DesktopRow, { type DesktopRowHost } from './DesktopRow.svelte';
+  import { liveUpgradeStore } from '$lib/stores/live-upgrade.svelte';
   import NodeRow from './NodeRow.svelte';
   import HostNoteRow from './HostNoteRow.svelte';
   import {
@@ -53,7 +54,9 @@
   import { processActivity } from '$lib/stores/process-activity.svelte';
   import { desktopBadges } from '$lib/terminal/activity-badges';
   import { clearActionFor } from '$lib/stores/process-clear';
+  import EndedTileActions from '../EndedTileActions.svelte';
   import { buildProcessMenu } from '$lib/utils/process-menu';
+  import { closeActFor, endProcess, processMenuFacts } from '$lib/stores/process-close';
 
   interface Props {
     collapsed: boolean;
@@ -312,25 +315,19 @@
     return node.kind === 'agent' && proc.type !== 'agent' ? undefined : id;
   }
 
+  /** Middle-click on a row: the same Close its menu offers (process-close.ts — asks before ending running work). */
   function closeProcess(desktopId: string, processId: string) {
-    desktopStore.killProcess(desktopId, processId);
+    closeActFor(desktopId, processId)?.run();
   }
 
   function processMenuItems(desktopId: string, node: RailNode, processId: string): ContextMenuItem[] {
     const proc = desktopStore.desktops.find((d) => d.id === desktopId)?.processes.find((p) => p.id === processId);
-    if (!proc) return [];
-    const docked = dockStore.isDocked(desktopId, processId);
-    const smState = sessionManagerStore.getStateForProcess(proc);
+    const facts = processMenuFacts(desktopId, processId);
+    if (!proc || !facts) return [];
+    const docked = facts.docked;
     const clear = clearActionFor(desktopId, processId);
     return buildProcessMenu(
-      {
-        type: proc.type,
-        docked,
-        remote: sessionManagerStore.isRemoteProcess(proc),
-        disconnected: smState === 'disconnected' || smState === 'failed',
-        connecting: proc.connectionStatus === 'Connecting...',
-        ...(clear ? { clear: { label: clear.label, removesProcess: clear.removesProcess } } : {})
-      },
+      facts,
       {
         rename: () => { renamingKey = node.key; },
         toggleDock: () => {
@@ -345,7 +342,7 @@
         },
         detach: () => { if (proc.sessionManagerId) void sessionManagerStore.disconnect(proc.sessionManagerId, endingOf(desktopId, proc)); },
         clear: () => clear?.run(),
-        close: () => closeProcess(desktopId, processId)
+        close: () => { endProcess(desktopId, processId); }
       }
     );
   }
@@ -468,7 +465,7 @@
   // --- Desktop row facts (unchanged from the card list) -------------------------------------------
 
   /** Where a desktop runs: its first remote session manager's host, else the kind (never empty). */
-  function connectionInfo(desktop: Desktop): { host?: Omit<DesktopRowHost, 'state'>; color?: string } {
+  function connectionInfo(desktop: Desktop): { host?: Omit<DesktopRowHost, 'state'>; color?: string; key?: string } {
     for (const proc of desktop.processes) {
       const sm = proc.sessionManagerId ? sessionManagerStore.getSessionManager(proc.sessionManagerId) : undefined;
       const kind = sm?.connectionKind ?? 'local';
@@ -482,7 +479,8 @@
         : undefined;
       return {
         host: { label: label || kind, title: label ? `${kind} ${tip}` : kind, color: profile?.color },
-        color: profile?.color
+        color: profile?.color,
+        key
       };
     }
     return {};
@@ -622,16 +620,17 @@
         const d = drag;
         if (d?.kind !== 'process') return;
         processDrag.move(ev.clientX, ev.clientY);
-        const target = processDrag.current?.overDock ? null : desktopAt(ev.clientX, ev.clientY, desktopId);
+        const target = processDrag.current?.overDock || processDrag.current?.pane ? null : desktopAt(ev.clientX, ev.clientY, desktopId);
         drag = { ...d, dy: ev.clientY - startY, target };
       },
       onEnd: (commit) => {
         endDrag = null;
         const d = drag;
         drag = null;
-        if (processDrag.end(commit)) {
+        const dropped = processDrag.end(commit);
+        if (dropped) {
           settle(node.key);
-          railStore.say(`Docked ${node.title}.`);
+          railStore.say(dropped === 'dock' ? `Docked ${node.title}.` : `Placed ${node.title}.`);
           return;
         }
         const target = commit && d?.kind === 'process' ? d.target : null;
@@ -647,6 +646,10 @@
     });
     if (cancel) endDrag = cancel;
   }
+
+  // A pane's header dragged over the rail: another desktop's row takes it (process-drag.svelte.ts
+  // moves it there, as this tree's own row drag does).
+  $effect(() => processDrag.registerDesktops({ desktopAt }));
 
   $effect(() => () => {
     endDrag?.();
@@ -706,7 +709,10 @@
       unreadCount={desktopStore.getDesktopUnreadCount(desktop.id)}
       canClose={desktopStore.desktops.length > 1}
       connectionIndicator={connection}
-      host={hasRemote && connInfo.host ? { ...connInfo.host, state: connection } : undefined}
+      host={hasRemote && connInfo.host
+        ? { ...connInfo.host, state: connection, upgrade: liveUpgradeStore.statusOf(connInfo.key) }
+        : undefined}
+      localUpgrade={hasRemote ? null : liveUpgradeStore.statusOf('local')}
       profileColor={connInfo.color}
       gitBranch={isActive ? fgEnv?.gitBranch : undefined}
       cwd={isActive
@@ -731,7 +737,7 @@
       onRenameHandled={() => onRenameRequest(null)}
       onContextMenu={(e) => onDesktopMenu(e, desktop.id)}
       dragging={lifted}
-      dropTarget={drag?.kind === 'process' && drag.target === desktop.id}
+      dropTarget={(drag?.kind === 'process' && drag.target === desktop.id) || processDrag.current?.desktop === desktop.id}
       onPressDrag={(e) => pressDesktop(e, desktop.id)}
     />
     {#if kids}
@@ -774,7 +780,11 @@
             onPressDrag={pid ? (e) => pressProcess(e, desktop.id, node, pid) : undefined}
             dragOffset={drag?.kind === 'process' && drag.key === node.key ? { x: 0, y: drag.dy } : null}
             settling={settlingKey === node.key}
+            actions={pid && proc?.type === 'pty' && proc.state === 'exited' ? endedActions : undefined}
           />
+          {#snippet endedActions()}
+            <EndedTileActions desktopId={desktop.id} processId={pid!} compact />
+          {/snippet}
         {/each}
         {#if kids.hidden > 0}
           <!-- svelte-ignore a11y_click_events_have_key_events (the tree owns the keys) -->

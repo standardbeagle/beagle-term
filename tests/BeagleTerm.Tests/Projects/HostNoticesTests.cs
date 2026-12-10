@@ -1,0 +1,193 @@
+using BeagleTerm.SessionServer;
+using BeagleTerm.SessionServer.Posts;
+using BeagleTerm.SessionServer.Shutdown;
+using BeagleTerm.Tests.Helpers;
+using Microsoft.Extensions.Time.Testing;
+using Xunit;
+
+namespace BeagleTerm.Tests.Projects;
+
+/// <summary>
+/// The daemon's own notices about its host (<see cref="HostNotices"/>) are host-scoped posts the daemon writes and
+/// takes back: a shutdown plan's (driven by the real <see cref="ShutdownPlanner"/>), a live upgrade's, and a dropped
+/// notification's. The window renders them from the post feed; what each is and when it ends is decided here.
+/// </summary>
+public sealed class HostNoticesTests
+{
+    private readonly FakeTimeProvider _time = new(new DateTimeOffset(2026, 12, 1, 9, 0, 0, TimeSpan.Zero));
+
+    private sealed class Host(HostNotices notices) : IShutdownHost
+    {
+        public readonly List<ShutdownTerminal> Live = [];
+        public IReadOnlyList<ShutdownTerminal> Terminals() => Live.ToList();
+        public Task<bool> MailAsync(string processId, string text, CancellationToken ct) => Task.FromResult(true);
+        public void Emit(string type, object data) { }
+        public void NotifyClients(string method, object payload) { }
+        public Task FinalStopAsync(string reason, CancellationToken ct) => Task.CompletedTask;
+        public void PlanNotice(ShutdownNotice notice) => notices.Shutdown(notice);
+    }
+
+    private (PostStore Store, HostNotices Notices, ShutdownPlanner Planner, Host Host) Make()
+    {
+        var store = new PostStore(null, _time);
+        var notices = new HostNotices(store, _time, "box");
+        var host = new Host(notices);
+        host.Live.Add(new ShutdownTerminal("a", "%1", "claude", "working"));
+        return (store, notices, new ShutdownPlanner(host, _time, startTimer: false), host);
+    }
+
+    private static List<Post> Open(PostStore store, string? key = null)
+        => store.List(Post.HostProjectKey).Where(p => p.InQueue && (key is null || p.Key == key)).ToList();
+
+    private static ShutdownRequest Req(string action, bool untilIdle = false)
+        => new(action, "a newer build", TimeSpan.FromSeconds(30), false, false, null, "window", untilIdle);
+
+    [Fact]
+    public async Task APendingStop_IsAHostPostAskingTheUserToDecide_AndCancellingTakesItBack()
+    {
+        var (store, _, planner, _) = Make();
+
+        await planner.AnnounceAsync(Req(ShutdownPlanner.ActionStop));
+
+        var post = Assert.Single(Open(store));
+        Assert.Equal(HostNotices.ShutdownKey, post.Key);
+        Assert.Equal(Post.HostScope, post.Scope);
+        Assert.Equal("box", post.ProjectName);
+        Assert.Equal("decide", post.Demand);
+        Assert.Null(post.From.ProcessId);
+        Assert.Equal([HostNotices.ActNow, HostNotices.ActCancel], post.Actions.Select(a => a.Id));
+        Assert.Contains("a newer build", post.Body);
+
+        Assert.True(planner.Cancel(null, "window", null).Cancelled);
+        Assert.Empty(Open(store));
+    }
+
+    [Fact]
+    public async Task AReplaceSwitchedToUntilIdle_IsLeftNothingToDecide_AndProceedingTakesItBack()
+    {
+        var (store, _, planner, _) = Make();
+        await planner.AnnounceAsync(Req(ShutdownPlanner.ActionReplace));
+        Assert.Equal([HostNotices.ActNow, HostNotices.ActIdle, HostNotices.ActCancel], Assert.Single(Open(store)).Actions.Select(a => a.Id));
+
+        await planner.AnnounceAsync(Req(ShutdownPlanner.ActionReplace, untilIdle: true));
+
+        var waiting = Assert.Single(Open(store));
+        Assert.Equal("ambient", waiting.Demand);
+        Assert.Empty(waiting.Actions);
+
+        await planner.AnnounceAsync(Req(ShutdownPlanner.ActionReplace) with { Immediately = true });
+        Assert.Empty(Open(store));
+    }
+
+    [Fact]
+    public void AShutdownNoticeAnEarlierDaemonLeft_IsTakenBackAtStart()
+    {
+        var store = new PostStore(null, _time);
+        new HostNotices(store, _time, "box").Shutdown(new ShutdownNotice("sd-1", ShutdownPlanner.StatePending,
+            ShutdownPlanner.ActionReplace, "upgrade", Live: true, UntilIdle: false));
+        Assert.Single(Open(store));
+
+        new HostNotices(store, _time, "box").ClearStale();
+
+        Assert.Empty(Open(store));
+    }
+
+    [Fact]
+    public void ALiveUpgradeThatCutSomethingOff_IsAnOutcomeNamingWhat_OnePerHost()
+    {
+        var store = new PostStore(null, _time);
+        var notices = new HostNotices(store, _time, "box");
+
+        notices.UpgradedWithCuts(["1 terminal was ended"]);
+        notices.UpgradedWithCuts(["2 /claude chats were ended (Restart resumes with --resume)"]);
+
+        var post = Assert.Single(Open(store));
+        Assert.Equal(HostNotices.UpgradedKey, post.Key);
+        Assert.Equal("outcome", post.Demand);
+        Assert.Equal("warning", post.Severity);
+        Assert.Contains("2 /claude chats were ended", post.Body);
+        Assert.Empty(post.Actions);
+    }
+
+    [Fact]
+    public void ALiveUpgradeThatCutNothingOff_PostsNothing()
+    {
+        var store = new PostStore(null, _time);
+        new HostNotices(store, _time, "box").UpgradedWithCuts([]);
+        Assert.Empty(Open(store));
+    }
+
+    private sealed class UpgradeHost : IShutdownHost
+    {
+        public readonly List<ShutdownTerminal> Live = [];
+        public readonly List<LedgerTerminal> Other = [];
+        public LiveUpgradeReadiness Readiness = LiveUpgradeReadiness.Unavailable("not asked");
+        public IReadOnlyList<ShutdownTerminal> Terminals() => Live.ToList();
+        public Task<bool> MailAsync(string processId, string text, CancellationToken ct) => Task.FromResult(true);
+        public void Emit(string type, object data) { }
+        public void NotifyClients(string method, object payload) { }
+        public Task FinalStopAsync(string reason, CancellationToken ct) => Task.CompletedTask;
+        public IReadOnlyList<LedgerTerminal> OtherWork() => Other.ToList();
+        public LiveUpgradeReadiness LiveUpgrade() => Readiness;
+    }
+
+    /// <summary>
+    /// The donor reads what the upgrade cuts off from its own live preview, before it hands over (the successor sees only
+    /// what moved): nothing when every terminal moves and nothing runs, else one past-tense line per kind.
+    /// </summary>
+    [Fact]
+    public void TheDonor_NamesWhatTheUpgradeCutOff_FromItsOwnPreview_AndNothingWhenItImpactsNothing()
+    {
+        var host = new UpgradeHost();
+        host.Live.Add(new ShutdownTerminal("pty", null, "shell", ActivityClassifier.Idle));
+        host.Live.Add(new ShutdownTerminal("pipes", null, "claude", ActivityClassifier.Idle, Agent: "claude"));
+        host.Readiness = new LiveUpgradeReadiness(true, null, new HashSet<string>(["pty", "pipes"], StringComparer.Ordinal), Shells: 1);
+        var planner = new ShutdownPlanner(host, _time, startTimer: false);
+
+        Assert.Empty(BeagleTerm.SessionServer.SessionServer.UpgradeCutLines(planner));
+
+        host.Readiness = new LiveUpgradeReadiness(true, null, new HashSet<string>(["pty"], StringComparer.Ordinal), Shells: 1);
+        host.Other.Add(new LedgerTerminal(LedgerKinds.ExecId("e1"), ActivityClassifier.Working, null, "make") { Kind = LedgerKinds.Exec });
+        Assert.Equal(
+            ["1 /claude chat was ended (Restart resumes with --resume)", "1 running PowerShell command was stopped"],
+            BeagleTerm.SessionServer.SessionServer.UpgradeCutLines(planner));
+    }
+
+    [Fact]
+    public void ADroppedNotification_AsksTheUserToRepeatIt_WrittenOncePerMethodPerWindow()
+    {
+        var store = new PostStore(null, _time);
+        var notices = new HostNotices(store, _time, "box");
+
+        Assert.True(notices.Busy("acp.permission_response"));
+        Assert.False(notices.Busy("acp.permission_response"));
+        Assert.True(notices.Busy("process.input"));
+        _time.Advance(HostNotices.BusyEvery);
+        Assert.True(notices.Busy("acp.permission_response"));
+
+        var posts = Open(store);
+        Assert.Equal(2, posts.Count);
+        var busy = Assert.Single(posts, p => p.Key == HostNotices.BusyKeyPrefix + "acp.permission_response");
+        Assert.Equal("blocked", busy.Demand);
+        Assert.Equal("warning", busy.Severity);
+        Assert.Contains("acp.permission_response", busy.Body);
+    }
+
+    [Fact]
+    public async Task PressingTheShutdownNotice_ChoosesForItsOwnPlan_AndAPostNotOursIsLeftAlone()
+    {
+        var (store, notices, planner, _) = Make();
+        var chosen = new TaskCompletionSource<(string Action, string Plan)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        notices.ShutdownChoice = (action, plan) => { chosen.TrySetResult((action, plan.Id)); return Task.CompletedTask; };
+        var announced = await planner.AnnounceAsync(Req(ShutdownPlanner.ActionStop));
+        var post = Assert.Single(Open(store));
+
+        var pressed = store.Press(post.Id, HostNotices.ActCancel)!;
+        Assert.True(notices.OnPressed(pressed));
+        Assert.Equal((HostNotices.ActCancel, announced.Plan.Id), await chosen.Task.WaitAsync(TestTimeouts.Hang));
+
+        // A terminal's post under the same key (it could not post one: the prefix is reserved) is not the daemon's.
+        var theirs = pressed with { From = new PostFrom("p-1", "agent", null) };
+        Assert.False(notices.OnPressed(theirs));
+    }
+}

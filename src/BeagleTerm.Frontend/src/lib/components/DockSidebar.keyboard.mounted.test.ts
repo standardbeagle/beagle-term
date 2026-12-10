@@ -30,6 +30,9 @@ vi.mock('$lib/stores/process-preview.svelte', () => ({
   processPreview: { get: () => undefined, watch: () => () => {} }
 }));
 vi.mock('$lib/stores/attention.svelte', () => ({ attentionStore: { request: vi.fn(), clear: vi.fn() } }));
+// The one Close (process-close.ts, its own tests) — here only that Delete asks it, and what a "no" leaves.
+const endProcess = vi.hoisted(() => vi.fn((..._a: unknown[]) => false));
+vi.mock('$lib/stores/process-close', () => ({ endProcess }));
 vi.mock('$lib/stores/interruptions.svelte', () => ({
   interruptions: { forOwner: () => undefined, setLostSessionSettler: () => {}, reasonFor: () => undefined, restartCasualtiesFor: () => [] }
 }));
@@ -137,15 +140,13 @@ describe('DockSidebar — the dock key context', () => {
     expect(dockStore.dockedFor('d1')).toEqual(['a', 'c']);
   });
 
-  it('Delete asks before shutting down, and a declined one keeps the keyboard on the card', async () => {
-    const ask = vi.fn(() => false);
-    vi.stubGlobal('confirm', ask);
+  it('Delete closes through the one Close, and a declined one keeps the keyboard on the card', async () => {
     render();
     dockStore.requestFocus('d1', 'b');
     await settle();
     press('Delete');
     await settle();
-    expect(ask).toHaveBeenCalled();
+    expect(endProcess).toHaveBeenCalledWith('d1', 'b');
     expect(dockStore.isDocked('d1', 'b')).toBe(true);
     expect(document.activeElement).toBe(card('b'));
   });

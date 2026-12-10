@@ -25,6 +25,7 @@ import type { DesktopOverlayState, AgentChatSlot } from './desktop-overlay.svelt
 import type { OverlayManager, PtyRequestEvent } from './overlay-manager.svelte';
 import type { EditorController } from '$lib/utils/editor-file';
 import { WindowCommandError, type WindowCallContext, type WindowDomain } from './window-calls';
+import { findColumn, type DockColumn } from '$lib/utils/dock-columns';
 
 /** What the handlers read of a desktop's overlay state. */
 export type WindowOverlay = Pick<
@@ -82,6 +83,11 @@ export interface WindowCommandDeps {
   browsers: { panelsFor(desktopId: string): readonly { id: string; url: string; title: string }[] };
   dock: {
     dockedFor(desktopId: string): readonly string[];
+    /** The desktop's dock columns (dock-columns.ts) and the column a docked process is in. */
+    columnsFor(desktopId: string): readonly DockColumn[];
+    columnOf(desktopId: string, processId: string): string;
+    /** Puts a process of the desktop in a column, docking it if it was not. */
+    moveToColumn(desktopId: string, processId: string, columnId: string): void;
     readonly visible: boolean;
     open(): void;
     toggleVisible(): void;
@@ -511,10 +517,35 @@ export function createWindowCommandDomains(deps: WindowCommandDeps): Record<stri
       return {
         docked: listedDesktops(deps, args).flatMap((desktop) => deps.dock.dockedFor(desktop.id).map((pid) => {
           const p = processOn(desktop, pid);
-          return { processId: pid, daemonProcessId: p?.daemonProcessId ?? null, desktop: desktop.id, label: p?.name ?? pid };
+          return {
+            processId: pid, daemonProcessId: p?.daemonProcessId ?? null, desktop: desktop.id, label: p?.name ?? pid,
+            column: deps.dock.columnOf(desktop.id, pid)
+          };
+        })),
+        columns: listedDesktops(deps, args).map((desktop) => ({
+          desktop: desktop.id,
+          columns: deps.dock.columnsFor(desktop.id).map((c, i) => ({ id: c.id, type: c.type, position: i + 1 }))
         })),
         visible: deps.dock.visible
       };
+    },
+    /**
+     * Put a terminal in a dock column (docking it if it was not): `process` is its desktop process id,
+     * its daemon process id or its name; `column` an id, a 1-based position, or a type.
+     */
+    move(args) {
+      const ref = required(args, 'process');
+      const columnRef = required(args, 'column');
+      for (const desktop of listedDesktops(deps, args)) {
+        const p = desktop.processes.find((x) => x.id === ref || x.daemonProcessId === ref)
+          ?? desktop.processes.find((x) => x.name === ref);
+        if (!p) continue;
+        const column = findColumn(deps.dock.columnsFor(desktop.id), columnRef);
+        if (!column) throw new WindowCommandError('not-found', `desktop ${short(desktop.id)} has no dock column ${short(columnRef)}`);
+        deps.dock.moveToColumn(desktop.id, p.id, column.id);
+        return { processId: p.id, desktop: desktop.id, column: column.id, type: column.type };
+      }
+      throw new WindowCommandError('not-found', `no terminal is ${short(ref)}`);
     },
     show() {
       deps.dock.open();

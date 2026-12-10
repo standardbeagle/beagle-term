@@ -189,6 +189,8 @@ export interface InboxProjectNotice {
   projectName: string;
   /** `action` asks the user to do something: listed under Needs you, and counted. */
   kind: 'update' | 'answer' | 'action';
+  /** Where the poster's demand files it (`postSection`); null: not in the Inbox (ambient). Absent: from kind. */
+  section?: 'needs' | 'review' | null;
   title: string;
   /** Who posted it: the terminal's name, else the agent's. */
   from: string | null;
@@ -480,15 +482,18 @@ export function buildInbox(src: InboxSources): InboxLists {
   // --- Project notices: what an agent posted for the user, unread --------------------------------
 
   for (const n of src.projectNotices ?? []) {
+    const section = n.section === undefined ? (n.kind === 'action' ? 'needs' : 'review') : n.section;
+    // Ambient: only in its queue and the history, never asks for the Inbox.
+    if (section === null) continue;
     const key = `project-notice:${n.id}`;
     const open: InboxAct = { act: 'open-notices', windowKey: n.windowKey, noticeId: n.id };
-    (n.kind === 'action' ? needs : review).push({
+    (section === 'needs' ? needs : review).push({
       key,
-      item: { kind: 'project-notice', key, noticeId: n.id, windowKey: n.windowKey, action: n.kind === 'action' },
-      section: n.kind === 'action' ? 'needs' : 'review',
+      item: { kind: 'project-notice', key, noticeId: n.id, windowKey: n.windowKey, action: section === 'needs' },
+      section,
       title: n.title,
-      orb: n.kind === 'action' ? 'needs' : 'done',
-      phrases: [n.kind === 'action' ? 'needs you' : n.kind === 'answer' ? 'answer' : 'update', ...(n.from ? [n.from] : [])],
+      orb: section === 'needs' ? 'needs' : 'done',
+      phrases: [section === 'needs' ? 'needs you' : n.kind === 'answer' ? 'answer' : 'update', ...(n.from ? [n.from] : [])],
       where: [n.projectName],
       since: n.since,
       act: open,

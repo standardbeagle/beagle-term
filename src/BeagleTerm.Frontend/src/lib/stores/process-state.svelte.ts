@@ -22,6 +22,7 @@ import { endingOf, processPresence, successorForegroundProcessId } from './deskt
 import type { ConnectionKind } from '$lib/types/session-models';
 import type { TileCommandSource } from '$lib/utils/desktop-pty-tile';
 import type { OpenSessionRequest } from './process-session';
+import type { SplitOptions } from '$lib/utils/pane-layout';
 
 export interface ProcessStateDeps {
   /**
@@ -40,7 +41,7 @@ export interface ProcessStateDeps {
    * Show `processId` as a pane beside `targetId` (desktop-panes `addPane`); false past the pane
    * limit, when it stays a tab.
    */
-  addPane?(desktopId: string, processId: string, targetId: string | null): boolean;
+  addPane?(desktopId: string, processId: string, targetId: string | null, opts?: SplitOptions): boolean;
   /** Opens a PowerShell process's session as a correlated request (process-session.ts). */
   openSession(processId: string, request: OpenSessionRequest): void;
   /**
@@ -53,7 +54,7 @@ export interface ProcessStateDeps {
    * Puts a process on the dock (dock.svelte). Backgrounding is docking: a process sent out of the
    * way lands on the rail, where its card shows what it is doing, rather than in a second panel.
    */
-  dock(desktopId: string, processId: string): void;
+  dock(desktopId: string, processId: string, opts?: { reveal?: boolean }): void;
   /** On the dock now (dock.svelte `isDocked`). Absent: nothing is ever docked. */
   isDocked?(desktopId: string, processId: string): boolean;
   /** Off the dock, to the end of its desktop's list (dock.svelte `undock`). */
@@ -266,6 +267,12 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
        * foreground (and the keyboard) and the tile takes the split — "Terminal here" from a chat.
        */
       beside?: string;
+      /**
+       * With `beside`: split THAT pane this way (desktop-panes `addPane`, tmux split-window's path)
+       * and give the new terminal the focus, as split-window does — a pane header's Split right /
+       * Split down. Without it, `beside` keeps the old two-way split and the keyboard where it was.
+       */
+      split?: SplitOptions;
     },
     processId?: string,
     /** The key `sessionManagerId` was connected under, when this module chose it. */
@@ -309,6 +316,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
       sessionManagerId,
       type: 'pty',
       name: options?.name ?? command ?? 'shell',
+      nameSource: options?.name ? 'user' : 'auto',
       // Empty when omitted: the host's default shell, exactly as bare `/x` (see tileArgv).
       command: command ?? '',
       // Persisted with the record, so a restart relaunches the same argv (see tileArgv).
@@ -330,7 +338,13 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     const beside = options?.beside;
     if (beside && ctx.getDesktops().find((d) => d.id === desktopId)?.processes.some((p) => p.id === beside)) {
       ctx.setForeground(desktopId, beside);
-      deps.splitWith?.(desktopId, resolvedProcessId);
+      if (options?.split) {
+        // Past the pane limit the layout refuses, and the tile is a tab of its own, in front.
+        deps.addPane?.(desktopId, resolvedProcessId, beside, options.split);
+        ctx.setForeground(desktopId, resolvedProcessId);
+      } else {
+        deps.splitWith?.(desktopId, resolvedProcessId);
+      }
     }
     deps.createDesktopPtyTerminal(resolvedProcessId, { command: process.command, args: process.args }, {
       sessionManagerId,
@@ -345,14 +359,14 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
    * called "background" (and the Shift+Alt+Down binding "Background current process") while it
    * already docked; the process state `backgrounded` still only means "not in front".
    */
-  function dockProcess(desktopId: string, processId: string): void {
+  function dockProcess(desktopId: string, processId: string, opts?: { reveal?: boolean }): void {
     const desktop = ctx.getDesktops().find((d) => d.id === desktopId);
     if (!desktop) return;
     const proc = desktop.processes.find((p) => p.id === processId);
     if (!proc) return;
 
     ctx.updateProcess(desktopId, processId, (p) => ({ ...p, state: 'backgrounded' }));
-    deps.dock(desktopId, processId);
+    deps.dock(desktopId, processId, opts);
 
     // Read again: docking a pane that had the front hands it to a neighbouring pane (desktop.svelte
     // onPlacement), and that choice must not be overridden here.
@@ -502,6 +516,23 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
   }
 
   /**
+   * True when closing `processId` would end work that is still running — what Close asks about
+   * before it ends it (process-close.ts). An agent that has not exited and a terminal tile that has
+   * not exited are running work by being there; a shell only while a command or an inline terminal
+   * in it is still going. A browser page, a connect still in flight and anything already gone
+   * (canDismissProcess) are not: closing them costs nothing that is running.
+   */
+  function processHoldsRunningWork(desktopId: string, processId: string): boolean {
+    const proc = ctx.getDesktops().find((d) => d.id === desktopId)?.processes.find((p) => p.id === processId);
+    if (!proc || proc.state === 'exited' || proc.connectionStatus === 'Connecting...') return false;
+    if (canDismissProcess(desktopId, processId)) return false;
+    if (proc.type === 'agent' || proc.type === 'pty') return true;
+    if (proc.type !== 'powershell') return false;
+    return (ctx.getProcessState(processId)?.executions ?? []).some((e) =>
+      (!e.endTime && !e.dismissed && !e.lostSessionId) || !!ctx.getLiveInlinePtySession(e.id));
+  }
+
+  /**
    * Clears a gone process off its desktop: UI cleanup, never a stop. Unlike killProcess it sends no
    * kill and refuses anything still running (canDismissProcess).
    *
@@ -522,10 +553,12 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
   }
 
   function renameProcess(desktopId: string, processId: string, name: string) {
-    ctx.updateProcess(desktopId, processId, (p) => ({ ...p, name }));
+    // Every caller names the process on purpose (Rename, /rename, a pane title, the CLI): a chosen
+    // name, which leads over the project wherever the process is listed (`chosenName`).
+    ctx.updateProcess(desktopId, processId, (p) => ({ ...p, name, nameSource: 'user' }));
     // Persisted: the rename used to live in this store alone, so the process came back under its
     // old name on every reload.
-    sendLayoutCommand('desktop:updateProcess', { processId, name });
+    sendLayoutCommand('desktop:updateProcess', { processId, name, nameSource: 'user' });
   }
 
   // --- PTY-specific session management ---
@@ -559,8 +592,8 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
   function renamePtySession(sessionId: string, name: string): void {
     const match = findPtyProcessBySessionId(sessionId);
     if (!match) return;
-    ctx.updateProcess(match.desktopId, match.processId, (p) => ({ ...p, name }));
-    sendLayoutCommand('desktop:updateProcess', { processId: match.processId, name });
+    ctx.updateProcess(match.desktopId, match.processId, (p) => ({ ...p, name, nameSource: 'user' }));
+    sendLayoutCommand('desktop:updateProcess', { processId: match.processId, name, nameSource: 'user' });
     send('session:rename', { sessionId, name });
   }
 
@@ -716,6 +749,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     foregroundProcess,
     killProcess,
     canDismissProcess,
+    processHoldsRunningWork,
     dismissProcess,
     renameProcess,
     closePtySession,

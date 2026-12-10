@@ -8,7 +8,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const { tryRequest, showToast } = vi.hoisted(() => ({ tryRequest: vi.fn(), showToast: vi.fn() }));
 vi.mock('./rpc', () => ({ tryRequest }));
-vi.mock('./notifications.svelte', () => ({ notificationStore: { showToast } }));
+vi.mock('./notifications.svelte', () => ({ notificationStore: { record: () => ({}), showToast } }));
 
 import { sendLayoutCommand } from './layout-commands';
 

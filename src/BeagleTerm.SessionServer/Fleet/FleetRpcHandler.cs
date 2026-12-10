@@ -49,6 +49,7 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
     internal static readonly IReadOnlyDictionary<string, string> Reasons = new Dictionary<string, string>
     {
         ["bad-request"] = "That request is not well formed",
+        ["no-incident"] = "No such over-use incident: use the id from BeagleTerm's message",
         ["no-identity"] = "This client is not a BeagleTerm terminal: run it inside the terminal that will hold the lease",
         ["unknown"] = "No fleet resource has that name or kind (beaglectl fleet resources list)",
         ["busy"] = "Too many leases are held or waiting",
@@ -71,7 +72,8 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
 
     /// <summary>The fields a forwarded request may carry; anything else (a token, an onBehalfOf, force) stays here.</summary>
     private static readonly string[] ForwardFields = ["target", "reason", "ttlMs", "waitMs", "leaseId", "all", "name", "kind", "capacity",
-        "machine", "allocationId", "queue", "cores", "memMb", "slots", "wait", "agentSession", "agentLabel", "parent", "days"];
+        "machine", "allocationId", "queue", "cores", "memMb", "slots", "wait", "agentSession", "agentLabel", "parent", "days",
+        "incident", "action", "note"];
 
     /// <summary>The longest a reservation waits inside one request (heartbeats keep the request alive meanwhile).</summary>
     internal static readonly TimeSpan MaxReserveWait = TimeSpan.FromHours(1);
@@ -142,6 +144,7 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
         Register("fleet.cancel", RpcWork.Plumbing, (c, r, ct) => RouteAllocation(c, r, "fleet.cancel", ct));
         Register("fleet.retry", RpcWork.Plumbing, (c, r, ct) => RouteAllocation(c, r, "fleet.retry", ct));
         Register("fleet.stats", RpcWork.Plumbing, (c, r, ct) => RouteAllocation(c, r, "fleet.stats", ct));
+        Register("fleet.overuseReply", RpcWork.Plumbing, (c, r, ct) => RouteAllocation(c, r, "fleet.overuseReply", ct));
     }
 
     public void Dispose()

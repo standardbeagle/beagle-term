@@ -67,6 +67,9 @@ export function startWindowCalls(overlays: OverlayManager): () => void {
     browsers: { panelsFor: (desktopId) => browserPanelStore.panelsFor(desktopId) },
     dock: {
       dockedFor: (desktopId) => dockStore.dockedFor(desktopId),
+      columnsFor: (desktopId) => dockStore.columnsFor(desktopId),
+      columnOf: (desktopId, processId) => dockStore.columnOf(desktopId, processId),
+      moveToColumn: (desktopId, processId, columnId) => dockStore.moveToColumn(desktopId, processId, columnId),
       get visible() {
         return dockStore.visible;
       },

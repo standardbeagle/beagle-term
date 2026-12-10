@@ -2,7 +2,7 @@ import type { Page } from '@playwright/test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { test, expect } from '../fixtures/shared';
-import { resetAppState, textarea, runCommand, tabs, gotoAppWithConnection, checkSshFixture, closeAllSessions } from '../fixtures';
+import { resetAppState, textarea, runCommand, tabs, gotoAppWithConnection, checkSshFixture, closeAllSessions, showDock } from '../fixtures';
 import { installGitSocketCapture } from '../fixtures/git-capability';
 import { e2eTmpdir } from '../fixtures/temp';
 
@@ -181,9 +181,8 @@ test('background output ends an unanswered load in an error, and Refresh recover
   }, command);
   expect(refused, 'the backend did not create the background record').toBeNull();
   const card = page.locator('.process-card', { hasText: command });
-  // Opened the way a user does: the status bar's DOCK toggle (it may already be open).
-  const toggle = page.locator('.status-btn.dock-toggle');
-  if (!(await toggle.evaluate((el) => el.classList.contains('active')))) await toggle.click();
+  // Opened the way a user does: the status bar's ⋯ > Show the dock (it may already be open).
+  await showDock(page);
   await expect(card, 'the background process never appeared in the sidebar').toBeVisible({ timeout: 15_000 });
 
   await dropOutbound(page, ['getBackgroundOutput']);

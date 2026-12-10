@@ -128,7 +128,11 @@ func (s *mcpServer) handleLine(line []byte) {
 				"program that reads just its screen), and message_read with wait_seconds to wait for an answer. " +
 				"To wait for whatever happens next (a terminal exiting or needing input, a message, an operation finishing) " +
 				"instead of polling: events_watch, passing back its lastId as since_id. " +
-				"For the window's editors, viewers, panels, chats, dock and browser panels: ui {domain:\"help\"}.",
+				"For the window's editors, viewers, panels, chats, dock and browser panels: ui {domain:\"help\"}. " +
+				"To tell the user something: when it needs a decision, ask it as a question - notice_post with " +
+				"question.options for one decision, interview_ask (one card per decision) for several, the recommended " +
+				"option first with a one-line why; a plain notice_post update only for news that needs nothing from them. " +
+				"Title the question itself (under ~80 characters), one-sentence summary, a body of a few lines.",
 		})
 	case "ping":
 		s.writeResult(req.ID, map[string]any{})
@@ -289,7 +293,7 @@ var readOnly = map[string]any{"readOnlyHint": true}
 var destructive = map[string]any{"destructiveHint": true}
 
 func mcpTools() []mcpTool {
-	return append(append(append(baseMCPTools(), noticeMCPTools()...), shutdownMCPTools()...), capabilitiesMCPTool())
+	return append(append(append(append(append(baseMCPTools(), noticeMCPTools()...), backlogMCPTools()...), shutdownMCPTools()...), provenanceMCPTools()...), capabilitiesMCPTool())
 }
 
 func baseMCPTools() []mcpTool {

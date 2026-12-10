@@ -97,7 +97,7 @@
 </script>
 
 <section class="browser-panel" class:modal={panel.modal} data-testid="browser-panel" data-panel-id={panel.id} aria-label={`Browser: ${panel.title || panel.url}`}>
-  <header class="bar">
+  <header class="bar pane-reveal-host">
     <button type="button" title="Back" aria-label="Back" onclick={() => step('back')}>◀</button>
     <button type="button" title="Forward" aria-label="Forward" onclick={() => step('forward')}>▶</button>
     <button type="button" title="Reload" aria-label="Reload" onclick={() => step('reload')}>⟳</button>
@@ -125,7 +125,10 @@
       </svg>
     </button>
     {#if desktopId}<PaneControls {desktopId} processId={panel.id} {modal} />{/if}
-    <button type="button" title="Close panel" aria-label="Close panel" onclick={() => onClose(panel.id)}>✕</button>
+    <!-- A press on ✕ does not focus the pane first (the slot's pointerdown): the focus stays where
+         the user had it, so closing the page changes nothing else on screen. -->
+    <button type="button" title="Close panel" aria-label="Close panel" data-testid="browser-panel-close"
+      onpointerdown={(e) => e.stopPropagation()} onclick={() => onClose(panel.id)}>✕</button>
   </header>
   {#if panel.error}
     <p class="error" role="alert">{panel.error}</p>

@@ -180,7 +180,7 @@ func TestMCPRunCommandStartsThroughTheDaemon(t *testing.T) {
 // serveMany is serve for a client that dials once per call: it accepts connections until the test ends.
 func serveMany(t *testing.T, reply func(req map[string]any) []string) string {
 	t.Helper()
-	sock := filepath.Join(t.TempDir(), "m.sock")
+	sock := filepath.Join(shortTempDir(t), "m.sock")
 	l, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatalf("listen: %v", err)

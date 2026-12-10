@@ -22,6 +22,7 @@ const noticeUsage = `beaglectl notice — post status updates, answers and "acti
 
   beaglectl notice post [--project <ref>] [--kind update|answer|action] [--severity info|warning|error]
                         [--category tool.kind] [--key k] [--title T] [--summary S]
+                        [--scope project|host] [--demand ambient|outcome|decide|blocked]
                         [--body <markdown> | --file <path|-> | --html <file>]
                         [--action id=label:effect]... [--json]
                         [--option id=label[:detail]]... [--recommend id]... [--multiple] [--free-text] [--ask]
@@ -33,6 +34,9 @@ const noticeUsage = `beaglectl notice — post status updates, answers and "acti
                                     --recommend marks yours, --multiple lets them pick several, --free-text
                                     adds a box for their own words); --ask alone asks for their own words.
                                     A question is kind action. Read the answer with "notice wait".
+                                    --scope host files it under the host (its server, its disk), not a
+                                    project. --demand says what it asks of the user: ambient (only in
+                                    the queue), outcome (To review), decide or blocked (Needs you).
   beaglectl notice list [--project <ref>] [--all] [--unread] [--limit N] [--json]
                                     This project's notices (--all: every project on this host)
   beaglectl notice withdraw (--id ID | --key K) [--project <ref>]    Take back notices you posted
@@ -63,6 +67,8 @@ const (
 	noticeMaxListed   = 500
 	noticeMaxOptions  = 8
 	noticeMaxDetail   = 300
+	// noticeMaxPreview bounds one option's preview (HTML or markdown); the daemon holds the same bound.
+	noticeMaxPreview = 16 * 1024
 )
 
 var (
@@ -85,6 +91,20 @@ type noticeOption struct {
 	ID     string `json:"id"`
 	Label  string `json:"label"`
 	Detail string `json:"detail,omitempty"`
+	// Preview is static HTML drawn inside the option's card (a mockup, a diagram); the window sanitizes and
+	// frames it. PreviewMarkdown is the same as markdown (code, a sample).
+	Preview         string `json:"preview,omitempty"`
+	PreviewMarkdown string `json:"previewMarkdown,omitempty"`
+}
+
+// hasPreviews: some option carries a preview, which only a post can show (not a protocol round).
+func (q *noticeQuestion) hasPreviews() bool {
+	for _, o := range q.Options {
+		if o.Preview != "" || o.PreviewMarkdown != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // noticeQuestion makes a notice ask: options to choose from and/or the user's own words. The daemon
@@ -99,8 +119,11 @@ type noticeQuestion struct {
 // noticePost is everything a post carries before it becomes params; the CLI and the MCP tool fill it.
 type noticePost struct {
 	Project, Kind, Severity, Category, Key, Title, Summary, Body, HTML string
-	Actions                                                            []noticeAction
-	Question                                                           *noticeQuestion
+	// Scope: "host" files the notice in the host's own queue (a server, a disk), not a project's.
+	// Demand: what it asks of the user - ambient | outcome | decide | blocked (default: from kind).
+	Scope, Demand string
+	Actions       []noticeAction
+	Question      *noticeQuestion
 }
 
 // parseNoticeOption reads id=label[:detail]: split at the first "=", then at the first ":" after it.
@@ -127,6 +150,9 @@ func (q *noticeQuestion) validate() error {
 		}
 		if utf8.RuneCountInString(o.Detail) > noticeMaxDetail {
 			return fmt.Errorf("option %q: detail is at most %d characters", o.ID, noticeMaxDetail)
+		}
+		if utf8.RuneCountInString(o.Preview) > noticeMaxPreview || utf8.RuneCountInString(o.PreviewMarkdown) > noticeMaxPreview {
+			return fmt.Errorf("option %q: a preview is at most %d characters", o.ID, noticeMaxPreview)
 		}
 		if seen[o.ID] {
 			return fmt.Errorf("option id %q is used twice", o.ID)
@@ -230,6 +256,17 @@ func (p noticePost) params(cwd string) (map[string]any, error) {
 	if p.Title == "" && p.Body == "" && p.HTML == "" {
 		return nil, errors.New("a notice needs a title, a body or an HTML page")
 	}
+	if p.Scope != "" && p.Scope != "project" && p.Scope != "host" {
+		return nil, errors.New("scope is project or host")
+	}
+	if p.Scope == "host" && p.Project != "" {
+		return nil, errors.New("a host notice names no project")
+	}
+	switch p.Demand {
+	case "", "ambient", "outcome", "decide", "blocked":
+	default:
+		return nil, errors.New("demand is ambient, outcome, decide or blocked")
+	}
 	if len(p.Actions) > noticeMaxActions {
 		return nil, fmt.Errorf("%d actions; at most %d", len(p.Actions), noticeMaxActions)
 	}
@@ -257,7 +294,8 @@ func (p noticePost) params(cwd string) (map[string]any, error) {
 		params["question"] = p.Question
 	}
 	for k, v := range map[string]string{"project": p.Project, "kind": p.Kind, "severity": p.Severity,
-		"category": p.Category, "key": p.Key, "title": p.Title, "summary": p.Summary, "body": p.Body, "html": p.HTML} {
+		"category": p.Category, "key": p.Key, "title": p.Title, "summary": p.Summary, "body": p.Body, "html": p.HTML,
+		"scope": p.Scope, "demand": p.Demand} {
 		if v != "" {
 			params[k] = v
 		}
@@ -450,6 +488,8 @@ func runNotice(c caller, sub string, args []string, asJSON bool, env noticeEnv, 
 		p.Kind, args = takeStringFlag(args, "--kind")
 		p.Severity, args = takeStringFlag(args, "--severity")
 		p.Category, args = takeStringFlag(args, "--category")
+		p.Scope, args = takeStringFlag(args, "--scope")
+		p.Demand, args = takeStringFlag(args, "--demand")
 		p.Key, args = takeStringFlag(args, "--key")
 		p.Title, args = takeStringFlag(args, "--title")
 		p.Summary, args = takeStringFlag(args, "--summary")
@@ -538,9 +578,15 @@ func runNotice(c caller, sub string, args []string, asJSON bool, env noticeEnv, 
 			Notice struct {
 				ID string `json:"id"`
 			} `json:"notice"`
+			Hint string `json:"hint"`
 		}
 		_ = json.Unmarshal(raw, &reply)
 		fmt.Fprintln(out, reply.Notice.ID)
+		// The daemon's note on the post's shape (an action that asks with no options) goes to stderr, so a
+		// script reading the id from stdout is unaffected.
+		if reply.Hint != "" {
+			fmt.Fprintln(errOut, "hint: "+reply.Hint)
+		}
 		return 0
 
 	case "list", "ls":

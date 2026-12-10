@@ -230,6 +230,45 @@ public class DesktopChangedRpcTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task SetDockColumns_IsAnnounced_AndAPlacementNamesOnlyAColumnItsDesktopHas()
+    {
+        await _cli.SendAsync("desktop.create", new { id = "a", name = "A" });
+        await _cli.SendAsync("desktop.addProcess", new { desktopId = "a", process = new { id = "p1", name = "shell" } });
+        Result(await SubscribeWindow());
+
+        var listed = Result(await _cli.SendAsync("desktop.list")).GetProperty("desktops")[0].GetProperty("dockColumns");
+        Assert.Equal("main", listed[0].GetProperty("id").GetString());
+        Assert.Equal("preview", listed[0].GetProperty("type").GetString());
+
+        Assert.True((await _cli.SendAsync("desktop.setPlacement", new { processId = "p1", placement = "drawer", column = "icons" }))
+            .TryGetProperty("error", out _));
+
+        Result(await _cli.SendAsync("desktop.setDockColumns", new
+        {
+            desktopId = "a", columns = new[] { new { id = "main", type = "preview" }, new { id = "icons", type = "compact" } },
+        }));
+        var n = await _window.NextAsync("desktop.changed");
+        Assert.Equal("setDockColumns", n.GetProperty("op").GetString());
+        Assert.Equal("compact", n.GetProperty("desktops")[0].GetProperty("dockColumns")[1].GetProperty("type").GetString());
+
+        // A type or a position names a column too; the stored value is its id.
+        Result(await _cli.SendAsync("desktop.setPlacement", new { processId = "p1", placement = "drawer", column = "compact" }));
+        var row = Result(await _cli.SendAsync("desktop.list")).GetProperty("desktops")[0].GetProperty("processes")[0];
+        Assert.Equal("icons", row.GetProperty("placement").GetProperty("column").GetString());
+
+        Assert.True((await _cli.SendAsync("desktop.setDockColumns", new { desktopId = "a", columns = Array.Empty<object>() }))
+            .TryGetProperty("error", out _));
+        Assert.True((await _cli.SendAsync("desktop.setDockColumns", new
+        {
+            desktopId = "a", columns = new[] { new { id = "x", type = "huge" } },
+        })).TryGetProperty("error", out _));
+        Assert.True((await _cli.SendAsync("desktop.setDockColumns", new
+        {
+            desktopId = "nope", columns = new[] { new { id = "x", type = "preview" } },
+        })).TryGetProperty("error", out _));
+    }
+
+    [Fact]
     public async Task Focus_WithNoWindow_FailsNoWindow_AndWithOne_IsDeliveredToTheWindow()
     {
         var none = await _cli.SendAsync("desktop.focus", new { desktop = "fleet" });

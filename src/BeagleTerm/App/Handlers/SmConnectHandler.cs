@@ -52,6 +52,9 @@ internal sealed class SmConnectHandler : IMessageHandler
     /// </summary>
     internal TimeSpan DeadBridgeReconnectWait { get; set; } = TimeSpan.FromSeconds(60);
 
+    /// <summary>The window's Claude Code renderer setting (settings.svelte.ts KEY_CLAUDE_TUI).</summary>
+    internal const string ClaudeTuiKey = "settings.claude.tui";
+
     /// <summary>
     /// Reads the user's default-.psbashrc setting from the store and resolves its content on
     /// this (GUI) host. Returns null when no store is wired or no default is configured.
@@ -251,6 +254,11 @@ internal sealed class SmConnectHandler : IMessageHandler
             rpcParams["defaultPsBashRcOrigin"] = defaultRcMode;
             rpcParams["defaultPsBashRcPlatform"] = PsBashRcDefaults.CurrentPlatform;
         }
+
+        // The user's Claude Code renderer choice (Settings > Shell). The daemon owns what it means
+        // (ClaudeRendererEnvironment); this only carries it. Nothing stored: the daemon's default.
+        if (_store?.GetUiPreference(ClaudeTuiKey) is { Length: > 0 } claudeTui)
+            rpcParams["claudeTui"] = claudeTui;
 
         JsonRpcResponse response;
         try

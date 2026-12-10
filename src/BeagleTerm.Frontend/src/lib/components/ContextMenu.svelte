@@ -7,6 +7,8 @@
     title?: string;
     /** The action opens the next menu itself, so choosing it must not close the menu stack. */
     keepOpen?: boolean;
+    /** The item's `data-testid`, for a menu whose items tests address. */
+    testId?: string;
   }
 
   interface Props {
@@ -18,6 +20,7 @@
     label?: string;
   }
 
+  import { tick } from 'svelte';
   import { placeMenu } from '$lib/utils/menu-placement';
 
   let { items, x, y, onClose, label }: Props = $props();
@@ -39,9 +42,15 @@
 
   // Keyboard first: the first item takes focus as the menu opens, so a menu opened with the Menu key
   // (or any gesture) is usable without a pointer. Arrow keys, Home and End move between items.
+  // After tick: the menu is drawn hidden until it is placed, and this effect can run before the flush
+  // that makes it visible. A browser refuses focus to a hidden element, so the focus stayed on the
+  // button that opened the menu and Escape never reached it (happy-dom does not check, so only E2E saw it).
   $effect(() => {
     if (!menuRef || !placed) return;
-    enabledButtons()[0]?.focus({ preventScroll: true });
+    const menu = menuRef;
+    void tick().then(() => {
+      if (menu.isConnected && !menu.contains(document.activeElement)) enabledButtons()[0]?.focus({ preventScroll: true });
+    });
   });
 
   function enabledButtons(): HTMLButtonElement[] {
@@ -110,6 +119,7 @@
       <button
         class="context-menu-item"
         role="menuitem"
+        data-testid={item.testId}
         title={item.title}
         class:disabled={item.disabled}
         onclick={() => handleClick(item)}

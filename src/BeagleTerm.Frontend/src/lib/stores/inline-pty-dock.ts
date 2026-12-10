@@ -94,6 +94,15 @@ export function createInlinePtyDock(deps: InlinePtyDockDeps) {
   }
 
   /**
+   * The tile a running terminal block becomes when it is carried by its grip: promoted beside the
+   * prompt, for the drop to place. The prompt keeps the front.
+   */
+  function liftTerminal(executionId: string): DockOutcome {
+    const tile = promote(executionId, 'move');
+    return tile.ok ? { ok: true, processId: tile.processId } : tile;
+  }
+
+  /**
    * The shell whose transcript a terminal tile can go back into — the main panel — or null when
    * none can hold it (see the header): a live, not read-only terminal tile, on a desktop with a
    * shell on the tile's session manager. The one in front first, then the one it was started from.
@@ -190,6 +199,8 @@ export function createInlinePtyDock(deps: InlinePtyDockDeps) {
       id: tileId,
       type: 'pty',
       name: pty.command || block.command || 'terminal',
+      // The line it was launched under, never a choice: its project leads wherever it is listed.
+      nameSource: 'auto',
       command: pty.command ?? '',
       args: pty.args ?? [],
       sessionManagerId,
@@ -267,5 +278,5 @@ export function createInlinePtyDock(deps: InlinePtyDockDeps) {
     if (next !== processId) ctx.setForeground(desktopId, next);
   }
 
-  return { dockTerminal, moveTerminal, mergeTile, canMerge: (desktopId: string, tileId: string) => mainPanelFor(desktopId, tileId) !== null };
+  return { dockTerminal, moveTerminal, liftTerminal, mergeTile, canMerge: (desktopId: string, tileId: string) => mainPanelFor(desktopId, tileId) !== null };
 }

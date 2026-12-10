@@ -138,6 +138,41 @@ public partial class SurfaceRpcTests
         Assert.Equal(SurfaceReview.Pending, rig.Handler.Store.Get("p-agent", "plan")!.Review!.State);
     }
 
+    private static object Interview(string status) => new
+    {
+        @as = "p-agent", carrier = "mcp", id = "iv", kind = "frame", title = "Billing service: open decisions", placement = "panel",
+        data = new { html = "<p>interview</p>", app = "beagle-interview/1", status, round = 1 },
+    };
+
+    [Fact]
+    public async Task AnInterviewFinishedWithARoundUnanswered_IsNotPending_AndItsPostClosesWithdrawn()
+    {
+        // interview_done redraws the surface as finished. A pending mark survives an ordinary redraw (a wait retried
+        // after a timeout), but kept here it listed the finished interview under To review, "waiting for your answer".
+        var rig = NewRig();
+        Result(await CallAsync(rig, rig.Cli, "surface.post", Interview("asking")));
+        Result(await CallAsync(rig, rig.Cli, "surface.waitEvent", new { @as = "p-agent", surfaceId = "iv", waitMs = 20 }));
+        Assert.Equal(SurfaceReview.Pending, rig.Handler.Store.Get("p-agent", "iv")!.Review!.State);
+        Assert.NotNull(rig.Handler.Delivery.Posts.OpenIn("p-agent", "iv"));
+
+        Result(await CallAsync(rig, rig.Cli, "surface.post", Interview("done")));
+
+        Assert.Null(rig.Handler.Store.Get("p-agent", "iv")!.Review);
+        Assert.Null(rig.Handler.Delivery.Posts.OpenIn("p-agent", "iv"));
+        Assert.Equal("withdrawn", SurfaceRpcHandler.ArchiveOutcome(Assert.Single(Archived(rig))));
+    }
+
+    [Fact]
+    public async Task AnInterviewRedrawnMidRound_StaysPending()
+    {
+        var rig = NewRig();
+        Result(await CallAsync(rig, rig.Cli, "surface.post", Interview("asking")));
+        Result(await CallAsync(rig, rig.Cli, "surface.waitEvent", new { @as = "p-agent", surfaceId = "iv", waitMs = 20 }));
+        Result(await CallAsync(rig, rig.Cli, "surface.post", Interview("asking")));
+        Assert.Equal(SurfaceReview.Pending, rig.Handler.Store.Get("p-agent", "iv")!.Review!.State);
+        Assert.NotNull(rig.Handler.Delivery.Posts.OpenIn("p-agent", "iv"));
+    }
+
     [Fact]
     public async Task Dismiss_FilesItAsDismissed()
     {

@@ -50,8 +50,10 @@
     label?: string;
     /** A point (client px) where a drop leaves the list rather than reordering it. */
     outside?: (x: number, y: number) => boolean;
-    /** An item released where `outside` holds. No reorder is sent for that drag. */
-    onDropOutside?: (id: string) => void;
+    /** An item released where `outside` holds, with the release point. No reorder is sent for that drag. */
+    onDropOutside?: (id: string, at: { x: number; y: number }) => void;
+    /** Each move of a drag (client px), and null when it ends: where a caller marks a drop target. */
+    onDragMove?: (at: { id: string; x: number; y: number } | null) => void;
     /** Mark the gap before item `insertAt` (== items.length: after the last) as a drop place. */
     insertAt?: number | null;
   }
@@ -70,6 +72,7 @@
     label,
     outside,
     onDropOutside,
+    onDragMove,
     insertAt = null
   }: Props = $props();
 
@@ -78,6 +81,9 @@
   let dragOrder = $state<string[] | null>(null);
   /** The dragged item's offset from where its slot now lays it out, in px. */
   let dragDy = $state(0);
+  /** Sideways offset, only when an item can leave the list (it follows the pointer out). */
+  let dragDx = $state(0);
+  let lastPoint = { x: 0, y: 0 };
   /** The dragged item is over the place `outside` names: a release there leaves the list. */
   let dragOutside = $state(false);
   /** The item that just dropped: it animates the last few px home instead of jumping. */
@@ -104,6 +110,7 @@
     if (!slot) return;
     endPending?.(); // a press still in flight (a second pointer) is abandoned first
     const startY = e.clientY;
+    const startX = e.clientX;
     let startTop = 0;
     const cancel = startPointerDrag(e, {
       el: slot,
@@ -128,7 +135,10 @@
           flushSync(); // lay the slot out in its new place before measuring the offset below
         }
         dragDy = top - slot.offsetTop;
+        dragDx = outside ? ev.clientX - startX : 0;
+        lastPoint = { x: ev.clientX, y: ev.clientY };
         dragOutside = !!outside?.(ev.clientX, ev.clientY);
+        onDragMove?.({ id, x: ev.clientX, y: ev.clientY });
       },
       onEnd: (commit) => {
         endPending = null;
@@ -138,8 +148,10 @@
         dragId = null;
         dragOrder = null;
         dragDy = 0;
+        dragDx = 0;
         dragOutside = false;
-        if (commit && out && onDropOutside) onDropOutside(id);
+        onDragMove?.(null);
+        if (commit && out && onDropOutside) onDropOutside(id, lastPoint);
         else if (commit && order && order.join('\u001f') !== ids.join('\u001f')) onReorder(order);
         if (settleTimer) clearTimeout(settleTimer);
         settleTimer = setTimeout(() => { settlingId = null; settleTimer = null; }, SETTLE_MS);
@@ -183,7 +195,7 @@
       class:insert-after={insertAt !== null && insertAt >= shown.length && i === shown.length - 1}
       role="listitem"
       data-sortable-id={id}
-      style:transform={dragId === id ? `translateY(${dragDy}px) scale(1.02)` : null}
+      style:transform={dragId === id ? `translate(${dragDx}px, ${dragDy}px) scale(1.02)` : null}
       animate:flip={{ duration: dragId === id ? 0 : 200, easing: cubicOut }}
       onpointerdown={(e) => press(e, id, false)}
       onkeydown={(e) => keydown(e, id)}

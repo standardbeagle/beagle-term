@@ -1,5 +1,5 @@
 import { test, expect } from '../fixtures/shared';
-import { runCommand, textarea } from '../fixtures';
+import { runCommand, showDock, textarea } from '../fixtures';
 import { seedGitRepository, cleanupGitRepository } from '../fixtures/git-capability';
 
 /**
@@ -27,6 +27,8 @@ test.describe('tasks', () => {
 
     const card = page.locator('[data-testid="task-card"]').first();
     await expect(card).toContainText('Fix login', { timeout: 30_000 });
+    // A task does not bring a put-away dock back (dock.svelte.ts): open it as a user would.
+    await showDock(page);
 
     // The worker's own working directory is the task worktree, not the checkout it was typed in.
     await expect(page.locator('.desktop-content:not(.hidden)')).toContainText('.task-', { timeout: 30_000 });
@@ -58,6 +60,7 @@ test.describe('tasks', () => {
       await ta.fill(`/task ${title} -- pwsh -NoProfile -Command "Start-Sleep 1"`);
       await ta.press('Enter');
       await expect(cards.filter({ hasText: title })).toHaveCount(1, { timeout: 30_000 });
+      await showDock(page);
     }
     await expect.poll(titles).toEqual(['Sort one', 'Sort two']);
 

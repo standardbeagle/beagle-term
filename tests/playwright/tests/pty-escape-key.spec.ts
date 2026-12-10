@@ -1,7 +1,7 @@
 import { test, expect } from '../fixtures/shared';
 import type { Locator, Page } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
-import { closeDockedProcesses, resetAppState, textarea } from '../fixtures/index';
+import { closeDockedProcesses, resetAppState, textarea, statusMenu } from '../fixtures/index';
 
 /**
  * Escape reaches the program in every kind of live terminal pane.
@@ -182,7 +182,7 @@ test('a side panel beside a focused terminal leaves Escape to the program, and s
   const p = await openInlineKeyEcho(page, token);
   const envPanel = page.locator('.env-panel');
   try {
-    await page.locator('.status-bar .env-btn').click();
+    await statusMenu(page, 'env');
     await expect(envPanel).toBeVisible({ timeout: 10_000 });
 
     await pressEscapeAndExpectDelivery(p, 1, 'terminal with the ENV panel open');
@@ -193,7 +193,7 @@ test('a side panel beside a focused terminal leaves Escape to the program, and s
     await page.keyboard.press('Escape');
     await expect(envPanel, 'Escape no longer closes the side panel outside a terminal').toHaveCount(0, { timeout: 5_000 });
   } finally {
-    if (await envPanel.count()) await page.locator('.status-bar .env-btn').click().catch(() => {});
+    if (await envPanel.count()) await statusMenu(page, 'env').catch(() => {});
     await quit(p);
   }
 });

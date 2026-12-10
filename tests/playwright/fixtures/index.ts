@@ -58,9 +58,34 @@ export const statusBar = (page: Page): Locator => page.locator(".status-bar");
  * The DOCK — the right rail that holds docked processes, background commands, PowerShell
  * jobs and backgrounded chats (it absorbed the old "Background Tasks" panel, `aside.sidebar`).
  * Not the desktop switcher `<nav class="sidebar">` ({@link desktopSidebar}). `resetAppState`
- * puts it away; new work (a dock, a job, a background command) brings it back.
+ * puts it away, and put away it stays away (dock.svelte.ts) until the user asks: DOCK in the status
+ * bar ({@link showDock}), Ctrl+Shift+F, or docking something from the UI. A job, a task or a
+ * background command arriving does not bring it back.
  */
 export const sidebar = (page: Page): Locator => page.locator("aside.dock-sidebar");
+
+/**
+ * Brings the dock out the way a user does — the status bar's ⋯ > Show the dock — unless it is already
+ * showing, and opens its Background column if it is a strip (it is a strip until the user expands it:
+ * what it holds never opens it).
+ */
+export async function showDock(page: Page): Promise<void> {
+  const rail = sidebar(page);
+  if (!(await rail.isVisible().catch(() => false))) {
+    await statusMenu(page, "dock");
+    await expect(rail).toBeVisible({ timeout: 5_000 });
+  }
+  await showBackgroundColumn(page);
+}
+
+/** Opens the dock's Background column in full: its strip's ‹, or the ⋯ menu's item when it is hidden. */
+export async function showBackgroundColumn(page: Page): Promise<void> {
+  const column = sidebar(page).getByTestId("dock-background");
+  const mode = await column.getAttribute("data-mode").catch(() => null);
+  if (mode === "collapsed") await column.getByTestId("dock-background-expand").click();
+  else if (mode === "hidden") await statusMenu(page, "background");
+  await expect(column).toHaveAttribute("data-mode", "shown", { timeout: 5_000 });
+}
 
 /** The desktop switcher — `<nav class="sidebar">`, the thing the prefix key then b (Ctrl+B b) collapses. */
 export const desktopSidebar = (page: Page): Locator => page.locator("nav.sidebar");
@@ -225,20 +250,29 @@ async function expectActiveTabOn(page: Page, remoteUri: string, timeoutMs: numbe
 }
 
 /**
- * Status button locators.
+ * The status bar's ⋯ menu (App.svelte): the dock, the file tree, plugins, modules, environment and
+ * New session live there since the bar was pared down. Opens the menu and picks the item.
  */
+export type StatusMenuItem = "new" | "filetree" | "dock" | "plugins" | "modules" | "env" | "background" | "settings";
 
-export const sidebarToggleBtn = (page: Page): Locator =>
-  page.locator(".status-btn.dock-toggle");
+export async function statusMenu(page: Page, item: StatusMenuItem): Promise<void> {
+  const menu = page.getByTestId("status-more-menu");
+  if (!(await menu.isVisible().catch(() => false))) await page.getByTestId("status-more").click();
+  await expect(menu).toBeVisible({ timeout: 3_000 });
+  await menu.getByTestId(`status-menu-${item}`).click();
+  await expect(menu).toBeHidden({ timeout: 3_000 });
+}
 
-export const envBtn = (page: Page): Locator =>
-  page.locator(".status-btn.env-btn");
+/** A ⋯ menu item as a button: `click()` opens the menu and picks it. */
+const statusMenuButton = (page: Page, item: StatusMenuItem) => ({ click: () => statusMenu(page, item) });
 
-export const modBtn = (page: Page): Locator =>
-  page.locator(".status-btn.mod-btn");
+export const sidebarToggleBtn = (page: Page) => statusMenuButton(page, "dock");
 
-export const plgBtn = (page: Page): Locator =>
-  page.locator(".status-btn.plg-btn");
+export const envBtn = (page: Page) => statusMenuButton(page, "env");
+
+export const modBtn = (page: Page) => statusMenuButton(page, "modules");
+
+export const plgBtn = (page: Page) => statusMenuButton(page, "plugins");
 
 /**
  * Completion-related locators.
@@ -923,7 +957,7 @@ export async function closeDockedProcesses(page: Page): Promise<void> {
     if (count === 0) return;
     // Cards on a put-away rail are still docked, just not visible.
     if (!(await rail.isVisible().catch(() => false))) {
-      await page.locator(".status-btn.dock-toggle").click();
+      await statusMenu(page, "dock");
       await expect(rail).toBeVisible({ timeout: 5_000 });
     }
     // Ended from its own card (Shut down, or Clear for one that has exited). It used to be restored
@@ -1073,20 +1107,19 @@ export async function resetAppState(page: Page): Promise<void> {
 
   // Close status panels
   if (await page.locator(".env-panel").isVisible().catch(() => false))
-    await page.locator(".status-btn.env-btn").click();
+    await statusMenu(page, "env");
   if (await page.locator(".modules-panel").isVisible().catch(() => false))
-    await page.locator(".status-btn.mod-btn").click();
+    await statusMenu(page, "modules");
   if (await page.locator(".plugins-panel").isVisible().catch(() => false))
-    await page.locator(".status-btn.plg-btn").click();
+    await statusMenu(page, "plugins");
 
-  // Put the dock away (aside.dock-sidebar, not the desktop switcher nav.sidebar). Docking
-  // something, or new background work, brings it back. With processes still docked a put-away
-  // rail never leaves the window: it becomes the collapsed strip of their rings (dockStore.isStrip),
-  // so "put away" is hidden OR that strip — a spec that left a card docked must not fail the next.
+  // Put the dock away (aside.dock-sidebar, not the desktop switcher nav.sidebar). It stays away —
+  // persisted — until a spec asks for it (showDock) or docks something from the UI. A collapsed
+  // strip a spec left is counted as away too: it is the user's collapse, not a showing rail.
   const dockRail = page.locator("aside.dock-sidebar");
   if (await dockRail.isVisible().catch(() => false)
       && !(await dockRail.evaluate((el) => el.classList.contains("collapsed")).catch(() => false))) {
-    await page.locator(".status-btn.dock-toggle").click();
+    await statusMenu(page, "dock");
     await expect.poll(async () => !(await dockRail.isVisible().catch(() => false))
       || await dockRail.evaluate((el) => el.classList.contains("collapsed")).catch(() => false),
       { timeout: 3_000 }).toBe(true);

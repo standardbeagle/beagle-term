@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { gotoApp, runCommand, tabs, newTabButton, clickNewDesktop } from '../fixtures';
+import { gotoApp, runCommand, tabs, newTabButton, clickNewDesktop, statusMenu } from '../fixtures';
 
 /**
  * E2E coverage for the FileTree capability (`filetree.*` bridge RPC).
@@ -14,7 +14,7 @@ import { gotoApp, runCommand, tabs, newTabButton, clickNewDesktop } from '../fix
  * existing unit test and only surface here.
  *
  * The tree is mounted per-desktop inside `.desktop-content` behind the status bar's
- * `.status-btn.filetree-btn` toggle (App.svelte). `openFileTree()` clicks it when the panel isn't
+ * status bar's ⋯ > Show file tree (App.svelte). `openFileTree()` clicks it when the panel isn't
  * already open, then waits past the "Waiting for session…" placeholder for the real root listing.
  *
  * The spec is written against the components' real selectors:
@@ -46,7 +46,7 @@ function escapeRe(s: string): string {
 async function openFileTree(page: Page): Promise<void> {
   const alreadyOpen = await fileTree(page).isVisible();
   if (!alreadyOpen) {
-    await page.locator('.status-btn.filetree-btn').click();
+    await statusMenu(page, 'filetree');
   }
   await expect(fileTree(page)).toBeVisible({ timeout: 5_000 });
 

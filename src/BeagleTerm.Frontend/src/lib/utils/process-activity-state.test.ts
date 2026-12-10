@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { processActivityState, type ProcessStateFacts } from './process-activity-state';
+import { demandsAttention } from './activity-state';
 
 const base: ProcessStateFacts = { isAgent: false, exited: false, suspended: false, executing: false };
 const state = (f: Partial<ProcessStateFacts>) => processActivityState({ ...base, ...f });
@@ -15,6 +16,13 @@ describe('processActivityState', () => {
     expect(state({})).toBe('ready');
     expect(state({ executing: true })).toBe('working');
     expect(state({ daemon: 'working' })).toBe('working');
+  });
+
+  it('a turn that ended with background work running is working, and asks nothing of the user', () => {
+    // The daemon decides it (ActivityClassifier.HoldForBackground): `working`, phase background.
+    const s = state({ daemon: 'working' });
+    expect(s).toBe('working');
+    expect(demandsAttention(s, { idleAwaitsUser: true })).toBe(false);
   });
 
   it('a screen waiting on the user, or a terminal held elsewhere, needs input', () => {

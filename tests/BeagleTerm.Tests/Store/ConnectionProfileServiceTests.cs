@@ -366,7 +366,9 @@ public class ConnectionProfileServiceTests : IDisposable
         Assert.Equal("dev.example.com", devbox.Hostname);
         Assert.Equal("alice", devbox.Username);
         Assert.Equal(2222, devbox.Port);
-        Assert.Equal("keyfile", devbox.AuthMethod);
+        // The block's own policy (SshHostConfig.ImpliedAuthMethod), the one a parse of the alias
+        // gets — never "keyfile" for naming an IdentityFile.
+        Assert.Equal("agent", devbox.AuthMethod);
         Assert.Equal("devbox", devbox.SshConfigHost);
 
         var staging = all.First(p => p.Name == "staging");
@@ -694,7 +696,7 @@ public class ConnectionProfileServiceTests : IDisposable
         _service.SyncSshConfigProfiles(configPath);
 
         var profile = _service.GetAll().Single();
-        Assert.Equal("keyfile", profile.AuthMethod);
+        Assert.Equal("agent", profile.AuthMethod);
         Assert.NotNull(profile.IdentityFiles);
         // Should be semicolon-separated with expanded tilde paths
         var parts = profile.IdentityFiles!.Split(';');

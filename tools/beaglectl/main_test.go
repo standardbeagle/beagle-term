@@ -13,7 +13,7 @@ import (
 func mockServer(t *testing.T, handler func(req map[string]any) map[string]any) (socketPath string, cleanup func()) {
 	t.Helper()
 
-	dir := t.TempDir()
+	dir := shortTempDir(t)
 	socketPath = filepath.Join(dir, "control.sock")
 
 	listener, err := net.Listen("unix", socketPath)

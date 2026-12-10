@@ -28,10 +28,11 @@ internal sealed partial class PostRpcHandler
     internal Func<string, string, string, CancellationToken, Task<bool>>? MailReply { get; set; }
 
     /// <summary>
-    /// The terminal begins waiting on the user (needs-input): (process id, what it waits for) → the call that ends the
-    /// wait, with whether it was answered. Null when the process is not live.
+    /// The terminal begins waiting on the user (needs-input): (process id, the question's answer thread, what it waits
+    /// for) → the call that ends the wait, with whether it was answered. Null when the process is not live. An answer,
+    /// press, dismissal or withdrawal settles the thread's waits first (<see cref="AnswerDelivery.QuestionSettled"/>).
     /// </summary>
-    internal Func<string, string, Action<bool>?>? WaitOnUser { get; set; }
+    internal Func<string, string, string, Action<bool>?>? WaitOnUser { get; set; }
 
     /// <summary>One answer at a time: two windows answering the same post must deliver it once.</summary>
     private readonly SemaphoreSlim _answering = new(1, 1);
@@ -141,6 +142,11 @@ internal sealed partial class PostRpcHandler
             }
             else
             {
+                // A reply to a notice that asked with no question travels the options' path — queued as action
+                // `answer` under the post's thread, recorded, and handed to a `notice.waitAction` — and is ALSO put
+                // in the poster's mailbox, because a poster that asked in plain words is often not waiting on the
+                // notice and reads its mailbox instead. The mailbox must take it: an answer the poster may never
+                // hear is refused before anything is recorded.
                 via = "mailbox";
                 var (_, clean, invalid) = PostAsks.Check(post, choices, text);
                 if (invalid is not null) { await BadAsync(client, request, invalid, ct); return; }
@@ -153,12 +159,15 @@ internal sealed partial class PostRpcHandler
                         new { reason = "undelivered" }, ct);
                     return;
                 }
-                answered = Store.RecordAnswer(post.Id, new PostAnswer(null, [], clean, null, via, DateTime.UtcNow));
-                if (answered is not null)
+                var answer = new PostAnswer("answer", [], clean, null, via, DateTime.UtcNow);
+                var wire = JsonSerializer.SerializeToElement(PostAsks.AnswerWire(post, answer), JsonRpcProtocol.SerializerOptions);
+                var (result, recorded) = Delivery.Deliver(poster, post.AnswerThread, "answer", wire, answer);
+                // The mailbox has it already: a full event queue must not lose the record of what the user said.
+                answered = result == AnswerDelivery.Result.Delivered ? recorded : Store.RecordAnswer(post.Id, answer);
+                if (result != AnswerDelivery.Result.Delivered && answered is not null)
                 {
+                    Delivery.Settle(poster, post.AnswerThread);
                     Wake(answered);
-                    try { Delivery.Answered?.Invoke(poster); }
-                    catch (Exception ex) { ServerLog.Log($"post.answer: answered observer failed ({ex.GetType().Name})"); }
                 }
             }
         }

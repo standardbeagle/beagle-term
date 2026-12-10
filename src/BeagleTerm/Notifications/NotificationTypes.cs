@@ -98,6 +98,15 @@ public sealed record Notification
     public string? GroupKey { get; init; }
 
     /// <summary>
+    /// One fact, one entry: a notification raised again under the same key REPLACES the earlier
+    /// entry in the window's feed (counted, moved to the top) and updates its toast in place,
+    /// with no time window — unlike <see cref="GroupKey"/>, which merges a burst. Set it when a
+    /// producer can report the same thing repeatedly (a capture loop's screenshots). Null means
+    /// every raise is its own entry.
+    /// </summary>
+    public string? DedupeKey { get; init; }
+
+    /// <summary>
     /// Optional structured payload for rich rendering.
     /// </summary>
     public NotificationPayload? Payload { get; init; }

@@ -1,0 +1,242 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+)
+
+// The backlog MCP tools: the project's queue of agent sessions, as `beaglectl backlog` (backlog.go).
+// The host's session server owns the queue and decides when each item starts.
+
+func backlogMCPTools() []mcpTool {
+	project := str("A project key, name or path inside a checkout. Default: the project of your working directory.")
+	id := str("The item id (bl_…) backlog_add or backlog_list returned.")
+	return []mcpTool{
+		{
+			Name: "backlog_add",
+			Description: "Queue a new agent session (claude or agy) for a project instead of starting it now; the session " +
+				"server starts it in its own terminal when there is room (running cap, machine capacity, not paused). " +
+				"Use it to hand off follow-up work the user should not have to start by hand. Returns {item} with its id, " +
+				"state and what it waits for.",
+			InputSchema: schema(map[string]map[string]any{
+				"prompt":   str("The agent's task, up to 16000 characters."),
+				"project":  project,
+				"cwd":      str("Directory to start it in (absolute on the host). Default: the project's root."),
+				"agent":    {"type": "string", "enum": backlogAgents, "description": "claude (default) | agy."},
+				"title":    str("One line the queue shows (up to 120). Default: the prompt's first line."),
+				"priority": {"type": "string", "enum": backlogPriorities, "description": "urgent | high | normal (default) | low."},
+				"desktop":  str("The desktop (id or name) to put its terminal on when it starts."),
+				"estimate": map[string]any{"type": "object", "description": "What it will use: {cores, mem_mb}."},
+				"source": map[string]any{"type": "object",
+					"description": "Where the work came from: {kind, ref, url}, e.g. {kind: \"github\", ref: \"owner/repo#12\", url}. Default {kind: \"mcp\"}."},
+			}, "prompt"),
+			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				add := backlogAdd{Project: strArg(a, "project"), Cwd: strArg(a, "cwd"), Agent: strArg(a, "agent"),
+					Prompt: strArg(a, "prompt"), Title: strArg(a, "title"), Priority: strArg(a, "priority"),
+					Desktop: strArg(a, "desktop"), Source: backlogSource{Kind: "mcp"}}
+				if est, ok, err := objArg(a, "estimate"); err != nil {
+					return "", err
+				} else if ok {
+					m, _ := est.(map[string]any)
+					add.Cores = int(numArg(m, "cores", 0))
+					add.MemMb = int(numArg(m, "mem_mb", numArg(m, "memMb", 0)))
+				}
+				if src, ok, err := objArg(a, "source"); err != nil {
+					return "", err
+				} else if ok {
+					b, _ := json.Marshal(src)
+					var in backlogSource
+					if err := json.Unmarshal(b, &in); err != nil {
+						return "", fmt.Errorf("source must be {kind, ref, url}: %v", err)
+					}
+					if in.Kind != "" {
+						add.Source.Kind = in.Kind
+					}
+					add.Source.Ref, add.Source.URL = in.Ref, in.URL
+				}
+				cwd := ""
+				if add.Project == "" && add.Cwd == "" {
+					cwd, _ = os.Getwd()
+				}
+				params, err := add.params(cwd)
+				if err != nil {
+					return "", err
+				}
+				return backlogCall(s, a, "backlog.add", params)
+			},
+		},
+		{
+			Name: "backlog_list",
+			Description: "List the backlog of queued agent sessions, grouped by project: each item's state (queued, starting, " +
+				"running, failed, finished), priority, title, what a queued one waits for (waitingText) and the processId a " +
+				"started one runs in; plus whether starting is paused and running/maxRunning. Finished items only with all.",
+			InputSchema: schema(map[string]map[string]any{
+				"project": str("Only this project (a key, name or path). Default: every project on this host."),
+				"all":     flag("Include finished items."),
+			}),
+			Annotations: readOnly,
+			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				params := map[string]any{}
+				if p := strArg(a, "project"); p != "" {
+					params["project"] = p
+				}
+				r, err := backlogCall(s, a, "backlog.list", params)
+				if err != nil || boolArg(a, "all") {
+					return r, err
+				}
+				return string(filterFinished(json.RawMessage(r))), nil
+			},
+		},
+		{
+			Name:        "backlog_remove",
+			Description: "Take an item out of the backlog. A running agent keeps running; only the record goes.",
+			InputSchema: schema(map[string]map[string]any{"id": id}, "id"),
+			Annotations: destructive,
+			handler:     backlogByID("backlog.remove"),
+		},
+		{
+			Name:        "backlog_reorder",
+			Description: "Move a queued item: just above another (before_id, taking that item's priority), or to the top or bottom of its priority (position).",
+			InputSchema: schema(map[string]map[string]any{
+				"id":        id,
+				"before_id": str("Put it just above this item."),
+				"position":  {"type": "string", "enum": []string{"top", "bottom"}, "description": "top | bottom, instead of before_id."},
+			}, "id"),
+			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				itemID, err := requireStr(a, "id")
+				if err != nil {
+					return "", err
+				}
+				before, pos := strArg(a, "before_id"), strArg(a, "position")
+				if (before == "") == (pos == "") {
+					return "", errors.New("give before_id or position, one of them")
+				}
+				if pos != "" && pos != "top" && pos != "bottom" {
+					return "", fmt.Errorf("position %q: top or bottom", pos)
+				}
+				params := map[string]any{"id": itemID}
+				if before != "" {
+					params["beforeId"] = before
+				} else {
+					params["position"] = pos
+				}
+				return backlogCall(s, a, "backlog.reorder", params)
+			},
+		},
+		{
+			Name: "backlog_pause",
+			Description: "Stop the backlog starting queued items, for every project or one. Agents already running carry on. " +
+				"Use when the user wants the machine left alone for now.",
+			InputSchema: schema(map[string]map[string]any{"project": str("Only this project. Default: everything.")}),
+			handler:     backlogByProject("backlog.pause"),
+		},
+		{
+			Name:        "backlog_resume",
+			Description: "Let the backlog start queued items again, for every project or one, after backlog_pause.",
+			InputSchema: schema(map[string]map[string]any{"project": str("Only this project. Default: the global pause.")}),
+			handler:     backlogByProject("backlog.resume"),
+		},
+		{
+			Name:        "backlog_retry",
+			Description: "Queue a failed or finished item again (its attempts start over).",
+			InputSchema: schema(map[string]map[string]any{"id": id}, "id"),
+			handler:     backlogByID("backlog.retry"),
+		},
+		{
+			Name:        "backlog_clear",
+			Description: "Forget the backlog's finished and failed items, for every project or one. Their terminals and worktrees are left alone.",
+			InputSchema: schema(map[string]map[string]any{"project": str("Only this project. Default: every project.")}),
+			Annotations: destructive,
+			handler:     backlogByProject("backlog.clear"),
+		},
+		{
+			Name: "backlog_source_list",
+			Description: "List the backlog's sources: other trackers (worktrack, …) whose ready tasks are imported into a project's " +
+				"queue, each with what its last pull found; and the kinds this host has with the settings each takes.",
+			InputSchema: schema(map[string]map[string]any{}),
+			Annotations: readOnly,
+			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				return backlogCall(s, a, "backlog.sources", map[string]any{})
+			},
+		},
+		{
+			Name: "backlog_source_add",
+			Description: "Import a tracker's ready tasks into a project's backlog, e.g. kind worktrack with settings {workspace, tag}. " +
+				"Each imported item claims its task's lease just before it starts, renews it while the agent runs, and " +
+				"completes or gives the task back when it ends. Returns {source}.",
+			InputSchema: schema(map[string]map[string]any{
+				"kind":     str("The adapter (backlog_source_list names them), e.g. worktrack."),
+				"project":  project,
+				"settings": map[string]any{"type": "object", "description": "The adapter's settings as strings, e.g. {\"workspace\": \"alpha\", \"tag\": \"agent\"}."},
+				"agent":    {"type": "string", "enum": backlogAgents, "description": "Which agent its items start: claude (default) | agy."},
+			}, "kind"),
+			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				kind, err := requireStr(a, "kind")
+				if err != nil {
+					return "", err
+				}
+				settings := map[string]string{}
+				if raw, ok, err := objArg(a, "settings"); err != nil {
+					return "", err
+				} else if ok {
+					m, _ := raw.(map[string]any)
+					for k, v := range m {
+						sv, isStr := v.(string)
+						if !isStr {
+							return "", fmt.Errorf("setting %s must be a string", k)
+						}
+						settings[k] = sv
+					}
+				}
+				project := strArg(a, "project")
+				if project == "" {
+					project, _ = os.Getwd()
+				}
+				params := map[string]any{"kind": kind, "project": project, "settings": settings}
+				if ag := strArg(a, "agent"); ag != "" {
+					params["agent"] = ag
+				}
+				return backlogCall(s, a, "backlog.addSource", params)
+			},
+		},
+		{
+			Name:        "backlog_source_remove",
+			Description: "Stop importing from a source. Its queued items leave the backlog (the tasks stay in their tracker); refused while one of its items runs.",
+			InputSchema: schema(map[string]map[string]any{"id": str("The source id (src_…) backlog_source_list returned.")}, "id"),
+			Annotations: destructive,
+			handler:     backlogByID("backlog.removeSource"),
+		},
+	}
+}
+
+func backlogByID(method string) func(s *mcpServer, a map[string]any) (string, error) {
+	return func(s *mcpServer, a map[string]any) (string, error) {
+		id, err := requireStr(a, "id")
+		if err != nil {
+			return "", err
+		}
+		return backlogCall(s, a, method, map[string]any{"id": id})
+	}
+}
+
+func backlogByProject(method string) func(s *mcpServer, a map[string]any) (string, error) {
+	return func(s *mcpServer, a map[string]any) (string, error) {
+		params := map[string]any{}
+		if p := strArg(a, "project"); p != "" {
+			params["project"] = p
+		}
+		return backlogCall(s, a, method, params)
+	}
+}
+
+func backlogCall(s *mcpServer, a map[string]any, method string, params map[string]any) (string, error) {
+	return s.withClient(a, func(c *Client) (string, error) {
+		r, err := c.Call(method, params)
+		if err != nil {
+			return "", errors.New(backlogRefusalText(err))
+		}
+		return string(r), nil
+	})
+}

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { ActivityState } from './activity-state';
 import { moveBorder, parsePaneLayout, pinSplit, presetLayout, rects, splitPane, unpinSplit, type PaneLayout } from './pane-layout';
 import {
-  autoSizeLayout, paneDemand, paneMode, paneModes, sharesFor, STRIP_PX, TEXT_MAX_PX, type PaneArea
+  autoSizeLayout, LIVE_MIN_PX, paneDemand, paneMode, paneModes, sharesFor, STRIP_PX, TEXT_MAX_PX, type PaneArea
 } from './pane-sizing';
 
 const area: PaneArea = { w: 1200, h: 800 };
@@ -146,5 +146,41 @@ describe('paneMode', () => {
     const live = [...modes.values()].filter((m) => m === 'live').length;
     expect(live).toBeLessThanOrEqual(4);
     expect(modes.get('p0')).toBe('live');
+  });
+});
+
+describe('a live pane (a web page) keeps a live size', () => {
+  const small: PaneArea = { w: 1100, h: 600 };
+
+  it('beside a focused pane and a busy one it is given at least LIVE_MIN_PX, and is drawn live', () => {
+    // Weighted alone it would get 3/12 of 1100px = 275px: drawn as text, its page parked.
+    const l = autoSizeLayout(sideBySide('f', 'w', 'page'), {
+      focus: 'f', states: states({ f: 'working', w: 'working' }), area: small, live: new Set(['page'])
+    });
+    expect(widthOf(l, 'page') * small.w).toBeGreaterThanOrEqual(LIVE_MIN_PX.h - 1e-6);
+    expect(paneModes(l, small, 'f').get('page')).toBe('live');
+    // The focused pane is still the largest.
+    expect(widthOf(l, 'f')).toBeGreaterThan(widthOf(l, 'page'));
+  });
+
+  it('stacked, it keeps a live height', () => {
+    const l = autoSizeLayout(stacked('f', 'w', 'x', 'page'), {
+      focus: 'f', states: states({ f: 'working' }), area: { w: 900, h: 500 }, live: new Set(['page'])
+    });
+    expect(heightOf(l, 'page') * 500).toBeGreaterThanOrEqual(LIVE_MIN_PX.v - 1e-6);
+  });
+
+  it('a column holding a page is as wide as the page needs', () => {
+    let l: PaneLayout = splitPane(null, 'f', 'w', { dir: 'h' });
+    l = splitPane(l, 'w', 'page', { dir: 'v' });
+    const out = autoSizeLayout(l, { focus: 'f', states: states({}), area: { w: 700, h: 800 }, live: new Set(['page']) });
+    expect(widthOf(out, 'page') * 700).toBeGreaterThanOrEqual(LIVE_MIN_PX.h - 1e-6);
+  });
+
+  it('a window too small for its pages is sized as before, never squeezed to nothing', () => {
+    const pages = new Set(['a', 'b', 'c']);
+    const l = autoSizeLayout(sideBySide('a', 'b', 'c'), { focus: 'a', states: states({}), area: { w: 600, h: 400 }, live: pages });
+    const plain = autoSizeLayout(sideBySide('a', 'b', 'c'), { focus: 'a', states: states({}), area: { w: 600, h: 400 } });
+    expect(rects(l)).toEqual(rects(plain));
   });
 });

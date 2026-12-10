@@ -271,6 +271,8 @@ var hookEvents = map[string]string{
 
 // hookPayload is the part of a Claude Code hook's stdin the lifecycle report reads.
 type hookPayload struct {
+	// AgentID is set on a hook that fired inside a subagent (Claude Code's common input field agent_id).
+	AgentID          string `json:"agent_id"`
 	Source           string `json:"source"`
 	NotificationType string `json:"notification_type"`
 	Message          string `json:"message"`
@@ -281,7 +283,7 @@ type hookPayload struct {
 // neither an input request nor the idle reminder). evidence is the line the dock shows, or "".
 //
 //	SessionStart (startup, resume, clear, compact) -> idle: at its prompt until the next prompt is submitted
-//	UserPromptSubmit, PreToolUse, PostToolUse       -> working
+//	UserPromptSubmit, PreToolUse, PostToolUse       -> working (not a tool call inside a subagent: agent_id)
 //	Notification permission_prompt / elicitation    -> needs-input (with Claude's message)
 //	Notification idle_prompt                        -> idle
 //	Stop                                            -> idle
@@ -293,6 +295,13 @@ func lifecycleState(event string, h hookPayload) (state, evidence string) {
 		}
 		return "idle", ""
 	case "user-prompt-submit", "pre-tool-use", "post-tool-use":
+		// A tool call inside a subagent is the subagent's, not the terminal's turn: a background agent running
+		// tools after the main turn ended reported "working" for the terminal, which retired the Stop hook's
+		// account of the background work (the daemon reads a new turn as the end of it) and left the terminal
+		// to read as finished — or asking — once the subagent paused. Its permission prompts still report.
+		if h.AgentID != "" {
+			return "", ""
+		}
 		return "working", ""
 	case "stop":
 		return "idle", ""

@@ -19,6 +19,7 @@
    * the roving tab stop, this row only renders `tabindex` from `tabStop`.
    */
   import type { RailNode } from '$lib/utils/rail-nodes';
+  import type { Snippet } from 'svelte';
   import {
     IN_BACKGROUND_WORD,
     LEAF_TONE,
@@ -39,7 +40,7 @@
   import RailIcon, { type RailIconName } from './rail-icons.svelte';
   import type { DesktopProcess } from '$lib/types/desktop';
   import type { AgentChatSlot } from '$lib/stores/desktop-overlay.svelte';
-  import { processHoverRows, processIdentity, processRingState } from '$lib/stores/process-identity';
+  import { daemonProjectName, processHoverRows, processIdentity, processRingState, processRowName } from '$lib/stores/process-identity';
   import { createHoverCard } from '$lib/utils/hover-card.svelte';
   import DockHoverCard from '../DockHoverCard.svelte';
 
@@ -93,12 +94,14 @@
     executing?: boolean;
     /** The desktop the row is under, for the details card. */
     desktopName?: string;
+    /** Buttons at the row's end — an ended process's Resume and Dismiss (EndedTileActions). */
+    actions?: Snippet;
   }
 
   let {
     node, now, tabStop, posinset, setsize, onActivate, level = 2, crumb,
     processId, processType, foreground = false, onContextMenu, onClose, renaming = false, onRename, onRenameDone,
-    onPressDrag, dragOffset = null, settling = false, process, chat, executing = false, desktopName
+    onPressDrag, dragOffset = null, settling = false, process, chat, executing = false, desktopName, actions
   }: Props = $props();
 
   // ── Who it is (the dock card's derivation, process-identity.ts) ────────────────────────────
@@ -106,7 +109,16 @@
   // shell or a program keeps the name it has always shown (and that Rename edits).
   const identity = $derived(process ? processIdentity(process, chat) : null);
   const who = $derived(identity?.agent ? identity : null);
-  const title = $derived(who ? who.lead : node.title);
+  // A terminal named only after its command line leads with its project, as its pane title does
+  // (an alias such as `cdsp` hides that it runs an agent, so `who` alone cannot name it).
+  // An inline terminal in a shell's transcript (`claude --continue` typed at a prompt) has no process
+  // of its own: the daemon's project for where it started names it, with its command line below.
+  const placeName = $derived(
+    !who && process ? processRowName(process, chat)
+      : node.kind === 'terminal' && node.pty ? daemonProjectName(node.activityId)
+      : null
+  );
+  const title = $derived(who ? who.lead : placeName ?? node.title);
   const whoLine = $derived(who ? [who.branch, who.task].filter(Boolean).join(' · ') : '');
 
   // ── The details card (the dock's, hover-card.svelte.ts) ────────────────────────────────────
@@ -168,18 +180,22 @@
     failure.forEach((text, i) => out.push({ key: `fail${i}`, text, tone: i === 0 ? 'err' : undefined }));
     if (who) {
       if (whoLine) out.push({ key: 'who', text: whoLine, title: whoLine, elide: true });
-    } else if (node.detail) out.push({ key: 'detail', text: node.detail, title: node.detail, elide: true });
+    } else if (placeName) out.push({ key: 'detail', text: node.title, title: node.title, elide: true });
+    else if (node.detail) out.push({ key: 'detail', text: node.detail, title: node.detail, elide: true });
     if (crumb) out.push({ key: 'crumb', text: crumb, title: crumb });
     return out;
   });
   // A quiet row with nothing to add is one line; a host tag or a failure earns the second.
-  const twoLines = $derived(orb !== null || failure.length > 0 || !!node.hostLabel || !!crumb || !!whoLine);
+  // An ended row always says so: "exited" is the whole difference from a quiet one.
+  const isEnded = $derived(node.status === 'exited' || node.status === 'lost');
+  const twoLines = $derived(isEnded || orb !== null || failure.length > 0 || !!node.hostLabel || !!crumb || !!whoLine || !!placeName);
 </script>
 
 <!-- svelte-ignore a11y_click_events_have_key_events (the tree owns the keys) -->
 <div
   class="node"
   class:two={twoLines}
+  class:ended={isEnded}
   role="treeitem"
   aria-level={level}
   aria-selected={false}
@@ -252,9 +268,12 @@
       {#if age}<span class="age">{age}</span>{/if}
     </span>
     {#if twoLines}
-      <MetaLine phrases={orb === null ? phrases.filter((p) => p.key !== 'state') : phrases} lead={node.hostLabel ? hostLead : undefined} />
+      <MetaLine phrases={orb === null && !isEnded ? phrases.filter((p) => p.key !== 'state') : phrases} lead={node.hostLabel ? hostLead : undefined} />
     {/if}
   </span>
+  {#if actions && !renaming}
+    <span class="row-actions">{@render actions()}</span>
+  {/if}
 </div>
 
 {#if hover.open && who}
@@ -285,6 +304,18 @@
     border: 1px solid var(--accent, var(--border-color));
     border-radius: 3px;
     padding: 0 4px;
+  }
+
+  /* Ended: what it was stays legible, dimmed so it does not read as running work. */
+  .node.ended .tx {
+    opacity: 0.7;
+  }
+
+  .row-actions {
+    display: inline-flex;
+    align-self: center;
+    margin-left: auto;
+    flex-shrink: 0;
   }
 
   /* A row that can be dragged to another desktop must not select its text on the way. */

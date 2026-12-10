@@ -18,7 +18,7 @@ vi.mock('$lib/stores/messages', () => ({
   onConnectionChange: vi.fn(() => () => {})
 }));
 vi.mock('$lib/stores/notifications.svelte', () => ({
-  notificationStore: { showToast: (...a: unknown[]) => mockToast(...a) }
+  notificationStore: { record: () => ({}), showToast: (...a: unknown[]) => mockToast(...a) }
 }));
 vi.mock('$lib/theme/theme.svelte', () => ({ themeStore: { setMode: vi.fn() } }));
 vi.mock('$lib/theme/typography.svelte', () => ({
@@ -108,6 +108,30 @@ describe('settingsStore initial load', () => {
 
     settingsStore.setClipboardRead('allow');
     expect(mockSend).toHaveBeenCalledWith('ui:pref:set', { key: 'settings.clipboard.read', value: 'allow' });
+  });
+
+  it("defaults Claude Code to fullscreen, loads a stored renderer, ignores junk, and persists a change", async () => {
+    settingsStore.initialize();
+    expect(settingsStore.claudeTui).toBe('fullscreen');
+    for (const [key, id] of gets()) {
+      emit('ui:pref:value', { key, value: key === 'settings.claude.tui' ? 'classic' : null, correlationId: id });
+    }
+    await flush();
+    expect(settingsStore.claudeTui).toBe('classic');
+
+    settingsStore.setClaudeTui('off');
+    expect(settingsStore.claudeTui).toBe('off');
+    expect(mockSend).toHaveBeenCalledWith('ui:pref:set', { key: 'settings.claude.tui', value: 'off' });
+  });
+
+  it('keeps the renderer default when the stored value is not one', async () => {
+    settingsStore.setClaudeTui('fullscreen');
+    settingsStore.initialize();
+    for (const [key, id] of gets()) {
+      emit('ui:pref:value', { key, value: key === 'settings.claude.tui' ? 'Fullscreen!' : null, correlationId: id });
+    }
+    await flush();
+    expect(settingsStore.claudeTui).toBe('fullscreen');
   });
 
   it('ignores a reply that carries another request\'s id', async () => {

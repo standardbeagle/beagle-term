@@ -87,6 +87,12 @@ internal sealed partial class FleetRpcHandler
                 else await ForwardFromHereAsync(client, request, method, needsHolder: false, ct);
                 return;
 
+            case "fleet.overuseReply":
+                // The incident lives with the aggregator's over-use check; another daemon's agent answers through a window.
+                if (alloc.Aggregates) await OveruseReplyAsync(client, request, ct);
+                else await ForwardFromHereAsync(client, request, method, needsHolder: false, ct);
+                return;
+
             case "fleet.retry":
                 // A hold lives on the daemon that took it (the spawn gate's, on its terminal's host):
                 // there is nowhere to forward a retry to.
@@ -122,6 +128,27 @@ internal sealed partial class FleetRpcHandler
             freeSlots = outcome.Room?.FreeSlots,
             needSlots = outcome.Room?.NeedSlots,
         }, ct);
+    }
+
+    /// <summary>
+    /// <c>fleet.overuseReply {incident, action, note?}</c> → <c>{incident, stage, open}</c>: an agent's answer to an
+    /// over-use incident (FleetOveruse.Reply). The incident id, sent only to the agent told, is what lets the answer
+    /// through; who sent it is recorded (this daemon's terminal, or the window that relayed it).
+    /// </summary>
+    private async Task OveruseReplyAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (Allocations!.Overuse is not { } overuse) { await FailAsync(client, request, "not-here", ct); return; }
+        var pid = CallerIdentity.Of(client, request).ProcessId;
+        var by = pid is not null ? _nameOf(pid) ?? pid
+            : request.GetParam("onBehalfOf") is { ValueKind: JsonValueKind.Object } ob
+              && ob.TryGetProperty("host", out var h) && h.ValueKind == JsonValueKind.String
+              && ob.TryGetProperty("processId", out var p) && p.ValueKind == JsonValueKind.String
+                ? h.GetString() + "/" + p.GetString()
+                : "relayed";
+        var incident = request.GetStringParam("incident");
+        var outcome = overuse.Reply(incident, request.GetStringParam("action"), request.GetStringParam("note"), by);
+        if (!outcome.Ok) { await FailAsync(client, request, outcome.Reason == "not-found" ? "no-incident" : "bad-request", ct); return; }
+        await client.ReplyAsync(request, new { incident, stage = outcome.Stage, open = outcome.Open }, ct);
     }
 
     /// <summary>An unreserve-all is also sent on to the owner, where a reservation on another machine lives.</summary>

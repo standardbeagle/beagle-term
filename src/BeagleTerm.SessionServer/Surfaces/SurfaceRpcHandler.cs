@@ -125,13 +125,15 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
     {
         _resolve = resolve;
         Store = store ?? new SurfaceStore();
-        Delivery = new Posts.AnswerDelivery(Store, posts ?? new Posts.PostStore(null)) { SurfacePostClosed = Archived };
+        Delivery = new Posts.AnswerDelivery(Store, posts ?? new Posts.PostStore(null)) { SurfacePostClosed = Archived, QuestionSettled = SettleUserWait };
         Consent = new UserConsent(Store);
         Store.Changed = r =>
         {
             Broadcast("surface.changed", new { surface = Wire(r) });
             // A question redrawn while it waits on the user: its post shows what it shows now.
             if (r.Review is { State: SurfaceReview.Pending }) Delivery?.Refreshed(r);
+            // A question its emitter finished without an answer: its open post shows the end and closes, as withdrawn.
+            else if (r.Finished) Delivery?.Finished(r);
         };
         Store.Removed = (owner, id, reason) => Broadcast("surface.removed", new { ownerProcessId = owner, id, reason });
         Register("surface.post", RpcWork.Plumbing, HandlePost);
@@ -172,8 +174,20 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
     /// </summary>
     internal Posts.AnswerDelivery UsePosts(Posts.PostStore posts)
     {
-        Delivery = new Posts.AnswerDelivery(Store, posts) { SurfacePostClosed = Archived, Answered = Delivery.Answered };
+        Delivery = new Posts.AnswerDelivery(Store, posts)
+        {
+            SurfacePostClosed = Archived, Answered = Delivery.Answered, QuestionSettled = SettleUserWait,
+        };
         return Delivery;
+    }
+
+    /// <summary>
+    /// A question of <paramref name="ownerId"/>'s in <paramref name="thread"/> was answered, withdrawn or closed: its
+    /// terminal stops waiting on the user for it now (<see cref="ManagedProcess.SettleUserWait"/>).
+    /// </summary>
+    private void SettleUserWait(string ownerId, string thread)
+    {
+        if (_resolve(ownerId) is { } owner) owner.Process.SettleUserWait(thread);
     }
 
     /// <summary>The owner process has gone (exit or prune). Wired from <see cref="ProcessRpcHandler.ProcessGone"/>.</summary>
@@ -872,14 +886,16 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
             if (Store.Get(owner.Id, surfaceId!) is { Review: { State: SurfaceReview.Pending } review } waited)
                 Delivery.Opened(waited, review.Cwd, review.Repo, owner.Process.LaunchCwd);
         }
-        if (asks is not null) owner.Process.BeginUserWait(asks);
+        // Keyed by the surface: the answer settles it (Delivery → SettleUserWait) the moment it is recorded, so a
+        // long-poll that outlives it (a second wait on this surface, a caller gone mid-poll) no longer counts.
+        var userWait = asks is not null ? owner.Process.BeginUserWait(surfaceId!, asks) : null;
         try
         {
             events = await Store.TakeEventsAsync(owner.Id, surfaceId, wait, ct);
         }
         finally
         {
-            if (asks is not null) owner.Process.EndUserWait(answered: events.Count > 0, DateTime.UtcNow);
+            if (userWait is not null) owner.Process.EndUserWait(userWait, answered: events.Count > 0, DateTime.UtcNow);
         }
         await client.WriteResponseAsync(request.Id, new { events = events.Select(EventWire).ToArray() }, ct);
     }

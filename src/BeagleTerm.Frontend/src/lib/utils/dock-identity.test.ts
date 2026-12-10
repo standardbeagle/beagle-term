@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { agentFace, cleanTitle, dockIdentity, programOf, type DockIdentityInput } from './dock-identity';
+import { agentFace, chosenName, cleanTitle, dockIdentity, givenName, programOf, type DockIdentityInput } from './dock-identity';
 import type { RepoIdentity } from '$lib/types/terminal';
 
 const repo = (root: string, branch?: string, extra: Partial<RepoIdentity> = {}): RepoIdentity =>
@@ -109,5 +109,86 @@ describe('title and program helpers', () => {
     expect(programOf('"C:\\a b\\claude.cmd" -p hi')).toBe('claude');
     expect(programOf('/usr/local/bin/gemini')).toBe('gemini');
     expect(programOf('')).toBe('');
+  });
+});
+
+describe('a name the user gave leads; the bare program name never does', () => {
+  it('a rename outranks the program\'s title, the project and the folder, and keeps them as details', () => {
+    const id = dockIdentity(pty({
+      command: 'claude', displayName: 'label fix', daemonAgent: 'claude', givenName: 'label fix',
+      repo: repo('/home/u/work/beagle-term', 'fix/labels'), cwd: '/home/u/work/beagle-term', title: '✳ Fix the labels'
+    }));
+    expect(id).toMatchObject({ agent: 'claude', lead: 'label fix', leadKind: 'name', branch: 'fix/labels', task: 'Fix the labels' });
+  });
+
+  it('without a rename, an agent leads with what is known before ever falling back to "claude"', () => {
+    const base = { command: 'claude', displayName: 'claude', daemonAgent: 'claude' };
+    expect(dockIdentity(pty({ ...base, repo: repo('/w/BifrostQL'), cwd: '/w/BifrostQL' })).lead).toBe('BifrostQL');
+    expect(dockIdentity(pty({ ...base, title: '✳ beagle-term-private' })).lead).toBe('beagle-term-private');
+    expect(dockIdentity(pty({ ...base, cwd: '/w/track' })).lead).toBe('track');
+    expect(dockIdentity(pty({ ...base, title: 'claude' })).lead).toBe('claude');
+  });
+
+  it('a spawn name is not a choice: the program, its path, its argv or a fallback', () => {
+    expect(givenName('claude', 'claude')).toBeNull();
+    expect(givenName('Claude', '/usr/local/bin/claude')).toBeNull();
+    expect(givenName('claude --resume 1234', 'claude')).toBeNull();
+    expect(givenName('terminal', '')).toBeNull();
+    expect(givenName('shell', '')).toBeNull();
+    expect(givenName('  ', 'claude')).toBeNull();
+    expect(givenName('pwsh -NoLogo', 'pwsh -NoLogo')).toBeNull();
+  });
+
+  it('a tile named after the agent it runs is not a choice either', () => {
+    const id = dockIdentity(pty({ command: 'pwsh', displayName: 'claude', daemonAgent: 'claude', givenName: 'claude', cwd: '/w/alpha' }));
+    expect(id).toMatchObject({ lead: 'alpha', leadKind: 'folder' });
+  });
+
+  it('anything else the tile is called is a choice', () => {
+    expect(givenName('beagle-term-private', 'claude')).toBe('beagle-term-private');
+    expect(givenName(' researcher ', 'claude')).toBe('researcher');
+    expect(givenName('build watch', '')).toBe('build watch');
+  });
+});
+
+describe('chosenName: where the name came from, never a string comparison', () => {
+  // `cdsp` is a shell alias for claude: the row's command is what ran (`claude`), its name the line typed.
+  const alias = { name: 'cdsp -c', command: 'claude' };
+
+  it('an auto name is never a choice, however it compares with the command', () => {
+    expect(chosenName({ ...alias, nameSource: 'auto' })).toBeNull();
+    expect(chosenName({ name: 'track', command: 'claude', nameSource: 'auto' })).toBeNull();
+  });
+
+  it('a user name is a choice, even one that looks like a command line', () => {
+    expect(chosenName({ ...alias, nameSource: 'user' })).toBe('cdsp -c');
+    expect(chosenName({ name: 'release run', command: 'claude', nameSource: 'user' })).toBe('release run');
+    expect(chosenName({ name: 'terminal', command: 'claude', nameSource: 'user' })).toBeNull();
+  });
+
+  it('an older row (no source) whose name is its launch line is automatic', () => {
+    expect(chosenName(alias)).toBeNull();
+    expect(chosenName({ name: 'claude --dangerously-skip-permissions -c', command: 'claude' })).toBeNull();
+    expect(chosenName({ name: 'claude', command: 'claude' })).toBeNull();
+    // A plain name on an older row is still taken as the choice it most likely was.
+    expect(chosenName({ name: 'release run', command: 'claude' })).toBe('release run');
+  });
+
+  it('an alias-launched agent leads with its project, the program\'s title beside it', () => {
+    const id = dockIdentity(pty({
+      command: 'claude', daemonAgent: 'claude', displayName: 'cdsp -c',
+      repo: repo('/home/u/work/ai-storyteller', 'main', { originUrl: 'github.com/acme/ai-storyteller' }),
+      title: "I'm playing one of the scenarios",
+      givenName: chosenName({ ...alias }) ?? undefined
+    }));
+    expect(id).toMatchObject({ agent: 'claude', lead: 'ai-storyteller', leadKind: 'project', branch: 'main' });
+  });
+
+  it('with no repository the page knows, the daemon\'s project for where it started leads', () => {
+    const id = dockIdentity(pty({
+      command: 'claude', daemonAgent: 'claude', displayName: 'cdsp -c',
+      title: 'Dallas Opera run-fast stage setup', project: 'tdo-2020'
+    }));
+    expect(id).toMatchObject({ lead: 'tdo-2020', leadKind: 'project', task: 'Dallas Opera run-fast stage setup' });
   });
 });

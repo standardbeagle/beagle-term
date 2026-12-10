@@ -11,6 +11,7 @@ import { attachGpuRenderer, type GpuRenderer } from '$lib/terminal/gpu-renderer'
 import { themeStore } from '$lib/theme/theme.svelte';
 import { parseOsc52Request } from './osc52';
 import { applyOsc52 } from './clipboard-policy';
+import { keepScrollbarVisible } from './xterm-scrollbar';
 import { settingsStore } from '$lib/stores/settings.svelte';
 import { clipboardPrompt } from '$lib/stores/clipboard-prompt.svelte';
 import { osc133ExitCode, osc133Kind, pickPromptLine } from './shell-marks';
@@ -363,6 +364,8 @@ export function createPtyInstance(
   });
 
   terminal.open(container);
+  // The scrollbar is shown whenever there is history to scroll, not only after a hover (xterm-scrollbar.ts).
+  keepScrollbarVisible(terminal);
   // WebGL needs the opened terminal (gpu-renderer.ts: why, and when it is given back).
   const { WebglAddon } = xterm;
   const renderer = attachGpuRenderer(terminal, gpu && WebglAddon ? () => new WebglAddon() : undefined);

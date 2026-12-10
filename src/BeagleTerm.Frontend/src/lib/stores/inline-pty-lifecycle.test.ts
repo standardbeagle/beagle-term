@@ -45,6 +45,7 @@ import { processConnectionKey } from './connection.svelte';
 import { frontKindOf } from '$lib/utils/placeholder';
 import { processSuspension } from './process-suspension.svelte';
 import { interruptions } from './interruptions.svelte';
+import { noteExitScreen, resetExitResumeHints } from './exit-resume-hints.svelte';
 
 function emit(type: string, payload: unknown) {
   handlers.get(type)?.forEach((h) => h(payload));
@@ -242,6 +243,23 @@ describe('inline PTY lifecycle', () => {
     expect(desktopStore.getLiveInlinePtySession(executionId)).toBeUndefined();
     expect(sent('desktop:forgetAttachment')).toEqual([{ id: 'process:htop' }]);
     expect(sent('process:kill')).toEqual([]);
+  });
+
+  /**
+   * A terminal adopted in a live upgrade ends with no status the daemon could collect: its -1 is a
+   * placeholder (`exitCodeKnown: false`), and the block ends with no code — "ended", not "✗ -1".
+   */
+  it('a PTY whose exit status is unknown ends its block with no code, and a real -1 keeps its code', () => {
+    restoreTwoDesktops();
+    const unknown = startInlinePty('process:adopted');
+    emit('process:exited', { processId: 'process:adopted', exitCode: -1, exitCodeKnown: false });
+    const ended = desktopStore.executionsForDesktop('d1').find((e) => e.id === unknown)!;
+    expect(ended.endTime).toBeDefined();
+    expect(ended.exitCode).toBeUndefined();
+
+    const real = startInlinePty('process:child');
+    emit('process:exited', { processId: 'process:child', exitCode: -1 });
+    expect(desktopStore.executionsForDesktop('d1').find((e) => e.id === real)!.exitCode).toBe(-1);
   });
 
   it('a reattached block that was never mounted ends too when its process exits', () => {
@@ -1173,6 +1191,42 @@ describe('the front after a tile ends', () => {
  * only removal there was (killProcess) ends running work, so ended processes and "session lost"
  * cards piled up with nothing safe to click.
  */
+/**
+ * Close asks before it ends running work (process-close.ts); this is the store's answer to "would
+ * closing it end something still running".
+ */
+describe('processHoldsRunningWork', () => {
+  function spawnTile(tileId: string) {
+    desktopStore.createPtyProcess('d1', 'claude', [], 'sm-tile', undefined, tileId, tileId);
+    const executionId = desktopStore.executionsForDesktop('d1')
+      .find((e) => e.outputs.some((o) => o.type === 'pty'))!.id;
+    desktopStore.registerInlineSpawn(executionId, `corr-${tileId}`);
+    emit('process:spawned', { correlationId: `corr-${tileId}`, processId: `process:${tileId}`, pid: 1, sessionManagerId: 'sm-tile' });
+  }
+
+  beforeEach(() => interruptions.reset());
+
+  it('a live terminal tile holds running work; once it exits it does not', () => {
+    restoreTwoDesktops();
+    spawnTile('tile-1');
+    expect(desktopStore.processHoldsRunningWork('d1', 'tile-1')).toBe(true);
+    emit('process:exited', { processId: 'process:tile-1', exitCode: 0 });
+    expect(desktopStore.processHoldsRunningWork('d1', 'tile-1')).toBe(false);
+  });
+
+  it('an idle shell does not; a shell with a live inline terminal does', () => {
+    restoreTwoDesktops();
+    expect(desktopStore.processHoldsRunningWork('d1', 'd1-p0')).toBe(false);
+    startInlinePty('process:htop');
+    expect(desktopStore.processHoldsRunningWork('d1', 'd1-p0')).toBe(true);
+  });
+
+  it('a process that is not there holds nothing', () => {
+    restoreTwoDesktops();
+    expect(desktopStore.processHoldsRunningWork('d1', 'nope')).toBe(false);
+  });
+});
+
 describe('clearing a gone process off the desktop', () => {
   const tileOf = (id: string) => desktopStore.desktops.find((d) => d.id === 'd1')!.processes.find((p) => p.id === id);
 
@@ -1446,5 +1500,78 @@ describe('a replace with a working claude terminal', () => {
     // The lost block is gone and nothing is left to answer.
     expect(blocks.some((e) => e.id === executionId)).toBe(false);
     expect(interruptions.reasonFor('process:claude-1')).toBeUndefined();
+  });
+});
+
+/**
+ * "This shut down process is just hanging out": an exited claude tile said how to resume it as it
+ * quit, and nothing offered to. Its Resume runs exactly that line, in the tile, in its directory,
+ * on its session manager; without one the tile offers none rather than guessing a conversation.
+ */
+describe('resuming an exited tile', () => {
+  const RESUME_ID = '19498993-bda9-47f9-9b6b-f9fba940e230';
+  const tileOf = (id: string) => desktopStore.desktops.find((d) => d.id === 'd1')!.processes.find((p) => p.id === id);
+  const ptyBlocks = () => desktopStore.executionsForDesktop('d1').filter((e) => e.outputs.some((o) => o.type === 'pty'));
+
+  function spawnExitedTile(tileId: string, args: string[] = ['--dangerously-skip-permissions']): string {
+    desktopStore.createPtyProcess('d1', 'claude', args, 'sm-tile', { cwd: '/work/kadence-child' }, tileId, tileId);
+    const executionId = ptyBlocks()[0].id;
+    desktopStore.registerInlineSpawn(executionId, `corr-${tileId}`);
+    emit('process:spawned', { correlationId: `corr-${tileId}`, processId: `process:${tileId}`, pid: 1, sessionManagerId: 'sm-tile' });
+    emit('process:exited', { processId: `process:${tileId}`, exitCode: -1 });
+    return executionId;
+  }
+
+  beforeEach(() => {
+    interruptions.reset();
+    resetExitResumeHints();
+  });
+
+  it('resumes the conversation its screen named, in the tile, its directory and on its host', () => {
+    restoreTwoDesktops();
+    const executionId = spawnExitedTile('tile-1');
+    expect(tileOf('tile-1')?.state).toBe('exited');
+    noteExitScreen(executionId, [
+      'Bye!',
+      '',
+      `Resume this session with: claude --dangerously-skip-permissions --resume ${RESUME_ID}`
+    ].join('\n'));
+
+    expect(desktopStore.endedTileResume('d1', 'tile-1')).toEqual({
+      argv: ['claude', '--dangerously-skip-permissions', '--resume', RESUME_ID], cwd: '/work/kadence-child'
+    });
+    expect(desktopStore.resumeEndedTile('d1', 'tile-1')).toBe(true);
+
+    expect(tileOf('tile-1')?.state).toBe('running');
+    expect(desktopStore.desktops.find((d) => d.id === 'd1')!.foregroundProcessId).toBe('tile-1');
+    const blocks = ptyBlocks();
+    expect(blocks).toHaveLength(2);
+    const pty = blocks[1].outputs.find((o) => o.type === 'pty');
+    expect(pty).toEqual(expect.objectContaining({
+      command: 'claude', args: ['--dangerously-skip-permissions', '--resume', RESUME_ID],
+      cwd: '/work/kadence-child', sessionManagerId: 'sm-tile'
+    }));
+    // Running again: nothing left to resume or dismiss.
+    expect(desktopStore.endedTileResume('d1', 'tile-1')).toBeNull();
+    expect(desktopStore.canDismissProcess('d1', 'tile-1')).toBe(false);
+  });
+
+  it('resumes from its own argv when that names the conversation', () => {
+    restoreTwoDesktops();
+    spawnExitedTile('tile-1', ['--resume', RESUME_ID]);
+
+    expect(desktopStore.endedTileResume('d1', 'tile-1')?.argv).toEqual(['claude', '--resume', RESUME_ID]);
+  });
+
+  it('offers no resume when nothing names the conversation, and the tile can still be dismissed', () => {
+    restoreTwoDesktops();
+    const executionId = spawnExitedTile('tile-1');
+    noteExitScreen(executionId, 'Goodbye\n$ claude --continue');
+
+    expect(desktopStore.endedTileResume('d1', 'tile-1')).toBeNull();
+    expect(desktopStore.resumeEndedTile('d1', 'tile-1')).toBe(false);
+    expect(tileOf('tile-1')?.state).toBe('exited');
+    expect(desktopStore.dismissProcess('d1', 'tile-1')).toBe(true);
+    expect(tileOf('tile-1')).toBeUndefined();
   });
 });

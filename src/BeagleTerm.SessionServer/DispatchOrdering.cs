@@ -251,6 +251,8 @@ internal static class DispatchOrdering
             // A retry polls tman and may re-book a hold: unordered for the same reasons. The run
             // history's stats read a copy taken under the history's own lock; no stream either.
             "fleet.retry", "fleet.stats");
+        // An agent's answer to an over-use incident: one field set under the check's own lock.
+        Add(Unordered, "fleet.overuseReply");
         Add(Unordered, "operation.get", "operation.list", "operation.wait", "operation.cancel", "operation.subscribe",
             // Stateless label on a process: must not queue behind that process's own input chain.
             "process.reportActivity", "process.listActivity", "process.preview", "process.settleOutcome",
@@ -279,7 +281,8 @@ internal static class DispatchOrdering
         Add((_, _) => "desktop:layout",
             "desktop.create", "desktop.detach", "desktop.reattach", "desktop.shutdown", "desktop.rename", "desktop.reorder",
             "desktop.addProcess", "desktop.removeProcess", "desktop.setForeground", "desktop.updateProcess",
-            "desktop.recordAttachment", "desktop.forgetAttachment", "desktop.moveProcess", "desktop.setPlacement");
+            "desktop.recordAttachment", "desktop.forgetAttachment", "desktop.moveProcess", "desktop.setPlacement",
+            "desktop.setDockColumns");
         // Not writes to the store: a subscription, requests to windows, and a forward that waits up to 30s
         // for a window — which must never hold the layout chain (the window's edit may land on it).
         Add(Unordered,
@@ -306,6 +309,10 @@ internal static class DispatchOrdering
         Add(Unordered, "surface.list", "surface.action", "surface.waitEvent", "surface.archiveList", "surface.archiveGet");
         // project.*: the registry locks for itself; an identify reads files through the shared cache. No stream.
         Add(Unordered, "project.identify", "project.list", "project.pin", "project.forget", "project.config");
+        // backlog.*: the service locks for itself and a start runs on its own loop, never on the request. No stream.
+        Add(Unordered, "backlog.add", "backlog.list", "backlog.remove", "backlog.reorder", "backlog.update",
+            "backlog.pause", "backlog.resume", "backlog.retry", "backlog.clear",
+            "backlog.sources", "backlog.addSource", "backlog.removeSource");
         // project.summary reads stores that lock for themselves; turn.report writes the turn ledger, which does too.
         Add(Unordered, "project.summary", "turn.report");
         // notice.* / post.* (one handler): the store locks for itself; a wait holds its reply for a press, so it must not
@@ -319,6 +326,9 @@ internal static class DispatchOrdering
         // pending forward (it must never queue behind the window's other requests), a status read and an inbox
         // registration touch only thread-safe stores.
         Add(Unordered, "msg.relay", "msg.forwardResult", "msg.status", "msg.registerInbox");
+        // Provenance (Provenance/ProvenanceRpcHandler): reads of /proc and lookups relayed through the window; a forward
+        // result settles a pending lookup and must never queue behind the window's other requests. No stream.
+        Add(Unordered, "provenance.of", "provenance.describe", "provenance.bySocket", "provenance.forwardResult");
         // A one-shot command owns no stream: it runs a child to completion and returns its output.
         Add(Unordered, "process.run");
 

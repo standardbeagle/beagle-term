@@ -49,6 +49,7 @@ import { widgetPanelStore } from './widget-panels.svelte';
 import type { DesktopContext, TabState } from './desktop-shared';
 import { createDefaultTabState, MAX_EXECUTIONS } from './desktop-shared';
 import { processStore } from './process.svelte';
+import { environmentStore } from './environment.svelte';
 import { notificationStore } from './notifications.svelte';
 import type { Execution } from '$lib/types';
 import type { Desktop } from '$lib/types/desktop';
@@ -273,6 +274,17 @@ describe('sm:* execution pipeline handlers', () => {
     // Input, resize and kill route to the command's session manager, not the default one.
     expect(adopt).toHaveBeenCalledWith('term-proc-1', 'sm-1', 'Get-Process');
     adopt.mockRestore();
+  });
+
+  it('sm:terminal records where the command ran, so the terminal has a project to be named by', () => {
+    const executionId = 'exec-term-cwd';
+    wireExecution(executionId);
+    const repo = { state: 'repo' as const, root: '/home/u/work/track', originUrl: 'github.com/acme/track' };
+    environmentStore.setCwd('sm-1', '/home/u/work/track', { repo });
+    emit('sm:terminal', { sessionId: 'sm-1', executionId, processId: 'term-proc-3' });
+    pumpAnimationFrame();
+    expect(getExecution(executionId)!.outputs.find((o) => o.type === 'pty'))
+      .toMatchObject({ cwd: '/home/u/work/track', repo: { root: '/home/u/work/track' } });
   });
 
   it('sm:terminal for a block not mapped yet is held, not applied', () => {

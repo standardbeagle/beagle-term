@@ -38,7 +38,11 @@ public sealed record DesktopSnapshot(
     DateTime? DetachedAt = null,
     // What was live and blocked in it when it was closed, by kind ("closed 2h ago · 1 agent was
     // working"). Null while it is a tab, and for a desktop detached before this was recorded.
-    DesktopCloseSummary? CloseSummary = null);
+    DesktopCloseSummary? CloseSummary = null,
+    // The dock's columns, in order (DockColumns.Resolve: never empty from this daemon). A process's
+    // Placement.Column names one; null or a column not listed is the first. Null from a daemon that
+    // predates columns, which a reader takes as DockColumns.Default.
+    IReadOnlyList<DockColumn>? DockColumns = null);
 
 /// <summary>
 /// Something a desktop displays that is not one of its processes, projected for the wire.
@@ -99,4 +103,6 @@ public sealed record ProcessSnapshot(
     // that owns the process, so the CLI can dock from any host (it was a GUI preference).
     ProcessPlacement? Placement = null,
     // The tags the daemon mirrored onto the row (docs/features/events.md). Null = none.
-    IReadOnlyList<string>? Tags = null);
+    IReadOnlyList<string>? Tags = null,
+    // Where Name came from: "user" (chosen) or "auto" (the launch line). Null for an older row.
+    string? NameSource = null);

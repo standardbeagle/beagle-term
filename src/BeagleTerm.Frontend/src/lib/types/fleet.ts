@@ -220,16 +220,53 @@ export interface FleetAllocation {
   attention?: 'stalled';
   /** The run's repository: its `repo` label, else its project root's last segment. */
   repo?: string;
+  /** Which terminal started it, once the daemon has traced it (docs/features/provenance.md). */
+  origin?: FleetOrigin;
 }
 
-/** A run using well over what it booked (the daemon's `FleetOveruse`). */
+/** Where a run or hold came from: the terminal that started it and how that was found. */
+export interface FleetOrigin {
+  /** label | ancestry | ssh-socket | unknown */
+  method: string;
+  host?: string;
+  processId?: string;
+  /** Its tmux-style pane address (`%6`). */
+  pane?: string;
+  /** The agent running in it (claude, codex, …). */
+  agent?: string;
+  project?: string;
+  /** The terminal's name. */
+  name?: string;
+  /** How the window reaches its host: `<hostKey>/<processId>` is a message address. */
+  hostKey?: string;
+}
+
+/** A run using well over what it booked (the daemon's `FleetOveruse`): one incident. */
 export interface FleetOveruse {
   since: FleetTime;
   booked: number;
   measured: number;
-  /** started | told (its agent was messaged) | asked (the user) | left | cancelling */
+  /**
+   * started | told (its agent was messaged) | replied (its agent answered: `reply`) | asked (escalated to the user:
+   * `escalated` says why) | left | raised (its booking was raised) | cancelling
+   */
   stage: string;
   owner?: string;
+  /** The incident id the agent's reply names. */
+  incident?: string;
+  /** What it is over on: `cores`, `memory`. */
+  reasons?: string[];
+  bookedMemMb?: number;
+  memMb?: number;
+  /** Starving the machine or risking an OOM: the user is asked without waiting for the agent. */
+  severe?: boolean;
+  /** The agent's answer: killed | finishing | fixed-future | restarting | needs-user. */
+  reply?: string;
+  replyNote?: string;
+  /** Why the user was asked: no-agent | needs-user | no-reply | not-killed | starving | oom-risk. */
+  escalated?: string;
+  /** The told agent's message address on another host (`<hostKey>/<processId>`). */
+  ownerAddress?: string;
 }
 
 /** The owner of the over-use questions no terminal carries; the Fleet panel shows them. */

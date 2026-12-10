@@ -35,13 +35,17 @@ public sealed record CanvasLayout(
     TileNode? Root,       // null == empty canvas
     string? FocusedPaneId);
 
-/// <summary>The full per-desktop layout: three canvases, a dock list, and focus.</summary>
+/// <summary>
+/// The full per-desktop layout: three canvases, a dock list, focus, and the dock's columns
+/// (<see cref="DockColumns"/>; null = never set = the default single preview column).
+/// </summary>
 public sealed record DesktopLayout(
     CanvasLayout Left,
     CanvasLayout Center,
     CanvasLayout Right,
     IReadOnlyList<SurfaceRef> Dock,
-    string FocusedCanvasId);
+    string FocusedCanvasId,
+    IReadOnlyList<DockColumn>? DockColumns = null);
 
 /// <summary>(De)serialization for the per-desktop layout blob stored in SQLite.</summary>
 public static class LayoutJson

@@ -2,7 +2,7 @@ import { test, expect } from '../fixtures/shared';
 import type { BrowserContext, Page } from '@playwright/test';
 import {
   resetAppState, textarea, runCommand, waitForSession, checkWslFixture, checkWslSessionServer,
-  getDefaultWslDistro, xtermContainer, focusXterm, isWindows
+  getDefaultWslDistro, xtermContainer, focusXterm, isWindows, statusMenu
 } from '../fixtures/index';
 
 /**
@@ -37,7 +37,7 @@ async function addSecondProcess(page: Page): Promise<number> {
   // asserting an absolute count of 2 passes only for whichever test happens to run first.
   const before = await page.locator('.children[data-active] [data-testid="process-row"]').count();
 
-  await page.locator('.status-bar .new-session-btn').click();
+  await statusMenu(page, 'new');
 
   const autocomplete = page.locator('.autocomplete-input');
   await expect(autocomplete).toBeVisible({ timeout: 5_000 });
@@ -69,11 +69,11 @@ async function addSecondProcess(page: Page): Promise<number> {
  * backend-owned desktops. Left alone, the next test starts with a card already docked.
  */
 async function emptyDock(page: Page): Promise<void> {
-  // resetAppState puts the rail away; with cards docked that is the collapsed strip, whose cards
+  // resetAppState puts the rail away (hidden, and it stays hidden), and a collapsed strip's cards
   // have no Restore button. Bring the rail out, then expand it.
   const isCollapsed = () => dockSidebar(page).evaluate((el) => el.classList.contains('collapsed')).catch(() => false);
   if ((await dockCards(page).count()) > 0 && (!(await dockSidebar(page).isVisible()) || await isCollapsed())) {
-    await page.locator('.status-btn.dock-toggle').click();
+    await statusMenu(page, 'dock');
     await expect(dockSidebar(page)).toBeVisible({ timeout: 5_000 });
     if (await isCollapsed()) await dockSidebar(page).locator('.dock-collapse').click();
     await expect.poll(isCollapsed, { timeout: 5_000 }).toBe(false);
@@ -283,6 +283,31 @@ test.describe('Process docking', () => {
 
     await dockSidebar(page).locator('.dock-collapse').click();
     await expect(dockSidebar(page)).not.toHaveClass(/collapsed/, { timeout: 3_000 });
+  });
+
+  // The drawer's × hides it, and hidden is the user's: a reload, a process docked by another
+  // client or new work never brings it back — only the user does (DOCK, or docking something).
+  test('the × hides the dock and it stays hidden across a reload until DOCK brings it back', async ({ localPage: page }) => {
+    test.setTimeout(90_000);
+
+    await addSecondProcess(page);
+    await contextMenuAction(page, 0, /Dock to right rail/);
+    await expect(dockSidebar(page)).toBeVisible({ timeout: 5_000 });
+
+    const hide = dockSidebar(page).getByTestId('dock-hide');
+    await expect(hide).toHaveAttribute('title', /Hide the dock/);
+    await hide.click();
+    await expect(dockSidebar(page)).toBeHidden({ timeout: 3_000 });
+    // Not a strip either: hidden is hidden, docked cards or not.
+    await expect(dockCards(page)).toHaveCount(1);
+
+    await page.reload();
+    await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 45_000 });
+    await expect(dockCards(page)).toHaveCount(1, { timeout: 15_000 });
+    await expect(dockSidebar(page)).toBeHidden();
+
+    await statusMenu(page, 'dock');
+    await expect(dockSidebar(page)).toBeVisible({ timeout: 5_000 });
   });
 
   // The keyboard path (keybindings.svelte.ts dock:send / dock:focus and the `dock` context):

@@ -115,6 +115,13 @@ export type NotificationPayload =
  */
 export type NotificationDemand = 'Ambient' | 'Outcome' | 'Decide' | 'Blocked';
 
+/**
+ * What a notification is about, at the widest: the whole window, one host (its session server), one
+ * desktop, one pane, or one project. The presentation follows from it (and from demand and lifetime),
+ * never the other way round: a pane's state is drawn on the pane, a host's question once for the window.
+ */
+export type NotificationScope = 'window' | 'host' | 'desktop' | 'pane' | 'project';
+
 export interface FrontendNotification {
   id: string;
   sourceId: string;
@@ -132,6 +139,17 @@ export interface FrontendNotification {
   groupKey?: string;
   /** How many events this entry stands for, once collapsed. */
   groupCount?: number;
+  /**
+   * One fact, one entry. A notification raised again under the same key REPLACES the earlier entry
+   * (moved to the top, unread again, `repeatCount` raised) instead of adding a second one, and updates
+   * its toast where it stands. Unlike `groupKey` it has no time window: the same fact a minute later is
+   * still the same fact. Set it whenever a condition can be reported more than once.
+   */
+  dedupeKey?: string;
+  /** How many times this fact was raised under its `dedupeKey`. Absent or 1 for once. */
+  repeatCount?: number;
+  /** What it is about, at the widest (`NotificationScope`). */
+  scope?: NotificationScope;
   /**
    * What a coalesced entry stands for, one per thing (a host), oldest first — so a merged
    * "Reconnected to 3 hosts" still lists each one, and a failure among them keeps its own line.

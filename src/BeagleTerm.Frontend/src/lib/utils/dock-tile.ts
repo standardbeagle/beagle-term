@@ -1,0 +1,110 @@
+/**
+ * What a compact dock icon says about its terminal beyond the ring: one status mark and a few
+ * floating badges, like a phone app's icon. Pure — the icon gathers the facts from the stores
+ * (DockIcon.svelte) and this decides what to draw, so the rules are tested here.
+ *
+ * The status mark is the ONE most urgent thing, in the activity vocabulary's priority
+ * (activity-state.ts): something gone outranks something waiting on the user, which outranks a
+ * failure, which outranks silence. Ready and working have no mark — the ring already says them,
+ * and a mark on the resting state is decoration a user learns to ignore.
+ */
+import type { ActivityState } from './activity-state';
+
+export type DockStatusTone = 'attention' | 'error' | 'warning' | 'muted';
+
+export interface DockStatusMark {
+  /** A short glyph drawn on the icon's corner. */
+  icon: string;
+  /** The words for it: the tooltip, the screen reader, and the icon's caption line. */
+  label: string;
+  tone: DockStatusTone;
+  key: 'exited' | 'interrupted' | 'needs-input' | 'error' | 'suspended' | 'stalled' | 'disconnected';
+}
+
+export interface DockStatusFacts {
+  state: ActivityState;
+  exited: boolean;
+  exitCode?: number;
+  /** An interruption's words (INTERRUPTION_LABEL), when one is on it. */
+  interrupted?: string;
+  suspended: boolean;
+  /** Its last command failed. */
+  hasError: boolean;
+}
+
+export function dockStatusMark(f: DockStatusFacts): DockStatusMark | null {
+  if (f.exited) {
+    return { key: 'exited', icon: '■', tone: 'muted', label: f.exitCode !== undefined ? `exited (${f.exitCode})` : 'exited' };
+  }
+  if (f.interrupted) return { key: 'interrupted', icon: '⚠', tone: 'warning', label: f.interrupted };
+  if (f.state === 'needs-input') return { key: 'needs-input', icon: '!', tone: 'attention', label: 'needs input' };
+  if (f.state === 'disconnected') return { key: 'disconnected', icon: '⌁', tone: 'muted', label: 'disconnected' };
+  if (f.hasError) return { key: 'error', icon: '✗', tone: 'error', label: 'last command failed' };
+  if (f.suspended) return { key: 'suspended', icon: 'z', tone: 'muted', label: 'suspended' };
+  if (f.state === 'stalled') return { key: 'stalled', icon: '⏸', tone: 'warning', label: 'gone quiet' };
+  return null;
+}
+
+export interface DockBadgeFacts {
+  /** Questions it asks the user that are not answered yet (interviews, asking posts). */
+  asks: number;
+  /** Messages other processes sent it that reached this window (process-messages). */
+  messages: number;
+  /** CPU of its process tree, percent of one core, when the daemon measured it. */
+  cpuPercent?: number | null;
+  /** Resident memory of its process tree, bytes, when measured. */
+  rssBytes?: number | null;
+  /** The program's own status badges (`key=value`, OSC 7501 / activity_report). */
+  status?: ReadonlyArray<{ key: string; value: string }>;
+}
+
+export interface DockBadge {
+  kind: 'asks' | 'messages' | 'cpu' | 'mem' | 'status';
+  text: string;
+  title: string;
+}
+
+/** Compact the way an app icon's badge is: "99+", never a wide number. */
+export function badgeCount(n: number): string {
+  return n > 99 ? '99+' : String(n);
+}
+
+export function formatMem(bytes: number): string {
+  const mb = bytes / (1024 * 1024);
+  if (mb >= 1024) return `${(mb / 1024).toFixed(mb >= 10 * 1024 ? 0 : 1)}G`;
+  return `${Math.max(1, Math.round(mb))}M`;
+}
+
+/** At most this many program badges float on an icon; the rest are in its tooltip. */
+export const MAX_STATUS_BADGES = 2;
+
+/**
+ * The badges an icon floats, most important first: what it asks the user, its messages, then its
+ * own words (status badges), then resource use. A figure that was not measured is absent, never 0.
+ */
+export function dockBadges(f: DockBadgeFacts): DockBadge[] {
+  const out: DockBadge[] = [];
+  if (f.asks > 0) out.push({ kind: 'asks', text: badgeCount(f.asks), title: `${f.asks} question${f.asks === 1 ? '' : 's'} for you` });
+  if (f.messages > 0) out.push({ kind: 'messages', text: `✉${badgeCount(f.messages)}`, title: `${f.messages} message${f.messages === 1 ? '' : 's'} received` });
+  for (const b of (f.status ?? []).slice(0, MAX_STATUS_BADGES)) {
+    out.push({ kind: 'status', text: b.value ? `${b.key} ${b.value}` : b.key, title: b.value ? `${b.key}=${b.value}` : b.key });
+  }
+  if (typeof f.cpuPercent === 'number' && Number.isFinite(f.cpuPercent)) {
+    out.push({ kind: 'cpu', text: `${Math.round(f.cpuPercent)}%`, title: `CPU ${f.cpuPercent.toFixed(1)}% of a core` });
+  }
+  if (typeof f.rssBytes === 'number' && Number.isFinite(f.rssBytes) && f.rssBytes > 0) {
+    out.push({ kind: 'mem', text: formatMem(f.rssBytes), title: `Memory ${formatMem(f.rssBytes)}` });
+  }
+  return out;
+}
+
+/**
+ * The scale that fits a terminal screen `contentWidth` px wide into `available` px: never larger
+ * than 1 (a narrow terminal is not blown up past its real size), never so small it is a smear.
+ */
+export const MIN_PREVIEW_SCALE = 0.25;
+
+export function previewScale(available: number, contentWidth: number): number {
+  if (!(available > 0) || !(contentWidth > 0)) return 1;
+  return Math.max(MIN_PREVIEW_SCALE, Math.min(1, available / contentWidth));
+}

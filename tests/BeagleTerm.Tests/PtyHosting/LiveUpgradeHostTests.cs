@@ -1,3 +1,4 @@
+using System.Text.Json;
 using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.LiveUpgrade;
 using BeagleTerm.SessionServer.PtyHost;
@@ -102,6 +103,183 @@ public sealed class LiveUpgradeHostTests : IAsyncLifetime
             var sw = System.Diagnostics.Stopwatch.StartNew();
             while (LiveUpgradeTests.IsAlive(pid) && sw.Elapsed < TestTimeouts.Hang) await Task.Delay(100);
             Assert.False(LiveUpgradeTests.IsAlive(pid), "process.kill on the successor ended the child in the host");
+        }
+        finally
+        {
+            await donor.DisposeAsync();
+            if (successor is not null) await successor.DisposeAsync();
+        }
+    }
+
+    /// <summary>
+    /// The fake agent behind a <c>/claude</c> chat: a pipes process that streams numbered JSON lines once a prompt starts
+    /// its turn, and ends the turn with a <c>result</c> line on <c>stop</c>.
+    /// </summary>
+    [SkippableFact]
+    public async Task APipesChatTheHostRuns_IsNotCutOff_SoAnUpgradeWithNothingElse_HasNoImpact()
+    {
+        // A /claude chat the PTY host runs moves on an upgrade, so the live preview (what LiveUpgradePolicy and the
+        // window decide by) must count it as moving, not cut off, and the donor must post no "ended" note for it.
+        Skip.IfNot(OperatingSystem.IsLinux() && File.Exists("/bin/bash"), "the fake agent is a bash script");
+        var donor = Daemon.CreateIsolatedForTests();
+        await donor.StartAsync();
+        try
+        {
+            await using var client = await DaemonWireClient.ConnectAsync(donor);
+            var smId = LiveUpgradeTests.Result(await client.RequestAsync("sm.connect", new { connectionKind = "local" }), "sm.connect")
+                .GetProperty("sessionManagerId").GetString()!;
+            var spawned = LiveUpgradeTests.Result(await client.RequestAsync("process.spawn", new
+            {
+                sessionManagerId = smId, command = "bash", args = new[] { "-c", PipesAgent }, usePty = false, cols = 80, rows = 24,
+            }), "process.spawn (pipes)");
+            var chatId = spawned.GetProperty("processId").GetString()!;
+            Assert.NotNull(await HostSessionOfAsync(spawned.GetProperty("pid").GetInt32()));
+            LiveUpgradeTests.Result(await client.RequestAsync("process.input", new { processId = chatId, data = Convert.ToBase64String("go\n"u8.ToArray()), turnStart = true }), "process.input (turnStart)");
+            await LiveUpgradeTests.WaitForOutputAsync(client, chatId, s => LineNumbers(s).Count >= 2, "the chat's turn to stream");
+
+            var preview = LiveUpgradeTests.Result(await client.RequestAsync("server.shutdownPreview", new { liveUpgrade = true }), "server.shutdownPreview");
+            Assert.True(preview.GetProperty("liveUpgrade").GetBoolean(), preview.ToString());
+            Assert.Equal(1, preview.GetProperty("moving").GetInt32());
+            Assert.Equal(0, preview.GetProperty("total").GetInt32());
+            Assert.Equal(0, preview.GetProperty("chats").GetInt32());
+            Assert.Empty(preview.GetProperty("terminals").EnumerateArray());
+            Assert.True(preview.GetProperty("noImpact").GetBoolean(), preview.ToString());
+            Assert.Empty(donor.UpgradeCutLinesNow());
+        }
+        finally
+        {
+            await donor.DisposeAsync();
+        }
+    }
+
+    private const string PipesAgent =
+        "loop() { i=0; while :; do echo \"{\\\"type\\\":\\\"assistant\\\",\\\"n\\\":$i}\"; i=$((i+1)); sleep 0.03; done; }\n" +
+        "while IFS= read -r line; do\n" +
+        "  case \"$line\" in\n" +
+        "    stop) kill $L 2>/dev/null; wait $L 2>/dev/null; echo '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false}';;\n" +
+        "    *) loop & L=$!;;\n" +
+        "  esac\n" +
+        "done\n";
+
+    private static List<int> LineNumbers(string text) =>
+        System.Text.RegularExpressions.Regex.Matches(text, "\"n\":(\\d+)").Select(m => int.Parse(m.Groups[1].Value)).ToList();
+
+    private static async Task<JsonElement> ActivityOfAsync(DaemonWireClient client, string processId)
+    {
+        var rows = LiveUpgradeTests.Result(await client.RequestAsync("process.listActivity", new { }), "process.listActivity").GetProperty("processes");
+        return rows.EnumerateArray().Single(r => r.GetProperty("processId").GetString() == processId).Clone();
+    }
+
+    private static async Task<string> StateOfAsync(DaemonWireClient client, string processId) =>
+        (await ActivityOfAsync(client, processId)).GetProperty("state").GetString()!;
+
+    private static async Task<JsonElement> TurnStateAsync(DaemonWireClient client, string smId, string processId)
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        while (true)
+        {
+            var reply = await client.RequestAsync("process.list", new { sessionManagerId = smId });
+            if (reply.TryGetProperty("result", out var result))
+                foreach (var p in result.GetProperty("processes").EnumerateArray())
+                    if (p.GetProperty("processId").GetString() == processId) return p.GetProperty("turnState").Clone();
+            if (sw.Elapsed > TestTimeouts.Hang) throw new TimeoutException($"process.list never listed {processId}: {reply}");
+            await Task.Delay(100);
+        }
+    }
+
+    [SkippableFact]
+    public async Task Upgrade_ThroughTheHost_DoesNotInterruptAnAgent_MidTurnOrWaitingOnTheUser()
+    {
+        // The whole of what "an upgrade does not interrupt an agent" means: a /claude chat (a pipes process) streaming
+        // in the middle of a turn, a terminal agent whose hooks said it is working, and one waiting on the user's
+        // answer to a question it asked. After the upgrade the same children run, the stream has no gap and no
+        // repeat, the turn ends on the successor, and each verdict is what it was — the question still needs input.
+        Skip.IfNot(OperatingSystem.IsLinux() && File.Exists("/bin/bash"), "the fake agents are bash scripts");
+        var donor = Daemon.CreateIsolatedForTests();
+        await donor.StartAsync();
+        Daemon? successor = null;
+        try
+        {
+            await using var client = await DaemonWireClient.ConnectAsync(donor);
+            var smId = LiveUpgradeTests.Result(await client.RequestAsync("sm.connect", new { connectionKind = "local" }), "sm.connect")
+                .GetProperty("sessionManagerId").GetString()!;
+
+            // The /claude chat: in the host, mid-turn.
+            var spawned = LiveUpgradeTests.Result(await client.RequestAsync("process.spawn", new
+            {
+                sessionManagerId = smId, command = "bash", args = new[] { "-c", PipesAgent }, usePty = false, cols = 80, rows = 24,
+            }), "process.spawn (pipes)");
+            var chatId = spawned.GetProperty("processId").GetString()!;
+            var chatPid = spawned.GetProperty("pid").GetInt32();
+            Assert.NotNull(await HostSessionOfAsync(chatPid));
+            LiveUpgradeTests.Result(await client.RequestAsync("process.input", new { processId = chatId, data = Convert.ToBase64String("go\n"u8.ToArray()), turnStart = true }), "process.input (turnStart)");
+            await LiveUpgradeTests.WaitForOutputAsync(client, chatId, s => LineNumbers(s).Count >= 5, "the chat's turn to stream");
+            Assert.True((await TurnStateAsync(client, smId, chatId)).GetProperty("turnOrdinal").GetInt64() == 1);
+
+            // A terminal agent its hooks say is working, and one waiting on its question.
+            var (workerId, workerPid, _) = await LiveUpgradeTests.StartTickingTerminalAsync(donor, "worker");
+            var (askerId, askerPid, _) = await LiveUpgradeTests.StartTickingTerminalAsync(donor, "asker");
+            LiveUpgradeTests.Result(await client.RequestAsync("process.reportActivity", new
+            {
+                processId = workerId, callerToken = ProcessTokens.TokenOf(workerId), state = "working",
+                lifecycle = "hook:UserPromptSubmit", evidence = "a prompt",
+            }), "process.reportActivity");
+            LiveUpgradeTests.Result(await client.RequestAsync("surface.post", new
+            {
+                @as = askerId, callerToken = ProcessTokens.TokenOf(askerId), id = "plan", kind = "markdown", title = "Ship it?",
+                data = new { markdown = "# Plan" }, actions = new object[] { new { id = "approve", label = "Approve" } },
+            }), "surface.post");
+            await using var asker = await DaemonWireClient.ConnectAsync(donor);
+            asker.Send("surface.waitEvent", new { @as = askerId, callerToken = ProcessTokens.TokenOf(askerId), surfaceId = "plan", waitMs = 120_000 });
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            while (await StateOfAsync(client, askerId) != "needs-input" && sw.Elapsed < TestTimeouts.Hang) await Task.Delay(50);
+            Assert.Equal("needs-input", await StateOfAsync(client, askerId));
+            Assert.Equal("working", await StateOfAsync(client, workerId));
+
+            successor = Daemon.CreateSuccessorForTests(donor);
+            var succ = successor;
+            Task? adoption = null;
+            var outcome = await donor.UpgradeAsync(arg => { adoption = LiveUpgradeTests.AdoptAsync(succ, arg); return 0; }, CancellationToken.None);
+            Assert.True(outcome.Upgraded, $"upgrade refused at {outcome.Stage}: {outcome.Reason}");
+            Assert.Equal(3, outcome.Moved);
+            await adoption!.WaitAsync(TestTimeouts.Hang);
+            await donor.DisposeAsync();
+
+            foreach (var pid in new[] { chatPid, workerPid, askerPid })
+                Assert.True(LiveUpgradeTests.IsAlive(pid), $"child {pid} survived the donor's exit");
+            Assert.True((await HostSessionOfAsync(chatPid))?.Attached, "the successor holds the chat's host session");
+
+            await using var next = await DaemonWireClient.ConnectAsync(successor);
+            // The verdicts the donor held: before anything polls again here, and before any new output could say so.
+            Assert.Equal("working", await StateOfAsync(next, workerId));
+            Assert.Equal("needs-input", await StateOfAsync(next, askerId));
+            var question = await ActivityOfAsync(next, askerId);
+            Assert.Contains("Ship it?", question.GetProperty("evidence").GetString());
+
+            // The asker's long-poll follows the daemon (as beaglectl does): its question is here, still asked.
+            var repoll = next.Send("surface.waitEvent", new { @as = askerId, callerToken = ProcessTokens.TokenOf(askerId), surfaceId = "plan", waitMs = 120_000 });
+            await Task.Delay(200);
+            Assert.Null(next.TryFindReply(repoll));
+            Assert.Equal("needs-input", await StateOfAsync(next, askerId));
+
+            // The chat: the same turn, still open, and a stream with no byte lost or repeated — an attach replays the
+            // retained transcript from the top (the donor's chunks, then the successor's).
+            var turn = await TurnStateAsync(next, smId, chatId);
+            Assert.Equal((1L, 0L), (turn.GetProperty("turnOrdinal").GetInt64(), turn.GetProperty("completedOrdinal").GetInt64()));
+            var attach = await next.RequestAsync("process.attach", new { processId = chatId, cols = 80, rows = 24 });
+            Assert.False(attach.TryGetProperty("error", out var err), $"process.attach: {err}");
+            var atAttach = LineNumbers(await LiveUpgradeTests.WaitForOutputAsync(next, chatId, s => LineNumbers(s).Count > 0, "the replay")).Max();
+            var text = await LiveUpgradeTests.WaitForOutputAsync(next, chatId, s => LineNumbers(s).Max() > atAttach + 20, "the stream to continue on the successor");
+            LiveUpgradeTests.Result(await next.RequestAsync("process.input", new { processId = chatId, data = Convert.ToBase64String("stop\n"u8.ToArray()) }), "process.input (stop)");
+            text = await LiveUpgradeTests.WaitForOutputAsync(next, chatId, s => s.Contains("\"type\":\"result\""), "the turn's result");
+            var numbers = LineNumbers(text);
+            Assert.Equal(Enumerable.Range(0, numbers.Count), numbers);
+            sw.Restart();
+            while ((await TurnStateAsync(next, smId, chatId)).GetProperty("completedOrdinal").GetInt64() != 1 && sw.Elapsed < TestTimeouts.Hang)
+                await Task.Delay(50);
+            Assert.Equal(1, (await TurnStateAsync(next, smId, chatId)).GetProperty("completedOrdinal").GetInt64());
+
+            foreach (var id in new[] { chatId, workerId, askerId }) await next.RequestAsync("process.kill", new { processId = id });
         }
         finally
         {

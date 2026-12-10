@@ -37,8 +37,14 @@
   import { composeBlockCopy, copySourcesIn } from '$lib/utils/block-copy';
   import PaneInterruptionMarker from './PaneInterruptionMarker.svelte';
   import PaneControls from './PaneControls.svelte';
+  import PaneCloseButton from './PaneCloseButton.svelte';
+  import { processProjectName } from '$lib/stores/process-identity';
+  import { closeTerminalBlockAct } from '$lib/stores/process-close';
   import { processDrag } from '$lib/stores/process-drag-live';
+  import PaneSplitButtons from './PaneSplitButtons.svelte';
   import EndedProcessBar from './EndedProcessBar.svelte';
+  import EndedTileActions from './EndedTileActions.svelte';
+  import { resumeActionFor } from '$lib/stores/process-resume-action';
   import AgentHost from './AgentHost.svelte';
   import BrowserHost from './BrowserHost.svelte';
   import { isViewProcess } from '$lib/types/desktop';
@@ -959,6 +965,14 @@ import type { Execution } from '$lib/types';
     (desktopForSplit?.processes ?? []).filter((p) => p.type === 'browser').map((p) => p.id)));
   const isBrowser = (processId: string | null) => !!processId && browserIds.has(processId);
   const browserInFront = $derived(!splitActive && isBrowser(foregroundId));
+  /**
+   * A shell (console) pane splits from the layout's pane title; a terminal tile, a chat and a page
+   * split from their own header's PaneControls, so the title does not repeat them.
+   */
+  const splitsFromTitle = (processId: string) => {
+    const p = processById.get(processId);
+    return !!p && p.type !== 'pty' && !isViewProcess(p);
+  };
   /** A pane whose process is a terminal tile: its live terminal fills the pane to every edge. */
   const fillsPane = (processId: string, execution: Execution) =>
     processById.get(processId)?.type === 'pty' && hasLivePty(execution);
@@ -990,6 +1004,18 @@ import type { Execution } from '$lib/types';
     return owners.filter((x): x is string => !!x);
   }
 
+  /**
+   * The project a pane's process is in, for its title (process-identity `processProjectName`, the
+   * Projects list's naming): tiles showed only their command, so two `claude` panes on two repos
+   * read the same. Left out when the process's own name already says it.
+   */
+  function paneProjectOf(processId: string): string | null {
+    const p = processById.get(processId);
+    if (!p) return null;
+    const project = processProjectName(p, p.type === 'agent' ? overlay?.chatForProcess(processId) : undefined);
+    return project && project !== p.name ? project : null;
+  }
+
   const newestLivePty = (processId: string) => (paneLists.get(processId) ?? []).filter((e) => hasLivePty(e)).at(-1);
 
   /**
@@ -999,7 +1025,9 @@ import type { Execution } from '$lib/types';
    */
   function paneStateOf(processId: string): ActivityState | undefined {
     const p = processById.get(processId);
-    if (!p) return undefined;
+    // A web page has no activity of its own: no ring, and never shrunk to a strip as "ready" — a
+    // page drawn as a 200px strip showed only its title and address, its own bar parked with it.
+    if (!p || p.type === 'browser') return undefined;
     let daemon = processActivity.get(p.daemonProcessId ?? p.id)?.state;
     let executing = desktopStore.isProcessExecuting(processId);
     if (p.type !== 'pty' && !isViewProcess(p)) {
@@ -1030,7 +1058,9 @@ import type { Execution } from '$lib/types';
     return out;
   });
   /** The layout as drawn: unpinned splits sized from focus and states. */
-  const drawnLayout = $derived(autoSizeLayout(paneLayout, { focus: foregroundId, states: paneStates, area: paneArea }));
+  /** Pages: a glance parks a page and shows only its address, so they keep a live size (pane-sizing). */
+  const livePanes = $derived(new Set(paneIds.filter((id) => isBrowser(id))));
+  const drawnLayout = $derived(autoSizeLayout(paneLayout, { focus: foregroundId, states: paneStates, area: paneArea, live: livePanes }));
   const paneBoxes = $derived(new Map(rects(drawnLayout).map((r) => [r.id, r])));
   const paneHandles = $derived(handles(drawnLayout));
   /** Live xterm, the daemon's screen as text, or a strip — by the size each pane is drawn at. */
@@ -1049,6 +1079,32 @@ import type { Execution } from '$lib/types';
     const last = (paneLists.get(processId) ?? []).at(-1);
     return { fallback: last ? lastOutputLine(last.outputs) || last.command : '' };
   }
+
+  // --- Drops from a pane drag (process-drag.svelte.ts) -----------------------------------------
+  // This desktop's panes as drawn, measured at the moment of the drag (never stored): each layout
+  // pane's column, or the whole output for a process shown alone. Covered by an overlay, none.
+  $effect(() => {
+    const id = desktopId;
+    if (!id) return;
+    return processDrag.registerPanes({
+      desktopId: id,
+      isPane: (processId) => paneIds.includes(processId),
+      paneAt: (x, y) => {
+        if (layerHidden) return null;
+        const inside = (r: DOMRect) => r.width > 0 && r.height > 0 && x >= r.left && x < r.right && y >= r.top && y < r.bottom;
+        const boxOf = (r: DOMRect) => ({ left: r.left, top: r.top, width: r.width, height: r.height });
+        if (splitActive) {
+          for (const el of panesEl?.querySelectorAll<HTMLElement>(':scope > [data-testid="layout-pane"]') ?? []) {
+            const r = el.getBoundingClientRect();
+            if (inside(r) && el.dataset.processId) return { processId: el.dataset.processId, box: boxOf(r), inLayout: true };
+          }
+          return null;
+        }
+        const r = outputContainer?.getBoundingClientRect();
+        return r && foregroundId && inside(r) ? { processId: foregroundId, box: boxOf(r), inLayout: false } : null;
+      }
+    });
+  });
 
   /** A border drag is under way: boxes follow the pointer without animating. */
   let draggingBorder = $state(false);
@@ -1177,7 +1233,7 @@ import type { Execution } from '$lib/types';
     const fg = desktop?.processes.find((p) => p.id === desktop.foregroundProcessId);
     if (!desktop || !fg) return null;
     const action = clearActionFor(desktop.id, fg.id);
-    return action?.removesProcess ? { process: fg, action } : null;
+    return action?.removesProcess ? { process: fg, action, resume: resumeActionFor(desktop.id, fg.id) } : null;
   });
 
   function dispatchPtyRequest(event: PtyRequestEvent) {
@@ -1533,6 +1589,13 @@ import type { Execution } from '$lib/types';
     const outcome = desktopStore.moveTerminal(executionId, toDesktopId);
     if (!outcome.ok) desktopStore.addSystemError('move', outcome.reason);
   }
+  /** A block carried by its grip becomes a tile at the release; the drop places it. */
+  function liftBlock(executionId: string): string | null {
+    const outcome = desktopStore.liftTerminal(executionId);
+    if (outcome.ok) return outcome.processId;
+    desktopStore.addSystemError('move', outcome.reason);
+    return null;
+  }
   function mergeTile(processId: string) {
     if (!desktopId) return;
     const outcome = desktopStore.mergeTerminal(desktopId, processId);
@@ -1850,6 +1913,30 @@ import type { Execution } from '$lib/types';
   // groupOutputs moved to ExecutionBlock.svelte
 </script>
 
+    <!-- A pane's header, herdr desktop's way: its name, and on hover or focus its layout buttons.
+         It is the pane's handle: dragged, it goes onto another pane, the dock or a desktop
+         (process-drag.svelte.ts) — never the body, where a drag selects text. A shell pane's blocks
+         carry no placement controls of their own (a tile's, a chat's and a page's headers do), so
+         its splits are here; `lone` is the header of a shell shown alone, which has no zoom. -->
+    {#snippet paneHeader(processId: string, focused: boolean, lone: boolean)}
+      <div class="pane-title pane-reveal-host" class:focused class:lone data-testid={lone ? 'lone-pane-title' : 'pane-title'}
+        data-process-id={processId}
+        title={processById.get(processId)?.name ? `${processById.get(processId)?.name} · drag to a pane, the dock or another desktop` : ''}
+        onpointerdown={(e) => { if (desktopId) processDrag.press(e, desktopId, processId, { el: e.currentTarget as HTMLElement }); }}
+        >{#if paneProjectOf(processId)}<span class="pane-project" data-testid="pane-project"
+          title={`Project: ${paneProjectOf(processId)}`}>{paneProjectOf(processId)}</span>{/if}<span
+          class="pane-name">{processById.get(processId)?.name ?? ''}</span>
+        {#if desktopId && splitsFromTitle(processId)}
+          <PaneSplitButtons {desktopId} {processId} testIdPrefix="pane-title"
+            zoom={lone ? undefined : { zoomed: paneLayout?.zoomed === processId, toggle: () => desktopStore.togglePaneZoom(desktopId!, processId) }} />
+        {/if}
+        <!-- A page drawn small is a glance (its page parked): its own bar, with the ✕, is not on
+             screen, so the title carries the one Close (process-close.ts). -->
+        {#if desktopId && !lone && isBrowser(processId) && modeOf(processId) !== 'live'}
+          <PaneCloseButton {desktopId} {processId} />
+        {/if}</div>
+    {/snippet}
+
 <!-- svelte-ignore a11y_click_events_have_key_events -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
@@ -1863,6 +1950,9 @@ import type { Execution } from '$lib/types';
   ondragleave={handleDragLeave}
   ondrop={handleDrop}
 >
+  {#if !splitActive && desktopId && foregroundId && splitsFromTitle(foregroundId) && !agentInFront && !browserInFront}
+    {@render paneHeader(foregroundId, true, true)}
+  {/if}
   {#if !splitActive}
     <SurfaceStrip processId={foregroundId} owners={surfaceOwnersOf(foregroundId, 'main')} />
     <LiveShelf bind:this={mainShelf} rendered={renderedExecutions} pane="main" paneProcessId={foregroundId}
@@ -1870,7 +1960,7 @@ import type { Execution } from '$lib/types';
       active={shelfActive} onHeightChange={repinFollowing} focusFallback={focusInput} />
   {/if}
   {#if endedForeground}
-    <EndedProcessBar process={endedForeground.process} action={endedForeground.action} />
+    <EndedProcessBar process={endedForeground.process} action={endedForeground.action} resume={endedForeground.resume} />
   {/if}
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
@@ -1912,20 +2002,38 @@ import type { Execution } from '$lib/types';
         onStop={() => desktopStore.stopExecution(execution.id)}
         onDock={() => dockBlock(execution.id)}
         placementControls={tile ? tileControls : inline ? inlineControls : undefined}
+        closeControl={tile ? tileClose : inline ? inlineClose : undefined}
+        endedControls={tile ? tileEnded : undefined}
+        onHeaderDrag={tile && !execution.endTime ? (e, el) => processDrag.press(e, desktopId!, tile, { el }) : undefined}
       />
+      {#snippet tileEnded()}
+        <!-- An exited tile's header: Resume its conversation, or Dismiss it — nothing to drag. -->
+        <EndedTileActions desktopId={desktopId!} processId={tile!} />
+      {/snippet}
       {#snippet tileControls()}
         <!-- A terminal tile is a desktop process like a chat or a browser panel: the same Move /
              Dock controls (pane-actions.ts), docked or not — a docked terminal's view had none, so
-             it could neither be moved nor put back from where it was. No Split: a terminal's place
-             is the main panel, and "Into the main panel" is the way back there when a shell on its
-             session can hold it (inline-pty-dock.ts mergeTile). -->
+             it could neither be moved nor put back from where it was. Split right / down open a new
+             terminal in the new half; there is no "Show beside what is in front" (noSplit): a
+             terminal's place is the main panel, and "Into the main panel" is the way back there when
+             a shell on its session can hold it (inline-pty-dock.ts mergeTile). -->
         <PaneControls desktopId={desktopId!} processId={tile!} noSplit
           merge={desktopStore.canMergeTerminal(desktopId!, tile!) ? () => mergeTile(tile!) : undefined} />
+      {/snippet}
+      {#snippet tileClose()}
+        <!-- The tile's ×: the rail's Close, the same act (process-close.ts). -->
+        <PaneCloseButton desktopId={desktopId!} processId={tile!} />
+      {/snippet}
+      {#snippet inlineClose()}
+        <!-- A running block's ×: ends its terminal and removes the block (process-close.ts). -->
+        <PaneCloseButton desktopId={desktopId!} processId={inline!}
+          close={closeTerminalBlockAct(execution.id, execution.command)} />
       {/snippet}
       {#snippet inlineControls()}
         <PaneControls desktopId={desktopId!} processId={inline!} inline={{
           dock: () => dockBlock(execution.id),
-          move: (to) => moveBlock(execution.id, to)
+          move: (to) => moveBlock(execution.id, to),
+          drag: { id: `block:${execution.id}`, label: execution.command, lift: () => liftBlock(execution.id) }
         }} />
       {/snippet}
       </div>
@@ -1950,12 +2058,7 @@ import type { Execution } from '$lib/types';
             style:width="{(box?.w ?? 0) * 100}%" style:height="{(box?.h ?? 0) * 100}%"
             onpointerdown={() => (mode === 'live' ? focusPane(processId) : focusGlance(processId))}>
             {#if paneState}<StateRing state={paneState} announce={false} />{/if}
-            <!-- The title is the pane's handle: dragged onto the dock it docks the pane
-                 (process-drag.svelte.ts). Never the body, where a drag selects text. -->
-            <div class="pane-title" class:focused={processId === foregroundId} data-testid="pane-title"
-              title={processById.get(processId)?.name ? `${processById.get(processId)?.name} · drag to the dock` : ''}
-              onpointerdown={(e) => { if (desktopId) processDrag.press(e, desktopId, processId, { el: e.currentTarget as HTMLElement }); }}
-              >{processById.get(processId)?.name ?? ''}</div>
+            {@render paneHeader(processId, processId === foregroundId, false)}
             {#if mode === 'live'}<SurfaceStrip {processId} owners={surfaceOwnersOf(processId, processId)} />{/if}
             <LiveShelf bind:this={paneShelves[processId]} rendered={renderedExecutions} pane={processId} paneProcessId={processId}
               foregroundProcessId={foregroundId} scroller={() => paneEls[processId]} {liveSessionOf} {overlay}
@@ -2093,6 +2196,14 @@ import type { Execution } from '$lib/types';
   .pane.glanced { display: none; }
   .pane-title { flex: 0 0 auto; font-size: 11px; line-height: 18px; padding: 0 6px; color: var(--fg-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: grab; touch-action: none; -webkit-user-select: none; user-select: none; }
   .pane-title.focused { color: var(--fg-primary, inherit); }
+  .pane-title { display: flex; align-items: center; gap: 4px; }
+  .pane-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  /* The project gives way first (shrink 10 to the name's 1), down to a few letters, then the name. */
+  .pane-project { flex: 0 10 auto; min-width: 4ch; max-width: 40%; overflow: hidden; text-overflow: ellipsis;
+    padding: 0 5px; border-radius: 3px; font-weight: 600; color: var(--fg-secondary, inherit);
+    background: color-mix(in srgb, var(--fg-muted) 14%, transparent); }
+  /* A shell shown alone keeps a header too (herdr's lone pane), a line above its transcript. */
+  .pane-title.lone { flex: 0 0 auto; line-height: 22px; padding: 0 8px; border-bottom: 1px solid var(--border-color); }
   .split-handle { position: absolute; z-index: 2; width: 6px; margin-left: -3px; cursor: col-resize; background: var(--border-color, #444); border-radius: 3px; opacity: 0; }
   .split-handle.horizontal { width: auto; height: 6px; margin-left: 0; margin-top: -3px; cursor: row-resize; }
   .split-handle:hover, .split-handle:focus-visible { opacity: 0.8; }

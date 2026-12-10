@@ -72,6 +72,8 @@
   import { themeStore } from '$lib/theme/theme.svelte';
   import { typographyStore } from '$lib/theme/typography.svelte';
   import { isInlinePtyExitWatched, publishInlinePtyExited } from '$lib/stores/inline-pty-exits';
+  import { reportedExitCode, type ExitReport } from '$lib/utils/exit-status';
+  import { noteExitScreen } from '$lib/stores/exit-resume-hints.svelte';
   import { centerFocus, SPAWN_SETTLE_MS, type SpawnClaim } from '$lib/stores/center-focus.svelte';
   import { desktopOf, focusIsLost } from '$lib/utils/center-focus';
   import { createPtyTypeahead } from '$lib/utils/pty-typeahead';
@@ -1053,17 +1055,20 @@
        */
       const EXIT_QUIET_MS = 250;
       const EXIT_SETTLE_MAX_MS = 3000;
-      function publishExitWhenQuiet(exitCode: number, since = Date.now()) {
-        if (destroyed || !isInlinePtyExitWatched(_executionId)) return;
+      function publishExitWhenQuiet(exitCode: number | null, since = Date.now()) {
+        if (destroyed) return;
         const quiet = pendingWrites === 0 && Date.now() - lastOutputAt >= EXIT_QUIET_MS;
         if (quiet || Date.now() - since >= EXIT_SETTLE_MAX_MS) {
-          publishInlinePtyExited(_executionId, { exitCode, screen: readScreen() });
+          const screen = readScreen();
+          // Its own resume line (`claude … --resume <id>`), for the ended tile's Resume.
+          noteExitScreen(_executionId, screen);
+          if (isInlinePtyExitWatched(_executionId)) publishInlinePtyExited(_executionId, { exitCode, screen });
           return;
         }
         exitPublishTimeoutId = setTimeout(() => publishExitWhenQuiet(exitCode, since), 50);
       }
 
-      function handleExit(exitCode: number) {
+      function handleExit(exitCode: number | null) {
         // The program is gone: if it had the keyboard, the command input of its pane takes it back.
         if (containerRef && !exited) centerFocus.handBack(containerRef);
         // What the gate holds is the program's last words: written before the flow ends. A hidden
@@ -1331,12 +1336,12 @@
         // Its exit outran this reply (a program that quits at once): `process:exited` named an
         // id this block did not have yet, so it is claimed here or the block runs forever.
         const early = processStore.takeEarlyExit(payload.processId);
-        if (early && !exited) handleExit(early.exitCode ?? -1);
+        if (early && !exited) handleExit(early.exitCode);
       });
 
-      unsubProcessExited = on<{ processId: string; exitCode: number }>('process:exited', (payload) => {
+      unsubProcessExited = on<{ processId: string } & ExitReport>('process:exited', (payload) => {
         if (payload.processId === processId && pty) {
-          handleExit(payload.exitCode);
+          handleExit(reportedExitCode(payload));
         }
       });
 

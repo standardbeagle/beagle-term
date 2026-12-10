@@ -44,11 +44,15 @@ async function reply(key: string, value: string | null) {
   await vi.advanceTimersByTimeAsync(0);
 }
 
-/** Reply to all three pref gets, which is what flips the store into "loaded". */
-async function completeLoad(docked: Record<string, string[]> | null = null) {
+/** Reply to every pref get, which is what flips the store into "loaded". */
+async function completeLoad(docked: Record<string, string[]> | null = null, hidden: string | null = null, backgroundColumn: string | null = null) {
   await reply('dock.docked', docked ? JSON.stringify(docked) : null);
   await reply('dock.width', null);
   await reply('dock.collapsed', null);
+  await reply('dock.hidden', hidden);
+  await reply('dock.columnWidths', null);
+  await reply('dock.collapsedColumns', null);
+  await reply('dock.backgroundColumn', backgroundColumn);
 }
 
 function setCalls(key: string) {
@@ -229,6 +233,10 @@ describe('dockStore', () => {
     emit('ui:pref:error', { error: 'db locked', correlationId: getId('dock.docked') });
     await reply('dock.width', null);
     await reply('dock.collapsed', null);
+    await reply('dock.hidden', null);
+    await reply('dock.columnWidths', null);
+    await reply('dock.collapsedColumns', null);
+    await reply('dock.backgroundColumn', null);
 
     dockStore.setCollapsed(true);
     expect(setCalls('dock.collapsed').length).toBeGreaterThan(0);
@@ -248,16 +256,34 @@ describe('dockStore', () => {
 
 /**
  * The dock absorbed the "Background Tasks" panel, so it is the one rail for work running out of
- * the way: it shows itself when it holds something, the status bar toggles it, and new work
- * brings it back after the user put it away.
+ * the way: it shows itself when it holds something and the status bar toggles it. Put away, it
+ * stays away until the user asks for it — new work, a restore or an agent's dock never brings it back.
  */
 describe('dockStore visibility', () => {
-  it('is on screen when it holds something, and off when empty', () => {
+  it('is on screen for what the user put there (docked, tasks), and off when that is empty', () => {
     expect(dockStore.visible).toBe(false);
-    dockStore.setContentCount(2);
+    dockStore.setContentCount(2, 'd1', 1);
     expect(dockStore.visible).toBe(true);
-    dockStore.setContentCount(0);
+    dockStore.setContentCount(0, 'd1', 0);
     expect(dockStore.visible).toBe(false);
+  });
+
+  it('background work coming and going never shows or hides the rail: it is counted, not drawn', () => {
+    // "When a process goes back to the cli flow the Background column drops back in": the rail and
+    // its Background column followed every count change. Only the user's own acts move the layout.
+    for (const n of [1, 0, 3, 0, 2]) {
+      dockStore.setContentCount(n, 'd1', 0, n);
+      expect(dockStore.visible).toBe(false);
+      expect(dockStore.contentCount).toBe(n);
+      expect(dockStore.backgroundItems).toBe(n);
+    }
+    dockStore.setContentCount(1, 'd1', 1, 0);
+    expect(dockStore.visible).toBe(true);
+    for (const n of [1, 0, 4, 0]) {
+      dockStore.setContentCount(1 + n, 'd1', 1, n);
+      expect(dockStore.visible).toBe(true);
+      expect(dockStore.backgroundColumn).toBe('collapsed');
+    }
   });
 
   it('the toggle opens an empty rail, and puts away a full one', () => {
@@ -265,36 +291,62 @@ describe('dockStore visibility', () => {
     expect(dockStore.visible).toBe(true);
     dockStore.toggleVisible();
     expect(dockStore.visible).toBe(false);
-
-    // Put away while empty: new work still brings it back.
-    dockStore.setContentCount(1);
-    expect(dockStore.visible).toBe(true);
-
     dockStore.toggleVisible();
-    // Put away while it holds work: stays away while that work merely continues or ends...
-    expect(dockStore.visible).toBe(false);
-    dockStore.setContentCount(1);
-    dockStore.setContentCount(0);
-    expect(dockStore.visible).toBe(false);
-    // ...and comes back when something new arrives.
-    dockStore.setContentCount(1);
     expect(dockStore.visible).toBe(true);
   });
 
-  it('switching to a fuller desktop does not bring a put-away rail back', () => {
+  it('put away, it stays away however much work arrives, on this desktop or another', () => {
     dockStore.setContentCount(1, 'd1');
+    dockStore.hide();
+    expect(dockStore.visible).toBe(false);
+    expect(dockStore.hidden).toBe(true);
+    dockStore.setContentCount(2, 'd1', 1);
+    dockStore.setContentCount(0, 'd1');
+    dockStore.setContentCount(4, 'd1', 2);
+    dockStore.setContentCount(3, 'd2', 1);
+    expect(dockStore.visible).toBe(false);
+    // Still counted: the status bar's DOCK says there is something there.
+    expect(dockStore.contentCount).toBe(3);
     dockStore.toggleVisible();
-    expect(dockStore.visible).toBe(false);
-    // Desktop d2 holds more: that is not new work arriving.
-    dockStore.setContentCount(3, 'd2');
-    expect(dockStore.visible).toBe(false);
-    // Something new on d2 is.
-    dockStore.setContentCount(4, 'd2');
     expect(dockStore.visible).toBe(true);
+  });
+
+  it('a restore or another window docking something does not bring a hidden rail back', () => {
+    dockStore.setContentCount(1, 'd1');
+    dockStore.hide();
+    dockStore.applyPlacement('d1', 'p1', 'drawer');
+    dockStore.setContentCount(2, 'd1', 1);
+    expect(dockStore.visible).toBe(false);
+  });
+
+  it('a dock nobody here asked for (reveal: false) leaves a hidden rail hidden', () => {
+    dockStore.setContentCount(1, 'd1');
+    dockStore.hide();
+    dockStore.dock('d1', 'p1', { reveal: false });
+    expect(dockStore.isDocked('d1', 'p1')).toBe(true);
+    expect(dockStore.visible).toBe(false);
+  });
+
+  it('hidden is persisted, and a reload brings it back hidden', async () => {
+    dockStore.initialize();
+    await completeLoad();
+    dockStore.setContentCount(1, 'd1');
+    dockStore.hide();
+    expect(setCalls('dock.hidden').at(-1)?.[1]).toMatchObject({ value: 'true' });
+
+    dockStore.cleanup();
+    dockStore.initialize();
+    await completeLoad(null, 'true');
+    dockStore.setContentCount(2, 'd1', 1);
+    expect(dockStore.visible).toBe(false);
+
+    dockStore.open();
+    expect(dockStore.visible).toBe(true);
+    expect(setCalls('dock.hidden').at(-1)?.[1]).toMatchObject({ value: 'false' });
   });
 
   it('reveal() takes a put-away rail out of hiding', () => {
-    dockStore.setContentCount(1);
+    dockStore.setContentCount(1, 'd1', 1);
     dockStore.toggleVisible();
     expect(dockStore.visible).toBe(false);
     dockStore.reveal();
@@ -304,7 +356,7 @@ describe('dockStore visibility', () => {
   it('docking a process brings a put-away rail back', async () => {
     dockStore.initialize();
     await completeLoad();
-    dockStore.setContentCount(1);
+    dockStore.setContentCount(1, 'd1', 1);
     dockStore.toggleVisible();
     expect(dockStore.visible).toBe(false);
 
@@ -384,28 +436,32 @@ describe('dockStore visibility', () => {
 });
 
 /**
- * The dock is a drawer for background processes that never fully leaves the window: put away while
- * processes are docked, it is the collapsed strip of their rings, not gone.
+ * Collapse and hide are two controls: » collapses the rail to the strip of its cards' rings, × (and
+ * the status bar's DOCK) hides it — docked processes or not, since a hide that left a strip behind
+ * was a hide the user could not do.
  */
 describe('dockStore strip', () => {
-  it('put away with docked processes, it stays on screen collapsed', () => {
+  it('collapse draws the strip; hide takes it away even with docked processes', () => {
     dockStore.setContentCount(2, 'd1', 1);
     expect(dockStore.visible).toBe(true);
     expect(dockStore.collapsed).toBe(false);
-    dockStore.toggleVisible();
+    dockStore.toggleCollapsed();
     expect(dockStore.visible).toBe(true);
     expect(dockStore.collapsed).toBe(true);
-    // The strip's expand control, or the toggle again, brings the full rail back.
     dockStore.toggleCollapsed();
     expect(dockStore.collapsed).toBe(false);
     dockStore.toggleVisible();
-    expect(dockStore.collapsed).toBe(true);
+    expect(dockStore.visible).toBe(false);
     dockStore.toggleVisible();
+    expect(dockStore.visible).toBe(true);
     expect(dockStore.collapsed).toBe(false);
   });
 
-  it('with no docked process, put away is hidden as before', () => {
-    dockStore.setContentCount(2, 'd1', 0);
+  it('with only background work it stays off until asked for, and the toggle puts it away again', () => {
+    dockStore.setContentCount(2, 'd1', 0, 2);
+    expect(dockStore.visible).toBe(false);
+    dockStore.toggleVisible();
+    expect(dockStore.visible).toBe(true);
     dockStore.toggleVisible();
     expect(dockStore.visible).toBe(false);
   });
@@ -469,5 +525,119 @@ describe('dockStore keyboard entry', () => {
     dockStore.rememberReturn(el);
     expect(dockStore.takeReturn()).toBe(el);
     expect(dockStore.takeReturn()).toBeNull();
+  });
+});
+
+describe('dock columns', () => {
+  const sent = (type: string) => mockSend.mock.calls.filter((c) => c[0] === type).map((c) => c[1] as Record<string, unknown>);
+
+  it('a desktop the daemon never described has one preview column, and every docked process is in it', () => {
+    dockStore.dock('d1', 'p1');
+    expect(dockStore.columnsFor('d1')).toEqual([{ id: 'main', type: 'preview' }]);
+    expect(dockStore.columnOf('d1', 'p1')).toBe('main');
+    expect(dockStore.dockedInColumn('d1', 'main')).toEqual(['p1']);
+  });
+
+  it('applies the daemon\'s columns and placement columns, and ignores a row without columns', () => {
+    dockStore.applyDockColumns('d1', [{ id: 'main', type: 'preview' }, { id: 'icons', type: 'compact' }]);
+    dockStore.applyPlacement('d1', 'p1', 'drawer', 'icons');
+    dockStore.applyPlacement('d1', 'p2', 'drawer', null);
+    expect(dockStore.dockedInColumn('d1', 'icons')).toEqual(['p1']);
+    expect(dockStore.dockedInColumn('d1', 'main')).toEqual(['p2']);
+    dockStore.applyDockColumns('d1', undefined);
+    expect(dockStore.columnsFor('d1').map((c) => c.id)).toEqual(['main', 'icons']);
+  });
+
+  it('adding, retyping and removing a column is written to the daemon, and a removed column\'s cards go to the first', () => {
+    const id = dockStore.addColumn('d1', 'compact')!;
+    expect(dockStore.columnsFor('d1')).toEqual([{ id: 'main', type: 'preview' }, { id, type: 'compact' }]);
+    dockStore.dock('d1', 'p1', { column: id });
+    expect(dockStore.columnOf('d1', 'p1')).toBe(id);
+    expect(sent('desktop:setPlacement').at(-1)).toMatchObject({ processId: 'p1', placement: 'drawer', column: id });
+
+    expect(dockStore.setColumnType('d1', id, 'preview')).toBe(true);
+    expect(dockStore.columnsFor('d1')[1].type).toBe('preview');
+
+    expect(dockStore.removeColumn('d1', id)).toBe(true);
+    expect(dockStore.columnOf('d1', 'p1')).toBe('main');
+    expect(dockStore.isDocked('d1', 'p1')).toBe(true);
+    const writes = sent('desktop:setDockColumns');
+    expect(writes).toHaveLength(3);
+    expect(writes.at(-1)).toMatchObject({ desktopId: 'd1', columns: [{ id: 'main', type: 'preview' }] });
+
+    // The last column stays.
+    expect(dockStore.removeColumn('d1', 'main')).toBe(false);
+  });
+
+  it('moving a card to another column sends only its column, and places it before the card it was dropped on', () => {
+    const icons = dockStore.addColumn('d1', 'compact')!;
+    dockStore.dock('d1', 'p1');
+    dockStore.dock('d1', 'p2', { column: icons });
+    mockSend.mockClear();
+    dockStore.moveToColumn('d1', 'p1', icons, 'p2');
+    expect(dockStore.dockedInColumn('d1', icons)).toEqual(['p1', 'p2']);
+    expect(sent('desktop:setPlacement')).toEqual([expect.objectContaining({ processId: 'p1', column: icons })]);
+    expect(sent('desktop:setPlacement')[0].placement).toBeUndefined();
+  });
+
+  it('moving a process that is not docked docks it in that column', () => {
+    const icons = dockStore.addColumn('d1', 'compact')!;
+    dockStore.moveToColumn('d1', 'p9', icons);
+    expect(dockStore.isDocked('d1', 'p9')).toBe(true);
+    expect(dockStore.columnOf('d1', 'p9')).toBe(icons);
+  });
+
+  it('a column the desktop does not have is refused', () => {
+    dockStore.dock('d1', 'p1');
+    dockStore.moveToColumn('d1', 'p1', 'nope');
+    expect(dockStore.columnOf('d1', 'p1')).toBe('main');
+  });
+});
+
+describe('dock column widths and collapse (window preferences)', () => {
+  it('draws a column at its type\'s default, keeps a resize within the type\'s range, and saves it once loaded', async () => {
+    dockStore.initialize();
+    await completeLoad();
+    const col = { id: 'main', type: 'compact' as const };
+    expect(dockStore.columnWidth(col)).toBe(92);
+    dockStore.setColumnWidth(col, 5000);
+    expect(dockStore.columnWidth(col)).toBe(180);
+    expect(JSON.parse((setCalls('dock.columnWidths').at(-1)![1] as { value: string }).value)).toEqual({ main: 180 });
+    dockStore.resetColumnWidth(col);
+    expect(dockStore.columnWidth(col)).toBe(92);
+  });
+
+  it('collapses a column by id and restores the stored state on load', async () => {
+    dockStore.initialize();
+    await reply('dock.collapsedColumns', JSON.stringify(['c-1', 7]));
+    expect(dockStore.isColumnCollapsed('c-1')).toBe(true);
+    dockStore.setColumnCollapsed('c-1', false);
+    expect(dockStore.isColumnCollapsed('c-1')).toBe(false);
+  });
+});
+
+/** The Background column is drawn as the user set it: shown, a strip, or not at all — persisted per window. */
+describe('dockStore Background column', () => {
+  it('starts as a strip, is changed only by the user, and comes back as they left it', async () => {
+    dockStore.initialize();
+    await completeLoad();
+    expect(dockStore.backgroundColumn).toBe('collapsed');
+    dockStore.setBackgroundColumn('shown');
+    expect(dockStore.backgroundColumn).toBe('shown');
+    expect(setCalls('dock.backgroundColumn').at(-1)?.[1]).toMatchObject({ value: 'shown' });
+    dockStore.setContentCount(0, 'd1', 1, 0);
+    dockStore.setContentCount(3, 'd1', 1, 2);
+    expect(dockStore.backgroundColumn).toBe('shown');
+
+    dockStore.cleanup();
+    dockStore.initialize();
+    await completeLoad(null, null, 'hidden');
+    expect(dockStore.backgroundColumn).toBe('hidden');
+  });
+
+  it('a corrupt stored value keeps the strip', async () => {
+    dockStore.initialize();
+    await completeLoad(null, null, 'sideways');
+    expect(dockStore.backgroundColumn).toBe('collapsed');
   });
 });

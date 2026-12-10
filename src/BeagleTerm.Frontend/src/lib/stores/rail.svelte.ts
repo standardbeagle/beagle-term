@@ -140,6 +140,12 @@ function createRailStore() {
   /** The filter (§5.2): its field is open, and what is typed in it. Survives a lens switch. */
   let filterOpen = $state(false);
   let filterQuery = $state('');
+  /**
+   * A lens asked for from outside the rail (the status bar's Fleet and Projects): the rail shows it,
+   * expanded. A sequence, so asking for the lens already showing still re-reveals the rail.
+   */
+  let lensRequest = $state<{ id: string; seq: number } | null>(null);
+  let lensRequestSeq = 0;
   // The one live region's voice (§5.3): at most one message per 2s, merged, never dropped. A
   // merged message lands from a timer, outside any Svelte event, so it is flushed there.
   const announcer = createAnnouncer(
@@ -187,6 +193,13 @@ function createRailStore() {
   });
 
   return {
+    get lensRequest() {
+      return lensRequest;
+    },
+    /** Show a rail lens ('inbox' | 'sessions' | 'projects' | 'backlog' | 'fleet'), expanding the rail. */
+    showLens(id: string) {
+      lensRequest = { id, seq: ++lensRequestSeq };
+    },
     isExpanded: (desktopId: string) => expanded.has(desktopId),
     setExpanded(desktopId: string, open: boolean) {
       if (open) expanded.add(desktopId);

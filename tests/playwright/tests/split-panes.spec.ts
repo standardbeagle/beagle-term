@@ -33,9 +33,16 @@ test.afterAll(async ({ localPage: page }) => {
   await resetAppState(page);
   await unfoldActiveDesktop(page);
   const others = page.locator('.children[data-active] [data-testid="process-row"]:not([data-foreground])');
-  for (let n = await others.count(); n > 0; n = await others.count()) {
-    await others.first().click({ button: 'middle' });
-    await expect.poll(() => others.count(), { timeout: 10_000 }).toBeLessThan(n);
+  // Closing a terminal that is still running asks first (process-close.ts): yes.
+  const accept = (d: { accept: () => Promise<void> }) => { void d.accept().catch(() => {}); };
+  page.on('dialog', accept);
+  try {
+    for (let n = await others.count(); n > 0; n = await others.count()) {
+      await others.first().click({ button: 'middle' });
+      await expect.poll(() => others.count(), { timeout: 10_000 }).toBeLessThan(n);
+    }
+  } finally {
+    page.off('dialog', accept);
   }
   await expect(page.locator('.desktop-content:not(.hidden) [data-testid="split-panes"]')).toHaveCount(0, { timeout: 5_000 });
   await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
@@ -78,6 +85,77 @@ test('a split shows both terminals, and a click moves the input between them', a
 
   await page.keyboard.press('Control+Alt+s');
   await expect(panes).toHaveCount(0, { timeout: 5_000 });
+});
+
+test('a shell shown alone has a header, and its Split right opens a terminal beside it', async ({ localPage: page }) => {
+  await runCommand(page, 'echo ALONE_MARK');
+  await expect(page.getByTestId('split-panes')).toHaveCount(0);
+  const header = page.locator('.desktop-content:not(.hidden) [data-testid="lone-pane-title"]');
+  await expect(header).toBeVisible({ timeout: 10_000 });
+  const shell = await header.getAttribute('data-process-id');
+  await header.hover();
+  await header.getByTestId('pane-title-split-right').click();
+  await expect(page.getByTestId('split-panes')).toHaveAttribute('data-pane-count', '2', { timeout: 30_000 });
+  await expect(page.getByTestId('pane-main')).toContainText('ALONE_MARK');
+  // The shell is on the left; the new terminal, focused, on the right.
+  expect(await page.getByTestId('layout-pane').filter({ has: page.getByTestId('pane-main') }).getAttribute('data-process-id')).toBe(shell);
+  await expect(page.getByTestId('pane-split')).toHaveClass(/focused/);
+});
+
+test('a pane header splits THAT pane: Split down opens a new terminal below it, focused', async ({ localPage: page }) => {
+  await runCommand(page, 'echo LEFT_MARK');
+  await addSecondProcess(page);
+  await page.keyboard.press('Control+Alt+s');
+  await expect(page.getByTestId('split-panes')).toHaveAttribute('data-pane-count', '2', { timeout: 5_000 });
+
+  // The LEFT pane's header, not the focused (right) one: the split goes where it was pressed.
+  const left = page.getByTestId('layout-pane').filter({ has: page.getByTestId('pane-main') });
+  const leftId = await left.getAttribute('data-process-id');
+  const leftBox = (await left.boundingBox())!;
+  await left.getByTestId('pane-title-split-down').click();
+
+  await expect(page.getByTestId('split-panes')).toHaveAttribute('data-pane-count', '3', { timeout: 30_000 });
+  // The new pane is a terminal tile under the left one, with the left pane's width, and in front.
+  const fresh = page.locator('[data-testid="layout-pane"]').filter({ has: page.locator('.pane.focused') });
+  await expect(fresh).toHaveCount(1);
+  expect(await fresh.getAttribute('data-process-id')).not.toBe(leftId);
+  await expect.poll(async () => {
+    const b = (await fresh.boundingBox())!;
+    return Math.abs(b.x - leftBox.x) < 4 && b.y > leftBox.y + 20 && Math.abs(b.width - leftBox.width) < 8;
+  }, { timeout: 10_000 }).toBe(true);
+});
+
+test('a pane dragged by its title onto another pane\'s bottom band goes below it, with a preview while it is held', async ({ localPage: page }) => {
+  await runCommand(page, 'echo LEFT_MARK');
+  await addSecondProcess(page);
+  await page.keyboard.press('Control+Alt+s');
+  await expect(page.getByTestId('split-panes')).toHaveAttribute('data-pane-count', '2', { timeout: 5_000 });
+
+  const left = page.getByTestId('layout-pane').filter({ has: page.getByTestId('pane-main') });
+  const right = page.getByTestId('layout-pane').filter({ has: page.getByTestId('pane-split') });
+  const leftId = await left.getAttribute('data-process-id');
+  const rightId = await right.getAttribute('data-process-id');
+  const title = (await left.getByTestId('pane-title').boundingBox())!;
+  const target = (await right.boundingBox())!;
+
+  await page.mouse.move(title.x + 20, title.y + title.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(target.x + target.width / 2, target.y + target.height - 10, { steps: 12 });
+  const preview = page.getByTestId('pane-drop-preview');
+  await expect(preview).toHaveAttribute('data-zone', 'bottom');
+  await expect(preview).toHaveAttribute('data-target', rightId!);
+  await page.mouse.up();
+  await expect(preview).toHaveCount(0);
+
+  // Still two panes, now stacked: the dragged one under the other, full width (tmux join-pane -v).
+  await expect(page.getByTestId('split-panes')).toHaveAttribute('data-pane-count', '2');
+  const moved = page.locator(`[data-testid="layout-pane"][data-process-id="${leftId}"]`);
+  const stays = page.locator(`[data-testid="layout-pane"][data-process-id="${rightId}"]`);
+  await expect.poll(async () => {
+    const a = (await moved.boundingBox())!;
+    const b = (await stays.boundingBox())!;
+    return a.y > b.y + 20 && Math.abs(a.x - b.x) < 4;
+  }, { timeout: 10_000 }).toBe(true);
 });
 
 test('the divider resizes the panes, and the split and its width survive a reload', async ({ localPage: page }) => {

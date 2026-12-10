@@ -124,6 +124,8 @@
             class="pitem"
             class:chosen={isChosen}
             class:active={isChosen && p === activePane}
+            class:fl-marked={ls.isMarked(e.id)}
+            title={ls.markedTitle(e.id)}
             data-file-id={e.id}
             tabindex={isChosen && p === activePane ? 0 : (p === 0 && !ls.columnSelection.length && e === list[0] ? 0 : -1)}
             aria-current={isChosen ? 'true' : undefined}

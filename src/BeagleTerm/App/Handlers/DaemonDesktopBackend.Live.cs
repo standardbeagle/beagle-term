@@ -185,6 +185,9 @@ internal sealed partial class DaemonDesktopBackend : IDisposable
                 case "msg.forwardRequested" when e.Params is { ValueKind: JsonValueKind.Object } p:
                     _ = PerformMessageForwardAsync(host, bridge, p.Clone());
                     break;
+                case "provenance.forwardRequested" when e.Params is { ValueKind: JsonValueKind.Object } p:
+                    _ = PerformProvenanceForwardAsync(host, bridge, p.Clone());
+                    break;
                 case "fleet.forwardRequested" when e.Params is { ValueKind: JsonValueKind.Object } p:
                     _ = PerformFleetForwardAsync(host, bridge, p.Clone());
                     break;
@@ -521,6 +524,9 @@ internal sealed partial class DaemonDesktopBackend : IDisposable
             case "desktop.rename" or "desktop.detach" or "desktop.reattach" when desktop is { } d:
                 args["id"] = d.Row.Id;
                 return new { ok = true, owner = OwnerLabel(d.Host), result = await CallAsync(d.Host, method, args).ConfigureAwait(false) };
+            case "desktop.setDockColumns" when desktop is { } dc:
+                args["desktopId"] = dc.Row.Id;
+                return new { ok = true, owner = OwnerLabel(dc.Host), result = await CallAsync(dc.Host, method, args).ConfigureAwait(false) };
             case "desktop.setPlacement" when process is not null:
                 args["processId"] = process.Process.Id;
                 return new { ok = true, owner = OwnerLabel(process.Host), result = await CallAsync(process.Host, method, args).ConfigureAwait(false) };
@@ -540,7 +546,7 @@ internal sealed partial class DaemonDesktopBackend : IDisposable
     {
         id = p.Id, name = p.Name, type = p.Type, command = p.Command, sourceKind = p.SourceKind, sourceUri = p.SourceUri,
         cwd = p.Cwd, state = p.State, daemonProcessId = p.DaemonProcessId, daemonInstanceId = p.DaemonInstanceId,
-        sessionKey = p.SessionKey, args = p.Args,
+        sessionKey = p.SessionKey, args = p.Args, nameSource = p.NameSource,
     };
 
     public void Dispose()

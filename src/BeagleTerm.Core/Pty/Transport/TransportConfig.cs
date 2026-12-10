@@ -18,6 +18,29 @@ public sealed record SshHostConfig
     public int? Port { get; init; }
     public IReadOnlyList<string>? IdentityFiles { get; init; }
     public string? ProxyJump { get; init; }
+
+    /// <summary>
+    /// The auth policy a <c>Host</c> block implies: the config's own choices — the agent, the
+    /// default keys, the block's <c>IdentityFile</c>s added to them — exactly as <c>ssh &lt;alias&gt;</c>
+    /// reads it. An <c>IdentityFile</c> line ADDS an identity in OpenSSH; it does not imply
+    /// <c>IdentitiesOnly</c> or rule out a password, and a block that wants either says so in
+    /// directives the SSH client reads from the config itself.
+    ///
+    /// <para>
+    /// This is the ONE answer to "how does a host named by the SSH config authenticate", and every
+    /// path that turns a block into a config asks it: <see cref="TransportConfig.Parse(string?)"/>
+    /// of a URI or bare alias, the profile import, and an imported profile's connect. The import
+    /// used to decide on its own that a block naming an <c>IdentityFile</c> was a key-file
+    /// profile, while a parse of the same alias said agent — so the host watch connected the
+    /// imported profile under one policy, the desktop's own connect asked under the other, and
+    /// <c>WorkspaceConnectionManager.AuthPolicyConflict</c> refused the desktop: "already open
+    /// using a key file". The refusal was right; the two producers were wrong to differ.
+    /// </para>
+    /// </summary>
+    public static SshAuthMethod ImpliedAuthMethod => SshAuthMethod.Agent;
+
+    /// <summary><see cref="ImpliedAuthMethod"/> as a profile stores it.</summary>
+    public static string ImpliedAuthMethodProfileValue => "agent";
 }
 
 /// <summary>
@@ -242,6 +265,7 @@ public abstract record TransportConfig
             Port = port,
             PortIsDefaulted = resolved.Port is null,
             Username = resolved.User,
+            AuthMethod = SshHostConfig.ImpliedAuthMethod,
             IdentityFiles = resolved.IdentityFiles
         };
     }
@@ -275,6 +299,8 @@ public abstract record TransportConfig
                 Port = portIsDefault && resolved.Port.HasValue ? resolved.Port.Value : ssh.Port,
                 PortIsDefaulted = portIsDefault && !resolved.Port.HasValue,
                 Username = ssh.Username ?? resolved.User,
+                // A URI carries no auth policy, so the block's is the one there is.
+                AuthMethod = SshHostConfig.ImpliedAuthMethod,
                 IdentityFiles = ssh.IdentityFiles ?? resolved.IdentityFiles
             },
             WorkspaceTransportConfig ws => ws with
@@ -288,6 +314,7 @@ public abstract record TransportConfig
                 Port = portIsDefault && resolved.Port.HasValue ? resolved.Port.Value : ws.Port,
                 PortIsDefaulted = portIsDefault && !resolved.Port.HasValue,
                 Username = ws.Username ?? resolved.User,
+                AuthMethod = SshHostConfig.ImpliedAuthMethod,
                 IdentityFiles = ws.IdentityFiles ?? resolved.IdentityFiles,
                 ProxyJump = ws.ProxyJump ?? resolved.ProxyJump
             },

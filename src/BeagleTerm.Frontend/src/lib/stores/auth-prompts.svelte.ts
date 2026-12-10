@@ -69,13 +69,18 @@ function createAuthPromptStore() {
       on<{ requestId?: string; connectionKey?: string }>('auth:confirm-expired', (payload) => {
         serverReplacePromptStore.expire(payload);
         flushSync();
-        // A dialog that just vanishes is indistinguishable from one the user answered, so say
-        // what happened and how to get the question back.
+        // A dialog that just vanishes is indistinguishable from one the user answered, so the
+        // history says what happened. Only the history: the host is now on an older server, which
+        // the window's header line already shows with Replace (connection:olderServerAttached), so
+        // a toast and a drawer row per expiry repeated the bar's own question — five "Session server
+        // left running" rows for one host. One entry per host, counted when it happens again.
         const notice = serverReplacePromptStore.expiredNotice;
         if (notice) {
-          notificationStore.showToast('Session server left running', notice, 'warning', {
-            demand: 'Outcome',
-            groupKey: 'server-replace-expired'
+          notificationStore.record('Session server left running', notice, {
+            severity: 'warning',
+            demand: 'Ambient',
+            scope: 'host',
+            dedupeKey: `server-replace-expired:${payload?.connectionKey || notice}`
           });
           serverReplacePromptStore.clearExpiredNotice();
         }

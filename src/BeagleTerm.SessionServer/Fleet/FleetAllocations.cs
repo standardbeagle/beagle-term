@@ -12,7 +12,7 @@ namespace BeagleTerm.SessionServer.Fleet;
 /// machines polled, merged into one <c>FleetSnapshot</c> with leases, holds and agent terminals, and
 /// pushed to subscribers as <c>fleet.allocationChanged</c> at most once a second.
 /// </summary>
-internal sealed class FleetAllocations : IDisposable
+internal sealed partial class FleetAllocations : IDisposable
 {
     internal static readonly TimeSpan LocalInterval = TimeSpan.FromSeconds(5);
     internal static readonly TimeSpan RemoteInterval = TimeSpan.FromSeconds(15);
@@ -100,9 +100,40 @@ internal sealed class FleetAllocations : IDisposable
     {
         if (!Aggregates || !FleetOveruse.EnabledByEnvironment || _overuse is not null) return;
         var overuse = new FleetOveruse(new FleetOveruseHost(this, processes, messages, surfaces.Store, bus));
-        Annotate = overuse.Annotate;
+        AddAnnotation(overuse.Annotate);
         _overuseQuestions = surfaces.RegisterDaemonQuestions(FleetOveruse.QuestionIdPrefix, overuse.TryAnswer);
         _overuse = overuse;
+    }
+
+    /// <summary>Adds a snapshot annotation after the ones already set.</summary>
+    internal void AddAnnotation(Func<FleetSnapshotWire, FleetSnapshotWire> annotate)
+    {
+        var before = Annotate;
+        Annotate = before is null ? annotate : s => annotate(before(s));
+    }
+
+    private IDisposable? _provenance;
+
+    /// <summary>Core's provenance, once <see cref="StartProvenance"/> has run: the over-use check traces a run's agent with it.</summary>
+    internal Provenance.ProvenanceRpcHandler? ProvenanceHandler { get; private set; }
+
+    /// <summary>The over-use check, on the aggregating daemon once started (its agents' replies go to it).</summary>
+    internal FleetOveruse? Overuse => _overuse;
+
+    /// <summary>
+    /// Registers the inventory's machines and tman runs with core's provenance (<see cref="FleetProvenanceSource"/>),
+    /// and on the aggregating daemon marks every run with where it came from (<see cref="FleetOrigins"/>).
+    /// </summary>
+    internal void StartProvenance(Provenance.ProvenanceRpcHandler provenance)
+    {
+        if (_provenance is not null) return;
+        _provenance = provenance.RegisterSource(new FleetProvenanceSource(this));
+        ProvenanceHandler = provenance;
+        if (!Aggregates) return;
+        // relayed: the source reads every machine this daemon polls, so a run it cannot find is not the window's to find.
+        var origins = new FleetOrigins(async (machine, id, ct) =>
+            (await provenance.OfAsync(machine, null, id, relayed: true, ct).ConfigureAwait(false)).Answer, MarkDirty, _time);
+        AddAnnotation(origins.Annotate);
     }
 
     /// <summary>A hold changed (queued/admitted/position/ended): the bus event; set by the handler.</summary>
@@ -275,6 +306,7 @@ internal sealed class FleetAllocations : IDisposable
     public void OnProcessGone(string processId)
     {
         _sessions.TryRemove(processId, out _);
+        ForgetSlotToBook(processId);
         foreach (var (k, v) in _wrapped) if (v == processId) _wrapped.TryRemove(k, out _);
         Holds.OnProcessGone(processId);
         MarkDirty();
@@ -528,6 +560,7 @@ internal sealed class FleetAllocations : IDisposable
     public void Dispose()
     {
         _overuseQuestions?.Dispose();
+        _provenance?.Dispose();
         _overuse?.Dispose();
         Runs?.Dispose();
         _push?.Dispose();

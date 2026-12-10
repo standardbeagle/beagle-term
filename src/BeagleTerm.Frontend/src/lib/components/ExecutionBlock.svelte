@@ -66,6 +66,24 @@
      */
     placementControls?: Snippet;
     /**
+     * The × that closes the process this block is the terminal of (a tile's PaneCloseButton), last
+     * on the header. Shown while the terminal runs; an ended tile's Close is the pane's own bar.
+     */
+    closeControl?: Snippet;
+    /**
+     * What is left to do with the process once this block's program has ended — an exited tile's
+     * Resume and Dismiss (EndedTileActions) — last on the header in place of the ×. Nothing to place:
+     * an ended block gets no drag or split.
+     */
+    endedControls?: Snippet;
+    /**
+     * The block's whole header is its process's handle (a terminal tile's): a press that moves past
+     * the drag slop picks the tile up (process-drag.svelte.ts) — onto another pane, the dock or a
+     * desktop — the way a Visual Studio tool window is dragged by its title bar. A press on a
+     * control in the header stays that control's; a click stays a click.
+     */
+    onHeaderDrag?: (e: PointerEvent, header: HTMLElement) => void;
+    /**
      * The block is the live terminal of a pane in a desktop's pane layout: it fills the pane edge to
      * edge, as a full-screen block fills the terminal area, with no Fullscreen toggle of its own.
      */
@@ -75,7 +93,7 @@
   let {
     execution, isFullscreen, refreshToken = 0,
     onToggleFullscreen, onPtyFocus, onPtyBlur,
-    onPtySessionCreated, onPtySessionExited, liveSessionId, onStop, onDock, placementControls, fillsPane = false, hiddenAttention = 0
+    onPtySessionCreated, onPtySessionExited, liveSessionId, onStop, onDock, placementControls, closeControl, endedControls, onHeaderDrag, fillsPane = false, hiddenAttention = 0
   }: Props = $props();
 
   // Drawn full size: the user's Fullscreen, or a pane the block fills.
@@ -180,10 +198,13 @@
     (Alt+Up from the input, then arrows) and acts on the controls inside the focused one.
     data-live marks a block still doing something, so `n` / `p` can jump between those.
   -->
-  <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+  <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
   <div
     class="command-header"
+    class:pane-reveal-host={!!placementControls}
+    class:draggable={!!onHeaderDrag}
     class:has-content={hasContent}
+    onpointerdown={onHeaderDrag ? (e) => onHeaderDrag(e, e.currentTarget as HTMLElement) : undefined}
     tabindex="0"
     role="group"
     aria-label={`Command: ${execution.command}`}
@@ -240,7 +261,9 @@
         <span class="badge exit-code">✗ {execution.exitCode}</span>
       {/if}
     {:else if execution.endTime}
-      <span class="badge exit-unknown">&#x2014;</span>
+      <!-- Ended with no status to report (one the daemon could not learn — a terminal adopted in a
+           live upgrade — or a block ended for it): no verdict, never a ✗. -->
+      <span class="badge exit-unknown" data-testid="exit-unknown" title="Ended — its exit status is not known">ended</span>
     {/if}
     {#if execution.recovered}
       <!--
@@ -354,6 +377,11 @@
           </button>
         {/if}
       {/if}
+      {#if hasPty && closeControl && !execution.endTime}
+        {@render closeControl()}
+      {:else if hasPty && endedControls && execution.endTime}
+        {@render endedControls()}
+      {/if}
     </div>
   </div>
 
@@ -460,6 +488,14 @@
 
   .content.collapsed {
     display: none;
+  }
+
+  /* A tile's header is its handle (onHeaderDrag): grabbed anywhere but its controls. */
+  .command-header.draggable {
+    cursor: grab;
+    -webkit-user-select: none;
+    user-select: none;
+    touch-action: none;
   }
 
   .command-header {

@@ -90,8 +90,13 @@ public class RemoteDeployScriptQuotingTests
         var into = swap.IndexOf("mv \"$_ST\" \"$_D\"", StringComparison.Ordinal);
         var restore = swap.IndexOf("mv \"$_BK\" \"$_D\"", StringComparison.Ordinal);
         Assert.True(check >= 0 && check < kill && kill < aside && aside < into && into < restore, swap);
-        // Logs (and the rotated backup) move across to the new install.
-        Assert.Contains("-name '*.log' -o -name '*.log.1'", swap);
+        // Logs (and the rotated backup) move across to the new install, at the swap: before anything
+        // (a live upgrade's new daemon) can have opened a log there, never after.
+        var logs = swap.IndexOf(StagedDeploy.MoveLogsScript("$_BK", "$_D"), StringComparison.Ordinal);
+        Assert.True(logs > into, swap);
+        var live = StagedDeploy.SwapScript(RemoteHostLayout.For(null), "tok", useFd: false, tarWord: null, liveUpgrade: "upgrade-cmd");
+        Assert.True(live.IndexOf(StagedDeploy.MoveLogsScript("$_BK", "$_D"), StringComparison.Ordinal)
+            < live.IndexOf("upgrade-cmd", StringComparison.Ordinal), live);
     }
 
     [Fact]

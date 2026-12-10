@@ -259,11 +259,11 @@ public static class UserShellEnvironment
 
         /// <summary>Installs a report as if the shell had made it. Test seam.</summary>
         internal void Set(IReadOnlyDictionary<string, string> variables,
-            IReadOnlyDictionary<string, string>? aliases = null)
+            IReadOnlyDictionary<string, string>? aliases = null, string shell = "test-shell")
         {
             lock (_gate)
             {
-                _snapshot = new Snapshot(variables, "test-shell", TimeSpan.Zero, aliases);
+                _snapshot = new Snapshot(variables, shell, TimeSpan.Zero, aliases);
                 _failedAt = null;
                 _lastFailure = null;
             }
@@ -534,6 +534,22 @@ public static class UserShellEnvironment
 
     /// <summary>Replaces the shared prober with a fresh one. Test seam.</summary>
     internal static void ResetForTest() => Shared = new Prober();
+
+    /// <summary>
+    /// For a runspace host (docs/design/live-upgrade.md §11.5): this process takes its daemon's answer
+    /// and never runs the probe itself. The daemon waited for its own probe before starting the host,
+    /// applied the PATH to its environment (which the host inherited) and passes the snapshot along,
+    /// so a session's aliases are the same in a host as in the daemon. Null (the daemon had no answer,
+    /// or the platform asks no shell) makes every probe a no-op: a host that probed on its own would
+    /// spend up to 10s of its first session on a question its daemon already gave up on.
+    /// </summary>
+    public static void Inherit(Snapshot? snapshot)
+    {
+        var prober = new Prober(_ => new ProbeResult(null, "a runspace host never asks the shell; its daemon does"),
+            applicable: snapshot is not null);
+        if (snapshot is not null) prober.Set(snapshot.Variables, snapshot.Aliases, snapshot.Shell);
+        Shared = prober;
+    }
 
     /// <summary>Installs a report in the shared prober as if the shell had made it. Test seam.</summary>
     internal static void SetForTest(IReadOnlyDictionary<string, string> variables,

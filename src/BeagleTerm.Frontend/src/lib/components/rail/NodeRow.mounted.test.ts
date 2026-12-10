@@ -93,6 +93,43 @@ describe('NodeRow identity', () => {
     expect(row().querySelector('[data-testid="rail-lead"]')?.getAttribute('title')).toBe(node.title);
   });
 
+  it('an agent launched by an alias (`cdsp -c` runs claude) leads with its project, not the line typed', async () => {
+    // The live case: the row's command is what ran, `claude`; its name is the typed alias line.
+    h.activity.set('d2', { state: 'working', agent: 'claude', title: 'Dallas Opera run-fast stage setup' });
+    for (const nameSource of [undefined, 'auto'] as const) {
+      render({ process: { ...claude, name: 'cdsp -c', command: 'claude', ...(nameSource ? { nameSource } : {}) },
+        node: { ...node, title: 'cdsp -c', detail: 'claude' } });
+      await settle();
+      expect(row().querySelector('[data-testid="rail-lead"]')?.textContent).toBe('alpha-proj');
+      expect(row().textContent).toContain('feat/alpha · Dallas Opera run-fast stage setup');
+      unmount(mounted!);
+      mounted = null;
+      host?.remove();
+    }
+  });
+
+  it('an alias-launched agent the user renamed keeps the name they chose', async () => {
+    h.activity.set('d2', { state: 'working', agent: 'claude' });
+    render({ process: { ...claude, name: 'opera', command: 'claude', nameSource: 'user' },
+      node: { ...node, title: 'opera' } });
+    await settle();
+    expect(row().querySelector('[data-testid="rail-lead"]')?.textContent).toBe('opera');
+  });
+
+  it('an inline terminal (no process of its own) is named by the daemon\'s project, its command below', async () => {
+    h.activity.set('d9', { state: 'idle', agent: 'claude', project: { key: 'k', name: 'track' } });
+    const inline = {
+      kind: 'terminal', key: 'terminal:x', desktopId: 'd1', hostKey: 'local', hostLabel: null,
+      title: 'claude --continue', status: 'quiet', facts: {}, project: { repoPath: null },
+      activate: { to: 'process', desktopId: 'd1', processId: 'ps' },
+      executionId: 'e1', ownerProcessId: 'ps', pty: true, activityId: 'd9'
+    } as unknown as RailNode;
+    render({ node: inline, process: undefined, processId: undefined, processType: undefined });
+    await settle();
+    expect(host!.textContent).toContain('track');
+    expect(host!.textContent).toContain('claude --continue');
+  });
+
   it('leaves a row with no agent as it was: its glyph, its name and its command', async () => {
     const shell = { ...claude, name: 'build-watch', command: 'npm', startRepo: undefined, startCwd: undefined };
     render({ process: shell, node: { ...node, title: 'build-watch', detail: 'npm' } });

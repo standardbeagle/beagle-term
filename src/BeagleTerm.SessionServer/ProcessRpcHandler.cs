@@ -768,6 +768,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         var m = managed.Model;
         var outcome = OutcomeOf?.Invoke(m.Id);
         var project = projects is null ? null : ProjectOfRow(managed, projects);
+        var surface = managed.CurrentSurface();
         return new
         {
             processId = m.Id,
@@ -794,7 +795,14 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             // would describe it: the agent CLI it runs, its title, and its unread ended turn. Without them a client
             // knew only working and waiting terminals until each next changed (an idle agent looked like a shell).
             agent = managed.DetectedAgent,
-            title = managed.CurrentSurface().Title,
+            title = surface.Title,
+            // The rest of what the push carries about the program's own words (status line, progress, OSC 1337
+            // user variables): a page that reloaded, or missed the one push, fills its row from this listing and
+            // would otherwise show them only after the terminal next changed state.
+            status = surface.Status,
+            progress = surface.Progress,
+            progressState = surface.ProgressState,
+            userVars = surface.UserVars,
             outcome = outcome is null ? null : new
             {
                 at = new DateTimeOffset(DateTime.SpecifyKind(outcome.At, DateTimeKind.Utc)).ToUnixTimeMilliseconds(),
@@ -1932,13 +1940,18 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
 
     internal void OnProcessExited(string sessionManagerId, string processId, int exitCode)
     {
-        ServerLog.Log($"process.exited: processId={processId} exitCode={exitCode}");
+        _processIndex.TryGetValue(processId, out var exiting);
+        // A placeholder code (-1 from a terminal adopted in a live upgrade) is said to be one, never
+        // passed off as the program's: the window then says "ended", not "failed with -1".
+        var exitCodeKnown = exiting?.ExitCodeKnown ?? true;
+        ServerLog.Log($"process.exited: processId={processId} exitCode={exitCode}{(exitCodeKnown ? "" : " (unknown)")}");
         _feeders.TryRemove(processId, out _);
+        try { ExitObserved?.Invoke(processId, exitCode); }
+        catch (Exception ex) { ServerLog.Log($"process.exited: {processId} exit observer failed: {ex.GetType().Name}"); }
 
         // Record the outcome BEFORE the index entry goes: the screen tail is read from the process,
         // and once it is unresolvable there is nothing left to read it from. A pipes process has no
         // screen, so its tail is null (its stream is the transcript, served by process.transcript).
-        _processIndex.TryGetValue(processId, out var exiting);
         // Named before RetireExited forgets its pane.
         var subject = exiting is not null ? EventSubjectOf(exiting) : new Events.EventSubject(processId, null, sessionManagerId);
         var endedWithParent = RetireExited(processId, exiting, exitCode, readTail: true);
@@ -1957,7 +1970,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         {
             processId,
             sessionManagerId,
-            exitCode
+            exitCode,
+            exitCodeKnown
         });
 
         // Notify only the owning client; never fan out to every connection.

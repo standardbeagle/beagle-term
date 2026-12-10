@@ -17,7 +17,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { closeAllSessions, textarea, tabs, addDesktop } from '../fixtures';
+import { closeAllSessions, textarea, tabs, addDesktop, statusMenu } from '../fixtures';
 
 const active = '.desktop-content:not(.hidden)';
 const dock = (page: Page) => page.locator('aside.dock-sidebar');
@@ -25,8 +25,14 @@ const slot = (page: Page, id: string) => page.locator(`${active} [data-testid="b
 const pane = (page: Page, id: string) => page.locator(`${active} [data-testid="layout-pane"][data-process-id="${id}"]`);
 const card = (page: Page, id: string) => dock(page).locator(`[data-testid="dock-card"][data-process-id="${id}"]`);
 
+/** A placement under the panel header's ⋯ menu (PaneControls): the first item with `testId`. */
+async function paneMenu(page: Page, id: string, testId: string): Promise<void> {
+  await slot(page, id).getByTestId('pane-more').click();
+  await page.locator(`[data-testid="pane-menu"] [data-testid="${testId}"]`).first().click();
+}
+
 async function openDock(page: Page): Promise<void> {
-  if (!(await dock(page).isVisible())) await page.locator('.status-btn.dock-toggle').click();
+  if (!(await dock(page).isVisible())) await statusMenu(page, 'dock');
   await expect(dock(page)).toBeVisible({ timeout: 5_000 });
 }
 
@@ -121,7 +127,7 @@ test.describe('a browser panel is placed like a terminal tile', () => {
       await mark(page, id);
 
       // ---- a modal over the desktop: the pane holds its place; Escape takes it back -----------
-      await slot(page, id).getByTestId('pane-modal').click();
+      await paneMenu(page, id, 'pane-modal');
       await expect(page.locator(`${active} [data-testid="browser-modal"]`)).toBeVisible();
       await expect(slot(page, id)).toHaveAttribute('data-placement', 'modal');
       await expect(page.locator(`${active} [data-testid="browser-modal-placeholder"]`)).toBeVisible();
@@ -130,14 +136,14 @@ test.describe('a browser panel is placed like a terminal tile', () => {
       expect(await markOf(page, id)).toBe(1);
 
       // ---- split off: a tab of its own, in front --------------------------------------------
-      await slot(page, id).getByTestId('pane-split').click();
+      await paneMenu(page, id, 'pane-split');
       await expect(page.locator(`${active} [data-testid="split-panes"]`)).toHaveCount(0);
       await expect(slot(page, id)).toHaveAttribute('data-placement', 'pane');
-      await slot(page, id).getByTestId('pane-split').click();
+      await paneMenu(page, id, 'pane-split');
       await expect(pane(page, id)).toBeVisible({ timeout: 10_000 });
 
       // ---- moves to the other desktop, and stays there across a reload -------------------------
-      await slot(page, id).getByTestId('pane-move').selectOption({ index: 1 });
+      await paneMenu(page, id, 'pane-move-to');
       await expect(slot(page, id)).toHaveCount(0, { timeout: 10_000 });
       await tabs(page).nth(otherTab).click();
       await expect(tabs(page).nth(otherTab)).toHaveClass(/active/, { timeout: 10_000 });
@@ -153,6 +159,67 @@ test.describe('a browser panel is placed like a terminal tile', () => {
       await tabs(page).nth(otherTab).click();
       await slot(page, id).getByRole('button', { name: 'Close panel' }).click();
       await expect(slot(page, id)).toHaveCount(0);
+    } finally {
+      await closeAllSessions().catch(() => {});
+    }
+  });
+  test('a page beside terminals is a real pane, and its ✕ removes only it: the rest keep their places', async ({ page }) => {
+    const url = `http://127.0.0.1:${port}/`;
+    const panes = page.locator(`${active} [data-testid="split-panes"]`);
+    try {
+      await closeAllSessions();
+      await page.goto('/?auto-session');
+      await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
+      const mainTab = (await tabs(page).count()) - 1;
+      await addDesktop(page);
+      await tabs(page).nth(mainTab).click();
+      await expect(tabs(page).nth(mainTab)).toHaveClass(/active/, { timeout: 10_000 });
+
+      // ---- beside the shell it is a live pane with its page, never a 200px strip of its address --
+      const a = await openPanel(page, url);
+      await expect(pane(page, a)).toBeVisible({ timeout: 30_000 });
+      await expect(pane(page, a)).toHaveAttribute('data-pane-mode', 'live', { timeout: 10_000 });
+      await expect(slot(page, a)).toHaveAttribute('data-placement', 'pane');
+      // Its box animates to its size; a strip was 200px.
+      await expect.poll(async () => (await pane(page, a).boundingBox())!.width, { timeout: 5_000 }).toBeGreaterThan(300);
+
+      // ---- three pages, the shell put away in the dock: what the user had ---------------------
+      const b = await openPanel(page, url);
+      const c = await openPanel(page, url);
+      await expect(panes).toHaveAttribute('data-pane-count', '4', { timeout: 30_000 });
+      await page.evaluate(async () => {
+        const ds = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as {
+          desktopStore: {
+            activeDesktop: { id: string; processes: Array<{ id: string; type: string }> } | null;
+            dockProcess(desktopId: string, processId: string): void;
+          };
+        };
+        const d = ds.desktopStore.activeDesktop!;
+        const shell = d.processes.find((p) => p.type === 'powershell')!;
+        ds.desktopStore.dockProcess(d.id, shell.id);
+      });
+      await expect(panes).toHaveAttribute('data-pane-count', '3', { timeout: 10_000 });
+      // The last page is the focused one when its ✕ is pressed.
+      await pane(page, c).getByTestId('pane-title').click();
+      await expect(pane(page, c).locator('.pane')).toHaveClass(/focused/, { timeout: 5_000 });
+
+      const order = async () => (await Promise.all([a, b].map(async (id) => ({ id, x: (await pane(page, id).boundingBox())!.x }))))
+        .sort((p, q) => p.x - q.x).map((p) => p.id);
+      const before = await order();
+      const sidebar = await page.locator('nav.sidebar').first().boundingBox();
+      const dockBefore = await dock(page).boundingBox();
+
+      await slot(page, c).getByRole('button', { name: 'Close panel' }).click();
+      await expect(slot(page, c)).toHaveCount(0, { timeout: 10_000 });
+
+      // Only that pane went: the other two are still a layout, in the same order, and nothing
+      // else on screen moved. The front used to go to the docked shell, which hid the layout.
+      await expect(panes).toHaveAttribute('data-pane-count', '2', { timeout: 10_000 });
+      await expect(pane(page, a)).toBeVisible();
+      await expect(pane(page, b)).toBeVisible();
+      expect(await order()).toEqual(before);
+      expect(await page.locator('nav.sidebar').first().boundingBox()).toEqual(sidebar);
+      expect(await dock(page).boundingBox()).toEqual(dockBefore);
     } finally {
       await closeAllSessions().catch(() => {});
     }

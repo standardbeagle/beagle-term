@@ -337,6 +337,65 @@ describe('processes are managed from their rows (no process taskbar)', () => {
   });
 });
 
+/**
+ * An exited terminal tile's row: it reads as exited, and it carries the tile's own Dismiss and
+ * Resume (EndedTileActions) — a dead tile used to sit in the rail with nothing to do about it.
+ */
+describe('an exited tile\'s row', () => {
+  const RESUME_ID = '19498993-bda9-47f9-9b6b-f9fba940e230';
+
+  async function renderWithExitedTile() {
+    desktopStore.createPtyProcess('dA', 'claude', ['--resume', RESUME_ID], 'sm-tile', { cwd: '/work/kadence-child' }, 'pT', 'pT');
+    const block = desktopStore.executionsForDesktop('dA').find((e) => e.outputs.some((o) => o.type === 'pty'))!;
+    desktopStore.registerInlineSpawn(block.id, 'corr-pT');
+    emit('process:spawned', { correlationId: 'corr-pT', processId: 'process:pT', pid: 1, sessionManagerId: 'sm-tile' });
+    emit('process:exited', { processId: 'process:pT', exitCode: -1 });
+    flushSync();
+    expect(desktopStore.desktops[0].processes.find((p) => p.id === 'pT')?.state).toBe('exited');
+    await render();
+    railStore.setExpanded('dA', true);
+    await settle();
+  }
+
+  const tileRow = () => host!.querySelector<HTMLElement>('[data-testid="process-row"][data-process-id="pT"]');
+
+  it('says exited and dismisses the tile without stopping anything', async () => {
+    await renderWithExitedTile();
+    expect(tileRow()).not.toBeNull();
+    expect(tileRow()!.dataset.status).toBe('exited');
+    expect(tileRow()!.textContent).toContain('exited');
+    expect(host!.querySelector('[data-testid="process-row"][data-process-id="pA1"] [data-testid="ended-tile-actions"]')).toBeNull();
+    mockSend.mockClear();
+
+    tileRow()!.querySelector<HTMLButtonElement>('[data-testid="ended-tile-dismiss"]')!.click();
+    await settle();
+
+    expect(desktopStore.desktops[0].processes.map((p) => p.id)).toEqual(['pA1', 'pA2']);
+    expect(tileRow()).toBeNull();
+    expect(sent('desktop:removeProcess')).toEqual([expect.objectContaining({ processId: 'pT' })]);
+    expect(sent('process:kill')).toEqual([]);
+  });
+
+  it('resumes the conversation in the same tile, which then offers neither', async () => {
+    await renderWithExitedTile();
+    const resume = tileRow()!.querySelector<HTMLButtonElement>('[data-testid="ended-tile-resume"]')!;
+    expect(resume.title).toContain(`claude --resume ${RESUME_ID}`);
+    expect(resume.title).toContain('/work/kadence-child');
+
+    resume.click();
+    await settle();
+
+    const tile = desktopStore.desktops[0].processes.find((p) => p.id === 'pT')!;
+    expect(tile.state).toBe('running');
+    expect(desktopStore.desktops[0].foregroundProcessId).toBe('pT');
+    const ptys = desktopStore.executionsForDesktop('dA').flatMap((e) => e.outputs).filter((o) => o.type === 'pty');
+    expect(ptys).toHaveLength(2);
+    const pty = ptys[1];
+    expect(pty).toEqual(expect.objectContaining({ command: 'claude', args: ['--resume', RESUME_ID], cwd: '/work/kadence-child' }));
+    expect(tileRow()!.querySelector('[data-testid="ended-tile-actions"]')).toBeNull();
+  });
+});
+
 describe('dragging in the tree (the SortableList gesture, utils/pointer-drag.ts)', () => {
   const procRow = (id: string) => host!.querySelector<HTMLElement>(`[data-testid="process-row"][data-process-id="${id}"]`)!;
   const block = (id: string) => host!.querySelector<HTMLElement>(`[data-desktop-block="${id}"]`)!;

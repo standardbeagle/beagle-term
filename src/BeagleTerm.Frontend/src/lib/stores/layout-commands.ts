@@ -30,6 +30,7 @@ export type LayoutCommand =
   | 'desktop:updateProcess'
   | 'desktop:recordAttachment'
   | 'desktop:setPlacement'
+  | 'desktop:setDockColumns'
   | 'desktop:moveProcess';
 
 /** Origin ids of this window's own recent writes, oldest first. Bounded: an echo arrives in ms. */

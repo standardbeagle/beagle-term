@@ -34,4 +34,11 @@ public sealed class XrayTapCommand : PSCmdlet
         _recorder?.Record(Stage, InputObject);
         WriteObject(InputObject, enumerateCollection: false);
     }
+
+    /// <summary>
+    /// Runs only once the stage before has emitted everything; a stage a later one stopped early
+    /// (<c>Select-Object -First</c>) never gets its end, and neither does this. That difference is how the X-ray
+    /// tells "cut off by the stop" from "dropped".
+    /// </summary>
+    protected override void EndProcessing() => _recorder?.Completed(Stage);
 }

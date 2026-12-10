@@ -1,6 +1,6 @@
 ---
 name: beagleterm-window
-description: Open, read and close what the BeagleTerm window shows beside your terminal - editor overlays (open a file at a line, read or replace its buffer, save), file viewers, git widget panels, agent chat overlays, the dock drawer, and a screenshot of the window itself - from any host's terminal with beaglectl editor|viewer|panel|chat|overlay|dock|screenshot or the `ui` MCP tool. Use when you want the user to see a file, a diff or git state in the window, need to read or change what they have open in an editor, want to tidy what is open over a desktop, or need to SEE the window to diagnose a UI problem.
+description: Open, read and close what the BeagleTerm window shows beside your terminal - editor overlays (open a file at a line, read or replace its buffer, save), file viewers, git widget panels, agent chat overlays, the dock (its preview and compact columns), and a screenshot of the window itself - from any host's terminal with beaglectl editor|viewer|panel|chat|overlay|dock|screenshot or the `ui` MCP tool. Use when you want the user to see a file, a diff or git state in the window, need to read or change what they have open in an editor, want to tidy what is open over a desktop, or need to SEE the window to diagnose a UI problem.
 ---
 
 # Editors, viewers, panels, chats and the dock
@@ -78,10 +78,16 @@ Git views and other widget panels, bound to a repository on this host:
     beaglectl chat close <id>
     beaglectl overlay list                      # everything open over a desktop: editor, viewer, panel, chat, browser, dock
     beaglectl overlay focus <id>                # bring one forward
-    beaglectl dock list                         # docked terminals and whether the drawer shows
+    beaglectl dock list                         # docked terminals, their columns, and whether the dock shows
+    beaglectl dock move <process> compact       # into a dock column: id, 1-based position, or type
     beaglectl dock show | hide
 
-To move a terminal into or out of the dock use `beaglectl desktop dock|undock` (beagleterm-desktops).
+The dock sits beside the desktop's tiles as columns. A `preview` column shows each terminal's live
+screen, scaled to the column; a `compact` column shows a small icon with the terminal's state ring,
+status mark and badges (questions, messages, CPU/memory, `activity_report` badges). Move what needs
+watching to a preview column and what can wait to a compact one. The user adds, removes and retypes
+columns. To move a terminal into or out of the dock use `beaglectl desktop dock|undock`
+(beagleterm-desktops); `desktop dock --column` and `dock move` both pick its column.
 Browser panels have their own verbs: `beaglectl browser …` (beagleterm-browser).
 
 ## Screenshot of the window

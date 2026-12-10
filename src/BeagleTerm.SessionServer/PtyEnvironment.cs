@@ -31,7 +31,8 @@ internal static class PtyEnvironment
         string? toolDir = null,
         Secrets.SecretLeaseCache? secrets = null,
         bool autoSecrets = true,
-        IEnvironmentRefresh? refresh = null)
+        IEnvironmentRefresh? refresh = null,
+        string? claudeTui = null)
     {
         var env = new Dictionary<string, string>();
         foreach (System.Collections.DictionaryEntry entry in parent ?? Environment.GetEnvironmentVariables())
@@ -114,6 +115,7 @@ internal static class PtyEnvironment
         SetBrowser(env, overlay, toolDir ?? ServerImage.ToolDirectory, posix: !OperatingSystem.IsWindows());
         SetDaemonSocket(env, DaemonSocketPath);
         AgentPluginEnvironment.Apply(env, overlay, toolDir ?? ServerImage.ToolDirectory);
+        ClaudeRendererEnvironment.Apply(env, overlay, claudeTui);
 
         return env;
     }

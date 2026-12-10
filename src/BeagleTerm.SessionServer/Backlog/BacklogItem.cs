@@ -1,0 +1,148 @@
+using System.Text.Json.Serialization;
+
+namespace BeagleTerm.SessionServer.Backlog;
+
+/// <summary>
+/// Where an item came from: <c>beaglectl</c>, <c>mcp</c>, <c>window</c>, or a source adapter's kind (<c>worktrack</c>, …).
+/// <paramref name="SourceId"/> is the configured source (<see cref="BacklogSourceConfig"/>) that imported it; only such an
+/// item is claimed in that source before it starts (DESIGN.md §8). A client's <c>source</c> never carries one.
+/// </summary>
+internal sealed record BacklogSource(string Kind, string? Ref, string? Url, string? SourceId = null);
+
+/// <summary>
+/// The lease an item holds in its source while it runs (DESIGN.md §8): taken just before its terminal starts, renewed
+/// while it runs, completed or released when it ends.
+/// </summary>
+/// <param name="Holder">The holder name the lease was claimed under (<c>beagleterm@host/bl_…</c>).</param>
+/// <param name="Grant">The source's own handle on the lease, when it has one the agent can act under; never on the wire.</param>
+/// <param name="State"><c>held</c>, <c>lost</c>, <c>completed</c> or <c>released</c>.</param>
+/// <param name="Note">What became of it, or why it was lost (<c>done</c>, <c>review: …</c>).</param>
+internal sealed record BacklogLease(string Holder, string? Grant, DateTime? ExpiresAt, int RenewEverySeconds, DateTime ClaimedAt,
+    DateTime? RenewedAt, string State, string? Note = null)
+{
+    public const string Held = "held";
+    public const string Lost = "lost";
+    public const string Completed = "completed";
+    public const string Released = "released";
+
+    [JsonIgnore]
+    public bool IsHeld => State == Held;
+}
+
+/// <summary>What the item expects to cost while it runs; a capacity provider may read it, the core never does.</summary>
+internal sealed record BacklogEstimate(double? Cores, long? MemMb);
+
+/// <summary>
+/// One queued agent session (docs/design/backlog/DESIGN.md §2): a prompt that, once admitted, starts a fresh
+/// <c>claude</c> or <c>agy</c> terminal in a project on this host. Immutable; the store swaps whole records.
+/// </summary>
+internal sealed record BacklogItem
+{
+    public required string Id { get; init; }
+    public required string Project { get; init; }
+    public required string ProjectName { get; init; }
+    public required string Agent { get; init; }
+    public required string Prompt { get; init; }
+    public required string Title { get; init; }
+    public string? Cwd { get; init; }
+    public string Priority { get; init; } = BacklogPriority.Normal;
+    public double Rank { get; init; }
+    public BacklogEstimate? Estimate { get; init; }
+    public string? Desktop { get; init; }
+    public BacklogSource? Source { get; init; }
+    public string State { get; init; } = BacklogStates.Queued;
+    public string? Reason { get; init; }
+    public string? ProcessId { get; init; }
+    /// <summary>The daemon that started it: a different one finding it "running" knows the terminal went with that daemon.</summary>
+    public string? DaemonInstanceId { get; init; }
+    public int Attempts { get; init; }
+    /// <summary>A re-queued failed start is not tried again before this.</summary>
+    public DateTime? NotBefore { get; init; }
+    public DateTime CreatedAt { get; init; }
+    public DateTime? StartedAt { get; init; }
+    public DateTime? EndedAt { get; init; }
+    public int? ExitCode { get; init; }
+    /// <summary>The checkout the item was placed against (its cwd, else the project's root on this host), once started.</summary>
+    public string? Checkout { get; init; }
+    /// <summary>Where its terminal ran: the checkout, or its worktree.</summary>
+    public string? RanIn { get; init; }
+    /// <summary>The worktree it was given because another item held the checkout; null when it ran in the checkout.</summary>
+    public BacklogWorktree? Worktree { get; init; }
+    /// <summary>The worktree's state: <c>active</c>, <c>removed</c>, or <c>kept: …</c> (it holds work).</summary>
+    public string? WorktreeState { get; init; }
+    /// <summary>Its lease in the source that imported it, from just before its start; null for an item of no adapter.</summary>
+    public BacklogLease? Lease { get; init; }
+
+    /// <summary>The configured source that imported it, when one did.</summary>
+    [JsonIgnore]
+    public string? SourceId => Source?.SourceId;
+
+    /// <summary>Whether this (active) item is working in its checkout itself, so another item there needs a worktree.</summary>
+    public bool HoldsCheckout => IsActive && Worktree is null && Checkout is not null;
+
+    public bool IsActive => State is BacklogStates.Starting or BacklogStates.Running;
+}
+
+internal static class BacklogStates
+{
+    public const string Queued = "queued";
+    public const string Starting = "starting";
+    public const string Running = "running";
+    public const string Finished = "finished";
+    public const string Failed = "failed";
+}
+
+internal static class BacklogPriority
+{
+    public const string Urgent = "urgent";
+    public const string High = "high";
+    public const string Normal = "normal";
+    public const string Low = "low";
+
+    public static readonly IReadOnlyList<string> All = [Urgent, High, Normal, Low];
+
+    /// <summary>Higher runs first.</summary>
+    public static int Weight(string priority) => priority switch
+    {
+        Urgent => 3,
+        High => 2,
+        Normal => 1,
+        _ => 0,
+    };
+
+    public static bool IsValid(string? p) => p is not null && All.Contains(p);
+}
+
+/// <summary>The agent CLIs a backlog item may start, and the argv each is started with.</summary>
+internal static class BacklogAgents
+{
+    public const string Claude = "claude";
+    public const string Agy = "agy";
+
+    public static readonly IReadOnlyList<string> All = [Claude, Agy];
+
+    public static bool IsValid(string? a) => a is not null && All.Contains(a);
+
+    /// <summary>
+    /// The program and arguments, each CLI's way of opening an INTERACTIVE session with a first prompt, so the started
+    /// terminal is an ordinary agent session the user can answer and continue: <c>claude "&lt;prompt&gt;"</c> (a positional
+    /// prompt), <c>agy -i "&lt;prompt&gt;"</c> (<c>--prompt-interactive</c>; agy's <c>-p</c> is non-interactive print mode).
+    /// </summary>
+    public static (string Command, string[] Args) Argv(string agent, string prompt) => agent switch
+    {
+        Agy => (Agy, ["-i", prompt]),
+        _ => (Claude, [prompt]),
+    };
+}
+
+/// <summary>Why a queued item has not started, as the item's <c>waitingFor</c> says it.</summary>
+internal static class BacklogWaits
+{
+    public const string Paused = "paused";
+    public const string ProjectPaused = "project-paused";
+    public const string Capacity = "capacity";
+    public const string RunningCap = "running-cap";
+    public const string NoSession = "no-session";
+    public const string RetryLater = "retry-later";
+    public const string Behind = "behind";
+}

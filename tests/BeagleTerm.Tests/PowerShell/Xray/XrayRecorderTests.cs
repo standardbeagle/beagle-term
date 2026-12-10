@@ -35,6 +35,7 @@ public class XrayRecorderTests
         foreach (var i in items) rec.Record(0, i);
         rec.Record(1, items[1]);
         rec.Record(1, items[3]);
+        rec.Completed(0);
 
         var report = rec.Build(["Get-Thing", "Where …"], [true, true]);
 
@@ -55,6 +56,7 @@ public class XrayRecorderTests
         var items = Items(3);
         foreach (var i in items) rec.Record(0, i);
         foreach (var i in items.Reverse()) rec.Record(1, i); // Sort: same objects, other order
+        rec.Completed(0);
 
         var stage = rec.Build(["a", "b"], [true, true]).Stages[0];
 
@@ -68,12 +70,110 @@ public class XrayRecorderTests
         var rec = new XrayRecorder(2, Row);
         foreach (var i in Items(3)) rec.Record(0, i);
         rec.Record(1, new PSObject("i0")); // Select Name / ForEach-Object: a new object
+        rec.Completed(0);
 
         var stage = rec.Build(["a", "b"], [true, true]).Stages[0];
 
         Assert.Equal("transformed", stage.NextStage);
         Assert.Null(stage.Dropped);
         Assert.Empty(stage.DroppedSampleIds);
+    }
+
+    [Fact]
+    public void A_filter_that_ran_to_its_end_names_no_stopper()
+    {
+        var rec = new XrayRecorder(3, Row);
+        var items = Items(3);
+        foreach (var i in items) rec.Record(0, i);
+        rec.Completed(0);
+        rec.Record(1, items[0]);
+        rec.Record(1, items[2]);
+        rec.Completed(1);
+        rec.Record(2, items[0]);
+        rec.Record(2, items[2]);
+
+        var report = rec.Build(["a", "b", "c"], [true, true, true]);
+
+        Assert.Equal("filtered", report.Stages[0].NextStage);
+        Assert.Equal(1, report.Stages[0].Dropped); // the LAST object, dropped by a filter that finished, is a drop
+        Assert.All(report.Stages, s => Assert.Null(s.StoppedBy));
+    }
+
+    [Fact]
+    public void Select_First_after_Sort_is_reported_as_a_stop_never_as_Sort_dropping_what_it_had_not_emitted_yet()
+    {
+        // Get-ChildItem | Sort-Object | Select-Object -First 2: Get-ChildItem ends, Sort reads all three and starts
+        // emitting, Select takes two and stops the pipeline. Sort's tap never reaches its end.
+        var rec = new XrayRecorder(3, Row);
+        var items = Items(3);
+        foreach (var i in items) rec.Record(0, i);
+        rec.Completed(0);
+        rec.Record(1, items[2]);
+        rec.Record(1, items[0]);
+        rec.Record(2, items[2]);
+        rec.Record(2, items[0]);
+
+        var report = rec.Build(["gci", "sort", "select -first 2"], [true, true, true]);
+        var (source, sort, select) = (report.Stages[0], report.Stages[1], report.Stages[2]);
+
+        // items[1] reached Sort and was cut off by the stop: not a drop, and nothing can say otherwise.
+        Assert.Equal("stopped", source.NextStage);
+        Assert.Null(source.Dropped);
+        Assert.Empty(source.DroppedSampleIds);
+        Assert.Null(source.StoppedBy); // it ran to its end
+        Assert.Equal("stopped", sort.NextStage);
+        Assert.Equal(0, sort.Dropped);
+        Assert.Equal(2, sort.StoppedBy);
+        Assert.Equal("final", select.NextStage);
+        Assert.Null(select.StoppedBy);
+    }
+
+    [Fact]
+    public void A_stop_mid_stream_keeps_real_drops_and_forgives_only_the_object_in_flight()
+    {
+        // 1..N | Where-Object { odd } | Select-Object -Skip 1 -First 1: Where drops the evens as they come; Select
+        // skips the first odd, takes the second and stops while Where hands it on. Neither tap reaches its end.
+        var rec = new XrayRecorder(3, Row);
+        var items = Items(5);
+        rec.Record(0, items[0]); rec.Record(1, items[0]);
+        rec.Record(0, items[1]);
+        rec.Record(0, items[2]); rec.Record(1, items[2]); rec.Record(2, items[2]);
+
+        var report = rec.Build(["src", "where", "select -skip 1 -first 1"], [true, true, true]);
+
+        Assert.Equal("filtered", report.Stages[0].NextStage);
+        Assert.Equal(1, report.Stages[0].Dropped);              // items[1], dropped by Where
+        Assert.Equal([report.Stages[0].Samples[1].Id], report.Stages[0].DroppedSampleIds);
+        Assert.Equal(2, report.Stages[0].StoppedBy);
+        Assert.Equal("filtered", report.Stages[1].NextStage);    // Select's -Skip 1 is a real drop
+        Assert.Equal(1, report.Stages[1].Dropped);
+        Assert.Equal(2, report.Stages[1].StoppedBy);
+    }
+
+    [Fact]
+    public void The_stopper_stopping_on_an_object_it_did_not_take_is_not_a_drop()
+    {
+        var rec = new XrayRecorder(2, Row);
+        var items = Items(3);
+        foreach (var i in items) rec.Record(0, i);   // the third was in flight when the next stage stopped
+        rec.Record(1, items[0]);
+        rec.Record(1, items[1]);
+
+        var stage = rec.Build(["a", "b"], [true, true]).Stages[0];
+
+        Assert.Equal("stopped", stage.NextStage);
+        Assert.Equal(0, stage.Dropped);
+        Assert.Equal(1, stage.StoppedBy);
+    }
+
+    [Fact]
+    public void A_cancelled_command_names_no_stopper()
+    {
+        var rec = new XrayRecorder(2, Row);
+        var items = Items(2);
+        foreach (var i in items) rec.Record(0, i);
+
+        Assert.All(rec.Build(["a", "b"], [true, true], cancelled: true).Stages, s => Assert.Null(s.StoppedBy));
     }
 
     [Fact]

@@ -1,0 +1,558 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
+using BeagleTerm.Capabilities;
+using BeagleTerm.SessionServer.Capabilities;
+using BeagleTerm.SessionServer.Projects;
+using BeagleTerm.Terminal;
+
+namespace BeagleTerm.SessionServer.Backlog;
+
+/// <summary>
+/// <c>backlog.*</c> — this host's queue of agent sessions (docs/design/backlog/DESIGN.md §6). Every client passes facts —
+/// a project reference, a prompt, which agent CLI, a priority — and the daemon decides: which project that is, where
+/// the terminal starts, the argv, the order and when it is admitted.
+///
+/// <list type="bullet">
+/// <item><c>backlog.add {project?, cwd?, agent?, prompt, title?, priority?, estimate?, desktop?, source?}</c> → <c>{item}</c>.</item>
+/// <item><c>backlog.list {project?, subscribe?, window?}</c> → <c>{items, paused, maxRunning, running, capacity, …}</c>;
+/// a subscriber then hears <c>backlog.changed {item}</c>, <c>backlog.removed {id}</c> and <c>backlog.state</c>.</item>
+/// <item><c>backlog.remove {id}</c>, <c>backlog.reorder {id, beforeId? | position?}</c>,
+/// <c>backlog.update {id, priority?, title?, prompt?}</c>, <c>backlog.retry {id}</c>,
+/// <c>backlog.clear {project?}</c> (forgets ended items: "Clear finished").</item>
+/// <item><c>backlog.pause {project?}</c> / <c>backlog.resume {project?}</c>: global without a project.</item>
+/// <item><c>backlog.sources {}</c> → <c>{sources, kinds}</c>; <c>backlog.addSource {project, kind, settings, agent?}</c> →
+/// <c>{source}</c>; <c>backlog.removeSource {id}</c> → <c>{id, removed, dropped}</c> (DESIGN.md §8). A subscriber hears
+/// <c>backlog.sources {sources}</c> when they or their status change.</item>
+/// </list>
+///
+/// Anyone the daemon accepts may use every method: an agent queueing work for later and pausing a project are both
+/// the point, and none of them stops or reads a running terminal.
+/// </summary>
+internal sealed class BacklogRpcHandler : RpcHandlerBase
+{
+    internal const int MaxPromptChars = 16000;
+    internal const int MaxKeyChars = 4200;
+    internal const int MaxPathChars = 4096;
+    internal const int MaxIdChars = 64;
+    internal const int MaxSourceKindChars = 32;
+    internal const int MaxSourceRefChars = 256;
+    internal const int MaxUrlChars = 2048;
+    internal const int MaxDesktopChars = 256;
+
+    private readonly ConcurrentDictionary<string, ServerClient> _subscribers = new();
+    private readonly ProjectRegistry _projects;
+
+    internal BacklogService Service { get; }
+
+    /// <summary>The configured sources and their adapters; null on a daemon wired without them (tests).</summary>
+    internal BacklogSources? Sources { get; }
+
+    /// <summary>The repository a directory is in (the daemon's shared cache when wired). Never throws.</summary>
+    internal Func<string?, RepoIdentity> ResolveRepo { get; set; } = cwd =>
+    {
+        try { return RepoIdentityResolver.Resolve(cwd); }
+        catch (Exception) { return RepoIdentity.Failed; }
+    };
+
+    /// <summary>Records that something was opened in a directory (so a project first named by a path is known).</summary>
+    internal Action<string?, RepoIdentity>? Opened { get; set; }
+
+    public BacklogRpcHandler(BacklogService service, ProjectRegistry projects, BacklogSources? sources = null)
+    {
+        Service = service;
+        Sources = sources;
+        _projects = projects;
+        if (sources is not null) sources.Changed = BroadcastSources;
+        Service.Changed = i => Broadcast("backlog.changed", new { item = Wire(i) });
+        Service.Removed = id => Broadcast("backlog.removed", new { id });
+        Service.StateChanged = () => Broadcast("backlog.state", StateWire());
+        Register("backlog.add", RpcWork.Plumbing, HandleAdd);
+        Register("backlog.list", RpcWork.Plumbing, HandleList);
+        Register("backlog.remove", RpcWork.Plumbing, HandleRemove);
+        Register("backlog.reorder", RpcWork.Plumbing, HandleReorder);
+        Register("backlog.update", RpcWork.Plumbing, HandleUpdate);
+        Register("backlog.pause", RpcWork.Plumbing, (c, r, ct) => HandlePause(c, r, true, ct));
+        Register("backlog.resume", RpcWork.Plumbing, (c, r, ct) => HandlePause(c, r, false, ct));
+        Register("backlog.retry", RpcWork.Plumbing, HandleRetry);
+        Register("backlog.clear", RpcWork.Plumbing, HandleClear);
+        Register("backlog.sources", RpcWork.Plumbing, HandleSources);
+        Register("backlog.addSource", RpcWork.Plumbing, HandleAddSource);
+        Register("backlog.removeSource", RpcWork.Plumbing, HandleRemoveSource);
+    }
+
+    private string? _lastSourcesLine;
+
+    /// <summary>Tells subscribers the sources changed, once per actual change (a pull that changed nothing says nothing).</summary>
+    private void BroadcastSources()
+    {
+        if (_subscribers.IsEmpty) return;
+        var line = JsonRpcProtocol.SerializeNotification("backlog.sources", new { sources = SourcesWire() });
+        if (Interlocked.Exchange(ref _lastSourcesLine, line) == line) return;
+        foreach (var c in _subscribers.Values) _ = c.WriteLineAsync(line, CancellationToken.None);
+    }
+
+    internal void CleanupClient(string clientId) => _subscribers.TryRemove(clientId, out _);
+
+    internal int SubscriberCountForTest => _subscribers.Count;
+
+    private void Broadcast(string method, object payload)
+    {
+        if (_subscribers.IsEmpty) return;
+        var line = JsonRpcProtocol.SerializeNotification(method, payload);
+        foreach (var c in _subscribers.Values) _ = c.WriteLineAsync(line, CancellationToken.None);
+    }
+
+    // ---- the wire --------------------------------------------------------------------------------------------
+
+    internal object Wire(BacklogItem i)
+    {
+        var (wait, text) = Service.WaitOf(i);
+        return new
+        {
+            id = i.Id,
+            project = i.Project,
+            projectName = i.ProjectName,
+            agent = i.Agent,
+            prompt = i.Prompt,
+            title = i.Title,
+            cwd = i.Cwd,
+            priority = i.Priority,
+            rank = i.Rank,
+            estimate = i.Estimate is { } e ? new { cores = e.Cores, memMb = e.MemMb } : null,
+            desktop = i.Desktop,
+            source = i.Source is { } s ? new { kind = s.Kind, @ref = s.Ref, url = s.Url, sourceId = s.SourceId } : null,
+            // The lease in its source; the grant is the agent's, never the wire's.
+            lease = i.Lease is { } l ? new { state = l.State, holder = l.Holder, expiresAt = l.ExpiresAt, renewedAt = l.RenewedAt, note = l.Note } : null,
+            state = i.State,
+            reason = i.Reason,
+            waitingFor = wait,
+            waitingText = text,
+            processId = i.ProcessId,
+            activity = i.State == BacklogStates.Running && i.ProcessId is { } pid ? Service.ActivityOf(pid) : null,
+            attempts = i.Attempts,
+            createdAt = i.CreatedAt,
+            startedAt = i.StartedAt,
+            endedAt = i.EndedAt,
+            exitCode = i.ExitCode,
+            ranIn = i.RanIn,
+            worktree = i.Worktree is { } w ? new { path = w.Path, branch = w.Branch, state = i.WorktreeState } : null,
+            host = Service.Host,
+        };
+    }
+
+    internal object PausedWire()
+    {
+        var p = Service.Pause;
+        return new { global = p.Global, projects = p.Projects.OrderBy(x => x, StringComparer.Ordinal).ToArray() };
+    }
+
+    internal object StateWire()
+    {
+        var (provider, state, text) = Service.CapacityNow();
+        return new
+        {
+            paused = PausedWire(),
+            maxRunning = Service.MaxRunning,
+            running = Service.RunningCount,
+            capacity = new { provider, state, text },
+        };
+    }
+
+    // ---- handlers --------------------------------------------------------------------------------------------
+
+    private static Task RefuseAsync(ServerClient client, JsonRpcRequest request, string message, string reason, CancellationToken ct,
+        object? extra = null) =>
+        client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, message, extra ?? new { reason }, ct);
+
+    private static string? Clean(string? s, int max) => s is { Length: > 0 } && s.Length <= max && !s.Contains('\0') ? s : null;
+
+    private async Task HandleAdd(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (request.IsNotification) return;
+        var prompt = request.GetStringParam("prompt");
+        if (string.IsNullOrWhiteSpace(prompt) || prompt.Length > MaxPromptChars || prompt.Contains('\0'))
+        {
+            await RefuseAsync(client, request, $"A prompt of at most {MaxPromptChars} characters is required", "bad-request", ct);
+            return;
+        }
+        var agent = request.GetStringParam("agent") ?? BacklogAgents.Claude;
+        if (!BacklogAgents.IsValid(agent))
+        {
+            await RefuseAsync(client, request, "The agent must be claude or agy", "bad-agent", ct);
+            return;
+        }
+        var priority = request.GetStringParam("priority") ?? BacklogPriority.Normal;
+        if (!BacklogPriority.IsValid(priority))
+        {
+            await RefuseAsync(client, request, "The priority must be urgent, high, normal or low", "bad-request", ct);
+            return;
+        }
+        var title = request.GetStringParam("title");
+        if (title is not null && (title.Length > BacklogNames.MaxTitleChars || title.Any(char.IsControl)))
+        {
+            await RefuseAsync(client, request, $"A title is at most {BacklogNames.MaxTitleChars} characters on one line", "bad-request", ct);
+            return;
+        }
+        var cwd = request.GetStringParam("cwd");
+        if (cwd is not null && (Clean(cwd, MaxPathChars) is null || !Path.IsPathRooted(cwd) || !Directory.Exists(cwd)))
+        {
+            await RefuseAsync(client, request, "The folder does not exist on this host", "bad-cwd", ct);
+            return;
+        }
+        var desktop = request.GetStringParam("desktop");
+        if (desktop is not null && (desktop.Length > MaxDesktopChars || desktop.Any(char.IsControl)))
+        {
+            await RefuseAsync(client, request, "A desktop reference is at most 256 characters", "bad-request", ct);
+            return;
+        }
+        if (!TryReadEstimate(request, out var estimate) || !TryReadSource(request, out var source))
+        {
+            await RefuseAsync(client, request, "The estimate or the source is malformed", "bad-request", ct);
+            return;
+        }
+
+        var reference = request.GetStringParam("project");
+        if (reference is { Length: > MaxKeyChars } || (reference is null && cwd is null))
+        {
+            await RefuseAsync(client, request, "Name the project, or give the folder to work in", "bad-request", ct);
+            return;
+        }
+        var (entry, ambiguous) = ResolveProject(reference ?? cwd!);
+        if (entry is null)
+        {
+            if (ambiguous.Count > 0)
+                await RefuseAsync(client, request, "More than one project has that name; give its key or a path", "ambiguous-project", ct,
+                    new { reason = "ambiguous-project", candidates = ambiguous.Select(a => new { key = a.Key, name = a.Name }).ToArray() });
+            else
+                await RefuseAsync(client, request, "No such project on this host", "unknown-project", ct);
+            return;
+        }
+
+        var item = Service.Add(new BacklogService.AddRequest(entry.Key, entry.Name, agent, prompt, title, cwd, priority, estimate, desktop,
+            source ?? new BacklogSource("client", null, null)));
+        if (item is null)
+        {
+            await RefuseAsync(client, request, $"The backlog holds at most {BacklogService.MaxQueued} queued items", "too-many", ct);
+            return;
+        }
+        ServerLog.Log($"backlog: queued {item.Id} ({item.Agent}, {item.Priority}) in {item.ProjectName} from {item.Source?.Kind}");
+        await client.ReplyAsync(request, new { item = Wire(item) }, ct);
+    }
+
+    /// <summary>A key, a name, or a path in a checkout; a path this host has not recorded yet is recorded (it is being opened).</summary>
+    private (ProjectEntry? Entry, IReadOnlyList<ProjectEntry> Ambiguous) ResolveProject(string reference)
+    {
+        var (entry, ambiguous) = _projects.Find(reference);
+        if (entry is not null || ambiguous.Count > 0 || !Path.IsPathRooted(reference) || !Directory.Exists(reference))
+            return (entry, ambiguous);
+        var identity = ResolveRepo(reference);
+        if (ProjectRegistry.KeyOf(identity, reference) is not { } key) return (null, []);
+        if (_projects.Get(key) is null)
+        {
+            if (Opened is { } opened) opened(reference, identity);
+            else _projects.Record(reference, identity, opened: true);
+        }
+        return (_projects.Get(key), []);
+    }
+
+    private static bool TryReadEstimate(JsonRpcRequest request, out BacklogEstimate? estimate)
+    {
+        estimate = null;
+        if (request.GetParam("estimate") is not { } el || el.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined) return true;
+        if (el.ValueKind != JsonValueKind.Object) return false;
+        double? cores = null;
+        long? mem = null;
+        if (el.TryGetProperty("cores", out var c) && c.ValueKind != JsonValueKind.Null)
+        {
+            if (!c.TryGetDouble(out var v) || v <= 0 || v > 1024) return false;
+            cores = v;
+        }
+        if (el.TryGetProperty("memMb", out var m) && m.ValueKind != JsonValueKind.Null)
+        {
+            if (!m.TryGetInt64(out var v) || v <= 0 || v > 16L * 1024 * 1024) return false;
+            mem = v;
+        }
+        estimate = cores is null && mem is null ? null : new BacklogEstimate(cores, mem);
+        return true;
+    }
+
+    private static bool TryReadSource(JsonRpcRequest request, out BacklogSource? source)
+    {
+        source = null;
+        if (request.GetParam("source") is not { } el || el.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined) return true;
+        if (el.ValueKind != JsonValueKind.Object) return false;
+        string? Str(string name, int max)
+        {
+            if (!el.TryGetProperty(name, out var v) || v.ValueKind == JsonValueKind.Null) return null;
+            return v.ValueKind == JsonValueKind.String ? v.GetString() : "\0";
+        }
+        var kind = Str("kind", MaxSourceKindChars);
+        var reference = Str("ref", MaxSourceRefChars);
+        var url = Str("url", MaxUrlChars);
+        if (kind is null || kind.Length > MaxSourceKindChars || !kind.All(ch => ch is (>= 'a' and <= 'z') or (>= '0' and <= '9') or '-')) return false;
+        if (reference is not null && (reference.Length > MaxSourceRefChars || reference.Any(char.IsControl))) return false;
+        if (url is not null && (url.Length > MaxUrlChars || !Uri.TryCreate(url, UriKind.Absolute, out var u) || u.Scheme is not ("https" or "http")))
+            return false;
+        source = new BacklogSource(kind, reference, url);
+        return true;
+    }
+
+    private async Task HandleList(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        client.TryDeclareWindow(request);
+        if (request.GetParam("subscribe") is { ValueKind: JsonValueKind.True })
+        {
+            _subscribers[client.Id] = client;
+            if (LateRegistration.UndoIfClientGone(client, () => _subscribers.TryRemove(client.Id, out _))) return;
+        }
+        if (request.IsNotification) return;
+        var project = request.GetStringParam("project");
+        IEnumerable<BacklogItem> items = Service.List();
+        if (project is not null)
+        {
+            var key = _projects.Find(project).Entry?.Key ?? project;
+            items = items.Where(i => i.Project == key);
+        }
+        var list = BacklogOrder.WithinProject(items).ToList();
+        var (provider, state, text) = Service.CapacityNow();
+        await client.ReplyAsync(request, new
+        {
+            items = list.Select(Wire).ToArray(),
+            paused = PausedWire(),
+            maxRunning = Service.MaxRunning,
+            running = Service.RunningCount,
+            capacity = new { provider, state, text },
+            host = Service.Host,
+            persistent = Service.Store.IsPersistent,
+            daemonInstanceId = SessionServer.InstanceId,
+        }, ct);
+    }
+
+    // ---- sources (DESIGN.md §8) -------------------------------------------------------------------------------------
+
+    internal object[] SourcesWire()
+    {
+        if (Sources is null) return [];
+        var items = Service.List();
+        return Sources.List().Select(src => SourceWire(src, items)).ToArray();
+    }
+
+    private object SourceWire(BacklogSourceConfig src, IReadOnlyList<BacklogItem> items)
+    {
+        var st = Sources?.StatusOf(src.Id) ?? new BacklogSourceStatus();
+        var mine = items.Where(i => i.SourceId == src.Id).ToList();
+        return new
+        {
+            id = src.Id,
+            kind = src.Kind,
+            project = src.Project,
+            projectName = src.ProjectName,
+            settings = src.Settings,
+            agent = src.Agent ?? BacklogAgents.Claude,
+            createdAt = src.CreatedAt,
+            dismissed = src.Dismissed.Count,
+            status = new
+            {
+                lastPullAt = st.LastPullAt,
+                lastError = st.LastError,
+                ready = st.Ready,
+                imported = st.Imported,
+                skipped = st.Skipped,
+                lastSkip = st.LastSkip,
+                lastSkipAt = st.LastSkipAt,
+                queued = mine.Count(i => i.State == BacklogStates.Queued),
+                running = mine.Count(i => i.IsActive),
+            },
+        };
+    }
+
+    private object[] KindsWire() =>
+        Sources?.Adapters.OrderBy(a => a.Kind, StringComparer.Ordinal).Select(a => (object)new
+        {
+            kind = a.Kind,
+            settings = a.Settings.Select(x => new { name = x.Name, required = x.Required, help = x.Help }).ToArray(),
+        }).ToArray() ?? [];
+
+    private async Task HandleSources(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (request.IsNotification) return;
+        await client.ReplyAsync(request, new { sources = SourcesWire(), kinds = KindsWire(), host = Service.Host }, ct);
+    }
+
+    private async Task HandleAddSource(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (request.IsNotification) return;
+        if (Sources is not { } sources)
+        {
+            await RefuseAsync(client, request, "This host keeps no backlog sources", "unsupported", ct);
+            return;
+        }
+        var kind = request.GetStringParam("kind");
+        var reference = request.GetStringParam("project");
+        if (Clean(kind, MaxSourceKindChars) is null || Clean(reference, MaxKeyChars) is null)
+        {
+            await RefuseAsync(client, request, "Name the project and the source kind", "bad-request", ct);
+            return;
+        }
+        var settings = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (request.GetParam("settings") is { } el && el.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined))
+        {
+            if (el.ValueKind != JsonValueKind.Object)
+            {
+                await RefuseAsync(client, request, "settings must be an object of strings", "bad-request", ct);
+                return;
+            }
+            foreach (var p in el.EnumerateObject())
+            {
+                if (settings.Count >= 16 || p.Name.Length > 32 || p.Value.ValueKind != JsonValueKind.String)
+                {
+                    await RefuseAsync(client, request, "settings must be at most 16 names, each with a string", "bad-request", ct);
+                    return;
+                }
+                settings[p.Name] = p.Value.GetString() ?? "";
+            }
+        }
+        var agent = request.GetStringParam("agent");
+        var (entry, ambiguous) = ResolveProject(reference!);
+        if (entry is null)
+        {
+            if (ambiguous.Count > 0)
+                await RefuseAsync(client, request, "More than one project has that name; give its key or a path", "ambiguous-project", ct,
+                    new { reason = "ambiguous-project", candidates = ambiguous.Select(a => new { key = a.Key, name = a.Name }).ToArray() });
+            else
+                await RefuseAsync(client, request, "No such project on this host", "unknown-project", ct);
+            return;
+        }
+        var outcome = sources.Add(kind!, entry.Key, entry.Name, settings, agent);
+        if (outcome.Source is not { } added)
+        {
+            await RefuseAsync(client, request, outcome.Message ?? "The source was refused", outcome.Reason ?? "bad-request", ct);
+            return;
+        }
+        await client.ReplyAsync(request, new { source = SourceWire(added, Service.List()) }, ct);
+    }
+
+    private async Task HandleRemoveSource(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (request.IsNotification || await RequireIdAsync(client, request, "id", ct) is not { } id) return;
+        if (Sources is not { } sources)
+        {
+            await RefuseAsync(client, request, "This host keeps no backlog sources", "unsupported", ct);
+            return;
+        }
+        var outcome = sources.Remove(id);
+        if (outcome.Removed) await client.ReplyAsync(request, new { id, removed = true, dropped = outcome.Dropped }, ct);
+        else if (outcome.Reason == "source-busy")
+            await RefuseAsync(client, request, "An item of that source is running; remove the source once it ends (pause the project meanwhile)",
+                "source-busy", ct);
+        else await RefuseAsync(client, request, "No such source", "not-found", ct);
+    }
+
+    private async Task<string?> RequireIdAsync(ServerClient client, JsonRpcRequest request, string name, CancellationToken ct)
+    {
+        if (Clean(request.GetStringParam(name), MaxIdChars) is { } id) return id;
+        await RefuseAsync(client, request, "An item id is required", "bad-request", ct);
+        return null;
+    }
+
+    private Task RefuseOutcomeAsync(ServerClient client, JsonRpcRequest request, BacklogService.Outcome outcome, CancellationToken ct) =>
+        outcome switch
+        {
+            BacklogService.Outcome.NotFound => RefuseAsync(client, request, "No such backlog item", "not-found", ct),
+            BacklogService.Outcome.Busy => RefuseAsync(client, request, "That item is starting; try again in a moment", "starting", ct),
+            _ => RefuseAsync(client, request, "That item has already started", "not-queued", ct),
+        };
+
+    private async Task HandleRemove(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (request.IsNotification || await RequireIdAsync(client, request, "id", ct) is not { } id) return;
+        var outcome = Service.Remove(id);
+        if (outcome != BacklogService.Outcome.Done) await RefuseOutcomeAsync(client, request, outcome, ct);
+        else await client.ReplyAsync(request, new { id, removed = true }, ct);
+    }
+
+    private async Task HandleReorder(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (request.IsNotification || await RequireIdAsync(client, request, "id", ct) is not { } id) return;
+        var before = Clean(request.GetStringParam("beforeId"), MaxIdChars);
+        var position = request.GetStringParam("position");
+        if (before is null && position is not ("top" or "bottom"))
+        {
+            await RefuseAsync(client, request, "Give beforeId, or position top or bottom", "bad-request", ct);
+            return;
+        }
+        var (outcome, item) = Service.Reorder(id, before, position);
+        if (outcome != BacklogService.Outcome.Done) await RefuseOutcomeAsync(client, request, outcome, ct);
+        else await client.ReplyAsync(request, new { item = Wire(item!) }, ct);
+    }
+
+    private async Task HandleUpdate(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (request.IsNotification || await RequireIdAsync(client, request, "id", ct) is not { } id) return;
+        var priority = request.GetStringParam("priority");
+        var title = request.GetStringParam("title");
+        var prompt = request.GetStringParam("prompt");
+        if ((priority is not null && !BacklogPriority.IsValid(priority))
+            || (title is not null && (title.Length > BacklogNames.MaxTitleChars || title.Any(char.IsControl)))
+            || (prompt is not null && (prompt.Length > MaxPromptChars || prompt.Contains('\0'))))
+        {
+            await RefuseAsync(client, request, "The priority, title or prompt is invalid", "bad-request", ct);
+            return;
+        }
+        var (outcome, item) = Service.Update(id, priority, title, prompt);
+        if (outcome != BacklogService.Outcome.Done) await RefuseOutcomeAsync(client, request, outcome, ct);
+        else await client.ReplyAsync(request, new { item = Wire(item!) }, ct);
+    }
+
+    private async Task HandleRetry(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (request.IsNotification || await RequireIdAsync(client, request, "id", ct) is not { } id) return;
+        var (outcome, item) = Service.Retry(id);
+        if (outcome == BacklogService.Outcome.NotQueued)
+            await RefuseAsync(client, request, "Only a failed or finished item can be tried again", "not-ended", ct);
+        else if (outcome != BacklogService.Outcome.Done) await RefuseOutcomeAsync(client, request, outcome, ct);
+        else await client.ReplyAsync(request, new { item = Wire(item!) }, ct);
+    }
+
+    private async Task HandlePause(ServerClient client, JsonRpcRequest request, bool paused, CancellationToken ct)
+    {
+        if (request.IsNotification) return;
+        var (ok, key) = await OptionalProjectAsync(client, request, ct);
+        if (!ok) return;
+        Service.SetPaused(key, paused);
+        await client.ReplyAsync(request, new { paused = PausedWire() }, ct);
+    }
+
+    private async Task HandleClear(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (request.IsNotification) return;
+        var (ok, key) = await OptionalProjectAsync(client, request, ct);
+        if (!ok) return;
+        await client.ReplyAsync(request, new { removed = Service.ClearEnded(key) }, ct);
+    }
+
+    /// <summary>
+    /// The optional <c>project</c> of pause, resume and clear: absent means every project. Refused (and false) when it
+    /// names none or several.
+    /// </summary>
+    private async Task<(bool Ok, string? Key)> OptionalProjectAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        var reference = request.GetStringParam("project");
+        if (reference is null) return (true, null);
+        if (reference.Length > MaxKeyChars)
+        {
+            await RefuseAsync(client, request, "A project reference is too long", "bad-request", ct);
+            return (false, null);
+        }
+        var (entry, ambiguous) = _projects.Find(reference);
+        // A key the registry no longer lists may still own items (or be forgotten later): accept a key that items carry.
+        var key = entry?.Key ?? (Service.List().Any(i => i.Project == reference) ? reference : null);
+        if (key is null)
+        {
+            await RefuseAsync(client, request, ambiguous.Count > 0 ? "More than one project has that name" : "No such project on this host",
+                ambiguous.Count > 0 ? "ambiguous-project" : "unknown-project", ct);
+            return (false, null);
+        }
+        return (true, key);
+    }
+}

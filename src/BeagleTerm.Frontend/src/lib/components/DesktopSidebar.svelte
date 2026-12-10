@@ -21,6 +21,8 @@
   import InboxLens from './rail/InboxLens.svelte';
   import PulseBar from './rail/PulseBar.svelte';
   import ProjectsLens from './rail/ProjectsLens.svelte';
+  import BacklogLens from './rail/BacklogLens.svelte';
+  import FleetLens from './fleet/FleetLens.svelte';
   import { inboxStore } from '$lib/stores/inbox.svelte';
   import { performInboxAct, actGoes } from '$lib/utils/inbox-open';
   import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
@@ -65,6 +67,8 @@
   let tree: DesktopTree | undefined = $state();
   let inboxLens: InboxLens | undefined = $state();
   let projectsLens: ProjectsLens | undefined = $state();
+  let backlogLens: BacklogLens | undefined = $state();
+  let fleetLens: FleetLens | undefined = $state();
 
   // --- Lenses (§2.2) -----------------------------------------------------------------------------
   // Built at script time, after the rail graph it derives from (below).
@@ -80,7 +84,9 @@
       tip: 'Inbox — what needs you, and what ended while you were not looking'
     },
     { id: 'sessions', label: 'Sessions', icon: 'sessions', tip: 'Sessions — your desktops and what runs on them' },
-    { id: 'projects', label: 'Projects', icon: 'projects', tip: 'Projects — the same work, by repository' }
+    { id: 'projects', label: 'Projects', icon: 'projects', tip: 'Projects — the same work, by repository' },
+    { id: 'backlog', label: 'Backlog', icon: 'backlog', tip: 'Backlog — agent sessions queued per project, started as capacity frees' },
+    { id: 'fleet', label: 'Fleet', icon: 'fleet', tip: 'Fleet — shared machines: load per host, what agents hold or wait for' }
   ]);
 
   let overlayManager: ReturnType<typeof getOverlayManager> | undefined;
@@ -109,6 +115,16 @@
     untrack(() => {
       if (collapsed) collapsed = false;
       selectLens('projects');
+    });
+  });
+
+  // A lens asked for from outside (railStore.showLens — the status bar's Fleet and Projects).
+  $effect(() => {
+    const req = railStore.lensRequest;
+    if (!req) return;
+    untrack(() => {
+      if (collapsed) collapsed = false;
+      selectLens(req.id);
     });
   });
 
@@ -381,12 +397,14 @@
     }
     if (lens === 'inbox' && !collapsed) return inboxLens?.focusFirst() ?? false;
     if (lens === 'projects' && !collapsed) return projectsLens?.focusFirst() ?? false;
+    if (lens === 'backlog' && !collapsed) return backlogLens?.focusFirst() ?? false;
+    if (lens === 'fleet' && !collapsed) return fleetLens?.focusFirst() ?? false;
     return tree?.focusRail() ?? false;
   }
 
   /** Focus is on one of the rail's rows, the filter field, or a result. */
   export function hasRailFocus(): boolean {
-    return !!(tree?.hasFocus() || inboxLens?.hasFocus() || projectsLens?.hasFocus() || filterField?.hasFocus() || filterList?.hasFocus());
+    return !!(tree?.hasFocus() || inboxLens?.hasFocus() || projectsLens?.hasFocus() || backlogLens?.hasFocus() || filterField?.hasFocus() || filterList?.hasFocus());
   }
 </script>
 
@@ -509,6 +527,16 @@
             onLeave={onLeaveRail}
             onMenu={(x, y, items) => { contextMenu = { x, y, items }; }}
           />
+        </div>
+      {/if}
+      {#if lens === 'backlog' && !collapsed}
+        <div class="lens-body" hidden={!!results}>
+          <BacklogLens bind:this={backlogLens} {onFocusWork} onLeave={onLeaveRail} />
+        </div>
+      {/if}
+      {#if lens === 'fleet' && !collapsed}
+        <div class="lens-body" hidden={!!results}>
+          <FleetLens bind:this={fleetLens} />
         </div>
       {/if}
       <!-- The collapsed rail is always Sessions: its icons are the desktops. -->

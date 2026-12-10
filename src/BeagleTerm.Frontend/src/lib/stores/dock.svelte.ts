@@ -30,7 +30,12 @@
  * (`migrateToDaemon`, guarded by `dock.migrated`) and is never deleted — a migration that fails
  * half way keeps everything it had.
  *
- * Width and collapse stay window preferences: they are how this window draws the rail.
+ * Width, collapse and hidden stay window preferences: they are how this window draws the rail.
+ *
+ * Hidden is the user's, and only the user's: the drawer's × (or the status bar's ⋯ menu, or a key)
+ * puts it away, and it stays away — across a reload, new work arriving, a restore, another window's
+ * dock and an agent's — until the user asks for it again: the toggle, the bell, Ctrl+Shift+F, or
+ * docking something themselves. It used to come back on any of those, so it could not be closed.
  *
  * Persisted through `ui:pref` so a reload brings the rail back the way it was left. It is
  * deliberately NOT a desktop attachment: an attachment records that a desktop DISPLAYS
@@ -42,11 +47,35 @@ import { send } from '$lib/stores/messages';
 import { tryRequest } from '$lib/stores/rpc';
 import { sendLayoutCommand } from './layout-commands';
 import { flushSync } from 'svelte';
+import {
+  DEFAULT_DOCK_COLUMNS,
+  DOCK_COLUMN_WIDTH,
+  clampColumnWidth,
+  parseDockColumns,
+  resolveColumnId,
+  withColumnAdded,
+  withColumnMoved,
+  withColumnRemoved,
+  withColumnType,
+  type DockColumn,
+  type DockColumnType
+} from '$lib/utils/dock-columns';
 
 const KEY_DOCKED = 'dock.docked';
 const KEY_MIGRATED = 'dock.migrated';
 const KEY_WIDTH = 'dock.width';
 const KEY_COLLAPSED = 'dock.collapsed';
+const KEY_HIDDEN = 'dock.hidden';
+/** Per column id: the width this window draws it at, and whether it is collapsed. How, not what. */
+const KEY_COLUMN_WIDTHS = 'dock.columnWidths';
+const KEY_COLLAPSED_COLUMNS = 'dock.collapsedColumns';
+const KEY_BACKGROUND_COLUMN = 'dock.backgroundColumn';
+
+/** The Background column: in full, a strip with a count badge, or not drawn. */
+export type BackgroundColumnMode = 'shown' | 'collapsed' | 'hidden';
+function isBackgroundColumnMode(v: string): v is BackgroundColumnMode {
+  return v === 'shown' || v === 'collapsed' || v === 'hidden';
+}
 
 // Wide enough for the job and background-command cards, which used to live in a 350px panel.
 export const DOCK_DEFAULT_WIDTH = 300;
@@ -64,27 +93,44 @@ export type PlacementListener = (desktopId: string, processId: string, kind: 'dr
 function createDockStore() {
   /** desktopId -> ordered process ids. Order is the order they were docked. */
   let byDesktop = $state<Map<string, string[]>>(new Map());
+  /**
+   * desktopId -> its dock columns, as the owning daemon holds them (dock-columns.ts). A desktop the
+   * daemon has not described has the default single preview column.
+   */
+  let columnsByDesktop = $state<Map<string, DockColumn[]>>(new Map());
+  /** processId -> the dock column its placement names. Absent: the first column. */
+  let columnByProcess = $state<Map<string, string>>(new Map());
+  /** columnId -> width this window draws it at (a window preference, like the rail's width). */
+  let columnWidths = $state<Record<string, number>>({});
+  /** Column ids this window draws collapsed. */
+  let collapsedColumns = $state<string[]>([]);
   let width = $state(DOCK_DEFAULT_WIDTH);
   let collapsed = $state(false);
 
   /*
    * Whether the rail is on screen. It is the one place for everything running out of the way —
-   * docked processes, tasks, background commands, PowerShell jobs, backgrounded agent chats — and
-   * it shows itself when it has any of them, unless the user put it away. With nothing in it, it
-   * shows only when asked (the status bar's toggle), to say there is nothing there.
+   * docked processes, tasks, background commands, PowerShell jobs, unplaced terminals. It shows
+   * itself only for what the USER put there (a docked process, a task), unless they put it away.
+   * Background work, unplaced terminals and the like come and go with process state; they are
+   * counted (`contentCount`: the Background strip's badge, the status bar's ⋯ dot) and never move
+   * the layout — a dock that appeared whenever a terminal went back into the CLI flow, and went
+   * again a moment later, reflowed every tile on the desktop. Put away, it stays away until the user
+   * asks for it (see the header). With nothing in it, it shows only when asked.
    */
   /** How many things the rail holds right now, reported by the rail (DockSidebar). */
   let contentCount = $state(0);
-  /** The user put the rail away; new work arriving brings it back (`reveal`). */
+  /** How many of those are the Background column's (tasks, background work, unplaced terminals). */
+  let backgroundItems = $state(0);
+  /**
+   * How the Background column is drawn: in full, as a strip with a count badge, or not at all. A
+   * window preference, changed only by the user; what the column holds never changes it.
+   */
+  let backgroundColumn = $state<BackgroundColumnMode>('collapsed');
+  /** The user put the rail away. Only the user brings it back (`open`, `reveal`, an explicit dock). */
   let hidden = $state(false);
   /** The user asked to see the rail while it was empty. */
   let openedEmpty = $state(false);
-  /** Which desktop `contentCount` was last reported for (plain: only compared, never rendered). */
-  let countScope: string | undefined;
-  /**
-   * How many PROCESSES are docked on the active desktop. While there are any the rail never leaves
-   * the window entirely: put away, it is a strip of their rings (the collapsed rail).
-   */
+  /** What the user put in the rail on the active desktop: docked processes and tasks (it shows while there are any, unless hidden). */
   let dockedCount = $state(0);
   const placementListeners = new Set<PlacementListener>();
   /**
@@ -137,24 +183,164 @@ function createDockStore() {
     return dockedFor(desktopId).includes(processId);
   }
 
-  function dock(desktopId: string, processId: string): void {
+  /**
+   * `reveal: false` is for a dock nobody at this window asked for (an agent's tmux swap, a script's
+   * browser panel): the process goes to the drawer, and the drawer stays as the user left it.
+   */
+  function dock(desktopId: string, processId: string, opts?: { reveal?: boolean; column?: string }): void {
     if (!desktopId || !processId) return;
-    // Docking something is asking to see it on the rail, even after the rail was put away.
-    reveal();
+    // Docking something yourself is asking to see it on the rail, even after the rail was put away.
+    if (opts?.reveal !== false) reveal();
     const current = dockedFor(desktopId);
-    if (current.includes(processId)) return;
+    if (current.includes(processId)) {
+      if (opts?.column) moveToColumn(desktopId, processId, opts.column);
+      return;
+    }
+    const column = opts?.column && columnsFor(desktopId).some((c) => c.id === opts.column) ? opts.column : undefined;
+    if (column) setProcessColumn(processId, column);
     setDocked(new Map(byDesktop).set(desktopId, [...current, processId]));
     lastDocked.set(desktopId, processId);
-    sendLayoutCommand('desktop:setPlacement', { processId, placement: 'drawer' });
+    sendLayoutCommand('desktop:setPlacement', { processId, placement: 'drawer', ...(column ? { column } : {}) });
     notifyPlacement(desktopId, processId, 'drawer', 'local');
+  }
+
+  // --- Columns (dock-columns.ts): the owning daemon's, drawn the same in every window ---------
+
+  /** A desktop's dock columns, in order (never empty). */
+  function columnsFor(desktopId: string | null | undefined): readonly DockColumn[] {
+    return (desktopId ? columnsByDesktop.get(desktopId) : undefined) ?? DEFAULT_DOCK_COLUMNS;
+  }
+
+  /** The column a process sits in on its desktop (the first when its placement names none). */
+  function columnOf(desktopId: string, processId: string): string {
+    return resolveColumnId(columnsFor(desktopId), columnByProcess.get(processId));
+  }
+
+  /** The processes docked in one column of a desktop, in dock order. */
+  function dockedInColumn(desktopId: string, columnId: string): string[] {
+    return dockedFor(desktopId).filter((id) => columnOf(desktopId, id) === columnId);
+  }
+
+  function setProcessColumn(processId: string, column: string | null): void {
+    if ((columnByProcess.get(processId) ?? null) === column) return;
+    const next = new Map(columnByProcess);
+    if (column) next.set(processId, column);
+    else next.delete(processId);
+    columnByProcess = next;
+    flushSync();
+  }
+
+  /** The daemon's rule, mirrored for what this window shows at once: a removed column's processes go to the first. */
+  function rehome(columns: readonly DockColumn[]): void {
+    const ids = new Set(columns.map((c) => c.id));
+    let next: Map<string, string> | null = null;
+    for (const [pid, col] of columnByProcess) {
+      if (ids.has(col)) continue;
+      next ??= new Map(columnByProcess);
+      next.delete(pid);
+    }
+    if (next) columnByProcess = next;
+  }
+
+  /** Columns from the daemon (restore rows, desktop.changed). A row without them changes nothing. */
+  function applyDockColumns(desktopId: string, raw: unknown): void {
+    const columns = parseDockColumns(raw);
+    if (!desktopId || !columns) return;
+    const current = columnsByDesktop.get(desktopId);
+    if (current && current.length === columns.length && current.every((c, i) => c.id === columns[i].id && c.type === columns[i].type)) return;
+    columnsByDesktop = new Map(columnsByDesktop).set(desktopId, columns);
+    flushSync();
+  }
+
+  /** The width a column is drawn at: the user's, else its type's default. */
+  function columnWidth(column: DockColumn): number {
+    const w = columnWidths[column.id];
+    return typeof w === 'number' ? clampColumnWidth(column.type, w) : DOCK_COLUMN_WIDTH[column.type].default;
+  }
+
+  function setColumnWidth(column: DockColumn, width: number): void {
+    const next = clampColumnWidth(column.type, width);
+    if (columnWidths[column.id] === next) return;
+    columnWidths = { ...columnWidths, [column.id]: next };
+    flushSync();
+    if (loaded) send('ui:pref:set', { key: KEY_COLUMN_WIDTHS, value: JSON.stringify(columnWidths) });
+  }
+
+  function resetColumnWidth(column: DockColumn): void {
+    if (!(column.id in columnWidths)) return;
+    const { [column.id]: _gone, ...rest } = columnWidths;
+    columnWidths = rest;
+    flushSync();
+    if (loaded) send('ui:pref:set', { key: KEY_COLUMN_WIDTHS, value: JSON.stringify(columnWidths) });
+  }
+
+  function isColumnCollapsed(columnId: string): boolean {
+    return collapsedColumns.includes(columnId);
+  }
+
+  function setColumnCollapsed(columnId: string, next: boolean): void {
+    if (isColumnCollapsed(columnId) === next) return;
+    collapsedColumns = next ? [...collapsedColumns, columnId] : collapsedColumns.filter((id) => id !== columnId);
+    flushSync();
+    if (loaded) send('ui:pref:set', { key: KEY_COLLAPSED_COLUMNS, value: JSON.stringify(collapsedColumns) });
+  }
+
+  /** This window's edit of a desktop's columns: shown now, written to the daemon that owns the desktop. */
+  function setColumns(desktopId: string, columns: DockColumn[] | null): boolean {
+    if (!desktopId || !columns) return false;
+    columnsByDesktop = new Map(columnsByDesktop).set(desktopId, columns);
+    rehome(columns);
+    flushSync();
+    sendLayoutCommand('desktop:setDockColumns', { desktopId, columns: columns.map((c) => ({ id: c.id, type: c.type })) });
+    return true;
+  }
+
+  function addColumn(desktopId: string, type: DockColumnType): string | null {
+    const next = withColumnAdded(columnsFor(desktopId), type);
+    if (!next || !setColumns(desktopId, next)) return null;
+    return next[next.length - 1].id;
+  }
+
+  function removeColumn(desktopId: string, columnId: string): boolean {
+    return setColumns(desktopId, withColumnRemoved(columnsFor(desktopId), columnId));
+  }
+
+  function setColumnType(desktopId: string, columnId: string, type: DockColumnType): boolean {
+    return setColumns(desktopId, withColumnType(columnsFor(desktopId), columnId, type));
+  }
+
+  function moveColumn(desktopId: string, columnId: string, delta: number): boolean {
+    return setColumns(desktopId, withColumnMoved(columnsFor(desktopId), columnId, delta));
+  }
+
+  /**
+   * Put a process in a column — a drag between columns, or the card's "Move to" menu. Docks it
+   * there if it was not docked. `before` places it ahead of that docked process (the drop point).
+   */
+  function moveToColumn(desktopId: string, processId: string, columnId: string, before?: string | null): void {
+    if (!desktopId || !processId || !columnsFor(desktopId).some((c) => c.id === columnId)) return;
+    if (!isDocked(desktopId, processId)) {
+      dock(desktopId, processId, { column: columnId });
+    } else if (columnOf(desktopId, processId) !== columnId) {
+      setProcessColumn(processId, columnId);
+      sendLayoutCommand('desktop:setPlacement', { processId, column: columnId });
+    }
+    if (before !== undefined) {
+      const rest = dockedFor(desktopId).filter((id) => id !== processId);
+      const at = before ? rest.indexOf(before) : -1;
+      reorder(desktopId, at < 0 ? [...rest, processId] : [...rest.slice(0, at), processId, ...rest.slice(at)]);
+    }
   }
 
   /**
    * A placement the daemon holds (from a restore row or desktop.changed), applied without being
    * sent back. `kind` null/undefined means "never placed": nothing to apply.
    */
-  function applyPlacement(desktopId: string, processId: string, kind: string | null | undefined): void {
+  function applyPlacement(desktopId: string, processId: string, kind: string | null | undefined,
+    column?: string | null): void {
     if (!desktopId || !processId || (kind !== 'drawer' && kind !== 'pane')) return;
+    // The column is kept while it is a pane too: docking it again puts it back where it was.
+    if (column !== undefined) setProcessColumn(processId, column);
     const current = dockedFor(desktopId);
     const docked = current.includes(processId);
     if ((kind === 'drawer') === docked) return;
@@ -168,9 +354,9 @@ function createDockStore() {
       }
     }
     if (kind === 'drawer') {
+      // Not a reveal: a restore row or another window's dock is nothing this user asked to see.
       next.set(desktopId, [...current, processId]);
       lastDocked.set(desktopId, processId);
-      hidden = false;
     } else {
       const remaining = current.filter((id) => id !== processId);
       if (remaining.length > 0) next.set(desktopId, remaining);
@@ -206,56 +392,54 @@ function createDockStore() {
     else console.warn('[dock] some docked processes could not be moved to their desktops; will retry next start');
   }
 
-  /** The rail is on screen: shown, or put away while processes are docked (then as a strip). */
+  /** The rail is on screen: it holds something (or was opened empty), and the user has not hidden it. */
   function isVisible(): boolean {
-    return (!hidden && (contentCount > 0 || openedEmpty)) || dockedCount > 0;
+    return !hidden && (openedEmpty || dockedCount > 0);
   }
 
-  /** Put away with processes docked: drawn as the strip of their rings, not hidden. */
-  function isStrip(): boolean {
-    return hidden && dockedCount > 0;
+  function setHidden(next: boolean): void {
+    if (hidden !== next) {
+      hidden = next;
+      flushSync();
+    }
+    if (loaded) send('ui:pref:set', { key: KEY_HIDDEN, value: String(next) });
   }
 
   /**
    * Called from the rail's own effect, which is already inside a flush — so no flushSync here.
-   * More than before means new work arrived (a task, a job, a docked process): it brings a
-   * put-away rail back, whichever path added it. Less never does.
+   * A rail the user put away stays away however much arrives: new work is counted (the status
+   * bar's DOCK lights up), never shown.
    */
-  function setContentCount(next: number, scope?: string, docked = 0): void {
-    dockedCount = docked;
-    // The count is the ACTIVE desktop's: switching to a fuller desktop raises it without
-    // anything new arriving, and must not undo the user putting the rail away.
-    const sameScope = scope === countScope;
-    countScope = scope;
+  function setContentCount(next: number, _scope?: string, held = 0, background = 0): void {
+    dockedCount = held;
+    backgroundItems = background;
     if (next === contentCount) return;
-    if (next > contentCount && sameScope) hidden = false;
     contentCount = next;
   }
 
-  /** New work arrived: take the rail out of hiding. Collapse is left as the user set it. */
+  /** The user docked something: take the rail out of hiding. Collapse is left as the user set it. */
   function reveal(): void {
     if (!hidden) return;
-    hidden = false;
-    flushSync();
+    setHidden(false);
   }
 
   /** Show the rail at full width — an explicit ask, such as the notification bell. */
   function open(): void {
-    hidden = false;
     openedEmpty = true;
-    flushSync();
+    setHidden(false);
     if (collapsed) setCollapsed(false);
+  }
+
+  /** Put the rail away — the drawer's ×, the status bar's ⋯ menu, a key. It stays away (see the header). */
+  function hide(): void {
+    openedEmpty = false;
+    setHidden(true);
   }
 
   /** The status bar's toggle: put the rail away if it is showing, otherwise open it. */
   function toggleVisible(): void {
-    if (isVisible() && !isStrip()) {
-      hidden = true;
-      openedEmpty = false;
-      flushSync();
-    } else {
-      open();
-    }
+    if (isVisible()) hide();
+    else open();
   }
 
   /**
@@ -346,6 +530,11 @@ function createDockStore() {
   /** Forget a whole desktop's rail — used when the desktop itself is gone. */
   function forgetDesktop(desktopId: string): void {
     lastDocked.delete(desktopId);
+    if (columnsByDesktop.has(desktopId)) {
+      const next = new Map(columnsByDesktop);
+      next.delete(desktopId);
+      columnsByDesktop = next;
+    }
     if (!byDesktop.has(desktopId)) return;
     const next = new Map(byDesktop);
     next.delete(desktopId);
@@ -372,12 +561,14 @@ function createDockStore() {
   }
 
   function toggleCollapsed(): void {
-    // The strip expands into the rail, whatever the stored collapse said.
-    if (isStrip()) {
-      open();
-      return;
-    }
     setCollapsed(!collapsed);
+  }
+
+  function setBackgroundColumn(next: BackgroundColumnMode): void {
+    flushSync(() => {
+      backgroundColumn = next;
+    });
+    if (loaded) send('ui:pref:set', { key: KEY_BACKGROUND_COLUMN, value: next });
   }
 
   /** Applies one stored value. Absent, corrupt or out-of-range values leave the default. */
@@ -412,6 +603,34 @@ function createDockStore() {
       flushSync(() => {
         collapsed = value === 'true';
       });
+    } else if (key === KEY_COLUMN_WIDTHS) {
+      try {
+        const parsed: unknown = JSON.parse(value);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          const next: Record<string, number> = {};
+          for (const [id, w] of Object.entries(parsed as Record<string, unknown>)) {
+            if (typeof w === 'number' && Number.isFinite(w)) next[id] = w;
+          }
+          columnWidths = next;
+          flushSync();
+        }
+      } catch { /* a corrupt entry keeps the defaults */ }
+    } else if (key === KEY_COLLAPSED_COLUMNS) {
+      try {
+        const parsed: unknown = JSON.parse(value);
+        if (Array.isArray(parsed)) {
+          collapsedColumns = parsed.filter((id): id is string => typeof id === 'string');
+          flushSync();
+        }
+      } catch { /* a corrupt entry keeps the defaults */ }
+    } else if (key === KEY_HIDDEN) {
+      hidden = value === 'true';
+      flushSync();
+    } else if (key === KEY_BACKGROUND_COLUMN) {
+      if (isBackgroundColumnMode(value)) {
+        backgroundColumn = value;
+        flushSync();
+      }
     }
   }
 
@@ -425,7 +644,7 @@ function createDockStore() {
     // sidebar's width/collapsed pair documents. Settled, not replied: a key whose reply is lost or
     // fails keeps its default once rpc.ts's silence deadline ends it. Gating on replies alone
     // meant one dropped `ui:pref:value` left `loaded` false, and the rail was never saved again.
-    const keys = [KEY_DOCKED, KEY_WIDTH, KEY_COLLAPSED];
+    const keys = [KEY_DOCKED, KEY_WIDTH, KEY_COLLAPSED, KEY_HIDDEN, KEY_COLUMN_WIDTHS, KEY_COLLAPSED_COLUMNS, KEY_BACKGROUND_COLUMN];
     let settled = 0;
     for (const key of keys) {
       void tryRequest<{ key: string; value: string | null }>(
@@ -449,11 +668,16 @@ function createDockStore() {
     lifetime = null;
     loaded = false;
     byDesktop = new Map();
+    columnsByDesktop = new Map();
+    columnByProcess = new Map();
+    columnWidths = {};
+    collapsedColumns = [];
     width = DOCK_DEFAULT_WIDTH;
     collapsed = false;
     contentCount = 0;
+    backgroundItems = 0;
+    backgroundColumn = 'collapsed';
     dockedCount = 0;
-    countScope = undefined;
     hidden = false;
     openedEmpty = false;
     lastDocked.clear();
@@ -465,16 +689,29 @@ function createDockStore() {
     get width() {
       return width;
     },
-    /** Drawn collapsed: by choice, or as the strip a put-away rail with docked processes becomes. */
+    /** Drawn collapsed: the strip of its cards' rings, by the user's choice. */
     get collapsed() {
-      return collapsed || isStrip();
+      return collapsed;
     },
     get visible() {
       return isVisible();
     },
+    /** The user put the rail away (persisted; only the user's own asks bring it back). */
+    get hidden() {
+      return hidden;
+    },
     get contentCount() {
       return contentCount;
     },
+    /** How the Background column is drawn (shown, a strip, hidden): the user's, persisted per window. */
+    get backgroundColumn() {
+      return backgroundColumn;
+    },
+    /** What the Background column holds right now (its strip's badge; the ⋯ dot when it is hidden). */
+    get backgroundItems() {
+      return backgroundItems;
+    },
+    setBackgroundColumn,
     setContentCount,
     /** Listen for processes moving between the dock and the panes; returns the unsubscribe. */
     onPlacement(listener: PlacementListener): () => void {
@@ -491,6 +728,7 @@ function createDockStore() {
     takeReturn,
     reveal,
     open,
+    hide,
     toggleVisible,
     dockedFor,
     isDocked,
@@ -499,6 +737,21 @@ function createDockStore() {
     reorder,
     toggle,
     applyPlacement,
+    columnsFor,
+    columnOf,
+    dockedInColumn,
+    applyDockColumns,
+    setColumns,
+    addColumn,
+    removeColumn,
+    setColumnType,
+    moveColumn,
+    moveToColumn,
+    columnWidth,
+    setColumnWidth,
+    resetColumnWidth,
+    isColumnCollapsed,
+    setColumnCollapsed,
     reconcile,
     forgetDesktop,
     setWidth,

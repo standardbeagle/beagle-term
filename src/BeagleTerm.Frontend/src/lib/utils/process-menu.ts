@@ -58,14 +58,24 @@ export function buildProcessMenu(facts: ProcessMenuFacts, acts: ProcessMenuActs)
   if (facts.clear && !facts.clear.removesProcess) {
     items.push({ label: clearLabel(facts.clear.label), action: acts.clear });
   }
-  if (facts.clear?.removesProcess) {
-    items.push({ label: 'Close', action: acts.clear });
-  } else {
-    items.push({
-      label: facts.type === 'agent' ? 'Close (ends the agent)'
-        : facts.connecting ? 'Cancel connection and close' : 'Close',
-      action: acts.close
-    });
-  }
+  items.push(closeItem(facts, acts));
   return items;
+}
+
+/** The facts {@link closeItem} reads: what kind of process, whether it is connecting, and its clear. */
+export type CloseFacts = Pick<ProcessMenuFacts, 'type' | 'connecting' | 'clear'>;
+
+/**
+ * The one Close of a desktop process — its label and which act it performs — for every place that
+ * offers it: the rail's menu, a tile's × and its ⋯ menu. A process that is already gone is closed
+ * by clearing it (never a kill); anything else by `close`, named for what it does to an agent or to
+ * a connect still in flight.
+ */
+export function closeItem(facts: CloseFacts, acts: Pick<ProcessMenuActs, 'clear' | 'close'>): DesktopMenuItem {
+  if (facts.clear?.removesProcess) return { label: 'Close', action: acts.clear };
+  return {
+    label: facts.type === 'agent' ? 'Close (ends the agent)'
+      : facts.connecting ? 'Cancel connection and close' : 'Close',
+    action: acts.close
+  };
 }

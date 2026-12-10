@@ -51,7 +51,9 @@ func surfaceParams(a map[string]any, params map[string]any) error {
 
 func surfaceCall(s *mcpServer, a map[string]any, method string, params map[string]any) (string, error) {
 	return s.withClient(a, func(c *Client) (string, error) {
-		r, err := c.Call(method, params)
+		f := followReplace(c, func() (*Client, error) { return s.dial(strArg(a, "host")) })
+		defer f.Close()
+		r, err := f.Call(method, params)
 		if err != nil {
 			return "", errors.New(msgRefusalText(err))
 		}
@@ -223,8 +225,9 @@ func postedSurfaceMCPTools() []mcpTool {
 			Name: "surface_ask",
 			Description: "Ask the user to review something and answer, in one call: posts a surface (markdown by default) " +
 				"with actions — Approve / Request changes when you name none — and waits for the answer. Returns " +
-				"{answer: actionId | \"dismissed\" | \"timeout\", values}. For a plan to approve, a question with " +
-				"choices (one action each), or a form to fill (kind form; the values come back by field name). " +
+				"{answer: actionId | \"dismissed\" | \"timeout\", values}. For a plan or document to approve, or a form " +
+				"to fill (kind form; the values come back by field name). One decision between options is notice_post with " +
+				"question.options; several decisions are interview_ask, one card each. " +
 				"Up to 600 seconds; on timeout the surface stays up and surface_wait_event can keep waiting.",
 			InputSchema: schema(map[string]map[string]any{
 				"id":           str("Your stable id for this question."),
@@ -262,7 +265,9 @@ func postedSurfaceMCPTools() []mcpTool {
 					wait = 600
 				}
 				return s.withClient(a, func(c *Client) (string, error) {
-					r, err := askSurface(c, self, id, params, wait)
+					f := followReplace(c, func() (*Client, error) { return s.dial(strArg(a, "host")) })
+					defer f.Close()
+					r, err := askSurface(f, self, id, params, wait)
 					if err != nil {
 						return "", err
 					}

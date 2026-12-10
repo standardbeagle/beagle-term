@@ -106,9 +106,11 @@ func init() {
 		{name: "secret", run: cmdSecret},
 		{name: "fleet", run: cmdFleet},
 		{name: "paths", run: cmdPaths},
+		{name: "provenance", run: cmdProvenance},
 		{name: "web", run: cmdWeb},
 		{name: "surface", run: cmdSurface},
 		{name: "notice", run: cmdNotice},
+		{name: "backlog", run: cmdBacklog},
 		{name: "ask", run: cmdAsk},
 		{name: "edit", run: cmdEdit},
 		{name: "project", run: cmdProject},
@@ -197,7 +199,7 @@ Usage:
                                 Widget panels (git status, log, branches …) bound to a repository
   beaglectl chat open|list|close [<acp|copilot|claude|id>]   Agent chat overlays
   beaglectl overlay list|focus [<id>]       Everything shown over a desktop, and bring one forward
-  beaglectl dock list|show|hide             The dock drawer
+  beaglectl dock list|move|show|hide        The dock: its columns, and moving a terminal to one
   beaglectl screenshot [--out file.png] [--max-width N] [--desktop D]
                                 A PNG of the BeagleTerm window (that window only, never the screen) for
                                 diagnosing what it shows; default ./beagleterm-<time>.png, 1600 px wide.
@@ -245,7 +247,7 @@ Usage:
   beaglectl desktop new <name…>            A new desktop on this host; a tab appears in the window
   beaglectl desktop rename <desktop> <name…> | close <desktop> | attach <desktop> | shutdown <desktop>
   beaglectl desktop move <process> <desktop>   Move a terminal to another desktop (any host's, via the window)
-  beaglectl desktop dock|undock <process> [--size N]   Drawer or pane;  desktop pin <process> [--off]
+  beaglectl desktop dock|undock <process> [--size N] [--column C]   Dock (column C: id, position or preview|compact) or pane;  desktop pin <process> [--off]
   beaglectl desktop focus <desktop|process>    Bring it forward (switches tab only if the window has focus)
   beaglectl desktop split <process> [--beside <process>] [--down] [--off]
   (term commands take --host like "op")
@@ -257,12 +259,15 @@ Usage:
   beaglectl fleet lease|renew|release|status|resources   Take turns on shared machines (E2E boxes): wait for one,
                                 hold it while this terminal lives, release it (beaglectl fleet --help)
   beaglectl fleet top|reserve|unreserve|cancel   What every machine's tman runs; book capacity before heavy work
+  beaglectl provenance <host> <pid|run-id>   Which terminal (project, agent, pane) started a process or tman run
   beaglectl tag <proc> team:x role:y   Label a terminal for --select tag:… (beaglectl tag --help)
   beaglectl surface pin|post|ask|wait|close|list   Show notes, tables, charts, forms or HTML beside this terminal and
                                 collect the user's answer (beaglectl surface --help)
   beaglectl notice post|list|withdraw|wait   Post status updates, answers and "your action needed" to this
                                 project's notice queue in the window, so they are not lost in scrollback
                                 (beaglectl notice --help)
+  beaglectl backlog add|list|remove|move|pause|resume|retry|source   Queue agent sessions (claude, agy) for a project;
+                                this host's session server starts each when there is room (beaglectl backlog --help)
   beaglectl ask --title <q> [--option id=label[:detail]]... [--recommend id] [--multi|--text|--confirm]
                                 Ask the user and print their answer, through the open Program Question
                                 Protocol (any terminal that implements it); same as program-ask (--help)

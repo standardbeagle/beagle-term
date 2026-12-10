@@ -691,6 +691,32 @@ internal sealed class PtyOutputPump
 
     /// <summary>Keeps the screen at the PTY's geometry, or a snapshot is laid out for the wrong width.</summary>
     /// <summary>
+    /// A pipes process's ring for a live upgrade (<see cref="DetachOutputRing.ExportForHandover"/>), with when it
+    /// last read output. Taken frozen, so it is exactly the stream through the last byte read.
+    /// </summary>
+    internal (RingHandover Ring, DateTime? LastOutputAt) RingForHandover()
+    {
+        FlushRedactor();
+        lock (_lock) return (_ring.ExportForHandover(), LastOutputAt);
+    }
+
+    /// <summary>
+    /// The adopter's half, before the first read and before any sink is bound: the chunks go into the ring only —
+    /// never to <see cref="Stored"/> (the transcript on disk has them already) nor to a screen.
+    /// </summary>
+    internal void RestoreRingFromHandover(RingHandover ring, DateTime? lastOutputAt)
+    {
+        lock (_lock) _ring.RestoreFromHandover(ring);
+        RestoreLastOutputAt(lastOutputAt);
+    }
+
+    /// <summary>When the donor last read output: silence is measured across the handover, not from it.</summary>
+    internal void RestoreLastOutputAt(DateTime? lastOutputAt)
+    {
+        if (lastOutputAt is { } at) Interlocked.CompareExchange(ref _lastOutputTicks, DateTime.SpecifyKind(at, DateTimeKind.Utc).Ticks, 0);
+    }
+
+    /// <summary>
     /// The screen and scrollback as an attach paints them, for a live upgrade's manifest
     /// (docs/design/live-upgrade.md §4). A tail the secret redactor is still holding is released into
     /// the screen first, so the snapshot is everything read so far. Null for a pipe (no screen).

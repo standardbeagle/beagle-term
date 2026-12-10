@@ -3,14 +3,14 @@ import {
   addDesktop,
   closeAllSessions,
   resetAppState,
+  showDock,
   desktopSidebar,
   getDefaultWslDistro,
   checkWslSessionServer,
   runCommand,
   tabs,
   textarea,
-  unfoldActiveDesktop,
-} from '../fixtures';
+  unfoldActiveDesktop, statusMenu} from '../fixtures';
 import { seedGitRepository } from '../fixtures/git-capability';
 import { installBackendSocketSeam, persistedLayout, waitForLayoutPersisted, type PersistedDesktop } from '../fixtures/layout-signals';
 
@@ -134,7 +134,7 @@ function tasksOf(d: PersistedDesktop) {
 /** Open a process on `uri` in the active desktop (the status bar's new-process popup). */
 async function addProcess(page: Page, uri: string, hostLabel: string): Promise<void> {
   const before = await processTabs(page).count();
-  await page.locator('.status-bar .new-session-btn').click();
+  await statusMenu(page, 'new');
   const input = page.locator('.autocomplete-input');
   await expect(input).toBeVisible({ timeout: 5_000 });
   await input.fill(hostLabel);
@@ -166,6 +166,8 @@ function card(page: Page, host: string): Locator {
 }
 
 async function expectDiff(page: Page, host: string, files: number): Promise<void> {
+  // A task does not bring a put-away dock back (dock.svelte.ts); open it as a user would.
+  await showDock(page);
   const c = card(page, host);
   const diff = c.getByRole('button', { name: 'Diff' });
   await expect(diff, `the ${host} task never bound to its host`).toBeEnabled({ timeout: 150_000 });

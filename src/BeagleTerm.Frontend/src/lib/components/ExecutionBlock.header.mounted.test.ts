@@ -39,12 +39,13 @@ import { hostIdentity } from '$lib/stores/host-identity.svelte';
 let host: HTMLElement | null = null;
 let mounted: Record<string, unknown> | null = null;
 
-function render(props: Record<string, unknown>) {
+function render(props: Record<string, unknown>, executionOver: Record<string, unknown> = {}) {
   host = document.createElement('div');
   document.body.appendChild(host);
   const execution = {
     id: 'e1', command: 'claude', sessionId: 'sm-1', sessionManagerId: 'sm-1', startTime: new Date(),
-    outputs: [{ type: 'pty', command: 'claude', args: [], attachSessionId: 'p-1', sessionManagerId: 'sm-1' }]
+    outputs: [{ type: 'pty', command: 'claude', args: [], attachSessionId: 'p-1', sessionManagerId: 'sm-1' }],
+    ...executionOver
   };
   mounted = mount(ExecutionBlock, {
     target: host, props: { execution, isFullscreen: false, liveSessionId: 'p-1', onDock: vi.fn(), ...props }
@@ -69,6 +70,62 @@ describe('terminal block header', () => {
     await tick();
     expect(q('[data-testid="pane-controls"]')).not.toBeNull();
     expect(q('[data-testid="execution-dock"]')).toBeNull();
+  });
+
+  it('a running terminal inline in a shell carries its grip, Dock, ⋯ and × beside Stop and Fullscreen', async () => {
+    // Terminal.svelte passes an inline block both snippets while its terminal is live.
+    const controls = createRawSnippet(() => ({
+      render: () => '<span data-testid="pane-controls"><span data-testid="pane-drag-handle"></span><button data-testid="pane-dock"></button><button data-testid="pane-more"></button></span>'
+    }));
+    const close = createRawSnippet(() => ({ render: () => '<button data-testid="pane-close">x</button>' }));
+    render({ placementControls: controls, closeControl: close, onStop: vi.fn() });
+    await tick();
+    for (const id of ['pane-drag-handle', 'pane-dock', 'pane-more', 'pane-close']) {
+      expect(q(`[data-testid="${id}"]`), id).not.toBeNull();
+    }
+    expect(q('[data-action="fullscreen"]')).not.toBeNull();
+    expect([...(host?.querySelectorAll('button') ?? [])].some((b) => /Stop/.test(b.textContent ?? ''))).toBe(true);
+  });
+
+  it("an exited tile's block shows what is left to do with it — Resume and Dismiss — and nothing to place", async () => {
+    // Terminal.svelte passes a tile all three; which show follows whether its program has ended.
+    const controls = createRawSnippet(() => ({ render: () => '<span data-testid="pane-controls">split</span>' }));
+    const close = createRawSnippet(() => ({ render: () => '<button data-testid="pane-close">x</button>' }));
+    const ended = createRawSnippet(() => ({
+      render: () => '<span data-testid="ended-tile-actions"><button data-testid="ended-tile-resume">Resume</button><button data-testid="ended-tile-dismiss">x</button></span>'
+    }));
+    render({ placementControls: controls, closeControl: close, endedControls: ended, liveSessionId: undefined },
+      { endTime: new Date(), exitCode: -1 });
+    await tick();
+    expect(q('[data-testid="ended-tile-resume"]')).not.toBeNull();
+    expect(q('[data-testid="ended-tile-dismiss"]')).not.toBeNull();
+    expect(q('[data-testid="pane-controls"]')).toBeNull();
+    expect(q('[data-testid="pane-close"]')).toBeNull();
+  });
+
+  it('a running tile shows its placement controls and ×, never the ended ones', async () => {
+    const controls = createRawSnippet(() => ({ render: () => '<span data-testid="pane-controls">split</span>' }));
+    const close = createRawSnippet(() => ({ render: () => '<button data-testid="pane-close">x</button>' }));
+    const ended = createRawSnippet(() => ({ render: () => '<span data-testid="ended-tile-actions"></span>' }));
+    render({ placementControls: controls, closeControl: close, endedControls: ended });
+    await tick();
+    expect(q('[data-testid="pane-controls"]')).not.toBeNull();
+    expect(q('[data-testid="pane-close"]')).not.toBeNull();
+    expect(q('[data-testid="ended-tile-actions"]')).toBeNull();
+  });
+
+  it('a terminal that ended with no known status says "ended", never a red ✗', async () => {
+    render({ liveSessionId: undefined }, { endTime: new Date() });
+    await tick();
+    expect(q('[data-testid="exit-unknown"]')?.textContent).toBe('ended');
+    expect(q('.badge.exit-code')).toBeNull();
+  });
+
+  it('a real -1 is still a failure with its code', async () => {
+    render({ liveSessionId: undefined }, { endTime: new Date(), exitCode: -1 });
+    await tick();
+    expect(q('.badge.exit-code')?.textContent).toContain('-1');
+    expect(q('[data-testid="exit-unknown"]')).toBeNull();
   });
 
   it('without them (a block in a prompt) keeps its Dock button', async () => {

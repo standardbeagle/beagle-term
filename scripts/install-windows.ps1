@@ -44,7 +44,9 @@ param(
     [string]$WebLaunchesFile,
     # Stop the running session daemons before the swap, as installs did before live upgrade, instead of
     # swapping first and having the NEW build take their terminals over (docs/design/live-upgrade.md §10.5).
-    [switch]$NoLiveUpgrade
+    [switch]$NoLiveUpgrade,
+    # How long a kept daemon that handed its terminals over is given to exit before it is reported as left running.
+    [int]$LiveUpgradeExitWaitSec = 15
 )
 
 $ErrorActionPreference = 'Stop'
@@ -397,7 +399,7 @@ catch {
 # While $script:keepDaemons holds (the default; -NoLiveUpgrade clears it), the session daemons are LEFT running:
 # the swap is tried with them up, and after it the new build's --stop-local --live-first asks each to hand its
 # terminals to the new build (Complete-LiveUpgrade). A swap the running daemons refuse clears it, and the next stop
-# ends them as before.
+# ends the daemons under the directory as before; the server-image daemons stay kept (they cannot hold it).
 $script:keepDaemons = -not $NoLiveUpgrade
 $script:keptDaemons = @()
 function Stop-AppDirProcesses {
@@ -423,16 +425,24 @@ function Stop-AppDirProcesses {
     # The daemons the window started from the install's server images (ServerImage.cs) are not under $appDir, and do
     # not hold it: they are the ones a live upgrade keeps. A daemon still under $appDir (started by an older build)
     # holds it, so the swap is refused with it running and falls back to stopping it.
+    #
+    # Which daemons are kept for the live upgrade: all of them while $script:keepDaemons holds; once a swap has been
+    # refused with daemons running (one under $appDir holds it), still every image daemon — it cannot be what holds the
+    # directory, and stopping it would end its terminals for nothing; none at all with -NoLiveUpgrade.
     $ids = @($procs | ForEach-Object { [int]$_.ProcessId })
-    $procs = @($procs) + @(Get-ImageDaemons $appDir | Where-Object { $ids -notcontains [int]$_.ProcessId })
+    $imageDaemons = @(Get-ImageDaemons $appDir | Where-Object { $ids -notcontains [int]$_.ProcessId })
     if ($script:keepDaemons) {
-        $script:keptDaemons = @($procs | Where-Object { (Get-AppDirRole $_) -eq 'daemon' })
+        $script:keptDaemons = @(@($procs | Where-Object { (Get-AppDirRole $_) -eq 'daemon' }) + $imageDaemons)
         $procs = @($procs | Where-Object { (Get-AppDirRole $_) -ne 'daemon' })
-        if ($script:keptDaemons) {
-            Write-Host "Leaving $($script:keptDaemons.Count) session daemon(s) running for a live upgrade: $(Format-ProcessList $script:keptDaemons)" -ForegroundColor Cyan
-        }
     }
-    else { $script:keptDaemons = @() }
+    elseif (-not $NoLiveUpgrade) { $script:keptDaemons = $imageDaemons }
+    else {
+        $script:keptDaemons = @()
+        $procs = @($procs) + $imageDaemons
+    }
+    if ($script:keptDaemons) {
+        Write-Host "Leaving $($script:keptDaemons.Count) session daemon(s) running for a live upgrade: $(Format-ProcessList $script:keptDaemons)" -ForegroundColor Cyan
+    }
     if (-not $procs) { return }
     Write-Host "Stopping $($procs.Count) process(es) running from ${appDir}: $(Format-ProcessList $procs). Work running in their sessions ends; saved layouts and transcripts are kept." -ForegroundColor Yellow
     # Graceful first: --stop-local asks each daemon to shut itself down over its own socket
@@ -462,7 +472,15 @@ function Stop-AppDirProcesses {
 # NEW build asks each to hand its terminals over (--live-first; the successor is the new build, started from ITS
 # server image, never from $appDir or $oldDir); one that cannot (it predates live upgrade, or its terminals are not
 # in the PTY host) is stopped gracefully by the same command, its cut-off work recorded in the shutdown ledger.
-# Whichever of them still runs after that is killed, as before.
+#
+# A kept daemon that is still running afterwards is LEFT running, never killed. It runs from a server image, so it holds
+# nothing this install replaces, and it holds the user's terminals and agents: killing it is the one outcome a live
+# upgrade exists to prevent. This used to kill "whichever still runs" after 15s, and on the tablet (2026-12-09) the
+# command had not found the daemon at all ("No running local session daemon" — its discovery entry did not name it), so
+# the install killed the very daemon it had kept for the upgrade, with every terminal in it. Left running, the new
+# window attaches to it and offers to replace it (OlderServerAttached); a stop the command DID ask for already ends in
+# a kill of its own when the daemon does not go (LocalServerDiscovery.Stop). Only a daemon NOT from a server image (an
+# older build's, running out of the retired directory, which it would pin against every later install) is still killed.
 function Complete-LiveUpgrade {
     $kept = @($script:keptDaemons)
     if (-not $kept) { return }
@@ -479,12 +497,22 @@ function Complete-LiveUpgrade {
         $live = Get-CimInstance Win32_Process -Filter "ProcessId=$($d.ProcessId)" -ErrorAction SilentlyContinue
         if ($live -and $live.CreationDate -eq $d.CreationDate -and (Get-AppDirRole $live) -eq 'daemon') { $live }
     }
-    $deadline = (Get-Date).AddSeconds(15)
+    # A donor that handed over exits on its own once its successor serves (bounded by the donor itself); give it that.
+    $deadline = (Get-Date).AddSeconds($LiveUpgradeExitWaitSec)
     while ((Get-Date) -lt $deadline -and @($kept | Where-Object { & $stillRunning $_ })) { Start-Sleep -Milliseconds 500 }
     foreach ($d in $kept) {
-        if (& $stillRunning $d) {
-            Write-Host "  killing $($d.Name) (pid $($d.ProcessId)): it neither handed over nor stopped" -ForegroundColor Gray
+        $live = & $stillRunning $d
+        if (-not $live) { continue }
+        if (-not (Test-ImageDaemonOf $live $appDir)) {
+            # Not from a server image: an older build's daemon running out of the retired directory, which it pins
+            # against this install's cleanup and every later swap. Stopped as before.
+            Write-Host "  killing $($d.Name) (pid $($d.ProcessId)): it neither handed over nor stopped, and it runs from the retired install" -ForegroundColor Gray
             Stop-Process -Id $d.ProcessId -Force -ErrorAction SilentlyContinue
+        }
+        else {
+            Write-Host ("  Left the session daemon $($d.Name) (pid $($d.ProcessId)) running on the previous version: it " +
+                "was neither handed to the new version nor stopped, and stopping it here would end the terminals and agents " +
+                "in it. BeagleTerm offers to replace it when it next connects ('Replace now').") -ForegroundColor Yellow
         }
     }
 }
@@ -581,6 +609,10 @@ else {
         Stop-Install "Could not replace ${appDir}: moving it aside failed ($moveWhy), and replacing its files in place failed: $($_.Exception.Message)."
     }
     Remove-Quietly $stageDir
+    # The kept daemons run from the install's server images, not from $appDir, so an in-place replace leaves them
+    # exactly as a swap does, and they are handed over the same way. Without this, every install that fell back to
+    # replacing in place (every tablet deploy) left the old daemon serving and the new window attached to it.
+    Complete-LiveUpgrade
     Write-Host "Installed by replacing files in place: the directory itself is held by a process this account cannot see ($moveWhy)" -ForegroundColor Green
 }
 }

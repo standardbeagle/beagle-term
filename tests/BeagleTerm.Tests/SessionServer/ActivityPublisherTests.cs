@@ -537,6 +537,54 @@ public class ActivityPublisherTests
     }
 
     [Fact]
+    public async Task AnUnreadableProcessTable_KeepsTheAgentLastFound_AQuitAgentIsStillDropped()
+    {
+        // An empty snapshot is what AgentProcessDetector.Snapshot answers when it cannot read the table. It used to
+        // clear the agent, and every window showed the bare program instead of the agent's project until the next
+        // lookup found it again.
+        var (_, pty, _, proc, _, _) = Rig("pwsh");
+        IReadOnlyList<AgentProcessDetector.ProcInfo> table = [new(1, 0, "pwsh.exe", []), new(2, 1, "claude.exe", [])];
+        proc.ProcessTable = () => table;
+        pty.Feed("x\r\n");
+        var at = await WaitForOutputAsync(proc);
+        proc.CurrentActivity(at + TimeSpan.FromSeconds(3));
+        Assert.Equal("claude", proc.DetectedAgent);
+
+        table = [];
+        proc.CurrentActivity(at + TimeSpan.FromSeconds(6));
+        Assert.Equal("claude", proc.DetectedAgent);
+
+        // A table that can be read and no longer has it: the user quit the agent.
+        table = [new(1, 0, "pwsh.exe", [])];
+        proc.CurrentActivity(at + TimeSpan.FromSeconds(9));
+        Assert.Null(proc.DetectedAgent);
+    }
+
+    [Fact]
+    public async Task AnAgentStartedWithFlags_ThroughAnAlias_OrAsAgy_IsNamedAsTheAgent()
+    {
+        // The window names a terminal by the agent the daemon reports: a spawn line with flags, a user's alias or
+        // wrapper (`alias cdsp='claude --dangerously-skip-permissions'`, run under a shell), and Antigravity's agy
+        // all have to come out as the agent, or the row is left with the bare command line.
+        var (_, _, _, flagged, _, _) = Rig("claude --dangerously-skip-permissions -c");
+        Assert.Equal("claude", flagged.DetectedAgent);
+
+        var (_, _, _, agy, _, _) = Rig("agy --dangerously-skip-permissions -c");
+        Assert.Equal("agy", agy.DetectedAgent);
+
+        var (_, pty, _, alias, _, _) = Rig("cdsp -c");
+        alias.ProcessTable = () =>
+        [
+            new(1, 0, "bash", ["-c", "cdsp -c"]),
+            new(2, 1, "/home/u/.local/bin/claude", ["--dangerously-skip-permissions", "-c"]),
+        ];
+        pty.Feed("x\r\n");
+        var at = await WaitForOutputAsync(alias);
+        alias.CurrentActivity(at + TimeSpan.FromSeconds(3));
+        Assert.Equal("claude", alias.DetectedAgent);
+    }
+
+    [Fact]
     public async Task APlainProgram_NamesNoAgent()
     {
         var (_, pty, _, proc, _, _) = Rig("pwsh");

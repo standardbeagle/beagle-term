@@ -947,6 +947,28 @@ public class PaneRpcTests
     }
 
     [Fact]
+    public async Task Unplaced_NamesAnAgentsTerminal_AsTheWindowNamesItElsewhere()
+    {
+        // The dock's Unplaced list showed "claude --dangerously-skip-permissions -c" while the Sessions rail named the
+        // same terminal by its project: the row carried no agent, title or project to name it by.
+        var rig = NewRig();
+        rig.Handler.UnplacedGrace = TimeSpan.Zero;
+        rig.Handler.RecordedOnDesktops = () => new HashSet<string> { "p1" };
+        rig.Handler.ProjectOfCwd = cwd => cwd == "/work/demo" ? ("repo:/work/demo", "demo") : null;
+        var agent = NewProcess("a1", "claude --dangerously-skip-permissions -c", new KillablePty());
+        agent.LaunchCwd = "/work/demo";
+        agent.ProcessTable = () => [];
+        agent.AttachAndStartReading(null);
+        rig.Handler.SeedProcessForTest(agent);
+
+        var reply = await CallAsync(rig, "process.unplaced", new { });
+        var row = reply.GetProperty("result").GetProperty("processes").EnumerateArray()
+            .Single(p => p.GetProperty("processId").GetString() == "a1");
+        Assert.Equal("claude", row.GetProperty("agent").GetString());
+        Assert.Equal("demo", row.GetProperty("project").GetProperty("name").GetString());
+    }
+
+    [Fact]
     public async Task Unplaced_LeavesOutWhatTheWindowSaysItShows()
     {
         // A terminal on a desktop another host owns: this daemon's rows cannot know it is shown.

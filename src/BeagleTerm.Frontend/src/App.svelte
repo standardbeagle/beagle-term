@@ -44,7 +44,7 @@
   import { ensureBuiltinSearchSources } from '$lib/utils/code-search-source';
   import DesktopOverview from '$lib/components/DesktopOverview.svelte';
   import ConnectionAutocomplete from '$lib/components/ConnectionAutocomplete.svelte';
-  import RestoreStatusPanel from '$lib/components/RestoreStatusPanel.svelte';
+  import ActionBar from '$lib/components/ActionBar.svelte';
   import DesktopSidebar from '$lib/components/DesktopSidebar.svelte';
   import ErrorFallback from '$lib/components/ErrorFallback.svelte';
   import IsolatedRegion from '$lib/components/IsolatedRegion.svelte';
@@ -56,10 +56,8 @@
   import ConfirmReplaceServerDialog from '$lib/components/ConfirmReplaceServerDialog.svelte';
   import ReplaceServerChoiceDialog from '$lib/components/ReplaceServerChoiceDialog.svelte';
   import { replaceChoice } from '$lib/stores/replace-choice.svelte';
-  import ReplaceServersBar from '$lib/components/ReplaceServersBar.svelte';
-  import LocalHolderBar from '$lib/components/LocalHolderBar.svelte';
   import { localHolder } from '$lib/stores/local-holder.svelte';
-  import ShutdownAlertBar from '$lib/components/ShutdownAlertBar.svelte';
+  import { liveUpgradeStore } from '$lib/stores/live-upgrade.svelte';
   import SecretConsentDialog from '$lib/components/SecretConsentDialog.svelte';
   import WebDeviceApprovalDialog from '$lib/components/WebDeviceApprovalDialog.svelte';
   import {
@@ -72,6 +70,9 @@
   import SettingsOverlay from '$lib/components/SettingsOverlay.svelte';
   import CommandFormOverlay from '$lib/components/forms/CommandFormOverlay.svelte';
   import InterviewPopup from '$lib/components/surfaces/interview/InterviewPopup.svelte';
+  import QuestionsPill from '$lib/components/QuestionsPill.svelte';
+  import QuestionQueueDialog from '$lib/components/QuestionQueueDialog.svelte';
+  import { questionsStore } from '$lib/stores/questions.svelte';
   import FleetPanel from '$lib/components/fleet/FleetPanel.svelte';
   import { fleetPanel } from '$lib/stores/fleet-allocation.svelte';
   import ProjectPanel from '$lib/components/project/ProjectPanel.svelte';
@@ -87,6 +88,9 @@
   import '$lib/stores/assist-preferences.svelte';
   import AssistTour from '$lib/components/assist/AssistTour.svelte';
   import { registerAssistSearch } from '$lib/components/assist/assist-search';
+  import { registerAppSearch } from '$lib/utils/app-search';
+  import { POWER_ACTIONS, type PowerActionId } from '$lib/utils/power-actions';
+  import StatusPowerMenu from '$lib/components/StatusPowerMenu.svelte';
   import { defaultOpenTarget } from '$lib/stores/browser-preferences.svelte';
   import { preferences } from '$lib/stores/preferences.svelte';
   import FileTree from '$lib/components/FileTree.svelte';
@@ -122,12 +126,6 @@
   import { startWindowCalls } from '$lib/stores/window-call-wiring';
   import { startDesktopSync } from '$lib/stores/desktop-sync';
   import { connectionKindFromString } from '$lib/utils/connection';
-  import { processStore } from '$lib/stores/process.svelte';
-  import type {
-    JobDiscoveredPayload,
-    JobListPayload,
-    PtyBackgroundedPayload
-  } from '$lib/types';
 
   // --- Panel toggles (the right rail's visibility is dockStore's) ---
   let showEnvVars = $state(false);
@@ -147,23 +145,16 @@
     return fg?.sessionManagerId;
   });
 
-  // --- Background command tracking (app-level) ---
-  let hasBackgroundProcesses = $derived(
-    Array.from(processStore.processes.values()).some(p => p.state === 'backgrounded')
-  );
-
   // --- Overlay manager (provides context to OverlayStack and descendants) ---
   // A chat sent to the background lands on the dock, so bring the dock out of hiding.
   const overlayManager = createOverlayManager(() => { dockStore.reveal(); });
+  /** Every question waiting on the user, from every source: the pill and the queue read it. */
+  const questions = questionsStore();
 
-  // Reveal the dock when background commands APPEAR — the edge, not the state, so putting the
-  // dock away is not undone for as long as anything is backgrounded.
-  let hadBackgroundProcesses = false;
-  $effect(() => {
-    const has = hasBackgroundProcesses;
-    if (has && !hadBackgroundProcesses) dockStore.reveal();
-    hadBackgroundProcesses = has;
-  });
+  // New background work (a backgrounded command, a discovered job, a backgrounded PTY) does NOT
+  // bring a put-away dock back: the dock shows itself when it holds something unless the user hid
+  // it, and a hidden dock stays hidden until the user asks (dock.svelte.ts). The status bar's ⋯
+  // carries a dot to say there is something there.
 
   // The attention store decides visibility from which desktop is the open tab, so it has to be
   // told when that changes: looking at a desktop puts its indicator down, and leaving one whose
@@ -191,7 +182,10 @@
   let showKeybindingsHelp = $state(false);
   /** The help opened filtered to one section (the prefix key's `?` opens it on "Prefix"). */
   let keybindingsHelpQuery = $state('');
-  let showPowerMenu = $state(false);
+  /** The status bar's ⋯ menu: what the bar carried before it was pared down to state and the main entries. */
+  let showMoreMenu = $state(false);
+  /** The foreground process's PowerShell, for the ⋯ menu's version line. */
+  const foregroundEnv = $derived(environmentStore.getInfo(desktopStore.activeForegroundProcess?.sessionId));
 
   // The window's own life, owned by the host (AppHost): Exit leaves sessions running in the
   // daemon; Close all stops the local daemon too, so it asks first.
@@ -205,14 +199,17 @@
     else if (credential === REPLACE_ANSWER_AFTER_WARNING) for (const k of keys) connectionStore.noteReplaceChosen(k, 'now');
   }
 
-  function appExit() {
-    showPowerMenu = false;
-    sendMessage('app:exit', {});
+  /** One of the ways of leaving (power-actions.ts). A destructive one has been confirmed by the caller. */
+  function runPowerAction(id: PowerActionId) {
+    if (id === 'exit') sendMessage('app:exit', {});
+    else if (id === 'close-all') sendMessage('app:closeAll', {});
+    else if (id === 'reload') location.reload();
   }
-  function appCloseAll() {
-    showPowerMenu = false;
-    if (!confirm('Stop every session and the background server, then exit?\n\nRunning commands and terminals will end.')) return;
-    sendMessage('app:closeAll', {});
+  /** Go to's entry: asks exactly as the menu does before an act that ends work. */
+  function powerFromPalette(id: PowerActionId) {
+    const action = POWER_ACTIONS.find((a) => a.id === id);
+    if (action?.confirm && !confirm(action.confirm)) return;
+    runPowerAction(id);
   }
   let showProcessPicker = $state(false);
   let showGoto = $state(false);
@@ -384,6 +381,7 @@
     const desktop = desktopStore.activeDesktop;
     switch (action) {
       case 'desktop:new': desktopStore.createDesktop(); break;
+      case 'app:settings': settingsDialog.open(); break;
       case 'desktop:close':
         if (desktop) {
           if (desktop.processes.length > 0 && !confirm(`"${desktop.name}" has ${desktop.processes.length} running process(es). Close anyway?`)) break;
@@ -651,6 +649,7 @@
 
   onMount(() => {
     registerAssistSearch();
+    registerAppSearch({ openSettings: () => settingsDialog.open(), power: powerFromPalette });
     // A dialog that closes with nowhere to give focus back to hands it to the work (§3.6).
     setFocusTrapFallback(() => centerFocus.request(desktopStore.activeDesktopId));
     // The focus owner's window listeners: what had focus on each desktop, and keys typed while a
@@ -715,6 +714,8 @@
     const stopReplaceFlows = replaceFlows.initialize();
     // This computer's session socket held by a daemon the window will not use (elevated / another session): say so.
     const stopLocalHolder = localHolder.initialize();
+    // A host's session server upgraded live with nothing cut off: a status on its badge, never a message.
+    const stopLiveUpgrades = liveUpgradeStore.initialize();
     // Terminals raise attention like the agent chats do: `claude` typed at the command bar asks
     // and finishes on its tab too, whether it is a tile, a docked card or a block's terminal.
     const terminalAttention = createProcessAttention({
@@ -868,12 +869,6 @@
         if (why) console.warn('[window:command]', why);
         flushSync();
       }),
-      // New background work brings the dock out of hiding (reveal flushes itself).
-      on<JobDiscoveredPayload>('job:discovered', () => dockStore.reveal()),
-      on<JobListPayload>('job:list', (payload) => {
-        if (payload.jobs.length > 0) dockStore.reveal();
-      }),
-      on<PtyBackgroundedPayload>('pty:backgrounded', () => dockStore.reveal()),
       // An embedded page a PTY asked for goes on the overlay of the desktop that PTY is on.
       ...subscribeIframeRouting(() => desktopStore.desktops, overlayManager),
       // Credential and replace-the-server questions (auth-prompts.svelte.ts).
@@ -911,6 +906,7 @@
       stopSlotWaits();
       stopReplaceFlows();
       stopLocalHolder();
+      stopLiveUpgrades();
       stopProcessLook();
       sessionStore.cleanup();
       sessionManagerStore.cleanup();
@@ -941,20 +937,14 @@
     />
     </IsolatedRegion>
     <main class="main">
-      <!-- The app's header line for hosts on an older session server: one question after an
-           upgrade, asked above every desktop rather than on whichever tab is open. -->
-      <!-- This computer's session server is held by one the window will not use: which, and Stop it and start fresh. -->
-      <IsolatedRegion name="local holder bar"><LocalHolderBar /></IsolatedRegion>
-      <IsolatedRegion name="server replace bar"><ReplaceServersBar /></IsolatedRegion>
-      <!-- A host's session server is about to stop or be replaced: one alert per host, with the countdown
-           and the three choices (Shutdown/ShutdownPlanner owns the decision). -->
-      <IsolatedRegion name="shutdown alert bar"><ShutdownAlertBar /></IsolatedRegion>
-      <!--
-        The restore surface. It renders above the tabs so the blank-window case — no layout ever
-        arrived, so `desktops` is [] and nothing below this loop mounts — has something to say and
-        a button to press. Silent on the happy path.
-      -->
-      <RestoreStatusPanel />
+      <!-- Questions waiting on the user, from every terminal and host: the highest-priority line, first. -->
+      <IsolatedRegion name="questions pill"><QuestionsPill /></IsolatedRegion>
+      <!-- The one Action bar: what waits on the user's decision about a host or the window (a held local server,
+           a shutdown countdown, older servers, a restore that did not finish), most urgent first. -->
+      <ActionBar />
+      <!-- The desktop's tiles and its dock side by side: the dock's columns take their width from the
+           tiles, like a split, inside the content area (DockSidebar). -->
+      <div class="desktops-row">
       {#each desktopStore.desktops as desktop (desktop.id)}
         {@const overlay = overlayManager.getOrCreateOverlay(desktop.id)}
         {@const isActive = desktop.id === desktopStore.activeDesktopId}
@@ -1021,16 +1011,17 @@
           {/if}
         </div>
       {/each}
+      {#if desktopStore.activeDesktop}
+        <IsolatedRegion name="dock">
+        <DockSidebar
+          desktop={desktopStore.activeDesktop}
+          onForeground={handleProcessForeground}
+          onLeave={leaveDock}
+        />
+        </IsolatedRegion>
+      {/if}
+      </div>
     </main>
-    {#if desktopStore.activeDesktop}
-      <IsolatedRegion name="dock">
-      <DockSidebar
-        desktop={desktopStore.activeDesktop}
-        onForeground={handleProcessForeground}
-        onLeave={leaveDock}
-      />
-      </IsolatedRegion>
-    {/if}
     <ProcessDragGhost />
     {#if showEnvVars}
       <div class="env-panel-container">
@@ -1062,31 +1053,6 @@
     {#snippet rightSlot()}
       <AgentSummary desktops={desktopStore.desktops} activeDesktopId={desktopStore.activeDesktopId} onOpen={openGoto} />
       <UpdateButton />
-      {#if notificationStore.unreadCount > 0}
-        <button
-          type="button"
-          class="status-btn notification-btn"
-          class:has-errors={notificationStore.errorCount > 0}
-          class:has-input={notificationStore.hasInputRequests}
-          onclick={() => { notificationStore.markAllRead(); dockStore.open(); }}
-          title="{notificationStore.unreadCount} unread notification{notificationStore.unreadCount !== 1 ? 's' : ''}"
-        >
-          <span class="bell-icon">&#x1F514;</span>
-          <span class="notification-badge">{notificationStore.unreadCount}</span>
-        </button>
-        <span class="status-separator">|</span>
-      {/if}
-      <button
-        type="button"
-        class="status-btn filetree-btn"
-        class:active={showFileTree}
-        onclick={() => (showFileTree = !showFileTree)}
-        title="Toggle file tree"
-        aria-label="Toggle file tree"
-      >
-        FS
-      </button>
-      <span class="status-separator">|</span>
       <button
         type="button"
         class="status-btn ports-btn"
@@ -1102,87 +1068,113 @@
         {/if}
       </button>
       <span class="status-separator">|</span>
+      <!-- Fleet and Projects open their rail lens (the one view of each; DesktopSidebar). -->
       <button
         type="button"
-        class="status-btn plg-btn"
-        class:active={showPlugins}
-        onclick={() => (showPlugins = !showPlugins)}
-        title="View and manage widget plugins"
+        class="status-btn fleet-btn"
+        data-testid="status-fleet"
+        onclick={() => railStore.showLens('fleet')}
+        title="Fleet: shared machines, their load, and what agents hold or wait for"
       >
-        PLG
+        FLEET
       </button>
       <span class="status-separator">|</span>
       <button
         type="button"
-        class="status-btn mod-btn"
-        class:active={showModules}
-        onclick={() => (showModules = !showModules)}
-        title="View and manage PowerShell modules"
+        class="status-btn projects-btn"
+        data-testid="status-projects"
+        onclick={() => railStore.showLens('projects')}
+        title="Projects: your work by repository, with each project's live gauges"
       >
-        MOD
+        PROJECTS
       </button>
       <span class="status-separator">|</span>
-      <button
-        type="button"
-        class="status-btn env-btn"
-        class:active={showEnvVars}
-        onclick={() => (showEnvVars = !showEnvVars)}
-        title="View and edit environment variables"
-      >
-        ENV
-      </button>
-      <span class="status-separator">|</span>
-      <button
-        type="button"
-        class="status-btn dock-toggle"
-        class:active={dockStore.visible}
-        class:has-processes={dockStore.contentCount > 0}
-        onclick={() => dockStore.toggleVisible()}
-        title="Toggle the dock: docked processes, background commands, jobs and chats"
-        aria-label="Toggle dock"
-      >
-        DOCK
-      </button>
-      <span class="status-separator">|</span>
-      <button
-        type="button"
-        class="status-btn settings-btn"
-        class:active={settingsDialog.isOpen}
-        onclick={() => settingsDialog.toggle()}
-        title="Settings"
-        aria-label="Settings"
-      >
-        &#x2699;
-      </button>
-      <span class="status-separator">|</span>
+      <!-- Everything else the bar used to carry, one click away (status-menu.ts lists it). -->
       <span
         class="power-wrap"
         role="presentation"
-        onfocusout={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) showPowerMenu = false; }}
+        onfocusout={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) showMoreMenu = false; }}
       >
         <button
           type="button"
-          class="status-btn power-btn"
-          class:active={showPowerMenu}
-          onclick={() => { showPowerMenu = !showPowerMenu; }}
-          title="Exit or close everything"
-          aria-label="Exit menu"
+          class="status-btn more-btn"
+          class:active={showMoreMenu || showFileTree || showPlugins || showModules || showEnvVars}
+          data-testid="status-more"
+          onclick={() => { showMoreMenu = !showMoreMenu; }}
+          title="More: new session, file tree, dock, plugins, modules, environment"
+          aria-label="More"
           aria-haspopup="menu"
-          aria-expanded={showPowerMenu}
+          aria-expanded={showMoreMenu}
         >
-          &#x23FB;
+          &#x22EF;
+          {#if !dockStore.visible && dockStore.contentCount > 0}
+            <span class="more-dot" data-testid="status-more-dock-dot" title="The hidden dock holds {dockStore.contentCount}"></span>
+          {:else if dockStore.visible && dockStore.backgroundColumn === 'hidden' && dockStore.backgroundItems > 0}
+            <span class="more-dot" data-testid="status-more-dock-dot" title="The hidden Background column holds {dockStore.backgroundItems}"></span>
+          {/if}
         </button>
-        {#if showPowerMenu}
-          <div class="power-menu" role="menu" data-testid="power-menu">
-            <button type="button" role="menuitem" data-testid="app-exit" onclick={appExit}>
-              Exit <small>sessions keep running</small>
+        {#if showMoreMenu}
+          <div class="power-menu more-menu" role="menu" data-testid="status-more-menu">
+            <button type="button" role="menuitem" class="new-session-btn" data-testid="status-menu-new"
+              onclick={() => { showMoreMenu = false; showConnectionPopup = true; }}>
+              New session… <small>a terminal on this computer, WSL or SSH</small>
             </button>
-            <button type="button" role="menuitem" data-testid="app-close-all" onclick={appCloseAll}>
-              Close all <small>stop every session, then exit</small>
+            <button type="button" role="menuitemcheckbox" aria-checked={showFileTree} class="filetree-btn" data-testid="status-menu-filetree"
+              onclick={() => { showMoreMenu = false; showFileTree = !showFileTree; }}>
+              {showFileTree ? 'Hide' : 'Show'} file tree <small>FS</small>
             </button>
+            <button type="button" role="menuitemcheckbox" aria-checked={dockStore.visible} class="dock-toggle" data-testid="status-menu-dock"
+              onclick={() => { showMoreMenu = false; dockStore.toggleVisible(); }}>
+              {dockStore.visible ? 'Hide' : 'Show'} the dock <small>docked terminals, tasks, background work · Ctrl+Shift+F</small>
+            </button>
+            <!-- The Background column is drawn only as the user sets it (dock.svelte.ts backgroundColumn). -->
+            <button type="button" role="menuitemcheckbox" class="dock-background-toggle" data-testid="status-menu-background"
+              aria-checked={dockStore.visible && dockStore.backgroundColumn !== 'hidden'}
+              onclick={() => {
+                showMoreMenu = false;
+                if (dockStore.visible && dockStore.backgroundColumn !== 'hidden') dockStore.setBackgroundColumn('hidden');
+                else { dockStore.setBackgroundColumn('shown'); if (!dockStore.visible) dockStore.open(); }
+              }}>
+              {dockStore.visible && dockStore.backgroundColumn !== 'hidden' ? 'Hide' : 'Show'} the Background column
+              <small>tasks, background work, unplaced terminals{dockStore.backgroundItems > 0 ? ` · ${dockStore.backgroundItems}` : ''}</small>
+            </button>
+            <button type="button" role="menuitemcheckbox" aria-checked={showPlugins} class="plg-btn" data-testid="status-menu-plugins"
+              onclick={() => { showMoreMenu = false; showPlugins = !showPlugins; }}>
+              Widget plugins <small>PLG</small>
+            </button>
+            <button type="button" role="menuitemcheckbox" aria-checked={showModules} class="mod-btn" data-testid="status-menu-modules"
+              onclick={() => { showMoreMenu = false; showModules = !showModules; }}>
+              PowerShell modules <small>MOD</small>
+            </button>
+            <button type="button" role="menuitemcheckbox" aria-checked={showEnvVars} class="env-btn" data-testid="status-menu-env"
+              onclick={() => { showMoreMenu = false; showEnvVars = !showEnvVars; }}>
+              Environment variables <small>ENV</small>
+            </button>
+            <button type="button" role="menuitem" class="settings-item" data-testid="status-menu-settings"
+              onclick={() => { showMoreMenu = false; settingsDialog.open(); }}>
+              Settings… <small>Ctrl+,</small>
+            </button>
+            <div class="more-info" role="none" data-testid="status-menu-ps-version">
+              PowerShell {foregroundEnv?.powerShellVersion ?? '…'}
+            </div>
           </div>
         {/if}
       </span>
+      <span class="status-separator">|</span>
+      <!-- Named, not bare glyphs: the label goes on a narrow window (the tablet), the tooltip stays. -->
+      <button
+        type="button"
+        class="status-btn settings-btn"
+        data-testid="status-settings"
+        class:active={settingsDialog.isOpen}
+        onclick={() => settingsDialog.toggle()}
+        title="Settings (Ctrl+,)"
+        aria-label="Settings"
+        aria-keyshortcuts="Control+Comma"
+      >
+        <span class="status-glyph" aria-hidden="true">&#x2699;</span><span class="status-label" aria-hidden="true">Settings</span>
+      </button>
+      <StatusPowerMenu onAction={runPowerAction} />
     {/snippet}
   </StatusBar>
   </IsolatedRegion>
@@ -1283,6 +1275,9 @@
   {/if}
   <!-- An interview's questions, over the window (opened from its pane's button, its dock card or the Inbox). -->
   <InterviewPopup />
+  {#if questions.open}
+    <IsolatedRegion name="questions queue"><QuestionQueueDialog onFocusWork={focusWork} /></IsolatedRegion>
+  {/if}
   <!-- A command as a form (Ctrl+Shift+F, a block's Form action, the help popup, an agent's command surface). -->
   <CommandFormOverlay />
   <!-- The first-run tour (Settings → Help & assist). -->
@@ -1358,6 +1353,15 @@
     display: flex;
     flex-direction: column;
     position: relative;
+  }
+
+  .desktops-row {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: row;
+    overflow: clip;
   }
 
   .desktop-content {
@@ -1491,13 +1495,31 @@
   .power-menu button:hover,
   .power-menu button:focus-visible { background: var(--bg-hover, rgba(255, 255, 255, 0.08)); outline: none; }
   .power-menu small { color: var(--fg-muted); font-size: 0.8em; }
+  .more-btn { position: relative; }
+  .more-dot {
+    position: absolute;
+    top: 1px;
+    right: 1px;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--accent-blue);
+  }
+  .more-info {
+    padding: 6px 10px 4px;
+    border-top: 1px solid var(--border-color);
+    margin-top: 2px;
+    color: var(--fg-muted);
+    font-size: 0.85em;
+  }
 
   .status-separator {
     color: var(--border-color);
     margin: 0 var(--spacing-xs);
   }
 
-  .status-btn {
+  /* Shared with the components the bar holds (StatusPowerMenu, UpdateButton). */
+  :global(.status-btn) {
     padding: 2px 8px;
     background: transparent;
     border: 1px solid var(--border-color);
@@ -1509,69 +1531,20 @@
     transition: all 0.15s;
   }
 
-  .status-btn:hover {
+  :global(.status-btn:hover) {
     background-color: var(--bg-hover);
     color: var(--fg-primary);
   }
 
-  .status-btn.active {
+  :global(.status-btn.active) {
     background-color: var(--bg-tertiary);
     color: var(--fg-primary);
     border-color: var(--accent-blue);
   }
 
-  .dock-toggle.has-processes {
-    color: var(--accent-blue);
-  }
-
-  .env-btn.active {
-    border-color: var(--accent-cyan);
-    color: var(--accent-cyan);
-  }
-
-  .plg-btn.active {
-    border-color: var(--accent-green);
-    color: var(--accent-green);
-  }
-
-  .mod-btn.active {
-    border-color: var(--accent-purple);
-    color: var(--accent-purple);
-  }
-
-  .notification-btn {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    color: var(--intent-warning);
-    border-color: var(--intent-warning);
-  }
-
-  .notification-btn.has-errors {
-    color: var(--intent-error);
-    border-color: var(--intent-error);
-  }
-
-  .notification-btn.has-input {
-    color: var(--obj-process);
-    border-color: var(--obj-process);
-    animation: pulse-notification 1.5s ease-in-out infinite;
-  }
-
-  @keyframes pulse-notification {
-    0%, 100% { opacity: 1; }
-    50% { opacity: 0.5; }
-  }
-
-  .bell-icon {
-    font-size: 0.9em;
-    line-height: 1;
-  }
-
-  .notification-badge {
-    font-size: 0.75em;
-    font-weight: bold;
-    min-width: 14px;
-    text-align: center;
+  :global(.status-btn .status-label) { margin-left: 4px; }
+  /* A narrow window (the tablet) keeps the glyphs; the names are in the tooltip and aria-label. */
+  @media (max-width: 900px) {
+    :global(.status-btn .status-label) { display: none; }
   }
 </style>
