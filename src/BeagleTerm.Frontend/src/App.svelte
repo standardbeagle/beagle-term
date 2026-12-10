@@ -1102,6 +1102,8 @@
           &#x22EF;
           {#if !dockStore.visible && dockStore.contentCount > 0}
             <span class="more-dot" data-testid="status-more-dock-dot" title="The hidden dock holds {dockStore.contentCount}"></span>
+          {:else if dockStore.visible && dockStore.backgroundColumn === 'hidden' && dockStore.backgroundItems > 0}
+            <span class="more-dot" data-testid="status-more-dock-dot" title="The hidden Background column holds {dockStore.backgroundItems}"></span>
           {/if}
         </button>
         {#if showMoreMenu}
@@ -1117,6 +1119,17 @@
             <button type="button" role="menuitemcheckbox" aria-checked={dockStore.visible} class="dock-toggle" data-testid="status-menu-dock"
               onclick={() => { showMoreMenu = false; dockStore.toggleVisible(); }}>
               {dockStore.visible ? 'Hide' : 'Show'} the dock <small>docked terminals, tasks, background work · Ctrl+Shift+F</small>
+            </button>
+            <!-- The Background column is drawn only as the user sets it (dock.svelte.ts backgroundColumn). -->
+            <button type="button" role="menuitemcheckbox" class="dock-background-toggle" data-testid="status-menu-background"
+              aria-checked={dockStore.visible && dockStore.backgroundColumn !== 'hidden'}
+              onclick={() => {
+                showMoreMenu = false;
+                if (dockStore.visible && dockStore.backgroundColumn !== 'hidden') dockStore.setBackgroundColumn('hidden');
+                else { dockStore.setBackgroundColumn('shown'); if (!dockStore.visible) dockStore.open(); }
+              }}>
+              {dockStore.visible && dockStore.backgroundColumn !== 'hidden' ? 'Hide' : 'Show'} the Background column
+              <small>tasks, background work, unplaced terminals{dockStore.backgroundItems > 0 ? ` · ${dockStore.backgroundItems}` : ''}</small>
             </button>
             <button type="button" role="menuitemcheckbox" aria-checked={showPlugins} class="plg-btn" data-testid="status-menu-plugins"
               onclick={() => { showMoreMenu = false; showPlugins = !showPlugins; }}>

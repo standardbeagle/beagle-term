@@ -68,7 +68,8 @@ function createUnplacedStore() {
     const asking = hostsToAsk();
     const placed = collectPlaced(
       desktopStore.desktops,
-      Object.values(hostDesktopsStore.listings).flatMap((l) => l.desktops.map((d) => d.record))
+      Object.values(hostDesktopsStore.listings).flatMap((l) => l.desktops.map((d) => d.record)),
+      desktopStore.inlineTerminalIds()
     );
     // A host no longer connected has nothing to offer: its terminals cannot be shown or ended from here.
     const keep = new Set(asking.map((h) => h.key));

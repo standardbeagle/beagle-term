@@ -2412,6 +2412,23 @@ function createDesktopStore() {
     onInlineSpawnResent,
     /** The server-side process an execution block is still running, if any — see DesktopContext. */
     getLiveInlinePtySession: ctx.getLiveInlinePtySession,
+    /**
+     * The daemon process ids of every terminal this window's blocks show, live or still attaching —
+     * "placed", for the dock's Unplaced rule. A tile put back into the main panel (mergeTile) is
+     * removed from the layout at once, and its block records its own attachment only when the
+     * attach lands; without these ids the terminal read as "shown nowhere" for that gap.
+     */
+    inlineTerminalIds(): string[] {
+      const ids = new Set<string>();
+      for (const state of processStates.values()) {
+        for (const e of state.executions) {
+          const live = runtime.liveSession(e.id);
+          if (live) ids.add(live);
+          for (const o of e.outputs) if (o.type === 'pty' && o.attachSessionId) ids.add(o.attachSessionId);
+        }
+      }
+      return [...ids];
+    },
     forgetAgentSession,
     takePendingAgentRestores: ctx.takePendingAgentRestores,
     takePendingOverlayRestores: (desktopId: string): PendingOverlayRestore[] => {

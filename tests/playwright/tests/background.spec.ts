@@ -16,6 +16,7 @@ test('BG sidebar opens and shows empty state when no background tasks', async ({
   // Click the BG toggle
   await bgBtn.click();
   await expect(sidebar(page)).toBeVisible();
+  await showDock(page); // and its Background column, a strip until opened
 
   // A terminal an earlier spec left running with no desktop (the e2e daemon outlives the
   // backend's batch restarts, and a reset only stops the session managers THIS backend bound)

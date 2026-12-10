@@ -23,7 +23,8 @@ vi.mock('./rpc', () => ({
 vi.mock('./host-desktops.svelte', () => ({ connectedHosts: () => [], hostDesktopsStore: { listings: {} } }));
 vi.mock('./session-manager.svelte', () => ({ sessionManagerStore: { sessionManagers: new Map() } }));
 vi.mock('./connection.svelte', () => ({ connectionStore: { getConnectionState: () => undefined } }));
-vi.mock('./desktop.svelte', () => ({ desktopStore: { desktops: [] } }));
+const inline = vi.hoisted(() => ({ ids: [] as string[] }));
+vi.mock('./desktop.svelte', () => ({ desktopStore: { desktops: [], inlineTerminalIds: () => inline.ids } }));
 
 const { unplacedStore } = await import('./unplaced.svelte');
 
@@ -32,6 +33,7 @@ const tick = () => new Promise((r) => setTimeout(r, 0));
 describe('unplacedStore', () => {
   beforeEach(() => {
     asked.length = 0;
+    inline.ids = [];
     unplacedStore.reset();
     answer = async () => ({ ok: true, value: { status: 'ok', processes: [] } });
   });
@@ -65,6 +67,18 @@ describe('unplacedStore', () => {
     await tick();
     await tick();
     expect(asked).toHaveLength(2);
+    stop();
+  });
+
+  it('counts the terminals this window shows in blocks as placed: a tile put back into the main panel is never "unplaced"', async () => {
+    // mergeTile removes the tile's row at once; the block's attachment row follows its attach. The
+    // daemon cannot see the block in between, so the window names it, or the Background column
+    // appeared (and went) every time a terminal went back into the CLI flow.
+    inline.ids = ['d-merged'];
+    const stop = unplacedStore.start();
+    await tick();
+    const ask = asked[0] as { payload: { placed: string[] } };
+    expect(ask.payload.placed).toContain('d-merged');
     stop();
   });
 });

@@ -69,6 +69,13 @@ const KEY_HIDDEN = 'dock.hidden';
 /** Per column id: the width this window draws it at, and whether it is collapsed. How, not what. */
 const KEY_COLUMN_WIDTHS = 'dock.columnWidths';
 const KEY_COLLAPSED_COLUMNS = 'dock.collapsedColumns';
+const KEY_BACKGROUND_COLUMN = 'dock.backgroundColumn';
+
+/** The Background column: in full, a strip with a count badge, or not drawn. */
+export type BackgroundColumnMode = 'shown' | 'collapsed' | 'hidden';
+function isBackgroundColumnMode(v: string): v is BackgroundColumnMode {
+  return v === 'shown' || v === 'collapsed' || v === 'hidden';
+}
 
 // Wide enough for the job and background-command cards, which used to live in a 350px panel.
 export const DOCK_DEFAULT_WIDTH = 300;
@@ -102,18 +109,28 @@ function createDockStore() {
 
   /*
    * Whether the rail is on screen. It is the one place for everything running out of the way —
-   * docked processes, tasks, background commands, PowerShell jobs, backgrounded agent chats — and
-   * it shows itself when it has any of them, unless the user put it away. Put away, it stays away
-   * until the user asks for it (see the header). With nothing in it, it shows only when asked (the
-   * status bar's toggle), to say there is nothing there.
+   * docked processes, tasks, background commands, PowerShell jobs, unplaced terminals. It shows
+   * itself only for what the USER put there (a docked process, a task), unless they put it away.
+   * Background work, unplaced terminals and the like come and go with process state; they are
+   * counted (`contentCount`: the Background strip's badge, the status bar's ⋯ dot) and never move
+   * the layout — a dock that appeared whenever a terminal went back into the CLI flow, and went
+   * again a moment later, reflowed every tile on the desktop. Put away, it stays away until the user
+   * asks for it (see the header). With nothing in it, it shows only when asked.
    */
   /** How many things the rail holds right now, reported by the rail (DockSidebar). */
   let contentCount = $state(0);
+  /** How many of those are the Background column's (tasks, background work, unplaced terminals). */
+  let backgroundItems = $state(0);
+  /**
+   * How the Background column is drawn: in full, as a strip with a count badge, or not at all. A
+   * window preference, changed only by the user; what the column holds never changes it.
+   */
+  let backgroundColumn = $state<BackgroundColumnMode>('collapsed');
   /** The user put the rail away. Only the user brings it back (`open`, `reveal`, an explicit dock). */
   let hidden = $state(false);
   /** The user asked to see the rail while it was empty. */
   let openedEmpty = $state(false);
-  /** How many PROCESSES are docked on the active desktop (the rail shows while there are any, unless hidden). */
+  /** What the user put in the rail on the active desktop: docked processes and tasks (it shows while there are any, unless hidden). */
   let dockedCount = $state(0);
   const placementListeners = new Set<PlacementListener>();
   /**
@@ -377,7 +394,7 @@ function createDockStore() {
 
   /** The rail is on screen: it holds something (or was opened empty), and the user has not hidden it. */
   function isVisible(): boolean {
-    return !hidden && (contentCount > 0 || openedEmpty || dockedCount > 0);
+    return !hidden && (openedEmpty || dockedCount > 0);
   }
 
   function setHidden(next: boolean): void {
@@ -393,8 +410,9 @@ function createDockStore() {
    * A rail the user put away stays away however much arrives: new work is counted (the status
    * bar's DOCK lights up), never shown.
    */
-  function setContentCount(next: number, _scope?: string, docked = 0): void {
-    dockedCount = docked;
+  function setContentCount(next: number, _scope?: string, held = 0, background = 0): void {
+    dockedCount = held;
+    backgroundItems = background;
     if (next === contentCount) return;
     contentCount = next;
   }
@@ -546,6 +564,13 @@ function createDockStore() {
     setCollapsed(!collapsed);
   }
 
+  function setBackgroundColumn(next: BackgroundColumnMode): void {
+    flushSync(() => {
+      backgroundColumn = next;
+    });
+    if (loaded) send('ui:pref:set', { key: KEY_BACKGROUND_COLUMN, value: next });
+  }
+
   /** Applies one stored value. Absent, corrupt or out-of-range values leave the default. */
   function applyStored(key: string, value: string | null): void {
     if (value == null) return;
@@ -601,6 +626,11 @@ function createDockStore() {
     } else if (key === KEY_HIDDEN) {
       hidden = value === 'true';
       flushSync();
+    } else if (key === KEY_BACKGROUND_COLUMN) {
+      if (isBackgroundColumnMode(value)) {
+        backgroundColumn = value;
+        flushSync();
+      }
     }
   }
 
@@ -614,7 +644,7 @@ function createDockStore() {
     // sidebar's width/collapsed pair documents. Settled, not replied: a key whose reply is lost or
     // fails keeps its default once rpc.ts's silence deadline ends it. Gating on replies alone
     // meant one dropped `ui:pref:value` left `loaded` false, and the rail was never saved again.
-    const keys = [KEY_DOCKED, KEY_WIDTH, KEY_COLLAPSED, KEY_HIDDEN, KEY_COLUMN_WIDTHS, KEY_COLLAPSED_COLUMNS];
+    const keys = [KEY_DOCKED, KEY_WIDTH, KEY_COLLAPSED, KEY_HIDDEN, KEY_COLUMN_WIDTHS, KEY_COLLAPSED_COLUMNS, KEY_BACKGROUND_COLUMN];
     let settled = 0;
     for (const key of keys) {
       void tryRequest<{ key: string; value: string | null }>(
@@ -645,6 +675,8 @@ function createDockStore() {
     width = DOCK_DEFAULT_WIDTH;
     collapsed = false;
     contentCount = 0;
+    backgroundItems = 0;
+    backgroundColumn = 'collapsed';
     dockedCount = 0;
     hidden = false;
     openedEmpty = false;
@@ -671,6 +703,15 @@ function createDockStore() {
     get contentCount() {
       return contentCount;
     },
+    /** How the Background column is drawn (shown, a strip, hidden): the user's, persisted per window. */
+    get backgroundColumn() {
+      return backgroundColumn;
+    },
+    /** What the Background column holds right now (its strip's badge; the ⋯ dot when it is hidden). */
+    get backgroundItems() {
+      return backgroundItems;
+    },
+    setBackgroundColumn,
     setContentCount,
     /** Listen for processes moving between the dock and the panes; returns the unsubscribe. */
     onPlacement(listener: PlacementListener): () => void {

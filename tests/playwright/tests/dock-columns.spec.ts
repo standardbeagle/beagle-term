@@ -137,4 +137,46 @@ test.describe('Dock columns', () => {
     await expect(cardsIn(page, 1).first()).toHaveAttribute('data-view', 'preview');
     await page.screenshot({ path: test.info().outputPath('dock-columns-two-previews.png') });
   });
+
+  test('background work arriving and ending never moves the dock: the Background column is the user\'s', async ({ localPage: page }) => {
+    // "When a process goes back to the cli flow the background column drops back in": it was drawn only
+    // while it held something. Now it is a strip with a count until the user opens it.
+    test.setTimeout(150_000);
+    await addProcess(page);
+    await dockOne(page);
+    const background = dock(page).getByTestId('dock-background');
+    await expect(background).toHaveAttribute('data-mode', /collapsed|shown|hidden/);
+    // Start from the strip, as a new window has it.
+    if ((await background.getAttribute('data-mode')) !== 'collapsed') {
+      await page.evaluate(async () => {
+        const m = (await import('/src/lib/stores/dock.svelte.ts' as string)) as { dockStore: { setBackgroundColumn(m: string): void } };
+        m.dockStore.setBackgroundColumn('collapsed');
+      });
+    }
+    await expect(background).toHaveAttribute('data-mode', 'collapsed');
+    const widths = async () => ({
+      dock: Math.round((await dock(page).boundingBox())!.width),
+      columns: await dock(page).locator('.dock-column').evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().width)))
+    });
+    const before = await widths();
+
+    await textarea(page).fill('Start-Job { Start-Sleep 8 } | Out-Null');
+    await textarea(page).press('Enter');
+    await expect(background.getByTestId('dock-background-badge')).toBeVisible({ timeout: 15_000 });
+    expect(await widths()).toEqual(before);
+
+    await textarea(page).fill('Get-Job | Wait-Job | Remove-Job');
+    await textarea(page).press('Enter');
+    await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
+    await expect(background).toHaveAttribute('data-mode', 'collapsed');
+    expect(await widths()).toEqual(before);
+
+    // Opened, it holds one width whatever it holds.
+    await background.getByTestId('dock-background-expand').click();
+    await expect(background).toHaveAttribute('data-mode', 'shown');
+    await page.screenshot({ path: test.info().outputPath('dock-background-shown.png') });
+    await background.getByTestId('dock-background-collapse').click();
+    await expect(background).toHaveAttribute('data-mode', 'collapsed');
+    expect(await widths()).toEqual(before);
+  });
 });
