@@ -524,6 +524,9 @@ internal sealed partial class DaemonDesktopBackend : IDisposable
             case "desktop.rename" or "desktop.detach" or "desktop.reattach" when desktop is { } d:
                 args["id"] = d.Row.Id;
                 return new { ok = true, owner = OwnerLabel(d.Host), result = await CallAsync(d.Host, method, args).ConfigureAwait(false) };
+            case "desktop.setDockColumns" when desktop is { } dc:
+                args["desktopId"] = dc.Row.Id;
+                return new { ok = true, owner = OwnerLabel(dc.Host), result = await CallAsync(dc.Host, method, args).ConfigureAwait(false) };
             case "desktop.setPlacement" when process is not null:
                 args["processId"] = process.Process.Id;
                 return new { ok = true, owner = OwnerLabel(process.Host), result = await CallAsync(process.Host, method, args).ConfigureAwait(false) };

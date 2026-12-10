@@ -684,7 +684,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
     // carries none and leaves the window's own dock record alone.
     for (const d of uniqueDesktops) {
       if (only && d.id !== only) continue;
-      for (const p of d.processes ?? []) dockStore.applyPlacement(d.id, p.id, p.placement?.kind);
+      dockStore.applyDockColumns(d.id, d.dockColumns);
+      for (const p of d.processes ?? []) dockStore.applyPlacement(d.id, p.id, p.placement?.kind, p.placement?.column ?? null);
     }
 
     if (warm) {

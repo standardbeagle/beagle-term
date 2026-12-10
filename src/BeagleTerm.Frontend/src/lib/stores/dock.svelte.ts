@@ -47,6 +47,17 @@ import { send } from '$lib/stores/messages';
 import { tryRequest } from '$lib/stores/rpc';
 import { sendLayoutCommand } from './layout-commands';
 import { flushSync } from 'svelte';
+import {
+  DEFAULT_DOCK_COLUMNS,
+  parseDockColumns,
+  resolveColumnId,
+  withColumnAdded,
+  withColumnMoved,
+  withColumnRemoved,
+  withColumnType,
+  type DockColumn,
+  type DockColumnType
+} from '$lib/utils/dock-columns';
 
 const KEY_DOCKED = 'dock.docked';
 const KEY_MIGRATED = 'dock.migrated';
@@ -70,6 +81,13 @@ export type PlacementListener = (desktopId: string, processId: string, kind: 'dr
 function createDockStore() {
   /** desktopId -> ordered process ids. Order is the order they were docked. */
   let byDesktop = $state<Map<string, string[]>>(new Map());
+  /**
+   * desktopId -> its dock columns, as the owning daemon holds them (dock-columns.ts). A desktop the
+   * daemon has not described has the default single preview column.
+   */
+  let columnsByDesktop = $state<Map<string, DockColumn[]>>(new Map());
+  /** processId -> the dock column its placement names. Absent: the first column. */
+  let columnByProcess = $state<Map<string, string>>(new Map());
   let width = $state(DOCK_DEFAULT_WIDTH);
   let collapsed = $state(false);
 
@@ -143,24 +161,127 @@ function createDockStore() {
    * `reveal: false` is for a dock nobody at this window asked for (an agent's tmux swap, a script's
    * browser panel): the process goes to the drawer, and the drawer stays as the user left it.
    */
-  function dock(desktopId: string, processId: string, opts?: { reveal?: boolean }): void {
+  function dock(desktopId: string, processId: string, opts?: { reveal?: boolean; column?: string }): void {
     if (!desktopId || !processId) return;
     // Docking something yourself is asking to see it on the rail, even after the rail was put away.
     if (opts?.reveal !== false) reveal();
     const current = dockedFor(desktopId);
-    if (current.includes(processId)) return;
+    if (current.includes(processId)) {
+      if (opts?.column) moveToColumn(desktopId, processId, opts.column);
+      return;
+    }
+    const column = opts?.column && columnsFor(desktopId).some((c) => c.id === opts.column) ? opts.column : undefined;
+    if (column) setProcessColumn(processId, column);
     setDocked(new Map(byDesktop).set(desktopId, [...current, processId]));
     lastDocked.set(desktopId, processId);
-    sendLayoutCommand('desktop:setPlacement', { processId, placement: 'drawer' });
+    sendLayoutCommand('desktop:setPlacement', { processId, placement: 'drawer', ...(column ? { column } : {}) });
     notifyPlacement(desktopId, processId, 'drawer', 'local');
+  }
+
+  // --- Columns (dock-columns.ts): the owning daemon's, drawn the same in every window ---------
+
+  /** A desktop's dock columns, in order (never empty). */
+  function columnsFor(desktopId: string | null | undefined): readonly DockColumn[] {
+    return (desktopId ? columnsByDesktop.get(desktopId) : undefined) ?? DEFAULT_DOCK_COLUMNS;
+  }
+
+  /** The column a process sits in on its desktop (the first when its placement names none). */
+  function columnOf(desktopId: string, processId: string): string {
+    return resolveColumnId(columnsFor(desktopId), columnByProcess.get(processId));
+  }
+
+  /** The processes docked in one column of a desktop, in dock order. */
+  function dockedInColumn(desktopId: string, columnId: string): string[] {
+    return dockedFor(desktopId).filter((id) => columnOf(desktopId, id) === columnId);
+  }
+
+  function setProcessColumn(processId: string, column: string | null): void {
+    if ((columnByProcess.get(processId) ?? null) === column) return;
+    const next = new Map(columnByProcess);
+    if (column) next.set(processId, column);
+    else next.delete(processId);
+    columnByProcess = next;
+    flushSync();
+  }
+
+  /** The daemon's rule, mirrored for what this window shows at once: a removed column's processes go to the first. */
+  function rehome(columns: readonly DockColumn[]): void {
+    const ids = new Set(columns.map((c) => c.id));
+    let next: Map<string, string> | null = null;
+    for (const [pid, col] of columnByProcess) {
+      if (ids.has(col)) continue;
+      next ??= new Map(columnByProcess);
+      next.delete(pid);
+    }
+    if (next) columnByProcess = next;
+  }
+
+  /** Columns from the daemon (restore rows, desktop.changed). A row without them changes nothing. */
+  function applyDockColumns(desktopId: string, raw: unknown): void {
+    const columns = parseDockColumns(raw);
+    if (!desktopId || !columns) return;
+    const current = columnsByDesktop.get(desktopId);
+    if (current && current.length === columns.length && current.every((c, i) => c.id === columns[i].id && c.type === columns[i].type)) return;
+    columnsByDesktop = new Map(columnsByDesktop).set(desktopId, columns);
+    flushSync();
+  }
+
+  /** This window's edit of a desktop's columns: shown now, written to the daemon that owns the desktop. */
+  function setColumns(desktopId: string, columns: DockColumn[] | null): boolean {
+    if (!desktopId || !columns) return false;
+    columnsByDesktop = new Map(columnsByDesktop).set(desktopId, columns);
+    rehome(columns);
+    flushSync();
+    sendLayoutCommand('desktop:setDockColumns', { desktopId, columns: columns.map((c) => ({ id: c.id, type: c.type })) });
+    return true;
+  }
+
+  function addColumn(desktopId: string, type: DockColumnType): string | null {
+    const next = withColumnAdded(columnsFor(desktopId), type);
+    if (!next || !setColumns(desktopId, next)) return null;
+    return next[next.length - 1].id;
+  }
+
+  function removeColumn(desktopId: string, columnId: string): boolean {
+    return setColumns(desktopId, withColumnRemoved(columnsFor(desktopId), columnId));
+  }
+
+  function setColumnType(desktopId: string, columnId: string, type: DockColumnType): boolean {
+    return setColumns(desktopId, withColumnType(columnsFor(desktopId), columnId, type));
+  }
+
+  function moveColumn(desktopId: string, columnId: string, delta: number): boolean {
+    return setColumns(desktopId, withColumnMoved(columnsFor(desktopId), columnId, delta));
+  }
+
+  /**
+   * Put a process in a column — a drag between columns, or the card's "Move to" menu. Docks it
+   * there if it was not docked. `before` places it ahead of that docked process (the drop point).
+   */
+  function moveToColumn(desktopId: string, processId: string, columnId: string, before?: string | null): void {
+    if (!desktopId || !processId || !columnsFor(desktopId).some((c) => c.id === columnId)) return;
+    if (!isDocked(desktopId, processId)) {
+      dock(desktopId, processId, { column: columnId });
+    } else if (columnOf(desktopId, processId) !== columnId) {
+      setProcessColumn(processId, columnId);
+      sendLayoutCommand('desktop:setPlacement', { processId, column: columnId });
+    }
+    if (before !== undefined) {
+      const rest = dockedFor(desktopId).filter((id) => id !== processId);
+      const at = before ? rest.indexOf(before) : -1;
+      reorder(desktopId, at < 0 ? [...rest, processId] : [...rest.slice(0, at), processId, ...rest.slice(at)]);
+    }
   }
 
   /**
    * A placement the daemon holds (from a restore row or desktop.changed), applied without being
    * sent back. `kind` null/undefined means "never placed": nothing to apply.
    */
-  function applyPlacement(desktopId: string, processId: string, kind: string | null | undefined): void {
+  function applyPlacement(desktopId: string, processId: string, kind: string | null | undefined,
+    column?: string | null): void {
     if (!desktopId || !processId || (kind !== 'drawer' && kind !== 'pane')) return;
+    // The column is kept while it is a pane too: docking it again puts it back where it was.
+    if (column !== undefined) setProcessColumn(processId, column);
     const current = dockedFor(desktopId);
     const docked = current.includes(processId);
     if ((kind === 'drawer') === docked) return;
@@ -349,6 +470,11 @@ function createDockStore() {
   /** Forget a whole desktop's rail — used when the desktop itself is gone. */
   function forgetDesktop(desktopId: string): void {
     lastDocked.delete(desktopId);
+    if (columnsByDesktop.has(desktopId)) {
+      const next = new Map(columnsByDesktop);
+      next.delete(desktopId);
+      columnsByDesktop = next;
+    }
     if (!byDesktop.has(desktopId)) return;
     const next = new Map(byDesktop);
     next.delete(desktopId);
@@ -450,6 +576,8 @@ function createDockStore() {
     lifetime = null;
     loaded = false;
     byDesktop = new Map();
+    columnsByDesktop = new Map();
+    columnByProcess = new Map();
     width = DOCK_DEFAULT_WIDTH;
     collapsed = false;
     contentCount = 0;
@@ -504,6 +632,16 @@ function createDockStore() {
     reorder,
     toggle,
     applyPlacement,
+    columnsFor,
+    columnOf,
+    dockedInColumn,
+    applyDockColumns,
+    setColumns,
+    addColumn,
+    removeColumn,
+    setColumnType,
+    moveColumn,
+    moveToColumn,
     reconcile,
     forgetDesktop,
     setWidth,

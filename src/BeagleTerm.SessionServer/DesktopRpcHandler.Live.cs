@@ -17,6 +17,7 @@ internal sealed partial class DesktopRpcHandler
     internal static readonly IReadOnlySet<string> ForwardableMethods = new HashSet<string>(StringComparer.Ordinal)
     {
         "desktop.rename", "desktop.detach", "desktop.reattach", "desktop.moveProcess", "desktop.setPlacement",
+        "desktop.setDockColumns",
     };
 
     /// <summary>

@@ -110,6 +110,23 @@ internal sealed class LayoutHandler : IMessageHandler
         // on any host can do them and every window sees it (desktop.changed).
         register("desktop:moveProcess", p => Command("desktop:moveProcess", p, HandleMoveProcess));
         register("desktop:setPlacement", p => Command("desktop:setPlacement", p, HandleSetPlacement));
+        // The dock's columns (preview / compact) are the desktop's too: every window shows the same ones.
+        register("desktop:setDockColumns", p => Command("desktop:setDockColumns", p, HandleSetDockColumns));
+    }
+
+    private Task HandleSetDockColumns(JsonElement p)
+    {
+        var desktopId = Str(p, "desktopId");
+        if (string.IsNullOrEmpty(desktopId)) throw new ArgumentException("desktopId is required");
+        if (!p.TryGetProperty("columns", out var arr) || arr.ValueKind != JsonValueKind.Array
+            || arr.GetArrayLength() > DockColumns.MaxColumns)
+            throw new ArgumentException("columns is required");
+        var columns = arr.EnumerateArray()
+            .Select(c => new DockColumn(c.ValueKind == JsonValueKind.Object ? Str(c, "id") ?? "" : "",
+                c.ValueKind == JsonValueKind.Object ? Str(c, "type") ?? "" : ""))
+            .ToList();
+        if (DockColumns.Validate(columns) is { } why) throw new ArgumentException(why);
+        return _layout.SetDockColumnsAsync(desktopId, columns);
     }
 
     private Task HandleMoveProcess(JsonElement p)
@@ -129,7 +146,9 @@ internal sealed class LayoutHandler : IMessageHandler
         int? size = p.TryGetProperty("size", out var s) && s.ValueKind == JsonValueKind.Number && s.TryGetInt32(out var n) ? n : null;
         bool? pinned = p.TryGetProperty("pinned", out var pn) && pn.ValueKind is JsonValueKind.True or JsonValueKind.False
             ? pn.GetBoolean() : null;
-        return _layout.SetPlacementAsync(processId, placement, size, pinned);
+        var column = Str(p, "column");
+        if (column is not null && !DockColumns.IsValidId(column)) throw new ArgumentException("Invalid column");
+        return _layout.SetPlacementAsync(processId, placement, size, pinned, column);
     }
 
     // -- The command queue ----------------------------------------------------

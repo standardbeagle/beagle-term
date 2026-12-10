@@ -799,7 +799,11 @@ public sealed class LayoutService
     /// a reload shows what the click showed.
     /// </para>
     /// </summary>
-    public string? SetPlacement(string processId, string? kind, int? size = null, bool? pinned = null)
+    /// <param name="column">
+    /// The dock column it sits in (<see cref="DockColumns"/>), or null to leave it; the caller has
+    /// checked it is one of the desktop's columns (<see cref="DockColumnsOf"/>).
+    /// </param>
+    public string? SetPlacement(string processId, string? kind, int? size = null, bool? pinned = null, string? column = null)
     {
         lock (_lock)
         {
@@ -813,7 +817,8 @@ public sealed class LayoutService
                 var next = new ProcessPlacement(
                     ProcessPlacement.IsKnownKind(kind) ? kind! : prior.Kind,
                     size ?? prior.Size,
-                    pinned ?? prior.Pinned);
+                    pinned ?? prior.Pinned,
+                    column ?? prior.Column);
                 if (next == p.Placement) return d.Id;
                 var undocked = prior.Kind == ProcessPlacement.Drawer && next.Kind == ProcessPlacement.Pane;
                 if (undocked)
@@ -829,6 +834,48 @@ public sealed class LayoutService
                 return d.Id;
             }
             return null;
+        }
+    }
+
+    /// <summary>
+    /// The dock columns of <paramref name="desktopId"/> (<see cref="DockColumns.Resolve"/>: the
+    /// default single preview column when it never set any), or null for an unknown desktop.
+    /// </summary>
+    public IReadOnlyList<DockColumn>? DockColumnsOf(string desktopId)
+    {
+        lock (_lock)
+        {
+            Load();
+            var d = _desktops.FirstOrDefault(x => x.Id == desktopId);
+            return d is null ? null : DockColumns.Resolve(EnsureLayout(d).DockColumns);
+        }
+    }
+
+    /// <summary>
+    /// Sets a desktop's dock columns, in order. The caller has validated them
+    /// (<see cref="DockColumns.Validate"/>). A process whose column is no longer among them moves to
+    /// the first column — it is never undocked or lost because its column was removed — and that is
+    /// written here, so every reader sees the same column without re-deciding it. False for an
+    /// unknown desktop.
+    /// </summary>
+    public bool SetDockColumns(string desktopId, IReadOnlyList<DockColumn> columns)
+    {
+        lock (_lock)
+        {
+            Load();
+            var d = _desktops.FirstOrDefault(x => x.Id == desktopId);
+            if (d is null) return false;
+            var next = columns.ToList();
+            d.Layout = EnsureLayout(d) with { DockColumns = next };
+            var ids = next.Select(c => c.Id).ToHashSet(StringComparer.Ordinal);
+            for (var i = 0; i < d.Processes.Count; i++)
+            {
+                var p = d.Processes[i];
+                if (p.Placement is { Column: { } col } placement && !ids.Contains(col))
+                    d.Processes[i] = p with { Placement = placement with { Column = null } };
+            }
+            PersistLocked(d.Id);
+            return true;
         }
     }
 
@@ -1137,7 +1184,8 @@ public sealed class LayoutService
             desktops.Add(new DesktopSnapshot(
                 d.Id, d.Name, i, d.Id == _activeDesktopId,
                 d.ForegroundProcessId, d.CreatedAt, procs,
-                EnsureLayout(d), attachments, d.DetachedAt, d.CloseSummary));
+                EnsureLayout(d), attachments, d.DetachedAt, d.CloseSummary,
+                DockColumns.Resolve(EnsureLayout(d).DockColumns)));
         }
         return new LayoutSnapshot(desktops, _activeDesktopId);
     }

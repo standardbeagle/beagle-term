@@ -138,9 +138,11 @@ public sealed record DesktopProcess
 /// <summary>
 /// A process's place on its desktop. <see cref="Kind"/> is <c>pane</c> or <c>drawer</c>;
 /// <see cref="Size"/> is a pinned pane size in percent (1-100) and only means something with
-/// <see cref="Pinned"/>.
+/// <see cref="Pinned"/>. <see cref="Column"/> is the dock column (<c>BeagleTerm.Layout.DockColumns</c>)
+/// it sits in while it is in the drawer; null is the first column, which is where every process
+/// docked before the dock had columns sits.
 /// </summary>
-public sealed record ProcessPlacement(string Kind, int? Size = null, bool Pinned = false)
+public sealed record ProcessPlacement(string Kind, int? Size = null, bool Pinned = false, string? Column = null)
 {
     public const string Pane = "pane";
     public const string Drawer = "drawer";
