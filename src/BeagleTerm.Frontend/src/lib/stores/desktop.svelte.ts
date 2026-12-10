@@ -2438,6 +2438,18 @@ function createDesktopStore() {
      */
     dockTerminal: ptyDock.dockTerminal,
     moveTerminal: ptyDock.moveTerminal,
+    liftTerminal: ptyDock.liftTerminal,
+    /**
+     * Ends a terminal block's process and takes the block out of its transcript — removeExecutions,
+     * the one way a block leaves, which ends a running inline terminal with it.
+     */
+    closeTerminalBlock: (executionId: string) => {
+      const owner = ctx.getExecutionProcess(executionId);
+      if (!owner) return false;
+      exec.removeExecutions(owner, (e) => e.id !== executionId);
+      flushSync();
+      return true;
+    },
     mergeTerminal: ptyDock.mergeTile,
     canMergeTerminal: ptyDock.canMerge,
     /** A PowerShell session this window attached (AttachSessionDialog's own reply) becomes a tab. */

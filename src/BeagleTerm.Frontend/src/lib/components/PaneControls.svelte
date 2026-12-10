@@ -23,7 +23,8 @@
    * A terminal tile passes `noSplit`: it has no "Show beside what is in front" (its place is the main
    * panel, and `merge` is its way back there), but it does split into a new terminal. A terminal
    * that runs inline in a shell's transcript is not a desktop process of its own, so its acts come in
-   * `inline` — Dock and Move, done to the block (inline-pty-dock.ts) — and it never splits: splitting
+   * `inline` — Dock and Move, done to the block (inline-pty-dock.ts), and a grip that carries the
+   * block (lifted into a tile at the release, `inline.drag`) — and it never splits: splitting
    * belongs to the desktop's panes, not to blocks inside a transcript.
    */
   import { paneActions } from '$lib/stores/pane-actions-live';
@@ -46,7 +47,16 @@
      * The acts of a terminal that is a block in `processId`'s transcript rather than a process of
      * its own: Dock and Move act on the block, never on the shell that holds it.
      */
-    inline?: { dock(): void; move(toDesktopId: string): void };
+    inline?: {
+      dock(): void;
+      move(toDesktopId: string): void;
+      /**
+       * Its grip: the block is carried under a stand-in id and becomes a tile at the release
+       * (`lift`, inline-pty-dock liftTerminal), which the drop then places — a pane, the dock or
+       * another desktop.
+       */
+      drag?: { id: string; label: string; lift(): string | null };
+    };
   }
 
   let { desktopId, processId, modal, noSplit = false, merge, inline }: Props = $props();
@@ -146,6 +156,19 @@
         e.stopPropagation();
         processDrag.press(e, desktopId, processId, {
           el: e.currentTarget as HTMLElement, immediate: true, beforeDock: leaveModal
+        });
+      }}>⋮⋮</span>
+  {:else if inline?.drag}
+    {@const carry = inline.drag}
+    <span
+      class="grip"
+      data-testid="pane-drag-handle"
+      aria-hidden="true"
+      title="Drag to a pane, the dock or another desktop"
+      onpointerdown={(e) => {
+        e.stopPropagation();
+        processDrag.press(e, desktopId, carry.id, {
+          el: e.currentTarget as HTMLElement, immediate: true, label: carry.label, resolve: carry.lift
         });
       }}>⋮⋮</span>
   {/if}

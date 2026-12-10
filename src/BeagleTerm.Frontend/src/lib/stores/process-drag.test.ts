@@ -120,6 +120,37 @@ describe('dragging a process onto the dock', () => {
     expect(beforeDock).toHaveBeenCalledTimes(1);
     expect(deps.dockProcess).toHaveBeenCalledWith('d1', 'p');
   });
+
+  it('a terminal block is carried under a stand-in and becomes a process only at a release on a target', () => {
+    const { deps, drag } = setup();
+    const lift = vi.fn(() => 'tile-1');
+    const el = document.createElement('span');
+    document.body.appendChild(el);
+    el.addEventListener('pointerdown', (e) => drag.press(e, 'd1', 'block:e1', { el, immediate: true, label: 'claude', resolve: lift }));
+    const press = (id: number, x: number, y: number) => {
+      el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerId: id, button: 0, clientX: 100, clientY: 100 }));
+      window.dispatchEvent(new PointerEvent('pointermove', { pointerId: id, clientX: x, clientY: y, cancelable: true }));
+      window.dispatchEvent(new PointerEvent('pointerup', { pointerId: id, clientX: x, clientY: y }));
+    };
+
+    // Released on nothing: no tile is made.
+    press(3, 500, 40);
+    expect(lift).not.toHaveBeenCalled();
+
+    // Its chip names the block while it is carried.
+    el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerId: 4, button: 0, clientX: 100, clientY: 100 }));
+    expect(drag.current).toMatchObject({ processId: 'block:e1', label: 'claude' });
+    window.dispatchEvent(new PointerEvent('pointermove', { pointerId: 4, clientX: 900, clientY: 400, cancelable: true }));
+    window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 4, clientX: 900, clientY: 400 }));
+    expect(lift).toHaveBeenCalledTimes(1);
+    expect(deps.dockProcess).toHaveBeenCalledWith('d1', 'tile-1');
+
+    // A lift that fails places nothing.
+    lift.mockReturnValueOnce(null as unknown as string);
+    press(5, 900, 400);
+    expect(deps.dockProcess).toHaveBeenCalledTimes(1);
+    el.remove();
+  });
 });
 
 /**

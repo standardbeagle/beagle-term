@@ -4,18 +4,23 @@
    * the same name as the rail's menu, its ⋯ menu and a docked card's ×. Asks first when closing
    * ends running work.
    */
-  import { closeActFor } from '$lib/stores/process-close';
+  import { closeActFor, type CloseAct } from '$lib/stores/process-close';
 
   interface Props {
     desktopId: string;
     processId: string;
     /** Runs before the close (a modal presentation leaves first). */
     beforeClose?: () => void;
+    /**
+     * The close of something that is not a desktop process of its own — a terminal block in a
+     * shell's transcript (Terminal.svelte) — in place of the process's.
+     */
+    close?: CloseAct;
   }
 
-  let { desktopId, processId, beforeClose }: Props = $props();
+  let { desktopId, processId, beforeClose, close }: Props = $props();
 
-  const act = $derived(closeActFor(desktopId, processId));
+  const act = $derived(close ?? closeActFor(desktopId, processId));
 </script>
 
 {#if act}
@@ -34,7 +39,7 @@
       e.stopPropagation();
       beforeClose?.();
       // Read at the press, not at render: what Close does follows the process's state.
-      closeActFor(desktopId, processId)?.run();
+      (close ?? closeActFor(desktopId, processId))?.run();
     }}
   >
     <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false">

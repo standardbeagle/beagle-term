@@ -71,6 +71,21 @@ describe('terminal block header', () => {
     expect(q('[data-testid="execution-dock"]')).toBeNull();
   });
 
+  it('a running terminal inline in a shell carries its grip, Dock, ⋯ and × beside Stop and Fullscreen', async () => {
+    // Terminal.svelte passes an inline block both snippets while its terminal is live.
+    const controls = createRawSnippet(() => ({
+      render: () => '<span data-testid="pane-controls"><span data-testid="pane-drag-handle"></span><button data-testid="pane-dock"></button><button data-testid="pane-more"></button></span>'
+    }));
+    const close = createRawSnippet(() => ({ render: () => '<button data-testid="pane-close">x</button>' }));
+    render({ placementControls: controls, closeControl: close, onStop: vi.fn() });
+    await tick();
+    for (const id of ['pane-drag-handle', 'pane-dock', 'pane-more', 'pane-close']) {
+      expect(q(`[data-testid="${id}"]`), id).not.toBeNull();
+    }
+    expect(q('[data-action="fullscreen"]')).not.toBeNull();
+    expect([...(host?.querySelectorAll('button') ?? [])].some((b) => /Stop/.test(b.textContent ?? ''))).toBe(true);
+  });
+
   it('without them (a block in a prompt) keeps its Dock button', async () => {
     render({});
     await tick();

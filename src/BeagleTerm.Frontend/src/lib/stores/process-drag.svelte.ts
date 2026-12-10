@@ -85,6 +85,8 @@ export interface ProcessDragState {
   index: number | null;
   /** Draw the following chip (a rail row lifts itself instead). */
   ghost: boolean;
+  /** The chip's name when the thing carried is not a process yet (a terminal block, `press`'s `resolve`). */
+  label?: string;
   /** Over a pane of the active desktop: where a release lands. Null over the dock or nothing. */
   pane: PaneDropHit | null;
   /** Over another desktop's row in the rail: a release moves it there (header drags only). */
@@ -157,8 +159,8 @@ export function createProcessDrag(deps: ProcessDragDeps) {
     if (next.join('\u001f') !== order.join('\u001f')) deps.reorder(desktopId, next);
   }
 
-  function begin(desktopId: string, processId: string, x: number, y: number, ghost = true): void {
-    current = { desktopId, processId, x, y, ghost, overDock: false, index: null, pane: null, desktop: null };
+  function begin(desktopId: string, processId: string, x: number, y: number, ghost = true, label?: string): void {
+    current = { desktopId, processId, x, y, ghost, ...(label ? { label } : {}), overDock: false, index: null, pane: null, desktop: null };
     // From a window pointer listener, outside Svelte's events: draw now, so the dock (shown for the
     // drop while it was put away) has a place on screen before the next move is measured.
     flushSync();
@@ -200,17 +202,33 @@ export function createProcessDrag(deps: ProcessDragDeps) {
     e: PointerEvent,
     desktopId: string,
     processId: string,
-    opts: { el: HTMLElement; immediate?: boolean; beforeDock?: () => void }
+    opts: {
+      el: HTMLElement; immediate?: boolean; beforeDock?: () => void;
+      /**
+       * What is carried is not a process yet (a terminal block in a shell's transcript): `processId`
+       * is a stand-in for the drag, and a release on a target first asks this for the process to
+       * place — null drops nothing. Never called for a cancel or a release on no target.
+       */
+      resolve?: () => string | null;
+      /** The chip's name for a stand-in. */
+      label?: string;
+    }
   ): void {
     // pointer-drag removes its own listeners on release, cancel or Esc.
     startPointerDrag(e, {
       el: opts.el,
       immediate: opts.immediate,
-      onStart: () => begin(desktopId, processId, e.clientX, e.clientY),
+      onStart: () => begin(desktopId, processId, e.clientX, e.clientY, true, opts.label),
       onMove: (ev) => move(ev.clientX, ev.clientY),
       onEnd: (commit) => {
+        const placed = commit && !!(current?.overDock || current?.pane || current?.desktop);
+        if (placed && opts.resolve && current) {
+          const real = opts.resolve();
+          if (!real) { end(false); return; }
+          current = { ...current, processId: real };
+        }
         // Any placement shows the panel where it was put: a modal ends first.
-        if (commit && (current?.overDock || current?.pane || current?.desktop)) opts.beforeDock?.();
+        if (placed) opts.beforeDock?.();
         end(commit);
       }
     });

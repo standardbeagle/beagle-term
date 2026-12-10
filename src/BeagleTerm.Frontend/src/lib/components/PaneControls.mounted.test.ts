@@ -156,7 +156,7 @@ describe('PaneControls header', () => {
 });
 
 describe('PaneControls on a terminal', () => {
-  it('an inline terminal offers Dock and Move, done to the block, and no Split or grip', () => {
+  it('an inline terminal offers Dock and Move, done to the block, and no Split (nor a grip unless it can be carried)', () => {
     const inline = { dock: vi.fn(), move: vi.fn() };
     render({ inline });
     expect(q('[data-testid="pane-split-right"]')).toBeNull();
@@ -172,6 +172,17 @@ describe('PaneControls on a terminal', () => {
     item('pane-move-to')!.click();
     expect(inline.move).toHaveBeenCalledWith('d2');
     expect(actions.moveTo).not.toHaveBeenCalled();
+  });
+
+  it('an inline terminal with a grip carries the BLOCK (a stand-in, lifted into a tile at the drop)', async () => {
+    const { processDrag } = await import('$lib/stores/process-drag-live');
+    const lift = vi.fn(() => 'tile-1');
+    render({ inline: { dock: vi.fn(), move: vi.fn(), drag: { id: 'block:e1', label: 'claude', lift } } });
+    const grip = q('[data-testid="pane-drag-handle"]')!;
+    expect(grip).not.toBeNull();
+    grip.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerId: 1, button: 0 }));
+    expect(processDrag.press).toHaveBeenCalledWith(expect.anything(), 'd1', 'block:e1',
+      expect.objectContaining({ label: 'claude', resolve: lift }));
   });
 
   it('a terminal tile splits into a new terminal, has no Show beside, and offers the way back into the main panel', () => {
@@ -245,5 +256,20 @@ describe('PaneCloseButton (a tile header\'s ×)', () => {
     expect(x.getAttribute('title')).toBe('Close: ends the agent');
     x.click();
     expect(closeRun).toHaveBeenCalledOnce();
+  });
+
+  it('runs the close it is given in place of the process\'s (a terminal block)', () => {
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    const run = vi.fn();
+    mounted = mount(PaneCloseButton, { target: host, props: {
+      desktopId: 'd1', processId: 'shell', close: { label: 'Close (ends the terminal)', title: 'Close: end this terminal', run }
+    } } as never) as Record<string, unknown>;
+    flushSync();
+    const x = q('[data-testid="pane-close"]')!;
+    expect(x.getAttribute('aria-label')).toBe('Close (ends the terminal)');
+    x.click();
+    expect(run).toHaveBeenCalledOnce();
+    expect(closeRun).not.toHaveBeenCalled();
   });
 });
