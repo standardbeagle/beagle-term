@@ -60,6 +60,10 @@ describe('tips and tour', () => {
     expect(tipAt(-1)).toBe(TIPS[TIPS.length - 1]);
   });
 
+  it('one tip says where Settings and Exit are', () => {
+    expect(TIPS.some((t) => t.includes('Settings') && t.includes('Ctrl+,') && t.includes('Exit'))).toBe(true);
+  });
+
   it('opens the tour by itself only once, when on, loaded, and not automated', () => {
     const base = { enabled: true, seen: false, loaded: true, automated: false };
     expect(shouldAutoStartTour(base)).toBe(true);

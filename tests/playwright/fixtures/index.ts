@@ -253,7 +253,7 @@ async function expectActiveTabOn(page: Page, remoteUri: string, timeoutMs: numbe
  * The status bar's ⋯ menu (App.svelte): the dock, the file tree, plugins, modules, environment and
  * New session live there since the bar was pared down. Opens the menu and picks the item.
  */
-export type StatusMenuItem = "new" | "filetree" | "dock" | "plugins" | "modules" | "env" | "background";
+export type StatusMenuItem = "new" | "filetree" | "dock" | "plugins" | "modules" | "env" | "background" | "settings";
 
 export async function statusMenu(page: Page, item: StatusMenuItem): Promise<void> {
   const menu = page.getByTestId("status-more-menu");

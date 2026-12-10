@@ -61,6 +61,7 @@ export type KeybindingAction =
   // Command input
   | 'command:focus'
   // General
+  | 'app:settings'
   | 'help:toggle';
 
 /** Moving through the command history blocks (context: `blocks`). */
@@ -200,6 +201,8 @@ const GLOBAL_BINDINGS: KeyBinding<KeybindingAction>[] = [
   })),
   { keys: 'Ctrl+Shift+B', action: 'rail:focus-toggle', description: 'Move focus to the rail and back to where you were', context: 'global', tier: 1 },
   { keys: 'Ctrl+/', action: 'command:focus', description: 'Focus command input', context: 'global', tier: 1 },
+  // The convention every editor and browser shares. Also the status bar's Settings and its ⋯ menu.
+  { keys: 'Ctrl+,', action: 'app:settings', description: 'Open Settings', context: 'global', tier: 1 },
   // The dock pair. Both also act from inside a focused terminal (terminal-focus.ts isDockChord), so
   // a running program can be sent away without first leaving its terminal. Never an Alt+arrow:
   // Claude Code and shells use every Alt+arrow combination (Shift+Alt included). Ctrl+Shift+D is a
