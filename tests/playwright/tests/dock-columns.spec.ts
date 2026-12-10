@@ -1,6 +1,6 @@
 import { test, expect } from '../fixtures/shared';
 import type { Page } from '@playwright/test';
-import { resetAppState, textarea } from '../fixtures/index';
+import { resetAppState, textarea, statusMenu } from '../fixtures/index';
 
 /**
  * The dock's columns: a desktop's dock is a row of columns beside its tiles, each a preview
@@ -24,7 +24,7 @@ async function addProcess(page: Page): Promise<void> {
   }
   const rows = page.locator('.children[data-active] [data-testid="process-row"]');
   const before = await rows.count();
-  await page.locator('.status-bar .new-session-btn').click();
+  await statusMenu(page, 'new');
   const autocomplete = page.locator('.autocomplete-input');
   await expect(autocomplete).toBeVisible({ timeout: 5_000 });
   await autocomplete.fill('local');
@@ -60,7 +60,7 @@ async function dockOne(page: Page): Promise<string> {
 async function resetDock(page: Page): Promise<void> {
   if (!(await dock(page).isVisible().catch(() => false))) {
     if ((await dock(page).getByTestId('dock-card').count()) === 0 && (await columns(page).count()) <= 1) return;
-    await page.locator('.status-btn.dock-toggle').click();
+    await statusMenu(page, 'dock');
   }
   for (let i = 0; i < 10 && (await dock(page).getByTestId('dock-card').count()) > 0; i++) {
     // A card's click undocks it, a preview's and an icon's alike.

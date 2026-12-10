@@ -32,7 +32,7 @@
  *
  * Width, collapse and hidden stay window preferences: they are how this window draws the rail.
  *
- * Hidden is the user's, and only the user's: the drawer's × (or the status bar's DOCK, or a key)
+ * Hidden is the user's, and only the user's: the drawer's × (or the status bar's ⋯ menu, or a key)
  * puts it away, and it stays away — across a reload, new work arriving, a restore, another window's
  * dock and an agent's — until the user asks for it again: the toggle, the bell, Ctrl+Shift+F, or
  * docking something themselves. It used to come back on any of those, so it could not be closed.
@@ -412,7 +412,7 @@ function createDockStore() {
     if (collapsed) setCollapsed(false);
   }
 
-  /** Put the rail away — the drawer's ×, the status bar's DOCK, a key. It stays away (see the header). */
+  /** Put the rail away — the drawer's ×, the status bar's ⋯ menu, a key. It stays away (see the header). */
   function hide(): void {
     openedEmpty = false;
     setHidden(true);

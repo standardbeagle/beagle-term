@@ -8,8 +8,7 @@ import {
   getDefaultWslDistro,
   checkWslSessionServer,
   checkSshFixture,
-  checkWorkspaceServer,
-} from '../fixtures';
+  checkWorkspaceServer, statusMenu} from '../fixtures';
 
 /**
  * Phase 2d DoD gate: the `filetree` capability must behave IDENTICALLY across all three session
@@ -63,7 +62,7 @@ const rowByName = (page: Page, name: string) =>
 async function openFileTree(page: Page): Promise<void> {
   const alreadyOpen = await fileTree(page).isVisible();
   if (!alreadyOpen) {
-    await page.locator('.status-btn.filetree-btn').click();
+    await statusMenu(page, 'filetree');
   }
   await expect(fileTree(page)).toBeVisible({ timeout: 5_000 });
   await expect(fileTree(page).locator('.header')).toBeVisible({ timeout: 20_000 });

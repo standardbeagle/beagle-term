@@ -1,7 +1,6 @@
 <script lang="ts">
   import { processTitle } from '$lib/stores/process-title';
   import type { Snippet } from 'svelte';
-  import { environmentStore } from '$lib/stores/environment.svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { connectionStore, remoteConnectionKey } from '$lib/stores/connection.svelte';
@@ -38,11 +37,6 @@
   // Active foreground process
   const foregroundProcess = $derived(desktopStore.activeForegroundProcess);
 
-  // Per-session env: scoped to the active process's PS session.
-  // NOTE: cwd + git branch moved to the command input (CommandInput.svelte) —
-  // they're prompt context, not global status. This still reads env for the
-  // PowerShell version shown on the right.
-  const activeEnv = $derived(environmentStore.getInfo(foregroundProcess?.sessionId));
 
   // Connection indicator: derive kind, label, and color from foreground process
   const connectionKind = $derived<ConnectionKind>(getConnectionKind(foregroundProcess?.sessionManagerId));
@@ -230,23 +224,12 @@
       </button>
       <span class="separator">|</span>
     {/if}
-    <button
-      class="item new-session-btn"
-      onclick={onOpenConnectionPicker}
-      title="New session"
-    >
-      + New
-    </button>
-    <span class="separator">|</span>
     {#if desktopStore.isExecuting}
       <span class="item executing">
         <span class="dot"></span>
         Running
       </span>
     {/if}
-    <span class="item ps-version">
-      PS {activeEnv?.powerShellVersion ?? '...'}
-    </span>
     {#if rightSlot}
       {@render rightSlot()}
     {/if}
@@ -317,10 +300,6 @@
     50% {
       opacity: 0.4;
     }
-  }
-
-  .ps-version {
-    color: var(--fg-muted);
   }
 
   /* GUI↔backend transport link — only rendered while the link is down. */
@@ -413,8 +392,7 @@
   }
 
   .reconnect-btn,
-  .disconnect-btn,
-  .new-session-btn {
+  .disconnect-btn {
     padding: 2px 6px;
     border: none;
     border-radius: 3px;
@@ -427,8 +405,7 @@
   }
 
   .reconnect-btn:hover,
-  .disconnect-btn:hover,
-  .new-session-btn:hover {
+  .disconnect-btn:hover {
     background-color: var(--bg-secondary);
   }
 
@@ -438,10 +415,6 @@
 
   .disconnect-btn {
     color: var(--fg-muted);
-  }
-
-  .new-session-btn {
-    color: var(--intent-success);
   }
 
   /* Process switcher */

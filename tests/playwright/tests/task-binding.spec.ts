@@ -10,8 +10,7 @@ import {
   runCommand,
   tabs,
   textarea,
-  unfoldActiveDesktop,
-} from '../fixtures';
+  unfoldActiveDesktop, statusMenu} from '../fixtures';
 import { seedGitRepository } from '../fixtures/git-capability';
 import { installBackendSocketSeam, persistedLayout, waitForLayoutPersisted, type PersistedDesktop } from '../fixtures/layout-signals';
 
@@ -135,7 +134,7 @@ function tasksOf(d: PersistedDesktop) {
 /** Open a process on `uri` in the active desktop (the status bar's new-process popup). */
 async function addProcess(page: Page, uri: string, hostLabel: string): Promise<void> {
   const before = await processTabs(page).count();
-  await page.locator('.status-bar .new-session-btn').click();
+  await statusMenu(page, 'new');
   const input = page.locator('.autocomplete-input');
   await expect(input).toBeVisible({ timeout: 5_000 });
   await input.fill(hostLabel);

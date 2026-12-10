@@ -64,11 +64,11 @@ export const statusBar = (page: Page): Locator => page.locator(".status-bar");
  */
 export const sidebar = (page: Page): Locator => page.locator("aside.dock-sidebar");
 
-/** Brings the dock out the way a user does — DOCK in the status bar — unless it is already showing. */
+/** Brings the dock out the way a user does — the status bar's ⋯ > Show the dock — unless it is already showing. */
 export async function showDock(page: Page): Promise<void> {
   const rail = sidebar(page);
   if (await rail.isVisible().catch(() => false)) return;
-  await page.locator(".status-btn.dock-toggle").click();
+  await statusMenu(page, "dock");
   await expect(rail).toBeVisible({ timeout: 5_000 });
 }
 
@@ -235,20 +235,29 @@ async function expectActiveTabOn(page: Page, remoteUri: string, timeoutMs: numbe
 }
 
 /**
- * Status button locators.
+ * The status bar's ⋯ menu (App.svelte): the dock, the file tree, plugins, modules, environment and
+ * New session live there since the bar was pared down. Opens the menu and picks the item.
  */
+export type StatusMenuItem = "new" | "filetree" | "dock" | "plugins" | "modules" | "env";
 
-export const sidebarToggleBtn = (page: Page): Locator =>
-  page.locator(".status-btn.dock-toggle");
+export async function statusMenu(page: Page, item: StatusMenuItem): Promise<void> {
+  const menu = page.getByTestId("status-more-menu");
+  if (!(await menu.isVisible().catch(() => false))) await page.getByTestId("status-more").click();
+  await expect(menu).toBeVisible({ timeout: 3_000 });
+  await menu.getByTestId(`status-menu-${item}`).click();
+  await expect(menu).toBeHidden({ timeout: 3_000 });
+}
 
-export const envBtn = (page: Page): Locator =>
-  page.locator(".status-btn.env-btn");
+/** A ⋯ menu item as a button: `click()` opens the menu and picks it. */
+const statusMenuButton = (page: Page, item: StatusMenuItem) => ({ click: () => statusMenu(page, item) });
 
-export const modBtn = (page: Page): Locator =>
-  page.locator(".status-btn.mod-btn");
+export const sidebarToggleBtn = (page: Page) => statusMenuButton(page, "dock");
 
-export const plgBtn = (page: Page): Locator =>
-  page.locator(".status-btn.plg-btn");
+export const envBtn = (page: Page) => statusMenuButton(page, "env");
+
+export const modBtn = (page: Page) => statusMenuButton(page, "modules");
+
+export const plgBtn = (page: Page) => statusMenuButton(page, "plugins");
 
 /**
  * Completion-related locators.
@@ -933,7 +942,7 @@ export async function closeDockedProcesses(page: Page): Promise<void> {
     if (count === 0) return;
     // Cards on a put-away rail are still docked, just not visible.
     if (!(await rail.isVisible().catch(() => false))) {
-      await page.locator(".status-btn.dock-toggle").click();
+      await statusMenu(page, "dock");
       await expect(rail).toBeVisible({ timeout: 5_000 });
     }
     // Ended from its own card (Shut down, or Clear for one that has exited). It used to be restored
@@ -1083,11 +1092,11 @@ export async function resetAppState(page: Page): Promise<void> {
 
   // Close status panels
   if (await page.locator(".env-panel").isVisible().catch(() => false))
-    await page.locator(".status-btn.env-btn").click();
+    await statusMenu(page, "env");
   if (await page.locator(".modules-panel").isVisible().catch(() => false))
-    await page.locator(".status-btn.mod-btn").click();
+    await statusMenu(page, "modules");
   if (await page.locator(".plugins-panel").isVisible().catch(() => false))
-    await page.locator(".status-btn.plg-btn").click();
+    await statusMenu(page, "plugins");
 
   // Put the dock away (aside.dock-sidebar, not the desktop switcher nav.sidebar). It stays away —
   // persisted — until a spec asks for it (showDock) or docks something from the UI. A collapsed
@@ -1095,7 +1104,7 @@ export async function resetAppState(page: Page): Promise<void> {
   const dockRail = page.locator("aside.dock-sidebar");
   if (await dockRail.isVisible().catch(() => false)
       && !(await dockRail.evaluate((el) => el.classList.contains("collapsed")).catch(() => false))) {
-    await page.locator(".status-btn.dock-toggle").click();
+    await statusMenu(page, "dock");
     await expect.poll(async () => !(await dockRail.isVisible().catch(() => false))
       || await dockRail.evaluate((el) => el.classList.contains("collapsed")).catch(() => false),
       { timeout: 3_000 }).toBe(true);

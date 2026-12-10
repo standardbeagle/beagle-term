@@ -17,7 +17,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { closeAllSessions, textarea, tabs, addDesktop } from '../fixtures';
+import { closeAllSessions, textarea, tabs, addDesktop, statusMenu } from '../fixtures';
 
 const active = '.desktop-content:not(.hidden)';
 const dock = (page: Page) => page.locator('aside.dock-sidebar');
@@ -32,7 +32,7 @@ async function paneMenu(page: Page, id: string, testId: string): Promise<void> {
 }
 
 async function openDock(page: Page): Promise<void> {
-  if (!(await dock(page).isVisible())) await page.locator('.status-btn.dock-toggle').click();
+  if (!(await dock(page).isVisible())) await statusMenu(page, 'dock');
   await expect(dock(page)).toBeVisible({ timeout: 5_000 });
 }
 

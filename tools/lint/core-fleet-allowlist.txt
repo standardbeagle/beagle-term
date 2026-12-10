@@ -112,3 +112,8 @@ src/BeagleTerm.Frontend/src/lib/components/DesktopSidebar.svelte::let fleetLens:
 src/BeagleTerm.Frontend/src/lib/components/DesktopSidebar.svelte::{ id: 'fleet', label: 'Fleet', icon: 'fleet', tip: 'Fleet — shared machines: load per host, what agents hold or wait for' }  # phase 1: the Fleet UI becomes the plugin's frontend
 src/BeagleTerm.Frontend/src/lib/components/DesktopSidebar.svelte::{#if lens === 'fleet' && !collapsed}  # phase 1: the Fleet UI becomes the plugin's frontend
 src/BeagleTerm.Frontend/src/lib/components/rail/rail-icons.svelte::fleet: { box: 16, shapes: [{ r: [2, 2.5, 12, 4, 1] }, { r: [2, 9.5, 12, 4, 1] }, { p: 'M4.5 4.5h.01M4.5 11.5h.01' }] },  # phase 1: the Fleet UI becomes the plugin's frontend
+src/BeagleTerm.Frontend/src/App.svelte::FLEET  # phase 1/4: UI contribution points; the slot wait becomes the generic admission strip
+src/BeagleTerm.Frontend/src/App.svelte::class="status-btn fleet-btn"  # phase 1/4: UI contribution points; the slot wait becomes the generic admission strip
+src/BeagleTerm.Frontend/src/App.svelte::data-testid="status-fleet"  # phase 1/4: UI contribution points; the slot wait becomes the generic admission strip
+src/BeagleTerm.Frontend/src/App.svelte::onclick={() => railStore.showLens('fleet')}  # phase 1/4: UI contribution points; the slot wait becomes the generic admission strip
+src/BeagleTerm.Frontend/src/App.svelte::title="Fleet: shared machines, their load, and what agents hold or wait for"  # phase 1/4: UI contribution points; the slot wait becomes the generic admission strip
