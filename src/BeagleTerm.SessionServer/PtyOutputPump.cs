@@ -460,8 +460,9 @@ internal sealed class PtyOutputPump
         try
         {
             ServerClient? client = null;
-            byte[]? snapshot = null;
-            int snapshotLength = 0;
+            byte[]? frame = null;
+            int frameLength = 0;
+            int paintedBytes = 0;
             long watermark = -1;
             long epoch = 0;
             if (_hasScreen)
@@ -470,21 +471,28 @@ internal sealed class PtyOutputPump
                 {
                     client = _client;
                     epoch = _claimEpoch;
-                    snapshot = client is null ? null : _screen.TrySerializeUtf8(out snapshotLength);
+                    // A reset, then the screen — the same frame a gap's repaint sends. The snapshot
+                    // assumes a fresh terminal, and the holder's is not one when the claim was a
+                    // resync: whatever this pump delivered before the claim was still on its way
+                    // when the holder reset, so it lands on the cleared terminal and the snapshot,
+                    // which already holds it, was painted after it a second time (a shell's prompt
+                    // twice on one line, the cursor after the second, in a terminal restarted
+                    // while a reattach or an unpainted-block resync was in flight). The reset
+                    // makes the paint replace whatever is there rather than add to it.
+                    if (client is not null && TryRepaintFrameLocked(out var repaint, out var repaintLength, out var repaintRaw))
+                    {
+                        frame = repaint;
+                        frameLength = repaintLength;
+                        paintedBytes = repaintRaw;
+                    }
                     // Captured with the snapshot, under the lock that also guards Append and the
                     // screen feed: it names exactly the chunks this snapshot reflects.
                     watermark = _ring.NewestSeq;
                 }
             }
 
-            if (snapshot is not null)
+            if (frame is not null)
             {
-                byte[] frame;
-                int frameLength;
-                var paintedBytes = snapshotLength;
-                try { frame = _frame.Rent(snapshot.AsSpan(0, snapshotLength), out frameLength); }
-                finally { ArrayPool<byte>.Shared.Return(snapshot); }
-
                 if (await TrySendAsync(client!, frame, frameLength))
                 {
                     // Only what the snapshot covers: chunks appended DURING the send are on neither
