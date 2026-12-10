@@ -160,10 +160,22 @@ test('a pane dragged by its title onto another pane\'s bottom band goes below it
   const leftId = await left.getAttribute('data-process-id');
   const rightId = await right.getAttribute('data-process-id');
   const title = (await left.getByTestId('pane-title').boundingBox())!;
-  const target = (await right.boundingBox())!;
 
   await page.mouse.move(title.x + 20, title.y + title.height / 2);
   await page.mouse.down();
+  await page.mouse.move(title.x + 50, title.y + title.height / 2 + 10, { steps: 5 });
+  await expect(page.getByTestId('process-drag-ghost')).toBeVisible();
+  // Measured once the drag is under way: a put-away dock comes out as its strip while a process is in
+  // hand (DockSidebar `dropOnly`), beside the panes, so the right pane is narrower than before the
+  // press and its old bottom-centre can be on the dock.
+  let prev = '';
+  await expect.poll(async () => {
+    const now = JSON.stringify(await right.boundingBox());
+    const settled = now === prev;
+    prev = now;
+    return settled;
+  }, { timeout: 5_000, intervals: [300] }).toBe(true);
+  const target = (await right.boundingBox())!;
   await page.mouse.move(target.x + target.width / 2, target.y + target.height - 10, { steps: 12 });
   const preview = page.getByTestId('pane-drop-preview');
   await expect(preview).toHaveAttribute('data-zone', 'bottom');
