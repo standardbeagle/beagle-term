@@ -32,16 +32,19 @@ test.beforeEach(async ({ localPage }) => {
 test.afterEach(async ({ localPage: page }) => {
   await unfoldActiveDesktop(page);
   const tiles = page.locator('.children[data-active] [data-testid="process-row"][data-process-type="pty"]');
-  const accept = (d: { accept: () => Promise<void> }) => { void d.accept().catch(() => {}); };
-  page.on('dialog', accept);
-  try {
-    for (let n = await tiles.count(); n > 0; n = await tiles.count()) {
-      await tiles.first().click({ button: 'middle' });
-      await expect.poll(() => tiles.count(), { timeout: 10_000 }).toBeLessThan(n);
-    }
-  } finally {
-    page.off('dialog', accept);
-  }
+  // Ended the way a tile's Close does (desktopStore.killProcess), not by a middle-click on its rail row:
+  // that row also starts a drag on pointerdown, and a click landing while the tile was still spawning
+  // left it open.
+  const ids = (await tiles.evaluateAll((rows) => rows.map((r) => r.getAttribute('data-process-id'))))
+    .filter((id): id is string => !!id);
+  if (ids.length === 0) return;
+  await page.evaluate(async (pids) => {
+    const ds = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as {
+      desktopStore: { activeDesktopId: string | null; killProcess(desktopId: string, processId: string): unknown };
+    };
+    for (const pid of pids) await ds.desktopStore.killProcess(ds.desktopStore.activeDesktopId!, pid);
+  }, ids);
+  await expect(tiles).toHaveCount(0, { timeout: 15_000 });
 });
 
 // The worker page outlives this file, and these tests leave Desktop 1 with the terminals they added
