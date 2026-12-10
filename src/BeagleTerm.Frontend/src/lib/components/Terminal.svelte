@@ -73,6 +73,7 @@ import type { Execution } from '$lib/types';
   import SurfaceStrip from './surfaces/SurfaceStrip.svelte';
   import { liveShelfVisibility, observeVisibility } from '$lib/stores/live-shelf.svelte';
   import { followsAfterResize } from '$lib/utils/live-shelf';
+  import { onRevealLatest, revealLatestAfterLayout } from '$lib/utils/reveal-latest';
   import type { DesktopOverlayState } from '$lib/stores/desktop-overlay.svelte';
 
   // Connection doctor state
@@ -1697,6 +1698,21 @@ import type { Execution } from '$lib/types';
         followsBottom.set(el, true);
       }
     });
+  });
+
+  // A rail click on one of this desktop's CLIs shows its latest output: its scroller (its pane's,
+  // in a pane layout) to the bottom, and the inline xterms in it to theirs — once layout has
+  // settled, and only for that click (reveal-latest.ts). It resumes following there.
+  $effect(() => {
+    let cancel: (() => void) | null = null;
+    const off = onRevealLatest(({ desktopId: target, processId }) => {
+      if (target !== (desktopId ?? desktopStore.activeDesktopId)) return;
+      cancel?.();
+      cancel = revealLatestAfterLayout(
+        () => (splitActive ? paneEls[processId] : null) ?? outputContainer,
+        (el) => followsBottom.set(el, true));
+    });
+    return () => { off(); cancel?.(); };
   });
 
   // --- Live shelf: what is still running but out of view (LiveShelf.svelte) ---
