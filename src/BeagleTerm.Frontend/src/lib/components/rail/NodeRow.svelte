@@ -40,7 +40,7 @@
   import RailIcon, { type RailIconName } from './rail-icons.svelte';
   import type { DesktopProcess } from '$lib/types/desktop';
   import type { AgentChatSlot } from '$lib/stores/desktop-overlay.svelte';
-  import { daemonProjectName, processHoverRows, processIdentity, processRingState, processRowName } from '$lib/stores/process-identity';
+  import { daemonProjectName, processCwdDisplay, processHoverRows, processIdentity, processRingState, processRowName } from '$lib/stores/process-identity';
   import { createHoverCard } from '$lib/utils/hover-card.svelte';
   import DockHoverCard from '../DockHoverCard.svelte';
 
@@ -171,6 +171,14 @@
   const age = $derived(since !== undefined ? shortAge(since, now) : null);
   const failure = $derived(lastFailurePhrases(node));
 
+  // A row whose terminal is not running — ended, lost with its daemon, its host down, or not
+  // verifiable — says where it ran, as its tile header does (`~/work/client/x`): its screen is gone
+  // or stale, and the directory is what tells one `cdsp -c` from another. From the row's record
+  // (processCwdDisplay), so it is there after a reload. A live row has its pane for that.
+  const notRunning = $derived(node.status === 'lost' || node.status === 'exited'
+    || node.status === 'disconnected' || node.status === 'unverified');
+  const where = $derived(notRunning && process ? processCwdDisplay(process, chat) : null);
+
   const phrases = $derived.by<MetaPhrase[]>(() => {
     const out: MetaPhrase[] = [];
     const word = inBackground ? IN_BACKGROUND_WORD : stalled ? STALLED_WORD : STATUS_WORD[node.status];
@@ -178,6 +186,9 @@
     const why = lostReason(node);
     if (why) out.push({ key: 'why', text: why });
     failure.forEach((text, i) => out.push({ key: `fail${i}`, text, tone: i === 0 ? 'err' : undefined }));
+    // Ahead of the command line: the line drops phrases from the end when the rail is narrow, and
+    // for a terminal that is not running the directory is shown nowhere else in the rail.
+    if (where) out.push({ key: 'cwd', text: where.text, title: where.raw, elide: true });
     if (who) {
       if (whoLine) out.push({ key: 'who', text: whoLine, title: whoLine, elide: true });
     } else if (placeName) out.push({ key: 'detail', text: node.title, title: node.title, elide: true });

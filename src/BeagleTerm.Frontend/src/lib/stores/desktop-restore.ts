@@ -210,7 +210,8 @@ export interface RestoreDeps {
       processId: string,
       command: string,
       message: string,
-      lostSessionId?: string
+      lostSessionId?: string,
+      where?: { cwd?: string; sessionManagerId?: string }
     ): string | null;
     completePtyExecution(executionId: string, exitCode: number | null | undefined, reason?: EndReason): void;
     /** Replays the sm:* frames held for an execution nothing had named yet (early-execution-events). */
@@ -2073,7 +2074,9 @@ export function createDesktopRestore(deps: RestoreDeps) {
             ownerProcessId,
             rec.command || '(session)',
             `${describeLostSession('daemon-restarted')} — ${rec.command || 'session'}`,
-            rec.sessionId
+            rec.sessionId,
+            // Where it ran, from its record: the tombstone says so as the live block did.
+            { cwd: rec.cwd ?? undefined, sessionManagerId }
           );
           continue;
         }
@@ -2577,7 +2580,9 @@ export function createDesktopRestore(deps: RestoreDeps) {
           processId,
           command || '(session)',
           `${describeLostSession('daemon-restarted')} — ${command || 'session'}`,
-          daemonProcessId
+          daemonProcessId,
+          // The directory the tile was started in, as its row records it (`startCwd`).
+          { cwd: p.startCwd, sessionManagerId }
         );
         // A restart spawns a new PTY into this tile and rebinds the record to it; the marker's
         // dismiss that follows a restart must not then retire the tile that now holds it.

@@ -800,7 +800,13 @@ export function createExecutionActions(ctx: DesktopContext) {
     processId: string,
     command: string,
     message: string,
-    lostSessionId?: string
+    lostSessionId?: string,
+    /**
+     * Where the lost terminal ran, from its record (a tile's `startCwd`, an inline terminal's
+     * attachment `cwd`) and the session manager its host answers under: the tombstone's header
+     * shows the directory as the live block's did, home collapsed by that host's rules.
+     */
+    where?: { cwd?: string; sessionManagerId?: string }
   ): string | null {
     if (!ctx.getProcessState(processId)) return null;
 
@@ -822,7 +828,9 @@ export function createExecutionActions(ctx: DesktopContext) {
       sessionId: ctx.getActiveSessionId() ?? '',
       startTime: now,
       outputs: [{ type: 'error', message }],
-      lostSessionId
+      lostSessionId,
+      ...(where?.sessionManagerId ? { sessionManagerId: where.sessionManagerId } : {}),
+      ...(where?.cwd ? { renderState: { cwd: where.cwd } } : {})
     }, { endTime: now, reason: 'lost' });
 
     ctx.updateProcessState(processId, (state) => {

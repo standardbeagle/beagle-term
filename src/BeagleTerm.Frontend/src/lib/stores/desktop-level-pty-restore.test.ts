@@ -245,6 +245,9 @@ describe('desktop-level PTY restore', () => {
     const executions = desktopStore.executionsForDesktop('d1');
     expect(executions.map((e) => e.lostSessionId)).toEqual(['p-htop']);
     expect(executions.flatMap((e) => e.outputs).some((o: any) => o.type === 'pty')).toBe(false);
+    // Where it ran, from the tile's record: the tombstone's header shows it as the live block's did.
+    expect(executions[0].renderState?.cwd).toBe('/work/proj');
+    expect(executions[0].sessionManagerId).toBe('sm-tile');
   });
 
   it('dismissing the casualty retires the tile, but not after a restart put a new PTY in it', async () => {

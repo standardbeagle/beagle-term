@@ -117,10 +117,13 @@
    * All read off the execution, so a dock, a remount or a desktop switch shows the same thing.
    */
   const ptyContext = $derived.by(() => {
-    const pty = execution.outputs.find(o => o.type === 'pty');
-    if (!pty || pty.type !== 'pty') return null;
-    const sm = sessionManagerStore.getSessionManager(pty.sessionManagerId ?? execution.sessionManagerId ?? '');
-    const rawCwd = execution.renderState?.cwd ?? pty.cwd;
+    const found = execution.outputs.find(o => o.type === 'pty');
+    const pty = found?.type === 'pty' ? found : undefined;
+    // A tombstone (a terminal lost with its daemon) has no terminal left, but its record says where
+    // it ran (createLostSessionExecution): the header shows that as the live block's did.
+    if (!pty && !execution.lostSessionId) return null;
+    const sm = sessionManagerStore.getSessionManager(pty?.sessionManagerId ?? execution.sessionManagerId ?? '');
+    const rawCwd = execution.renderState?.cwd ?? pty?.cwd;
     const cwd = rawCwd
       ? collapseHome(rawCwd, sm?.env?.home, isCaseInsensitivePlatform(sm?.env?.platform)) || rawCwd
       : undefined;

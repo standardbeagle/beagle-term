@@ -148,3 +148,29 @@ describe('terminal block header', () => {
     expect(chip?.getAttribute('title')).toBe('Running on beagle-inspiron · beagle@100.69.135.95:22');
   });
 });
+
+describe('a tombstone\'s header', () => {
+  const tombstone = {
+    id: 'lost-1', command: 'cdsp -c', endTime: new Date(), lostSessionId: 'p-gone', sessionManagerId: 'sm-1',
+    outputs: [{ type: 'error', message: 'lost its session when the session daemon restarted — cdsp -c' }],
+    renderState: { cwd: '/home/beagle/work/client/tdo-2020' }
+  };
+
+  it('says where the lost terminal ran, home collapsed as the live block\'s header does', async () => {
+    sm.current = {
+      id: 'sm-1', connectionKind: 'local', connectionUri: null, connectionKey: 'local', cwd: '/home/beagle',
+      env: { home: '/home/beagle', platform: 'Unix' }, shellPath: '', state: 'connected'
+    };
+    render({ liveSessionId: undefined }, tombstone);
+    await tick();
+    const cwd = q('[data-testid="pty-cwd"]');
+    expect(cwd?.textContent).toBe('~/work/client/tdo-2020');
+    expect(cwd?.getAttribute('title')).toBe('/home/beagle/work/client/tdo-2020');
+  });
+
+  it('a block that is neither a terminal nor a tombstone has no terminal context', async () => {
+    render({ liveSessionId: undefined }, { ...tombstone, lostSessionId: undefined });
+    await tick();
+    expect(q('[data-testid="pty-context"]')).toBeNull();
+  });
+});
