@@ -29,7 +29,14 @@ test.beforeAll(async () => {
   test.skip(!webDll, 'the web host add-on is not built (dotnet build src/BeagleTerm.Web)');
   test.skip(!existsSync(path.join(wwwroot, 'pair.html')), 'the frontend is not built into src/BeagleTerm/wwwroot (pnpm build)');
   web = spawn('dotnet', [webDll!, '--port', String(port), '--wwwroot', wwwroot], {
-    env: { ...process.env, BEAGLETERM_INSTANCE: process.env.BEAGLETERM_INSTANCE ?? 'e2e' },
+    // The backend's own instance AND its UID, which SocketPathBuilder names the runtime directory by: web.sock
+    // lives there, and a web host bound under this runner's UID was found (web.json is not under it) but never
+    // reached, so Settings could make no pairing code. Same default as the other specs that talk to the daemon.
+    env: {
+      ...process.env,
+      BEAGLETERM_INSTANCE: process.env.BEAGLE_E2E_INSTANCE ?? process.env.BEAGLETERM_INSTANCE ?? 'e2e',
+      UID: process.env.BEAGLE_E2E_UID ?? 'beagle-e2e',
+    },
     stdio: 'ignore'
   });
   await expect

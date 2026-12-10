@@ -152,8 +152,10 @@ test('two agents on different projects read differently in the dock, and hoverin
   await expect(tip.locator('[data-row="host"] .value')).toHaveText(thisPc);
   await expect(tip.locator('[data-row="state"] .value')).not.toBeEmpty();
   await expect(tip.locator('[data-row="desktop"] .value')).not.toBeEmpty();
-  const claudeId = await claude.getAttribute('aria-describedby');
-  expect(claudeId).toBe(await tip.getAttribute('id'));
+  // The card is described by its details AND by the dock's keyboard help (dock-keys-<desktop>):
+  // aria-describedby is a list of ids, and the details must be one of them.
+  const describedBy = async (el: typeof claude) => ((await el.getAttribute('aria-describedby')) ?? '').split(/\s+/);
+  expect(await describedBy(claude)).toContain(await tip.getAttribute('id'));
   // The card keeps focus where it was: opening details moves nothing.
   expect(await page.evaluate(() => document.activeElement?.closest('[data-testid="dock-hover"]') ?? null)).toBeNull();
   await page.screenshot({ path: join(SHOTS, 'after-hover.png') });
@@ -203,7 +205,7 @@ test('two agents on different projects read differently in the dock, and hoverin
   await expect(rowTip).toBeVisible({ timeout: 3_000 });
   await expect(rowTip.locator('[data-testid="dock-hover-lead"]')).toHaveText('alpha-proj');
   await expect(rowTip.locator('[data-row="project"] .value')).toHaveText('alpha-proj · feat/alpha');
-  expect(await claudeRow.getAttribute('aria-describedby')).toBe(await rowTip.getAttribute('id'));
+  expect(await describedBy(claudeRow)).toContain(await rowTip.getAttribute('id'));
   await page.screenshot({ path: join(SHOTS, 'rail-after-hover.png') });
   await page.mouse.move(5, 5);
   await expect(rowTip).toHaveCount(0, { timeout: 2_000 });

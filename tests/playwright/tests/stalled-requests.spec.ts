@@ -2,7 +2,7 @@ import type { Page } from '@playwright/test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { test, expect } from '../fixtures/shared';
-import { resetAppState, textarea, runCommand, tabs, gotoAppWithConnection, checkSshFixture, closeAllSessions, showDock } from '../fixtures';
+import { resetAppState, textarea, runCommand, tabs, gotoAppWithConnection, checkSshFixture, closeAllSessions, showDock, statusMenu } from '../fixtures';
 import { installGitSocketCapture } from '../fixtures/git-capability';
 import { e2eTmpdir } from '../fixtures/temp';
 
@@ -92,7 +92,8 @@ test('the plugins panel ends an unanswered load in an error, and Retry recovers 
   await dropOutbound(page, ['plugins:list', 'plugins:refresh']);
   await scaleSilence(page);
   try {
-    await page.locator('.status-bar').getByRole('button', { name: 'PLG' }).click();
+    // The status bar's ⋯ menu opens the plugins panel (the bare PLG button went with the slim bar).
+    await statusMenu(page, 'plugins');
     const panel = page.locator('.plugins-panel');
     await expect(panel).toBeVisible({ timeout: 5_000 });
     await expect(panel).toContainText('Loading plugins');
@@ -208,7 +209,8 @@ test('a file tree whose listing gets no answer says so, and Retry lists it', asy
   await page.reload();
   await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
   const tree = page.locator('.filetree');
-  const toggle = page.locator('.status-bar').getByRole('button', { name: 'Toggle file tree' });
+  // The status bar's ⋯ menu shows and hides the file tree.
+  const toggle = { click: () => statusMenu(page, 'filetree') };
   await dropOutbound(page, ['filetree:list']);
   await scaleSilence(page);
   try {

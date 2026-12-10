@@ -25,6 +25,25 @@ test.beforeEach(async ({ localPage }) => {
   await resetAppState(localPage);
 });
 
+// A header's Split right / Split down opens a terminal TILE in the new half, in front and focused.
+// resetAppState cannot take that back (its Ctrl+Alt+S toggles a desktop split, and a terminal in
+// front disables the command input it then waits for), so the next test's reset failed on it. End
+// the tiles a test opened, which takes their split with them.
+test.afterEach(async ({ localPage: page }) => {
+  await unfoldActiveDesktop(page);
+  const tiles = page.locator('.children[data-active] [data-testid="process-row"][data-process-type="pty"]');
+  const accept = (d: { accept: () => Promise<void> }) => { void d.accept().catch(() => {}); };
+  page.on('dialog', accept);
+  try {
+    for (let n = await tiles.count(); n > 0; n = await tiles.count()) {
+      await tiles.first().click({ button: 'middle' });
+      await expect.poll(() => tiles.count(), { timeout: 10_000 }).toBeLessThan(n);
+    }
+  } finally {
+    page.off('dialog', accept);
+  }
+});
+
 // The worker page outlives this file, and these tests leave Desktop 1 with the terminals they added
 // and a split across two of them. The next spec on the page then saw the other pane's blocks as
 // executions of ITS desktop (ssh-output-routing: "local desktop A should have no executions").

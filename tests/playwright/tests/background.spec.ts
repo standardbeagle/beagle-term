@@ -36,9 +36,14 @@ test('BG sidebar opens and shows empty state when no background tasks', async ({
     page.off('dialog', accept);
   }
 
-  // Empty state should be present with no background items
-  await expect(sidebar(page).locator('.empty-state')).toBeVisible();
-  await expect(sidebar(page).locator('.empty-state')).toContainText('Nothing on the dock');
+  // The empty state is the Background column's: it counts nothing and lists no section — no
+  // backgrounded commands, no PowerShell jobs, no tasks. (The dock's columns replaced the single
+  // rail and its "Nothing on the dock" line.)
+  const background = sidebar(page).getByTestId('dock-background');
+  await expect(background).toBeVisible();
+  await expect(background).toHaveAttribute('aria-label', 'Background work, 0 items', { timeout: 10_000 });
+  await expect(background.locator('.section-title')).toHaveCount(0);
+  await expect(background.locator('.job-card')).toHaveCount(0);
 });
 
 test('BG sidebar shows PowerShell Jobs section header when Start-Job runs', async ({ localPage: page }) => {
@@ -84,13 +89,15 @@ test('BG sidebar toggle closes sidebar', async ({ localPage: page }) => {
   await expect(sidebar(page)).not.toBeVisible();
 });
 
-test('background work lives on the dock — one rail, titled "Dock"', async ({ localPage: page }) => {
+test('background work lives on the dock — one rail, named "Dock"', async ({ localPage: page }) => {
   const bgBtn = sidebarToggleBtn(page);
 
   await bgBtn.click();
   await expect(sidebar(page)).toBeVisible();
 
-  await expect(sidebar(page).locator('.dock-title')).toHaveText('Dock');
+  // One rail, named Dock, whose columns include the Background one.
+  await expect(sidebar(page)).toHaveAttribute('aria-label', 'Dock');
+  await expect(sidebar(page).getByTestId('dock-background')).toHaveCount(1);
   // The old second panel is gone, not merely hidden.
   await expect(page.locator('aside.sidebar')).toHaveCount(0);
 });
