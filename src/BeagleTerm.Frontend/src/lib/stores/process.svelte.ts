@@ -1,4 +1,5 @@
 import { flushSync, tick } from 'svelte';
+import { reportedExitCode, type ExitReport } from '$lib/utils/exit-status';
 import { send, on, onConnectionChange } from '$lib/stores/messages';
 import { silenceDeadline } from '$lib/stores/rpc';
 import { interruptions } from '$lib/stores/interruptions.svelte';
@@ -26,9 +27,8 @@ interface ProcessOutputPayload {
   seq?: number;
 }
 
-interface ProcessExitedPayload {
+interface ProcessExitedPayload extends ExitReport {
   processId: string;
-  exitCode: number;
 }
 
 /** `process:error` as the backend shapes it for a refused attach (see ProcessHandler). */
@@ -971,7 +971,7 @@ function createProcessStore() {
 
     unsubscribes.push(
       on<ProcessExitedPayload>('process:exited', (payload) => {
-        markExited(payload.processId, payload.exitCode);
+        markExited(payload.processId, reportedExitCode(payload));
       })
     );
 

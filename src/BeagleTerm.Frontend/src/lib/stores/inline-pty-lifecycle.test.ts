@@ -245,6 +245,23 @@ describe('inline PTY lifecycle', () => {
     expect(sent('process:kill')).toEqual([]);
   });
 
+  /**
+   * A terminal adopted in a live upgrade ends with no status the daemon could collect: its -1 is a
+   * placeholder (`exitCodeKnown: false`), and the block ends with no code — "ended", not "✗ -1".
+   */
+  it('a PTY whose exit status is unknown ends its block with no code, and a real -1 keeps its code', () => {
+    restoreTwoDesktops();
+    const unknown = startInlinePty('process:adopted');
+    emit('process:exited', { processId: 'process:adopted', exitCode: -1, exitCodeKnown: false });
+    const ended = desktopStore.executionsForDesktop('d1').find((e) => e.id === unknown)!;
+    expect(ended.endTime).toBeDefined();
+    expect(ended.exitCode).toBeUndefined();
+
+    const real = startInlinePty('process:child');
+    emit('process:exited', { processId: 'process:child', exitCode: -1 });
+    expect(desktopStore.executionsForDesktop('d1').find((e) => e.id === real)!.exitCode).toBe(-1);
+  });
+
   it('a reattached block that was never mounted ends too when its process exits', () => {
     restoreTwoDesktops();
     const executionId = desktopStore.createPtyExecution('htop', { args: [], attachSessionId: 'process:old' })!;

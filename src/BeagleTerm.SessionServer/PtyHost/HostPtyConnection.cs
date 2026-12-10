@@ -21,7 +21,7 @@ namespace BeagleTerm.SessionServer.PtyHost;
 /// a read after that, which happens only when a failed handover thaws this daemon, attaches again from
 /// <see cref="Consumed"/> and carries on.</para>
 /// </summary>
-internal sealed class HostPtyConnection : IPtyConnection
+internal sealed class HostPtyConnection : IPtyConnection, IExitStatusKnowledge
 {
     private readonly PtyHostClient _client;
     private readonly object _lock = new();

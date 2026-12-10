@@ -114,6 +114,20 @@ describe('terminal block header', () => {
     expect(q('[data-testid="ended-tile-actions"]')).toBeNull();
   });
 
+  it('a terminal that ended with no known status says "ended", never a red ✗', async () => {
+    render({ liveSessionId: undefined }, { endTime: new Date() });
+    await tick();
+    expect(q('[data-testid="exit-unknown"]')?.textContent).toBe('ended');
+    expect(q('.badge.exit-code')).toBeNull();
+  });
+
+  it('a real -1 is still a failure with its code', async () => {
+    render({ liveSessionId: undefined }, { endTime: new Date(), exitCode: -1 });
+    await tick();
+    expect(q('.badge.exit-code')?.textContent).toContain('-1');
+    expect(q('[data-testid="exit-unknown"]')).toBeNull();
+  });
+
   it('without them (a block in a prompt) keeps its Dock button', async () => {
     render({});
     await tick();
