@@ -20,7 +20,7 @@ export default async (d) => {
   await stackSh(MAKE).catch((e) => console.log('  viewer: make:', e.message));
   await bridgeLoopback(page);
   // The restored desktop may have a terminal in front (no "Enter command"): wait for the app, not a ready bar.
-  await openApp(page, d.env.UPSTREAM_URL, {ready: false});
+  await openApp(page, d.env.UPSTREAM_URL, {ready: 'app'});
   await newDesktop(page);
   await runCommand(page, 'cd ~/beagle-demo', {delay: 0, jitter: 0});
   d.mark('go');

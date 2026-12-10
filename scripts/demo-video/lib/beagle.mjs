@@ -101,6 +101,12 @@ export async function openApp(page, url, {timeout = 90_000, ready = true, colorS
   // A cold Vite (fresh node_modules) pre-bundles every dependency on the first load: minutes on a
   // busy runner, not the default 30 s.
   await page.goto(url, {waitUntil: 'load', timeout: 180_000});
+  if (ready === 'app') {
+    // The restored desktop may have a terminal in front, which hides the command bar: the app is up
+    // when the desktops list is (its + New), whatever is in front.
+    await page.locator(sel.newDesktop).first().waitFor({state: 'visible', timeout});
+    return;
+  }
   if (!ready) {
     // The restored desktop is mid-command (its bar says "Running..."): the app is up when the bar is.
     await page.locator(sel.textarea).waitFor({state: 'visible', timeout});
