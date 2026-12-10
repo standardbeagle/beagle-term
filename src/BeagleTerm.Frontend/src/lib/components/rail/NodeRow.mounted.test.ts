@@ -186,7 +186,8 @@ describe('NodeRow — where a terminal that is not running ran', () => {
     facts: { interruption: 'daemon-restarted' }, interruption: 'daemon-restarted'
   } as unknown as RailNode;
   const tdo = {
-    ...claude, name: 'cdsp -c', command: 'cdsp', args: ['-c'], startRepo: undefined,
+    ...claude, name: 'cdsp -c', command: 'cdsp', args: ['-c'],
+    startRepo: { state: 'repo', root: '/home/beagle/work/client/tdo-2020', mainRoot: '/home/beagle/work/client/tdo-2020', branch: 'main' },
     startCwd: '/home/beagle/work/client/tdo-2020', sessionManagerId: 'sm-cwd'
   };
 
