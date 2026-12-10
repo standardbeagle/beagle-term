@@ -71,6 +71,12 @@
      */
     closeControl?: Snippet;
     /**
+     * What is left to do with the process once this block's program has ended — an exited tile's
+     * Resume and Dismiss (EndedTileActions) — last on the header in place of the ×. Nothing to place:
+     * an ended block gets no drag or split.
+     */
+    endedControls?: Snippet;
+    /**
      * The block's whole header is its process's handle (a terminal tile's): a press that moves past
      * the drag slop picks the tile up (process-drag.svelte.ts) — onto another pane, the dock or a
      * desktop — the way a Visual Studio tool window is dragged by its title bar. A press on a
@@ -87,7 +93,7 @@
   let {
     execution, isFullscreen, refreshToken = 0,
     onToggleFullscreen, onPtyFocus, onPtyBlur,
-    onPtySessionCreated, onPtySessionExited, liveSessionId, onStop, onDock, placementControls, closeControl, onHeaderDrag, fillsPane = false, hiddenAttention = 0
+    onPtySessionCreated, onPtySessionExited, liveSessionId, onStop, onDock, placementControls, closeControl, endedControls, onHeaderDrag, fillsPane = false, hiddenAttention = 0
   }: Props = $props();
 
   // Drawn full size: the user's Fullscreen, or a pane the block fills.
@@ -371,6 +377,8 @@
       {/if}
       {#if hasPty && closeControl && !execution.endTime}
         {@render closeControl()}
+      {:else if hasPty && endedControls && execution.endTime}
+        {@render endedControls()}
       {/if}
     </div>
   </div>

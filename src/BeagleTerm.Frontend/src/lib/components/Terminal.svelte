@@ -43,6 +43,8 @@
   import { processDrag } from '$lib/stores/process-drag-live';
   import PaneSplitButtons from './PaneSplitButtons.svelte';
   import EndedProcessBar from './EndedProcessBar.svelte';
+  import EndedTileActions from './EndedTileActions.svelte';
+  import { resumeActionFor } from '$lib/stores/process-resume-action';
   import AgentHost from './AgentHost.svelte';
   import BrowserHost from './BrowserHost.svelte';
   import { isViewProcess } from '$lib/types/desktop';
@@ -1231,7 +1233,7 @@ import type { Execution } from '$lib/types';
     const fg = desktop?.processes.find((p) => p.id === desktop.foregroundProcessId);
     if (!desktop || !fg) return null;
     const action = clearActionFor(desktop.id, fg.id);
-    return action?.removesProcess ? { process: fg, action } : null;
+    return action?.removesProcess ? { process: fg, action, resume: resumeActionFor(desktop.id, fg.id) } : null;
   });
 
   function dispatchPtyRequest(event: PtyRequestEvent) {
@@ -1958,7 +1960,7 @@ import type { Execution } from '$lib/types';
       active={shelfActive} onHeightChange={repinFollowing} focusFallback={focusInput} />
   {/if}
   {#if endedForeground}
-    <EndedProcessBar process={endedForeground.process} action={endedForeground.action} />
+    <EndedProcessBar process={endedForeground.process} action={endedForeground.action} resume={endedForeground.resume} />
   {/if}
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
@@ -2001,8 +2003,13 @@ import type { Execution } from '$lib/types';
         onDock={() => dockBlock(execution.id)}
         placementControls={tile ? tileControls : inline ? inlineControls : undefined}
         closeControl={tile ? tileClose : inline ? inlineClose : undefined}
-        onHeaderDrag={tile ? (e, el) => processDrag.press(e, desktopId!, tile, { el }) : undefined}
+        endedControls={tile ? tileEnded : undefined}
+        onHeaderDrag={tile && !execution.endTime ? (e, el) => processDrag.press(e, desktopId!, tile, { el }) : undefined}
       />
+      {#snippet tileEnded()}
+        <!-- An exited tile's header: Resume its conversation, or Dismiss it — nothing to drag. -->
+        <EndedTileActions desktopId={desktopId!} processId={tile!} />
+      {/snippet}
       {#snippet tileControls()}
         <!-- A terminal tile is a desktop process like a chat or a browser panel: the same Move /
              Dock controls (pane-actions.ts), docked or not — a docked terminal's view had none, so

@@ -55,7 +55,9 @@ import { interruptions } from './interruptions.svelte';
 import { DAEMON_RESTARTED_CODE } from '$lib/utils/pty-attach';
 import { createInlineAttachFailure } from './inline-attach-failure';
 import { ptyReattach } from './pty-reattach';
-import { recordArgv, type RestartChoice, type RestartRecord, type RestartResult, type ResumeCommand } from '$lib/utils/process-resume';
+import { exitResumeHint } from './exit-resume-hints.svelte';
+import { tileArgv } from '$lib/utils/desktop-pty-tile';
+import { claudeSessionIdIn, recordArgv, type RestartChoice, type RestartRecord, type RestartResult, type ResumeCommand } from '$lib/utils/process-resume';
 import { restartInlinePty, resumeInlinePty, RESTART_OWNER_GONE } from './inline-pty-restart';
 import { restartNeedsChoice, suggestRestartCwd } from './restart-cwd';
 import { spawnedLaunch, type SpawnedLaunch } from './launch';
@@ -1587,6 +1589,51 @@ function createDesktopStore() {
     }
   }
 
+  /**
+   * How an exited terminal tile would resume its conversation, when it can say exactly which one:
+   * the resume line its program printed as it quit (exit-resume-hints), newest block first, else
+   * its own argv when that already names the conversation (`claude --resume <id>`). Never a guess —
+   * `claude --continue` takes the directory's newest conversation, which may be another tile's.
+   * Null for a tile that is not exited, or a loss to a daemon restart (the pane marker's Restart).
+   */
+  function endedTileResume(desktopId: string, processId: string): { argv: string[]; cwd?: string } | null {
+    const p = desktops.find((d) => d.id === desktopId)?.processes.find((x) => x.id === processId);
+    if (!p || p.type !== 'pty' || p.state !== 'exited') return null;
+    if (p.daemonProcessId && interruptions.reasonFor(p.daemonProcessId) === 'daemon-restarted') return null;
+    const cwd = p.startCwd || undefined;
+    const blocks = processStates.get(processId)?.executions ?? [];
+    for (let i = blocks.length - 1; i >= 0; i--) {
+      const hint = exitResumeHint(blocks[i].id);
+      if (hint) return { argv: [...hint], ...(cwd ? { cwd } : {}) };
+    }
+    const own = tileArgv(p);
+    const argv = own.command ? [own.command, ...own.args] : [];
+    return argv.length > 0 && claudeSessionIdIn(argv) ? { argv, ...(cwd ? { cwd } : {}) } : null;
+  }
+
+  /**
+   * Resume an exited tile in place: its conversation's command, in its directory, on its session
+   * manager's host, as a new block in the same tile, brought to the front. False when it has no
+   * resume (endedTileResume) or nowhere to run.
+   */
+  function resumeEndedTile(desktopId: string, processId: string): boolean {
+    const plan = endedTileResume(desktopId, processId);
+    const p = desktops.find((d) => d.id === desktopId)?.processes.find((x) => x.id === processId);
+    if (!plan || !p?.sessionManagerId) return false;
+    updateProcess(desktopId, processId, (pp) => ({ ...pp, state: 'running' }));
+    const executionId = exec.createDesktopPtyTerminal(
+      processId,
+      { command: plan.argv[0], args: plan.argv.slice(1) },
+      { sessionManagerId: p.sessionManagerId, ...(plan.cwd ? { cwd: plan.cwd } : {}) });
+    if (!executionId) {
+      updateProcess(desktopId, processId, (pp) => ({ ...pp, state: 'exited' }));
+      return false;
+    }
+    setForeground(desktopId, processId);
+    flushSync();
+    return true;
+  }
+
   const inlinePtyInterruption = createInlinePtyInterruption({
     processStates: () => processStates,
     liveSession: (executionId) => runtime.liveSession(executionId),
@@ -2349,6 +2396,8 @@ function createDesktopStore() {
     canDismissProcess: proc.canDismissProcess,
     processHoldsRunningWork: proc.processHoldsRunningWork,
     dismissProcess: proc.dismissProcess,
+    endedTileResume,
+    resumeEndedTile,
     closePtySession: proc.closePtySession,
     detachPtySession: proc.detachPtySession,
     reattachPtySession: proc.reattachPtySession,

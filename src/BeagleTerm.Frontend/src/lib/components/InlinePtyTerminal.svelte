@@ -72,6 +72,7 @@
   import { themeStore } from '$lib/theme/theme.svelte';
   import { typographyStore } from '$lib/theme/typography.svelte';
   import { isInlinePtyExitWatched, publishInlinePtyExited } from '$lib/stores/inline-pty-exits';
+  import { noteExitScreen } from '$lib/stores/exit-resume-hints.svelte';
   import { centerFocus, SPAWN_SETTLE_MS, type SpawnClaim } from '$lib/stores/center-focus.svelte';
   import { desktopOf, focusIsLost } from '$lib/utils/center-focus';
   import { createPtyTypeahead } from '$lib/utils/pty-typeahead';
@@ -1054,10 +1055,13 @@
       const EXIT_QUIET_MS = 250;
       const EXIT_SETTLE_MAX_MS = 3000;
       function publishExitWhenQuiet(exitCode: number, since = Date.now()) {
-        if (destroyed || !isInlinePtyExitWatched(_executionId)) return;
+        if (destroyed) return;
         const quiet = pendingWrites === 0 && Date.now() - lastOutputAt >= EXIT_QUIET_MS;
         if (quiet || Date.now() - since >= EXIT_SETTLE_MAX_MS) {
-          publishInlinePtyExited(_executionId, { exitCode, screen: readScreen() });
+          const screen = readScreen();
+          // Its own resume line (`claude … --resume <id>`), for the ended tile's Resume.
+          noteExitScreen(_executionId, screen);
+          if (isInlinePtyExitWatched(_executionId)) publishInlinePtyExited(_executionId, { exitCode, screen });
           return;
         }
         exitPublishTimeoutId = setTimeout(() => publishExitWhenQuiet(exitCode, since), 50);

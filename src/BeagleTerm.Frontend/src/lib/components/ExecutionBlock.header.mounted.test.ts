@@ -39,12 +39,13 @@ import { hostIdentity } from '$lib/stores/host-identity.svelte';
 let host: HTMLElement | null = null;
 let mounted: Record<string, unknown> | null = null;
 
-function render(props: Record<string, unknown>) {
+function render(props: Record<string, unknown>, executionOver: Record<string, unknown> = {}) {
   host = document.createElement('div');
   document.body.appendChild(host);
   const execution = {
     id: 'e1', command: 'claude', sessionId: 'sm-1', sessionManagerId: 'sm-1', startTime: new Date(),
-    outputs: [{ type: 'pty', command: 'claude', args: [], attachSessionId: 'p-1', sessionManagerId: 'sm-1' }]
+    outputs: [{ type: 'pty', command: 'claude', args: [], attachSessionId: 'p-1', sessionManagerId: 'sm-1' }],
+    ...executionOver
   };
   mounted = mount(ExecutionBlock, {
     target: host, props: { execution, isFullscreen: false, liveSessionId: 'p-1', onDock: vi.fn(), ...props }
@@ -84,6 +85,33 @@ describe('terminal block header', () => {
     }
     expect(q('[data-action="fullscreen"]')).not.toBeNull();
     expect([...(host?.querySelectorAll('button') ?? [])].some((b) => /Stop/.test(b.textContent ?? ''))).toBe(true);
+  });
+
+  it("an exited tile's block shows what is left to do with it — Resume and Dismiss — and nothing to place", async () => {
+    // Terminal.svelte passes a tile all three; which show follows whether its program has ended.
+    const controls = createRawSnippet(() => ({ render: () => '<span data-testid="pane-controls">split</span>' }));
+    const close = createRawSnippet(() => ({ render: () => '<button data-testid="pane-close">x</button>' }));
+    const ended = createRawSnippet(() => ({
+      render: () => '<span data-testid="ended-tile-actions"><button data-testid="ended-tile-resume">Resume</button><button data-testid="ended-tile-dismiss">x</button></span>'
+    }));
+    render({ placementControls: controls, closeControl: close, endedControls: ended, liveSessionId: undefined },
+      { endTime: new Date(), exitCode: -1 });
+    await tick();
+    expect(q('[data-testid="ended-tile-resume"]')).not.toBeNull();
+    expect(q('[data-testid="ended-tile-dismiss"]')).not.toBeNull();
+    expect(q('[data-testid="pane-controls"]')).toBeNull();
+    expect(q('[data-testid="pane-close"]')).toBeNull();
+  });
+
+  it('a running tile shows its placement controls and ×, never the ended ones', async () => {
+    const controls = createRawSnippet(() => ({ render: () => '<span data-testid="pane-controls">split</span>' }));
+    const close = createRawSnippet(() => ({ render: () => '<button data-testid="pane-close">x</button>' }));
+    const ended = createRawSnippet(() => ({ render: () => '<span data-testid="ended-tile-actions"></span>' }));
+    render({ placementControls: controls, closeControl: close, endedControls: ended });
+    await tick();
+    expect(q('[data-testid="pane-controls"]')).not.toBeNull();
+    expect(q('[data-testid="pane-close"]')).not.toBeNull();
+    expect(q('[data-testid="ended-tile-actions"]')).toBeNull();
   });
 
   it('without them (a block in a prompt) keeps its Dock button', async () => {
