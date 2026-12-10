@@ -52,7 +52,7 @@ internal interface IDesktopBackend
     Task RemoveProcessAsync(string processId);
     Task SetForegroundAsync(string desktopId, string processId);
     Task UpdateProcessAsync(string processId, string? state, int? pid, string? cwd, string? daemonProcessId,
-        string? daemonInstanceId, string? sessionKey, string? name, string? command = null);
+        string? daemonInstanceId, string? sessionKey, string? name, string? command = null, string? nameSource = null);
     Task RecordAttachmentAsync(string desktopId, string id, string kind, string? command, string? ownerProcessId,
         string? sourceKind, string? sourceUri, string? daemonInstanceId, string? payload);
     Task ForgetAttachmentAsync(string id);
@@ -118,10 +118,10 @@ internal sealed class LocalDesktopBackend(LayoutService layout) : IDesktopBacken
     public Task SetForegroundAsync(string desktopId, string processId) { layout.SetForeground(desktopId, processId); return Task.CompletedTask; }
 
     public Task UpdateProcessAsync(string processId, string? state, int? pid, string? cwd, string? daemonProcessId,
-        string? daemonInstanceId, string? sessionKey, string? name, string? command = null)
+        string? daemonInstanceId, string? sessionKey, string? name, string? command = null, string? nameSource = null)
     {
         layout.UpdateProcess(processId, state: state, pid: pid, cwd: cwd, daemonProcessId: daemonProcessId,
-            daemonInstanceId: daemonInstanceId, sessionKey: sessionKey, name: name, command: command);
+            daemonInstanceId: daemonInstanceId, sessionKey: sessionKey, name: name, command: command, nameSource: nameSource);
         return Task.CompletedTask;
     }
 
@@ -469,9 +469,9 @@ internal sealed partial class DaemonDesktopBackend : IDesktopBackend
         CallAsync(OwnerOfDesktop(desktopId), "desktop.setForeground", new { desktopId, processId });
 
     public Task UpdateProcessAsync(string processId, string? state, int? pid, string? cwd, string? daemonProcessId,
-        string? daemonInstanceId, string? sessionKey, string? name, string? command = null) =>
+        string? daemonInstanceId, string? sessionKey, string? name, string? command = null, string? nameSource = null) =>
         CallAsync(_processHost.TryGetValue(processId, out var h) ? h : null, "desktop.updateProcess",
-            new { processId, state, pid, cwd, daemonProcessId, daemonInstanceId, sessionKey, name, command });
+            new { processId, state, pid, cwd, daemonProcessId, daemonInstanceId, sessionKey, name, command, nameSource });
 
     public async Task RecordAttachmentAsync(string desktopId, string id, string kind, string? command, string? ownerProcessId,
         string? sourceKind, string? sourceUri, string? daemonInstanceId, string? payload)

@@ -103,4 +103,6 @@ public sealed record ProcessSnapshot(
     // that owns the process, so the CLI can dock from any host (it was a GUI preference).
     ProcessPlacement? Placement = null,
     // The tags the daemon mirrored onto the row (docs/features/events.md). Null = none.
-    IReadOnlyList<string>? Tags = null);
+    IReadOnlyList<string>? Tags = null,
+    // Where Name came from: "user" (chosen) or "auto" (the launch line). Null for an older row.
+    string? NameSource = null);

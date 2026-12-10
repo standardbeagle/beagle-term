@@ -200,6 +200,8 @@ export function createTmuxPanes(deps: TmuxPanesDeps) {
       id: newId(),
       type: 'pty',
       name: paneName(pane),
+      // A pane title is set on purpose (select-pane -T, a team's teammate name); else it is the program.
+      nameSource: pane.title?.trim() ? 'user' : 'auto',
       command: pane.command ?? '',
       args: pane.args ?? [],
       sessionManagerId,

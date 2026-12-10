@@ -59,6 +59,13 @@ export interface ProcessActivity {
    * keeps them: display text, re-checked here (program-status.ts). The state above already reflects them.
    */
   programStatus?: ProgramStatusRecord[];
+  /**
+   * The project the process was started in, as the daemon names it from its launch directory
+   * (`process.listActivity` only — a push does not carry it, so it is kept across pushes). The
+   * daemon's word, read wherever the page has no directory of its own for the process: a terminal
+   * docked from an inline block, or the block itself.
+   */
+  project?: { key: string; name: string };
 }
 
 export interface ActivityOutcome {
@@ -108,6 +115,12 @@ interface ActivityPayload {
   userVars?: unknown;
   badges?: unknown;
   programStatus?: unknown;
+  project?: { key?: string | null; name?: string | null } | null;
+}
+
+function projectOf(p: ActivityPayload): ProcessActivity['project'] {
+  const name = typeof p.project?.name === 'string' ? p.project.name.trim() : '';
+  return name ? { key: typeof p.project?.key === 'string' ? p.project.key : '', name } : undefined;
 }
 
 function outcomeOf(p: ActivityPayload): ActivityOutcome | undefined {
@@ -297,7 +310,9 @@ function createProcessActivityStore() {
       outcome: outcomeOf(payload),
       userVars,
       badges,
-      programStatus
+      programStatus,
+      // A listing says it; a push does not, and keeps what the listing said.
+      project: projectOf(payload) ?? byProcess[id]?.project
     };
     byProcess = { ...byProcess, [id]: next };
     if (id in held) return;

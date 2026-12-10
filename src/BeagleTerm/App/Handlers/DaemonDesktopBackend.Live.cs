@@ -546,7 +546,7 @@ internal sealed partial class DaemonDesktopBackend : IDisposable
     {
         id = p.Id, name = p.Name, type = p.Type, command = p.Command, sourceKind = p.SourceKind, sourceUri = p.SourceUri,
         cwd = p.Cwd, state = p.State, daemonProcessId = p.DaemonProcessId, daemonInstanceId = p.DaemonInstanceId,
-        sessionKey = p.SessionKey, args = p.Args,
+        sessionKey = p.SessionKey, args = p.Args, nameSource = p.NameSource,
     };
 
     public void Dispose()

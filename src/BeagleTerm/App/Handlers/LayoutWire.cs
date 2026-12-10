@@ -87,6 +87,9 @@ internal static class LayoutWire
             // The tags the daemon mirrored onto the row. Restore reads `beagle:readonly` from them: a
             // read-only terminal lost to a restart offers no Restart (there is nothing to re-run).
             tags = p.Tags,
+            // Where the name came from ("user" | "auto"; null for an older row): the rail and the
+            // dock lead with a chosen name, and with the project for an automatic one.
+            nameSource = p.NameSource,
             // Pane or drawer, a pinned size, and the dock column: the daemon's, applied by restore
             // exactly as desktop.changed rows are. Null = never placed = a pane.
             placement = p.Placement is { } pl

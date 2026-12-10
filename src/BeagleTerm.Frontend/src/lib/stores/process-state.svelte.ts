@@ -316,6 +316,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
       sessionManagerId,
       type: 'pty',
       name: options?.name ?? command ?? 'shell',
+      nameSource: options?.name ? 'user' : 'auto',
       // Empty when omitted: the host's default shell, exactly as bare `/x` (see tileArgv).
       command: command ?? '',
       // Persisted with the record, so a restart relaunches the same argv (see tileArgv).
@@ -552,10 +553,12 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
   }
 
   function renameProcess(desktopId: string, processId: string, name: string) {
-    ctx.updateProcess(desktopId, processId, (p) => ({ ...p, name }));
+    // Every caller names the process on purpose (Rename, /rename, a pane title, the CLI): a chosen
+    // name, which leads over the project wherever the process is listed (`chosenName`).
+    ctx.updateProcess(desktopId, processId, (p) => ({ ...p, name, nameSource: 'user' }));
     // Persisted: the rename used to live in this store alone, so the process came back under its
     // old name on every reload.
-    sendLayoutCommand('desktop:updateProcess', { processId, name });
+    sendLayoutCommand('desktop:updateProcess', { processId, name, nameSource: 'user' });
   }
 
   // --- PTY-specific session management ---
@@ -589,8 +592,8 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
   function renamePtySession(sessionId: string, name: string): void {
     const match = findPtyProcessBySessionId(sessionId);
     if (!match) return;
-    ctx.updateProcess(match.desktopId, match.processId, (p) => ({ ...p, name }));
-    sendLayoutCommand('desktop:updateProcess', { processId: match.processId, name });
+    ctx.updateProcess(match.desktopId, match.processId, (p) => ({ ...p, name, nameSource: 'user' }));
+    sendLayoutCommand('desktop:updateProcess', { processId: match.processId, name, nameSource: 'user' });
     send('session:rename', { sessionId, name });
   }
 

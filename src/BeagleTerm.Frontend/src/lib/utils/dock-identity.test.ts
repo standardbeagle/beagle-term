@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { agentFace, cleanTitle, dockIdentity, givenName, programOf, type DockIdentityInput } from './dock-identity';
+import { agentFace, chosenName, cleanTitle, dockIdentity, givenName, programOf, type DockIdentityInput } from './dock-identity';
 import type { RepoIdentity } from '$lib/types/terminal';
 
 const repo = (root: string, branch?: string, extra: Partial<RepoIdentity> = {}): RepoIdentity =>
@@ -148,5 +148,47 @@ describe('a name the user gave leads; the bare program name never does', () => {
     expect(givenName('beagle-term-private', 'claude')).toBe('beagle-term-private');
     expect(givenName(' researcher ', 'claude')).toBe('researcher');
     expect(givenName('build watch', '')).toBe('build watch');
+  });
+});
+
+describe('chosenName: where the name came from, never a string comparison', () => {
+  // `cdsp` is a shell alias for claude: the row's command is what ran (`claude`), its name the line typed.
+  const alias = { name: 'cdsp -c', command: 'claude' };
+
+  it('an auto name is never a choice, however it compares with the command', () => {
+    expect(chosenName({ ...alias, nameSource: 'auto' })).toBeNull();
+    expect(chosenName({ name: 'track', command: 'claude', nameSource: 'auto' })).toBeNull();
+  });
+
+  it('a user name is a choice, even one that looks like a command line', () => {
+    expect(chosenName({ ...alias, nameSource: 'user' })).toBe('cdsp -c');
+    expect(chosenName({ name: 'release run', command: 'claude', nameSource: 'user' })).toBe('release run');
+    expect(chosenName({ name: 'terminal', command: 'claude', nameSource: 'user' })).toBeNull();
+  });
+
+  it('an older row (no source) whose name is its launch line is automatic', () => {
+    expect(chosenName(alias)).toBeNull();
+    expect(chosenName({ name: 'claude --dangerously-skip-permissions -c', command: 'claude' })).toBeNull();
+    expect(chosenName({ name: 'claude', command: 'claude' })).toBeNull();
+    // A plain name on an older row is still taken as the choice it most likely was.
+    expect(chosenName({ name: 'release run', command: 'claude' })).toBe('release run');
+  });
+
+  it('an alias-launched agent leads with its project, the program\'s title beside it', () => {
+    const id = dockIdentity(pty({
+      command: 'claude', daemonAgent: 'claude', displayName: 'cdsp -c',
+      repo: repo('/home/u/work/ai-storyteller', 'main', { originUrl: 'github.com/acme/ai-storyteller' }),
+      title: "I'm playing one of the scenarios",
+      givenName: chosenName({ ...alias }) ?? undefined
+    }));
+    expect(id).toMatchObject({ agent: 'claude', lead: 'ai-storyteller', leadKind: 'project', branch: 'main' });
+  });
+
+  it('with no repository the page knows, the daemon\'s project for where it started leads', () => {
+    const id = dockIdentity(pty({
+      command: 'claude', daemonAgent: 'claude', displayName: 'cdsp -c',
+      title: 'Dallas Opera run-fast stage setup', project: 'tdo-2020'
+    }));
+    expect(id).toMatchObject({ lead: 'tdo-2020', leadKind: 'project', task: 'Dallas Opera run-fast stage setup' });
   });
 });

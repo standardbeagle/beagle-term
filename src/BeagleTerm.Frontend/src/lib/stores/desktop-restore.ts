@@ -579,7 +579,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
               if (p.isForeground) agentFront = p.id;
               return {
                 id: p.id, sessionId: undefined, type: 'browser' as const,
-                name: p.name, command: p.command ?? '', state: 'running' as const,
+                name: p.name, ...(p.nameSource === 'user' || p.nameSource === 'auto' ? { nameSource: p.nameSource } : {}), command: p.command ?? '', state: 'running' as const,
                 startedAt: new Date().toISOString()
               } satisfies DesktopProcess;
             }
@@ -587,7 +587,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
               if (p.isForeground) agentFront = p.id;
               return {
                 id: p.id, sessionId: undefined, type: 'agent' as const,
-                name: p.name, command: p.command, state: 'running' as const,
+                name: p.name, ...(p.nameSource === 'user' || p.nameSource === 'auto' ? { nameSource: p.nameSource } : {}), command: p.command, state: 'running' as const,
                 startedAt: new Date().toISOString(),
                 ...(p.command === 'acp' || p.command === 'copilot' || p.command === 'claude'
                   ? { agentKind: p.command as 'acp' | 'copilot' | 'claude' } : {}),
@@ -601,7 +601,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
             if (p.isForeground && (!isPty || p.daemonProcessId || Array.isArray(p.args))) foregroundId = p.id;
             return {
               id: p.id, sessionId: undefined, type: p.type,
-              name: p.name, command: p.command, state: 'detached' as const,
+              name: p.name, ...(p.nameSource === 'user' || p.nameSource === 'auto' ? { nameSource: p.nameSource } : {}), command: p.command, state: 'detached' as const,
               sessionManagerId: undefined,
               connectionProfileId: p.connectionProfileId,
               source: p.sourceKind
