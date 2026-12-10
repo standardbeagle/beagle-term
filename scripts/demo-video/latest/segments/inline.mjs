@@ -29,9 +29,9 @@ export default async (d) => {
   }
   await page.waitForTimeout(2500);
   d.mark('go');
-  const block = page.locator(`${ACTIVE}.execution-block`).filter({has: page.locator('.inline-pty')}).last();
-  const grip = block.getByTestId('pane-drag-handle').first();
-  const close = block.getByTestId('pane-close').first();
+  const block = page.locator(`${ACTIVE}.execution-block:visible`).filter({has: page.locator('.inline-pty')}).last();
+  const grip = block.locator('[data-testid="pane-drag-handle"]:visible').first();
+  const close = block.locator('[data-testid="pane-close"]:visible').first();
   const n13 = say(d, 'n13', {wait: false});
   await page.waitForTimeout(1200);
   if (!(await spotlight(page, grip, {ms: 2000}))) console.log('  inline: no grip');
@@ -48,7 +48,7 @@ export default async (d) => {
     await beaglectl('open', '--panel', '--new', `http://127.0.0.1:8099/${f}`).catch((e) => console.log('  inline: open:', e.message));
     await page.waitForTimeout(2000);
   }
-  const panels = page.locator(`${ACTIVE}[data-testid="browser-panel"]`);
+  const panels = page.locator(`${ACTIVE}[data-testid="browser-panel"]:visible`);
   await panels.first().waitFor({timeout: 15_000}).catch(() => console.log('  inline: no browser panel'));
   console.log(`  inline: ${await panels.count()} browser panels`);
   const panel = panels.last();
