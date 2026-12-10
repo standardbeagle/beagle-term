@@ -24,6 +24,7 @@ import { shiftEnterMode } from '$lib/stores/terminal-preferences.svelte';
 import { pastedImage } from './terminal-image-paste';
 import { copyText, isSelectionCopyKey } from './terminal-copy';
 import { registerPathLinks } from '$lib/terminal/path-links';
+import { registerXtermBottom } from './reveal-latest';
 import type { PathMatch } from './agent-path-links';
 
 // Re-exported, not defined here: the shrink math is pure and lives in its own module so its unit
@@ -369,6 +370,8 @@ export function createPtyInstance(
   });
 
   terminal.open(container);
+  // A rail click that reveals this terminal's CLI brings it to its bottom too (reveal-latest.ts).
+  const unregisterBottom = registerXtermBottom(container, () => terminal.scrollToBottom());
   // The scrollbar is shown whenever there is history to scroll, not only after a hover (xterm-scrollbar.ts).
   keepScrollbarVisible(terminal);
   // WebGL needs the opened terminal (gpu-renderer.ts: why, and when it is given back).
@@ -441,6 +444,7 @@ export function createPtyInstance(
       unregisterTheme();
       colorScheme.dispose();
       disposePathLinks?.();
+      unregisterBottom();
       disposeTestExposure();
       renderer.release();
       terminal.dispose();
