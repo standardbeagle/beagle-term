@@ -186,7 +186,7 @@
     return out;
   });
   // A quiet row with nothing to add is one line; a host tag or a failure earns the second.
-  // An ended row always says so: "exited" is the whole difference from a quiet one.
+  // An ended row always says so: "ended" is the whole difference from a quiet one.
   const isEnded = $derived(node.status === 'exited' || node.status === 'lost');
   const twoLines = $derived(isEnded || orb !== null || failure.length > 0 || !!node.hostLabel || !!crumb || !!whoLine || !!placeName);
 </script>

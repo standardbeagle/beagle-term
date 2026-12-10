@@ -338,7 +338,7 @@ describe('processes are managed from their rows (no process taskbar)', () => {
 });
 
 /**
- * An exited terminal tile's row: it reads as exited, and it carries the tile's own Dismiss and
+ * An exited terminal tile's row: it reads as "ended" (the tile's own word), and it carries the tile's own Dismiss and
  * Resume (EndedTileActions) — a dead tile used to sit in the rail with nothing to do about it.
  */
 describe('an exited tile\'s row', () => {
@@ -359,11 +359,12 @@ describe('an exited tile\'s row', () => {
 
   const tileRow = () => host!.querySelector<HTMLElement>('[data-testid="process-row"][data-process-id="pT"]');
 
-  it('says exited and dismisses the tile without stopping anything', async () => {
+  it('says ended and dismisses the tile without stopping anything', async () => {
     await renderWithExitedTile();
     expect(tileRow()).not.toBeNull();
     expect(tileRow()!.dataset.status).toBe('exited');
-    expect(tileRow()!.textContent).toContain('exited');
+    expect(tileRow()!.textContent).toContain('ended');
+    expect(tileRow()!.textContent).not.toContain('exited');
     expect(host!.querySelector('[data-testid="process-row"][data-process-id="pA1"] [data-testid="ended-tile-actions"]')).toBeNull();
     mockSend.mockClear();
 
