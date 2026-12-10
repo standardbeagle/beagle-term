@@ -20,7 +20,7 @@ name="${FLEET_NAME:-bt-demo-videos}"
 log=$(mktemp)
 trap 'rm -f "$log"' EXIT
 ssh_opts=(-o BatchMode=yes -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no -o LogLevel=ERROR)
-run() { fleet-run --dirty --name "$name" --kind e2e --cores "${FLEET_CORES:-4}" --mem "${FLEET_MEM:-5G}" -- "$1" 2>&1 | tee "$log"; }
+run() { fleet-run --dirty --name "$name" --kind e2e --cores "${FLEET_CORES:-4}" --mem "${FLEET_MEM:-5G}" ${FLEET_MAX_TIME:+--max-time "$FLEET_MAX_TIME"} -- "$1" 2>&1 | tee "$log"; }
 
 if [ "${1:-}" = --rehearse ]; then
   shift

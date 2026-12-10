@@ -308,3 +308,61 @@ export async function frontConsole(page, {timeout = 15_000} = {}) {
   await row.click();
   await page.locator(sel.textarea).and(page.locator(':enabled')).first().waitFor({timeout});
 }
+
+/**
+ * Draw a soft ring around something small the shot is about (a chip, a button) for `ms`, so a
+ * viewer's eye finds it at 1440x900. Purely an overlay: it takes no pointer events and is removed.
+ */
+export async function spotlight(page, locator, {ms = 2200, pad = 6} = {}) {
+  const loc = typeof locator === 'string' ? page.locator(locator).first() : locator;
+  const box = await loc.boundingBox().catch(() => null);
+  if (!box) return false;
+  await page.evaluate(({x, y, w, h, ms, pad}) => {
+    const r = document.createElement('div');
+    r.className = '__demo_spot';
+    Object.assign(r.style, {position: 'fixed', left: `${x - pad}px`, top: `${y - pad}px`, width: `${w + pad * 2}px`,
+      height: `${h + pad * 2}px`, border: '3px solid #ffcc33', borderRadius: '8px', pointerEvents: 'none',
+      boxShadow: '0 0 0 4px rgba(255,204,51,.25), 0 0 18px rgba(255,204,51,.55)', zIndex: 2147483646,
+      opacity: '0', transition: 'opacity .25s ease'});
+    document.body.appendChild(r);
+    requestAnimationFrame(() => { r.style.opacity = '1'; });
+    setTimeout(() => { r.style.opacity = '0'; setTimeout(() => r.remove(), 300); }, ms);
+  }, {x: box.x, y: box.y, w: box.width, h: box.height, ms, pad});
+  return true;
+}
+
+/** Pick an item of the status bar's ⋯ menu by its testid suffix (`dock`, `background`, `settings`…). */
+export async function statusMenu(page, item, {show = 0} = {}) {
+  const menu = page.getByTestId('status-more-menu');
+  if (!(await menu.isVisible().catch(() => false))) await clickOn(page, page.getByTestId('status-more'));
+  await menu.waitFor({timeout: 5_000});
+  if (show) await page.waitForTimeout(show);
+  await clickOn(page, menu.getByTestId(`status-menu-${item}`));
+}
+
+/** Show the keys being pressed as a caption over the window (a key press is otherwise invisible). */
+export async function keycap(page, text, {ms = 1800} = {}) {
+  await page.evaluate(({text, ms}) => {
+    const k = document.createElement('div');
+    k.textContent = text;
+    Object.assign(k.style, {position: 'fixed', left: '50%', bottom: '120px', transform: 'translateX(-50%)',
+      padding: '10px 22px', borderRadius: '10px', background: 'rgba(20,24,32,.92)', color: '#fff',
+      font: '600 26px system-ui, sans-serif', border: '1px solid rgba(255,255,255,.35)',
+      boxShadow: '0 6px 24px rgba(0,0,0,.5)', zIndex: 2147483646, pointerEvents: 'none'});
+    document.body.appendChild(k);
+    setTimeout(() => k.remove(), ms);
+  }, {text, ms});
+}
+
+/**
+ * Open a tile on the active desktop running `command args`, started in `cwd` — `/tile`, but with a
+ * directory (`/tile` opens in the home directory, so the tile would be named by the home folder
+ * rather than its project). Goes through the window's own store (desktopStore.createPtyProcess),
+ * so it is exactly the tile /tile makes. `extra`: `{beside, split}` to open it as a pane.
+ */
+export function openTile(page, command, args, cwd, extra = {}) {
+  return page.evaluate(async ([command, args, cwd, extra]) => {
+    const {desktopStore} = await import('/src/lib/stores/desktop.svelte.ts');
+    return desktopStore.createPtyProcess(desktopStore.activeDesktopId, command, args, undefined, {cwd, ...extra});
+  }, [command, args, cwd, extra]);
+}

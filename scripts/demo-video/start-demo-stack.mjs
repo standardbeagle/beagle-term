@@ -226,6 +226,12 @@ fs.chmodSync(path.join(demoBin, 'claude'), 0o755);
 // approve, a table and a chart, and a teammate pane (lib/talker.sh).
 fs.copyFileSync(path.join(here, 'lib', 'talker.sh'), path.join(demoBin, 'release-agent'));
 fs.chmodSync(path.join(demoBin, 'release-agent'), 0o755);
+// The fleet: a stand-in tman (lib/demo-tman.mjs) and a one-machine inventory. It answers "no tman"
+// until a segment creates <tman dir>/enabled (lib/stack.mjs enableFleet), so demos that never ask
+// for a fleet see none and no agent waits on a gate.
+const tmanDir = d('tman');
+fs.writeFileSync(path.join(demoBin, 'tman'), `#!/bin/sh\nexec node ${JSON.stringify(path.join(here, 'lib', 'demo-tman.mjs'))} "$@"\n`);
+fs.chmodSync(path.join(demoBin, 'tman'), 0o755);
 
 const env = {
   PATH: `${demoBin}:${process.env.PATH}`,
@@ -263,6 +269,9 @@ const env = {
   // The daemon redirects every `claude` it spawns here (AiCliOverride): the scripted stand-in agent,
   // never the real CLI. (Pointing it at the E2E mock-claude.js made every agent tile exit at once.)
   BEAGLE_CLAUDE_PATH: path.join(demoBin, 'claude'),
+  BEAGLE_TMAN: path.join(demoBin, 'tman'),
+  BEAGLE_FAKE_TMAN_DIR: tmanDir,
+  FLEET_MACHINES_FILE: path.join(here, 'lib', 'demo-fleet.kdl'),
   DOTNET_CLI_TELEMETRY_OPTOUT: '1',
   DOTNET_NOLOGO: '1',
   GIT_CONFIG_NOSYSTEM: '1',

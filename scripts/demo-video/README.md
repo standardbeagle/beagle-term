@@ -19,8 +19,11 @@ scripts/demo-video/
   lib/stack.mjs          act inside the running stack from a segment: stackSh, beaglectl
   lib/phone.mjs          a phone-sized frame around the mobile client, with touch input
   lib/imgdemo.py         prints a sixel card and an iTerm2 card (the `show-images` command)
+  lib/demo-tman.mjs      a stand-in tman + lib/demo-fleet.kdl: the Fleet views' one machine (off until enableFleet())
+  lib/fetch-loopback.py  bridgeLoopback(page): loads the stack's loopback servers (viewer files, browser panels)
   assets/                logo for the brand overlay
   tour/                  the first video: demo.json + segments/*.mjs
+  latest/                what's new: dock columns, rail lenses, status bar, project chips, exited tiles
   <name>/                one directory per video (see "The videos" below)
   powershell/            PowerShell / Windows feature videos (a separate body of work)
 ```
@@ -133,7 +136,10 @@ streamed command repeats a few lines across a reload).
    whole setup and every narration line landed seconds after what it describes.
 
    `runCommand` types at ~55 ms a key and waits for the command to finish (`wait: 'started'` for a
-   program you drive next, such as `htop`). `clickOn` glides the cursor dot to an element and
+   program you drive next, such as `htop`). `openTile(page, cmd, args, cwd)` opens a tile in a
+   directory (`/tile` starts in the home directory, so its tile is named by the home folder, not
+   the project); `spotlight` rings a small control for a beat and `keycap` shows a key press.
+   `clickOn` glides the cursor dot to an element and
    clicks; `clickButton(page, 'Close')` presses an overlay's button by its label. `newDesktop`,
    `selectDesktop`, `reload`, `waitForPty`, `waitText`, `typeSlow` cover the rest. An editor or
    viewer overlay covers the command bar: close it before the next `runCommand`.
