@@ -37,15 +37,20 @@ test.afterEach(async ({ localPage: page }) => {
   // left it open.
   const ids = (await tiles.evaluateAll((rows) => rows.map((r) => r.getAttribute('data-process-id'))))
     .filter((id): id is string => !!id);
+  await endProcesses(page, ids);
+  await expect(tiles).toHaveCount(0, { timeout: 15_000 });
+});
+
+/** Ends processes of the active desktop the way their Close does, without the question. */
+async function endProcesses(page: import('@playwright/test').Page, ids: string[]) {
   if (ids.length === 0) return;
   await page.evaluate(async (pids) => {
     const ds = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as {
-      desktopStore: { activeDesktopId: string | null; killProcess(desktopId: string, processId: string): unknown };
+      desktopStore: { activeDesktopId: string | null; killProcess(desktopId: string, processId: string): void };
     };
-    for (const pid of pids) await ds.desktopStore.killProcess(ds.desktopStore.activeDesktopId!, pid);
+    for (const pid of pids) ds.desktopStore.killProcess(ds.desktopStore.activeDesktopId!, pid);
   }, ids);
-  await expect(tiles).toHaveCount(0, { timeout: 15_000 });
-});
+}
 
 // The worker page outlives this file, and these tests leave Desktop 1 with the terminals they added
 // and a split across two of them. The next spec on the page then saw the other pane's blocks as
@@ -55,17 +60,11 @@ test.afterAll(async ({ localPage: page }) => {
   await resetAppState(page);
   await unfoldActiveDesktop(page);
   const others = page.locator('.children[data-active] [data-testid="process-row"]:not([data-foreground])');
-  // Closing a terminal that is still running asks first (process-close.ts): yes.
-  const accept = (d: { accept: () => Promise<void> }) => { void d.accept().catch(() => {}); };
-  page.on('dialog', accept);
-  try {
-    for (let n = await others.count(); n > 0; n = await others.count()) {
-      await others.first().click({ button: 'middle' });
-      await expect.poll(() => others.count(), { timeout: 10_000 }).toBeLessThan(n);
-    }
-  } finally {
-    page.off('dialog', accept);
-  }
+  // Ended through the store, as the afterEach does: a middle-click on a rail row is fragile.
+  const ids = (await others.evaluateAll((rows) => rows.map((r) => r.getAttribute('data-process-id'))))
+    .filter((id): id is string => !!id);
+  await endProcesses(page, ids);
+  await expect(others).toHaveCount(0, { timeout: 30_000 });
   await expect(page.locator('.desktop-content:not(.hidden) [data-testid="split-panes"]')).toHaveCount(0, { timeout: 5_000 });
   await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
 });
