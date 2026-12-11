@@ -426,9 +426,9 @@ public sealed class SecretRecoveryBackupTests : IDisposable
         var backupUpdated = backup.Secrets.Single(s => s.Name == "DIFFERS").UpdatedAt;
         var outcome = local.Restore(backup, "ask", new Dictionary<string, string> { ["DIFFERS"] = "backup" });
         Assert.Equal(new[] { "DIFFERS" }, outcome.Replaced);
-        Assert.Equal("backup-side-value-22", local.LeasesFor("local", DateTimeOffset.MaxValue).Single(l => l.Name == "DIFFERS").Value);
         Assert.Equal(backupUpdated, local.Get("DIFFERS")!.UpdatedAt);
-        Assert.Empty(local.Get("DIFFERS")!.LastUsed); // another machine's bookkeeping is not carried over
+        Assert.Empty(local.Get("DIFFERS")!.LastUsed); // another machine's bookkeeping is not carried over (read before leasing records one)
+        Assert.Equal("backup-side-value-22", local.LeasesFor("local", DateTimeOffset.MaxValue).Single(l => l.Name == "DIFFERS").Value);
     }
 
     [Fact]

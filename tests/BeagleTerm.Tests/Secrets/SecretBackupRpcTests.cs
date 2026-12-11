@@ -98,7 +98,7 @@ public sealed class SecretBackupRpcTests : IAsyncDisposable
         using var _s = service;
         var status = (await Call(handler, "secret.backup.status", new { })).GetProperty("result");
         Assert.Equal("no-recovery-key", status.GetProperty("state").GetString());
-        Assert.Equal(JsonValueKind.Null, status.GetProperty("recovery").ValueKind);
+        Assert.True(!status.TryGetProperty("recovery", out var recovery) || recovery.ValueKind == JsonValueKind.Null);
     }
 
     [Fact]

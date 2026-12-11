@@ -92,13 +92,6 @@ type backupStatus struct {
 	} `json:"hookState"`
 }
 
-func deref(p *string) string {
-	if p == nil {
-		return ""
-	}
-	return *p
-}
-
 // rpcFail prints an RPC refusal (its message is written for the user) and returns code.
 func rpcFail(errOut io.Writer, err error, code int) int {
 	var rpcErr *RPCError

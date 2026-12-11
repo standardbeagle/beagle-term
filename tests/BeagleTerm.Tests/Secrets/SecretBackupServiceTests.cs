@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using BeagleTerm.Secrets;
 using BeagleTerm.SessionServer.Secrets;
 using Microsoft.Extensions.Time.Testing;
+using BeagleTerm.Tests.Helpers;
 using Xunit;
 
 namespace BeagleTerm.Tests.Secrets;
@@ -18,7 +19,7 @@ public sealed class SecretBackupServiceTests : IDisposable
     private readonly string _folder;
     private const string HookSecretValue = "b2-hook-canary-7c4e1a9d";
     private const string OtherSecretValue = "unlisted-canary-3f8b2e6a";
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan Bound = TestTimeouts.Hang;
 
     public SecretBackupServiceTests()
     {
