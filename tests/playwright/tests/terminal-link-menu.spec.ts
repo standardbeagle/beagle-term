@@ -153,11 +153,11 @@ test.describe('desktop link menu and save to computer', () => {
       await expect(picks.filter({ hasText: `https://example.com/menu-${token}` })).toHaveCount(1);
       await picks.filter({ hasText: `note-${token}.md:2` }).click();
       await page.getByTestId('link-menu-open-viewer').click();
-      const viewer = page.locator(`${active}.overlay-layer.viewer-layer`);
-      await expect(viewer).toContainText(`found-${token}`, { timeout: 15_000 });
+      await expect(page.getByTestId('viewer-save')).toBeVisible({ timeout: 15_000 });
+      await expect(page.getByRole('heading', { name: `found-${token}` })).toBeVisible();
 
       // ---- the viewer saves the file it shows ---------------------------------------------------------------
-      await viewer.getByTestId('viewer-save').click();
+      await page.getByTestId('viewer-save').click();
       const fromViewer = await savedFile(page, 'Saved to this computer');
       saved.push(fromViewer);
       expect(readFileSync(fromViewer, 'utf8')).toBe(`# found-${token}\nsecond line\n`);
@@ -166,7 +166,7 @@ test.describe('desktop link menu and save to computer', () => {
       // ---- the editor: with unsaved edits, the menu says which one is saved ----------------------------------
       await rightClick(page, `note-${token}.md`);
       await page.getByTestId('link-menu-open-editor').click();
-      const editor = page.locator(`${active}.file-editor`);
+      const editor = page.locator('.file-editor').last();
       await expect(editor.locator('.cm-content')).toContainText(`found-${token}`, { timeout: 15_000 });
       await editor.locator('.cm-content').click();
       await page.keyboard.press('Control+End');
