@@ -144,9 +144,11 @@ jobs:
 
   # GitHub-hosted: there is no Mac among the self-hosted runners. Each architecture builds on its own
   # kind of Mac, so verify-package.ps1 smoke-runs the packaged session server natively for both.
-  # Hosted macOS minutes are billed while the repository is private (see e2e.yml).
+  # Hosted macOS runners are refused while the repository is private (see e2e.yml), so a private
+  # run skips this job and publishes a prerelease without macOS archives; see `assemble`.
   macos:
     needs: version
+    if: ${{ !github.event.repository.private }}
     strategy:
       fail-fast: false
       matrix:
@@ -183,8 +185,14 @@ jobs:
 
   # The Linux, macOS and beaglectl assets as one set, with SHA256SUMS over them: what the installer
   # smoke test (and, on a tag, the windows job) takes.
+  # A skipped macos job is accepted only while the repository is private (no hosted Macs then);
+  # a public run still needs it to succeed.
   assemble:
     needs: [version, beaglectl, linux, macos]
+    if: >-
+      ${{ !cancelled()
+          && needs.version.result == 'success' && needs.beaglectl.result == 'success' && needs.linux.result == 'success'
+          && (needs.macos.result == 'success' || (needs.macos.result == 'skipped' && github.event.repository.private)) }}
     runs-on: [self-hosted, Linux, X64, buildhost3]
     timeout-minutes: 10
     steps:
@@ -196,7 +204,9 @@ jobs:
       - name: SHA256SUMS
         working-directory: assets
         run: |
-          sha256sum -- * > SHA256SUMS
+          # Regular files only: an artifact can carry a directory (the Linux build's icon/), which
+          # sha256sum refuses and which is never a release asset (the windows job takes files only).
+          find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\0' | sort -z | xargs -0 sha256sum -- > SHA256SUMS
           cat SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
@@ -209,7 +219,7 @@ jobs:
   # runs against the published release (smoke-published below).
   smoke:
     needs: [version, assemble]
-    if: needs.version.outputs.publish != 'true'
+    if: ${{ !cancelled() && needs.assemble.result == 'success' && needs.version.outputs.publish != 'true' && !github.event.repository.private }}
     permissions:
       contents: read
       actions: read
@@ -220,7 +230,7 @@ jobs:
 
   windows:
     needs: [version, assemble]
-    if: github.repository == 'standardbeagle/beagle-term' && github.event_name == 'push' && needs.version.outputs.publish == 'true'
+    if: ${{ !cancelled() && needs.assemble.result == 'success' && github.repository == 'standardbeagle/beagle-term' && github.event_name == 'push' && needs.version.outputs.publish == 'true' }}
     environment: release
     runs-on: [self-hosted, Windows, X64]
     timeout-minutes: 60
@@ -311,13 +321,18 @@ jobs:
           $pre = if ('${{ needs.version.outputs.prerelease }}' -eq 'true') { '--prerelease' } else { '' }
           $notes = Join-Path $env:RUNNER_TEMP 'release-notes.md'
           $text = (Get-Content -Raw .github/release-notes.md) -replace '(?s)^<!--.*?-->\s*', ''
+          if (-not (Get-ChildItem releases -File -Filter 'BeagleTerm-osx-*')) {
+            # A run from the private repository has no hosted Macs (see the macos job).
+            $text = "> **This prerelease has no macOS archives.** They ship from the first release built after the repository went public.`n`n" + $text
+          }
           [System.IO.File]::WriteAllText($notes, $text.Replace('{{VERSION}}', '${{ needs.version.outputs.version }}'))
           gh release create '${{ github.ref_name }}' @files --repo $env:RELEASES_REPO --title 'BeagleTerm ${{ needs.version.outputs.version }}' --notes-file $notes --generate-notes $pre
 
   # The published release, installed the way the guide says on clean machines.
+  # Hosted runners: skipped while the repository is private; sweep that release by hand.
   smoke-published:
     needs: [version, windows]
-    if: needs.version.outputs.publish == 'true'
+    if: ${{ !cancelled() && needs.windows.result == 'success' && needs.version.outputs.publish == 'true' && !github.event.repository.private }}
     permissions:
       contents: read
       actions: read
