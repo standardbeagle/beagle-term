@@ -86,7 +86,9 @@ async function savedFile(page: Page, title: string): Promise<string> {
   const text = (await toast.locator('.toast-message').innerText()).trim();
   const m = /^(.*) is in (.*)\.$/.exec(text);
   expect(m, `toast said: ${text}`).not.toBeNull();
-  await toast.locator('.toast-close').click().catch(() => {});
+  // Dismissed, so it covers nothing the next step clicks.
+  await toast.locator('.toast-close').click();
+  await expect(page.locator('.toast').filter({ hasText: title })).toHaveCount(0);
   return join(m![2], m![1]);
 }
 
