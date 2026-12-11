@@ -123,6 +123,9 @@ public class WindowAuthorityInvariantTests
 
         [Ss + "Provenance/ProvenanceRpcHandler.cs::var relayed = request.GetParam(\"relayed\") is { ValueKind: JsonValueKind.True } && client.IsLocalWindow;"] =
             (Needs.Local, "a provenance.of the window relayed is answered here without relaying again: only the user's local window performs relays, so only it may say so"),
+        [Ss + "ClientKinds.cs::!client.IsWindow ? null : client.IsLocalWindow ? Desktop : Web;"] =
+            (Needs.Any, "a label only: which client an answer or dismissal was given on (\"answered on the desktop\"), " +
+                        "recorded on the post or consent it settled; it grants nothing and decides nothing"),
         // ---- definitions ------------------------------------------------------------------------
         [Ss + "SessionServer.cs::public bool IsWindow => Volatile.Read(ref _window) == 1 && Volatile.Read(ref _processCaller) == 0;"] = (Needs.Definition, ""),
         [Ss + "SessionServer.cs::public bool IsLocalWindow => IsWindow && Volatile.Read(ref _remoteWindow) == 0;"] = (Needs.Definition, ""),

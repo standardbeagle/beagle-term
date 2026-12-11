@@ -111,7 +111,18 @@ function parseRemoteHosts(raw: unknown): RemoteHost[] {
 interface PostListReply {
   sessionManagerId?: string | null;
   posts?: unknown[];
+  daemonInstanceId?: unknown;
+  rev?: unknown;
 }
+
+/** The daemon's post feed stamps (`PostFeed`): a revision gap means a lost frame, and the host is listed again. */
+interface Revisioned { daemonInstanceId?: unknown; rev?: unknown }
+
+/**
+ * Refusals that say a post was settled before this answer reached its host (another window, the desktop, another
+ * phone, a double tap): the row is re-read and shows how it ended, with no error on it.
+ */
+const SETTLED_ELSEWHERE = new Set(['answered', 'dismissed', 'withdrawn', 'expired', 'poster-gone']);
 
 interface ActivityListReply {
   processes?: unknown[];
@@ -235,6 +246,28 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     posts = { ...posts, [p.id]: p };
   }
 
+  /** Each host's place in its daemon's post feed (host key → instance and last revision applied). */
+  const feed = new Map<string, { instance: string; rev: number }>();
+  const relisting = new Set<string>();
+
+  /** Whether to apply a post frame; on a gap (or a new daemon) the host is listed again and the frame skipped. */
+  function inOrder(p: Stamped & Revisioned): boolean {
+    if (typeof p.rev !== 'number' || typeof p.daemonInstanceId !== 'string') return true;
+    const routing = stampOf(p);
+    const host = hostKeyOf(routing);
+    const at = feed.get(host);
+    if (!at || at.instance !== p.daemonInstanceId || p.rev > at.rev + 1) {
+      if (!relisting.has(host)) {
+        relisting.add(host);
+        void listHost(routing && hosts.has(routing) ? routing : null).finally(() => relisting.delete(host));
+      }
+      return false;
+    }
+    if (p.rev <= at.rev) return false;
+    feed.set(host, { instance: at.instance, rev: p.rev });
+    return true;
+  }
+
   async function listHost(routing: string | null): Promise<boolean> {
     const outcome = await transport.request<PostListReply>('post:list', routing ? { sessionManagerId: routing } : {});
     if (stoppedStore) return false;
@@ -246,6 +279,9 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     // A remote host is addressed by its route id, whatever its daemon calls itself in the reply.
     const via = routing && hosts.has(routing) ? routing : (outcome.value.sessionManagerId ?? routing);
     const host = hostKeyOf(via);
+    if (typeof outcome.value.rev === 'number' && typeof outcome.value.daemonInstanceId === 'string')
+      feed.set(host, { instance: outcome.value.daemonInstanceId, rev: outcome.value.rev });
+    else feed.delete(host);
     // The host's set, replaced: a post missing from a fresh listing is gone.
     const kept: Record<string, Post> = {};
     for (const [id, p] of Object.entries(posts)) if (p.hostKey !== host) kept[id] = p;
@@ -581,6 +617,19 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     });
     if (stoppedStore) return null;
     if (!outcome.ok) {
+      const p2 = outcome.error.payload && typeof outcome.error.payload === 'object' ? (outcome.error.payload as Record<string, unknown>) : null;
+      if (typeof p2?.code === 'string' && SETTLED_ELSEWHERE.has(p2.code)) {
+        // First answer wins: it was settled elsewhere. Show the post as it now stands — no error on the row.
+        const now = await transport.request<{ post?: unknown }>('post:get', {
+          ...(p.sessionManagerId ? { sessionManagerId: p.sessionManagerId } : {}),
+          id: p.id
+        });
+        if (stoppedStore) return null;
+        if (now.ok && now.value.post) put(now.value.post, p.sessionManagerId || null);
+        setRow(key, null);
+        flushSync();
+        return null;
+      }
       setRow(key, { busy: false, error: outcome.error.message });
       flushSync();
       return outcome.error.message;
@@ -773,7 +822,9 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
         id: p.id,
         ...(input.choices?.length ? { choices: input.choices } : {}),
         ...(input.text?.trim() ? { text: input.text.trim() } : {}),
-        ...(input.actionId ? { actionId: input.actionId } : {})
+        ...(input.actionId ? { actionId: input.actionId } : {}),
+        // The version the user read: a question re-posted since is refused as superseded, never answered blind.
+        ...(p.updatedAt && !p.round ? { seen: p.updatedAt } : {})
       });
     },
     /** Whether consent cards can be answered from this page at all (the web host, with WebAuthn). */
@@ -948,13 +999,14 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
       stoppedStore = false;
       link = transport.linkStatus();
       unsubs = [
-        transport.on<Stamped & { post?: unknown; notice?: unknown }>('post:changed', (p) => {
-          if (fromHiddenHost(p)) return;
+        transport.on<Stamped & Revisioned & { post?: unknown; notice?: unknown }>('post:changed', (p) => {
+          if (fromHiddenHost(p) || !inOrder(p)) return;
           put(p.post ?? p.notice, stampOf(p));
           flushSync();
         }),
         // `{ ids, reason }` (W3-contract.md §3.5); a single `id` is read too.
-        transport.on<Stamped & { id?: unknown; ids?: unknown }>('post:removed', (p) => {
+        transport.on<Stamped & Revisioned & { id?: unknown; ids?: unknown }>('post:removed', (p) => {
+          if (!fromHiddenHost(p) && !inOrder(p)) return;
           const ids = [...(Array.isArray(p.ids) ? p.ids : []), p.id].filter((id): id is string => typeof id === 'string' && id in posts);
           if (!ids.length) return;
           const rest = { ...posts };

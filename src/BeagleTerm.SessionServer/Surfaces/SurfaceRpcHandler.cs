@@ -139,9 +139,18 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
         Register("surface.post", RpcWork.Plumbing, HandlePost);
         Register("surface.publish", RpcWork.Plumbing, HandlePublish);
         Register("surface.update", RpcWork.Plumbing, HandleUpdate);
-        Register("surface.close", RpcWork.Plumbing, HandleClose);
+        Register("surface.close", RpcWork.Plumbing, async (client, request, ct) =>
+        {
+            using (Posts.PostStore.ActAs(ClientKinds.Of(client)))
+                await HandleClose(client, request, ct);
+        });
         Register("surface.list", RpcWork.Plumbing, HandleList);
-        Register("surface.action", RpcWork.Plumbing, HandleAction);
+        // The post a surface's answer resolves records the client it was given on (Posts.PostStore.ActingOn).
+        Register("surface.action", RpcWork.Plumbing, async (client, request, ct) =>
+        {
+            using (Posts.PostStore.ActAs(ClientKinds.Of(client)))
+                await HandleAction(client, request, ct);
+        });
         Register("surface.waitEvent", RpcWork.Plumbing, HandleWaitEvent);
         Register("surface.archiveList", RpcWork.Plumbing, HandleArchiveList);
         Register("surface.archiveGet", RpcWork.Plumbing, HandleArchiveGet);
@@ -763,6 +772,12 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
         var ownerId = request.GetStringParam("ownerProcessId");
         var id = request.GetStringParam("id");
         var actionId = request.GetStringParam("actionId");
+        if (ownerId is not null && IsCleanId(id) && ConsentSettled(ownerId, id!) is { } settled)
+        {
+            // First answer wins: another window, the phone or a double tap is told where, as the question's state.
+            await RefuseAsync(client, request, settled, ct);
+            return;
+        }
         if (ownerId is null || !IsCleanId(id) || Store.Get(ownerId, id!) is not { } surface)
         {
             await RefuseAsync(client, request, new("No such surface", new { reason = "no-surface" }), ct);
@@ -837,6 +852,19 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
         ServerLog.Log($"surface.action: {ownerId}/{id} action={actionId}");
         var archiveId = answered?.Id;
         await client.ReplyAsync(request, new { delivered = true, archiveId }, ct);
+    }
+
+    /// <summary>
+    /// A consent question that is already settled, as the refusal a later answer gets: <c>answered</c> with the client
+    /// it was answered on, or <c>expired</c> (nobody answered in time, or the terminal went). Null while it is open.
+    /// </summary>
+    internal Refusal? ConsentSettled(string ownerProcessId, string id)
+    {
+        if (!id.StartsWith(UserConsent.IdPrefix, StringComparison.Ordinal) || Consent.SettledBy(ownerProcessId, id) is not { } by) return null;
+        var on = UserConsent.OnOf(by);
+        return on is null
+            ? new Refusal("This question has ended", new { reason = "expired", on })
+            : new Refusal($"Already answered {ClientKinds.Where(on)}", new { reason = "answered", on });
     }
 
     /// <summary>

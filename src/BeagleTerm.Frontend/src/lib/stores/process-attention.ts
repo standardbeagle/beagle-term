@@ -51,6 +51,20 @@ export function createProcessAttention(deps: ProcessAttentionDeps) {
   /** Daemon id → the desktop whose tab holds its "waiting for you". Cleared from there, not re-located. */
   const raised = new Map<string, string>();
   const workingSince = new Map<string, number>();
+  /** Daemon id → the desktop whose tab says "it finished, waiting for your next prompt". */
+  const finished = new Map<string, string>();
+
+  /**
+   * The agent is no longer waiting for its next prompt: it started working again (the user sent one from ANY client —
+   * this window, another, the phone — or it went on by itself), it asks something, or it is gone. The daemon's
+   * activity state is the one fact every window hears, so every window puts its light down on it.
+   */
+  function settleFinished(id: string) {
+    const desktopId = finished.get(id);
+    if (!desktopId) return;
+    finished.delete(id);
+    deps.clear(desktopId, `process-done:${id}`);
+  }
   /** Daemon id → its title, for a notification (which carries none of its own). */
   const titles = new Map<string, string>();
 
@@ -71,6 +85,7 @@ export function createProcessAttention(deps: ProcessAttentionDeps) {
     if (next?.title) titles.set(id, next.title);
     else if (!next) titles.delete(id);
     if (state !== 'needs-input') lower(id);
+    if (state !== 'idle') settleFinished(id);
 
     // The daemon decides when a turn ended and keeps it until it is read (turn-outcomes.svelte.ts): here it
     // is only mirrored. Gone from the report means superseded (a new turn, a question) or the process is gone.
@@ -116,6 +131,7 @@ export function createProcessAttention(deps: ProcessAttentionDeps) {
       deps.request(where.desktopId, `process-done:${id}`,
         attentionReason('finished', where.label, next?.evidence, about(id, where.label)),
         { desktopName: where.desktopName, durable: false, kind: 'finished', origin: { daemonProcessId: id } });
+      finished.set(id, where.desktopId);
     }
   }
 
@@ -137,6 +153,7 @@ export function createProcessAttention(deps: ProcessAttentionDeps) {
       unsubscribe?.();
       unsubscribe = null;
       for (const id of [...raised.keys()]) lower(id);
+      for (const id of [...finished.keys()]) settleFinished(id);
       workingSince.clear();
       titles.clear();
     }

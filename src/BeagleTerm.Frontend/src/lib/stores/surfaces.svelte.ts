@@ -150,6 +150,12 @@ export function refusalCode(payload: unknown): string | undefined {
   return typeof code === 'string' ? code : undefined;
 }
 
+/** A refusal that says the question was already settled — answered elsewhere, or ended — not that this failed. */
+export function settledElsewhere(payload: unknown): boolean {
+  const code = refusalCode(payload);
+  return code === 'answered' || code === 'expired';
+}
+
 function hostOf(p: { sessionId?: string; sessionManagerId?: string }): string | undefined {
   return p.sessionManagerId ?? p.sessionId;
 }
@@ -282,7 +288,14 @@ function createSurfacesStore() {
         // Part of an answer still being sent (an interview's upload): it does not complete the review.
         ...(opts?.partial ? { partial: true } : {})
       });
-      return outcome.ok ? null : outcome.error.message;
+      if (outcome.ok) return null;
+      // A question settled before this answer reached the daemon — answered in another window or on the phone (first
+      // answer wins), or it ended: the card goes, as the daemon's surface.removed already says, and nothing is an error.
+      if (settledElsewhere(outcome.error.payload)) {
+        removed({ sessionManagerId: s.sessionManagerId, ownerProcessId: s.ownerProcessId, id: s.id });
+        return null;
+      }
+      return outcome.error.message;
     },
     /** The user closed it. The emitter is told (a "dismissed" event). */
     async dismiss(s: Surface): Promise<string | null> {
@@ -290,7 +303,7 @@ function createSurfacesStore() {
         sessionManagerId: s.sessionManagerId, ownerProcessId: s.ownerProcessId, id: s.id
       });
       // Gone already (the owner closed it, or a daemon restart took it): nothing to keep.
-      if (outcome.ok || refusalCode(outcome.error.payload) === 'no-surface')
+      if (outcome.ok || refusalCode(outcome.error.payload) === 'no-surface' || settledElsewhere(outcome.error.payload))
         removed({ sessionManagerId: s.sessionManagerId, ownerProcessId: s.ownerProcessId, id: s.id });
       return outcome.ok ? null : outcome.error.message;
     },

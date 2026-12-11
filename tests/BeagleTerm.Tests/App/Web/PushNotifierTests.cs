@@ -154,6 +154,64 @@ public sealed class PushNotifierTests : IDisposable
     }
 
     [Fact]
+    public async Task AQuestionAnsweredElsewhere_AfterItWasPushed_IsTakenBackOffThePhone_UnderItsTopic()
+    {
+        var phone = Subscribe(DeviceId('a'));
+        await Settled();
+        Frame("post:changed", new { post = Post("q1", "p2", open: true) });
+        await Advance(TimeSpan.FromSeconds(11));
+        var asked = Assert.Single(_service.Requests);
+        Assert.Equal("ask", phone.DecryptJson(asked.Body).GetProperty("kind").GetString());
+
+        // Answered at the desktop (or in another window, or on another phone): the shown notification is closed.
+        Frame("post:changed", new { post = Post("q1", "p2", open: false) });
+        await _push.Notifier.DrainAsync();
+        Assert.Equal(2, _service.Requests.Count);
+        var clear = phone.DecryptJson(_service.Requests[1].Body);
+        Assert.Equal(PushNotifier.ClearKind, clear.GetProperty("kind").GetString());
+        Assert.Equal("term:p2", clear.GetProperty("ref").GetString());
+        Assert.Equal(0, clear.GetProperty("count").GetInt32());
+        Assert.Equal(asked.Headers["Topic"], _service.Requests[1].Headers["Topic"]);
+
+        // Settled once is cleared once.
+        Frame("post:changed", new { post = Post("q1", "p2", open: false) });
+        await Advance(TimeSpan.FromSeconds(20));
+        Assert.Equal(2, _service.Requests.Count);
+    }
+
+    [Fact]
+    public async Task ATerminalThatStopsWaiting_AfterItsPush_IsCleared_AndOneThatEndsToo()
+    {
+        var phone = Subscribe(DeviceId('a'));
+        await Settled();
+        Activity("p1", "needs-input");
+        Activity("p3", "needs-input");
+        await Advance(TimeSpan.FromSeconds(11));
+        Assert.Equal(2, _service.Requests.Count);
+
+        Activity("p1", "working");   // the user answered from any client, or typed at the terminal
+        Frame("process:exited", new { processId = "p3" });
+        await _push.Notifier.DrainAsync();
+        var clears = _service.Requests.Skip(2).Select(r => phone.DecryptJson(r.Body)).ToList();
+        Assert.Equal(2, clears.Count);
+        Assert.All(clears, c => Assert.Equal(PushNotifier.ClearKind, c.GetProperty("kind").GetString()));
+        Assert.Equal(["term:p1", "term:p3"], clears.Select(c => c.GetProperty("ref").GetString()).Order().ToArray());
+    }
+
+    [Fact]
+    public async Task WhatWasNeverPushed_IsNeverCleared()
+    {
+        Subscribe(DeviceId('a'));
+        await Settled();
+        Activity("p1", "needs-input");
+        await Advance(TimeSpan.FromSeconds(3));
+        Activity("p1", "working");
+        Frame("process:exited", new { processId = "p1" });
+        await Advance(TimeSpan.FromSeconds(20));
+        Assert.Empty(_service.Requests);
+    }
+
+    [Fact]
     public async Task OneItemPerTerminal_IsPushedOnce_AndANewFactOnItReusesItsTopic()
     {
         Subscribe(DeviceId('a'));
