@@ -57,6 +57,8 @@
   import { transferStore, formatBytes } from '$lib/stores/transfer.svelte';
   import { resolveHostPath } from '$lib/utils/host-path';
   import { getDropEligibilityError, validateDropFiles, getDropZoneLabel } from '$lib/utils/drop-upload';
+  import { droppedFiles, isClaimedDrop } from '$lib/utils/host-file-transfer';
+  import { appendToInput, attachFilesText } from '$lib/stores/file-attach';
   import { pickLocalPaths, type PickKind } from '$lib/utils/pick-local-paths';
   import { parseAiCommand, classifyUnknownSlashCommand, slashHelpText } from '$lib/utils/ai-commands';
   import { runAiCommand } from '$lib/terminal/ai-command';
@@ -1895,6 +1897,8 @@ import type { Execution } from '$lib/types';
     if (inAgentHost(event)) return;
     event.preventDefault();
     dragOverCount = 0;
+    // A terminal block under the pointer took it: its program gets the path (pty-setup.ts).
+    if (isClaimedDrop(event)) return;
 
     if (!event.dataTransfer) return;
 
@@ -1902,6 +1906,19 @@ import type { Execution } from '$lib/types';
     const eligibilityError = getDropEligibilityError(proc?.sessionManagerId);
     if (eligibilityError) {
       desktopStore.addSystemInfo('(file drop)', eligibilityError);
+      return;
+    }
+
+    // Files (no folder among them) are ATTACHED, as a paste is: put on the session's host, and their paths go at the
+    // prompt — the same as a drop on a terminal and the phone's attach button (host-file-transfer.ts). A folder cannot
+    // be read in the page, so a drop that holds one is copied whole into the session's directory, as before.
+    const dropped = droppedFiles(event.dataTransfer);
+    if (dropped.files.length && !dropped.folders && proc) {
+      const processId = proc.id;
+      void attachFilesText(dropped.files, proc.sessionManagerId).then((text) => {
+        if (text) desktopStore.setInputOf(processId, appendToInput(desktopStore.inputOf(processId), text));
+        commandInputRef?.focus();
+      });
       return;
     }
 

@@ -101,7 +101,7 @@ internal sealed class WebAuth : IDisposable
     /// The scopes a window may turn on or off for a device here from another computer (<c>webhost.call
     /// device.setScope</c>): Settings' three checkboxes. Observe and respond are every paired device's.
     /// </summary>
-    internal static readonly string[] SettableScopes = [DeviceGate.Terminal, DeviceGate.Agents, DeviceGate.Approve];
+    internal static readonly string[] SettableScopes = [DeviceGate.Terminal, DeviceGate.Agents, DeviceGate.Files, DeviceGate.Approve];
 
     /// <summary>
     /// Turns one of <see cref="SettableScopes"/> on or off for an active device and gives its open sockets the new

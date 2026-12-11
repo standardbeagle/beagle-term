@@ -164,18 +164,18 @@ describe('validateDropFiles', () => {
 
 describe('getDropZoneLabel', () => {
   it('shows hostname and cwd when both available', () => {
-    expect(getDropZoneLabel('myhost', '/home/user')).toBe('Drop to upload to myhost:/home/user');
+    expect(getDropZoneLabel('myhost', '/home/user')).toBe('Drop to attach on myhost — folders copy to /home/user');
   });
 
   it('shows only hostname when cwd is missing', () => {
-    expect(getDropZoneLabel('myhost', undefined)).toBe('Drop to upload to myhost');
+    expect(getDropZoneLabel('myhost', undefined)).toBe('Drop to attach on myhost');
   });
 
   it('shows generic label when nothing available', () => {
-    expect(getDropZoneLabel(undefined, undefined)).toBe('Drop to upload');
+    expect(getDropZoneLabel(undefined, undefined)).toBe('Drop to attach');
   });
 
   it('shows generic label when hostname is empty', () => {
-    expect(getDropZoneLabel('', '')).toBe('Drop to upload');
+    expect(getDropZoneLabel('', '')).toBe('Drop to attach');
   });
 });

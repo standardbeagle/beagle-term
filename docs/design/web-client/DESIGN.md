@@ -49,7 +49,8 @@ Paths are relative to the repository root.
   - **approve:** `UserConsent` cards, with WebAuthn user verification.
   - **terminal** (default off): the raw key bar into plain shells.
   - **agents** ("Start agents", default off): `backlog:add` — queue a claude or agy session in a project on its host. The device names a project KEY, an agent, an optional prompt and a priority; never a folder, a command, a desktop or an estimate (`DeviceGate.Refuse`). Its own scope rather than Full terminal's, so a user can allow agents without plain shells; it adds no power Full terminal lacks (a shell in the project can run `claude`). Reading the queue (`backlog:list`, the `backlog:*` pushes) is observe.
-  - **Never:** secrets, SSH credentials, `file.*`, settings, plugins, any spawn but the two above, every other `backlog:*` write, desktop shutdown, server replace, layout.
+  - **files** ("Transfer files", default off; revised 2026-12-11 at the user's request): `files:*` — attach a file to a terminal's host and save one from it (see "Files"). Typing the attached path is typing, under respond / terminal and the daemon's device rules. Its replies go to the asking socket only.
+  - **Never:** secrets, SSH credentials, any other `file.*` (listing, writing anywhere, reading without the files scope), settings, plugins, any spawn but the two above, every other `backlog:*` write, desktop shutdown, server replace, layout.
 - **Pairing:**
   1. The desktop asks for a code: 128-bit, single use, 5 min, at most 3 attempts.
   2. The QR code is `https://<host>.ts.net:8443/pair#c=<code>`, so the code is in the fragment and never reaches logs.
@@ -362,3 +363,38 @@ could not pair with it. User decision (2026-12-10): **the window pairs it remote
 - **Never:** secrets and SSH credential prompts are not consent cards — `secret:*` and `auth:*` stay off every scope,
   and the secret store needs the local window. Tests hold that an approve-scoped device with a valid assertion reaches
   neither.
+
+## Files (desktop and phone, one mechanism; added 2026-12-11)
+
+- **Attach a file to a terminal.** A file dropped or pasted into a terminal on the desktop (any file, not only an
+  image), or chosen with the phone's attach button (Files › Attach, a paste into the compose box, a drop on the view),
+  is written on the terminal's HOST — where the program in it runs and reads files — and its path is put at the
+  prompt. The daemon owns it (`PasteRpcHandler.Files`, `paste.fileBegin/Append/End/Abort`): in chunks of at most
+  192 KB (a phone frame is bounded at 256 KB, and no hop should hold a large file as one message), capped at
+  `FileRpcHandler.MaxFileBytes` (50 MB, declared at begin, each chunk at exactly the offset received so far), under
+  `<data>/pasted-files/<stamp>-<random>/<safe name>` (the name kept, reduced to letters, digits, `.`, `_`, `-`; 0700
+  parent), kept 7 days like pasted images, at most 16 open uploads, an idle one removed after 10 minutes. It answers
+  `{path, insert}`: `insert` is the path as that host's shells read it (bare, else single-quoted on Unix, double-quoted
+  on Windows), and the client types exactly that.
+- **One GUI relay** (`FileTransferHandler`, `files:uploadBegin/Chunk/End/Abort`, `files:download`), routed like every
+  read by `sessionManagerId` (a session manager's id on the desktop, a remote host's route id on the phone), and one
+  client module (`lib/utils/host-file-transfer.ts`) used by the desktop's `file-attach.ts` and the phone's
+  `file-transfer.svelte.ts`.
+- **Desktop.** A drop or paste of files on an inline terminal goes to that terminal's program (`pty-setup.ts`,
+  `InlinePtyTerminal`); a drop on the rest of the pane puts the paths in the console's command input. A drop that holds
+  a FOLDER is still copied into the session's directory (`transfer:uploadTree`): a page cannot read a folder. Drops on
+  a directory listing still copy into that directory. Download stays `transfer:download` (listing rows, the viewer).
+- **Phone.** The terminal view's Files sheet: Attach (types the path; with no typing allowed here it sends the file
+  and shows the path), and Save a file from the computer by its path as printed — the host resolves it
+  (`process.resolvePath`, the same rule a desktop click uses) and serves it in 1 MB slices (`file.serve {offset, length,
+  capped: true}` — `capped` holds a sliced read to the same 50 MB as a whole one). `TerminalView.openFiles(path)` is the
+  hook a tapped path uses.
+- **Scope.** All of it is the per-device **files** scope ("Transfer files"), off until granted in Settings › Remote
+  access (`remote:setFiles`, and `remote:hostSetScope` for another computer's web host). Typing the path is the typing
+  scopes' (`screen:input` for an agent, `screen:inputAny` with Full terminal) and the daemon's device rules: never a
+  secret prompt, never beside an unsent line at the computer. When typing is refused the file is still on the host and
+  the sheet says where. The hub sends every `files:*` reply to the socket that asked (by correlation id, at most 8 in
+  flight per socket, forgotten after 2 minutes unanswered), never broadcast: another device without the scope never
+  sees a byte or a path.
+- **Deferred:** the Web Share Target (sharing a file INTO the installed app from another app) needs a POST endpoint
+  and the service worker to hand the file to a chosen terminal.

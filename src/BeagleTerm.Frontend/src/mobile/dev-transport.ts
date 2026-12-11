@@ -26,4 +26,4 @@ export function devGrantedScopes(search: string): string[] {
   return [...new Set(named.map((s) => s.trim()).filter((s) => GRANTABLE.includes(s)))];
 }
 
-const GRANTABLE = ['terminal', 'agents', 'approve'];
+const GRANTABLE = ['terminal', 'agents', 'files', 'approve'];

@@ -1,0 +1,176 @@
+/**
+ * Files on the phone (DESIGN.md "Files"): attach a file to a terminal — it is put on the terminal's host and its path
+ * typed at the prompt, as a file pasted or dropped into a terminal is on the desktop — send one to the computer
+ * without typing anything, and save a file from the terminal's host to the phone. One mechanism with the desktop
+ * (`$lib/utils/host-file-transfer`): the host decides where a file goes, how its path is typed, and what a path a
+ * terminal printed means.
+ *
+ * Everything here needs the device's Transfer files scope (`files`, off until the user turns it on in Settings ›
+ * Remote access). Typing the path is TYPING: it goes through the terminal view's own `keys` (`screen:input`, or
+ * `screen:inputAny` with Full terminal), so the session server holds it to the same rules as any key the phone sends
+ * — an agent's terminal, never a secret prompt, never beside an unsent line at the computer. When it refuses, the file
+ * is still on the computer and the sheet says where.
+ */
+import { flushSync } from 'svelte';
+import type { RpcOptions, RpcOutcome } from '$lib/stores/rpc';
+import {
+  attachToHost,
+  downloadFromHost,
+  insertTextFor,
+  saveBlob,
+  TransferError,
+  type AttachedFile,
+  type TryRequest
+} from '$lib/utils/host-file-transfer';
+import type { MobileTransport } from './transport';
+
+/** The device scope for file transfer (the web host's `DeviceGate.Files`). */
+export const FILES_SCOPE = 'files';
+
+export interface FileTransferStatus {
+  kind: 'busy' | 'done' | 'error';
+  text: string;
+  /** Where the files went, when they did. */
+  paths?: string[];
+}
+
+export interface FileTransferTarget {
+  processId: string;
+  /** The host's route id, or null for this computer. */
+  sessionManagerId: string | null;
+}
+
+export interface FileTransferDeps {
+  /** Types text at the terminal's prompt the way the view's key bar does; resolves to whether it was typed. */
+  type(text: string): Promise<boolean>;
+  save?: (blob: Blob, name: string) => void;
+}
+
+/** The phone's words for a transfer that did not happen. */
+export function transferRefusalText(err: unknown): string {
+  const code = err instanceof TransferError ? err.code : null;
+  switch (code) {
+    case 'forbidden':
+      return 'This phone may not transfer files. Turn on “Transfer files” for it in BeagleTerm › Settings › Remote access on your computer.';
+    case 'too-large':
+      return 'It is larger than the 50 MB limit.';
+    case 'not-found':
+      return 'There is no such file on that computer.';
+    case 'too-old':
+      return 'BeagleTerm on that computer is too old to transfer files. Update it to use this.';
+    case 'limit':
+      return 'Too many transfers at once. Try again in a moment.';
+    default:
+      return err instanceof Error && err.message ? err.message : 'It could not be transferred.';
+  }
+}
+
+export function createFileTransfer(
+  transport: MobileTransport,
+  target: () => FileTransferTarget,
+  scopes: () => readonly string[],
+  deps: FileTransferDeps
+) {
+  let status = $state<FileTransferStatus | null>(null);
+
+  const tryRequest: TryRequest = <T>(method: string, payload?: Record<string, unknown>, options?: RpcOptions) =>
+    transport.request<T>(method, payload, options) as Promise<RpcOutcome<T>>;
+  const route = (): Record<string, unknown> => {
+    const sm = target().sessionManagerId;
+    return sm ? { sessionManagerId: sm } : {};
+  };
+  const set = (next: FileTransferStatus | null) => {
+    status = next;
+    flushSync();
+  };
+  const allowed = (): boolean => {
+    if (scopes().includes(FILES_SCOPE)) return true;
+    set({ kind: 'error', text: transferRefusalText(new TransferError('', 'forbidden')) });
+    return false;
+  };
+
+  async function put(files: readonly File[]): Promise<AttachedFile[]> {
+    const done: AttachedFile[] = [];
+    for (const [i, file] of files.entries()) {
+      set({ kind: 'busy', text: files.length > 1 ? `Sending ${file.name} (${i + 1} of ${files.length})…` : `Sending ${file.name}…` });
+      done.push(
+        await attachToHost(file, file.name, route(), tryRequest, {
+          onProgress: (sent, total) => {
+            if (total > 512 * 1024) set({ kind: 'busy', text: `Sending ${file.name}… ${Math.floor((sent / total) * 100)}%` });
+          }
+        })
+      );
+    }
+    return done;
+  }
+
+  return {
+    get status(): FileTransferStatus | null {
+      return status;
+    },
+    get allowed(): boolean {
+      return scopes().includes(FILES_SCOPE);
+    },
+
+    /** Puts the files on the terminal's computer and types their paths at its prompt. */
+    async attach(files: readonly File[]): Promise<boolean> {
+      if (!files.length || !allowed()) return false;
+      let attached: AttachedFile[];
+      try {
+        attached = await put(files);
+      } catch (err) {
+        set({ kind: 'error', text: transferRefusalText(err) });
+        return false;
+      }
+      const paths = attached.map((a) => a.path);
+      const typed = await deps.type(insertTextFor(attached));
+      set(typed
+        ? { kind: 'done', text: attached.length > 1 ? 'Attached. Their paths are at the prompt.' : 'Attached. Its path is at the prompt.', paths }
+        : { kind: 'error', text: 'Sent to the computer, but its path could not be typed here (see above).', paths });
+      return typed;
+    },
+
+    /** Puts the files on the terminal's computer and says where, typing nothing. */
+    async upload(files: readonly File[]): Promise<AttachedFile[] | null> {
+      if (!files.length || !allowed()) return null;
+      try {
+        const attached = await put(files);
+        set({ kind: 'done', text: attached.length > 1 ? 'Sent. They are on the computer at:' : 'Sent. It is on the computer at:', paths: attached.map((a) => a.path) });
+        return attached;
+      } catch (err) {
+        set({ kind: 'error', text: transferRefusalText(err) });
+        return null;
+      }
+    },
+
+    /**
+     * Saves a file from the terminal's computer to the phone. `path` may be as the terminal printed it: the computer
+     * resolves it from where the terminal's programs are working.
+     */
+    async download(path: string): Promise<boolean> {
+      const p = path.trim();
+      if (!p || !allowed()) return false;
+      set({ kind: 'busy', text: `Getting ${p}…` });
+      try {
+        const file = await downloadFromHost(p, route(), tryRequest, {
+          processId: target().processId,
+          onProgress: (got, total) => {
+            if (total > 512 * 1024) set({ kind: 'busy', text: `Getting ${p}… ${Math.floor((got / total) * 100)}%` });
+          }
+        });
+        (deps.save ?? saveBlob)(file.blob, file.name);
+        set({ kind: 'done', text: `Saved ${file.name}.`, paths: [file.path] });
+        return true;
+      } catch (err) {
+        set({ kind: 'error', text: transferRefusalText(err) });
+        return false;
+      }
+    },
+
+    dismiss(): void {
+      set(null);
+    }
+  };
+}
+
+export type FileTransferStore = ReturnType<typeof createFileTransfer>;

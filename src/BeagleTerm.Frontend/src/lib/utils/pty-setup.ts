@@ -21,7 +21,8 @@ import { parseOsc7Cwd, parseOsc9Cwd } from './terminal-context';
 import { addPromptMark } from './prompt-marks';
 import { isShiftEnterCompanion, shiftEnterSequence } from './terminal-shift-enter';
 import { shiftEnterMode } from '$lib/stores/terminal-preferences.svelte';
-import { pastedImage } from './terminal-image-paste';
+import { pastedFiles } from './terminal-image-paste';
+import { claimDrop, droppedFiles } from './host-file-transfer';
 import { copyText, isSelectionCopyKey } from './terminal-copy';
 import { registerPathLinks } from '$lib/terminal/path-links';
 import { registerXtermBottom } from './reveal-latest';
@@ -117,11 +118,12 @@ export interface PtyContextListener {
    */
   onLinksRequested?: (rows: string[], at: { x: number; y: number }) => void;
   /**
-   * An image was pasted with no text beside it (a screenshot). The terminal's owner stores it on
-   * the terminal's host and pastes the path (terminal-image-paste.ts). Without it, the paste does
-   * what it always did: xterm pastes the clipboard's text, of which there is none.
+   * Files were pasted with no text beside them (a screenshot, a file copied in the file manager), or dropped on
+   * the terminal. The terminal's owner puts them on the terminal's host and pastes their paths
+   * (host-file-transfer.ts). `folders` counts dropped folders, which cannot be read in the page and are left out.
+   * Without it, a paste does what it always did (xterm pastes the clipboard's text) and a drop is the pane's.
    */
-  onImagePaste?: (image: File) => void;
+  onAttachFiles?: (files: File[], folders: number) => void;
   /**
    * The daemon process id of the program in this terminal, for a question it asks the user (an OSC 52
    * read): the id whose ring lights while it waits (question-placement.ts).
@@ -403,18 +405,35 @@ export function createPtyInstance(
   };
   container.addEventListener('keydown', onUnclaimedKey);
 
-  // Capture phase, ahead of xterm's own paste handler on its textarea: an image-only clipboard is
+  // Capture phase, ahead of xterm's own paste handler on its textarea: a clipboard of files only is
   // taken here, anything with text goes on to xterm unchanged.
-  const onImagePaste = context?.onImagePaste;
+  const onAttachFiles = context?.onAttachFiles;
   const onPaste = (event: ClipboardEvent) => {
-    if (!onImagePaste) return;
-    const image = pastedImage(event.clipboardData);
-    if (!image) return;
+    if (!onAttachFiles) return;
+    const files = pastedFiles(event.clipboardData);
+    if (!files.length) return;
     event.preventDefault();
     event.stopPropagation();
-    onImagePaste(image);
+    onAttachFiles(files, 0);
   };
   container.addEventListener('paste', onPaste, true);
+  // A file dropped on the terminal goes to ITS program, the same as a pasted one: claimed here, so the pane around
+  // it (which would copy it into the shell's directory) leaves it alone.
+  const onDragOver = (event: DragEvent) => {
+    if (!onAttachFiles || !event.dataTransfer?.types.includes('Files')) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'copy';
+  };
+  const onDrop = (event: DragEvent) => {
+    if (!onAttachFiles) return;
+    const { files, folders } = droppedFiles(event.dataTransfer);
+    if (!files.length && !folders) return;
+    event.preventDefault();
+    claimDrop(event);
+    onAttachFiles(files, folders);
+  };
+  container.addEventListener('dragover', onDragOver);
+  container.addEventListener('drop', onDrop);
   const onContextMenu = (event: MouseEvent) => {
     if (!hoveredLink || !context?.onLinkMenu) return;
     event.preventDefault();
@@ -440,6 +459,8 @@ export function createPtyInstance(
     dispose: () => {
       container.removeEventListener('keydown', onUnclaimedKey);
       container.removeEventListener('paste', onPaste, true);
+      container.removeEventListener('dragover', onDragOver);
+      container.removeEventListener('drop', onDrop);
       container.removeEventListener('contextmenu', onContextMenu, true);
       unregisterTheme();
       colorScheme.dispose();
