@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using BeagleTerm.App.RemoteAccess;
 using BeagleTerm.Store;
 
@@ -14,6 +15,20 @@ namespace BeagleTerm.App.Handlers;
 /// instance; a revocation goes to a running host over <c>web.sock</c> so its sockets close at once, and is written
 /// here directly when no host runs. Replies are <c>remote:*:result</c> / <c>remote:*:error</c>.
 /// </para>
+/// <para>
+/// <b>Web hosts on other computers</b> (DESIGN.md, "Pairing from another computer"): a web host on a computer with
+/// no desktop window — a server the window reaches over SSH, a WSL distro — registers with its own session server,
+/// and this window, attached there as the user's local window, asks it through that session server
+/// (<c>webhost.list</c>, <c>webhost.call</c>):
+/// <c>remote:hostWebHosts</c> → <c>{hosts: [{connectionKey, hostLabel, webHosts: [{id, origin}]}]}</c>;
+/// <c>remote:hostPairCode {connectionKey, webHostId}</c> → <c>{code, url, expiresAt}</c>;
+/// <c>remote:hostDevices {connectionKey, webHostId}</c> and
+/// <c>remote:hostRevoke {connectionKey, webHostId, deviceId}</c> and
+/// <c>remote:hostSetScope {connectionKey, webHostId, deviceId, scope, enabled}</c> (Full terminal, Start agents,
+/// Approve — the same checkboxes as this computer's devices) → <c>{devices}</c>.
+/// Approving the phone is the same card as here, raised by that host's session server
+/// (<see cref="WebDeviceMessageHandler"/>).
+/// </para>
 /// </summary>
 internal sealed class RemoteAccessMessageHandler : IMessageHandler
 {
@@ -21,13 +36,16 @@ internal sealed class RemoteAccessMessageHandler : IMessageHandler
     private readonly SessionStore _store;
     private readonly TailscaleCli _tailscale;
     private readonly WebHostControl _host;
+    private readonly HostBridges? _hosts;
 
-    public RemoteAccessMessageHandler(MessageSender sender, SessionStore store, TailscaleCli? tailscale = null, WebHostControl? host = null)
+    public RemoteAccessMessageHandler(MessageSender sender, SessionStore store, TailscaleCli? tailscale = null, WebHostControl? host = null,
+        HostBridges? hosts = null)
     {
         _sender = sender;
         _store = store;
         _tailscale = tailscale ?? new TailscaleCli();
         _host = host ?? WebHostControl.ForThisInstance();
+        _hosts = hosts;
     }
 
     public void Register(Action<string, Func<JsonElement, Task>> register)
@@ -42,6 +60,11 @@ internal sealed class RemoteAccessMessageHandler : IMessageHandler
         register("remote:setApprove", p => Guard("remote:setApprove", p, SetApproveAsync));
         register("remote:setStartAgents", p => Guard("remote:setStartAgents", p, SetStartAgentsAsync));
         register("remote:testPush", p => Guard("remote:testPush", p, TestPushAsync));
+        register("remote:hostWebHosts", p => Guard("remote:hostWebHosts", p, HostWebHostsAsync));
+        register("remote:hostPairCode", p => Guard("remote:hostPairCode", p, HostPairCodeAsync));
+        register("remote:hostDevices", p => Guard("remote:hostDevices", p, HostDevicesAsync));
+        register("remote:hostRevoke", p => Guard("remote:hostRevoke", p, HostRevokeAsync));
+        register("remote:hostSetScope", p => Guard("remote:hostSetScope", p, HostSetScopeAsync));
     }
 
     private async Task Guard(string method, JsonElement payload, Func<string, RequestIds, JsonElement, Task> body)
@@ -254,4 +277,215 @@ internal sealed class RemoteAccessMessageHandler : IMessageHandler
         DiagnosticLog.Log($"[RemoteAccess] revoked {id}");
         _sender.Reply(method, ids, await DeviceListAsync());
     }
+
+    // ---- web hosts on other computers ------------------------------------------------------------
+
+    /// <summary>
+    /// <c>remote:hostWebHosts</c>: every attached host's registered web hosts. A host that cannot say (gone, or a
+    /// session server from before pairing from another computer) is left out, never an error.
+    /// </summary>
+    private async Task HostWebHostsAsync(string method, RequestIds ids, JsonElement _)
+    {
+        var hosts = _hosts?.OtherComputers() ?? [];
+        var asks = hosts.Select(async h =>
+        {
+            try
+            {
+                var response = await h.Bridge.SendRequestAsync("webhost.list", WindowDeclaration.Local.Params(), CancellationToken.None);
+                if (response.Error is not null || response.Result is not { ValueKind: JsonValueKind.Object } r
+                    || !r.TryGetProperty("webHosts", out var list) || list.ValueKind != JsonValueKind.Array)
+                    return null;
+                var webHosts = list.EnumerateArray().Take(8)
+                    .Select(e => (Id: Str(e, "id"), Origin: OriginOf(Str(e, "origin"))))
+                    .Where(w => w.Id is { Length: > 0 and <= 64 } && w.Origin is not null)
+                    .Select(w => (object)new { id = w.Id, origin = w.Origin })
+                    .ToArray();
+                return webHosts.Length == 0 ? null : (object)new { connectionKey = h.ConnectionKey, hostLabel = h.HostLabel, webHosts };
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                DiagnosticLog.Log($"[RemoteAccess] webhost.list on {h.ConnectionKey} failed: {ex.GetType().Name}");
+                return null;
+            }
+        }).ToArray();
+        var found = (await Task.WhenAll(asks)).Where(x => x is not null).ToArray();
+        _sender.Reply(method, ids, new Dictionary<string, object?> { ["hosts"] = found });
+    }
+
+    /// <summary>
+    /// <c>remote:hostPairCode {connectionKey, webHostId}</c>: a pairing code from that computer's web host. The QR's
+    /// address is built here from the origin the web host registered (checked again) and the code (checked to be one),
+    /// with the code in the fragment, as for this computer's.
+    /// </summary>
+    private async Task HostPairCodeAsync(string method, RequestIds ids, JsonElement payload)
+    {
+        if (await CallAsync(method, ids, payload, "code.create") is not { } reply) return;
+        var code = Str(reply.Result, "code");
+        if (Str(reply.Result, "error") == "too-many-codes")
+        {
+            _sender.ReplyError(method, ids, "That web host could not make a pairing code (too many open codes?).");
+            return;
+        }
+        if (code is null || !PairingCodeShape.IsMatch(code) || Str(reply.Result, "expiresAt") is not { } expiresAt)
+        {
+            _sender.ReplyError(method, ids, "That web host did not make a pairing code.");
+            return;
+        }
+        _sender.Reply(method, ids, new Dictionary<string, object?>
+        {
+            ["code"] = code,
+            ["url"] = $"{reply.Origin}/pair#c={code}",
+            ["expiresAt"] = expiresAt,
+        });
+    }
+
+    /// <summary><c>remote:hostDevices {connectionKey, webHostId}</c>: the devices paired with that computer's web host.</summary>
+    private async Task HostDevicesAsync(string method, RequestIds ids, JsonElement payload)
+    {
+        if (await CallAsync(method, ids, payload, "devices.list") is not { } reply) return;
+        _sender.Reply(method, ids, new Dictionary<string, object?> { ["devices"] = RemoteDevices(reply.Result) });
+    }
+
+    /// <summary>
+    /// <c>remote:hostRevoke {connectionKey, webHostId, deviceId}</c>: that web host revokes the device and closes its
+    /// sockets at once; the reply is its device list afterwards.
+    /// </summary>
+    private async Task HostRevokeAsync(string method, RequestIds ids, JsonElement payload)
+    {
+        var deviceId = Str(payload, "deviceId");
+        if (deviceId is not { Length: > 0 and <= 64 })
+        {
+            _sender.ReplyError(method, ids, "Which device?");
+            return;
+        }
+        if (await CallAsync(method, ids, payload, "device.revoke", deviceId) is not { } revoked) return;
+        if (revoked.Result.TryGetProperty("revoked", out var r) && r.ValueKind == JsonValueKind.True)
+            DiagnosticLog.Log($"[RemoteAccess] revoked {deviceId} on a web host on {Str(payload, "connectionKey")}");
+        if (await CallAsync(method, ids, payload, "devices.list") is not { } reply) return;
+        _sender.Reply(method, ids, new Dictionary<string, object?> { ["devices"] = RemoteDevices(reply.Result) });
+    }
+
+    /// <summary>The scopes <c>remote:hostSetScope</c> turns on or off: the three this computer's devices have checkboxes for.</summary>
+    private static readonly string[] HostSettableScopes = [FullTerminalScope, StartAgentsScope, ApproveScope];
+
+    /// <summary>
+    /// <c>remote:hostSetScope {connectionKey, webHostId, deviceId, scope, enabled}</c>: that web host turns one of
+    /// Full terminal, Start agents or Approve on or off for a device paired with it, and gives the device's open
+    /// sockets the new scopes at once; the reply is its device list afterwards. Only a local window reaches it there.
+    /// </summary>
+    private async Task HostSetScopeAsync(string method, RequestIds ids, JsonElement payload)
+    {
+        var deviceId = Str(payload, "deviceId");
+        var scope = Str(payload, "scope");
+        var enabled = payload.TryGetProperty("enabled", out var e) ? e.ValueKind switch
+        {
+            JsonValueKind.True => true,
+            JsonValueKind.False => false,
+            _ => (bool?)null,
+        } : null;
+        if (deviceId is not { Length: > 0 and <= 64 } || scope is null || !HostSettableScopes.Contains(scope) || enabled is null)
+        {
+            _sender.ReplyError(method, ids, "Which device, and which setting?");
+            return;
+        }
+        if (await CallAsync(method, ids, payload, "device.setScope", deviceId,
+                new Dictionary<string, object?> { ["scope"] = scope, ["enabled"] = enabled }) is not { } reply) return;
+        if (reply.Result.TryGetProperty("devices", out var list) && list.ValueKind == JsonValueKind.Array)
+        {
+            DiagnosticLog.Log($"[RemoteAccess] {scope} {(enabled.Value ? "on" : "off")} for {deviceId} on a web host on {Str(payload, "connectionKey")}");
+            _sender.Reply(method, ids, new Dictionary<string, object?> { ["devices"] = RemoteDevices(reply.Result) });
+            return;
+        }
+        _sender.ReplyError(method, ids, "That device is not paired with that web host any more.");
+    }
+
+    private sealed record HostCallReply(string Origin, JsonElement Result);
+
+    /// <summary>
+    /// One <c>webhost.call</c> to the web host <c>webHostId</c> registered on the host <c>connectionKey</c>, as this
+    /// (local) window. Replies the error itself and returns null when it did not get an answer.
+    /// </summary>
+    private async Task<HostCallReply?> CallAsync(string method, RequestIds ids, JsonElement payload, string op, string? deviceId = null,
+        IReadOnlyDictionary<string, object?>? extra = null)
+    {
+        var connectionKey = Str(payload, "connectionKey");
+        var webHostId = Str(payload, "webHostId");
+        if (connectionKey is null || webHostId is not { Length: > 0 and <= 64 })
+        {
+            _sender.ReplyError(method, ids, "Which web host?");
+            return null;
+        }
+        if (_hosts?.Get(connectionKey) is not { } host)
+        {
+            _sender.ReplyError(method, ids, "That computer is not connected.");
+            return null;
+        }
+        var args = WindowDeclaration.Local.Into(new Dictionary<string, object?> { ["id"] = webHostId, ["op"] = op });
+        if (deviceId is not null) args["deviceId"] = deviceId;
+        if (extra is not null) foreach (var (k, v) in extra) args[k] = v;
+        var response = await host.Bridge.SendRequestAsync("webhost.call", args, CancellationToken.None);
+        if (response.Error is { } error)
+        {
+            var reason = error.Data is { ValueKind: JsonValueKind.Object } d ? Str(d, "reason") : null;
+            _sender.ReplyError(method, ids, reason switch
+            {
+                "no-web-host" => "That web host is not running any more.",
+                "no-answer" => "That web host did not answer.",
+                "busy" => "That web host is busy. Try again.",
+                _ => "That computer could not reach its web host.",
+            });
+            return null;
+        }
+        if (response.Result is not { ValueKind: JsonValueKind.Object } result
+            || OriginOf(Str(result, "origin")) is not { } origin
+            || !result.TryGetProperty("result", out var inner) || inner.ValueKind != JsonValueKind.Object)
+        {
+            _sender.ReplyError(method, ids, "That web host did not answer.");
+            return null;
+        }
+        return new HostCallReply(origin, inner.Clone());
+    }
+
+    /// <summary>Only the fields Settings shows, re-read rather than passed through.</summary>
+    private static object[] RemoteDevices(JsonElement result)
+    {
+        if (!result.TryGetProperty("devices", out var list) || list.ValueKind != JsonValueKind.Array) return [];
+        return list.EnumerateArray().Take(64)
+            .Where(e => e.ValueKind == JsonValueKind.Object && Str(e, "id") is { Length: > 0 and <= 64 })
+            .Select(e => (object)new
+            {
+                id = Str(e, "id"),
+                label = Str(e, "label") ?? "A device",
+                fingerprint = Str(e, "fingerprint") ?? "",
+                scopes = e.TryGetProperty("scopes", out var sc) && sc.ValueKind == JsonValueKind.Array
+                    ? sc.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString()).Take(8).ToArray()
+                    : [],
+                createdAt = Str(e, "createdAt"),
+                lastSeenAt = Str(e, "lastSeenAt"),
+                connected = e.TryGetProperty("connected", out var c) && c.TryGetInt32(out var n) ? n : 0,
+            })
+            .ToArray();
+    }
+
+    /// <summary>A pairing code: 26 characters of lowercase Crockford base32 (W3-contract.md §2.1).</summary>
+    private static readonly Regex PairingCodeShape = new("^[0-9a-hjkmnp-tv-z]{26}$", RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// An origin a QR code may point at: <c>https://</c> a DNS name (and a port), or <c>http://127.0.0.1:port</c> —
+    /// the session server's own rule (<c>WebDeviceRpcHandler.NormalizeOrigin</c>), checked again on this side of the
+    /// wire. Null for anything else.
+    /// </summary>
+    internal static string? OriginOf(string? s)
+    {
+        if (s is null || s.Length > 300 || !Uri.TryCreate(s, UriKind.Absolute, out var u)) return null;
+        if (u.UserInfo.Length > 0 || u.Query.Length > 0 || u.Fragment.Length > 0 || u.AbsolutePath != "/") return null;
+        if (u.Scheme == Uri.UriSchemeHttps && u.HostNameType == UriHostNameType.Dns && u.Host.Contains('.'))
+            return u.IsDefaultPort ? $"https://{u.Host}" : $"https://{u.Host}:{u.Port}";
+        if (u.Scheme == Uri.UriSchemeHttp && u.Host == "127.0.0.1" && !u.IsDefaultPort)
+            return $"http://127.0.0.1:{u.Port}";
+        return null;
+    }
+
+    private static string? Str(JsonElement e, string name) =>
+        e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
 }

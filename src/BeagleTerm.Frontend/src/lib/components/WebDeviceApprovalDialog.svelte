@@ -12,6 +12,7 @@
   import { focusTrap } from '$lib/utils/focus-trap';
   import { centerFocus } from '$lib/stores/center-focus.svelte';
   import { webDeviceApprovals, type WebDeviceRequest } from '$lib/stores/web-device-approvals.svelte';
+  import { hostLabelOf } from '$lib/utils/host-name';
 
   let denyRef: HTMLButtonElement | undefined = $state();
   let now = $state(Date.now());
@@ -64,8 +65,11 @@
     <div class="card" role="alertdialog" aria-modal="true" aria-labelledby="web-device-title"
       aria-describedby="web-device-body" use:focusTrap>
       <h2 id="web-device-title">Allow “{r.label}” to use BeagleTerm?</h2>
+      {#if r.hostLabel}
+        <p class="host" data-testid="web-device-host">On <strong>{hostLabelOf(r.connectionKey, r.hostLabel)}</strong></p>
+      {/if}
       <p id="web-device-body" class="body">
-        A device is pairing with this computer through Remote access. Allowed, it can see what your agents need,
+        A device is pairing with {#if r.hostLabel}the web host on {hostLabelOf(r.connectionKey, r.hostLabel)}{:else}this computer{/if} through Remote access. Allowed, it can see what your agents need,
         watch their terminals, and answer them — type into an agent’s terminal, never a password prompt. It cannot
         read files or change settings.
       </p>
@@ -119,6 +123,12 @@
     font-size: 1.1em;
     font-weight: 600;
     color: var(--text-primary);
+    overflow-wrap: anywhere;
+  }
+  .host {
+    margin: -6px 0 10px;
+    font-size: 0.85em;
+    color: var(--text-muted);
     overflow-wrap: anywhere;
   }
   .body {

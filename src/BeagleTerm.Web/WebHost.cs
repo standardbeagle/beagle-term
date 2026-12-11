@@ -299,6 +299,10 @@ internal sealed class WebHost : IAsyncDisposable
         var hubTime = TimeProvider.System;
         WebAuth? auth = null;
         WebPushService? push = null;
+        HomeDaemon? home = null;
+        WebHostRegistration? registration = null;
+        using var homeStop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        Task? homeLoop = null;
         MessageRouter? router = null;
         try
         {
@@ -306,17 +310,16 @@ internal sealed class WebHost : IAsyncDisposable
             var hub = new DeviceSocketHub(hubTime);
             router = new MessageRouter(hub, sessionManager, attention: null, RouterOptionsHere());
             var services = router.Services;
-            var approver = new DaemonDeviceApprover(async token =>
+            // This computer's session server: the local one, or on a server with no desktop the one the user's
+            // window deployed here (HomeDaemon). New devices are approved there, and the web host registers there.
+            home = new HomeDaemon(async token =>
             {
                 await services.LocalBridgeManager.TryInitializeAsync(token).ConfigureAwait(false);
                 return await services.LocalBridgeManager.GetOrCreateBridgeAsync(new LocalTransportConfig(), token).ConfigureAwait(false);
             });
+            var approver = new DaemonDeviceApprover(home.GetAsync);
             auth = new WebAuth(services.SessionStore, approver, hubTime, hub);
-            auth.Approvals.Relay = new DaemonConsentRelay(async token =>
-            {
-                await services.LocalBridgeManager.TryInitializeAsync(token).ConfigureAwait(false);
-                return await services.LocalBridgeManager.GetOrCreateBridgeAsync(new LocalTransportConfig(), token).ConfigureAwait(false);
-            });
+            auth.Approvals.Relay = new DaemonConsentRelay(home.GetAsync);
             try { push = WebPushService.ForThisInstance(services.SessionStore, hubTime); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
             {
@@ -344,6 +347,12 @@ internal sealed class WebHost : IAsyncDisposable
                 // table and the sweep. Serve anyway, and say so.
                 DiagnosticLog.Log($"[WebHost] web.sock not started: {ex.GetType().Name}");
             }
+            // Registered with home, the window that home serves can ask this host for a pairing code — the way a
+            // window on another computer pairs a phone with it (webhost.*).
+            registration = new WebHostRegistration(auth.HandleWindowCallAsync, () => WebHostRegistration.OriginFor(options.AllowedHosts, host.Port));
+            home.Connected = registration.OnConnectedAsync;
+            homeLoop = home.RunAsync(homeStop.Token);
+
             hostLock.PublishInfo(BeagleTermPaths.WebInfoPathFor(instance, settings), host.Port, launchArgs);
             DiagnosticLog.Log($"[WebHost] serving on 127.0.0.1:{host.Port} for {options.AllowedHosts.Count} configured host name(s)");
             Console.WriteLine($"Serving http://127.0.0.1:{host.Port}/");
@@ -354,6 +363,10 @@ internal sealed class WebHost : IAsyncDisposable
         }
         finally
         {
+            homeStop.Cancel();
+            if (homeLoop is not null) { try { await homeLoop.ConfigureAwait(false); } catch (Exception ex) when (ex is not OutOfMemoryException) { } }
+            if (home is not null) await home.DisposeAsync().ConfigureAwait(false);
+            registration?.Dispose();
             push?.Dispose();
             auth?.Dispose();
             router?.Dispose();
