@@ -19,7 +19,7 @@ namespace BeagleTerm.SessionServer.Capabilities;
 /// <see cref="Retention"/> are removed on each save, so the directory cannot grow without bound.
 /// </para>
 /// </summary>
-internal sealed class PasteRpcHandler : CapabilityHandler
+internal sealed partial class PasteRpcHandler : CapabilityHandler
 {
     /// <summary>The largest image accepted, decoded. Checked against the base64 length before decoding.</summary>
     internal const int MaxImageBytes = 20 * 1024 * 1024;
@@ -37,15 +37,26 @@ internal sealed class PasteRpcHandler : CapabilityHandler
     };
 
     private readonly string _directory;
+    private readonly string _filesDirectory;
     private readonly TimeProvider _time;
+    private readonly object _uploadsLock = new();
+    private readonly Dictionary<string, PendingUpload> _uploads = new(StringComparer.Ordinal);
 
     public override string CapabilityId => CapabilityIds.Paste;
 
-    public PasteRpcHandler(string directory, TimeProvider? time = null)
+    /// <param name="directory">Where pasted images go (<c>pasted-images/</c>).</param>
+    /// <param name="filesDirectory">Where attached files go; default <c>pasted-files/</c> beside the images.</param>
+    public PasteRpcHandler(string directory, TimeProvider? time = null, string? filesDirectory = null)
     {
         _directory = directory;
+        _filesDirectory = filesDirectory
+            ?? Path.Combine(Path.GetDirectoryName(Path.GetFullPath(directory)) ?? directory, "pasted-files");
         _time = time ?? TimeProvider.System;
         Register(PasteCapabilityMethods.SaveImage, RpcWork.Plumbing, HandleSaveImage);
+        Register(PasteFileMethods.Begin, RpcWork.Plumbing, HandleFileBegin);
+        Register(PasteFileMethods.Append, RpcWork.Plumbing, HandleFileAppend);
+        Register(PasteFileMethods.End, RpcWork.Plumbing, HandleFileEnd);
+        Register(PasteFileMethods.Abort, RpcWork.Plumbing, HandleFileAbort);
     }
 
     private async Task HandleSaveImage(ServerClient client, JsonRpcRequest request, CancellationToken cancellationToken)

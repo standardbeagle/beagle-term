@@ -57,6 +57,13 @@ internal sealed class DeviceSocketHub : IMessageTransport, IDisposable
     private readonly Dictionary<string, string> _pendingWatches = new(StringComparer.Ordinal);
     // A live watch: watch id -> the socket that holds it, and the routing id to unwatch it by.
     private readonly Dictionary<string, (string ClientId, string? SessionManagerId)> _watches = new(StringComparer.Ordinal);
+    // A file transfer request in flight (files:*): correlation id -> the socket that asked. Its reply carries file
+    // bytes or a host path, so it goes to that socket alone, never to every device.
+    private readonly Dictionary<string, (string ClientId, DateTimeOffset At)> _pendingPrivate = new(StringComparer.Ordinal);
+    /// <summary>A file transfer request whose reply never came (cancelled, or answered by the generic error) is forgotten after this.</summary>
+    internal static readonly TimeSpan PrivatePendingTtl = TimeSpan.FromMinutes(2);
+    /// <summary>File transfer requests one socket may have in flight (a phone sends its chunks one at a time).</summary>
+    public const int MaxPrivatePerSocket = 8;
 
     private sealed class Client(string id, DeviceSession session, WebSocket socket)
     {
@@ -198,6 +205,7 @@ internal sealed class DeviceSocketHub : IMessageTransport, IDisposable
             if (payload.ValueKind == JsonValueKind.Object) ids = RequestIds.From(payload);
             refusal = type is null ? "no-type" : DeviceGate.Refuse(client.Session.Scopes, type, payload);
             if (refusal is null && type is "screen:watch" or "screen:unwatch") refusal = AdmitWatch(client, type!, payload, ids);
+            if (refusal is null && DeviceGate.IsPrivateReply(type!)) refusal = AdmitPrivate(client, ids);
         }
         catch (JsonException)
         {
@@ -207,8 +215,12 @@ internal sealed class DeviceSocketHub : IMessageTransport, IDisposable
         if (refusal is not null)
         {
             DiagnosticLog.Log($"[WebSockets] {client.Session.DeviceId} refused {MessageDispatcher.LoggableType(type ?? "?")} ({refusal})");
-            var error = refusal == "limit"
-                ? new Dictionary<string, object?>(StringComparer.Ordinal) { ["message"] = "Too many terminal views open on this device", ["code"] = "limit" }
+            var error = refusal is "limit" or "file-limit"
+                ? new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["message"] = refusal == "limit" ? "Too many terminal views open on this device" : "Too many file transfers at once on this device",
+                    ["code"] = "limit",
+                }
                 : new Dictionary<string, object?>(StringComparer.Ordinal) { ["message"] = "Not allowed", ["code"] = "forbidden" };
             ids.MergeInto(error);
             client.Outbound.Writer.TryWrite(JsonSerializer.Serialize(new { type = "error", payload = error }));
@@ -244,6 +256,13 @@ internal sealed class DeviceSocketHub : IMessageTransport, IDisposable
             {
                 DiagnosticLog.Log($"[WebSockets] observer failed: {ex.GetType().Name}");
             }
+        }
+        if (DeviceGate.IsPrivateReply(type))
+        {
+            if (PrivateTarget(type, message) is { } asker && _clients.TryGetValue(asker, out var target)
+                && !target.Outbound.Writer.TryWrite(message))
+                Close(target, WebSocketCloseStatus.PolicyViolation, "too slow");
+            return;
         }
         if (type is "screen:event" or "screen:watch:result" or "screen:watch:error")
         {
@@ -331,6 +350,55 @@ internal sealed class DeviceSocketHub : IMessageTransport, IDisposable
             el.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
     }
 
+    /// <summary>
+    /// Admits a file transfer request: it must carry a correlation id (its reply is matched by it and sent to this
+    /// socket alone), and a socket may have at most <see cref="MaxPrivatePerSocket"/> in flight. Null to pass it on.
+    /// </summary>
+    private string? AdmitPrivate(Client client, RequestIds ids)
+    {
+        if (ids.CorrelationId is not { Length: > 0 and <= 128 } correlation) return "no-correlation";
+        lock (_watchLock)
+        {
+            var now = _time.GetUtcNow();
+            foreach (var (stale, entry) in _pendingPrivate.ToList())
+                if (now - entry.At > PrivatePendingTtl) _pendingPrivate.Remove(stale);
+            if (_pendingPrivate.ContainsKey(correlation)) return "no-correlation";
+            if (_pendingPrivate.Values.Count(c => c.ClientId == client.Id) >= MaxPrivatePerSocket) return "file-limit";
+            _pendingPrivate[correlation] = (client.Id, now);
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// The socket a file transfer frame is for: the one that asked, by the reply's correlation id. A final reply
+    /// (<c>:result</c> / <c>:error</c>) forgets the request; a progress frame keeps it. Null (dropped) when no socket
+    /// asked — a file transfer's reply is never broadcast.
+    /// </summary>
+    private string? PrivateTarget(string type, string message)
+    {
+        string? correlation;
+        try
+        {
+            using var doc = JsonDocument.Parse(message);
+            correlation = doc.RootElement.TryGetProperty("payload", out var p) && p.ValueKind == JsonValueKind.Object
+                && p.TryGetProperty("correlationId", out var c) && c.ValueKind == JsonValueKind.String ? c.GetString() : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+        if (correlation is null) return null;
+        lock (_watchLock)
+        {
+            if (type.EndsWith(":progress", StringComparison.Ordinal))
+                return _pendingPrivate.TryGetValue(correlation, out var keep) ? keep.ClientId : null;
+            return _pendingPrivate.Remove(correlation, out var asker) ? asker.ClientId : null;
+        }
+    }
+
+    /// <summary>File transfer requests in flight (tests).</summary>
+    internal int PrivatePending { get { lock (_watchLock) return _pendingPrivate.Count; } }
+
     /// <summary>A closing socket's watches end with it: the router is told to unwatch each.</summary>
     private void EndWatchesOf(Client client)
     {
@@ -339,6 +407,8 @@ internal sealed class DeviceSocketHub : IMessageTransport, IDisposable
         {
             foreach (var (correlation, asker) in _pendingWatches.ToList())
                 if (asker == client.Id) _pendingWatches.Remove(correlation);
+            foreach (var (correlation, asker) in _pendingPrivate.ToList())
+                if (asker.ClientId == client.Id) _pendingPrivate.Remove(correlation);
             ended = _watches.Where(w => w.Value.ClientId == client.Id).Select(w => (w.Key, w.Value.SessionManagerId)).ToList();
             foreach (var (watchId, _) in ended) _watches.Remove(watchId);
         }

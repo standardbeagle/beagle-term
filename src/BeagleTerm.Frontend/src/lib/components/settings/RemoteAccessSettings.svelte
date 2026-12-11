@@ -139,8 +139,8 @@
       otherDevices = { ...otherDevices, [otherKey(h, w)]: r.devices ?? [] };
     });
 
-  /** Full terminal, Start agents or Approve for a device paired with a web host on another computer. */
-  const setOtherScope = (h: OtherComputer, w: OtherWebHost, d: Device, scope: 'terminal' | 'agents' | 'approve', enabled: boolean) =>
+  /** Full terminal, Start agents, Transfer files or Approve for a device paired with a web host on another computer. */
+  const setOtherScope = (h: OtherComputer, w: OtherWebHost, d: Device, scope: 'terminal' | 'agents' | 'files' | 'approve', enabled: boolean) =>
     run(`scope:${otherKey(h, w)}:${d.id}`, async () => {
       const r = await request<{ devices: Device[] }>(
         'remote:hostSetScope',
@@ -171,6 +171,11 @@
   const setStartAgents = (d: Device, enabled: boolean) =>
     run(`agents:${d.id}`, async () => {
       devices = (await request<{ devices: Device[] }>('remote:setStartAgents', { deviceId: d.id, enabled })).devices ?? [];
+    });
+  /** Transfer files: the device may put a file on a terminal's host (and at its prompt, as typing) and save one from it. */
+  const setFiles = (d: Device, enabled: boolean) =>
+    run(`files:${d.id}`, async () => {
+      devices = (await request<{ devices: Device[] }>('remote:setFiles', { deviceId: d.id, enabled })).devices ?? [];
     });
   /** Approve: the device may answer consent cards, each answer verified on the phone (Face ID / fingerprint). */
   const setApprove = (d: Device, enabled: boolean) =>
@@ -347,6 +352,11 @@
                       Start agents: start or queue claude or agy in a project, through its host’s backlog
                     </label>
                     <label class="ra-scope">
+                      <input type="checkbox" checked={d.scopes?.includes('files') ?? false} disabled={busy !== null}
+                        onchange={(e) => setOtherScope(h, w, d, 'files', e.currentTarget.checked)} data-testid="remote-other-files" />
+                      Transfer files: attach files to a terminal’s computer and save files from it
+                    </label>
+                    <label class="ra-scope">
                       <input type="checkbox" checked={d.scopes?.includes('approve') ?? false} disabled={busy !== null}
                         onchange={(e) => setOtherScope(h, w, d, 'approve', e.currentTarget.checked)} data-testid="remote-other-approve" />
                       Approve: answer “allow another client” cards from the phone, with Face ID or a fingerprint each time
@@ -387,6 +397,11 @@
               <input type="checkbox" checked={d.scopes?.includes('agents') ?? false} disabled={busy !== null}
                 onchange={(e) => setStartAgents(d, e.currentTarget.checked)} data-testid="remote-start-agents" />
               Start agents: start or queue claude or agy in a project, through its host’s backlog
+            </label>
+            <label class="ra-scope">
+              <input type="checkbox" checked={d.scopes?.includes('files') ?? false} disabled={busy !== null}
+                onchange={(e) => setFiles(d, e.currentTarget.checked)} data-testid="remote-files" />
+              Transfer files: attach files to a terminal’s computer and save files from it
             </label>
             <label class="ra-scope">
               <input type="checkbox" checked={d.scopes?.includes('approve') ?? false} disabled={busy !== null}

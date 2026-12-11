@@ -59,6 +59,7 @@ internal sealed class RemoteAccessMessageHandler : IMessageHandler
         register("remote:setFullTerminal", p => Guard("remote:setFullTerminal", p, SetFullTerminalAsync));
         register("remote:setApprove", p => Guard("remote:setApprove", p, SetApproveAsync));
         register("remote:setStartAgents", p => Guard("remote:setStartAgents", p, SetStartAgentsAsync));
+        register("remote:setFiles", p => Guard("remote:setFiles", p, SetFilesAsync));
         register("remote:testPush", p => Guard("remote:testPush", p, TestPushAsync));
         register("remote:hostWebHosts", p => Guard("remote:hostWebHosts", p, HostWebHostsAsync));
         register("remote:hostPairCode", p => Guard("remote:hostPairCode", p, HostPairCodeAsync));
@@ -246,6 +247,16 @@ internal sealed class RemoteAccessMessageHandler : IMessageHandler
     private Task SetStartAgentsAsync(string method, RequestIds ids, JsonElement payload) =>
         SetScopeAsync(method, ids, payload, StartAgentsScope, "start agents");
 
+    /// <summary>The device scope for putting files on a terminal's host and saving them from it (the web host's <c>DeviceGate.Files</c>).</summary>
+    internal const string FilesScope = "files";
+
+    /// <summary>
+    /// <c>remote:setFiles {deviceId, enabled}</c>: turns a device's Transfer files scope (attach a file to a terminal's
+    /// host, save a file from it) on or off, the same way as Full terminal. Off until the user turns it on.
+    /// </summary>
+    private Task SetFilesAsync(string method, RequestIds ids, JsonElement payload) =>
+        SetScopeAsync(method, ids, payload, FilesScope, "transfer files");
+
     private async Task SetScopeAsync(string method, RequestIds ids, JsonElement payload, string scope, string what)
     {
         var id = payload.TryGetProperty("deviceId", out var d) && d.ValueKind == JsonValueKind.String ? d.GetString() : null;
@@ -366,7 +377,7 @@ internal sealed class RemoteAccessMessageHandler : IMessageHandler
     }
 
     /// <summary>The scopes <c>remote:hostSetScope</c> turns on or off: the three this computer's devices have checkboxes for.</summary>
-    private static readonly string[] HostSettableScopes = [FullTerminalScope, StartAgentsScope, ApproveScope];
+    private static readonly string[] HostSettableScopes = [FullTerminalScope, StartAgentsScope, FilesScope, ApproveScope];
 
     /// <summary>
     /// <c>remote:hostSetScope {connectionKey, webHostId, deviceId, scope, enabled}</c>: that web host turns one of

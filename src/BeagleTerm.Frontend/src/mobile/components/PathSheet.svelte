@@ -3,7 +3,8 @@
    * A file path tapped on a terminal's screen (`WatchScreen.svelte`): the path as the terminal printed it, with its
    * line, and what the phone can do with it. The desktop opens a path in its viewer on the terminal's host; the
    * phone has no viewer of a host's files, so it offers the path itself — copied, or put into the compose box for
-   * the agent.
+   * the agent — and Download, which hands it to the Files sheet (`FilesSheet.svelte`): the host resolves the path as
+   * the terminal printed it, the same rule as a desktop click, and the Files sheet says what the `files` scope allows.
    */
   import BottomSheet from './BottomSheet.svelte';
   import { pathLabel, type ScreenLink } from '../screen-layout';
@@ -12,10 +13,12 @@
     link: Extract<ScreenLink, { kind: 'path' }>;
     /** Put the path into the compose box; absent when this phone cannot type into the terminal. */
     oninsert?: (text: string) => void;
+    /** Save the file to this phone (the path without its line); absent where the view offers no Files sheet. */
+    ondownload?: (path: string) => void;
     onclose: () => void;
   }
 
-  let { link, oninsert, onclose }: Props = $props();
+  let { link, oninsert, ondownload, onclose }: Props = $props();
 
   const label = $derived(pathLabel(link));
   let copied = $state<'yes' | 'no' | null>(null);
@@ -34,6 +37,9 @@
   <p class="path" data-testid="path-sheet-path">{label}</p>
   <div class="actions">
     <button type="button" class="action" onclick={() => void copy()} data-testid="path-sheet-copy">Copy path</button>
+    {#if ondownload}
+      <button type="button" class="action" onclick={() => ondownload?.(link.path)} data-testid="path-sheet-download">Download</button>
+    {/if}
     {#if oninsert}
       <button type="button" class="action" onclick={() => { oninsert?.(label); onclose(); }} data-testid="path-sheet-insert">Add to message</button>
     {/if}

@@ -419,6 +419,13 @@ internal static class DispatchOrdering
 
         // Each save writes a file under a fresh name and touches nothing shared: no chain.
         Add(Unordered, BeagleTerm.Capabilities.PasteCapabilityMethods.SaveImage);
+        // An attached file: a begin reserves a fresh upload (nothing shared); its chunks, its end and its abort are
+        // one chain per upload, so they land in the order sent (the handler also refuses a chunk out of step).
+        Add(Unordered, BeagleTerm.Capabilities.PasteFileMethods.Begin);
+        Add((r, _) => Scoped("paste-file", r.GetStringParam("uploadId")),
+            BeagleTerm.Capabilities.PasteFileMethods.Append,
+            BeagleTerm.Capabilities.PasteFileMethods.End,
+            BeagleTerm.Capabilities.PasteFileMethods.Abort);
 
         // HTTP client: a send owns no stream (each is its own request; the history is locked), and
         // parse/format/list are pure or locked reads. Saves and deletes of the host's collection and

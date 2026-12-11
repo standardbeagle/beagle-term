@@ -31,7 +31,12 @@ namespace BeagleTerm.Web;
 /// session (claude or agy) in a project through that project's host's backlog (<c>backlog:add</c>), which starts it in a
 /// terminal of its own when the host has room. The device names a project KEY, an agent, a prompt and a priority — never
 /// a folder, a command or a desktop (<see cref="Refuse"/>); the session server picks the checkout and the argv.</item>
-/// <item><b>never</b>: secrets, SSH credentials, files, settings, plugins, any other spawning, desktop shutdown and
+/// <item><b>files</b> ("Transfer files"; off unless the user turns it on for the device in Settings): put a file on a
+/// terminal's host and save one from it (<c>files:*</c>). An upload lands where the host puts attached files and the host
+/// says its path; putting that path at a terminal's prompt is TYPING, judged as every other key the device sends
+/// (<c>screen:input</c> for an agent, <c>screen:inputAny</c> with Full terminal). A download is one capped file the
+/// daemon reads as the user. The replies carry file bytes and paths, so the hub sends them to the asking socket alone.</item>
+/// <item><b>never</b>: secrets, SSH credentials, any other <c>file.*</c>, settings, plugins, any other spawning, desktop shutdown and
 /// every other layout write, server replace — none of it is on any list.</item>
 /// </list>
 /// </summary>
@@ -42,6 +47,7 @@ internal static partial class DeviceGate
     public const string Approve = "approve";
     public const string Terminal = "terminal";
     public const string Agents = "agents";
+    public const string Files = "files";
 
     /// <summary>The session server's own questions (kept in step with <c>SurfaceRpcHandler.DaemonQuestionNamespace</c>).</summary>
     internal const string DaemonQuestionNamespace = "beagle-";
@@ -109,6 +115,21 @@ internal static partial class DeviceGate
 
     // ------------------------------------------------------------------------------------------------------------
 
+    // --- Files (docs/design/web-client/DESIGN.md, "Files") ---------------------------------------------------------
+
+    /// <summary>
+    /// Transfer files (the <see cref="Files"/> scope): attach a file to a terminal's host in chunks, and save a file from
+    /// it in slices. Addressed like every other request with the host's route id. Writing anywhere but the host's own
+    /// attached-files folder, listing directories, and every other <c>file:*</c> stay on no list.
+    /// </summary>
+    internal static readonly string[] FileTransfer =
+        ["files:uploadBegin", "files:uploadChunk", "files:uploadEnd", "files:uploadAbort", "files:download"];
+
+    /// <summary>Whether a frame's type is a file transfer's, whose replies go to the asking socket only.</summary>
+    public static bool IsPrivateReply(string type) => type.StartsWith("files:", StringComparison.Ordinal);
+
+    // ------------------------------------------------------------------------------------------------------------
+
     public static readonly FrozenDictionary<string, FrozenSet<string>> Scopes = new Dictionary<string, FrozenSet<string>>
     {
         [Observe] = new[]
@@ -138,6 +159,7 @@ internal static partial class DeviceGate
         [Approve] = FrozenSet<string>.Empty,
         [Terminal] = AnyTerminalInput.Concat(NewTerminal).ToFrozenSet(StringComparer.Ordinal),
         [Agents] = AgentStart.ToFrozenSet(StringComparer.Ordinal),
+        [Files] = FileTransfer.ToFrozenSet(StringComparer.Ordinal),
     }.ToFrozenDictionary(StringComparer.Ordinal);
 
     /// <summary>The web host router's gate: every type any scope lists, and nothing else.</summary>
@@ -234,7 +256,7 @@ internal static partial class DeviceGate
     [GeneratedRegex("""^\{\s*"type"\s*:\s*"([^"\\]{1,128})"\s*,""")]
     private static partial Regex LeadingType();
 
-    /// <summary>The scopes a device row names, keeping only known ones; approve, terminal and agents only when asked for.</summary>
+    /// <summary>The scopes a device row names, keeping only known ones; approve, terminal, agents and files only when asked for.</summary>
     public static IReadOnlyList<string> Known(IEnumerable<string> scopes) =>
         scopes.Where(Scopes.ContainsKey).Distinct(StringComparer.Ordinal).ToList();
 }

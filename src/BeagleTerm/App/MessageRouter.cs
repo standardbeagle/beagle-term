@@ -328,6 +328,9 @@ public sealed class MessageRouter : IDisposable
             // W5: a paired phone's terminal view and input (screen:*, msg:send); the web host's gate decides who may send them.
             _screenHandler = new ScreenHandler(_dispatcher.Sender, runtimeResolver, _sessionTransportRegistry,
                 () => _sessionTransportRegistry.DefaultSessionManagerId) { Window = _window },
+            // Files to and from a terminal's host — a file dropped, pasted or attached into a terminal, and a phone's
+            // download (files:*); the web host's gate gives them to a device only with the files scope.
+            new FileTransferHandler(_dispatcher.Sender, runtimeResolver, () => _sessionTransportRegistry.DefaultSessionManagerId),
             new SurfaceMessageHandler(_dispatcher.Sender,
                 new BridgeRequestPipeline(runtimeResolver,
                     (bridge, sessionManagerId) => _smHandler.WireIfNeeded(bridge, sessionManagerId),

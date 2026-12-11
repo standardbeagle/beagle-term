@@ -39,7 +39,7 @@
   import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { notificationStore } from '$lib/stores/notifications.svelte';
-  import { imagePasteText } from '$lib/stores/image-paste';
+  import { attachFilesText } from '$lib/stores/file-attach';
   import { createGpuVisibility, type GpuVisibility } from '$lib/terminal/gpu-renderer';
   import { createOutputFlow, type OutputFlow } from '$lib/terminal/output-flow';
   import { createOutputGate, type OutputGate, type OutputGateMode } from '$lib/terminal/output-gate';
@@ -958,12 +958,13 @@
         onCwd: (cwd) => reportContext({ cwd }),
         onTitle: (title) => reportContext({ title }),
         ...linkContext(),
-        // A screenshot pasted here goes to this terminal's host; its path is what the program gets.
-        onImagePaste: (image) => {
+        // A file pasted or dropped here (a screenshot, a PDF, …) goes to this terminal's host; its path is what
+        // the program gets, typed as the host says to type it.
+        onAttachFiles: (files, folders) => {
           // A reattached terminal knows only its process; the desktop says whose it is.
           const source = processId ?? attachSessionId;
           const owner = sessionManagerId ?? (source ? desktopStore.sessionManagerOfSource(source) : undefined);
-          void imagePasteText(image, owner).then((text) => {
+          void attachFilesText(files, owner, { folders }).then((text) => {
             if (text && pty && !destroyed) pty.terminal.paste(text);
           });
         },

@@ -21,6 +21,10 @@
   import { quickReplies } from '../quick-replies.svelte';
   import QuickReplies from './QuickReplies.svelte';
   import MicButton from './MicButton.svelte';
+  import FilesSheet from './FilesSheet.svelte';
+  import { createFileTransfer } from '../file-transfer.svelte';
+  import { pastedFiles } from '$lib/utils/terminal-image-paste';
+  import { droppedFiles } from '$lib/utils/host-file-transfer';
 
   interface Props {
     transport: MobileTransport;
@@ -43,6 +47,30 @@
   });
 
   $effect(() => view.setScopes(scopes));
+
+  // Files: attach (to the terminal's computer, its path typed at the prompt as any key the phone sends), send, save.
+  const files = createFileTransfer(transport, () => view.target, () => scopes, {
+    type: (text) => view.keys(text)
+  });
+  let filesOpen = $state(false);
+  /** Opens the Files sheet, optionally offering `path` to save — the hook a tapped path in the terminal uses. */
+  export function openFiles(path = ''): void {
+    filesPath = path;
+    filesOpen = true;
+  }
+  let filesPath = $state('');
+
+  /** A file pasted into the compose box, or dropped on the view, is attached like one chosen in the sheet. */
+  function attachFrom(list: File[], e: Event): void {
+    if (!list.length) return;
+    e.preventDefault();
+    if (!view.canType) {
+      openFiles();
+      void files.upload(list);
+      return;
+    }
+    void files.attach(list);
+  }
   $effect(() => view.setAgent(target.agent));
 
   const ring = $derived.by((): ActivityState | null => {
@@ -76,11 +104,16 @@
   }
 </script>
 
-<section class="term" use:fitVisualViewport data-testid="terminal-view" data-process-id={target.processId} aria-label="Terminal {name}">
+<section class="term" use:fitVisualViewport data-testid="terminal-view" data-process-id={target.processId} aria-label="Terminal {name}"
+  ondragover={(e) => { if (e.dataTransfer?.types.includes('Files')) e.preventDefault(); }}
+  ondrop={(e) => attachFrom(droppedFiles(e.dataTransfer).files, e)}>
   <header class="head">
     <button type="button" class="back" onclick={onclose} data-testid="terminal-back" aria-label="Back to the inbox">‹</button>
     {#if ring}<StateRing state={ring} announce={false} />{/if}
     <h2 class="name">{name}</h2>
+    {#if !view.screen?.exited}
+      <button type="button" class="files" onclick={() => openFiles()} data-testid="terminal-files" aria-label="Files">Files</button>
+    {/if}
   </header>
 
   {#if view.watchError}
@@ -128,7 +161,8 @@
 
     <form class="compose" onsubmit={(e) => { e.preventDefault(); void send(); }}>
       <textarea bind:value={text} rows="1" maxlength="4096" placeholder={target.agent ? 'Message the agent' : 'Type a command'}
-        enterkeyhint="send" onkeydown={onKeydown} data-testid="terminal-compose" aria-label="Compose"></textarea>
+        enterkeyhint="send" onkeydown={onKeydown} onpaste={(e) => attachFrom(pastedFiles(e.clipboardData), e)}
+        data-testid="terminal-compose" aria-label="Compose"></textarea>
       <MicButton value={text} onvalue={(v) => (text = v)} disabled={sending} />
       <button type="submit" class="send" disabled={sending || !text.trim()} data-testid="terminal-send">Send</button>
     </form>
@@ -139,9 +173,21 @@
     </p>
   {/if}
   {#if path}
-    <PathSheet link={path} oninsert={view.canType && !view.screen?.exited ? insert : undefined} onclose={() => (path = null)} />
+    <PathSheet link={path} oninsert={view.canType && !view.screen?.exited ? insert : undefined}
+      ondownload={(p) => { path = null; openFiles(p); }} onclose={() => (path = null)} />
+  {/if}
+
+  {#if files.status && !filesOpen}
+    <div class="status" data-kind={files.status.kind === 'error' ? 'refused' : 'sent'} role="status" data-testid="terminal-files-status">
+      <span>{files.status.text}</span>
+      <button type="button" class="link" onclick={() => files.dismiss()} aria-label="Dismiss">✕</button>
+    </div>
   {/if}
 </section>
+
+{#if filesOpen}
+  <FilesSheet {files} canType={view.canType} initialPath={filesPath} onclose={() => (filesOpen = false)} />
+{/if}
 
 <style>
   .term {
@@ -172,6 +218,17 @@
     color: var(--accent);
     font-size: 28px;
     line-height: 1;
+  }
+
+  .files {
+    margin-left: auto;
+    min-height: 44px;
+    padding: 0 12px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--surface-raised);
+    color: var(--text-primary);
+    font: inherit;
   }
 
   .name {

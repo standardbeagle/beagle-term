@@ -49,13 +49,13 @@ afterEach(() => {
   localStorage.clear();
 });
 
-async function render(sent: string[], snapshot: Record<string, unknown> = {}) {
+async function render(sent: string[], snapshot: Record<string, unknown> = {}, scopes: string[] = ['observe', 'respond']) {
   const t = fakeTransport(sent);
   const host = document.createElement('div');
   document.body.appendChild(host);
   mounted = mount(TerminalView as never, {
     target: host,
-    props: { transport: t.transport, target: { processId: 'p-1', sessionManagerId: null, agent: 'claude' }, name: 'claude', scopes: ['observe', 'respond'], onclose: () => {} }
+    props: { transport: t.transport, target: { processId: 'p-1', sessionManagerId: null, agent: 'claude' }, name: 'claude', scopes, onclose: () => {} }
   }) as Record<string, unknown>;
   await vi.waitFor(() => expect(sent).toContain('screen:watch'));
   t.emit('screen:event', { watchId: 'w-1', event: { type: 'snapshot', cols: 120, rows: 30, lines: ['hello'], seq: 1, ...snapshot } });
@@ -159,5 +159,24 @@ describe('links on the phone terminal', () => {
     await tick();
     expect((host.querySelector('[data-testid="terminal-compose"]') as HTMLTextAreaElement).value).toBe('src/app.ts:42');
     expect(host.querySelector('[data-testid="path-sheet"]')).toBeNull();
+  });
+
+  it('Download on a tapped path opens the Files sheet with the path (no line) filled in, ready to save', async () => {
+    const host = await render([], { cols: 80, rows: 2, lines: ['at src/app.ts:42', ''] }, ['observe', 'respond', 'files']);
+    (host.querySelector('[data-testid="watch-path"]') as HTMLAnchorElement).click();
+    await tick();
+    (host.querySelector('[data-testid="path-sheet-download"]') as HTMLButtonElement).click();
+    await tick();
+    expect(host.querySelector('[data-testid="path-sheet"]')).toBeNull();
+    expect((host.querySelector('[data-testid="mobile-files-path"]') as HTMLInputElement).value).toBe('src/app.ts');
+  });
+
+  it('without the files scope, Download leads to how to turn it on', async () => {
+    const host = await render([], { cols: 80, rows: 2, lines: ['at src/app.ts:42', ''] });
+    (host.querySelector('[data-testid="watch-path"]') as HTMLAnchorElement).click();
+    await tick();
+    (host.querySelector('[data-testid="path-sheet-download"]') as HTMLButtonElement).click();
+    await tick();
+    expect(host.querySelector('[data-testid="mobile-files-off"]')).not.toBeNull();
   });
 });

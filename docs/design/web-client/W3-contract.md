@@ -220,7 +220,8 @@ Scopes: `observe` and `respond` are granted on approval. `terminal` ("Full termi
 ticks it on the approval card, and can be turned on or off per device in Settings › Remote access at any time
 (§3.6). `approve` is off unless the user ticks it on the approval card or turns it on per device in Settings › Remote
 access (`remote:setApprove`), and is revocable the same way. `agents` ("Start agents") is off until the user turns it
-on per device in Settings › Remote access (`remote:setStartAgents`), and is revocable the same way. Its socket list is empty: a consent card is answered only
+on per device in Settings › Remote access (`remote:setStartAgents`), and is revocable the same way. `files` ("Transfer
+files") likewise (`remote:setFiles`). `approve`'s socket list is empty: a consent card is answered only
 over `/api/consent/*` with a fresh WebAuthn assertion (§2.5), never by a frame — `surface:action` on a `beagle-` id is
 refused whatever the device's scopes.
 
@@ -265,6 +266,17 @@ refused whatever the device's scopes.
 | Type | Rule |
 | --- | --- |
 | `backlog:add` `{ project, agent?, prompt?, priority?, sessionManagerId? }` | queue a claude or agy session in a project on its host (the host's route id as `sessionManagerId`), which that host's session server starts in a terminal of its own when it has room (docs/design/backlog/DESIGN.md). `project` must be a project KEY (`<kind>:…`, as `project:list` gave it) — never a path, which the session server would record as a new project, nor a name; `cwd`, `desktop`, `estimate` and `source` are refused. No prompt opens the agent at its own prompt. The phone sends `priority: urgent` for "Start now if there's room" and `normal` for "Add to queue". Every other `backlog:*` write is on no list |
+
+**files** ("Transfer files") — put a file on a terminal's host, save one from it (DESIGN.md, "Files"). Every reply
+goes to the asking socket only:
+
+| Type | Rule |
+| --- | --- |
+| `files:uploadBegin` `{ name, size, sessionManagerId? }` | opens an upload of `size` bytes (≤ 50 MB) on the host; answers `{ uploadId, chunkBytes }` |
+| `files:uploadChunk` `{ uploadId, offset, data, sessionManagerId? }` | the next ≤ 192 KB (base64), at exactly the offset received so far |
+| `files:uploadEnd` `{ uploadId, sessionManagerId? }` | answers `{ path, insert, name, bytes }`; the device types `insert` with `screen:input` / `screen:inputAny`, judged like any key |
+| `files:uploadAbort` `{ uploadId, sessionManagerId? }` | gives the upload up; the host removes what arrived |
+| `files:download` `{ path, processId?, offset?, sessionManagerId? }` | a ≤ 1 MB slice `{ path, name, mimeType, offset, size, totalSize, data }` of a file of at most 50 MB; with `processId` a printed path is resolved by the host first, and the reply's `path` names the file for later slices |
 
 `process:input` itself is never a device's: the gate cannot tell an agent from a plain shell by type, so a device
 types only through the `screen:*` / `msg:send` types above, which the session server holds to its device rules.

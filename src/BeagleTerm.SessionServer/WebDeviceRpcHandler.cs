@@ -72,7 +72,7 @@ internal sealed class WebDeviceRpcHandler : RpcHandlerBase
     /// three checkboxes Settings shows for this computer's devices (Full terminal, Start agents, Approve). Observe and
     /// respond are every paired device's; nothing else is ever set through here.
     /// </summary>
-    internal static readonly string[] SettableScopes = ["terminal", "agents", "approve"];
+    internal static readonly string[] SettableScopes = ["terminal", "agents", "files", "approve"];
     internal const int MaxWebHosts = 4;
     internal const int MaxCalls = 8;
     internal const int MaxReplyChars = 64 * 1024;

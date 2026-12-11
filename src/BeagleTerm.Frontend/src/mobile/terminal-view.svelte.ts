@@ -124,8 +124,9 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
     setStatus({ kind: 'refused', text: refusalText(code, message), holderClientId: code === 'held' ? holder : null });
   }
 
-  async function keys(bytes: string, force?: string): Promise<void> {
-    lastSend = (f) => keys(bytes, f);
+  /** Types `bytes` at the terminal; resolves to whether the server took them (else `status` says why not). */
+  async function keys(bytes: string, force?: string): Promise<boolean> {
+    lastSend = async (f) => void (await keys(bytes, f));
     setStatus({ kind: 'sending', text: 'Sending…' });
     const outcome = await transport.request(inputType(), {
       processId: target.processId,
@@ -133,8 +134,12 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
       ...routing(),
       ...(force ? { force } : {})
     });
-    if (!outcome.ok) refused(codeOf(outcome.error), outcome.error.message, payloadOf(outcome.error));
-    else setStatus({ kind: 'sent', text: 'Sent.' });
+    if (!outcome.ok) {
+      refused(codeOf(outcome.error), outcome.error.message, payloadOf(outcome.error));
+      return false;
+    }
+    setStatus({ kind: 'sent', text: 'Sent.' });
+    return true;
   }
 
   async function compose(text: string, force?: string): Promise<boolean> {
@@ -244,8 +249,8 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
       target = { ...current, agent };
     },
 
-    answer(a: QuickAnswer): Promise<void> {
-      return keys(a.keys);
+    async answer(a: QuickAnswer): Promise<void> {
+      await keys(a.keys);
     },
     keys,
     compose,
