@@ -94,7 +94,9 @@ test('recovery key → backup → hook → restore, all from Settings', async ({
     await expect.poll(() => backups().length, { timeout: 15_000 }).toBeGreaterThan(0);
     const file = join(folder, backups().sort().at(-1)!);
     const text = readFileSync(file, 'utf8');
-    expect(text).toContain('"format":"beagleterm-secrets-backup"');
+    const header = JSON.parse(text) as { format?: string; instance?: string };
+    expect(header.format).toBe('beagleterm-secrets-backup');
+    expect(header.instance).toBe(process.env.BEAGLE_E2E_INSTANCE || 'e2e');
     expect(text).not.toContain(value);
     expect(text).not.toContain(name);
     expect(readdirSync(folder).filter((f) => f.endsWith('.tmp'))).toEqual([]);
