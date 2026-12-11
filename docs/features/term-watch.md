@@ -74,9 +74,13 @@ One JSON object per line. Every line has `type`, `seq` (per watch, from 1) and `
   blank row is `""`). `cursor` is 0-based within the visible rows. `reason` is `start` (the first
   line), `resize` (the geometry changed — rows no longer line up), or `gap` (with `lost`). `state`
   is absent until the classifier has said anything. `runs` (with `--styles`): per row, styled runs
-  `{t, fg?, bg?, a?}` as `process.preview` sends them.
-- `delta`: `changes` lists `{row, text}` (and `runs` with `--styles`) for rows whose text (or, with
-  `--styles`, styling) changed; `cursor` and `alt` appear only when they changed. `rev` is the
+  `{t, fg?, bg?, a?, href?}` as `process.preview` sends them; `href` is the run's OSC 8 hyperlink,
+  sent only for an http(s) address with no live process token in it. `wrapped`: the rows that
+  continue the row above (the emulator soft-wrapped a long line there), absent when none do — what
+  lets a narrow reader (the phone) rejoin a line and wrap it at its own width.
+- `delta`: `changes` lists `{row, text, wrapped?}` (and `runs` with `--styles`) for rows whose text,
+  soft-wrap flag (or, with `--styles`, styling) changed; `wrapped: true` marks a row that continues
+  the one above; `cursor` and `alt` appear only when they changed. `rev` is the
   daemon's screen revision for the terminal (monotonic per daemon).
 - `state`: the activity state moved `from` → `state`: `needs-input`, `working`, `idle`, `unknown`.
 - `exit`: the last line. `exitCode` is absent when the process left without one (it was torn down

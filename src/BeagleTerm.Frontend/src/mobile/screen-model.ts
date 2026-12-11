@@ -25,6 +25,11 @@ export interface ScreenState {
   lines: string[];
   /** Per row, its styled runs; null for a row that came without them. */
   runs: (PreviewRun[] | null)[];
+  /**
+   * Per row, whether it CONTINUES the row above (the terminal soft-wrapped a long line there). From the daemon's
+   * emulator; all false from a daemon too old to say, which only means each row wraps on its own on the phone.
+   */
+  wrapped: boolean[];
   cursor: WatchCursor;
   alt: boolean;
   /** The daemon's activity state (`needs-input`, `working`, `idle`, `unknown`), once it has said one. */
@@ -73,11 +78,19 @@ export function applyWatchEvent(screen: ScreenState | null, raw: unknown): Scree
       const given = raw.lines as unknown[];
       const lines = Array.from({ length: rows }, (_, i) => (typeof given[i] === 'string' ? (given[i] as string) : ''));
       const runList = Array.isArray(raw.runs) ? raw.runs : [];
+      const wrapped = lines.map(() => false);
+      if (Array.isArray(raw.wrapped)) {
+        for (const r of raw.wrapped) {
+          const row = int(r, 1, rows - 1);
+          if (row !== null) wrapped[row] = true;
+        }
+      }
       return {
         cols,
         rows,
         lines,
         runs: lines.map((_, i) => runsOf(runList[i])),
+        wrapped,
         cursor: cursorOf(raw.cursor) ?? { row: 0, col: 0, visible: false },
         alt: raw.alt === true,
         state: typeof raw.state === 'string' ? raw.state : (screen?.state ?? null),
@@ -90,6 +103,7 @@ export function applyWatchEvent(screen: ScreenState | null, raw: unknown): Scree
       if (!screen) return screen;
       const lines = screen.lines.slice();
       const runs = screen.runs.slice();
+      const wrapped = screen.wrapped.slice();
       if (Array.isArray(raw.changes)) {
         for (const c of raw.changes) {
           if (!isObj(c)) continue;
@@ -97,12 +111,14 @@ export function applyWatchEvent(screen: ScreenState | null, raw: unknown): Scree
           if (row === null || typeof c.text !== 'string') continue;
           lines[row] = c.text;
           runs[row] = runsOf(c.runs);
+          wrapped[row] = row > 0 && c.wrapped === true;
         }
       }
       return {
         ...screen,
         lines,
         runs,
+        wrapped,
         cursor: cursorOf(raw.cursor) ?? screen.cursor,
         alt: typeof raw.alt === 'boolean' ? raw.alt : screen.alt,
         seq
@@ -193,6 +209,7 @@ export function quickAnswersFromLines(lines: readonly string[] | undefined): Qui
     rows: lines.length,
     lines: [...lines],
     runs: lines.map(() => null),
+    wrapped: lines.map(() => false),
     cursor: { row: lines.length - 1, col: lines[lines.length - 1].length, visible: true },
     alt: false,
     state: 'needs-input',

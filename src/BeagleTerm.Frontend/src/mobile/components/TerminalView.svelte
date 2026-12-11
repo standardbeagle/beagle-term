@@ -15,6 +15,8 @@
   import { createTerminalView, type TerminalTarget } from '../terminal-view.svelte';
   import { KEYS, type KeyName } from '../screen-model';
   import WatchScreen from './WatchScreen.svelte';
+  import PathSheet from './PathSheet.svelte';
+  import type { ScreenLink } from '../screen-layout';
   import { fitVisualViewport } from '../visual-viewport';
   import { quickReplies } from '../quick-replies.svelte';
   import QuickReplies from './QuickReplies.svelte';
@@ -66,6 +68,12 @@
   }
 
   const sending = $derived(view.status?.kind === 'sending');
+
+  /** The file path tapped on the screen, while its sheet is open. */
+  let path = $state<Extract<ScreenLink, { kind: 'path' }> | null>(null);
+  function insert(label: string) {
+    text = text && !/\s$/.test(text) ? `${text} ${label}` : `${text}${label}`;
+  }
 </script>
 
 <section class="term" use:fitVisualViewport data-testid="terminal-view" data-process-id={target.processId} aria-label="Terminal {name}">
@@ -80,7 +88,7 @@
   {/if}
 
   {#if view.screen}
-    <WatchScreen screen={view.screen} />
+    <WatchScreen screen={view.screen} onpath={(link) => (path = link)} />
   {:else if !view.watchError}
     <p class="muted center">Loading the screen…</p>
   {/if}
@@ -129,6 +137,9 @@
       Read-only. This is a plain shell; to type into shells from this phone, turn on “Full terminal” for it in
       BeagleTerm › Settings › Remote access on your computer.
     </p>
+  {/if}
+  {#if path}
+    <PathSheet link={path} oninsert={view.canType && !view.screen?.exited ? insert : undefined} onclose={() => (path = null)} />
   {/if}
 </section>
 

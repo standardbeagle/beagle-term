@@ -115,6 +115,10 @@ test.describe('mobile terminal view', () => {
       await phone.screenshot({ path: testInfo.outputPath('mobile-terminal-menu.png'), fullPage: true });
 
       // ---- the text size is the phone's own: A+ grows it, the desktop's cols×rows stay, a reload remembers it ----
+      // Lines wrap by default; the fit-to-width zoom is the exact grid's (mobile-terminal-wrap.spec.ts covers wrapping).
+      await expect(screen).toHaveAttribute('data-wrap', 'true');
+      await view.getByTestId('watch-wrap-toggle').tap();
+      await expect(screen).toHaveAttribute('data-wrap', 'false');
       const fitPx = Number(await screen.getAttribute('data-font-px'));
       const grow = view.getByTestId('watch-zoom-in');
       expect((await grow.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
