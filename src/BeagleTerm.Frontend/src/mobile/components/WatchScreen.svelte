@@ -281,7 +281,7 @@
   }
 
   .wrap-toggle[aria-pressed='true'] {
-    background: var(--surface-active, rgba(255, 255, 255, 0.12));
+    background: var(--surface-selected);
   }
 
   .cursor {
