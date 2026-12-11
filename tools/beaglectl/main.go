@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-var version = "0.1.0"
+var version = unstampedVersion
 
 func main() {
 	// Started as `tmux` (the daemon's tmux-shim copy): be tmux, not beaglectl.
