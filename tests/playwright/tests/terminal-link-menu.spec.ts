@@ -83,7 +83,9 @@ test.describe('desktop link menu and save to computer', () => {
     writeFileSync(note, `# found-${token}\nsecond line\n`);
     const script = join(dir, 'links.js');
     writeFileSync(script, [
-      `process.stdout.write('file ${note}:2 here\\r\\n');`,
+      // Relative, as a build or an agent prints it: the host resolves it against where the program runs. A long
+      // absolute temp path would wrap across rows, which the cell lookup below does not follow.
+      `process.stdout.write('file ./note-${token}.md:2 here\\r\\n');`,
       `process.stdout.write('see https://example.com/menu-${token} now ok-${token}\\r\\n');`,
       'setInterval(() => {}, 1 << 30);',
       ''

@@ -10,8 +10,10 @@
   import { defaultOpenTarget } from '$lib/stores/browser-preferences.svelte';
   import { linkActions, linkText, type MenuLink } from '$lib/utils/link-actions';
 
-  function shorten(text: string): string {
-    return text.length > 72 ? text.slice(0, 69) + '…' : text;
+  /** An address keeps its start (the host); a path keeps its end (the file's name and line). */
+  function shorten(text: string, keepEnd = false): string {
+    if (text.length <= 72) return text;
+    return keepEnd ? '…' + text.slice(-69) : text.slice(0, 69) + '…';
   }
 
   function urlItems(url: string, origin: LinkOrigin): ContextMenuItem[] {
@@ -38,7 +40,7 @@
     if (m.kind === 'picker') {
       // Choosing a link opens its own menu at the same place, so what to do with it is still a choice.
       return m.links.map((link) => ({
-        label: (link.kind === 'path' ? '📄 ' : '') + shorten(linkText(link)),
+        label: (link.kind === 'path' ? '📄 ' : '') + shorten(linkText(link), link.kind === 'path'),
         title: linkText(link),
         keepOpen: true,
         testId: 'link-menu-pick',
