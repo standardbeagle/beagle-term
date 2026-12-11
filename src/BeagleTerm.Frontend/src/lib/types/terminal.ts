@@ -15,7 +15,13 @@ export interface TerminalSession {
 }
 
 export interface TerminalClearPayload {
+  /** The SESSION-MANAGER id the `sm:exec` named (historical spelling). */
   sessionId?: string;
+  /**
+   * The execution id of the `cls` / `clear` block that asked. It names the asking process exactly;
+   * a session-manager id does not, because several processes can ride one manager.
+   */
+  executionId?: string;
 }
 
 // Output types

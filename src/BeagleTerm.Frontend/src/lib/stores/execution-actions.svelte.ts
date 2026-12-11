@@ -251,6 +251,32 @@ export function createExecutionActions(ctx: DesktopContext) {
   }
 
   /**
+   * The process a `terminal:clear` is for. The cls block's own execution id names it exactly, and
+   * is tried first: a session-manager id is NOT a process — a PTY tile, a tmux pane or a moved
+   * terminal rides the manager of the tab it was born in, so "the first process holding this
+   * manager" was often a claude tile on another desktop. That tile was cleared (it had nothing),
+   * the daemon refused its history clear (it does not own the shell), and the console the user
+   * typed `clear` into kept every block. Without an execution id (an older backend), a manager
+   * match prefers the foreground process, then a shell (non-PTY) process, then any.
+   */
+  function processForClear(payload: TerminalClearPayload | undefined): string | undefined {
+    const executionId = payload?.executionId;
+    const owner = executionId ? ctx.getExecutionProcess(executionId) : undefined;
+    if (owner && ctx.getProcessState(owner)) return owner;
+    const foreground = ctx.getForegroundProcessId() ?? undefined;
+    const sessionId = payload?.sessionId;
+    if (!sessionId) return foreground;
+    const holders = ctx.getDesktops().flatMap((d) => d.processes).filter((p) => p.sessionManagerId === sessionId);
+    if (holders.length > 0) {
+      if (foreground && holders.some((p) => p.id === foreground)) return foreground;
+      return (holders.find((p) => p.type !== 'pty') ?? holders[0]).id;
+    }
+    return ctx.findProcessBySessionManagerId(sessionId)?.processId
+      ?? ctx.findProcessBySessionId(sessionId)?.processId
+      ?? foreground;
+  }
+
+  /**
    * The tab a command typed NOW is for: the active desktop's foreground process. Captured
    * synchronously at the keypress and carried through every await that follows — routing a
    * command can wait up to 30s behind a running one, and "whatever is active when the reply
@@ -1062,11 +1088,7 @@ export function createExecutionActions(ctx: DesktopContext) {
         // switched away before the reply. The session-id lookup is kept for a legacy sender.
         // A clear we still cannot map must clear the terminal the user is looking at rather
         // than silently do nothing, so an unmapped or absent id falls back to the foreground.
-        const sessionId = payload?.sessionId;
-        const match = sessionId
-          ? ctx.findProcessBySessionManagerId(sessionId) ?? ctx.findProcessBySessionId(sessionId)
-          : undefined;
-        const processId = match?.processId ?? ctx.getForegroundProcessId();
+        const processId = processForClear(payload);
         if (!processId) return;
         clearTranscript(processId);
       })
