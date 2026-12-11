@@ -54,6 +54,8 @@ async function rightClick(page: Page, needle: string) {
   await expect.poll(async () => {
     const at = await cellOf(page, needle);
     if (!at) return false;
+    // From outside the terminal: xterm reports a link when the pointer ENTERS it.
+    await page.mouse.move(1, 1);
     await page.mouse.move(at.x + 4, at.y);
     await page.mouse.move(at.x + 8, at.y);
     return (await page.locator(`${active}.inline-pty .xterm-cursor-pointer`).count()) > 0;
@@ -107,6 +109,13 @@ test.describe('desktop link menu and save to computer', () => {
     await expect(page.locator(`${active}.xterm`).filter({ hasText: `ok-${token}` }).first()).toBeVisible({ timeout: 30_000 });
 
     try {
+      // ---- right click on an address: both places, and copy ----------------------------------------------
+      await rightClick(page, `https://example.com/menu-${token}`);
+      await expect(menu(page).locator('.context-menu-item')).toHaveCount(3);
+      await expect(page.getByTestId('link-menu-copy-link')).toHaveText('Copy link address');
+      await page.keyboard.press('Escape');
+      await expect(menu(page)).toHaveCount(0);
+
       // ---- right click on a path: what the terminal can do with it ----------------------------------------
       await rightClick(page, `note-${token}.md`);
       await expect(menu(page)).toBeVisible();
@@ -118,13 +127,6 @@ test.describe('desktop link menu and save to computer', () => {
       const fromMenu = await savedFile(page, 'Saved to this computer');
       saved.push(fromMenu);
       expect(readFileSync(fromMenu, 'utf8')).toBe(`# found-${token}\nsecond line\n`);
-
-      // ---- right click on an address: both places, and copy ----------------------------------------------
-      await rightClick(page, `https://example.com/menu-${token}`);
-      await expect(menu(page).locator('.context-menu-item')).toHaveCount(3);
-      await expect(page.getByTestId('link-menu-copy-link')).toHaveText('Copy link address');
-      await page.keyboard.press('Escape');
-      await expect(menu(page)).toHaveCount(0);
 
       // ---- the keyboard: Shift+F10 lists the screen's links, then the chosen one's menu --------------------
       await page.locator(`${active}.inline-pty .xterm`).last().click();
