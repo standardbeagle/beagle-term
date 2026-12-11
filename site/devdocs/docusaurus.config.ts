@@ -5,8 +5,10 @@ const config = {
   title: 'BeagleTerm',
   tagline: 'A modern PowerShell terminal with rich UI widgets and AI integration',
   favicon: 'img/favicon.ico',
-  url: 'https://standardbeagle.github.io',
-  baseUrl: '/',
+  // Served by the org's GitHub Pages under its custom domain, at /beagle-term/ like the other
+  // project sites (agnt, slop-mcp, tman). With baseUrl '/', every page there was the 404 page.
+  url: 'https://dev.standardbeagle.com',
+  baseUrl: '/beagle-term/',
   organizationName: 'standardbeagle',
   projectName: 'beagle-term',
 

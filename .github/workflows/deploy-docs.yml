@@ -22,7 +22,7 @@ jobs:
   deploy:
     name: Deploy to GitHub Pages
     # push to main and workflow_dispatch only: needs write access, so no fork reaches this runner.
-    runs-on: [self-hosted, Linux, X64]
+    runs-on: [self-hosted, Linux, X64, buildhost3]
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
