@@ -32,14 +32,19 @@ payload hash and redeploys through the existing replace-the-server flow (`IServe
    `vX.Y.Z-beta.N` publishes to the `beta-win` channel (GitHub *prerelease*; point a build at it with `BEAGLE_UPDATE_CHANNEL=beta-win`).
 3. `.github/workflows/release.yml` builds, packs (`scripts/release-windows.ps1`), signs and uploads. The same release
    carries the Linux and macOS archives (`scripts/release-unix.sh`: `BeagleTerm-linux-x64.tar.gz`,
-   `BeagleTerm-osx-arm64.tar.gz`, `BeagleTerm-osx-x64.tar.gz`), the standalone beaglectl binaries and
+   `BeagleTerm-osx-arm64.tar.gz`, `BeagleTerm-osx-x64.tar.gz`; macOS is an unsigned preview), the standalone beaglectl binaries and
    `install-beaglectl.sh` (`scripts/release-beaglectl.sh`), and `SHA256SUMS` over every asset. The Windows job publishes
    only after every other build has passed, so a release is complete or absent. After publishing,
-   `installer-smoke.yml` installs the release on clean hosted Linux and macOS machines and checks it.
+   `installer-smoke.yml` installs the release on clean hosted Linux and macOS machines and checks it. The release
+   notes come from `.github/release-notes.md`, which labels macOS a preview; keep it in step with the install guide.
 
 Dry run (nothing signed or published): `gh workflow run release.yml --ref <branch> -f version=0.0.0-dryrun`. It builds
 and verifies the Linux, macOS and beaglectl assets, then runs `installer-smoke.yml` against that run's artifacts. To
 smoke-test a published release again: `gh workflow run installer-smoke.yml -f tag=v1.2.0`.
+
+**macOS has not been run yet.** Hosted runners are refused while the repository is private, so neither the macOS
+build nor its installer smoke test has ever run. Right after the repository goes public, before the first release tag,
+run the dry run above and confirm its `macos` and `smoke` jobs are green. Until then the macOS archives are untested.
 
 ### winget
 

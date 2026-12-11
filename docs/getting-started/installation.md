@@ -6,7 +6,7 @@ sidebar_position: 1
 
 # Installation
 
-BeagleTerm can be installed on Windows from a Velopack `Setup.exe` release, on Linux and macOS from a
+BeagleTerm can be installed on Windows from a Velopack `Setup.exe` release, on Linux and macOS (a preview) from a
 release archive (`BeagleTerm-<rid>.tar.gz`), or built from source. There are no MSI, DMG or AppImage
 packages. The user guide's Install page has the steps for each platform.
 
@@ -26,7 +26,8 @@ first install. A release install and a `tman install-win` install are separate i
 | Role | Supported | Notes |
 | --- | --- | --- |
 | Desktop app (client) | Windows 11 x64 | Velopack `Setup.exe` (none published yet) or `tman install-win`. |
-| Desktop app (client) | Linux x64, macOS arm64/x64 | Release archive (`scripts/release-unix.sh`), needs the .NET 10 runtime. No self-update; `installer-smoke.yml` installs and checks each on clean machines. |
+| Desktop app (client) | Linux x64 | Release archive (`scripts/release-unix.sh`), needs the .NET 10 runtime. No self-update. |
+| Desktop app (client) | macOS arm64/x64, **preview** | Release archive, unsigned and not notarized, not yet tested on a Mac. Needs the .NET 10 runtime. No self-update. |
 | Remote host (WSL or SSH) | Linux x64 | The session server payload is built for `linux-x64` only. An ARM64 host is detected but has no payload to deploy. |
 
 ## Prerequisites

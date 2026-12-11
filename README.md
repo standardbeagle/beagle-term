@@ -17,7 +17,7 @@ A Windows desktop terminal whose sessions live on a server process, not in the w
 
 ## Status
 
-- **Client platform:** Windows 11 x64 (installer, self-updating), Linux x64 and macOS on Apple silicon or Intel (release archives; they need the .NET 10 runtime and do not update themselves yet). See [Install](site/guide/src/content/docs/install.md).
+- **Client platform:** Windows 11 x64 (installer, self-updating), Linux x64 (release archive), and macOS on Apple silicon or Intel as an unsigned **preview**, not yet tested on a Mac (install it with `curl`). The archives need the .NET 10 runtime and do not update themselves yet. See [Install](site/guide/src/content/docs/install.md).
 - **Remote hosts:** Linux x64 only.
 - **beaglectl** on its own: `curl -fsSL https://github.com/standardbeagle/beagle-term-releases/releases/latest/download/install-beaglectl.sh | sh`, or `go install github.com/standardbeagle/beagle-term/tools/beaglectl@latest`.
 - **Releases:** the app updates itself from [standardbeagle/beagle-term-releases](https://github.com/standardbeagle/beagle-term-releases) using a signed feed. Installers are not code-signed with Authenticode yet, so Windows SmartScreen warns on first install.

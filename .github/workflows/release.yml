@@ -8,7 +8,7 @@ name: Release
 #
 #   windows   Velopack Setup.exe, Portable zip, signed feed (scripts/release-windows.ps1)
 #   linux     BeagleTerm-linux-x64.tar.gz                    (scripts/release-unix.sh)
-#   macos     BeagleTerm-osx-arm64.tar.gz, BeagleTerm-osx-x64.tar.gz
+#   macos     BeagleTerm-osx-arm64.tar.gz, BeagleTerm-osx-x64.tar.gz (a preview: unsigned, not notarized)
 #   beaglectl beaglectl-{linux,darwin}-{amd64,arm64}, beaglectl-windows-amd64.exe, install-beaglectl.sh
 #
 # The build jobs hold no secrets. Only the `windows` job does, and it is the one that publishes: it
@@ -303,12 +303,16 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
+      # .github/release-notes.md (install table, macOS marked preview) goes above the generated notes.
       - name: Publish release
         shell: pwsh
         run: |
           $files = Get-ChildItem releases -File | ForEach-Object FullName
           $pre = if ('${{ needs.version.outputs.prerelease }}' -eq 'true') { '--prerelease' } else { '' }
-          gh release create '${{ github.ref_name }}' @files --repo $env:RELEASES_REPO --title 'BeagleTerm ${{ needs.version.outputs.version }}' --generate-notes $pre
+          $notes = Join-Path $env:RUNNER_TEMP 'release-notes.md'
+          $text = (Get-Content -Raw .github/release-notes.md) -replace '(?s)^<!--.*?-->\s*', ''
+          [System.IO.File]::WriteAllText($notes, $text.Replace('{{VERSION}}', '${{ needs.version.outputs.version }}'))
+          gh release create '${{ github.ref_name }}' @files --repo $env:RELEASES_REPO --title 'BeagleTerm ${{ needs.version.outputs.version }}' --notes-file $notes --generate-notes $pre
 
   # The published release, installed the way the guide says on clean machines.
   smoke-published:
