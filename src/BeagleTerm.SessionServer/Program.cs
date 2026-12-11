@@ -202,11 +202,15 @@ static async Task ConfigurePtyHostAsync(string[] args, bool production)
 static async Task<int> RunDaemonAsync(string[] args)
 {
     ConfigurePowerShellSdk();
+    // Before the first await, so the main thread does it (see ProcessTitle): a low-memory killer
+    // matching `dotnet` — what builds are called — must be able to tell this process apart.
+    ProcessTitle.Set(ProcessTitle.Daemon);
     SessionServer.LaunchArgs = args;
 
     // First line: forces ServerLog file creation so a crash during StartAsync leaves a
     // breadcrumb instead of LOG_MISSING (the live WSL/workspace failure mode).
     ServerLog.Log($"RunDaemonAsync boot pid={Environment.ProcessId} pshome={AppContext.BaseDirectory}");
+    if (ProcessTitle.OomStanding() is { } standing) ServerLog.Log(standing);
     Console.Error.WriteLine($"daemon starting pid={Environment.ProcessId} pshome={AppContext.BaseDirectory}");
     Console.Error.Flush();
 
@@ -306,6 +310,9 @@ static async Task<int> RunDaemonAsync(string[] args)
         sigterm = PosixSignalRegistration.Create(PosixSignal.SIGTERM, _ =>
         {
             Console.Error.WriteLine("Received SIGTERM, saving state...");
+            // In the daemon's own log, with what memory looked like: a SIGTERM names no sender, and
+            // the next boot line otherwise follows the last request with nothing to say why.
+            ServerLog.Log($"received SIGTERM (not a server.shutdown request); {ProcessTitle.MemoryAtSignal() ?? ""}");
             server.SaveState();
             shutdownCts.Cancel();
         });
@@ -404,6 +411,8 @@ static async Task DisposeDaemonAsync(BeagleTerm.SessionServer.SessionServer serv
 static async Task<int> RunLocalAsync(string[] args)
 {
     ConfigurePowerShellSdk();
+    ProcessTitle.Set(ProcessTitle.Daemon); // before the first await, on the main thread: see RunDaemonAsync
+    if (ProcessTitle.OomStanding() is { } standing) ServerLog.Log(standing);
     SessionServer.LaunchArgs = args;
 
     var port = 0;
@@ -547,7 +556,11 @@ static async Task<int> RunLocalAsync(string[] args)
 
     try
     {
-        sigterm = PosixSignalRegistration.Create(PosixSignal.SIGTERM, _ => shutdownCts.Cancel());
+        sigterm = PosixSignalRegistration.Create(PosixSignal.SIGTERM, _ =>
+        {
+            ServerLog.Log($"received SIGTERM (not a server.shutdown request); {ProcessTitle.MemoryAtSignal() ?? ""}");
+            shutdownCts.Cancel();
+        });
         sigint = PosixSignalRegistration.Create(PosixSignal.SIGINT, _ => shutdownCts.Cancel());
     }
     catch (PlatformNotSupportedException)
@@ -675,6 +688,7 @@ static int RunStopLocal(string[] args)
 
 static async Task<int> RunAttachAsync()
 {
+    ProcessTitle.Set(ProcessTitle.Attach); // before the first await, on the main thread: see RunDaemonAsync
     var socketPath = BeagleTerm.Utilities.SocketPathBuilder.Build("session-server");
 
     using var cts = new CancellationTokenSource();
