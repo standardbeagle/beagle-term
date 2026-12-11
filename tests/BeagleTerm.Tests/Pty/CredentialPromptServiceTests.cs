@@ -133,6 +133,48 @@ public class CredentialPromptServiceTests
     }
 
     [Fact]
+    public async Task AnApprovalIsSpent_WhenTheReplacementHappens_SoTheOtherBuildComingBackIsAsked()
+    {
+        // The storm the version key could not stop: two windows on builds A and B, one host. From
+        // A's side the host only ever runs B (A is a no-op), so A's "yes, replace B" never saw a
+        // version change and kept approving every takeover for ten minutes — B's the same in
+        // reverse. Measured: one host's server flipped A/B every ~12s. The approval must die with the
+        // replacement it bought.
+        var (service, transport) = Create();
+
+        var first = service.ConfirmReplaceAsync("u@host:22",
+            new ServerReplacementContext("A", "B"), CancellationToken.None);
+        service.HandleResponse(await WaitForRequestIdAsync(transport, 0), "yes");
+        Assert.True(await first);
+
+        service.ReplacementPerformed("u@host:22", ServerReplacementQuestion.VersionMismatch);
+
+        // B is back (the other window took the host again): asked, not answered from the cache.
+        var second = service.ConfirmReplaceAsync("u@host:22",
+            new ServerReplacementContext("A", "B"), CancellationToken.None);
+        service.HandleResponse(await WaitForRequestIdAsync(transport, 1), "no");
+        Assert.False(await second);
+        Assert.Equal(2, transport.PayloadsOfType("auth:confirm-required").Count);
+    }
+
+    [Fact]
+    public async Task WithoutAReplacement_ARetriedConnectIsStillAnsweredFromTheCache()
+    {
+        // The other half: a reconnect storm that never got as far as replacing anything (an upload
+        // that keeps failing) is still asked once, which is what the cache is for.
+        var (service, transport) = Create();
+
+        var first = service.ConfirmReplaceAsync("u@host:22",
+            new ServerReplacementContext("A", "B"), CancellationToken.None);
+        service.HandleResponse(await WaitForRequestIdAsync(transport, 0), "yes");
+        Assert.True(await first);
+
+        Assert.True(await service.ConfirmReplaceAsync("u@host:22",
+            new ServerReplacementContext("A", "B"), CancellationToken.None));
+        Assert.Single(transport.PayloadsOfType("auth:confirm-required"));
+    }
+
+    [Fact]
     public async Task AnUnknownRemoteVersion_IsItsOwnAnswerKey()
     {
         // "I could not read the version" is not "the version is blank", and neither is a stand-in

@@ -727,6 +727,12 @@ public abstract class RemoteConnectionBase : ISessionBridge
             await using var renewal = StartDeployLockRenewal(deployLock, RunHostCleanupAsync, Log);
             await DeployAndStartAsync(new DeployStep(server, lockedDecision, deployLock, progress), ct)
                 .ConfigureAwait(false);
+
+            // The approval did its job; it does not outlive the server it was about. Another GUI
+            // putting its build back is a new question (IServerReplacementConfirmer.ReplacementPerformed).
+            if (lockedDecision.ReplacesRunningServer)
+                ReplacementConfirmer.ReplacementPerformed(
+                    ConnectionKey, Utilities.ServerReplacementQuestion.VersionMismatch);
         }
         finally
         {

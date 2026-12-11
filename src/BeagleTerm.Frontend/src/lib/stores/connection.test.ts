@@ -194,6 +194,10 @@ describe('connectionStore', () => {
       expect(line).toContain('37716594');
       expect(line).toContain('6078e415');
       expect(line).toContain('nobody answered');
+      // A hash mismatch says the builds differ, not which is newer: never claim "older".
+      expect(line).not.toContain('older');
+      expect(line).toContain('different session server build');
+      expect(line).toContain('newer than this app');
     });
 
     it('says when the upgrade failed and the previous server was kept', () => {
@@ -788,6 +792,14 @@ describe('connectionStore', () => {
       expect(
         formatFailureReason({ state: 'failed', failureReason: 'configinvalid' })
       ).toBe('The SSH config for this host could not be applied');
+      // A host whose session data is from a newer build: the fix is updating this app.
+      expect(
+        formatFailureReason({ state: 'failed', failureReason: 'serverdatanewer' })
+      ).toBe('This host has session data from a newer BeagleTerm — update this app to connect');
+      // A host the user disconnected: a background connect is refused, and Reconnect is the way back.
+      expect(
+        formatFailureReason({ state: 'failed', failureReason: 'detachedbyuser' })
+      ).toBe('You disconnected this host — reconnect it to use it again');
       expect(formatFailureReason({ state: 'failed' })).toBe('Connection failed');
     });
 

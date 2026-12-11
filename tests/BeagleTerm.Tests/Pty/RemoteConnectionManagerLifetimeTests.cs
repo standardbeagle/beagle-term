@@ -466,6 +466,42 @@ public class RemoteConnectionManagerLifetimeTests
     }
 
     [Fact]
+    public async Task Disconnect_HoldsTheKey_UntilTheUserReconnects()
+    {
+        // Disconnect stopped the connect and the loop and nothing else, so the next GetOrCreate —
+        // a tab's rebind, an sm:connect already in flight at the click — connected the host the
+        // user had just left, and with another window replacing its daemon it never stayed down.
+        using var manager = new FakeManager();
+        await manager.GetOrCreateAsync(new FakeConfig("distro"));
+
+        manager.Disconnect("distro");
+
+        Assert.True(manager.IsDetachedByUser("distro"));
+        var refused = await Assert.ThrowsAsync<ConnectionFailedException>(
+            () => manager.GetOrCreateAsync(new FakeConfig("distro")));
+        Assert.Equal(ConnectionFailureReason.DetachedByUser, refused.Reason);
+        Assert.Contains("reconnect it", refused.Message);
+        Assert.Single(manager.Built); // nothing was even attempted
+
+        manager.TriggerReconnect("distro"); // the user's Reconnect lifts it
+        Assert.False(manager.IsDetachedByUser("distro"));
+        await manager.GetOrCreateAsync(new FakeConfig("distro"));
+        Assert.Equal(2, manager.Built.Count);
+    }
+
+    [Fact]
+    public void Disconnect_OfAKeyThisManagerNeverServed_HoldsNothing()
+    {
+        // The resolver hands every key to every manager; a key this one never served is not its
+        // to hold, or the WSL manager would refuse connects for SSH keys nobody gave it.
+        using var manager = new FakeManager();
+
+        manager.Disconnect("someone-else@host:22");
+
+        Assert.False(manager.IsDetachedByUser("someone-else@host:22"));
+    }
+
+    [Fact]
     public async Task Restart_ReplacesADropStartedLoop_AndTheReplacementStaysCancellable()
     {
         // SSH's "Reconnect now" built its loop by hand and wrote the CTS slot by key: a drop-started

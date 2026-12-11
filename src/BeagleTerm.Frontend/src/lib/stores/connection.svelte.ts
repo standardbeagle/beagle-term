@@ -46,7 +46,11 @@ export type ConnectionFailureReason =
   | 'bridgefailed'
   | 'disconnected'
   /** The local SSH config uses something this client cannot apply — retrying will not help. */
-  | 'configinvalid';
+  | 'configinvalid'
+  /** The host's session data is from a newer BeagleTerm — update this app; Replace cannot help. */
+  | 'serverdatanewer'
+  /** The user disconnected the host; connects are refused until they press Reconnect. */
+  | 'detachedbyuser';
 
 export interface ConnectionState {
   state: ConnectionStateName;
@@ -96,7 +100,15 @@ interface OlderServerAttachedPayload extends Partial<OlderServerNotice> {
   connectionKey?: string;
 }
 
-/** One line for the banner: what is running, what this app ships, and why it was kept. */
+/**
+ * One line for the banner: what is running, what this app ships, and why it was kept.
+ *
+ * The two versions are payload hashes, which say only that the builds DIFFER — not which is
+ * newer. The banner used to call the running server "older", and a host running a newer build
+ * (one that had already moved the session database past what this app reads) got told to
+ * replace it: the replace then failed, having ended that server's terminals. So it names the
+ * difference, and warns about the newer case, rather than claim an age it cannot know.
+ */
 export function describeOlderServer(connectionKey: string, notice: OlderServerNotice): string {
   const short = (v?: string | null) => (v ? v.slice(0, 8) : 'unknown');
   if (notice.reason === 'upgrade-failed') {
@@ -111,8 +123,9 @@ export function describeOlderServer(connectionKey: string, notice: OlderServerNo
       ? 'nobody answered whether to replace it'
       : 'you chose to keep it';
   return (
-    `${connectionKey} is running an older session server (${short(notice.remoteVersion)}; ` +
-    `this app is ${short(notice.localVersion)}) — ${why}. Replacing it ends the terminals and agent chats it holds.`
+    `${connectionKey} is running a different session server build (${short(notice.remoteVersion)}; ` +
+    `this app is ${short(notice.localVersion)}) — ${why}. Replacing it ends the terminals and agent chats it holds, ` +
+    `and fails if that build is newer than this app — update BeagleTerm instead.`
   );
 }
 
@@ -743,6 +756,10 @@ export function formatFailureReason(state: ConnectionState): string {
       return err || 'Disconnected';
     case 'configinvalid':
       return err || 'The SSH config for this host could not be applied';
+    case 'serverdatanewer':
+      return err || 'This host has session data from a newer BeagleTerm — update this app to connect';
+    case 'detachedbyuser':
+      return err || 'You disconnected this host — reconnect it to use it again';
     case 'unknown':
     default:
       return err || 'Connection failed';

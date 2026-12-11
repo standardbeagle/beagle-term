@@ -65,6 +65,65 @@ public class TransportErrorLeakTests
         Assert.Contains("BatchMode", failed.ToString());
     }
 
+    /// <summary>
+    /// What a deploy that started THIS build over a newer build's database actually reported — the
+    /// daemon-start report's log head, wrapped as the stage wrapper wraps it. Before, it surfaced as
+    /// "the session server did not start on the host", which sends the user to Replace: the one
+    /// action that cannot work. The host-side text around the versions is the same kind of leak the
+    /// tests above guard, so it must stay in the detail.
+    /// </summary>
+    private static Exception NewerDatabaseStartFailure() => new InvalidOperationException(
+        "stage bootstrap:deploy failed",
+        new InvalidOperationException(
+            "Session daemon failed to start on beagle@10.0.0.7: daemon starting pid=1459428 pshome=/home/user/.beagle-term/\n" +
+            "Unhandled exception. BeagleTerm.Store.SessionStoreSchemaTooNewException: " +
+            new BeagleTerm.Store.SessionStoreSchemaTooNewException(storedVersion: 13, supportedVersion: 11).Message));
+
+    private static void AssertNewerData(ConnectionFailedException failed)
+    {
+        Assert.Equal(ConnectionFailureReason.ServerDataNewer, failed.Reason);
+        var wire = ErrorSanitizer.ForClient(failed);
+        Assert.Equal(failed.Message, wire);
+        Assert.Contains("newer BeagleTerm", wire);
+        Assert.Contains("version 13", wire);
+        Assert.Contains("supports 11", wire);
+        Assert.Contains("Update BeagleTerm", wire);
+        Assert.DoesNotContain("/home/user", wire);
+        Assert.DoesNotContain("10.0.0.7", wire);
+        Assert.DoesNotContain("pid=", wire);
+        // The log keeps the host's own text.
+        Assert.Contains("pshome=/home/user", failed.ToString());
+    }
+
+    [Fact]
+    public void WorkspacePhaseWrap_NewerDatabase_SaysUpdateNotDidNotStart()
+    {
+        Assert.True(WorkspaceConnection.WrapWithPhaseContext(
+            NewerDatabaseStartFailure(), "bootstrap:deploy", out var wrapped, host: "user@devbox"));
+
+        var failed = Assert.IsType<ConnectionFailedException>(wrapped);
+        AssertNewerData(failed);
+        Assert.StartsWith("user@devbox has session data", failed.Message);
+        Assert.DoesNotContain("did not start", failed.Message);
+    }
+
+    [Fact]
+    public void WslWrap_NewerDatabase_SaysUpdateNotDidNotStart()
+    {
+        var failed = WslConnection.WrapWithReason(NewerDatabaseStartFailure(), host: "WSL:Ubuntu");
+
+        AssertNewerData(failed);
+        Assert.StartsWith("WSL:Ubuntu has session data", failed.Message);
+    }
+
+    [Fact]
+    public void ServerDataNewer_OtherStartFailures_AreNotMistakenForIt()
+    {
+        Assert.Null(ConnectionFailedException.ServerDataNewer(
+            new InvalidOperationException("Session daemon failed to start on h: Socket did not appear within 10s")));
+        Assert.Null(ConnectionFailedException.ServerDataNewer(new IOException(Secret)));
+    }
+
     [Theory]
     [InlineData((int)ConnectionFailureReason.Timeout)]
     [InlineData((int)ConnectionFailureReason.AuthFailed)]
