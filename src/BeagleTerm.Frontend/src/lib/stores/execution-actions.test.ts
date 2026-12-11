@@ -1710,6 +1710,83 @@ describe('clearing a transcript clears the daemon history of that process', () =
     unsubs.forEach((u) => u());
   });
 
+  /**
+   * The bug: a claude tile riding the console's manager was found first, so `clear` / `cls` in
+   * the console cleared the tile (and the daemon refused the tile's history clear), leaving every
+   * block on screen with the cls block itself showing a green tick and "no output".
+   */
+  function shareManager(ctx: ReturnType<typeof setup>['ctx'], tileFirst = true) {
+    const desktop = ctx.getDesktops()[0];
+    const tile = { ...proc('p-tile', 'sm-front'), type: 'pty' as const, name: 'claude', command: 'claude' };
+    desktop.processes = tileFirst ? [tile, ...desktop.processes] : [...desktop.processes, tile];
+    const state = createDefaultTabState();
+    state.executions.push({ id: 'exec-p-tile', command: 'claude', sessionId: 'sess-p-tile', startTime: new Date(), outputs: [] });
+    ctx.processStates.set('p-tile', state);
+    ctx.findProcessBySessionManagerId = (id) => {
+      const found = desktop.processes.find((p) => p.sessionManagerId === id);
+      return found ? { desktopId: desktop.id, processId: found.id } : undefined;
+    };
+    return desktop;
+  }
+
+  it('cls clears the console that ran it, not a PTY tile listed first on the same manager', () => {
+    const { ctx, actions, unsubs } = setup();
+    shareManager(ctx);
+    actions.execute('cls');
+    const clsId = ctx.processStates.get('p-front')!.executions.at(-1)!.id;
+
+    emit('terminal:clear', { sessionId: 'sm-front', executionId: clsId });
+    emit('sm:exec:complete', { sessionId: 'sm-front', executionId: clsId, exitCode: 0 });
+
+    // Every block goes, the cls block included, and the tile is untouched.
+    expect(ctx.processStates.get('p-front')!.executions).toEqual([]);
+    expect(ctx.processStates.get('p-tile')!.executions).toHaveLength(1);
+    const sent = clearRequests()[0] as unknown as { sessionManagerId: string; ending?: { processId: string } };
+    expect(sent.sessionManagerId).toBe('sm-front');
+    expect(sent.ending?.processId).toBe('p-front');
+    unsubs.forEach((u) => u());
+  });
+
+  it('without an execution id (older backend) a shared manager resolves to the foreground process', () => {
+    const { ctx, unsubs } = setup();
+    shareManager(ctx);
+
+    emit('terminal:clear', { sessionId: 'sm-front' });
+
+    expect(ctx.processStates.get('p-front')!.executions).toEqual([]);
+    expect(ctx.processStates.get('p-tile')!.executions).toHaveLength(1);
+    unsubs.forEach((u) => u());
+  });
+
+  it('without an execution id, a shared manager not in front resolves to its shell, not its tile', () => {
+    const { ctx, unsubs } = setup();
+    const desktop = ctx.getDesktops()[0];
+    const tile = { ...proc('p-tile', 'sm-back'), type: 'pty' as const, name: 'claude', command: 'claude' };
+    desktop.processes = [tile, ...desktop.processes];
+    const state = createDefaultTabState();
+    state.executions.push({ id: 'exec-p-tile', command: 'claude', sessionId: 'sess-p-tile', startTime: new Date(), outputs: [] });
+    ctx.processStates.set('p-tile', state);
+
+    emit('terminal:clear', { sessionId: 'sm-back' });
+
+    expect(ctx.processStates.get('p-back')!.executions).toEqual([]);
+    expect(ctx.processStates.get('p-tile')!.executions).toHaveLength(1);
+    unsubs.forEach((u) => u());
+  });
+
+  it('clears recovered and ended blocks too — a clear hides everything shown', () => {
+    const { ctx, unsubs } = setup();
+    const execs = ctx.processStates.get('p-front')!.executions;
+    execs.push({ id: 'exec-recovered', command: 'cd proj', sessionId: 'sess-p-front', startTime: new Date(), endTime: new Date(), outputs: [], recovered: true } as never);
+    execs.push({ id: 'exec-ended-pty', command: 'claude', sessionId: 'sess-p-front', startTime: new Date(), endTime: new Date(),
+      outputs: [{ type: 'pty', command: 'claude', args: [], attachSessionId: 'process:gone' }] } as never);
+
+    emit('terminal:clear', { sessionId: 'sm-front' });
+
+    expect(ctx.processStates.get('p-front')!.executions).toEqual([]);
+    unsubs.forEach((u) => u());
+  });
+
   it('sends only which process asks (facts), never a naming of its own — the backend names, the daemon decides', () => {
     const { actions, unsubs } = setup();
 

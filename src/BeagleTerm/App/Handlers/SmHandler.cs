@@ -239,7 +239,10 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         // program gets the command's terminal (SessionHostTerminal) like any other that needs one.
         if (CommandAliasResolver.IsClearCommand(command))
         {
-            _sender.Send("terminal:clear", new { sessionId = sessionManagerId });
+            // The execution id names the process that asked; the manager id alone does not — a PTY
+            // tile, a tmux pane or a moved terminal rides the manager of the tab it was born in, and
+            // the page cleared whichever process with that manager it found first.
+            _sender.Send("terminal:clear", new { sessionId = sessionManagerId, executionId });
             if (executionId is not null)
             {
                 // Close out the pending execution the frontend optimistically created, or the

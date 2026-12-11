@@ -48,6 +48,35 @@ public sealed class SmExecRoutingTests : IDisposable
         return (doc.RootElement.GetProperty("type").GetString()!, doc.RootElement.GetProperty("payload").Clone());
     }
 
+    /// <summary>
+    /// <c>clear</c> / <c>cls</c> / <c>Clear-Host</c> are a view action: nothing reaches the daemon, and
+    /// <c>terminal:clear</c> names the asking execution so the page clears the process that ran it —
+    /// a manager id alone matched whichever process rode the manager first (a claude tile), and the
+    /// console the user typed into kept every block.
+    /// </summary>
+    [Theory]
+    [InlineData("clear", true)]
+    [InlineData("cls", true)]
+    [InlineData("Clear-Host", true)]
+    [InlineData("  clear  ", false)]
+    [InlineData("cls", false)]
+    public async Task Clear_IsAViewAction_NamingTheExecutionThatAsked(string command, bool routePty)
+    {
+        await Exec(command, routePty);
+
+        Assert.Empty(_bridge.Sent);
+        var messages = _transport.Snapshot().Select(raw =>
+        {
+            using var doc = JsonDocument.Parse(raw);
+            return (Type: doc.RootElement.GetProperty("type").GetString(), Payload: doc.RootElement.GetProperty("payload").Clone());
+        }).ToList();
+        Assert.Equal(new[] { "terminal:clear", "sm:exec:complete" }, messages.Select(m => m.Type).ToArray());
+        Assert.Equal("sm-1", messages[0].Payload.GetProperty("sessionId").GetString());
+        Assert.Equal("pending-1", messages[0].Payload.GetProperty("executionId").GetString());
+        Assert.Equal("pending-1", messages[1].Payload.GetProperty("executionId").GetString());
+        Assert.Equal(0, messages[1].Payload.GetProperty("exitCode").GetInt32());
+    }
+
     [Fact]
     public async Task StaticallyPowerShell_IsOneExec_WithNoResolve()
     {
