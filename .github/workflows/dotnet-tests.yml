@@ -27,19 +27,6 @@ on:
       - ".tman.kdl"
       - ".github/workflows/dotnet-tests.yml"
   pull_request:
-    paths:
-      - "src/**"
-      - "tests/**"
-      - "third_party/XTerm.NET/**"
-      - "scripts/**"
-      - "tools/lint/**"
-      - "Directory.Build.props"
-      - "Directory.Build.targets"
-      - "Directory.Packages.props"
-      - "global.json"
-      - "nuget.config"
-      - ".tman.kdl"
-      - ".github/workflows/dotnet-tests.yml"
   workflow_dispatch:
 
 permissions:
@@ -53,7 +40,42 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Which files the pull request touches. A pull_request path filter would skip the whole workflow,
+  # and a required check that never reports leaves the pull request blocked; a SKIPPED job counts as
+  # passed. So the workflow always runs, and the job below is skipped when nothing it checks changed.
+  # Fails open: any doubt (API error, 3000+ files, a push or dispatch) runs the checks.
+  changes:
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64", "buildhost3"]') }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      relevant: ${{ steps.files.outputs.relevant }}
+    steps:
+      - id: files
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          relevant=true
+          if [ "$EVENT" = pull_request ] && files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[].filename') \
+             && [ "$(printf '%s\n' "$files" | grep -c .)" -lt 3000 ]; then
+            relevant=false
+            while IFS= read -r f; do
+              for p in 'src/*' 'tests/*' 'third_party/XTerm.NET/*' 'scripts/*' 'tools/lint/*' 'Directory.Build.props' 'Directory.Build.targets' 'Directory.Packages.props' 'global.json' 'nuget.config' '.tman.kdl' '.github/workflows/dotnet-tests.yml'; do
+                case "$f" in $p) relevant=true ;; esac
+              done
+            done <<< "$files"
+          fi
+          echo "relevant=$relevant" >> "$GITHUB_OUTPUT"
+          echo "checks needed: $relevant"
+
   test:
+    needs: changes
+    if: needs.changes.outputs.relevant == 'true'
     # A fork PR runs on GitHub-hosted Windows; everything else on the self-hosted Windows runner. See "Runners" in CONTRIBUTING.md.
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'windows-latest' || fromJSON('["self-hosted", "Windows", "X64"]') }}
     # A hang ceiling, not a speed limit: gate plus suite take ~10 minutes on an idle runner.
