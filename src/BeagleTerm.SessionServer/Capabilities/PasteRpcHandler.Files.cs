@@ -128,7 +128,7 @@ internal sealed partial class PasteRpcHandler
                 await stream.WriteAsync(bytes.AsMemory(0, length), ct);
             lock (_uploadsLock)
             {
-                upload.Received += length;
+                upload.Received = upload.Received + length; // a byte count, not an event (the += lint cannot tell)
                 upload.Touched = _time.GetUtcNow();
                 upload.Busy = false;
             }
