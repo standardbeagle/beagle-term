@@ -148,7 +148,9 @@ test.describe('desktop link menu and save to computer', () => {
       expect(readFileSync(fromMenu, 'utf8')).toBe(`# found-${token}\nsecond line\n`);
 
       // ---- the keyboard: Shift+F10 lists the screen's links, then the chosen one's menu --------------------
-      await page.locator(`${active}.inline-pty .xterm`).last().click({ timeout: 15_000 });
+      // Into the terminal that shows the links (not the textarea of a block that has ended), on an empty cell.
+      const shown = page.locator(`${active}.inline-pty .xterm`).filter({ hasText: `ok-${token}` }).first();
+      await shown.click({ timeout: 15_000, position: { x: 4, y: 4 } });
       await page.keyboard.press('Shift+F10');
       const picks = page.getByTestId('link-menu-pick');
       await expect(picks.filter({ hasText: `note-${token}.md:2` })).toHaveCount(1);
