@@ -7,7 +7,7 @@ Paths are relative to the repository root.
 - **Window not required:** a separate headless process, `BeagleTerm --serve`, started from Settings → Remote access or `beaglectl web start`, optionally at login.
 - **Typing:** agent terminals yes (compose box, quick answers, key bar). Plain shells only with a per-device "Full terminal" scope, off by default. A phone NEVER resizes or attaches a desktop PTY.
 - **Approvals:** an agent's own questions (`surface_ask`) with a tap. `UserConsent` (force:"user") cards need WebAuthn user verification (Face ID / fingerprint). Secrets and SSH credential prompts are never answerable from a phone.
-- **Device approval:** only in the local desktop window in v1.
+- **Device approval:** only in the user's desktop window, never from a device, a terminal or the CLI. A web host on a computer with no desktop window (a Linux server reached over SSH) is paired from the window that is attached to that computer's session server: "Window pairs it remotely" (2026-12-10; see "Pairing from another computer").
 - **Push content:** none by default ("An agent needs you"); opt-in to include the terminal name.
 - **Lifetimes:** a 12 h session cookie with silent re-signing; a device expires after 90 days unused.
 - **Spawning from the phone:** v1 said none. Revised 2026-12-10 at the user's request: a phone may **start an agent (claude or agy) in a project**, on whichever host that project lives on, through that host's backlog — the session server's slot and priority rules decide when it starts ("Start now if there's room" = the front of the project's queue, "Add to queue" = its back). It needs a per-device **Start agents** scope, off by default and granted in Settings › Remote access. "New terminal here" (a plain shell) stays Full terminal's. Nothing else spawns from a phone.
@@ -173,6 +173,41 @@ Paths are relative to the repository root.
   `WindowDeclarationTests` fails on a hand-written `window = true` in the GUI backend.
 - **Static containment fix:** `PackagedResourceServer.ResolveStaticFile` compared case-insensitively on every
   platform. It now compares ordinally on Linux and refuses NUL and backslash.
+
+### Pairing from another computer
+
+The web host can run on a computer with no desktop window: a Linux server the user reaches over SSH, whose session
+server is the remote-mode one the window deployed there. Its pairing code came from Settings on its OWN computer
+(`web.sock`), and its approval card went to its LOCAL session server, which such a computer does not have. So a phone
+could not pair with it. User decision (2026-12-10): **the window pairs it remotely.**
+
+- **Home.** The web host's session server for devices is `HomeDaemon` (`src/BeagleTerm.Web/HomeDaemon.cs`): the
+  remote-mode one serving on this computer when there is one (its socket in the instance's runtime directory,
+  authenticated with the owner-only key beside it, exactly as `--attach` does) — it exists only because the user's
+  window deployed it, so that window is attached there — else the local session server as before (which the router
+  may start, as at log-in). Not "local first": a package that carries a session server makes the router start a local
+  one on a server, which no window ever attaches to. It is attach-only: it never starts, deploys or
+  replaces that daemon. The approval ask (`webdevice.ask`) and the consent relay go to home. Needed: without it, a
+  server's web host has nowhere to ask and every pairing failed `503 unavailable`. Not done: phone reads that name no
+  host still go to the local route (on such a server they reach its daemon as `host:<key>` instead).
+- **Registration.** Connected to home, the web host declares itself a REMOTE window and registers its origin
+  (`webhost.register`, the first `--allow-host` over https, else `http://127.0.0.1:<port>`). A registration goes with
+  its connection; a lost home is retried with backoff and registered again.
+- **The window asks through the daemon.** `webhost.list` and `webhost.call {id, op}` are for a LOCAL window only.
+  `op` is one of `code.create`, `devices.list`, `device.revoke`; the daemon hands it to the web host as a
+  `webhost.request {requestId, op}` notification and returns its `webhost.reply` (10 s, 8 at once, 64 KiB, only from
+  the web host it was handed to). Settings → Remote access lists every attached computer's web hosts
+  (`remote:hostWebHosts`), shows a code and QR for one (`remote:hostPairCode`: the URL is built in the window from the
+  registered origin, checked on both sides, and a code of the right shape), and lists and revokes its devices.
+- **Approval does not move.** The card is raised by that computer's session server and is shown to the windows
+  attached to it as local windows: the desktop window is one on every host it connects to. `WebDeviceMessageHandler`
+  listens on every attached host's bridge (`HostBridges`, fed by `SmHandler.BridgeConnected`), tags each card with
+  its host, and sends the answer back to that host. `webdevice.answer` still needs a local window; nothing new answers it.
+- **Threat model, unchanged.** An agent on that server reaches the daemon with its terminal's token, so it is never a
+  window: it cannot list web hosts, get a code, or answer the card. A paired phone reaches it only as the web host's
+  remote window. Minting a code is not approving: the phone that uses it is still shown on the card with its
+  fingerprint. The limit is the one AGENTS.md states for every window claim: a same-uid process that reads the socket
+  key and connects without a token can claim to be a window, here as on a desktop computer.
 
 ### Lifetime: stop, install, update, log-in
 

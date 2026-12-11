@@ -113,7 +113,11 @@ public class WindowAuthorityInvariantTests
         [Ss + "WebDeviceRpcHandler.cs::if (!client.IsWindow)"] =
             (Needs.Any, "webdevice.ask: the web host asks as a (remote) window; answering is what needs the local one"),
         [Ss + "WebDeviceRpcHandler.cs::if (!client.IsLocalWindow)"] =
-            (Needs.Local, "webdevice.pending / answer: a new device is approved at the computer, never by another device"),
+            (Needs.Local, "webdevice.pending / answer, webhost.list / call: a new device is approved, and a pairing code " +
+                          "asked for, at the computer (or from the window attached to it), never by another device"),
+        [Ss + "WebDeviceRpcHandler.cs::if (!client.IsWindow || client.IsLocalWindow)"] =
+            (Needs.Any, "webhost.register: the opposite rule — only a REMOTE window (the web host) registers; never a " +
+                        "terminal (a token makes it one), never the user's local window"),
         [Ss + "WebDeviceRpcHandler.cs::foreach (var w in _clients.Values.Where(c => c.IsLocalWindow).ToArray())"] =
             (Needs.Local, "who is shown the new-device card: only the window that can answer it"),
 

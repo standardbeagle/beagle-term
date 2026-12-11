@@ -79,6 +79,9 @@ A pairing waits for the user in the LOCAL desktop window: a card with the label,
 Deny, and a 120 s countdown. A phone, an agent or any other client cannot answer it (the session server
 refuses `webdevice.answer` from anything but the local window). No answer in 120 s is a deny.
 
+A web host on a computer with no desktop window asks its own computer's session server (DESIGN.md, "Pairing from
+another computer"), and the card appears in every desktop window attached to that session server, naming the host.
+
 ### 2.3 Device session
 
 The phone keeps `{ deviceId, key }` in IndexedDB (database `beagle-web`, store `device`, key `current`); the
@@ -494,6 +497,19 @@ port, url } }`.
 | `remote:setApprove` `{ deviceId, enabled }` | the `remote:devices` payload | the device's `approve` scope on or off; the web host re-reads it on every consent request |
 | (push) `webdevice:changed` | `{ requests: [...] }` | the open approval cards |
 | `remote:testPush` `{ deviceId }` | the `remote:devices` payload plus `test: { ok, message }` | W6: the running host pushes that device now (`web.sock` `push.test`) |
+
+Web hosts on other computers (DESIGN.md, "Pairing from another computer"), asked through the session server each
+registered with:
+
+| Request | `:result` payload | |
+| --- | --- | --- |
+| `remote:hostWebHosts` | `{ hosts: [{ connectionKey, hostLabel, webHosts: [{ id, origin }] }] }` | every attached computer's registered web hosts; one that cannot say is left out |
+| `remote:hostPairCode` `{ connectionKey, webHostId }` | `{ code, url, expiresAt }` | as `remote:pairCode`, from that web host |
+| `remote:hostDevices` `{ connectionKey, webHostId }` | `{ devices: [{ id, label, fingerprint, scopes, createdAt, lastSeenAt, connected }] }` | |
+| `remote:hostRevoke` `{ connectionKey, webHostId, deviceId }` | the `remote:hostDevices` payload | revoked by that web host, its sockets closed at once |
+
+`webdevice:pending` / `webdevice:changed` requests also carry `connectionKey` and `hostLabel` (null for this
+computer), and `webdevice:answer` takes the request's `connectionKey`.
 
 `remote:devices` rows also carry `push` (`subscribed` / `failing` / `none`), `pushLastOkAt` and `pushLastStatus`, and
 `webauthn` (bool: the phone registered its Face ID / fingerprint).

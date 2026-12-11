@@ -4,10 +4,15 @@
    * over your tailnet. Nothing here happens on its own — detecting tailscale only reads its status, and the web
    * host is started and published (`tailscale serve`) only when you press the button for it. A device joins by
    * scanning the QR code and being allowed on this computer; Revoke cuts it off at once.
+   *
+   * A web host on another computer — a server with no desktop window, reached over SSH — is paired from here too
+   * (DESIGN.md, "Pairing from another computer"): it registers with that computer's session server, this window asks
+   * it for a code through that session server, and its "Allow this device?" card appears in this window.
    */
   import { onMount } from 'svelte';
   import { request } from '$lib/stores/rpc';
   import { encodeQr, qrSvgPath } from '$lib/utils/qr-code';
+  import { hostLabelOf } from '$lib/utils/host-name';
   import SettingGroup from './kit/SettingGroup.svelte';
 
   interface Status {
@@ -33,6 +38,16 @@
     url: string;
     expiresAt: string;
   }
+  /** A web host another computer's session server knows about. */
+  interface OtherWebHost {
+    id: string;
+    origin: string;
+  }
+  interface OtherComputer {
+    connectionKey: string;
+    hostLabel: string;
+    webHosts: OtherWebHost[];
+  }
 
   let status = $state<Status | null>(null);
   /** The web host: a local process this computer runs, not a connection's host. */
@@ -52,6 +67,23 @@
     }
   });
   const pairSecondsLeft = $derived(pair ? Math.max(0, Math.ceil((Date.parse(pair.expiresAt) - now) / 1000)) : 0);
+
+  /** Web hosts on the other computers this window is attached to. */
+  let others = $state<OtherComputer[]>([]);
+  /** The pairing code shown for one of them (`key` names which), and that web host's devices by key. */
+  let otherPair = $state<(PairCode & { key: string }) | null>(null);
+  let otherDevices = $state<Record<string, Device[]>>({});
+  const otherKey = (h: OtherComputer, w: OtherWebHost) => `${h.connectionKey}|${w.id}`;
+  const otherQr = $derived.by(() => {
+    if (!otherPair) return null;
+    try {
+      return qrSvgPath(encodeQr(otherPair.url, 'M'));
+    } catch {
+      return null;
+    }
+  });
+  const otherSecondsLeft = $derived(otherPair ? Math.max(0, Math.ceil((Date.parse(otherPair.expiresAt) - now) / 1000)) : 0);
+  const mmss = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 
   function messageOf(err: unknown): string {
     return err instanceof Error && err.message ? err.message : 'Remote access is not available right now.';
@@ -73,6 +105,38 @@
     run('refresh', async () => {
       status = await request<Status>('remote:status');
       devices = (await request<{ devices: Device[] }>('remote:devices')).devices ?? [];
+      await findOthers();
+    });
+
+  /** Asks every attached computer for its web hosts; one that cannot say is simply not listed. */
+  async function findOthers() {
+    try {
+      others = (await request<{ hosts: OtherComputer[] }>('remote:hostWebHosts', {}, { timeoutMs: 20_000 })).hosts ?? [];
+    } catch {
+      others = [];
+    }
+    for (const h of others) for (const w of h.webHosts) void loadOtherDevices(h, w);
+  }
+
+  async function loadOtherDevices(h: OtherComputer, w: OtherWebHost) {
+    try {
+      const r = await request<{ devices: Device[] }>('remote:hostDevices', { connectionKey: h.connectionKey, webHostId: w.id }, { timeoutMs: 15_000 });
+      otherDevices = { ...otherDevices, [otherKey(h, w)]: r.devices ?? [] };
+    } catch {
+      // The web host stopped or did not answer: its row stays, without devices.
+    }
+  }
+
+  const makeOtherCode = (h: OtherComputer, w: OtherWebHost) =>
+    run(`pair:${otherKey(h, w)}`, async () => {
+      const code = await request<PairCode>('remote:hostPairCode', { connectionKey: h.connectionKey, webHostId: w.id }, { timeoutMs: 15_000 });
+      otherPair = { ...code, key: otherKey(h, w) };
+    });
+
+  const revokeOther = (h: OtherComputer, w: OtherWebHost, d: Device) =>
+    run(`revoke:${otherKey(h, w)}:${d.id}`, async () => {
+      const r = await request<{ devices: Device[] }>('remote:hostRevoke', { connectionKey: h.connectionKey, webHostId: w.id, deviceId: d.id }, { timeoutMs: 15_000 });
+      otherDevices = { ...otherDevices, [otherKey(h, w)]: r.devices ?? [] };
     });
 
   const start = () =>
@@ -128,10 +192,13 @@
     const tick = setInterval(() => {
       now = Date.now();
       if (pair && Date.parse(pair.expiresAt) <= now) pair = null;
+      if (otherPair && Date.parse(otherPair.expiresAt) <= now) otherPair = null;
     }, 1000);
     // A device that pairs while this page is open shows up without a click.
     const poll = setInterval(() => {
-      if (!busy) void request<{ devices: Device[] }>('remote:devices').then((r) => (devices = r.devices ?? []), () => {});
+      if (busy) return;
+      void request<{ devices: Device[] }>('remote:devices').then((r) => (devices = r.devices ?? []), () => {});
+      for (const h of others) for (const w of h.webHosts) void loadOtherDevices(h, w);
     }, 5000);
     return () => {
       clearInterval(tick);
@@ -208,7 +275,7 @@
           <path d={qr.d} fill="#000" />
         </svg>
         <div>
-          <p class="ra-note">Works once, for {Math.floor(pairSecondsLeft / 60)}:{String(pairSecondsLeft % 60).padStart(2, '0')}.</p>
+          <p class="ra-note">Works once, for {mmss(pairSecondsLeft)}.</p>
           <p class="ra-note">No camera? Open this on the device:</p>
           <code class="ra-url" data-testid="remote-pair-url">{pair.url}</code>
         </div>
@@ -219,6 +286,57 @@
     {:else}
       <button class="sk-btn sk-btn-primary" disabled={busy !== null} onclick={makeCode} data-testid="remote-pair-code">Show a pairing code</button>
     {/if}
+  </SettingGroup>
+{/if}
+
+{#if others.length > 0}
+  <SettingGroup title="Web hosts on your other computers"
+    description="A web host running on a computer this window is connected to. Pair a phone with it here: scan its code, then allow the device in this window.">
+    {#each others as h (h.connectionKey)}
+      {#each h.webHosts as w (w.id)}
+        {@const key = otherKey(h, w)}
+        <div class="ra-other" data-testid="remote-other-host">
+          <div class="ra-device">
+            <strong>{hostLabelOf(h.connectionKey, h.hostLabel)}</strong>
+            <code data-testid="remote-other-origin">{w.origin}</code>
+          </div>
+          {#if otherPair?.key === key && otherQr}
+            <div class="ra-pair" data-testid="remote-other-pair">
+              <svg class="ra-qr" viewBox={otherQr.viewBox} role="img" aria-label="Pairing QR code for {hostLabelOf(h.connectionKey, h.hostLabel)}" shape-rendering="crispEdges">
+                <rect width="100%" height="100%" fill="#fff" />
+                <path d={otherQr.d} fill="#000" />
+              </svg>
+              <div>
+                <p class="ra-note">Works once, for {mmss(otherSecondsLeft)}. The device is then shown here to allow.</p>
+                <p class="ra-note">No camera? Open this on the device:</p>
+                <code class="ra-url" data-testid="remote-other-pair-url">{otherPair.url}</code>
+              </div>
+            </div>
+          {:else}
+            <button class="sk-btn sk-btn-primary" disabled={busy !== null} onclick={() => makeOtherCode(h, w)}
+              data-testid="remote-other-pair-code">Show a pairing code</button>
+          {/if}
+          {#if (otherDevices[key] ?? []).length > 0}
+            <ul class="ra-devices">
+              {#each otherDevices[key] as d (d.id)}
+                <li data-testid="remote-other-device">
+                  <div class="ra-device">
+                    <strong>{d.label}</strong>
+                    <code>{d.fingerprint}</code>
+                    {#if d.connected > 0}<span class="sk-badge">connected</span>{/if}
+                    <span class="ra-note">Paired {when(d.createdAt)} · last seen {when(d.lastSeenAt)}</span>
+                  </div>
+                  <button class="sk-btn sk-btn-danger" disabled={busy !== null} onclick={() => revokeOther(h, w, d)}
+                    data-testid="remote-other-revoke">Revoke</button>
+                </li>
+              {/each}
+            </ul>
+          {:else}
+            <p class="ra-note">No devices paired with it yet.</p>
+          {/if}
+        </div>
+      {/each}
+    {/each}
   </SettingGroup>
 {/if}
 
@@ -316,6 +434,13 @@
     font-size: 0.8em;
     overflow-wrap: anywhere;
     user-select: all;
+  }
+  .ra-other {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 8px 0 12px;
+    border-bottom: 1px solid var(--border);
   }
   .ra-scope {
     display: flex;

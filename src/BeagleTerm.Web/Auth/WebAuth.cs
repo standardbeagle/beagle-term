@@ -109,6 +109,7 @@ internal sealed class WebAuth : IDisposable
                 ? new { code = c.Code, expiresAt = c.ExpiresAt.ToString("o") }
                 : new { error = "too-many-codes" },
             "devices.connected" => new { connected = Hub.Connected },
+            "devices.list" => new { devices = ListDevices() },
             "device.rescope" when request.TryGetProperty("id", out var rid) && rid.ValueKind == JsonValueKind.String
                 && DeviceSessions.IsDeviceId(rid.GetString()) => new { rescoped = Rescope(rid.GetString()!) },
             "device.revoke" when request.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.String
@@ -117,6 +118,25 @@ internal sealed class WebAuth : IDisposable
             _ => new { error = "bad-request" },
         };
         return reply;
+    }
+
+    /// <summary>
+    /// The active devices as Settings lists them, for a window on another computer (<c>webhost.call devices.list</c>
+    /// through this computer's session server): no key, no push endpoint, no credential.
+    /// </summary>
+    private object[] ListDevices()
+    {
+        var connected = Hub.Connected;
+        return Store.ListWebDevices().Where(d => d.IsActive).Take(64).Select(d => (object)new
+        {
+            id = d.Id,
+            label = d.Label,
+            fingerprint = d.Fingerprint,
+            scopes = d.Scopes,
+            createdAt = d.CreatedAt.ToString("o"),
+            lastSeenAt = d.LastSeenAt.ToString("o"),
+            connected = connected.GetValueOrDefault(d.Id),
+        }).ToArray();
     }
 
     /// <summary>

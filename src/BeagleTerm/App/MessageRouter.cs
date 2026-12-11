@@ -249,7 +249,17 @@ public sealed class MessageRouter : IDisposable
         _secretBroker = new Secrets.SecretBroker(VaultBridgeAsync, _secretConsent);
         // The vault is lent to hosts by the window at the computer. The web host relays the user's other devices and
         // lends nothing: a host it attaches to for a phone learns no secret from it.
-        if (!_options.RemoteWindow) _smHandler.BridgeConnected = _secretBroker.OnBridgeConnected;
+        if (!_options.RemoteWindow)
+        {
+            _hostBridges = new RemoteAccess.HostBridges();
+            _smHandler.BridgeConnected = (bridge, config) =>
+            {
+                _secretBroker.OnBridgeConnected(bridge, config);
+                // A web host on another computer is paired through that computer's session server: Settings → Remote
+                // access asks it, and its new-device card arrives on this bridge (DESIGN.md, "Pairing from another computer").
+                if (_hostBridges.Add(config, bridge) is { } host) _webDevices?.WireHost(host);
+            };
+        }
         _processHandler = new ProcessHandler(_dispatcher.Sender, _services.LocalBridgeManager, _sessionTransportRegistry, transportResolver)
         {
             Window = _window,
@@ -427,10 +437,10 @@ public sealed class MessageRouter : IDisposable
 
             // Settings → Remote access and the new-device approval card are the desktop window's: the web
             // host's router (a remote window) never builds them, and its gate would refuse them anyway.
-            _options.RemoteWindow ? null : new RemoteAccessMessageHandler(_dispatcher.Sender, _services.SessionStore),
+            _options.RemoteWindow ? null : new RemoteAccessMessageHandler(_dispatcher.Sender, _services.SessionStore, hosts: _hostBridges),
             // The banner for a local socket held by a daemon the window will not use, and its "Stop it and start fresh".
             _options.RemoteWindow ? null : new LocalHolderHandler(_dispatcher.Sender, _services.LocalBridgeManager),
-            _webDevices = _options.RemoteWindow ? null : new WebDeviceMessageHandler(_dispatcher.Sender, VaultBridgeAsync) { Window = _window },
+            _webDevices = _options.RemoteWindow ? null : new WebDeviceMessageHandler(_dispatcher.Sender, VaultBridgeAsync, _hostBridges) { Window = _window },
 
             // The web host's attach-only view of the user's WSL/SSH hosts for paired devices (W3-contract.md §3.3).
             _remoteHosts = _options.RemoteHosts && _options.RemoteWindow
@@ -635,4 +645,6 @@ public sealed class MessageRouter : IDisposable
     private ProcessWatchHandler _processWatchHandler = null!;
     private WorkspaceMessageHandler _workspaceHandler = null!;
     private WebDeviceMessageHandler? _webDevices;
+    /// <summary>The session servers on other computers this window is attached to (the desktop window only).</summary>
+    private RemoteAccess.HostBridges? _hostBridges;
 }
