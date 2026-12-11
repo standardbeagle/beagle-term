@@ -66,6 +66,12 @@ const config = {
             position: 'left',
           },
           {
+            // The user guide (site/guide) is a separate Astro site deployed under this one (deploy-docs.yml).
+            href: 'https://dev.standardbeagle.com/beagle-term/guide/',
+            label: 'User guide',
+            position: 'left',
+          },
+          {
             href: 'https://github.com/standardbeagle/beagle-term',
             label: 'GitHub',
             position: 'right',

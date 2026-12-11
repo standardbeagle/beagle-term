@@ -9,18 +9,18 @@ A per-user install checks for updates 45 seconds after launch and every 6 hours 
 
 Applying an update stops the local session server, which ends local sessions. Remote hosts follow through the usual redeploy: the new payload hash triggers a replace question on the next connect.
 
-Dev builds and portable copies report updates as disabled.
+The portable copy updates in place the same way. Builds from source report updates as disabled.
 
 ## Verification
 
-The app reads a signed feed from `https://github.com/standardbeagle/beagle-term-releases/releases/latest/download/`. It requires https, fetches `releases.<channel>.json` and its `.sig`, and verifies an ECDSA P-256 / SHA-256 detached signature against a public key pinned in the app. Velopack then checks each package against the SHA-256 in the signed feed.
+The app lists the recent releases of [standardbeagle/beagle-term-releases](https://github.com/standardbeagle/beagle-term-releases), stable and beta, and reads the feed for its own channel, `releases.<channel>.json`, from each release that has one. It requires https, fetches each feed's `.sig` beside it, and verifies an ECDSA P-256 / SHA-256 detached signature against a public key pinned in the app. Velopack then checks each package against the SHA-256 in the signed feed.
 
 ## Not implemented
 
 - Delta packages: each update downloads a full package of about 190 MB.
 - Authenticode signing: SmartScreen warns on first install.
 - Self-update on macOS and Linux.
-- A persistent in-app channel preference. Use `BEAGLE_UPDATE_CHANNEL`.
+- A persistent in-app channel preference. An install follows the channel it was installed from (`win`, or `beta-win` for a beta Setup.exe); `BEAGLE_UPDATE_CHANNEL=beta-win` switches a stable install to betas.
 
 ## Publishing a release
 

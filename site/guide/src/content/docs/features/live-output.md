@@ -14,7 +14,7 @@ Interactions that exist today:
 - Expand a directory row in place and navigate by keyboard.
 - Run a row action on the item. Actions run on the session that produced the row and refuse to run if that session is gone; they are never rerouted to another host.
 - Watch a process list live, with CPU, working set, threads, and handles updating.
-- Drop files onto a listing to upload them. See [File transfer](/features/file-transfer/).
+- Drop files onto a listing to upload them. See [File transfer](../../features/file-transfer/).
 
 The table does not sort or filter yet. The demo below is a stand-in for the feel of an interactive table, built for this page with sample rows.
 

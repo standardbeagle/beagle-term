@@ -132,6 +132,96 @@ public class SignedFeedDownloaderTests
     }
 }
 
+/// <summary>
+/// The default source reads the releases repository through Velopack's GithubSource. GitHub's
+/// <c>releases/latest</c> skips prereleases, and every beta is published as one, so the old
+/// <c>latest/download/</c> base could never serve <c>releases.beta-win.json</c>.
+/// </summary>
+public class ReleasesRepoSourceTests
+{
+    private sealed class FakeGitHub : IFileDownloader
+    {
+        public Dictionary<string, byte[]> Files = new();
+        public List<string> Requested = new();
+        private byte[] Get(string url)
+        {
+            Requested.Add(url);
+            return Files.TryGetValue(url, out var b) ? b : throw new HttpRequestException("404 " + url);
+        }
+        public Task<byte[]> DownloadBytes(string url, IDictionary<string, string>? headers = null, double timeout = 30) => Task.FromResult(Get(url));
+        public Task<string> DownloadString(string url, IDictionary<string, string>? headers = null, double timeout = 30) => Task.FromResult(Encoding.UTF8.GetString(Get(url)));
+        public Task DownloadFile(string url, string targetFile, Action<int> progress, IDictionary<string, string>? headers = null,
+            double timeout = 30, CancellationToken cancelToken = default) { Requested.Add(url); return Task.CompletedTask; }
+    }
+
+    private const string Repo = "https://github.com/standardbeagle/beagle-term-releases";
+    private const string Dl = Repo + "/releases/download/";
+
+    private static string FeedJson(string version) =>
+        "{\"Assets\":[{\"PackageId\":\"BeagleTerm\",\"Version\":\"" + version + "\",\"Type\":\"Full\",\"FileName\":\"BeagleTerm-" + version +
+        "-full.nupkg\",\"SHA1\":\"00\",\"SHA256\":\"00\",\"Size\":1}]}";
+
+    private static string Release(string tag, bool pre, string published, string feedName) =>
+        "{\"name\":\"" + tag + "\",\"prerelease\":" + (pre ? "true" : "false") + ",\"published_at\":\"" + published + "\",\"assets\":[" +
+        "{\"name\":\"" + feedName + "\",\"browser_download_url\":\"" + Dl + tag + "/" + feedName + "\",\"url\":\"https://api.github.com/x/1\"}," +
+        "{\"name\":\"" + feedName + ".sig\",\"browser_download_url\":\"" + Dl + tag + "/" + feedName + ".sig\",\"url\":\"https://api.github.com/x/2\"}]}";
+
+    /// <summary>A repository with a stable v1.2.0 and a NEWER beta v1.3.0-beta.1, both signed.</summary>
+    private static (IUpdateSource source, FakeGitHub gh) Make(bool signBeta = true)
+    {
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var gh = new FakeGitHub();
+        void Put(string tag, string feedName, string version, bool sign)
+        {
+            var body = Encoding.UTF8.GetBytes(FeedJson(version));
+            gh.Files[Dl + tag + "/" + feedName] = body;
+            var sig = sign ? key.SignData(body, HashAlgorithmName.SHA256) : new byte[64];
+            gh.Files[Dl + tag + "/" + feedName + ".sig"] = Encoding.UTF8.GetBytes(Convert.ToBase64String(sig));
+        }
+        Put("v1.2.0", "releases.win.json", "1.2.0", sign: true);
+        Put("v1.3.0-beta.1", "releases.beta-win.json", "1.3.0-beta.1", sign: signBeta);
+        gh.Files["https://api.github.com/repos/standardbeagle/beagle-term-releases/releases?per_page=10&page=1"] = Encoding.UTF8.GetBytes(
+            "[" + Release("v1.3.0-beta.1", true, "2027-01-02T00:00:00Z", "releases.beta-win.json") + "," +
+                  Release("v1.2.0", false, "2027-01-01T00:00:00Z", "releases.win.json") + "]");
+        var signed = new SignedFeedDownloader(gh, new UpdateFeedVerifier(Convert.ToBase64String(key.ExportSubjectPublicKeyInfo())));
+        return (new GithubSource(Repo, accessToken: null, prerelease: true, signed), gh);
+    }
+
+    [Fact]
+    public async Task ABetaInstall_FindsTheBetaFeed_InAPrerelease()
+    {
+        var (source, gh) = Make();
+        var feed = await source.GetReleaseFeed(new Velopack.Logging.NullVelopackLogger(), null, "beta-win");
+        Assert.Equal("1.3.0-beta.1", Assert.Single(feed.Assets).Version.ToString());
+        Assert.Contains(Dl + "v1.3.0-beta.1/releases.beta-win.json.sig", gh.Requested);
+    }
+
+    [Fact]
+    public async Task AStableInstall_IgnoresTheNewerBeta()
+    {
+        var (source, _) = Make();
+        var feed = await source.GetReleaseFeed(new Velopack.Logging.NullVelopackLogger(), null, "win");
+        Assert.Equal("1.2.0", Assert.Single(feed.Assets).Version.ToString());
+    }
+
+    [Fact]
+    public async Task AFeedFoundThroughTheReleaseList_IsStillSignatureChecked()
+    {
+        var (source, _) = Make(signBeta: false);
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            source.GetReleaseFeed(new Velopack.Logging.NullVelopackLogger(), null, "beta-win"));
+    }
+
+    [Fact]
+    public void TheDefaultSourceIsTheReleasesRepository_WithPrereleases_AndAnOverrideIsAFixedDirectory()
+    {
+        var gh = Assert.IsType<GithubSource>(VelopackUpdateEngine.CreateSource(null));
+        Assert.True(gh.Prerelease);
+        Assert.Equal(new Uri(UpdateTrust.ReleasesRepoUrl), gh.RepoUri);
+        Assert.IsType<SimpleWebSource>(VelopackUpdateEngine.CreateSource("https://example.test/feed/"));
+    }
+}
+
 public class UpdateServiceTests
 {
     private sealed class FakeEngine : IUpdateEngine

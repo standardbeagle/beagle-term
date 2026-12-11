@@ -13,7 +13,7 @@ internal static class UpdateTrust
         "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEUUUA4znQlwrQMmWCyLWTV6a4EN+OVM8KNpPOVi7PewKqsFbrq6tUlBvK0RRi5tthlrPxfCyQpLNsvZWeU8qMZw==";
 
     /// <summary>Where releases are published. Public, so a client needs no credentials.</summary>
-    public const string DefaultFeedBase = "https://github.com/standardbeagle/beagle-term-releases/releases/latest/download/";
+    public const string ReleasesRepoUrl = "https://github.com/standardbeagle/beagle-term-releases";
 }
 
 /// <summary>

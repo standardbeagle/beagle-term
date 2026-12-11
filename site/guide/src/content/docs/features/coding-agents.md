@@ -19,7 +19,7 @@ All three share one chat window with permission prompts, and the same activity r
 
 ## What the daemon owns
 
-The chat runs in the session server, not in the window. A reload or disconnect detaches it; the agent keeps running and its output is buffered and replayed on reattach. After a daemon restart the chat reopens read-only with its transcript and a Resume button. See [Persistence](/features/persistence/).
+The chat runs in the session server, not in the window. A reload or disconnect detaches it; the agent keeps running and its output is buffered and replayed on reattach. After a daemon restart the chat reopens read-only with its transcript and a Resume button. See [Persistence](../../features/persistence/).
 
 A permission prompt on a docked terminal shows as `needs-input` in the dock, so you can answer it from another desktop.
 
@@ -31,4 +31,20 @@ A bare agent CLI started at a shell prompt is recognised too: the daemon looks f
 
 ## Scripting the app
 
-The app exposes a local JSON-RPC control socket (`BEAGLE_CONTROL_SOCKET`, with `BEAGLE_CONTROL_KEY`) that `beaglectl exec`, `beaglectl list`, and `beaglectl status` use. No MCP server ships with BeagleTerm.
+The app exposes a local JSON-RPC control socket (`BEAGLE_CONTROL_SOCKET`, with `BEAGLE_CONTROL_KEY`) that `beaglectl exec`, `beaglectl list`, and `beaglectl status` use.
+
+## The agent plugin
+
+The `beagleterm` plugin gives a coding agent the skills and the MCP server (`beaglectl mcp`) it needs to drive BeagleTerm: list and read terminals, split panes, message other agents, post notices and questions to you, and run long operations.
+
+- **Inside a BeagleTerm terminal** there is nothing to install. The session server names the plugin in each terminal's `CLAUDE_CODE_PLUGIN_DIRS`, so Claude Code loads it for that session only and writes no config. `BEAGLE_AGENT_PLUGIN=off` turns that off.
+- **In Claude Code anywhere else**, add this repository as a marketplace and install the plugin:
+
+  ```
+  /plugin marketplace add standardbeagle/beagle-term
+  /plugin install beagleterm@beagleterm
+  ```
+
+- **From the command line, on any host, offline:** `beaglectl plugin install` writes out the copy `beaglectl` carries (so it always matches that `beaglectl`) and registers it with Claude Code. `beaglectl agents setup --agent codex` (or `opencode`, `gemini`, `copilot`, `all`) registers the MCP server and skills with those CLIs instead; add `--dry-run` to preview. Both keep your existing config and save a backup first.
+
+The plugin talks to the session server through `beaglectl`, so it does something only on a machine where BeagleTerm's session server runs.

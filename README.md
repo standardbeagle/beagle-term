@@ -19,6 +19,7 @@ A Windows desktop terminal whose sessions live on a server process, not in the w
 
 - **Client platform:** Windows 11 x64 only. macOS and Linux build from source but are untested.
 - **Remote hosts:** Linux x64 only.
+- **Install:** `BeagleTerm-win-Setup.exe` or the portable zip from the latest release; see the [install guide](https://dev.standardbeagle.com/beagle-term/guide/install/) for both, the agent plugin and the phone web host.
 - **Releases:** the app updates itself from [standardbeagle/beagle-term-releases](https://github.com/standardbeagle/beagle-term-releases) using a signed feed. Installers are not code-signed with Authenticode yet, so Windows SmartScreen warns on first install.
 
 ## Build and run from source
@@ -38,7 +39,8 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the development workflow and the user
 
 `site/` holds two sites:
 
-- `site/guide/` (Astro Starlight): the user guide. `cd site/guide && npm install && npm run dev`.
+- `site/guide/` (Astro Starlight): the user guide, published at https://dev.standardbeagle.com/beagle-term/guide/.
+  `cd site/guide && npm install && npm run dev`.
 - `site/devdocs/` (Docusaurus): the developer docs, rendered from `docs/` and deployed to GitHub Pages by
   `.github/workflows/deploy-docs.yml`. `cd site/devdocs && npm install && npm start`.
 

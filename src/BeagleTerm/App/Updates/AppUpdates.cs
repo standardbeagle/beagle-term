@@ -5,7 +5,7 @@ namespace BeagleTerm.App.Updates;
 /// reload builds a new router, and must not restart the schedule or lose a downloaded update.
 /// <para>
 /// Environment: <c>BEAGLE_UPDATE=off</c> disables it; <c>BEAGLE_UPDATE_CHANNEL</c> picks a channel
-/// (e.g. <c>beta</c>); <c>BEAGLE_UPDATE_URL</c> overrides the feed base (https only, still signed).
+/// (e.g. <c>beta-win</c>, the channel a <c>vX.Y.Z-beta.N</c> tag publishes to); <c>BEAGLE_UPDATE_URL</c> overrides the feed base (https only, still signed).
 /// </para>
 /// </summary>
 internal static class AppUpdates
@@ -18,8 +18,8 @@ internal static class AppUpdates
     {
         var enabled = !string.Equals(Environment.GetEnvironmentVariable("BEAGLE_UPDATE"), "off", StringComparison.OrdinalIgnoreCase);
         var feed = Environment.GetEnvironmentVariable("BEAGLE_UPDATE_URL");
-        if (string.IsNullOrWhiteSpace(feed)) feed = UpdateTrust.DefaultFeedBase;
-        if (!feed.EndsWith('/')) feed += "/";
+        if (string.IsNullOrWhiteSpace(feed)) feed = null;   // the releases repository (VelopackUpdateEngine.CreateSource)
+        else if (!feed.EndsWith('/')) feed += "/";
         var channel = Environment.GetEnvironmentVariable("BEAGLE_UPDATE_CHANNEL");
 
         // The web host add-on runs out of the install directory too. The updater would end it and nothing would

@@ -9,7 +9,8 @@ internal sealed record UpdateOffer(string Version, string? Notes, long SizeBytes
 /// </summary>
 internal interface IUpdateEngine
 {
-    /// <summary>False for a dev build or a portable copy: there is nothing to update in place.</summary>
+    /// <summary>False for a dev build: there is nothing to update in place. A Velopack portable copy is installed in this
+    /// sense (it carries Update.exe and its version) and updates in place like a Setup install.</summary>
     bool IsInstalled { get; }
     string CurrentVersion { get; }
     Task<UpdateOffer?> CheckAsync(CancellationToken ct);
