@@ -205,15 +205,17 @@ class MessageBridge {
     const isPhotino = 'external' in window && typeof (window as any).external?.sendMessage === 'function';
 
     if (isPhotino) {
-      // Photino-specific message handler
-      (window as any).external.receiveMessage = (message: string) => {
-        this.handleIncomingMessage(message);
-      };
-      // WebView2 (Windows) dispatches messages via chrome.webview, not window.external
+      const deliver = (message: string) => this.handleIncomingMessage(message);
       if ((window as any).chrome?.webview) {
-        (window as any).chrome.webview.addEventListener('message', (event: any) => {
-          this.handleIncomingMessage(event.data);
-        });
+        // WebView2 (Windows): listen on chrome.webview directly. Photino's receiveMessage there adds
+        // this same listener, so calling it as well would deliver every message twice.
+        (window as any).chrome.webview.addEventListener('message', (event: any) => deliver(event.data));
+      } else {
+        // WebKit (Linux, macOS): Photino's `window.external.receiveMessage(callback)` REGISTERS a
+        // callback, which its native side calls for every message it sends. This used to ASSIGN a
+        // handler over it, which registers nothing, so on Linux and macOS the page sent requests
+        // and never heard a reply: no session, no output, a window that never got past restore.
+        (window as any).external.receiveMessage(deliver);
       }
       // Photino is immediately "connected" — handshake now. The native bridge has no
       // reconnect lifecycle, so this is a one-shot transition to connected.
