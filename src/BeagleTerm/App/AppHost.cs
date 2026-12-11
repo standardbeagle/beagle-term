@@ -28,6 +28,12 @@ public sealed class AppHost : IDisposable
             .SetSize(1200, 800)
             .SetDevToolsEnabled(true)
             .Center();
+        // SetSize does not turn off Photino's UseOsDefaultSize (true by default), and the native side
+        // then ignores the size: GTK sizes the window to its content (about 200x200 px), so the page
+        // fell back to its narrow layout with no terminal and never opened a session; macOS used
+        // 800x600. Windows keeps the OS default size it has always had.
+        if (!OperatingSystem.IsWindows())
+            _window.SetUseOsDefaultSize(false);
 
         // The window icon is separate from the exe icon: <ApplicationIcon> covers Explorer,
         // the taskbar and Alt+Tab, but Photino draws its own title bar and needs the file.
@@ -149,9 +155,13 @@ public sealed class AppHost : IDisposable
         // Reachable from outside the window: the in-app menu, the tray icon, the Jump List, and a
         // second `BeagleTerm.exe --exit` / `--close-all`. All four funnel into RequestCommand.
         _router.RegisterAppHandlers(RequestCommand, PickPathsAsync);
-        _control = new AppControl.Listener(RequestCommand);
         if (OperatingSystem.IsWindows())
         {
+            // Named events exist only on Windows: .NET throws PlatformNotSupportedException for a named
+            // EventWaitHandle anywhere else, and that killed the app at startup on Linux and macOS. The
+            // senders (tray, Jump List, `--exit` / `--close-all`) are Windows-only too; the in-app menu
+            // reaches RequestCommand without it.
+            _control = new AppControl.Listener(RequestCommand);
             _tray = new TrayIcon("BeagleTerm", ShowWindow, RequestCommand);
             _ = Task.Run(WindowsShell.PublishJumpList);
         }
