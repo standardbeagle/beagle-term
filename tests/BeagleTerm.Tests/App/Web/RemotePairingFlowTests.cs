@@ -153,7 +153,7 @@ public sealed class RemotePairingFlowTests : IAsyncLifetime
         await _host.StartAsync(cts.Token);
         _http.BaseAddress = new Uri(Origin);
         _http.Timeout = TestTimeouts.Hang;
-        _registration = new WebHostRegistration(auth.HandleControlAsync, () => WebHostRegistration.OriginFor([TailnetName], _host.Port));
+        _registration = new WebHostRegistration(auth.HandleWindowCallAsync, () => WebHostRegistration.OriginFor([TailnetName], _host.Port));
         await _registration.OnConnectedAsync(_webHostLink, cts.Token);
 
         // The user's window on another computer, attached to that session server over SSH.
@@ -240,7 +240,28 @@ public sealed class RemotePairingFlowTests : IAsyncLifetime
 
         // Settings lists it, and Revoke cuts it off on the server's web host.
         var devices = await AskAsync("remote:hostDevices", new { connectionKey = "me@server:22", webHostId });
-        Assert.Equal(deviceId, Assert.Single(devices.GetProperty("devices").EnumerateArray()).GetProperty("id").GetString());
+        var listed1 = Assert.Single(devices.GetProperty("devices").EnumerateArray());
+        Assert.Equal(deviceId, listed1.GetProperty("id").GetString());
+        Assert.DoesNotContain("agents", listed1.GetProperty("scopes").EnumerateArray().Select(x => x.GetString()));
+
+        // Start agents, granted from the window: the server's web host writes it to its own device row, and the
+        // list the window gets back says so. Turned off again the same way.
+        var granted = await AskAsync("remote:hostSetScope", new { connectionKey = "me@server:22", webHostId, deviceId, scope = "agents", enabled = true });
+        Assert.Contains("agents", Assert.Single(granted.GetProperty("devices").EnumerateArray()).GetProperty("scopes").EnumerateArray().Select(x => x.GetString()));
+        Assert.Contains("agents", _serverStore.GetWebDevice(deviceId!)!.Scopes);
+        Assert.Contains("observe", _serverStore.GetWebDevice(deviceId!)!.Scopes);
+        var withdrawn = await AskAsync("remote:hostSetScope", new { connectionKey = "me@server:22", webHostId, deviceId, scope = "agents", enabled = false });
+        Assert.DoesNotContain("agents", Assert.Single(withdrawn.GetProperty("devices").EnumerateArray()).GetProperty("scopes").EnumerateArray().Select(x => x.GetString()));
+        Assert.DoesNotContain("agents", _serverStore.GetWebDevice(deviceId!)!.Scopes);
+        await AskAsync("remote:hostSetScope", new { connectionKey = "me@server:22", webHostId, deviceId, scope = "agents", enabled = true });
+
+        // Nothing but the three checkboxes is settable, and web.sock — which any of the user's processes on the
+        // server reaches, an agent's included — cannot widen a device at all.
+        var refused = await AskAsync("remote:hostSetScope", new { connectionKey = "me@server:22", webHostId, deviceId, scope = "observe", enabled = false });
+        Assert.True(refused.TryGetProperty("error", out _));
+        var viaWebSock = await _host.Auth.HandleControlAsync(JsonSerializer.SerializeToElement(new { method = "device.setScope", id = deviceId, scope = "terminal", enabled = true }));
+        Assert.Equal("bad-request", JsonSerializer.SerializeToElement(viaWebSock).GetProperty("error").GetString());
+        Assert.DoesNotContain("terminal", _serverStore.GetWebDevice(deviceId!)!.Scopes);
         var after = await AskAsync("remote:hostRevoke", new { connectionKey = "me@server:22", webHostId, deviceId });
         Assert.Empty(after.GetProperty("devices").EnumerateArray());
         Assert.False(_serverStore.GetWebDevice(deviceId!)!.IsActive);

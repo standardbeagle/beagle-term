@@ -98,5 +98,15 @@ test('the window lists a web host on the WSL computer, shows its code, and answe
   await expect(card).toHaveCount(0);
   expect(await heard('outcome')).toBe('allowed');
 
+  // The allowed phone is listed under that web host, with the same checkboxes as this computer's devices, and Start
+  // agents is granted from here (Settings re-reads every 5s): the WSL computer's web host is told to set it.
+  const phone = row.getByTestId('remote-other-device').filter({ hasText: 'E2E phone' });
+  await expect(phone).toBeVisible({ timeout: 30_000 });
+  const agents = phone.getByTestId('remote-other-start-agents');
+  await expect(agents).not.toBeChecked();
+  await agents.check();
+  expect(await heard('scope agents')).toBe('true');
+  await expect(phone.getByTestId('remote-other-start-agents')).toBeChecked();
+
   await desktop.getByRole('button', { name: 'Close settings' }).click();
 });

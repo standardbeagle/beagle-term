@@ -6,8 +6,9 @@
 #   - registers its origin (webhost.register);
 #   - answers the window's webhost.request for a pairing code with a fixed one, then asks the user about a device
 #     (webdevice.ask), exactly as the web host does when a phone posts that code.
-# It prints one line per step on stdout — "registered <id>", "code <code>", "asked", "outcome <allowed|denied|...>" —
-# and exits after the outcome. Nothing here can answer the card: only the user's window can.
+# It prints one line per step on stdout — "registered <id>", "code <code>", "asked", "outcome <allowed|denied|...>",
+# then "scope <scope> <true|false>" for each scope the window sets on the allowed device — and runs until -Seconds
+# pass or its connection closes (the spec kills it). Nothing here can answer the card: only the user's window can.
 param(
     [string]$Instance = 'e2e',
     [Parameter(Mandatory)] [string]$Origin,
@@ -50,6 +51,8 @@ Send 2 'webhost.register' @{ window = $true; remote = $true; origin = $Origin }
 $alphabet = '0123456789abcdefghjkmnpqrstvwxyz'
 $code = -join (1..26 | ForEach-Object { $alphabet[(Get-Random -Maximum 32)] })
 $asked = $false
+# The one device this web host has paired, once the window allowed it (device.setScope changes its scopes).
+$script:device = $null
 $deadline = (Get-Date).AddSeconds($Seconds)
 while ((Get-Date) -lt $deadline) {
     $read = $reader.ReadLineAsync()
@@ -66,7 +69,14 @@ while ((Get-Date) -lt $deadline) {
         $op = $m.params.op
         $result = switch ($op) {
             'code.create' { @{ code = $code; expiresAt = (Get-Date).ToUniversalTime().AddMinutes(5).ToString('o') } }
-            'devices.list' { @{ devices = @() } }
+            'devices.list' { @{ devices = @($script:device) } }
+            'device.setScope' {
+                $scopes = @($script:device.scopes | Where-Object { $_ -ne $m.params.scope })
+                if ($m.params.enabled) { $scopes += $m.params.scope }
+                $script:device.scopes = $scopes
+                Say "scope $($m.params.scope) $($m.params.enabled.ToString().ToLowerInvariant())"
+                @{ devices = @($script:device) }
+            }
             default { @{ error = 'bad-request' } }
         }
         $script:nextId++
@@ -82,8 +92,13 @@ while ((Get-Date) -lt $deadline) {
     }
     elseif ($m.id -eq 3) {
         Say "outcome $($m.result.outcome)"
-        exit 0
+        if ($m.result.outcome -eq 'allowed') {
+            $now = (Get-Date).ToUniversalTime().ToString('o')
+            $script:device = [ordered]@{ id = 'd_e2ephone'; label = $Label; fingerprint = $Fingerprint; scopes = @('observe', 'respond');
+                createdAt = $now; lastSeenAt = $now; connected = 1 }
+        }
+        else { exit 0 }
     }
 }
 Say 'timeout'
-exit 3
+exit 0

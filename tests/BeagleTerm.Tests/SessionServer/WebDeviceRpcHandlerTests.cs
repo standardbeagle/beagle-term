@@ -302,6 +302,45 @@ public sealed class WebDeviceRpcHandlerTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task AScopeChange_NamesADevice_OneOfTheThreeCheckboxes_AndOnOrOff()
+    {
+        var (handler, _) = Rig();
+        var id = await RegisterAsync(handler);
+        // Observe and respond are every device's; anything else is not a checkbox. A scope with no on/off, or a
+        // device that is not a device id, is refused before the web host is asked.
+        foreach (var bad in new object[]
+        {
+            new { window = true, id, op = "device.setScope", deviceId = "d_abc", scope = "observe", enabled = true },
+            new { window = true, id, op = "device.setScope", deviceId = "d_abc", scope = "admin", enabled = true },
+            new { window = true, id, op = "device.setScope", deviceId = "d_abc", scope = "agents" },
+            new { window = true, id, op = "device.setScope", deviceId = "d_abc", scope = "agents", enabled = "yes" },
+            new { window = true, id, op = "device.setScope", deviceId = "../x", scope = "agents", enabled = true },
+        })
+        {
+            await Send(handler, _window, WebDeviceRpcHandler.HostCall, bad);
+            Assert.Equal("bad-request", Reason(Last(_window)));
+        }
+        Assert.Empty(_webHost.Lines().Where(l => l.TryGetProperty("method", out var m) && m.GetString() == WebDeviceRpcHandler.HostRequest));
+
+        // Only the user's local window sets one: a phone (a remote window) and the web host itself are refused.
+        foreach (var peer in new[] { _phone, _webHost })
+        {
+            await Send(handler, peer, WebDeviceRpcHandler.HostCall,
+                new { window = true, remote = true, id, op = "device.setScope", deviceId = "d_abc", scope = "agents", enabled = true });
+            Assert.NotEqual(JsonValueKind.Undefined, Last(peer).GetProperty("error").ValueKind);
+        }
+
+        var call = Send(handler, _window, WebDeviceRpcHandler.HostCall,
+            new { window = true, id, op = "device.setScope", deviceId = "d_abc", scope = "agents", enabled = true });
+        var asked = await AnswerNextRequestAsync(handler, _webHost, new { devices = Array.Empty<object>() });
+        await call.WaitAsync(Bound);
+        Assert.Equal("device.setScope", asked.GetProperty("op").GetString());
+        Assert.Equal("d_abc", asked.GetProperty("deviceId").GetString());
+        Assert.Equal("agents", asked.GetProperty("scope").GetString());
+        Assert.True(asked.GetProperty("enabled").GetBoolean());
+    }
+
+    [Fact]
     public async Task OnlyTheWebHostACallWasHandedTo_AnswersIt()
     {
         var (handler, time) = Rig();

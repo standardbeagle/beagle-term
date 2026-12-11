@@ -23,7 +23,9 @@ namespace BeagleTerm.App.Handlers;
 /// <c>remote:hostWebHosts</c> → <c>{hosts: [{connectionKey, hostLabel, webHosts: [{id, origin}]}]}</c>;
 /// <c>remote:hostPairCode {connectionKey, webHostId}</c> → <c>{code, url, expiresAt}</c>;
 /// <c>remote:hostDevices {connectionKey, webHostId}</c> and
-/// <c>remote:hostRevoke {connectionKey, webHostId, deviceId}</c> → <c>{devices}</c>.
+/// <c>remote:hostRevoke {connectionKey, webHostId, deviceId}</c> and
+/// <c>remote:hostSetScope {connectionKey, webHostId, deviceId, scope, enabled}</c> (Full terminal, Start agents,
+/// Approve — the same checkboxes as this computer's devices) → <c>{devices}</c>.
 /// Approving the phone is the same card as here, raised by that host's session server
 /// (<see cref="WebDeviceMessageHandler"/>).
 /// </para>
@@ -62,6 +64,7 @@ internal sealed class RemoteAccessMessageHandler : IMessageHandler
         register("remote:hostPairCode", p => Guard("remote:hostPairCode", p, HostPairCodeAsync));
         register("remote:hostDevices", p => Guard("remote:hostDevices", p, HostDevicesAsync));
         register("remote:hostRevoke", p => Guard("remote:hostRevoke", p, HostRevokeAsync));
+        register("remote:hostSetScope", p => Guard("remote:hostSetScope", p, HostSetScopeAsync));
     }
 
     private async Task Guard(string method, JsonElement payload, Func<string, RequestIds, JsonElement, Task> body)
@@ -362,13 +365,48 @@ internal sealed class RemoteAccessMessageHandler : IMessageHandler
         _sender.Reply(method, ids, new Dictionary<string, object?> { ["devices"] = RemoteDevices(reply.Result) });
     }
 
+    /// <summary>The scopes <c>remote:hostSetScope</c> turns on or off: the three this computer's devices have checkboxes for.</summary>
+    private static readonly string[] HostSettableScopes = [FullTerminalScope, StartAgentsScope, ApproveScope];
+
+    /// <summary>
+    /// <c>remote:hostSetScope {connectionKey, webHostId, deviceId, scope, enabled}</c>: that web host turns one of
+    /// Full terminal, Start agents or Approve on or off for a device paired with it, and gives the device's open
+    /// sockets the new scopes at once; the reply is its device list afterwards. Only a local window reaches it there.
+    /// </summary>
+    private async Task HostSetScopeAsync(string method, RequestIds ids, JsonElement payload)
+    {
+        var deviceId = Str(payload, "deviceId");
+        var scope = Str(payload, "scope");
+        var enabled = payload.TryGetProperty("enabled", out var e) ? e.ValueKind switch
+        {
+            JsonValueKind.True => true,
+            JsonValueKind.False => false,
+            _ => (bool?)null,
+        } : null;
+        if (deviceId is not { Length: > 0 and <= 64 } || scope is null || !HostSettableScopes.Contains(scope) || enabled is null)
+        {
+            _sender.ReplyError(method, ids, "Which device, and which setting?");
+            return;
+        }
+        if (await CallAsync(method, ids, payload, "device.setScope", deviceId,
+                new Dictionary<string, object?> { ["scope"] = scope, ["enabled"] = enabled }) is not { } reply) return;
+        if (reply.Result.TryGetProperty("devices", out var list) && list.ValueKind == JsonValueKind.Array)
+        {
+            DiagnosticLog.Log($"[RemoteAccess] {scope} {(enabled.Value ? "on" : "off")} for {deviceId} on a web host on {Str(payload, "connectionKey")}");
+            _sender.Reply(method, ids, new Dictionary<string, object?> { ["devices"] = RemoteDevices(reply.Result) });
+            return;
+        }
+        _sender.ReplyError(method, ids, "That device is not paired with that web host any more.");
+    }
+
     private sealed record HostCallReply(string Origin, JsonElement Result);
 
     /// <summary>
     /// One <c>webhost.call</c> to the web host <c>webHostId</c> registered on the host <c>connectionKey</c>, as this
     /// (local) window. Replies the error itself and returns null when it did not get an answer.
     /// </summary>
-    private async Task<HostCallReply?> CallAsync(string method, RequestIds ids, JsonElement payload, string op, string? deviceId = null)
+    private async Task<HostCallReply?> CallAsync(string method, RequestIds ids, JsonElement payload, string op, string? deviceId = null,
+        IReadOnlyDictionary<string, object?>? extra = null)
     {
         var connectionKey = Str(payload, "connectionKey");
         var webHostId = Str(payload, "webHostId");
@@ -384,6 +422,7 @@ internal sealed class RemoteAccessMessageHandler : IMessageHandler
         }
         var args = WindowDeclaration.Local.Into(new Dictionary<string, object?> { ["id"] = webHostId, ["op"] = op });
         if (deviceId is not null) args["deviceId"] = deviceId;
+        if (extra is not null) foreach (var (k, v) in extra) args[k] = v;
         var response = await host.Bridge.SendRequestAsync("webhost.call", args, CancellationToken.None);
         if (response.Error is { } error)
         {

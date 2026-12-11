@@ -507,6 +507,7 @@ registered with:
 | `remote:hostPairCode` `{ connectionKey, webHostId }` | `{ code, url, expiresAt }` | as `remote:pairCode`, from that web host |
 | `remote:hostDevices` `{ connectionKey, webHostId }` | `{ devices: [{ id, label, fingerprint, scopes, createdAt, lastSeenAt, connected }] }` | |
 | `remote:hostRevoke` `{ connectionKey, webHostId, deviceId }` | the `remote:hostDevices` payload | revoked by that web host, its sockets closed at once |
+| `remote:hostSetScope` `{ connectionKey, webHostId, deviceId, scope, enabled }` | the `remote:hostDevices` payload | `scope` is `terminal` (Full terminal), `agents` (Start agents) or `approve`; written by that web host, the device's open sockets rescoped at once. Not on web.sock |
 
 `webdevice:pending` / `webdevice:changed` requests also carry `connectionKey` and `hostLabel` (null for this
 computer), and `webdevice:answer` takes the request's `connectionKey`.

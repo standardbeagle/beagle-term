@@ -139,6 +139,17 @@
       otherDevices = { ...otherDevices, [otherKey(h, w)]: r.devices ?? [] };
     });
 
+  /** Full terminal, Start agents or Approve for a device paired with a web host on another computer. */
+  const setOtherScope = (h: OtherComputer, w: OtherWebHost, d: Device, scope: 'terminal' | 'agents' | 'approve', enabled: boolean) =>
+    run(`scope:${otherKey(h, w)}:${d.id}`, async () => {
+      const r = await request<{ devices: Device[] }>(
+        'remote:hostSetScope',
+        { connectionKey: h.connectionKey, webHostId: w.id, deviceId: d.id, scope, enabled },
+        { timeoutMs: 15_000 }
+      );
+      otherDevices = { ...otherDevices, [otherKey(h, w)]: r.devices ?? [] };
+    });
+
   const start = () =>
     run('start', async () => {
       status = await request<Status>('remote:start', {}, { timeoutMs: 30_000 });
@@ -325,6 +336,21 @@
                     <code>{d.fingerprint}</code>
                     {#if d.connected > 0}<span class="sk-badge">connected</span>{/if}
                     <span class="ra-note">Paired {when(d.createdAt)} · last seen {when(d.lastSeenAt)}</span>
+                    <label class="ra-scope">
+                      <input type="checkbox" checked={d.scopes?.includes('terminal') ?? false} disabled={busy !== null}
+                        onchange={(e) => setOtherScope(h, w, d, 'terminal', e.currentTarget.checked)} data-testid="remote-other-full-terminal" />
+                      Full terminal: also type into plain shells
+                    </label>
+                    <label class="ra-scope">
+                      <input type="checkbox" checked={d.scopes?.includes('agents') ?? false} disabled={busy !== null}
+                        onchange={(e) => setOtherScope(h, w, d, 'agents', e.currentTarget.checked)} data-testid="remote-other-start-agents" />
+                      Start agents: start or queue claude or agy in a project, through its host’s backlog
+                    </label>
+                    <label class="ra-scope">
+                      <input type="checkbox" checked={d.scopes?.includes('approve') ?? false} disabled={busy !== null}
+                        onchange={(e) => setOtherScope(h, w, d, 'approve', e.currentTarget.checked)} data-testid="remote-other-approve" />
+                      Approve: answer “allow another client” cards from the phone, with Face ID or a fingerprint each time
+                    </label>
                   </div>
                   <button class="sk-btn sk-btn-danger" disabled={busy !== null} onclick={() => revokeOther(h, w, d)}
                     data-testid="remote-other-revoke">Revoke</button>

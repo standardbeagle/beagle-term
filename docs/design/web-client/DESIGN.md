@@ -194,17 +194,25 @@ could not pair with it. User decision (2026-12-10): **the window pairs it remote
   (`webhost.register`, the first `--allow-host` over https, else `http://127.0.0.1:<port>`). A registration goes with
   its connection; a lost home is retried with backoff and registered again.
 - **The window asks through the daemon.** `webhost.list` and `webhost.call {id, op}` are for a LOCAL window only.
-  `op` is one of `code.create`, `devices.list`, `device.revoke`; the daemon hands it to the web host as a
-  `webhost.request {requestId, op}` notification and returns its `webhost.reply` (10 s, 8 at once, 64 KiB, only from
-  the web host it was handed to). Settings → Remote access lists every attached computer's web hosts
-  (`remote:hostWebHosts`), shows a code and QR for one (`remote:hostPairCode`: the URL is built in the window from the
-  registered origin, checked on both sides, and a code of the right shape), and lists and revokes its devices.
+  `op` is one of `code.create`, `devices.list`, `device.revoke`, `device.setScope`; the daemon hands it to the web host
+  as a `webhost.request {requestId, op, deviceId?, scope?, enabled?}` notification and returns its `webhost.reply`
+  (10 s, 8 at once, 64 KiB, only from the web host it was handed to). Settings → Remote access lists every attached
+  computer's web hosts (`remote:hostWebHosts`), shows a code and QR for one (`remote:hostPairCode`: the URL is built in
+  the window from the registered origin, checked on both sides, and a code of the right shape), and lists and revokes
+  its devices.
+- **Scopes from the window too.** A device paired through another computer's web host gets the same three checkboxes as
+  this computer's (Full terminal, Start agents, Approve: `remote:hostSetScope` → `webhost.call device.setScope
+  {deviceId, scope, enabled}`). That web host writes its own device row and gives the device's open sockets the new
+  scopes at once. Only those three scopes are settable (checked in the window, the daemon and the web host), and
+  `device.setScope` is not on web.sock: the web host takes it only as the window's relayed call
+  (`WebAuth.HandleWindowCallAsync`), because web.sock is reachable by every process of the user's on that computer,
+  agents included. Added 2026-12-11 so a phone paired with a server's web host can start agents.
 - **Approval does not move.** The card is raised by that computer's session server and is shown to the windows
   attached to it as local windows: the desktop window is one on every host it connects to. `WebDeviceMessageHandler`
   listens on every attached host's bridge (`HostBridges`, fed by `SmHandler.BridgeConnected`), tags each card with
   its host, and sends the answer back to that host. `webdevice.answer` still needs a local window; nothing new answers it.
 - **Threat model, unchanged.** An agent on that server reaches the daemon with its terminal's token, so it is never a
-  window: it cannot list web hosts, get a code, or answer the card. A paired phone reaches it only as the web host's
+  window: it cannot list web hosts, get a code, change a device's scopes, or answer the card. A paired phone reaches it only as the web host's
   remote window. Minting a code is not approving: the phone that uses it is still shown on the card with its
   fingerprint. The limit is the one AGENTS.md states for every window claim: a same-uid process that reads the socket
   key and connects without a token can claim to be a window, here as on a desktop computer.

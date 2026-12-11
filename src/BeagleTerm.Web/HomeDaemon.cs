@@ -231,7 +231,7 @@ internal sealed class WebHostRegistration(Func<JsonElement, Task<object>> contro
 {
     private readonly EventSubscriptionTracker _tracker = new();
 
-    private static readonly string[] Ops = ["code.create", "devices.list", "device.revoke"];
+    private static readonly string[] Ops = ["code.create", "devices.list", "device.revoke", "device.setScope"];
 
     /// <summary>
     /// Subscribes to the bridge's <c>webhost.request</c> notifications and registers. The subscription goes with the
@@ -277,6 +277,9 @@ internal sealed class WebHostRegistration(Func<JsonElement, Task<object>> contro
             {
                 var request = new Dictionary<string, object?> { ["method"] = op };
                 if (p.TryGetProperty("deviceId", out var d) && d.ValueKind == JsonValueKind.String) request["id"] = d.GetString();
+                if (p.TryGetProperty("scope", out var sc) && sc.ValueKind == JsonValueKind.String) request["scope"] = sc.GetString();
+                if (p.TryGetProperty("enabled", out var en) && en.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                    request["enabled"] = en.ValueKind == JsonValueKind.True;
                 result = await control(JsonSerializer.SerializeToElement(request)).ConfigureAwait(false);
             }
         }

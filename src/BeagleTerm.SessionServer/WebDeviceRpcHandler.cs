@@ -29,9 +29,10 @@ namespace BeagleTerm.SessionServer;
 /// <item><c>webhost.register {window: true, remote: true, origin}</c> — a REMOTE window (the web host) says it serves
 /// at <c>origin</c> (<c>https://name[:port]</c>, or <c>http://127.0.0.1:port</c>) → <c>{id}</c>. Gone with its connection.</item>
 /// <item><c>webhost.list {window: true}</c> — the registered web hosts, for a local window only.</item>
-/// <item><c>webhost.call {window: true, id, op, deviceId?}</c> — a local window asks web host <c>id</c> for one of
-/// <see cref="CallOps"/>: a pairing code, its paired devices, or to revoke one. The daemon hands it to the web host as a
-/// <c>webhost.request {requestId, op, deviceId?}</c> notification and replies with the web host's
+/// <item><c>webhost.call {window: true, id, op, deviceId?, scope?, enabled?}</c> — a local window asks web host <c>id</c>
+/// for one of <see cref="CallOps"/>: a pairing code, its paired devices, to revoke one, or to turn one of
+/// <see cref="SettableScopes"/> on or off for one. The daemon hands it to the web host as a
+/// <c>webhost.request {requestId, op, deviceId?, scope?, enabled?}</c> notification and replies with the web host's
 /// <c>webhost.reply {requestId, result}</c>: <c>{origin, result}</c>. Nothing else is ever relayed.</item>
 /// </list>
 /// <para>
@@ -64,7 +65,14 @@ internal sealed class WebDeviceRpcHandler : RpcHandlerBase
     internal const string HostPairingFeature = "webhost.pairing";
 
     /// <summary>What a window may ask a web host through this daemon, and nothing else.</summary>
-    internal static readonly string[] CallOps = ["code.create", "devices.list", "device.revoke"];
+    internal static readonly string[] CallOps = ["code.create", "devices.list", "device.revoke", "device.setScope"];
+
+    /// <summary>
+    /// The scopes the window may turn on or off for a device paired with a web host on another computer — the same
+    /// three checkboxes Settings shows for this computer's devices (Full terminal, Start agents, Approve). Observe and
+    /// respond are every paired device's; nothing else is ever set through here.
+    /// </summary>
+    internal static readonly string[] SettableScopes = ["terminal", "agents", "approve"];
     internal const int MaxWebHosts = 4;
     internal const int MaxCalls = 8;
     internal const int MaxReplyChars = 64 * 1024;
@@ -277,8 +285,12 @@ internal sealed class WebDeviceRpcHandler : RpcHandlerBase
         var id = request.GetStringParam("id");
         var op = request.GetStringParam("op");
         var deviceId = request.GetStringParam("deviceId");
+        var scope = request.GetStringParam("scope");
+        var enabled = request.GetParam("enabled") is { ValueKind: JsonValueKind.True or JsonValueKind.False } en
+            ? en.ValueKind == JsonValueKind.True : (bool?)null;
         if (op is null || !CallOps.Contains(op, StringComparer.Ordinal)
-            || (op == "device.revoke" && !IsDeviceId(deviceId)))
+            || (op is "device.revoke" or "device.setScope" && !IsDeviceId(deviceId))
+            || (op == "device.setScope" && (scope is null || !SettableScopes.Contains(scope, StringComparer.Ordinal) || enabled is null)))
         {
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "Not something a web host is asked",
                 new { reason = "bad-request" }, ct);
@@ -305,7 +317,12 @@ internal sealed class WebDeviceRpcHandler : RpcHandlerBase
         try
         {
             var args = new Dictionary<string, object?> { ["requestId"] = requestId, ["op"] = op };
-            if (op == "device.revoke") args["deviceId"] = deviceId;
+            if (op is "device.revoke" or "device.setScope") args["deviceId"] = deviceId;
+            if (op == "device.setScope")
+            {
+                args["scope"] = scope;
+                args["enabled"] = enabled;
+            }
             await hostClient.WriteLineAsync(JsonRpcProtocol.SerializeNotification(HostRequest, args), ct).ConfigureAwait(false);
             try { result = await call.Done.Task.WaitAsync(CallTimeout, _time, ct).ConfigureAwait(false); }
             catch (TimeoutException) { result = null; }
