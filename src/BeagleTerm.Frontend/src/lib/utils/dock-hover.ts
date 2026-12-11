@@ -73,7 +73,7 @@ export function stateLine(state: ActivityState, since: number | undefined, now: 
 
 const HOST_KIND: Partial<Record<SourceKind, string>> = { wsl: 'WSL', ssh: 'SSH', workspace: 'SSH', docker: 'Docker' };
 
-/** "This PC", "WSL · Ubuntu-24.04", "SSH · buildhost3"; a name that says its kind is kept as it is ("beagle-ab (WSL Ubuntu)"). */
+/** "This PC", "WSL · Ubuntu-24.04", "SSH · buildhost3"; a name that says its kind is kept as it is ("basebox (WSL Ubuntu)"). */
 export function hostLine(kind: SourceKind, label: string): string {
   const k = HOST_KIND[kind];
   if (!k) return label;

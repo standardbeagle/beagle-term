@@ -17,11 +17,11 @@ const LOCAL_CONNECTION_KEY = 'local';
  *
  * 1. The user's own name for it (`hostNames.rename`, persisted).
  * 2. The COMPUTER's name, as the backend decided it (`computerName`, remembered per key by
- *    `hostIdentity`): what the host's own daemon says it is called — `beagle-inspiron`, never
- *    `100.69.135.95` — this computer's name for `local`, and `beagle-ab (WSL Ubuntu)` for a distro,
+ *    `hostIdentity`): what the host's own daemon says it is called — `basehub`, never
+ *    `100.64.0.12` — this computer's name for `local`, and `basebox (WSL Ubuntu)` for a distro,
  *    so a Windows machine and its distros read as one computer. When the same computer is known
  *    under more than one key (a tailnet address and a LAN address, an alias and an address, two
- *    users), each says what tells it apart: `beagle-inspiron (100.69.135.95)`, `root@build3`.
+ *    users), each says what tells it apart: `basehub (100.64.0.12)`, `root@buildhost3`.
  * 3. "This PC" for the local daemon until its name is known.
  * 4. For an SSH key (`user@box:22`), the host part: the SSH-config alias when the user connected
  *    by one. (An address in the key gives way to a label that is a name.)
@@ -47,7 +47,7 @@ export function hostLabelOf(hostKey: string | null | undefined, label?: string |
 
 /**
  * The computer alone, without what tells one of its connections from another — for a list that
- * names each COMPUTER once (a recent project's hosts): `beagle-inspiron` for both its tailnet and
+ * names each COMPUTER once (a recent project's hosts): `basehub` for both its tailnet and
  * its LAN address. A rename or the backend's name, else the label {@link hostLabelOf} gives.
  */
 export function hostComputerOf(hostKey: string | null | undefined, label?: string | null): string {
@@ -57,7 +57,7 @@ export function hostComputerOf(hostKey: string | null | undefined, label?: strin
 
 /**
  * The tooltip for a host: its name and, when the name is not the whole story, how it is reached —
- * `beagle-inspiron · beagle@100.69.135.95:22`. The address belongs here, not in the label, unless
+ * `basehub · beagle@100.64.0.12:22`. The address belongs here, not in the label, unless
  * it is what tells two of the same computer apart.
  */
 export function hostTitleOf(hostKey: string | null | undefined, label?: string | null): string {
@@ -79,8 +79,8 @@ export function parseSshKey(key: string): { user: string; host: string; port: st
 
 /**
  * `name`, or — when another key the user has NOT renamed reaches a computer of the same name —
- * `name` plus what tells this key apart: its address (`beagle-inspiron (100.69.135.95)`), its user
- * (`root@build3`), its port (`build3 (:2222)`). One key for a computer gives the bare name.
+ * `name` plus what tells this key apart: its address (`basehub (100.64.0.12)`), its user
+ * (`root@buildhost3`), its port (`buildhost3 (:2222)`). One key for a computer gives the bare name.
  */
 function disambiguated(key: string, name: string): string {
   const folded = name.toLowerCase();

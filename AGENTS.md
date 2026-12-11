@@ -599,8 +599,8 @@ needed them, and each set of copies had drifted:
   (WSL <distro>)` for a distro. The page remembers it per key (`hostIdentity`, pref
   `hosts.computers`) and prints EVERY host through `hostLabelOf` / `hostTitleOf` (`host-name.ts`):
   rename, else that name — with the address, user or port added only when two keys reach a computer
-  of the same name — else the old fallbacks. One machine used to read `100.69.135.95`,
-  `beagle@100.69.135.95` and `beagle-inspiron` on three surfaces. Display only: keys, URIs and
+  of the same name — else the old fallbacks. One machine used to read `100.64.0.12`,
+  `beagle@100.64.0.12` and `basehub` on three surfaces. Display only: keys, URIs and
   records are unchanged. `host-display-invariant.test.ts` fails on a component printing a raw host
   field or URI.
 
@@ -1290,6 +1290,14 @@ When an `ls`/`grep`/`ps` pipeline renders as text, print what the transpiler mad
 looking anywhere else:
 `[PsBash.Core.Transpiler.BashTranspiler]::Transpile('...')` after `Add-Type` on the two
 `PsBash.*.dll` beside the backend.
+
+**No private infrastructure names in the tree.** This repository is public: a machine name, a
+tailnet address, a personal mailbox or a client project in a comment, doc or test fixture is
+published. Use the aliases (`basehub`, `basebox`, `buildhostN`, `100.64.0.x`, `/home/dev`) or
+neutral examples. `tools/lint/check-private-names.{sh,ps1}` (CI: `private-names-lint.yml`, every
+change, no paths filter) fails on the names in `tools/lint/private-names.txt`, which stores them as
+SHA-256 so the list does not publish them; add one with `--hash 'name'`. It matches a name inside
+`user@name:22`, `name.ts.net`, `name-2` and a path pair like `home/name`.
 
 ## Security requirements
 

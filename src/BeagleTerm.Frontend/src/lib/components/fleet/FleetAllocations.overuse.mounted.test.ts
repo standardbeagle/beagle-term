@@ -18,7 +18,7 @@ const NOW = Date.parse('2026-12-08T12:00:00Z');
 
 function run(id: string, extra: Partial<FleetAllocation>): FleetAllocation {
   return {
-    id, machine: 'build3', queue: 'default', kind: 'other', state: 'running', name: id, source: 'tman',
+    id, machine: 'buildhost3', queue: 'default', kind: 'other', state: 'running', name: id, source: 'tman',
     cores: 1, memMb: 1024, labels: {}, ...extra
   } as FleetAllocation;
 }

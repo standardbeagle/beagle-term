@@ -1514,7 +1514,7 @@ describe('resuming an exited tile', () => {
   const ptyBlocks = () => desktopStore.executionsForDesktop('d1').filter((e) => e.outputs.some((o) => o.type === 'pty'));
 
   function spawnExitedTile(tileId: string, args: string[] = ['--dangerously-skip-permissions']): string {
-    desktopStore.createPtyProcess('d1', 'claude', args, 'sm-tile', { cwd: '/work/kadence-child' }, tileId, tileId);
+    desktopStore.createPtyProcess('d1', 'claude', args, 'sm-tile', { cwd: '/work/theme-child' }, tileId, tileId);
     const executionId = ptyBlocks()[0].id;
     desktopStore.registerInlineSpawn(executionId, `corr-${tileId}`);
     emit('process:spawned', { correlationId: `corr-${tileId}`, processId: `process:${tileId}`, pid: 1, sessionManagerId: 'sm-tile' });
@@ -1538,7 +1538,7 @@ describe('resuming an exited tile', () => {
     ].join('\n'));
 
     expect(desktopStore.endedTileResume('d1', 'tile-1')).toEqual({
-      argv: ['claude', '--dangerously-skip-permissions', '--resume', RESUME_ID], cwd: '/work/kadence-child'
+      argv: ['claude', '--dangerously-skip-permissions', '--resume', RESUME_ID], cwd: '/work/theme-child'
     });
     expect(desktopStore.resumeEndedTile('d1', 'tile-1')).toBe(true);
 
@@ -1549,7 +1549,7 @@ describe('resuming an exited tile', () => {
     const pty = blocks[1].outputs.find((o) => o.type === 'pty');
     expect(pty).toEqual(expect.objectContaining({
       command: 'claude', args: ['--dangerously-skip-permissions', '--resume', RESUME_ID],
-      cwd: '/work/kadence-child', sessionManagerId: 'sm-tile'
+      cwd: '/work/theme-child', sessionManagerId: 'sm-tile'
     }));
     // Running again: nothing left to resume or dismiss.
     expect(desktopStore.endedTileResume('d1', 'tile-1')).toBeNull();

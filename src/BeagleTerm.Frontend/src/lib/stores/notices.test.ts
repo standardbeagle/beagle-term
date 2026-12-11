@@ -50,12 +50,12 @@ describe('notices', () => {
 
   it("qualifies a host's key the way the Projects lens keys a project, and merges an origin across hosts", async () => {
     await listed('sm-local', null, [wire('a')]);
-    await listed('sm-haam', 'u@haam:22', [wire('b', { updatedAt: '2026-12-01T10:00:00Z' }), wire('c', { projectKey: 'folder:/w/notes', projectName: 'notes' })]);
+    await listed('sm-widgetco', 'u@widgetco:22', [wire('b', { updatedAt: '2026-12-01T10:00:00Z' }), wire('c', { projectKey: 'folder:/w/notes', projectName: 'notes' })]);
 
     expect(notices.forProject('origin:github.com/acme/app').map((n) => n.id)).toEqual(['b', 'a']);
-    expect(notices.forProject('folder:u@haam:22|/w/notes').map((n) => n.id)).toEqual(['c']);
+    expect(notices.forProject('folder:u@widgetco:22|/w/notes').map((n) => n.id)).toEqual(['c']);
     expect(notices.unreadCount('origin:github.com/acme/app')).toBe(2);
-    expect(mockTryRequest).toHaveBeenCalledWith('post:list', { sessionManagerId: 'sm-haam' });
+    expect(mockTryRequest).toHaveBeenCalledWith('post:list', { sessionManagerId: 'sm-widgetco' });
   });
 
   it('applies changes and removals heard from a host, and ignores frames from a manager it never listed', async () => {
@@ -112,9 +112,9 @@ describe('notices', () => {
     expect(notices.listed('local')).toBe(false);
     await listed('sm1', null, [wire('a')]);
     expect(notices.listed('local')).toBe(true);
-    expect(notices.listed('u@haam:22')).toBe(false);
+    expect(notices.listed('u@widgetco:22')).toBe(false);
     expect(notices.find('local', 'a')?.title).toBe('title a');
-    expect(notices.find('u@haam:22', 'a')).toBeUndefined();
+    expect(notices.find('u@widgetco:22', 'a')).toBeUndefined();
   });
 
   it('remembers the last copy of a notice that left, and why: withdrawn, dismissed, or gone from a re-list', async () => {

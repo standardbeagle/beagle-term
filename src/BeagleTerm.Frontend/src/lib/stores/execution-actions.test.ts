@@ -1210,28 +1210,28 @@ describe('widget panel spawning', () => {
   }
 
   it('spawns a panel bound to the repo the object reports', () => {
-    emitGitStatus('/home/andy/api', 'main');
+    emitGitStatus('/home/jdoe/api', 'main');
 
     const panels = widgetPanelStore.panelsFor(desktopId);
     expect(panels).toHaveLength(1);
-    expect(panels[0].target).toEqual({ sessionManagerId: 'sm-1', repoPath: '/home/andy/api' });
+    expect(panels[0].target).toEqual({ sessionManagerId: 'sm-1', repoPath: '/home/jdoe/api' });
     expect(panels[0].data.Branch).toBe('main');
   });
 
   it('spawns a second panel after a cd rather than re-pointing the first', () => {
-    emitGitStatus('/home/andy/api', 'main');
-    emitGitStatus('/home/andy/web', 'dev');
+    emitGitStatus('/home/jdoe/api', 'main');
+    emitGitStatus('/home/jdoe/web', 'dev');
 
     const panels = widgetPanelStore.panelsFor(desktopId);
     expect(panels).toHaveLength(2);
-    expect(panels.map((p) => p.target.repoPath)).toEqual(['/home/andy/api', '/home/andy/web']);
+    expect(panels.map((p) => p.target.repoPath)).toEqual(['/home/jdoe/api', '/home/jdoe/web']);
     // The first panel still describes the repository it was spawned from.
     expect(panels[0].data.Branch).toBe('main');
   });
 
   it('refreshes in place when the same repo reports again', () => {
-    emitGitStatus('/home/andy/api', 'main');
-    emitGitStatus('/home/andy/api', 'feature');
+    emitGitStatus('/home/jdoe/api', 'main');
+    emitGitStatus('/home/jdoe/api', 'feature');
 
     const panels = widgetPanelStore.panelsFor(desktopId);
     expect(panels).toHaveLength(1);

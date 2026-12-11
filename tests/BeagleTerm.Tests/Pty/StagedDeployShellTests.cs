@@ -338,7 +338,7 @@ public sealed class StagedDeployShellTests : IDisposable
     /// The new daemon of a live upgrade opens <c>server.log</c> in the install as it starts, and keeps
     /// writing to it. The previous install's log used to be moved across AFTER that, renaming the old file
     /// over the one the new daemon held: the old text survived and everything the running daemon wrote
-    /// from then on went into a deleted file (build2, Dec 9). The log now moves across at the swap, so the
+    /// from then on went into a deleted file (buildhost2, Dec 9). The log now moves across at the swap, so the
     /// new daemon appends to it and every line lands in the one file.
     /// </summary>
     [SkippableFact]

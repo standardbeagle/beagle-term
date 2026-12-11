@@ -119,9 +119,9 @@ describe('groupByProject', () => {
       item('b1', { project: 'origin:github.com/acme/web', projectName: 'web', priority: 'urgent' }),
       item('a2', { state: 'running' })
     ];
-    const sections = groupByProject('build2', items, ['origin:github.com/acme/app'], (k) => (k.endsWith('/web') ? 'Web site' : undefined));
+    const sections = groupByProject('buildhost2', items, ['origin:github.com/acme/app'], (k) => (k.endsWith('/web') ? 'Web site' : undefined));
     expect(sections.map((s) => s.name)).toEqual(['Web site', 'app']);
-    expect(sections[0]).toMatchObject({ key: 'build2|origin:github.com/acme/web', hostKey: 'build2', paused: false, queued: 1, running: 0 });
+    expect(sections[0]).toMatchObject({ key: 'buildhost2|origin:github.com/acme/web', hostKey: 'buildhost2', paused: false, queued: 1, running: 0 });
     expect(sections[1]).toMatchObject({ paused: true, queued: 1, running: 1 });
     expect(sections[1].items.map((i) => i.id)).toEqual(['a2', 'a1']);
   });

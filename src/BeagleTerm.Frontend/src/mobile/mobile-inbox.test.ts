@@ -697,9 +697,9 @@ describe('answering from the inbox card', () => {
     const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
     store.start();
     await settle();
-    const a = { ...(await import('./inbox-model')).parseActivity(waiting, NOW, undefined, { key: 'build3', via: 'host:build3' })! };
+    const a = { ...(await import('./inbox-model')).parseActivity(waiting, NOW, undefined, { key: 'buildhost3', via: 'host:buildhost3' })! };
     expect(await store.quickKeys(a, '1', 'term:p-ask')).toBeNull();
-    expect(t.sent.find((s) => s.method === 'screen:input')?.payload).toEqual({ processId: 'p-ask', data: btoa('1'), sessionManagerId: 'host:build3' });
+    expect(t.sent.find((s) => s.method === 'screen:input')?.payload).toEqual({ processId: 'p-ask', data: btoa('1'), sessionManagerId: 'host:buildhost3' });
     store.stop();
   });
 

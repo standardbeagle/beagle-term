@@ -72,19 +72,19 @@ describe('backlogStore', () => {
   });
 
   it('lists a host on sm:connected through its session manager, once per host', async () => {
-    manager('sm1', 'build2');
-    manager('sm2', 'build2');
+    manager('sm1', 'buildhost2');
+    manager('sm2', 'buildhost2');
     answers['backlog:list'] = listing([wire('bl_a'), wire('bl_b')]);
-    emit('sm:connected', { sessionManagerId: 'sm1', connectionKey: 'build2' });
+    emit('sm:connected', { sessionManagerId: 'sm1', connectionKey: 'buildhost2' });
     await settle();
-    emit('sm:connected', { sessionManagerId: 'sm2', connectionKey: 'build2' });
+    emit('sm:connected', { sessionManagerId: 'sm2', connectionKey: 'buildhost2' });
     await settle();
 
     const lists = asked.filter((a) => a.type === 'backlog:list');
     expect(lists).toHaveLength(1);
     expect(lists[0].payload).toEqual({ sessionManagerId: 'sm1' });
     expect((lists[0].opts as { timeoutMs?: number }).timeoutMs).toBeGreaterThan(0);
-    const h = backlogStore.host('build2')!;
+    const h = backlogStore.host('buildhost2')!;
     expect(Object.keys(h.items).sort()).toEqual(['bl_a', 'bl_b']);
     expect(h).toMatchObject({ maxRunning: 2, running: 0, daemonInstanceId: 'inst-1', capacity: { text: '6 cores free' } });
   });
@@ -97,20 +97,20 @@ describe('backlogStore', () => {
   });
 
   it('merges backlog:changed / removed / state pushes by the stamped session manager', async () => {
-    manager('sm1', 'build2');
+    manager('sm1', 'buildhost2');
     answers['backlog:list'] = listing([wire('bl_a')]);
-    await backlogStore.refresh('sm1', 'build2');
+    await backlogStore.refresh('sm1', 'buildhost2');
 
     emit('backlog:changed', { sessionManagerId: 'sm1', item: wire('bl_a', { state: 'running', activity: 'working', processId: 'p9' }) });
     emit('backlog:changed', { sessionManagerId: 'sm1', item: wire('bl_new') });
-    expect(backlogStore.host('build2')!.items.bl_a).toMatchObject({ state: 'running', activity: 'working', processId: 'p9' });
-    expect(backlogStore.itemsOn('build2').map((i) => i.id).sort()).toEqual(['bl_a', 'bl_new']);
+    expect(backlogStore.host('buildhost2')!.items.bl_a).toMatchObject({ state: 'running', activity: 'working', processId: 'p9' });
+    expect(backlogStore.itemsOn('buildhost2').map((i) => i.id).sort()).toEqual(['bl_a', 'bl_new']);
 
     emit('backlog:removed', { sessionManagerId: 'sm1', id: 'bl_new' });
-    expect(backlogStore.itemsOn('build2').map((i) => i.id)).toEqual(['bl_a']);
+    expect(backlogStore.itemsOn('buildhost2').map((i) => i.id)).toEqual(['bl_a']);
 
     emit('backlog:state', { sessionManagerId: 'sm1', paused: { global: true, projects: ['origin:github.com/acme/app'] }, maxRunning: 3, running: 1 });
-    expect(backlogStore.host('build2')).toMatchObject({ paused: { global: true, projects: ['origin:github.com/acme/app'] }, maxRunning: 3, running: 1, capacity: { text: '6 cores free' } });
+    expect(backlogStore.host('buildhost2')).toMatchObject({ paused: { global: true, projects: ['origin:github.com/acme/app'] }, maxRunning: 3, running: 1, capacity: { text: '6 cores free' } });
 
     // A push from a manager this window cannot place is not guessed onto a host.
     emit('backlog:changed', { sessionManagerId: 'nobody', item: wire('bl_stray') });
@@ -118,41 +118,41 @@ describe('backlogStore', () => {
   });
 
   it('drops a host when its last session manager is gone, but not while another remains', async () => {
-    manager('sm1', 'build2');
-    manager('sm2', 'build2');
+    manager('sm1', 'buildhost2');
+    manager('sm2', 'buildhost2');
     answers['backlog:list'] = listing([wire('bl_a')]);
-    emit('sm:connected', { sessionManagerId: 'sm1', connectionKey: 'build2' });
+    emit('sm:connected', { sessionManagerId: 'sm1', connectionKey: 'buildhost2' });
     await settle();
-    emit('sm:connected', { sessionManagerId: 'sm2', connectionKey: 'build2' });
+    emit('sm:connected', { sessionManagerId: 'sm2', connectionKey: 'buildhost2' });
     await settle();
 
     managers.delete('sm1');
     emit('sm:disconnected', { sessionManagerId: 'sm1' });
-    expect(backlogStore.host('build2')).toBeDefined();
+    expect(backlogStore.host('buildhost2')).toBeDefined();
 
     // A retained manager is not gone.
     emit('sm:disconnected', { sessionManagerId: 'sm2', retained: true });
-    expect(backlogStore.host('build2')).toBeDefined();
+    expect(backlogStore.host('buildhost2')).toBeDefined();
 
     managers.delete('sm2');
     emit('sm:disconnected', { sessionManagerId: 'sm2' });
-    expect(backlogStore.host('build2')).toBeUndefined();
+    expect(backlogStore.host('buildhost2')).toBeUndefined();
   });
 
   it('drops a host whose connection goes down, and lists it again on the next connect', async () => {
-    manager('sm1', 'build2');
+    manager('sm1', 'buildhost2');
     answers['backlog:list'] = listing([wire('bl_a')]);
-    emit('sm:connected', { sessionManagerId: 'sm1', connectionKey: 'build2' });
+    emit('sm:connected', { sessionManagerId: 'sm1', connectionKey: 'buildhost2' });
     await settle();
-    emit('connection:stateChanged', { connectionKey: 'build2', state: 'reconnecting' });
-    expect(backlogStore.host('build2')).toBeDefined();
-    emit('connection:stateChanged', { connectionKey: 'build2', state: 'disconnected' });
-    expect(backlogStore.host('build2')).toBeUndefined();
+    emit('connection:stateChanged', { connectionKey: 'buildhost2', state: 'reconnecting' });
+    expect(backlogStore.host('buildhost2')).toBeDefined();
+    emit('connection:stateChanged', { connectionKey: 'buildhost2', state: 'disconnected' });
+    expect(backlogStore.host('buildhost2')).toBeUndefined();
 
-    emit('sm:connected', { sessionManagerId: 'sm1', connectionKey: 'build2' });
+    emit('sm:connected', { sessionManagerId: 'sm1', connectionKey: 'buildhost2' });
     await settle();
     expect(asked.filter((a) => a.type === 'backlog:list')).toHaveLength(2);
-    expect(backlogStore.host('build2')).toBeDefined();
+    expect(backlogStore.host('buildhost2')).toBeDefined();
   });
 
   it('sends each act with the host\'s session manager and applies the answer', async () => {
@@ -229,7 +229,7 @@ describe('backlogStore', () => {
   });
 
   it('lists a host\'s sources after its items, applies the sources push, and adds and removes them', async () => {
-    manager('sm1', 'build2');
+    manager('sm1', 'buildhost2');
     answers['backlog:list'] = listing([wire('bl_a', {
       source: { kind: 'worktrack', ref: '019b2c3d4e5f', url: 'https://track.example/ui/tasks/019b2c3d4e5f', sourceId: 'src_1' },
       lease: { state: 'held', expiresAt: '2026-12-09T15:00:00Z', note: null }
@@ -241,10 +241,10 @@ describe('backlogStore', () => {
     answers['backlog:listSources'] = async () => ({
       ok: true, value: { sources: [src('src_1', 2)], kinds: [{ kind: 'worktrack', settings: [{ name: 'workspace', required: true, help: 'w' }] }] }
     });
-    await backlogStore.refresh('sm1', 'build2');
+    await backlogStore.refresh('sm1', 'buildhost2');
     await settle();
 
-    const h = backlogStore.host('build2')!;
+    const h = backlogStore.host('buildhost2')!;
     expect(h.items.bl_a.source).toEqual({ kind: 'worktrack', ref: '019b2c3d4e5f', url: 'https://track.example/ui/tasks/019b2c3d4e5f', sourceId: 'src_1' });
     expect(h.items.bl_a.lease).toMatchObject({ state: 'held' });
     expect(h.sources.map((x) => x.id)).toEqual(['src_1']);
@@ -252,20 +252,20 @@ describe('backlogStore', () => {
     expect(h.sourceKinds).toEqual([{ kind: 'worktrack', settings: [{ name: 'workspace', required: true, help: 'w' }] }]);
 
     emit('backlog:sources', { sessionManagerId: 'sm1', sources: [src('src_1', 5)] });
-    expect(backlogStore.host('build2')!.sources[0].status.ready).toBe(5);
+    expect(backlogStore.host('buildhost2')!.sources[0].status.ready).toBe(5);
 
     answers['backlog:addSource'] = async () => ({ ok: true, value: { source: src('src_2') } });
-    expect(await backlogStore.addSource({ hostKey: 'build2', project: 'app', kind: 'worktrack', settings: { workspace: 'beta' } })).toBeNull();
+    expect(await backlogStore.addSource({ hostKey: 'buildhost2', project: 'app', kind: 'worktrack', settings: { workspace: 'beta' } })).toBeNull();
     expect(asked.at(-1)).toMatchObject({
       type: 'backlog:addSource', payload: { sessionManagerId: 'sm1', project: 'app', kind: 'worktrack', settings: { workspace: 'beta' } }
     });
-    expect(backlogStore.host('build2')!.sources.map((x) => x.id)).toEqual(['src_1', 'src_2']);
+    expect(backlogStore.host('buildhost2')!.sources.map((x) => x.id)).toEqual(['src_1', 'src_2']);
 
     answers['backlog:removeSource'] = async () => ({ ok: false, error: { message: 'An item of that source is running' } });
-    expect(await backlogStore.removeSource('build2', 'src_1')).toBe('An item of that source is running');
+    expect(await backlogStore.removeSource('buildhost2', 'src_1')).toBe('An item of that source is running');
     answers['backlog:removeSource'] = async () => ({ ok: true, value: { id: 'src_1', removed: true } });
-    expect(await backlogStore.removeSource('build2', 'src_1')).toBeNull();
-    expect(backlogStore.host('build2')!.sources.map((x) => x.id)).toEqual(['src_2']);
+    expect(await backlogStore.removeSource('buildhost2', 'src_1')).toBeNull();
+    expect(backlogStore.host('buildhost2')!.sources.map((x) => x.id)).toEqual(['src_2']);
   });
 
   it('refuses an act on a host no session manager reaches, without asking', async () => {

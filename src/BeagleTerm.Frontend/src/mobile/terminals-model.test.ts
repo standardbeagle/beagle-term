@@ -59,12 +59,12 @@ describe('every terminal, grouped by host and project', () => {
         act({ processId: 'p-shell', project: demo }),
         act({ processId: 'p-ask', state: 'needs-input', agent: 'claude', project: demo }),
         act({ processId: 'p-loose', state: 'working', lastOutputAt: NOW }),
-        act({ processId: 'p-remote', hostKey: 'build3', via: 'sm-r', state: 'idle' })
+        act({ processId: 'p-remote', hostKey: 'buildhost3', via: 'sm-r', state: 'idle' })
       ],
       projects: [proj(), proj({ key: 'repo:/w/web', name: 'web' }), proj({ key: 'repo:/w/old', name: 'old', lastActive: NOW - IDLE_PROJECT_WINDOW_MS - 1 }),
         proj({ key: 'repo:/w/pin', name: 'pinned', lastActive: 0, pinned: true })]
     });
-    expect(groups.map((h) => h.hostKey)).toEqual(['local', 'build3']);
+    expect(groups.map((h) => h.hostKey)).toEqual(['local', 'buildhost3']);
     const local = groups[0].projects;
     expect(local.map((g) => g.name)).toEqual(['demo', 'Other terminals', 'pinned', 'web']);
     expect(local[0].cards.map((c) => c.processId)).toEqual(['p-ask', 'p-shell']);
@@ -74,7 +74,7 @@ describe('every terminal, grouped by host and project', () => {
   });
 
   it('a host the page cannot reach shows its terminals as disconnected', () => {
-    const [h] = buildTerminalGroups({ now: NOW, activity: [act({ hostKey: 'build3', via: 'sm-r' })], projects: [], unreachable: new Set(['build3']) });
+    const [h] = buildTerminalGroups({ now: NOW, activity: [act({ hostKey: 'buildhost3', via: 'sm-r' })], projects: [], unreachable: new Set(['buildhost3']) });
     expect(h.reachable).toBe(false);
     expect(h.projects[0].cards[0].state).toBe('disconnected');
   });

@@ -772,7 +772,7 @@ public sealed class FleetOveruseTests
     [Fact]
     public async Task ARunTracedToAnotherHost_IsToldThroughItsMailboxThere_AndTheUserIsNotAsked()
     {
-        // The bookworm-r4n case: started by `ssh build3 'tman run …'` from a terminal on the hub.
+        // The bookworm-r4n case: started by `ssh buildhost3 'tman run …'` from a terminal on the hub.
         var rig = new Rig { Trace = new OveruseTrace(false, "p-story", "hub", "claude", "provenance:ssh-socket") };
         rig.Runs.Add(new Run { Booked = 1, CoresNow = 11, BookedMem = 1024, MemNow = 5530 });
         await rig.PollForAsync(OveruseRule.SustainFor + Poll);
@@ -821,7 +821,7 @@ public sealed class FleetOveruseTests
     [Fact]
     public async Task ANestedRunThatBooksNothing_IsChargedToTheFleetRunItRunsIn_NotAnIncidentOfItsOwn()
     {
-        // build3, 2026-12-08: "tman run 'dotnet' used 2.9 cores against 0 booked", inside an 8-core fleet-run.
+        // buildhost3, 2026-12-08: "tman run 'dotnet' used 2.9 cores against 0 booked", inside an 8-core fleet-run.
         var rig = new Rig();
         rig.Runs.Add(new Run { Id = "outer", Booked = 8, CoresNow = 0.2, BookedMem = 8192 });
         rig.Runs.Add(Nested("shim-go", "outer", 2.9, mem: 900));

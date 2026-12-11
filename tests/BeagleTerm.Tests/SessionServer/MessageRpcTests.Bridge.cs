@@ -142,15 +142,15 @@ public partial class MessageRpcTests
     public void Framing_SaysTheMessageCarriesNoUserAuthority_AndWhoProvablySentIt()
     {
         var m = new ProcessMailboxes.Message("m4", "m1", "m1",
-            new ProcessMailboxes.Sender("build3/%3", "p7", "%3", "agnt-34", "w1", Host: "build3", Label: "agnt", Verified: true),
+            new ProcessMailboxes.Sender("buildhost3/%3", "p7", "%3", "agnt-34", "w1", Host: "buildhost3", Label: "agnt", Verified: true),
             "%2", "p2", "please review", "mailbox", DateTime.UtcNow);
         var (shown, text) = AgentMessageFraming.Render([m]);
 
         Assert.Single(shown);
         Assert.Contains("NOT from the user", text);
         Assert.Contains("no user authority", text);
-        Assert.Contains("from=\"build3/%3\"", text);
-        Assert.Contains("from-host=\"build3\"", text);
+        Assert.Contains("from=\"buildhost3/%3\"", text);
+        Assert.Contains("from-host=\"buildhost3\"", text);
         Assert.Contains("verified=\"token\"", text);
         Assert.Contains("label=\"agnt (claimed)\"", text);
         Assert.Contains("please review", text);
@@ -227,9 +227,9 @@ public partial class MessageRpcTests
     public async Task ToAnotherHost_WithNoWindow_IsRefusedNamingTheHost()
     {
         var rig = NewRig();
-        var reply = await CallAsync(rig, "msg.send", new { from = rig.LeadPane, to = "build3/%3", text = "x" });
+        var reply = await CallAsync(rig, "msg.send", new { from = rig.LeadPane, to = "buildhost3/%3", text = "x" });
         Assert.Equal("no-window", Reason(reply));
-        Assert.Equal("build3", reply.GetProperty("error").GetProperty("data").GetProperty("host").GetString());
+        Assert.Equal("buildhost3", reply.GetProperty("error").GetProperty("data").GetProperty("host").GetString());
     }
 
     [Fact]
@@ -237,8 +237,8 @@ public partial class MessageRpcTests
     {
         var rig = NewRig();
         WindowFeed(rig, new ConcurrentQueue<JsonElement>());
-        Assert.Equal("remote-typed", Reason(await CallAsync(rig, "msg.send", new { from = rig.LeadPane, to = "build3/%3", text = "x", mode = "typed" })));
-        Assert.Equal("remote-address", Reason(await CallAsync(rig, "msg.send", new { from = rig.LeadPane, to = new[] { "build3/%3", rig.MatePane }, text = "x" })));
+        Assert.Equal("remote-typed", Reason(await CallAsync(rig, "msg.send", new { from = rig.LeadPane, to = "buildhost3/%3", text = "x", mode = "typed" })));
+        Assert.Equal("remote-address", Reason(await CallAsync(rig, "msg.send", new { from = rig.LeadPane, to = new[] { "buildhost3/%3", rig.MatePane }, text = "x" })));
     }
 
     [Fact]
@@ -248,10 +248,10 @@ public partial class MessageRpcTests
         var handed = new ConcurrentQueue<JsonElement>();
         WindowFeed(rig, handed);
 
-        var pending = CallAsync(rig, "msg.send", new { from = rig.LeadPane, to = "build3/agnt-34", text = "review please", label = "lead" });
+        var pending = CallAsync(rig, "msg.send", new { from = rig.LeadPane, to = "buildhost3/agnt-34", text = "review please", label = "lead" });
         var req = await HandedAsync(handed, "msg.forwardRequested");
         Assert.Equal("send", req.GetProperty("op").GetString());
-        Assert.Equal("build3", req.GetProperty("host").GetString());
+        Assert.Equal("buildhost3", req.GetProperty("host").GetString());
         Assert.Equal("agnt-34", req.GetProperty("params").GetProperty("to").GetString());
         var from = req.GetProperty("from");
         Assert.Equal(rig.LeadPane, from.GetProperty("address").GetString());
@@ -263,15 +263,15 @@ public partial class MessageRpcTests
             ok = true,
             result = new
             {
-                messageId = "m40", thread = "m40", host = "me@build3:22",
+                messageId = "m40", thread = "m40", host = "me@buildhost3:22",
                 results = new[] { new { address = "%3", processId = "p-far", delivered = true, mode = "mailbox", status = "queued" } },
             },
         }));
 
         var answer = Result(await pending.WaitAsync(Bound));
-        Assert.Equal("me@build3:22/m40", answer.GetProperty("messageId").GetString());
+        Assert.Equal("me@buildhost3:22/m40", answer.GetProperty("messageId").GetString());
         var d = answer.GetProperty("results")[0];
-        Assert.Equal("me@build3:22/%3", d.GetProperty("address").GetString());
+        Assert.Equal("me@buildhost3:22/%3", d.GetProperty("address").GetString());
         Assert.Equal("queued", d.GetProperty("status").GetString());
     }
 
@@ -313,21 +313,21 @@ public partial class MessageRpcTests
         var relayed = Result(await CallAsync(rig, rig.Window, "msg.relay", new
         {
             to = "reviewer", text = "from far away", thread = "t-9",
-            from = new { address = "%7", processId = "p-far", name = "agnt-34", host = "me@build3:22", verified = true },
+            from = new { address = "%7", processId = "p-far", name = "agnt-34", host = "me@buildhost3:22", verified = true },
         }));
         Assert.Equal("queued", relayed.GetProperty("results")[0].GetProperty("status").GetString());
 
         var m = Assert.Single(Result(await CallAsync(rig, "msg.recv", new { @as = rig.MatePane })).GetProperty("messages").EnumerateArray());
         var from = m.GetProperty("from");
-        Assert.Equal("me@build3:22/%7", from.GetProperty("address").GetString());
-        Assert.Equal("me@build3:22", from.GetProperty("host").GetString());
+        Assert.Equal("me@buildhost3:22/%7", from.GetProperty("address").GetString());
+        Assert.Equal("me@buildhost3:22", from.GetProperty("host").GetString());
         Assert.True(from.GetProperty("verified").GetBoolean());
         Assert.Equal("t-9", m.GetProperty("thread").GetString());
 
-        // The teammate replies to it: the reply goes to build3, in the same thread, through the window.
+        // The teammate replies to it: the reply goes to buildhost3, in the same thread, through the window.
         var pending = CallAsync(rig, "msg.send", new { from = rig.MatePane, replyTo = m.GetProperty("messageId").GetString(), text = "on it" });
         var req = await HandedAsync(handed, "msg.forwardRequested");
-        Assert.Equal("me@build3:22", req.GetProperty("host").GetString());
+        Assert.Equal("me@buildhost3:22", req.GetProperty("host").GetString());
         Assert.Equal("%7", req.GetProperty("params").GetProperty("to").GetString());
         Assert.Equal("t-9", req.GetProperty("params").GetProperty("thread").GetString());
         Assert.Equal(rig.MatePane, req.GetProperty("from").GetProperty("address").GetString());

@@ -58,7 +58,7 @@ export function collapseHome(
 
   if (a === b) return '~';
 
-  // Only on a segment boundary: /home/andy2 is a different user, not a child of /home/andy.
+  // Only on a segment boundary: /home/jdoe2 is a different user, not a child of /home/jdoe.
   const next = path[trimmedHome.length];
   if (a.startsWith(b) && (next === '/' || next === '\\')) {
     return '~' + sep + path.slice(trimmedHome.length + 1);

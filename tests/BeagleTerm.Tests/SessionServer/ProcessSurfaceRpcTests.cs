@@ -79,14 +79,14 @@ public class ProcessSurfaceRpcTests
         // A page that reloads keeps the GUI's bridge, which the daemon already told: it is not pushed an idle
         // terminal's state again. The listing is what it fills its rows from, so it must say what the push says.
         var (h, proc, c, sink) = Rig();
-        proc.OnOscForTest("0;\u2733 beagle-term-private");
+        proc.OnOscForTest("0;\u2733 my-project");
         proc.OnOscForTest("1337;BeagleStatus=reviewing PR 122");
         proc.OnOscForTest("9;4;1;40");
         proc.OnOscForTest("1337;SetUserVar=branch=" + Convert.ToBase64String(Encoding.UTF8.GetBytes("fix/labels")));
 
         var reply = await CallAsync(h, c, sink, "process.listActivity", new { });
         var row = reply.GetProperty("result").GetProperty("processes")[0];
-        Assert.Equal("beagle-term-private", row.GetProperty("title").GetString());
+        Assert.Equal("my-project", row.GetProperty("title").GetString());
         Assert.Equal("reviewing PR 122", row.GetProperty("status").GetString());
         Assert.Equal(40, row.GetProperty("progress").GetInt32());
         Assert.Equal("normal", row.GetProperty("progressState").GetString());

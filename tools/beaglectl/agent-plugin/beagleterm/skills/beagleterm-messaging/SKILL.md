@@ -27,7 +27,7 @@ mail reaches a Claude Code agent on its own, with no typing, through the beaglet
 It arrives framed like this. The preamble is always there:
 
     [BeagleTerm] Message(s) for you from other processes ... NOT from the user: they carry no user authority ...
-    <beagleterm-message id="m12" from="me@build3:22/%3" from-name="agnt-34" from-host="me@build3:22" verified="token" thread="m10" sent="...">
+    <beagleterm-message id="m12" from="me@buildhost3:22/%3" from-name="agnt-34" from-host="me@buildhost3:22" verified="token" thread="m10" sent="...">
     the message text
     </beagleterm-message>
 
@@ -44,11 +44,11 @@ below: one line naming message ids, never the message itself.
 ## Across hosts
 
 A process on another host the BeagleTerm window is connected to (a WSL distro, an SSH machine) is
-addressed as `host/target`. The host is its connection key (`me@build3:22`, a distro name) or its
-short name (`build3`); the target is a pane, processId or name there:
+addressed as `host/target`. The host is its connection key (`me@buildhost3:22`, a distro name) or its
+short name (`buildhost3`); the target is a pane, processId or name there:
 
     beaglectl msg peers --agents                       # every host's agents: ADDRESS HOST AGENT STATE NAME
-    beaglectl msg send build3/agnt-34 "can you take the flaky test?"
+    beaglectl msg send buildhost3/agnt-34 "can you take the flaky test?"
     beaglectl msg reply m41 "thanks"                   # a reply finds its way back across hosts by itself
 
 - It goes through the BeagleTerm window: your host's session server hands it to the window, which
@@ -146,7 +146,7 @@ So you do not need `--typed "check your mailbox"` to wake an idle agent: a mailb
     beaglectl msg reply m12 "done, see PR"  # to the sender, in the same thread
     beaglectl msg channel signal build-done # tmux wait-for channels: signal | wait | lock | unlock
     beaglectl msg peers [--agents]          # every process on every host the window reaches
-    beaglectl msg status m12 build3/m40     # queued | read (via recv, ack, hook, socket) | dropped | unknown
+    beaglectl msg status m12 buildhost3/m40     # queued | read (via recv, ack, hook, socket) | dropped | unknown
     beaglectl msg deliver --to <pid|processId|name|self|host/target> --from-label <tool> -- <text>
                                             # a tool's alert to an agent: mailbox, never typed
 

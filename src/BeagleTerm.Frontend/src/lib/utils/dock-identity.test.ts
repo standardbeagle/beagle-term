@@ -124,7 +124,7 @@ describe('a name the user gave leads; the bare program name never does', () => {
   it('without a rename, an agent leads with what is known before ever falling back to "claude"', () => {
     const base = { command: 'claude', displayName: 'claude', daemonAgent: 'claude' };
     expect(dockIdentity(pty({ ...base, repo: repo('/w/BifrostQL'), cwd: '/w/BifrostQL' })).lead).toBe('BifrostQL');
-    expect(dockIdentity(pty({ ...base, title: '✳ beagle-term-private' })).lead).toBe('beagle-term-private');
+    expect(dockIdentity(pty({ ...base, title: '✳ my-project' })).lead).toBe('my-project');
     expect(dockIdentity(pty({ ...base, cwd: '/w/track' })).lead).toBe('track');
     expect(dockIdentity(pty({ ...base, title: 'claude' })).lead).toBe('claude');
   });
@@ -145,7 +145,7 @@ describe('a name the user gave leads; the bare program name never does', () => {
   });
 
   it('anything else the tile is called is a choice', () => {
-    expect(givenName('beagle-term-private', 'claude')).toBe('beagle-term-private');
+    expect(givenName('my-project', 'claude')).toBe('my-project');
     expect(givenName(' researcher ', 'claude')).toBe('researcher');
     expect(givenName('build watch', '')).toBe('build watch');
   });
@@ -187,8 +187,8 @@ describe('chosenName: where the name came from, never a string comparison', () =
   it('with no repository the page knows, the daemon\'s project for where it started leads', () => {
     const id = dockIdentity(pty({
       command: 'claude', daemonAgent: 'claude', displayName: 'cdsp -c',
-      title: 'Dallas Opera run-fast stage setup', project: 'tdo-2020'
+      title: 'Acme run-fast stage setup', project: 'acme-2020'
     }));
-    expect(id).toMatchObject({ lead: 'tdo-2020', leadKind: 'project', task: 'Dallas Opera run-fast stage setup' });
+    expect(id).toMatchObject({ lead: 'acme-2020', leadKind: 'project', task: 'Acme run-fast stage setup' });
   });
 });

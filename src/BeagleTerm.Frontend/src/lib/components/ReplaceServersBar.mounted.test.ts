@@ -116,17 +116,17 @@ describe('ReplaceServersBar', () => {
 
   // One owner per host: while its daemon holds a replace plan, the shutdown alert is the host's banner.
   it('says nothing about a host whose daemon holds a replace plan — not its offer, not its waiting line', () => {
-    h.older.set('build3', { reason: 'unanswered' });
-    h.replacements.set('build3', { key: 'build3', phase: 'waiting', seenDown: false, startedAt: 0 });
-    h.alerts.set('build3', { action: 'replace', state: 'pending', untilIdle: true });
+    h.older.set('buildhost3', { reason: 'unanswered' });
+    h.replacements.set('buildhost3', { key: 'buildhost3', phase: 'waiting', seenDown: false, startedAt: 0 });
+    h.alerts.set('buildhost3', { action: 'replace', state: 'pending', untilIdle: true });
     const el = render();
     expect(el.querySelector('[data-testid="replace-servers-bar"]')).toBeNull();
   });
 
   it('speaks for the host again once its plan has ended', () => {
-    h.replacements.set('build3', { key: 'build3', phase: 'waiting', seenDown: false, startedAt: 0 });
+    h.replacements.set('buildhost3', { key: 'buildhost3', phase: 'waiting', seenDown: false, startedAt: 0 });
     const el = render();
-    expect(el.textContent).toContain('build3 will be replaced once its terminals are idle');
+    expect(el.textContent).toContain('buildhost3 will be replaced once its terminals are idle');
   });
 
   it('still shows a failed replace beside a plan, with its own Retry', () => {

@@ -11,13 +11,13 @@ describe('web-device-approvals', () => {
       requests: [
         { id: 'wd-1', label: 'Phone', fingerprint: 'ABCD-EFGH', expiresAt: '2026-12-06T12:00:00.000Z' },
         { label: 'no id' },
-        { id: 'wd-2', label: '  ', fingerprint: 'WXYZ-1234', connectionKey: 'beagle@build2:22', hostLabel: 'build2' },
+        { id: 'wd-2', label: '  ', fingerprint: 'WXYZ-1234', connectionKey: 'beagle@buildhost2:22', hostLabel: 'buildhost2' },
         'junk'
       ]
     });
     expect(r).toEqual([
       { id: 'wd-1', label: 'Phone', fingerprint: 'ABCD-EFGH', deadline: Date.parse('2026-12-06T12:00:00.000Z'), connectionKey: null, hostLabel: null },
-      { id: 'wd-2', label: 'A device', fingerprint: 'WXYZ-1234', deadline: null, connectionKey: 'beagle@build2:22', hostLabel: 'build2' }
+      { id: 'wd-2', label: 'A device', fingerprint: 'WXYZ-1234', deadline: null, connectionKey: 'beagle@buildhost2:22', hostLabel: 'buildhost2' }
     ]);
   });
 

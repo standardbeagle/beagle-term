@@ -13,13 +13,13 @@ function wired(stored: string | null) {
 
 describe('hostIdentity — the backend\'s computer names, remembered per key', () => {
   it('remembers the name a connect reported, and ignores blanks and non-strings', () => {
-    hostIdentity.learn('beagle@100.69.135.95:22', 'beagle-inspiron');
+    hostIdentity.learn('beagle@100.64.0.12:22', 'basehub');
     hostIdentity.learn('x@y:22', '   ');
     hostIdentity.learn('x@y:22', 42);
     hostIdentity.learn('', 'nameless');
-    expect(computerNameOf('beagle@100.69.135.95:22')).toBe('beagle-inspiron');
+    expect(computerNameOf('beagle@100.64.0.12:22')).toBe('basehub');
     expect(computerNameOf('x@y:22')).toBeUndefined();
-    expect(knownComputers()).toEqual([['beagle@100.69.135.95:22', 'beagle-inspiron']]);
+    expect(knownComputers()).toEqual([['beagle@100.64.0.12:22', 'basehub']]);
   });
 
   it('saves a new name, but not the same name seen again within a day', () => {

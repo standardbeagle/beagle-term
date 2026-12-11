@@ -519,7 +519,7 @@ public sealed record WslTransportConfig : TransportConfig
     public override bool RunsOnThisComputer => true;
 
     /// <summary>
-    /// <c>beagle-ab (WSL Ubuntu-24.04)</c>: a distro runs on this computer, so it is named after it —
+    /// <c>basebox (WSL Ubuntu-24.04)</c>: a distro runs on this computer, so it is named after it —
     /// the Windows machine and its distros read as one computer. The distro's own host name is not
     /// asked; <c>wsl.conf</c> can set it to anything.
     /// </summary>

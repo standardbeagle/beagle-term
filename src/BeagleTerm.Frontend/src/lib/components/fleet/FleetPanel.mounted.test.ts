@@ -442,10 +442,10 @@ describe('FleetStats (the efficiency view)', () => {
   it("asks the daemon for its days and draws its answer: the trend, the chart and a row per host", async () => {
     answers['fleet:stats'] = async () => ({ ok: true, value: {
       days: 2, from: '2026-12-03', to: '2026-12-04', timeZone: 'UTC', at: NOW,
-      hosts: [{ host: 'build3', machines: ['build3'], capacityCores: 32, days: [day('2026-12-03', 10, 60), day('2026-12-04', 20, 600)], total }],
-      fleet: { host: 'fleet', machines: ['build3'], capacityCores: 32, days: [day('2026-12-03', 10, 60), day('2026-12-04', 20, 600)], total },
+      hosts: [{ host: 'buildhost3', machines: ['buildhost3'], capacityCores: 32, days: [day('2026-12-03', 10, 60), day('2026-12-04', 20, 600)], total }],
+      fleet: { host: 'fleet', machines: ['buildhost3'], capacityCores: 32, days: [day('2026-12-03', 10, 60), day('2026-12-04', 20, 600)], total },
       trend: { verdict: 'not-enough-data', windowDays: 0 },
-      collection: [{ machine: 'build3', attemptedAt: NOW, error: 'tman: unknown flag --all', counted: 0 }],
+      collection: [{ machine: 'buildhost3', attemptedAt: NOW, error: 'tman: unknown flag --all', counted: 0 }],
       storedHours: 12, retentionDays: 400
     } });
     render(FleetStats, { days: 2 });
@@ -455,10 +455,10 @@ describe('FleetStats (the efficiency view)', () => {
     expect(q('[data-testid="fleet-stats-chart"]').querySelectorAll('rect.bar')).toHaveLength(2);
     const rows = [...host!.querySelectorAll<HTMLElement>('[data-testid="fleet-stats-host"]')];
     expect(rows.map((r) => [...r.querySelectorAll('td')].map((td) => td.textContent))).toEqual([
-      ['build3', '15', '30', '0s', '10m', '25%', '0'],
+      ['buildhost3', '15', '30', '0s', '10m', '25%', '0'],
       ['All hosts', '15', '30', '0s', '10m', '25%', '0']
     ]);
-    expect(host!.textContent).toContain('Not read: build3: tman: unknown flag --all');
+    expect(host!.textContent).toContain('Not read: buildhost3: tman: unknown flag --all');
   });
 
   it('says so when the answer carries no history (an older daemon)', async () => {
