@@ -105,7 +105,7 @@ test('Esc at the prompt stops the command as cancelled by the user', async ({ lo
 test('a plain Read-Host shows what was typed; a -Confirm choice is a button', async ({ localPage: page }) => {
   const block = await submit(page,
     `$n = Read-Host 'name'; "hello $n"\n` +
-    `function Remove-Thing { [CmdletBinding(SupportsShouldProcess)] param() if ($PSCmdlet.ShouldProcess('thing')) { 'removed' } else { 'kept' } }\n` +
+    `function Remove-Thing { [CmdletBinding(SupportsShouldProcess)] param() if ($PSCmdlet.ShouldProcess('thing')) { 'did-' + 'remove' } else { 'did-' + 'keep' } }\n` +
     `Remove-Thing -Confirm`);
   await expect(block.getByTestId('console-prompt-input')).toBeFocused({ timeout: 30_000 });
   await page.keyboard.type('Ada');
@@ -115,19 +115,19 @@ test('a plain Read-Host shows what was typed; a -Confirm choice is a button', as
   const no = block.getByTestId('console-prompt-choice').filter({ hasText: /^No$/ });
   await expect(no).toBeVisible({ timeout: 15_000 });
   await no.click();
-  await expect(block).toContainText('kept', { timeout: 15_000 });
-  await expect(block).not.toContainText('removed');
+  await expect(block).toContainText('did-keep', { timeout: 15_000 });
+  await expect(block).not.toContainText('did-remove');
 });
 
 test('a single-line command that prompts runs in the console, not a terminal', async ({ localPage: page }) => {
-  await runCommand(page, `Get-Credential -UserName e2e-user -Message 'sign in'`);
+  await runCommand(page, `$c = Get-Credential -UserName e2e-user -Message 'sign in'; 'user=' + $c.UserName + ' pwlen=' + $c.Password.Length`);
   const block = activeBlocks(page).last();
   const prompt = block.getByTestId('console-prompt');
   await expect(prompt).toHaveAttribute('data-prompt-kind', 'credential', { timeout: 30_000 });
   await expect(prompt.getByTestId('console-prompt-input')).toHaveValue('e2e-user');
   await prompt.getByTestId('console-prompt-secure').fill('pw');
   await prompt.getByTestId('console-prompt-submit').click();
-  await expect(block).toContainText('e2e-user', { timeout: 15_000 });
+  await expect(block).toContainText('user=e2e-user pwlen=2', { timeout: 15_000 });
 });
 
 // A reload is the cheap stand-in for "the GUI died" (see persistence-reload.spec.ts): a fresh context, set up with
