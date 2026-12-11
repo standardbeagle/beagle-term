@@ -119,9 +119,23 @@ internal sealed class WebHost : IAsyncDisposable
 
     public WebAuth Auth => _auth;
 
+    /// <summary>
+    /// The builder's options. The content root is the install directory, never the working directory: the builder
+    /// watches its content root for appsettings changes, recursively, and the working directory is whatever started
+    /// the host — the home directory for the log-in entry, a checkout for <c>beaglectl web start</c>. Started from a
+    /// home directory on Linux it took 44,000 of the user's 65,536 inotify watches (every directory under the tree),
+    /// which starves every other watcher the user runs and fails the host's start once the limit is reached.
+    /// Config reload is off as well: the host reads no configuration files.
+    /// </summary>
+    internal static WebApplicationOptions BuilderOptions() => new()
+    {
+        Args = ["--hostBuilder:reloadConfigOnChange=false"],
+        ContentRootPath = AppContext.BaseDirectory,
+    };
+
     public async Task StartAsync(CancellationToken ct = default)
     {
-        var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { Args = [] });
+        var builder = WebApplication.CreateSlimBuilder(BuilderOptions());
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(kestrel =>
         {
