@@ -216,6 +216,25 @@ export async function showDesktop(page, id, {timeout = 30_000} = {}) {
 }
 
 /**
+ * A new desktop is EMPTY: it shows its target picker ("No active processes. Type a command or pick
+ * a target.") and opens no session until one is picked. Pick Local PowerShell on the desktop in
+ * front. Scoped to it on purpose: every other empty desktop (a fresh stack's Desktop 1) has a
+ * hidden picker of its own, and an unscoped locator matched both, so isVisible threw a strict-mode
+ * violation that read as "no picker" — nothing was picked and the bar never said "Enter command".
+ */
+async function pickLocalTarget(page, {timeout = 5000} = {}) {
+  const ac = page.locator(`${ACTIVE}.autocomplete-input`);
+  if (!(await ac.waitFor({state: 'visible', timeout}).then(() => true, () => false))) return;
+  const local = page.locator(`${ACTIVE}.autocomplete-item`, {hasText: 'Local PowerShell'}).first();
+  if (await local.waitFor({state: 'visible', timeout}).then(() => true, () => false)) {
+    await clickOn(page, local);
+  } else {
+    await ac.fill('local');
+    await ac.press('Enter');
+  }
+}
+
+/**
  * "+ New" a local desktop (choosing Local Terminal when profiles open a picker), switch the view to
  * it, check the store says it is active, and wait for its session. Resolves to its id.
  */
@@ -233,11 +252,7 @@ export async function newDesktop(page, {timeout = 60_000} = {}) {
     await page.waitForTimeout(150);
   }
   await showDesktop(page, id);
-  const ac = page.locator('.autocomplete-input');
-  if (await ac.isVisible({timeout: 2000}).catch(() => false)) {
-    await ac.fill('local');
-    await ac.press('Enter');
-  }
+  await pickLocalTarget(page);
   await waitReady(page, timeout);
   // A restore still finishing after a reload can put its own desktop back in front: hold until
   // the new one has stayed active for 2s, re-showing it if it was taken away.
