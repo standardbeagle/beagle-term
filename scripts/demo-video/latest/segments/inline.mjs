@@ -1,6 +1,6 @@
 // A running inline terminal block carries the grip and the × a tile has (#169); a browser page
 // beside it closes without rearranging anything else (#166).
-import {installCursor, openApp, runCommand, newDesktop, clickOn, spotlight, say} from '../../lib/beagle.mjs';
+import {installCursor, openApp, runCommand, newDesktop, showDesktop, clickOn, spotlight, say} from '../../lib/beagle.mjs';
 import {beaglectl, stackSpawn, bridgeLoopback} from '../../lib/stack.mjs';
 
 const ACTIVE = '.desktop-content:not(.hidden) ';
@@ -17,7 +17,7 @@ export default async (d) => {
   await bridgeLoopback(page);
   // The restored desktop may have a terminal in front (no "Enter command"): wait for the app, not a ready bar.
   await openApp(page, d.env.UPSTREAM_URL, {ready: 'app'});
-  await newDesktop(page);
+  const desk = await newDesktop(page);
   await runCommand(page, 'cd ~/beagle-demo', {delay: 0, jitter: 0});
   await runCommand(page, 'htop', {wait: 'started'});
   const shown = page.locator(`${ACTIVE}.inline-pty:not(.exited) .xterm:visible`).last();
@@ -34,6 +34,7 @@ export default async (d) => {
   const close = block.locator('[data-testid="pane-close"]:visible').first();
   const n13 = say(d, 'n13', {wait: false});
   await page.waitForTimeout(1200);
+  await showDesktop(page, desk);
   if (!(await spotlight(page, grip, {ms: 2000}))) console.log('  inline: no grip');
   await page.waitForTimeout(1800);
   if (!(await spotlight(page, close, {ms: 2000}))) console.log('  inline: no close');
@@ -45,6 +46,7 @@ export default async (d) => {
 
   // A page beside the shell, closed with its ✕: the rest stays exactly where it was.
   for (const f of ['status.html', 'docs.html']) {
+    await showDesktop(page, desk);
     await beaglectl('open', '--panel', '--new', `http://127.0.0.1:8099/${f}`).catch((e) => console.log('  inline: open:', e.message));
     await page.waitForTimeout(2000);
   }

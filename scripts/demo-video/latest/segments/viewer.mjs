@@ -1,5 +1,5 @@
 // The image viewer offers zoom only when zooming would change something (#178).
-import {installCursor, openApp, runCommand, newDesktop, clickButton, clickOn, spotlight, say} from '../../lib/beagle.mjs';
+import {installCursor, openApp, runCommand, newDesktop, showDesktop, clickButton, clickOn, spotlight, say} from '../../lib/beagle.mjs';
 import {stackSh, bridgeLoopback} from '../../lib/stack.mjs';
 
 const MAKE = `cd ~/beagle-demo && python3 - <<'PY'
@@ -21,9 +21,10 @@ export default async (d) => {
   await bridgeLoopback(page);
   // The restored desktop may have a terminal in front (no "Enter command"): wait for the app, not a ready bar.
   await openApp(page, d.env.UPSTREAM_URL, {ready: 'app'});
-  await newDesktop(page);
+  const desk = await newDesktop(page);
   await runCommand(page, 'cd ~/beagle-demo', {delay: 0, jitter: 0});
   d.mark('go');
+  await showDesktop(page, desk);
   await runCommand(page, 'beaglectl viewer open badge.png');
   await page.waitForTimeout(1500);
   d.mark('small');
@@ -32,6 +33,7 @@ export default async (d) => {
   await say(d, 'n15');
   await clickButton(page, 'Close');
   await page.waitForTimeout(800);
+  await showDesktop(page, desk);
   await runCommand(page, 'beaglectl viewer open architecture.png');
   await page.waitForTimeout(1500);
   d.mark('large');

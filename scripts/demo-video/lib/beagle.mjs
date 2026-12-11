@@ -181,23 +181,74 @@ export async function desktopCount(page) {
   return page.locator(sel.tabs).count();
 }
 
-/** "+ New" a local desktop (choosing Local Terminal when profiles open a picker), wait for it. */
+/** The window's desktops as the store holds them: ids in order, and the active one. */
+export function desktopState(page) {
+  return page.evaluate(async () => {
+    const {desktopStore} = await import('/src/lib/stores/desktop.svelte.ts');
+    return {ids: desktopStore.desktops.map((d) => d.id), names: desktopStore.desktops.map((d) => d.name),
+      active: desktopStore.activeDesktopId};
+  });
+}
+
+/**
+ * Show desktop `id` and wait until the store says it is the active one. Clicks its row in the
+ * sidebar when one is visible (so the take shows the switch), then makes sure through the store:
+ * a session-ready check alone is not proof, since the PREVIOUS desktop's command bar also says
+ * "Enter command" — recording 7 ran three segments on a desktop nobody could see that way.
+ */
+export async function showDesktop(page, id, {timeout = 30_000} = {}) {
+  const {ids, names, active} = await desktopState(page);
+  if (active === id) return;
+  const name = names[ids.indexOf(id)];
+  const row = page.locator('nav.sidebar [role="treeitem"]:visible', {hasText: name}).first();
+  if (name && await row.isVisible({timeout: 500}).catch(() => false)) await clickOn(page, row).catch(() => {});
+  if ((await desktopState(page)).active !== id) {
+    await page.evaluate(async (id) => {
+      const {desktopStore} = await import('/src/lib/stores/desktop.svelte.ts');
+      desktopStore.setActiveDesktop(id);
+    }, id);
+  }
+  const t0 = Date.now();
+  while ((await desktopState(page)).active !== id) {
+    if (Date.now() - t0 > timeout) throw new Error(`desktop ${id} (${name}) never became active`);
+    await page.waitForTimeout(150);
+  }
+}
+
+/**
+ * "+ New" a local desktop (choosing Local Terminal when profiles open a picker), switch the view to
+ * it, check the store says it is active, and wait for its session. Resolves to its id.
+ */
 export async function newDesktop(page, {timeout = 60_000} = {}) {
-  const before = await desktopCount(page);
+  const before = new Set((await desktopState(page)).ids);
   await clickOn(page, sel.newDesktop);
   const popover = page.locator('.picker-popover');
   if (await popover.isVisible({timeout: 1200}).catch(() => false)) {
     await clickOn(page, popover.locator('.picker-item', {hasText: 'Local Terminal'}).first());
   }
-  await page.waitForFunction(([s, n]) => document.querySelectorAll(s).length > n, [sel.tabs, before], {timeout: 10_000});
-  const tab = page.locator(sel.tabs).nth(before);
-  if (!/\bactive\b/.test((await tab.getAttribute('class')) || '')) await clickOn(page, tab);
+  let id;
+  const t0 = Date.now();
+  while (!(id = (await desktopState(page)).ids.find((x) => !before.has(x)))) {
+    if (Date.now() - t0 > 15_000) throw new Error('newDesktop: no new desktop appeared');
+    await page.waitForTimeout(150);
+  }
+  await showDesktop(page, id);
   const ac = page.locator('.autocomplete-input');
   if (await ac.isVisible({timeout: 2000}).catch(() => false)) {
     await ac.fill('local');
     await ac.press('Enter');
   }
   await waitReady(page, timeout);
+  // A restore still finishing after a reload can put its own desktop back in front: hold until
+  // the new one has stayed active for 2s, re-showing it if it was taken away.
+  let steady = Date.now();
+  const t1 = Date.now();
+  while (Date.now() - steady < 2000) {
+    if (Date.now() - t1 > 30_000) throw new Error(`newDesktop: ${id} would not stay active`);
+    if ((await desktopState(page)).active !== id) { await showDesktop(page, id); await waitReady(page, timeout); steady = Date.now(); }
+    await page.waitForTimeout(200);
+  }
+  return id;
 }
 
 /**

@@ -1,6 +1,6 @@
 // An exited terminal tile offers Resume and Dismiss (#177), and a terminal whose exit status the
 // daemon cannot know (adopted in a live upgrade) ends as "ended", not a failed -1 (#180).
-import {installCursor, openApp, runCommand, newDesktop, frontConsole, openTile, clickOn, spotlight, say, waitAnyPty, allPtyText} from '../../lib/beagle.mjs';
+import {installCursor, openApp, runCommand, newDesktop, showDesktop, frontConsole, openTile, clickOn, spotlight, say, waitAnyPty, allPtyText} from '../../lib/beagle.mjs';
 import {upgradeDaemon, stackSh} from '../../lib/stack.mjs';
 
 const ACTIVE = '.desktop-content:not(.hidden) ';
@@ -10,10 +10,11 @@ export default async (d) => {
   await installCursor(page);
   // The restored desktop may have a terminal in front (no "Enter command"): wait for the app, not a ready bar.
   await openApp(page, d.env.UPSTREAM_URL, {ready: 'app'});
-  await newDesktop(page);
+  const desk = await newDesktop(page);
   await runCommand(page, 'cd ~/beagle-demo', {delay: 0, jitter: 0});
   for (const [sid, task] of [['7c9e6679-7425-40de-944b-e07fc1f90ae7', 'Update the changelog'],
     ['3b1f2c9e-58d4-4a7b-9c11-2f6e8d0a4b52', 'Bump the version']]) {
+    await showDesktop(page, desk);
     await openTile(page, 'claude', ['--role', 'quit', '--session-id', sid, task], '/home/demo/beagle-demo');
     await page.waitForTimeout(1500);
     await frontConsole(page).catch(() => {});
@@ -23,6 +24,7 @@ export default async (d) => {
     .catch(() => console.log('  exited: fewer than 2 Resume buttons'));
   await page.waitForTimeout(1000);
   d.mark('go');
+  await showDesktop(page, desk);
   await spotlight(page, actions.first(), {ms: 2400});
   await say(d, 'n17');
   // Dismiss the second one: it leaves the desktop, nothing is killed.
@@ -47,6 +49,7 @@ export default async (d) => {
   const badge = page.locator(`${ACTIVE}[data-testid="exit-unknown"]`).last();
   await badge.waitFor({timeout: 15_000}).catch(() => console.log('  exited: no "ended" badge'));
   d.mark('ended');
+  await showDesktop(page, desk);
   await spotlight(page, badge, {ms: 2600});
   await say(d, 'n19');
   console.log('  exited: screen', (await allPtyText(page)).slice(-200).replace(/\n/g, ' | '));
