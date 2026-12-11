@@ -1,7 +1,7 @@
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { test, expect } from '../fixtures/shared';
-import { resetAppState, textarea, runCommand, closeAllSessions } from '../fixtures';
+import { resetAppState, textarea, closeAllSessions } from '../fixtures';
 import { installBackendSocketSeam, waitForLayoutPersisted } from '../fixtures/layout-signals';
 
 /**
@@ -120,8 +120,8 @@ test('a plain Read-Host shows what was typed; a -Confirm choice is a button', as
 });
 
 test('a single-line command that prompts runs in the console, not a terminal', async ({ localPage: page }) => {
-  await runCommand(page, `$c = Get-Credential -UserName e2e-user -Message 'sign in'; 'user=' + $c.UserName + ' pwlen=' + $c.Password.Length`);
-  const block = activeBlocks(page).last();
+  // submit, not runCommand: runCommand waits for the command to finish, and this one waits for the answer.
+  const block = await submit(page, `$c = Get-Credential -UserName e2e-user -Message 'sign in'; 'user=' + $c.UserName + ' pwlen=' + $c.Password.Length`);
   const prompt = block.getByTestId('console-prompt');
   await expect(prompt).toHaveAttribute('data-prompt-kind', 'credential', { timeout: 30_000 });
   await expect(prompt.getByTestId('console-prompt-input')).toHaveValue('e2e-user');
