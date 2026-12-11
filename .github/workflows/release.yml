@@ -204,7 +204,9 @@ jobs:
       - name: SHA256SUMS
         working-directory: assets
         run: |
-          sha256sum -- * > SHA256SUMS
+          # Regular files only: an artifact can carry a directory (the Linux build's icon/), which
+          # sha256sum refuses and which is never a release asset (the windows job takes files only).
+          find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\0' | sort -z | xargs -0 sha256sum -- > SHA256SUMS
           cat SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
