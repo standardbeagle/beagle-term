@@ -169,11 +169,10 @@ test('an edit says whether the value changed, and a paste over the hidden value 
   expect(put.ok, put.error).toBe(true);
   try {
     await openSecrets(page);
-    const row = page.locator('li.sk-item', { hasText: name });
     const saved = page.getByTestId('collection-saved');
 
     // An edit that does not touch the value says so where it can be seen.
-    await row.getByRole('button', { name: 'Edit' }).click();
+    await page.getByRole('button', { name: `Edit ${name}`, exact: true }).click();
     const replace = page.getByTestId('secret-replace-value');
     await expect(replace).toBeVisible();
     await expect(replace).toHaveClass(/sk-btn-primary/);
@@ -183,7 +182,7 @@ test('an edit says whether the value changed, and a paste over the hidden value 
     await page.locator('.collection').first().screenshot({ path: test.info().outputPath('saved-value-unchanged.png') });
 
     // A paste while the value is hidden opens the field and lands there.
-    await row.getByRole('button', { name: 'Edit' }).click();
+    await page.getByRole('button', { name: `Edit ${name}`, exact: true }).click();
     await expect(saved).toHaveCount(0);
     await replace.focus();
     await replace.evaluate((el) => {
