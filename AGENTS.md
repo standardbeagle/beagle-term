@@ -190,6 +190,16 @@ install directory (`'[.]beagle-term-dev/workspace-server --daemon'`, `RemoteHost
 deploy chain writes and a connect can be answered from the shared session manager's reconnect
 while the deploy still runs beside it, so those tests poll for the marker rather than read it once.
 
+**On Linux the daemon's process name is `beagle-sessiond`, and the `--attach` relay's is `beagle-attach`**
+(`ProcessTitle`, `prctl(PR_SET_NAME)` on the main thread at each mode's start, before its first await). The executable's
+name was `dotnet` for the FD payload, and that is the name a build host's earlyoom `--prefer`s: on
+2026-12-11 it was killed with the builds, and every terminal it held went with it. Only `comm` changes.
+The command line and `/proc/<pid>/exe` are the same, so every `pkill -f` / `pgrep -f` above still
+matches. A matcher on the name (`pkill dotnet`, `pgrep -x workspace-server`) no longer finds the
+daemon, and nothing may be written that way. A SIGTERM is logged to `server.log` with the host's
+memory at that moment, and boot logs `oom_score_adj`. The adj is inherited (0 under SSH), and an
+unprivileged daemon cannot lower it.
+
 **A published app needs `BeagleTerm.SessionServer.dll` next to its binary.**
 `LocalSessionBridge.FindServerBinary()` probes `AppContext.BaseDirectory`; its other probe
 is a dev-tree path that does not exist in an install, and the "falling back to in-process"
