@@ -29,6 +29,7 @@
   import Field from './kit/Field.svelte';
   import RadioList from './kit/RadioList.svelte';
   import TagListInput from './kit/TagListInput.svelte';
+  import SecretsBackupSettings from './SecretsBackupSettings.svelte';
 
   interface SecretDraft {
     name: string;
@@ -49,6 +50,8 @@
   let hostDraft = $state('');
   let hostProblem = $state<string | null>(null);
   let hostNote = $state<string | null>(null);
+  /** The backup section's restore panel is open (the empty state offers it). */
+  let restoreOpen = $state(false);
   /** "Keep current value" was pressed: focus goes back to the Replace value button it hid. */
   let focusReplace = $state(false);
 
@@ -201,6 +204,8 @@
 
 {#snippet emptyState()}
   No secrets yet. Add an API key or token once here, instead of exporting it from a shell profile.
+  Moving from another computer?
+  <button type="button" class="sk-btn sk-btn-quiet" onclick={() => (restoreOpen = true)} data-testid="secrets-empty-restore">Restore from backup</button>
 {/snippet}
 
 {#snippet secretRow(s: SecretInfo)}
@@ -378,6 +383,10 @@
     {/each}
   {/if}
 </SettingGroup>
+
+{#if !secretsStore.unavailable}
+  <SecretsBackupSettings bind:restoreOpen />
+{/if}
 
 <style>
   .how { margin-top: 6px; }

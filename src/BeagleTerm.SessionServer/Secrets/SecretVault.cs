@@ -22,7 +22,7 @@ namespace BeagleTerm.SessionServer.Secrets;
 /// (<see cref="LeasesFor"/>), never to list.
 /// </para>
 /// </remarks>
-internal sealed class SecretVault
+internal sealed partial class SecretVault
 {
     private const string FileName = "vault.json";
 
@@ -75,6 +75,7 @@ internal sealed class SecretVault
         var vault = new SecretVault(directory, protector, protector.LoadOrCreateKey(directory), time ?? TimeProvider.System,
             migrationWriteFilter);
         vault.Load();
+        vault.LoadRecovery();
         return vault;
     }
 
