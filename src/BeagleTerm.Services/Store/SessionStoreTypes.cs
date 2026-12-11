@@ -355,4 +355,25 @@ public sealed class SessionStoreSchemaTooNewException : InvalidOperationExceptio
         StoredVersion = storedVersion;
         SupportedVersion = supportedVersion;
     }
+
+    private static readonly System.Text.RegularExpressions.Regex MessagePattern = new(
+        @"Session database schema version (\d+) is newer than this build supports \(version (\d+)\)",
+        System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// Finds this exception's message in text that crossed a process boundary — a session server's
+    /// startup log read back over SSH or wsl.exe — and recovers the two versions. Only the numbers
+    /// come back, so the caller can tell the user without echoing anything else from the host.
+    /// </summary>
+    public static bool TryParse(string? text, out int storedVersion, out int supportedVersion)
+    {
+        storedVersion = supportedVersion = 0;
+        if (string.IsNullOrEmpty(text)) return false;
+        var m = MessagePattern.Match(text);
+        return m.Success
+            && int.TryParse(m.Groups[1].Value, System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture, out storedVersion)
+            && int.TryParse(m.Groups[2].Value, System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture, out supportedVersion);
+    }
 }

@@ -307,6 +307,9 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
     /// </summary>
     internal static ConnectionFailedException WrapWithReason(Exception ex, string? host = null)
     {
+        if (ConnectionFailedException.ServerDataNewer(ex, host: host) is { } newer)
+            return newer;
+
         var reason = ClassifyWslFailure(ex);
         // The wsl.exe stderr tail and the invoke command line are DETAIL for the log; the
         // client's message is composed from the reason (see ConnectionFailedException).

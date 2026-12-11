@@ -689,6 +689,14 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
             return false;
         }
 
+        // A server that refused a newer build's database is not a generic start failure: the fix
+        // is updating this app, and Replace (which starts this same build) cannot help.
+        if (ConnectionFailedException.ServerDataNewer(ex, stage: phase, host: host) is { } newer)
+        {
+            wrapped = newer;
+            return true;
+        }
+
         // A config this client cannot apply is not an unreachable host: say what to change.
         if (DescribeUnsupportedConfig(ex) is { } config)
         {
@@ -1603,6 +1611,8 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
         }
         catch (Exception ex)
         {
+            if (ConnectionFailedException.ServerDataNewer(ex, stage: stage, host: Host) is { } newer)
+                throw newer;
             throw new ConnectionFailedException(MapPhaseToReason(stage, ex),
                 detail: $"Workspace connection failed during {stage}: {ex.Message}",
                 inner: ex, stage: stage, host: Host,

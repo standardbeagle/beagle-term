@@ -278,6 +278,9 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
             => context.Question == Utilities.ServerReplacementQuestion.VersionMismatch
                 ? Task.FromResult(Utilities.ServerReplacementAnswer.Approved)
                 : inner.AskReplaceAsync(connectionKey, context, ct);
+
+        public void ReplacementPerformed(string connectionKey, Utilities.ServerReplacementQuestion question)
+            => inner.ReplacementPerformed(connectionKey, question);
     }
 
     /// <inheritdoc cref="ISessionBridgeManager.OlderServerReplacing"/>
@@ -628,8 +631,40 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
     /// </summary>
     public virtual bool TriggerReconnect(string connectionKey)
     {
+        ReleaseUserDetach(connectionKey);
         CancelConnect(connectionKey);
         return false;
+    }
+
+    /// <summary>
+    /// Keys the user disconnected (<see cref="Disconnect"/>) and has not reconnected. A connect to
+    /// one is refused (<see cref="ConnectionFailureReason.DetachedByUser"/>) until
+    /// <see cref="TriggerReconnect"/> lifts it.
+    ///
+    /// <para>
+    /// Disconnect used to cancel the connect and the reconnect loop and stop there, so the very next
+    /// <c>GetOrCreateAsync</c> for the key connected again. Something always made one: a tab's
+    /// rebind after its daemon went away, a command's session-manager-gone retry, an
+    /// <c>sm:connect</c> already in flight when the user clicked. With another window replacing the
+    /// host's daemon every few seconds, the "disconnected" host was back, redeploying, within
+    /// milliseconds of the click, and kept at it until the app was quit.
+    /// </para>
+    /// </summary>
+    private readonly ConcurrentDictionary<string, byte> _userDetached = new();
+
+    /// <summary>Whether the user disconnected <paramref name="connectionKey"/> and has not reconnected it.</summary>
+    public bool IsDetachedByUser(string connectionKey) => _userDetached.ContainsKey(connectionKey);
+
+    /// <summary>Lifts a user's disconnect: the key may be connected again. For the reconnect controls.</summary>
+    protected void ReleaseUserDetach(string connectionKey) => _userDetached.TryRemove(connectionKey, out _);
+
+    private void ThrowIfDetachedByUser(string key)
+    {
+        if (_userDetached.ContainsKey(key))
+            throw new ConnectionFailedException(
+                ConnectionFailureReason.DetachedByUser,
+                detail: $"Refused a connect to {key}: the user disconnected it and has not reconnected",
+                host: key);
     }
 
     /// <summary>
@@ -658,10 +693,19 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
     {
         if (IsDisposed || string.IsNullOrEmpty(connectionKey)) return;
 
+        // Held BEFORE anything is cancelled: a connect queued behind the lock, or one that wins its
+        // race with the cancel, must already find the key held (ConnectUnderLockAsync re-checks).
+        // Taken back when this manager turns out to own nothing — the resolver hands every key to
+        // every manager, and a key this manager never served is not its to hold.
+        var heldHere = _userDetached.TryAdd(connectionKey, 0);
         var owned = CancelConnect(connectionKey);
         owned |= CancelReconnectLoop(connectionKey, LoopCancel.Disconnected);
         owned |= RemoveConnection(connectionKey);
-        if (!owned) return;
+        if (!owned)
+        {
+            if (heldHere) ReleaseUserDetach(connectionKey);
+            return;
+        }
 
         // The loop it abandoned raises no state of its own, so without this the host would read
         // "reconnecting" forever with nothing reconnecting it.
@@ -1018,6 +1062,7 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
         if (IsDisposed) throw new ObjectDisposedException(GetType().Name);
 
         var key = BuildKey(config);
+        ThrowIfDetachedByUser(key);
 
         // Fast path: already connected.
         if (Connections.TryGetValue(key, out var existing) && IsUsable(existing))
@@ -1088,6 +1133,9 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
 
         try
         {
+            // Queued behind the lock while the user disconnected: the hold applies to it too.
+            ThrowIfDetachedByUser(key);
+
             TConn? existing;
             // Double-check after acquiring the lock.
             if (Connections.TryGetValue(key, out existing) && IsUsable(existing))

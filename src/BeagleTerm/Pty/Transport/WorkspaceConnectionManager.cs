@@ -71,7 +71,19 @@ public enum ConnectionFailureReason
     /// An attach-only connect (<see cref="RemoteConnectPolicy.AttachOnly"/>) found no session server
     /// running for this instance, and is not allowed to start one.
     /// </summary>
-    DaemonNotRunning
+    DaemonNotRunning,
+    /// <summary>
+    /// The host's session database was written by a newer BeagleTerm than this one, so this build's
+    /// session server cannot start there. Retrying or replacing the server will not help; updating
+    /// this app will.
+    /// </summary>
+    ServerDataNewer,
+    /// <summary>
+    /// The user disconnected this host and has not reconnected it. A connect nobody asked for —
+    /// a tab's rebind after its daemon went away, a retry — is refused rather than quietly
+    /// bringing the connection back; Reconnect lifts it.
+    /// </summary>
+    DetachedByUser
 }
 
 /// <summary>
@@ -181,6 +193,43 @@ public sealed class ConnectionFailedException : Exception
     }
 
     /// <summary>
+    /// Recognises a session server that would not start because the host's session database is
+    /// from a newer BeagleTerm (<see cref="BeagleTerm.Store.SessionStoreSchemaTooNewException"/>
+    /// in its startup output, anywhere in <paramref name="ex"/>'s chain), and says so: which
+    /// versions, and that updating this app is the fix. Null for any other failure.
+    /// </summary>
+    /// <remarks>
+    /// Without this the failure read "the session server did not start on the host", which sent
+    /// the user to Replace — the one action that cannot work, since it starts this same build.
+    /// Only the two parsed integers reach the message; the startup output stays in the detail.
+    /// </remarks>
+    public static ConnectionFailedException? ServerDataNewer(
+        Exception ex, string? stage = null, string? host = null)
+    {
+        for (var e = ex; e is not null; e = e.InnerException)
+        {
+            if (e is BeagleTerm.Store.SessionStoreSchemaTooNewException typed)
+                return ServerDataNewer(typed.StoredVersion, typed.SupportedVersion, ex, stage, host);
+            if (BeagleTerm.Store.SessionStoreSchemaTooNewException.TryParse(e.Message, out var stored, out var supported))
+                return ServerDataNewer(stored, supported, ex, stage, host);
+        }
+        return null;
+    }
+
+    private static ConnectionFailedException ServerDataNewer(
+        int stored, int supported, Exception inner, string? stage, string? host)
+    {
+        var on = string.IsNullOrEmpty(host) ? "the host" : host;
+        var message =
+            $"{on} has session data from a newer BeagleTerm (database version {stored}; this app " +
+            $"supports {supported}), so this app's session server cannot run there. Update BeagleTerm " +
+            "on this computer to connect.";
+        return new ConnectionFailedException(message, ConnectionFailureReason.ServerDataNewer,
+            detail: $"Session server refused the host's database (schema {stored} > {supported}): {inner.Message}",
+            inner, stage);
+    }
+
+    /// <summary>
     /// The user-facing message for a reason. Fixed phrases only: the stage and host are the two
     /// pieces of context the client itself supplied (it asked to connect to that host), nothing
     /// from the transport's internals is interpolated.
@@ -202,6 +251,8 @@ public sealed class ConnectionFailedException : Exception
             ConnectionFailureReason.Disconnected => "the connection was lost",
             ConnectionFailureReason.ConfigInvalid => "the SSH config could not be applied",
             ConnectionFailureReason.DaemonNotRunning => "no session server is running on the host",
+            ConnectionFailureReason.ServerDataNewer => "the host has session data from a newer BeagleTerm; update this app",
+            ConnectionFailureReason.DetachedByUser => "you disconnected this host; reconnect it to use it again",
             _ => "the connection failed",
         };
 
@@ -779,6 +830,9 @@ public sealed class WorkspaceConnectionManager
     public override bool TriggerReconnect(string connectionKey)
     {
         if (IsDisposed) return false;
+
+        // The user's Reconnect is what lifts their Disconnect (see IsDetachedByUser).
+        ReleaseUserDetach(connectionKey);
 
         if (!_lastConfigs.TryGetValue(connectionKey, out var config) || config is null)
         {

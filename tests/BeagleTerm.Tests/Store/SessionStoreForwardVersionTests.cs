@@ -50,6 +50,23 @@ public sealed class SessionStoreForwardVersionTests : IDisposable
     }
 
     [Fact]
+    public void TheMessage_ParsesBackToItsVersions()
+    {
+        // A remote daemon's startup log carries this message across SSH/wsl.exe; the GUI reads the
+        // versions back with TryParse to say "update this app". Rewording the message without the
+        // pattern would silently return the generic "did not start" — this pins them together.
+        var ex = new SessionStoreSchemaTooNewException(storedVersion: 13, supportedVersion: 11);
+        var log = "daemon starting pid=1\nUnhandled exception. " + ex.GetType().FullName + ": " + ex.Message;
+
+        Assert.True(SessionStoreSchemaTooNewException.TryParse(log, out var stored, out var supported));
+        Assert.Equal(13, stored);
+        Assert.Equal(11, supported);
+
+        Assert.False(SessionStoreSchemaTooNewException.TryParse("Socket did not appear within 10s", out _, out _));
+        Assert.False(SessionStoreSchemaTooNewException.TryParse(null, out _, out _));
+    }
+
+    [Fact]
     public void OpeningANewerSchema_DoesNotLeaveTheFileLocked()
     {
         using (new SessionStore(_dbPath)) { }

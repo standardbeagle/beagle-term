@@ -47,6 +47,22 @@ public interface IServerReplacementConfirmer
     /// other one keeps its historical answer: a headless auto-approve replaces in the connect, a refusal keeps the server.
     /// </summary>
     bool AutoUpgradesLive => false;
+
+    /// <summary>
+    /// The connect that asked has now REPLACED the server on <paramref name="connectionKey"/>: an
+    /// approval for <paramref name="question"/> was spent. A confirmer that remembers answers must
+    /// forget its approvals for the key here.
+    ///
+    /// <para>
+    /// Two GUIs on different builds sharing a host (and an instance) each see only the OTHER's build
+    /// there — their own is a no-op — so a remembered "yes, replace build B" stayed valid from this
+    /// side for as long as the cache lived, and the two windows replaced each other's daemon every
+    /// few seconds, each time covered by an answer given once. Forgetting only on a version change
+    /// could not catch it: from either side the version never changed. Spending the approval on the
+    /// replacement does: the next time the other build is back, someone is asked.
+    /// </para>
+    /// </summary>
+    void ReplacementPerformed(string connectionKey, ServerReplacementQuestion question) { }
 }
 
 /// <summary>

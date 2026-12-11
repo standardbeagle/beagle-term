@@ -177,6 +177,61 @@ public sealed class RemoteBootstrapSequenceTests
         Assert.Empty(host.Deploys);
     }
 
+    /// <summary>Approves every question and records which replacements it was told were performed.</summary>
+    private sealed class RecordingConfirmer : IServerReplacementConfirmer
+    {
+        public int Asked;
+        public readonly List<ServerReplacementQuestion> Performed = new();
+
+        public Task<bool> ConfirmReplaceAsync(
+            string connectionKey, ServerReplacementContext context, CancellationToken ct)
+        {
+            Interlocked.Increment(ref Asked);
+            return Task.FromResult(true);
+        }
+
+        public void ReplacementPerformed(string connectionKey, ServerReplacementQuestion question)
+        {
+            lock (Performed) Performed.Add(question);
+        }
+    }
+
+    [Fact]
+    public async Task ReplacingAServingDaemon_SpendsTheApproval()
+    {
+        // Another window's build is serving; the user approves; the deploy runs. The approval must
+        // be reported spent, or it goes on approving that window's every takeover (the A/B storm).
+        var confirmer = new RecordingConfirmer();
+        var host = new ScriptedHost { ReplacementConfirmer = confirmer };
+        host.Probes.Enqueue(Probe(remoteHash: "theirs"));
+
+        await host.RunAsync().WaitAsync(Bound);
+
+        Assert.True(Assert.Single(host.Deploys).Decision.ReplacesRunningServer);
+        Assert.Equal(1, confirmer.Asked);
+        Assert.Equal(ServerReplacementQuestion.VersionMismatch, Assert.Single(confirmer.Performed));
+    }
+
+    [Fact]
+    public async Task ADeployThatReplacedNothing_OrFailed_SpendsNoApproval()
+    {
+        // A stopped host replaces nothing; a failed deploy replaced nothing yet. In both the
+        // approval (if any) still stands, so a retry of the same connect is not re-asked.
+        var stopped = new RecordingConfirmer();
+        var host = new ScriptedHost { ReplacementConfirmer = stopped };
+        host.Probes.Enqueue(Probe(remoteHash: null, socket: false));
+        await host.RunAsync().WaitAsync(Bound);
+        Assert.Single(host.Deploys);
+        Assert.Empty(stopped.Performed);
+
+        var failing = new RecordingConfirmer();
+        var failed = new ScriptedHost { ReplacementConfirmer = failing, DeployFailure = new IOException("upload failed") };
+        failed.Probes.Enqueue(Probe(remoteHash: "theirs"));
+        await Assert.ThrowsAsync<IOException>(() => failed.RunAsync().WaitAsync(Bound));
+        Assert.Equal(1, failing.Asked);
+        Assert.Empty(failing.Performed);
+    }
+
     private static string DeployLockBusyMarkerOutput => RemoteConnectionBase.DeployLockBusyMarker + "\n";
 
     [Fact]
