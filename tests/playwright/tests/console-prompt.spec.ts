@@ -1,0 +1,135 @@
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { test, expect } from '../fixtures/shared';
+import { resetAppState, textarea, runCommand } from '../fixtures';
+
+/**
+ * A command in a console block that asks the user something (Read-Host, Get-Credential, -Confirm) is answered inline
+ * in its block (ConsolePromptBroker / ConsolePrompt.svelte). These used to fail with "A command that prompts the user
+ * failed because the host program or the command type does not support user interaction".
+ *
+ * The first test is the user's own script, pointed at a local mock of the GitHub API instead of github.com: a masked
+ * token prompt, then curl.exe with the token as a Bearer header, printing the status code. The mock answers 200 only
+ * for the right token, so the printed 200 proves the masked value reached curl intact.
+ */
+
+test.describe.configure({ mode: 'serial' });
+
+const TOKEN = 'ghp_e2e-FAKE-token-4b1d';
+
+let server: Server;
+let base = '';
+const seenAuth: string[] = [];
+
+test.beforeAll(async () => {
+  server = createServer((req, res) => {
+    seenAuth.push(req.headers.authorization ?? '');
+    const ok = req.url === '/repos/standardbeagle/beagle-term-releases' && req.headers.authorization === `Bearer ${TOKEN}`;
+    res.writeHead(ok ? 200 : 401, { 'content-type': 'application/json' });
+    res.end(ok ? '{"full_name":"standardbeagle/beagle-term-releases"}' : '{"message":"Bad credentials"}');
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+});
+
+test.afterAll(async () => {
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+});
+
+test.beforeEach(async ({ localPage }) => {
+  await resetAppState(localPage);
+});
+
+const activeBlocks = (page: import('@playwright/test').Page) =>
+  page.locator('.desktop-content:not(.hidden) .exec-slot:not(.parked) .execution-block');
+
+/** Submits a (multi-line) script as one command, as pasting it into the console does. */
+async function submit(page: import('@playwright/test').Page, script: string) {
+  const before = await activeBlocks(page).count();
+  await textarea(page).fill(script);
+  await textarea(page).press('Enter');
+  await expect(activeBlocks(page)).toHaveCount(before + 1, { timeout: 15_000 });
+  return activeBlocks(page).nth(before);
+}
+
+test("the user's script: a masked Read-Host token reaches curl.exe, and the status code prints", async ({ localPage: page }) => {
+  // On Linux/macOS hosts curl.exe is the NativeExeAliases path (unit-tested there); `-o NUL` likewise.
+  const script =
+    `$t = Read-Host -AsSecureString "token"; $p = [Net.NetworkCredential]::new('', $t).Password\n` +
+    `curl.exe -s -o NUL -w "%{http_code}\`n" -H "Authorization: Bearer $p" ${base}/repos/standardbeagle/beagle-term-releases`;
+  const block = await submit(page, script);
+
+  const prompt = block.getByTestId('console-prompt');
+  await expect(prompt).toBeVisible({ timeout: 30_000 });
+  await expect(prompt).toContainText('token');
+  const secure = prompt.getByTestId('console-prompt-secure');
+  await expect(secure).toHaveAttribute('type', 'password');
+  // The prompt took the keyboard: typing goes into it, not the console input.
+  await expect(secure).toBeFocused();
+  await page.keyboard.type(TOKEN);
+  await page.keyboard.press('Enter');
+
+  await expect(block).toContainText('200', { timeout: 30_000 });
+  await expect(block.getByTestId('console-prompt-display')).toHaveText('token: [hidden input]');
+  expect(seenAuth).toContain(`Bearer ${TOKEN}`);
+  // Never echoed anywhere on the page.
+  expect(await page.content()).not.toContain(TOKEN);
+  await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 15_000 });
+
+  // The transcript a reload rebuilds from says what was asked, never the value.
+  await page.reload();
+  await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 60_000 });
+  await expect(page.locator('.desktop-content:not(.hidden)')).toContainText('token: [hidden input]', { timeout: 30_000 });
+  expect(await page.content()).not.toContain(TOKEN);
+});
+
+test('a wrong token prints the mock\'s 401: the answer is what was typed', async ({ localPage: page }) => {
+  const block = await submit(page,
+    `$t = Read-Host -AsSecureString "token"; $p = [Net.NetworkCredential]::new('', $t).Password\n` +
+    `curl.exe -s -o NUL -w "%{http_code}\`n" -H "Authorization: Bearer $p" ${base}/repos/standardbeagle/beagle-term-releases`);
+  const secure = block.getByTestId('console-prompt-secure');
+  await expect(secure).toBeFocused({ timeout: 30_000 });
+  await page.keyboard.type('not-the-token');
+  await page.keyboard.press('Enter');
+  await expect(block).toContainText('401', { timeout: 30_000 });
+});
+
+test('Esc at the prompt stops the command as cancelled by the user', async ({ localPage: page }) => {
+  const block = await submit(page, `$n = Read-Host 'name'; "after:$n"`);
+  const input = block.getByTestId('console-prompt-input');
+  await expect(input).toBeFocused({ timeout: 30_000 });
+  await page.keyboard.press('Escape');
+
+  await expect(block).toContainText('Cancelled by user at the prompt.', { timeout: 15_000 });
+  await expect(block).not.toContainText('after:');
+  await expect(block.getByTestId('console-prompt-display')).toContainText('(cancelled)');
+  await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 15_000 });
+});
+
+test('a plain Read-Host shows what was typed; a -Confirm choice is a button', async ({ localPage: page }) => {
+  const block = await submit(page,
+    `$n = Read-Host 'name'; "hello $n"\n` +
+    `function Remove-Thing { [CmdletBinding(SupportsShouldProcess)] param() if ($PSCmdlet.ShouldProcess('thing')) { 'removed' } else { 'kept' } }\n` +
+    `Remove-Thing -Confirm`);
+  await expect(block.getByTestId('console-prompt-input')).toBeFocused({ timeout: 30_000 });
+  await page.keyboard.type('Ada');
+  await page.keyboard.press('Enter');
+  await expect(block).toContainText('hello Ada', { timeout: 15_000 });
+
+  const no = block.getByTestId('console-prompt-choice').filter({ hasText: /^No$/ });
+  await expect(no).toBeVisible({ timeout: 15_000 });
+  await no.click();
+  await expect(block).toContainText('kept', { timeout: 15_000 });
+  await expect(block).not.toContainText('removed');
+});
+
+test('a single-line command that prompts runs in the console, not a terminal', async ({ localPage: page }) => {
+  await runCommand(page, `Get-Credential -UserName e2e-user -Message 'sign in'`);
+  const block = activeBlocks(page).last();
+  const prompt = block.getByTestId('console-prompt');
+  await expect(prompt).toHaveAttribute('data-prompt-kind', 'credential', { timeout: 30_000 });
+  await expect(prompt.getByTestId('console-prompt-input')).toHaveValue('e2e-user');
+  await prompt.getByTestId('console-prompt-secure').fill('pw');
+  await prompt.getByTestId('console-prompt-submit').click();
+  await expect(block).toContainText('e2e-user', { timeout: 15_000 });
+});

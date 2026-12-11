@@ -99,6 +99,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         Register("sm.getChildren", RpcWork.Plumbing, HandleSmGetChildren);
         Register("sm.commandHelp", RpcWork.Plumbing, HandleSmCommandHelp);
         Register("sm.remoteSessions", RpcWork.Plumbing, HandleSmRemoteSessions);
+        RegisterPrompts();
     }
 
     private async Task HandleSmConnect(ServerClient client, JsonRpcRequest request,
@@ -655,6 +656,9 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         var outputBatches = request.GetParam("outputBatches")?.ValueKind == JsonValueKind.True;
         // The client wants the pipeline X-ray (sm.xray) of this command, if it is one it can capture.
         var xray = request.GetParam("xray")?.ValueKind == JsonValueKind.True && XrayCapture.Enabled;
+        // The client draws a command's prompts in its block and answers them (sm.promptOpened / sm.promptAnswer). Absent,
+        // a prompt fails at once: nobody would see it (ConsolePromptBroker).
+        var prompts = request.GetParam("prompts")?.ValueKind == JsonValueKind.True;
 
         SessionManagerInstance? sm;
         if (!string.IsNullOrEmpty(namedSessionId))
@@ -760,7 +764,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         // The queue belongs to the manager, so it is never retired under a caller and a recycled
         // id (the client-default id is reused) gets its new manager's own queue.
         var admitted = sm.ExecQueue.Enqueue(() => RunExecutionAsync(
-            sm, sessionId, executionId, command, cwd, bashMode, record, acked.Task, xray),
+            sm, sessionId, executionId, command, cwd, bashMode, record, acked.Task, xray, prompts),
             // Charged until the command has finished, not merely until it is acknowledged: the
             // dispatcher's allowance for this request ends at the ack below.
             ExecQueue.BytesOf(command, cwd),
@@ -1118,7 +1122,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
     /// <see cref="SettleAsync"/>.
     /// </summary>
     private async Task RunExecutionAsync(SessionManagerInstance sm, string sessionId, string executionId,
-        string command, string? cwd, bool bashMode, SmExecutionRecord record, Task<bool> ackTask, bool xray = false)
+        string command, string? cwd, bool bashMode, SmExecutionRecord record, Task<bool> ackTask, bool xray = false,
+        bool prompts = false)
     {
         try
         {
@@ -1237,7 +1242,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                             })
                             : null,
                         // A hosted runspace runs it under this id, so a successor can find it after an upgrade.
-                        executionId: executionId);
+                        executionId: executionId,
+                        prompts: prompts ? PromptsFor(sm, sessionId, executionId, record) : null);
                 }
                 finally
                 {
@@ -1257,7 +1263,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             }
             catch (OperationCanceledException)
             {
-                await SettleAsync(sm, record, executionId, -1, cancelled: true);
+                // A prompt the user cancelled, or nobody answered, says so; any other cancel carries no error.
+                await SettleAsync(sm, record, executionId, -1, error: record.CancelReason, cancelled: true);
             }
             catch (Exception ex)
             {
@@ -1371,16 +1378,23 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             return;
         }
 
-        // Running. Stop exactly this execution's pipeline: its token is what ExecuteAsync polls,
-        // and the host cancel is checked against the running id so that a cancel never stops the
-        // DIFFERENT execution actually on the runspace.
+        // Running. Stop exactly this execution's pipeline (StopRunning).
+        await StopRunningAsync(target, record, sessionId, executionId);
+        _ = AbandonIfStillRunningAsync(target, record, executionId);
+        await Reply(new { cancelled = true, executionId, state = "running" });
+    }
+
+    /// <summary>
+    /// Stops a running execution's pipeline: its token is what ExecuteAsync polls, and the host cancel is checked against
+    /// the running id so that a cancel never stops the DIFFERENT execution actually on the runspace.
+    /// </summary>
+    private async Task StopRunningAsync(SessionManagerInstance target, SmExecutionRecord record, string sessionId,
+        string executionId)
+    {
         try { await record.Cts.CancelAsync(); }
         catch (ObjectDisposedException) { /* finished between lookup and cancel */ }
         if (_runningExecutionBySession.TryGetValue(sessionId, out var onRunspace) && onRunspace == executionId)
             target.Cancel();
-
-        _ = AbandonIfStillRunningAsync(target, record, executionId);
-        await Reply(new { cancelled = true, executionId, state = "running" });
     }
 
     /// <summary>

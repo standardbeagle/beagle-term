@@ -31,6 +31,13 @@ internal sealed class SmExecutionRecord(string sessionId, CancellationTokenSourc
     /// <summary>The command as typed (what a re-run after a server replace runs again). Never logged.</summary>
     public string? Command { get; init; }
 
+    /// <summary>
+    /// Why the command was stopped from inside its own turn — the user cancelled its prompt, or nobody answered it
+    /// (<see cref="ConsolePromptBroker"/>) — reported as the error its cancelled completion carries. Null for any other
+    /// cancel, which carries none.
+    /// </summary>
+    public volatile string? CancelReason;
+
     /// <summary>The process of the terminal the command's programs run on (<c>sm.terminal</c>), once one was opened.</summary>
     public volatile string? TerminalProcessId;
 

@@ -231,6 +231,9 @@ public sealed partial class SessionServer : IAsyncDisposable
     private ProgramQuestion.ProgramQuestionService? _pqService;
     private ProgramQuestion.ProgramQuestionListener? _pqListener;
     private readonly SmRpcHandler _smHandler;
+
+    /// <summary>The console prompts of this daemon's commands (tests shorten its budgets).</summary>
+    internal ConsolePromptBroker ConsolePrompts => _smHandler.Prompts;
     // The daemon's one ready-built PowerShell host (SpareHostPool). Only Program enables it.
     private SpareHostPool<SpareHost>? _spareHosts;
     private readonly SmRuntimeRpcHandler _smRuntimeHandler;
@@ -447,6 +450,17 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// </summary>
     /// <summary>A test daemon's private state root (its ledger, data, transcripts), or null for a production one.</summary>
     internal string? IsolatedStateRootForTests => _isolatedStateRoot;
+
+    /// <summary>Test seam: every transcript write so far has landed (or <c>""</c> without a store).</summary>
+    internal async Task FlushTranscriptsForTestsAsync()
+    {
+        if (_transcripts is { } t) await t.FlushAsync().ConfigureAwait(false);
+    }
+
+    /// <summary>Test seam: the text of every transcript file this daemon wrote, live and archived.</summary>
+    internal string ReadAllTranscriptsForTests() => _transcripts is { } t && Directory.Exists(t.Root)
+        ? string.Join("\n", Directory.EnumerateFiles(t.Root, "*", SearchOption.AllDirectories).Select(File.ReadAllText))
+        : "";
 
     /// <summary>Test seam: leave the isolated state root on dispose, for a test that reads what the dispose wrote.</summary>
     internal bool KeepStateRootOnDisposeForTests { get; set; }
@@ -821,6 +835,9 @@ public sealed partial class SessionServer : IAsyncDisposable
             && (terminal.Draft.UserInputSeq > 0 || terminal.CurrentActivity(DateTime.UtcNow)?.State == ActivityClassifier.NeedsInput);
         // The host's own notices are posts the daemon writes; the window renders them from the post feed.
         _hostNotices = new Posts.HostNotices(_noticeHandler.Store) { ShutdownChoice = ChooseShutdownAsync };
+        // A console prompt nobody answered at once is said where a phone sees it, with where to answer it.
+        _smHandler.Prompts.Waiting = (id, question) => _hostNotices.PromptWaiting(id, question);
+        _smHandler.Prompts.Closed = id => _hostNotices.PromptClosed(id);
         var pressedBefore = _noticeHandler.Pressed;
         _noticeHandler.Pressed = post => _hostNotices.OnPressed(post) || (pressedBefore?.Invoke(post) ?? false);
         _shutdown = new Shutdown.ShutdownPlanner(new Shutdown.DaemonShutdownHost(_processHandler, _messageHandler, _events,

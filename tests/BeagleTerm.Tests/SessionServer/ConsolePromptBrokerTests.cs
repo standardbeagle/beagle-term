@@ -1,0 +1,216 @@
+using System.Collections.Concurrent;
+using BeagleTerm.PowerShell.Prompts;
+using BeagleTerm.SessionServer;
+using Microsoft.Extensions.Time.Testing;
+using BeagleTerm.Tests.Helpers;
+using Xunit;
+
+namespace BeagleTerm.Tests.Sessions;
+
+/// <summary>
+/// <see cref="ConsolePromptBroker"/> without a runspace: what a prompt sends, records and does on each way it ends.
+/// </summary>
+public sealed class ConsolePromptBrokerTests
+{
+    private const string Secret = "tok-9f8e7d-SECRET";
+
+    private sealed class Sink
+    {
+        public ConcurrentQueue<string> Notifications { get; } = new();
+        public ConcurrentQueue<string> Transcript { get; } = new();
+        public ConcurrentQueue<string> Stops { get; } = new();
+        public TaskCompletionSource<string> Opened { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public ConsolePromptBroker.Reporter Reporter => new(
+            n =>
+            {
+                Notifications.Enqueue(n);
+                if (n.Contains("sm.promptOpened")) Opened.TrySetResult(n);
+                return Task.CompletedTask;
+            },
+            Transcript.Enqueue,
+            Stops.Enqueue);
+
+        public string Everything => string.Join("\n", Notifications.Concat(Transcript).Concat(Stops));
+    }
+
+    private static readonly ConsolePromptRequest SecureToken = new(ConsolePromptKind.Fields, null, null,
+        [new ConsolePromptField("token", "token", Secure: true)]);
+
+    private static async Task<ConsolePromptBroker.OpenPrompt> OpenedPrompt(ConsolePromptBroker broker, Sink sink)
+    {
+        await sink.Opened.Task.WaitAsync(TestTimeouts.Hang);
+        return Assert.Single(broker.OpenFor("sm-1"));
+    }
+
+    [Fact]
+    public async Task Answer_ReachesTheHost_AndTheSecretIsNeitherSentNorRecorded()
+    {
+        var broker = new ConsolePromptBroker();
+        var sink = new Sink();
+        var asking = broker.For("sm-1", "ex-1", sink.Reporter).AskAsync(SecureToken, CancellationToken.None);
+
+        var open = await OpenedPrompt(broker, sink);
+        Assert.Equal("ex-1", open.ExecutionId);
+        Assert.True(broker.TryAnswer(open.PromptId, new ConsolePromptAnswer(new Dictionary<string, string> { ["token"] = Secret })));
+
+        var answer = await asking.WaitAsync(TestTimeouts.Hang);
+        Assert.Equal(Secret, answer.Values["token"]);
+        Assert.Empty(broker.OpenFor("sm-1"));
+        Assert.Equal("token: " + ConsolePromptBroker.HiddenInput, Assert.Single(sink.Transcript));
+        Assert.Contains(sink.Notifications, n => n.Contains("sm.promptClosed") && n.Contains("answered") && n.Contains("[hidden input]"));
+        Assert.DoesNotContain(Secret, sink.Everything);
+        Assert.Empty(sink.Stops);
+        // Answered once: a second answer finds nothing open.
+        Assert.False(broker.TryAnswer(open.PromptId, null));
+    }
+
+    [Fact]
+    public async Task PlainAnswer_IsRecordedAsTyped()
+    {
+        var broker = new ConsolePromptBroker();
+        var sink = new Sink();
+        var request = new ConsolePromptRequest(ConsolePromptKind.Fields, null, null, [new ConsolePromptField("name", "name")]);
+        var asking = broker.For("sm-1", "ex-1", sink.Reporter).AskAsync(request, CancellationToken.None);
+        var open = await OpenedPrompt(broker, sink);
+        broker.TryAnswer(open.PromptId, new ConsolePromptAnswer(new Dictionary<string, string> { ["name"] = "Ada" }));
+        await asking.WaitAsync(TestTimeouts.Hang);
+        Assert.Equal("name: Ada", Assert.Single(sink.Transcript));
+    }
+
+    [Fact]
+    public async Task Cancel_StopsTheCommand_WithTheUsersReason()
+    {
+        var broker = new ConsolePromptBroker();
+        var sink = new Sink();
+        var asking = broker.For("sm-1", "ex-1", sink.Reporter).AskAsync(SecureToken, CancellationToken.None);
+        var open = await OpenedPrompt(broker, sink);
+
+        Assert.True(broker.TryAnswer(open.PromptId, null));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => asking.WaitAsync(TestTimeouts.Hang));
+        Assert.Equal(ConsolePromptBroker.CancelledMessage, Assert.Single(sink.Stops));
+        Assert.Equal("token: (cancelled)", Assert.Single(sink.Transcript));
+        Assert.Contains(sink.Notifications, n => n.Contains("sm.promptClosed") && n.Contains("cancelled"));
+    }
+
+    [Fact]
+    public async Task Silence_ForTheWholeBudget_StopsTheCommandAndSaysWhy()
+    {
+        var time = new FakeTimeProvider();
+        var broker = new ConsolePromptBroker(time) { AnswerBudget = TimeSpan.FromMinutes(10) };
+        var sink = new Sink();
+        var asking = broker.For("sm-1", "ex-1", sink.Reporter).AskAsync(SecureToken, CancellationToken.None);
+        await OpenedPrompt(broker, sink);
+
+        time.Advance(TimeSpan.FromMinutes(10));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => asking.WaitAsync(TestTimeouts.Hang));
+        Assert.Equal(ConsolePromptBroker.TimedOutMessage(TimeSpan.FromMinutes(10)), Assert.Single(sink.Stops));
+        Assert.Contains("10 minutes", sink.Stops.Single());
+        Assert.Equal("token: (no answer)", Assert.Single(sink.Transcript));
+        Assert.Contains(sink.Notifications, n => n.Contains("timed-out"));
+    }
+
+    [Fact]
+    public async Task CommandStopped_ClosesThePrompt_WithoutAStopOfItsOwn()
+    {
+        var broker = new ConsolePromptBroker();
+        var sink = new Sink();
+        using var cts = new CancellationTokenSource();
+        var asking = broker.For("sm-1", "ex-1", sink.Reporter).AskAsync(SecureToken, cts.Token);
+        await OpenedPrompt(broker, sink);
+
+        await cts.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => asking.WaitAsync(TestTimeouts.Hang));
+        Assert.Empty(sink.Stops);
+        Assert.Empty(broker.OpenFor("sm-1"));
+        Assert.Contains(sink.Notifications, n => n.Contains("sm.promptClosed") && n.Contains("stopped"));
+    }
+
+    [Fact]
+    public async Task APromptLeftWaiting_IsNoticed_AndTheNoticeTakenBackWhenItCloses()
+    {
+        var time = new FakeTimeProvider();
+        var broker = new ConsolePromptBroker(time) { NoticeAfter = TimeSpan.FromSeconds(15) };
+        var noticed = new ConcurrentQueue<(string Id, string Question)>();
+        var withdrawn = new ConcurrentQueue<string>();
+        broker.Waiting = (id, q) => noticed.Enqueue((id, q));
+        broker.Closed = withdrawn.Enqueue;
+        var sink = new Sink();
+        var asking = broker.For("sm-1", "ex-1", sink.Reporter).AskAsync(SecureToken, CancellationToken.None);
+        var open = await OpenedPrompt(broker, sink);
+
+        time.Advance(TimeSpan.FromSeconds(16));
+        var (id, question) = Assert.Single(noticed);
+        Assert.Equal(open.PromptId, id);
+        Assert.Equal("token", question);
+
+        broker.TryAnswer(open.PromptId, new ConsolePromptAnswer(new Dictionary<string, string> { ["token"] = Secret }));
+        await asking.WaitAsync(TestTimeouts.Hang);
+        Assert.Equal(open.PromptId, Assert.Single(withdrawn));
+    }
+
+    [Fact]
+    public async Task APromptAnsweredAtOnce_IsNeverNoticed()
+    {
+        var time = new FakeTimeProvider();
+        var broker = new ConsolePromptBroker(time);
+        var noticed = 0;
+        broker.Waiting = (_, _) => Interlocked.Increment(ref noticed);
+        broker.Closed = _ => Interlocked.Increment(ref noticed);
+        var sink = new Sink();
+        var asking = broker.For("sm-1", "ex-1", sink.Reporter).AskAsync(SecureToken, CancellationToken.None);
+        var open = await OpenedPrompt(broker, sink);
+        broker.TryAnswer(open.PromptId, new ConsolePromptAnswer(new Dictionary<string, string> { ["token"] = "x" }));
+        await asking.WaitAsync(TestTimeouts.Hang);
+        time.Advance(TimeSpan.FromMinutes(1));
+        Assert.Equal(0, noticed);
+    }
+
+    [Fact]
+    public void Validate_RefusesAnswersThatDoNotFitTheQuestion()
+    {
+        Assert.Null(ConsolePromptBroker.Validate(SecureToken, new Dictionary<string, string> { ["token"] = "x" }, null));
+        Assert.NotNull(ConsolePromptBroker.Validate(SecureToken, new Dictionary<string, string> { ["other"] = "x" }, null));
+        Assert.NotNull(ConsolePromptBroker.Validate(SecureToken,
+            new Dictionary<string, string> { ["token"] = new string('x', ConsolePromptBroker.MaxValueChars + 1) }, null));
+
+        var choice = new ConsolePromptRequest(ConsolePromptKind.Choice, null, "Sure?", [],
+            [new ConsolePromptChoice("&Yes"), new ConsolePromptChoice("&No")], [0]);
+        Assert.Null(ConsolePromptBroker.Validate(choice, null, [1]));
+        Assert.NotNull(ConsolePromptBroker.Validate(choice, null, [2]));
+        Assert.NotNull(ConsolePromptBroker.Validate(choice, null, [0, 1]));
+        Assert.NotNull(ConsolePromptBroker.Validate(choice, null, []));
+        Assert.Null(ConsolePromptBroker.Validate(choice with { MultipleChoice = true }, null, [0, 1]));
+    }
+
+    [Fact]
+    public void Display_NeverShowsAMaskedValue_AndNamesTheChoice()
+    {
+        var cred = new ConsolePromptRequest(ConsolePromptKind.Credential, "Sign in", "Enter your credentials.",
+            [new ConsolePromptField("user", "User"), new ConsolePromptField("password", "Password", Secure: true)]);
+        var shown = ConsolePromptBroker.Display(cred,
+            new ConsolePromptAnswer(new Dictionary<string, string> { ["user"] = "alice", ["password"] = Secret }),
+            ConsolePromptBroker.Outcome.Answered);
+        Assert.Contains("User: alice", shown);
+        Assert.Contains("Password: [hidden input]", shown);
+        Assert.DoesNotContain(Secret, shown);
+
+        var choice = new ConsolePromptRequest(ConsolePromptKind.Choice, "Confirm", "Sure?", [],
+            [new ConsolePromptChoice("&Yes"), new ConsolePromptChoice("&No")]);
+        Assert.EndsWith("> No", ConsolePromptBroker.Display(choice, ConsolePromptAnswer.ForChoices(1), ConsolePromptBroker.Outcome.Answered));
+    }
+
+    [Fact]
+    public async Task Wire_NeverCarriesAMaskedFieldsDefault()
+    {
+        var broker = new ConsolePromptBroker();
+        var sink = new Sink();
+        var request = new ConsolePromptRequest(ConsolePromptKind.Fields, null, null,
+            [new ConsolePromptField("pw", "pw", Secure: true, DefaultValue: Secret)]);
+        var asking = broker.For("sm-1", "ex-1", sink.Reporter).AskAsync(request, CancellationToken.None);
+        var open = await OpenedPrompt(broker, sink);
+        Assert.DoesNotContain(Secret, await sink.Opened.Task);
+        broker.TryAnswer(open.PromptId, null);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => asking.WaitAsync(TestTimeouts.Hang));
+    }
+}

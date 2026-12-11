@@ -216,6 +216,8 @@ export interface RestoreDeps {
     completePtyExecution(executionId: string, exitCode: number | null | undefined, reason?: EndReason): void;
     /** Replays the sm:* frames held for an execution nothing had named yet (early-execution-events). */
     releaseEarlyEvents(executionId: string): void;
+    /** Draws the prompts a manager's still-running commands wait on (Read-Host across a reload). */
+    restorePrompts?(sessionManagerId: string): Promise<void>;
     /** Runs again a command a server replace cut off, naming the cut-off run (the daemon takes its record once). */
     rerunOn?(processId: string, command: string, rerunOf: string): boolean;
   };
@@ -1940,6 +1942,9 @@ export function createDesktopRestore(deps: RestoreDeps) {
       // that normally releases held frames (`sm:exec:started`) never comes for a restored
       // command, so they aged out and were lost. Released after the block exists, in order.
       for (const id of bound) exec.releaseEarlyEvents(id);
+      // A command still running may be waiting on a question (Read-Host): it was asked of the page that went, so ask
+      // the daemon which are open and draw them in their blocks.
+      if (bound.length > 0) void exec.restorePrompts?.(sessionManagerId);
       // This settles from a WS reply: paint now, not on the next interaction. Flushed after the
       // write so the mutation also happens under vitest's no-op `flushSync(fn)`.
       flushSync();

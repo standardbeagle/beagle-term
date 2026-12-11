@@ -51,6 +51,7 @@ import { createDefaultTabState, MAX_EXECUTIONS } from './desktop-shared';
 import { processStore } from './process.svelte';
 import { environmentStore } from './environment.svelte';
 import { notificationStore } from './notifications.svelte';
+import { consolePrompts } from './console-prompts.svelte';
 import type { Execution } from '$lib/types';
 import type { Desktop } from '$lib/types/desktop';
 
@@ -285,6 +286,29 @@ describe('sm:* execution pipeline handlers', () => {
     pumpAnimationFrame();
     expect(getExecution(executionId)!.outputs.find((o) => o.type === 'pty'))
       .toMatchObject({ cwd: '/home/u/work/track', repo: { root: '/home/u/work/track' } });
+  });
+
+  it('sm:prompt-opened draws the question in place, after the output before it, and closed says how it ended', () => {
+    const executionId = 'exec-prompt';
+    wireExecution(executionId);
+    emit('sm:output', {
+      sessionId: 'sm-1', executionId,
+      output: { content: 'about to ask', stream: 'stdout', timestamp: new Date().toISOString() }
+    });
+    const prompt = {
+      promptId: 'prompt-1', sessionId: 'sm-1', executionId, kind: 'fields',
+      fields: [{ name: 'token', label: 'token', secure: true }]
+    };
+    emit('sm:prompt-opened', { sessionId: 'sm-1', executionId, prompt });
+    // The same prompt again (a reload's list, a resend) is drawn once.
+    emit('sm:prompt-opened', { sessionId: 'sm-1', executionId, prompt });
+
+    // Not waiting for a frame: the question is on screen at once, behind what came before it.
+    expect(getExecution(executionId)!.outputs.map((o) => o.type)).toEqual(['text', 'prompt']);
+    expect(consolePrompts.get('prompt-1')?.state).toBe('open');
+
+    emit('sm:prompt-closed', { sessionId: 'sm-1', executionId, promptId: 'prompt-1', outcome: 'answered', display: 'token: [hidden input]' });
+    expect(consolePrompts.get('prompt-1')).toMatchObject({ state: 'closed', display: 'token: [hidden input]' });
   });
 
   it('sm:terminal for a block not mapped yet is held, not applied', () => {
