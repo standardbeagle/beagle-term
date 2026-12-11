@@ -402,7 +402,8 @@
         if (pty && !destroyed) { pty.terminal.paste(link.path + ' '); pty.terminal.focus(); }
         return;
       case 'save-local': {
-        const outcome = await saveToComputer({ path: link.path, ...(processId ? { processId } : {}) }, smId);
+        // The file the viewer would open: resolved the same way (the host first, then where this terminal stands).
+        const outcome = await saveToComputer({ path: await resolvePrinted(match) }, smId);
         if (outcome) notificationStore.showToast('Saved to this computer', outcome, 'success');
         return;
       }
