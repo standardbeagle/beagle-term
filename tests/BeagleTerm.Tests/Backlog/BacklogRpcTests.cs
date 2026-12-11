@@ -92,13 +92,36 @@ public sealed class BacklogRpcTests : IDisposable
         Assert.Equal(2, ambiguous.GetProperty("error").GetProperty("data").GetProperty("candidates").GetArrayLength());
         Assert.Equal("bad-agent", Reason(await CallAsync(peer, "backlog.add", new { project = "beagle-term", prompt = "x", agent = "bash" })));
         Assert.Equal("bad-request", Reason(await CallAsync(peer, "backlog.add", new { project = "beagle-term", prompt = "x", priority = "asap" })));
-        Assert.Equal("bad-request", Reason(await CallAsync(peer, "backlog.add", new { project = "beagle-term", prompt = "" })));
         Assert.Equal("bad-request", Reason(await CallAsync(peer, "backlog.add",
             new { project = "beagle-term", prompt = new string('x', BacklogRpcHandler.MaxPromptChars + 1) })));
         Assert.Equal("bad-cwd", Reason(await CallAsync(peer, "backlog.add", new { prompt = "x", cwd = Path.Combine(_root, "missing") })));
         Assert.Equal("bad-request", Reason(await CallAsync(peer, "backlog.add",
             new { project = "beagle-term", prompt = "x", source = new { kind = "Not A Kind" } })));
         Assert.Empty(_handler.Service.List());
+    }
+
+    /// <summary>
+    /// A prompt is optional (a phone's "Start agent" with no task): the item queues with no prompt and the default
+    /// title, and its terminal is the agent CLI alone, waiting at its own prompt. Whitespace counts as none.
+    /// </summary>
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("  \n ")]
+    public async Task Add_without_a_prompt_queues_an_agent_that_opens_at_its_own_prompt(string? prompt)
+    {
+        var reply = await CallAsync(NewPeer(), "backlog.add", new { project = "beagle-term", prompt, agent = "agy" });
+
+        var item = reply.GetProperty("result").GetProperty("item");
+        Assert.Equal("", item.GetProperty("prompt").GetString());
+        Assert.Equal("Agent session", item.GetProperty("title").GetString());
+        Assert.Equal("agy", item.GetProperty("agent").GetString());
+        var (command, args) = BacklogAgents.Argv("agy", "");
+        Assert.Equal("agy", command);
+        Assert.Empty(args);
+        Assert.Empty(BacklogAgents.Argv("claude", "  ").Args);
+        Assert.Equal(["fix it"], BacklogAgents.Argv("claude", "fix it").Args);
+        Assert.Equal(["-i", "fix it"], BacklogAgents.Argv("agy", "fix it").Args);
     }
 
     [Fact]

@@ -27,8 +27,12 @@ namespace BeagleTerm.Web;
 /// (<c>screen:input</c>, <c>msg:send</c>): the type says which a device asked for, and the session server holds the
 /// target to it — an agent unless the request says Full terminal, never a secret prompt, never beside the desktop
 /// draft, a held terminal only with its holder named (<c>InputPolicy.RemoteUserKeys</c>).</item>
-/// <item><b>never</b>: secrets, SSH credentials, files, settings, plugins, spawning, desktop shutdown and every
-/// other layout write, server replace — none of it is on any list.</item>
+/// <item><b>agents</b> ("Start agents"; off unless the user turns it on for the device in Settings): queue a new agent
+/// session (claude or agy) in a project through that project's host's backlog (<c>backlog:add</c>), which starts it in a
+/// terminal of its own when the host has room. The device names a project KEY, an agent, a prompt and a priority — never
+/// a folder, a command or a desktop (<see cref="Refuse"/>); the session server picks the checkout and the argv.</item>
+/// <item><b>never</b>: secrets, SSH credentials, files, settings, plugins, any other spawning, desktop shutdown and
+/// every other layout write, server replace — none of it is on any list.</item>
 /// </list>
 /// </summary>
 internal static partial class DeviceGate
@@ -37,6 +41,7 @@ internal static partial class DeviceGate
     public const string Respond = "respond";
     public const string Approve = "approve";
     public const string Terminal = "terminal";
+    public const string Agents = "agents";
 
     /// <summary>The session server's own questions (kept in step with <c>SurfaceRpcHandler.DaemonQuestionNamespace</c>).</summary>
     internal const string DaemonQuestionNamespace = "beagle-";
@@ -81,6 +86,29 @@ internal static partial class DeviceGate
 
     // ------------------------------------------------------------------------------------------------------------
 
+    // --- Agents (the backlog, docs/design/backlog/DESIGN.md §6) ----------------------------------------------------
+    // A project's queue of agent sessions on its host, addressed like every other read with the host's route id.
+
+    /// <summary>Observe: a host's backlog (what is queued, starting, running), and the pushes that keep it current.</summary>
+    private static readonly string[] BacklogReads = ["backlog:list"];
+
+    /// <summary>
+    /// Start agents (the <see cref="Agents"/> scope): queue a new agent session in a project. Starting an agent runs
+    /// a program as the user, so it is off until the user grants it per device — and it is its own scope rather than
+    /// Full terminal's, so a user can let a phone start agents without letting it type into plain shells. It is never
+    /// more than Full terminal already allows (a shell in the project can run <c>claude</c>), and less in what it can
+    /// name: the host's backlog decides when it starts, and the session server picks the folder and the argv.
+    /// </summary>
+    private static readonly string[] AgentStart = ["backlog:add"];
+
+    /// <summary>Pushed: a host's backlog changed (to every socket, like the other host-wide pushes).</summary>
+    private static readonly string[] BacklogPushes = ["backlog:changed", "backlog:removed", "backlog:state"];
+
+    /// <summary>What a device's <c>backlog:add</c> may not carry: it names a project key, never a place or a desktop.</summary>
+    private static readonly string[] AgentStartRefused = ["cwd", "desktop", "estimate", "source"];
+
+    // ------------------------------------------------------------------------------------------------------------
+
     public static readonly FrozenDictionary<string, FrozenSet<string>> Scopes = new Dictionary<string, FrozenSet<string>>
     {
         [Observe] = new[]
@@ -97,7 +125,7 @@ internal static partial class DeviceGate
             "notice:list", "notice:get", "post:list", "post:get", "project:list",
             // The project view's data (each host's project.summary), for the mobile project screen.
             "project:summary",
-        }.Concat(RemoteHostReads).Concat(TerminalViewReads).ToFrozenSet(StringComparer.Ordinal),
+        }.Concat(RemoteHostReads).Concat(TerminalViewReads).Concat(BacklogReads).ToFrozenSet(StringComparer.Ordinal),
         [Respond] = new[]
         {
             "surface:action", "surface:dismiss",
@@ -109,6 +137,7 @@ internal static partial class DeviceGate
         }.Concat(AgentInput).ToFrozenSet(StringComparer.Ordinal),
         [Approve] = FrozenSet<string>.Empty,
         [Terminal] = AnyTerminalInput.Concat(NewTerminal).ToFrozenSet(StringComparer.Ordinal),
+        [Agents] = AgentStart.ToFrozenSet(StringComparer.Ordinal),
     }.ToFrozenDictionary(StringComparer.Ordinal);
 
     /// <summary>The web host router's gate: every type any scope lists, and nothing else.</summary>
@@ -127,8 +156,27 @@ internal static partial class DeviceGate
                 && i.ValueKind == JsonValueKind.String ? i.GetString() : null;
             if (id is null || id.StartsWith(DaemonQuestionNamespace, StringComparison.Ordinal)) return "approve";
         }
+        if (type == "backlog:add") return RefuseAgentStart(payload);
         return null;
     }
+
+    /// <summary>
+    /// A device's <c>backlog:add</c> names a project by its KEY (as <c>project:list</c> gave it: <c>origin:…</c>,
+    /// <c>repo:…</c>, <c>folder:…</c>) — never a path, which the session server would record as a new project, nor a
+    /// name another project could share — and carries no folder, desktop, estimate or source of its own.
+    /// </summary>
+    private static string? RefuseAgentStart(JsonElement payload)
+    {
+        if (payload.ValueKind != JsonValueKind.Object) return "agents";
+        foreach (var name in AgentStartRefused)
+            if (payload.TryGetProperty(name, out var v) && v.ValueKind != JsonValueKind.Null) return "agents";
+        var project = payload.TryGetProperty("project", out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() : null;
+        return project is not null && ProjectKey().IsMatch(project) ? null : "agents";
+    }
+
+    /// <summary>A project key's shape: a lowercase kind of two or more letters, a colon, then something.</summary>
+    [GeneratedRegex("^[a-z][a-z0-9-]+:.+$", RegexOptions.Singleline)]
+    private static partial Regex ProjectKey();
 
     /// <summary>
     /// The pushes every device connection is sent (contract §3.5): what needs the user, as it changes. The local
@@ -144,7 +192,7 @@ internal static partial class DeviceGate
         "project:changed", "project:removed",
         "desktop:changed",
         "config:trace",
-    }.Concat(RemoteHostPushes).Concat(TerminalViewPushes).ToFrozenSet(StringComparer.Ordinal);
+    }.Concat(RemoteHostPushes).Concat(TerminalViewPushes).Concat(BacklogPushes).ToFrozenSet(StringComparer.Ordinal);
 
     /// <summary>Replies whose type is not <c>&lt;request&gt;:result</c> (legacy names an allowed request answers with).</summary>
     private static readonly FrozenSet<string> LegacyReplies = new[] { "desktop:listed" }.ToFrozenSet(StringComparer.Ordinal);
@@ -186,7 +234,7 @@ internal static partial class DeviceGate
     [GeneratedRegex("""^\{\s*"type"\s*:\s*"([^"\\]{1,128})"\s*,""")]
     private static partial Regex LeadingType();
 
-    /// <summary>The scopes a device row names, keeping only known ones; approve and terminal only when asked for.</summary>
+    /// <summary>The scopes a device row names, keeping only known ones; approve, terminal and agents only when asked for.</summary>
     public static IReadOnlyList<string> Known(IEnumerable<string> scopes) =>
         scopes.Where(Scopes.ContainsKey).Distinct(StringComparer.Ordinal).ToList();
 }

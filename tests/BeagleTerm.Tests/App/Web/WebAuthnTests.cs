@@ -594,7 +594,7 @@ public sealed class WebApprovalsApiTests : IAsyncLifetime
     [InlineData("remote:setApprove")]
     public void AnApproveDevice_StillSendsNoSecretCredentialOrDeviceApproval(string type)
     {
-        string[] all = [DeviceGate.Observe, DeviceGate.Respond, DeviceGate.Approve, DeviceGate.Terminal];
+        string[] all = [DeviceGate.Observe, DeviceGate.Respond, DeviceGate.Approve, DeviceGate.Terminal, DeviceGate.Agents];
         Assert.NotNull(DeviceGate.Refuse(all, type, JsonSerializer.SerializeToElement(new { })));
         Assert.False(WebHost.Gate.Allows(type));
         Assert.False(DeviceGate.MaySend(type));

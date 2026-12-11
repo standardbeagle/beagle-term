@@ -216,7 +216,8 @@ device's own scopes. A refusal is `{ "type": "error", "payload": { "message": "N
 Scopes: `observe` and `respond` are granted on approval. `terminal` ("Full terminal", W5) is off unless the user
 ticks it on the approval card, and can be turned on or off per device in Settings › Remote access at any time
 (§3.6). `approve` is off unless the user ticks it on the approval card or turns it on per device in Settings › Remote
-access (`remote:setApprove`), and is revocable the same way. Its socket list is empty: a consent card is answered only
+access (`remote:setApprove`), and is revocable the same way. `agents` ("Start agents") is off until the user turns it
+on per device in Settings › Remote access (`remote:setStartAgents`), and is revocable the same way. Its socket list is empty: a consent card is answered only
 over `/api/consent/*` with a fresh WebAuthn assertion (§2.5), never by a frame — `surface:action` on a `beagle-` id is
 refused whatever the device's scopes.
 
@@ -235,6 +236,7 @@ refused whatever the device's scopes.
 | `surface:list`, `surface:listArchive`, `surface:getArchived` | agents' surfaces |
 | `notice:list`, `notice:get`, `post:list`, `post:get`, `project:list` | the notice queue |
 | `screen:watch` `{ processId, sessionManagerId? }`, `screen:unwatch` `{ watchId }` | W5: a terminal's screen, read-only (§3.6) |
+| `backlog:list` `{ project?, sessionManagerId? }` | a host's agent backlog (queued, starting, running), and subscribes to its `backlog:*` pushes |
 
 **respond** — answer an agent's own question:
 
@@ -254,6 +256,12 @@ refused whatever the device's scopes.
 | --- | --- |
 | `screen:inputAny` `{ processId, data, force? }` | keys into any terminal the device may type into, plain shells included (§3.6) |
 | `process:spawnInProject` `{ project, sessionManagerId? }` | "New terminal here": the user's shell started in a project's folder on its host (§3.6). A new shell is as much power as typing into any shell, so it is this scope's and no other's |
+
+**agents** ("Start agents") — start an agent in a project:
+
+| Type | Rule |
+| --- | --- |
+| `backlog:add` `{ project, agent?, prompt?, priority?, sessionManagerId? }` | queue a claude or agy session in a project on its host (the host's route id as `sessionManagerId`), which that host's session server starts in a terminal of its own when it has room (docs/design/backlog/DESIGN.md). `project` must be a project KEY (`<kind>:…`, as `project:list` gave it) — never a path, which the session server would record as a new project, nor a name; `cwd`, `desktop`, `estimate` and `source` are refused. No prompt opens the agent at its own prompt. The phone sends `priority: urgent` for "Start now if there's room" and `normal` for "Add to queue". Every other `backlog:*` write is on no list |
 
 `process:input` itself is never a device's: the gate cannot tell an agent from a plain shell by type, so a device
 types only through the `screen:*` / `msg:send` types above, which the session server holds to its device rules.
@@ -380,11 +388,12 @@ Sent to every connected device socket (all devices share one router in v1; a pus
 | `project:changed` / `project:removed` | the project list changes |
 | `desktop:changed` | a desktop on this computer was renamed, added or closed (names and processes only) |
 | `config:trace` | the reply to `config:trace:subscribe` |
+| `backlog:changed` `{ item }` / `backlog:removed` `{ id }` / `backlog:state` | a host's backlog changed, once the web host has listed it (`backlog:list`) |
 | `hosts:changed` `{ hosts }` | a remote host came online, went offline, or the watched list changed (the whole list, as `hosts:list` answers it; §3.3.1) |
 | `screen:event` `{ watchId, event }` | W5: a watched terminal's screen changed — to the socket that holds the watch only (§3.6) |
 
 **From a remote host** (§3.3.1): every push above that a remote host's daemon sends (`process:activity`,
-`post:*`, `notice:*`, `surface:*`, `project:*`) carries `sessionId: "host:<connection key>"`, the host's route id.
+`post:*`, `notice:*`, `surface:*`, `project:*`, `backlog:*`) carries `sessionId: "host:<connection key>"`, the host's route id.
 Its own `sessionManagerId` (the daemon's id for the terminal's manager) may ride beside it; attribute a push by
 the route id, and route any request about it (an answer, a preview) with `sessionManagerId` set to that route id.
 A push naming a route id the device does not show as online is stale and is ignored.

@@ -10,7 +10,7 @@ Paths are relative to the repository root.
 - **Device approval:** only in the local desktop window in v1.
 - **Push content:** none by default ("An agent needs you"); opt-in to include the terminal name.
 - **Lifetimes:** a 12 h session cookie with silent re-signing; a device expires after 90 days unused.
-- **No spawning** of new agents or terminals from the phone in v1.
+- **Spawning from the phone:** v1 said none. Revised 2026-12-10 at the user's request: a phone may **start an agent (claude or agy) in a project**, on whichever host that project lives on, through that host's backlog — the session server's slot and priority rules decide when it starts ("Start now if there's room" = the front of the project's queue, "Add to queue" = its back). It needs a per-device **Start agents** scope, off by default and granted in Settings › Remote access. "New terminal here" (a plain shell) stays Full terminal's. Nothing else spawns from a phone.
 - **Auto-continue:** ON by default for resumes after a daemon restart or server replace. The "idle after a reconnect error" check is opt-in. Default text `continue`.
 
 ## Code facts the design rests on
@@ -48,7 +48,8 @@ Paths are relative to the repository root.
   - **respond** (default on): compose and quick answers into agent terminals, and the agent's own `surface_ask` actions. Writes use a new `InputPolicy.RemoteUserKeys` (ownership passes only with the holder named in force; `DraftRule.WaitIfSubmits`; `LogName "input.remote"`).
   - **approve:** `UserConsent` cards, with WebAuthn user verification.
   - **terminal** (default off): the raw key bar into plain shells.
-  - **Never:** secrets, SSH credentials, `file.*`, settings, plugins, spawn, desktop shutdown, server replace, layout.
+  - **agents** ("Start agents", default off): `backlog:add` — queue a claude or agy session in a project on its host. The device names a project KEY, an agent, an optional prompt and a priority; never a folder, a command, a desktop or an estimate (`DeviceGate.Refuse`). Its own scope rather than Full terminal's, so a user can allow agents without plain shells; it adds no power Full terminal lacks (a shell in the project can run `claude`). Reading the queue (`backlog:list`, the `backlog:*` pushes) is observe.
+  - **Never:** secrets, SSH credentials, `file.*`, settings, plugins, any spawn but the two above, every other `backlog:*` write, desktop shutdown, server replace, layout.
 - **Pairing:**
   1. The desktop asks for a code: 128-bit, single use, 5 min, at most 3 attempts.
   2. The QR code is `https://<host>.ts.net:8443/pair#c=<code>`, so the code is in the fragment and never reaches logs.

@@ -127,10 +127,13 @@ internal static class BacklogAgents
     /// The program and arguments, each CLI's way of opening an INTERACTIVE session with a first prompt, so the started
     /// terminal is an ordinary agent session the user can answer and continue: <c>claude "&lt;prompt&gt;"</c> (a positional
     /// prompt), <c>agy -i "&lt;prompt&gt;"</c> (<c>--prompt-interactive</c>; agy's <c>-p</c> is non-interactive print mode).
+    /// With no prompt, the CLI alone: an interactive session at its own prompt.
     /// </summary>
-    public static (string Command, string[] Args) Argv(string agent, string prompt) => agent switch
+    public static (string Command, string[] Args) Argv(string agent, string prompt) => (agent, string.IsNullOrWhiteSpace(prompt)) switch
     {
-        Agy => (Agy, ["-i", prompt]),
+        (Agy, true) => (Agy, []),
+        (Agy, false) => (Agy, ["-i", prompt]),
+        (_, true) => (Claude, []),
         _ => (Claude, [prompt]),
     };
 }

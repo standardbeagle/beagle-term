@@ -413,7 +413,7 @@ public sealed class DeviceGateTests
     [InlineData("remote:pairCode")]
     public void TheNeverList_IsRefused_EvenForEveryScope(string type)
     {
-        string[] all = [DeviceGate.Observe, DeviceGate.Respond, DeviceGate.Approve, DeviceGate.Terminal];
+        string[] all = [DeviceGate.Observe, DeviceGate.Respond, DeviceGate.Approve, DeviceGate.Terminal, DeviceGate.Agents];
         Assert.NotNull(DeviceGate.Refuse(all, type, P(new { })));
         Assert.False(WebHost.Gate.Allows(type));
     }
