@@ -5,10 +5,16 @@ The Windows app updates itself from signed releases. Nothing is applied without 
 ## How it works
 
 - **Engine:** [Velopack](https://velopack.io) (per-user install in `%LOCALAPPDATA%\BeagleTerm`, no admin).
-  `VelopackApp.Build().Run()` is the first line of `Main`; dev builds and portable copies report
-  *Disabled* and never check.
-- **Source:** the *latest* release of the public repo `standardbeagle/beagle-term-releases`
-  (`UpdateTrust.DefaultFeedBase`). Public so a client needs no credentials; the private source repo is never read.
+  `VelopackApp.Build().Run()` is the first line of `Main`; dev builds report *Disabled* and never check.
+  A Velopack portable zip carries `Update.exe` and its version, so it counts as installed and updates in place.
+- **Source:** the public repo `standardbeagle/beagle-term-releases` (`UpdateTrust.ReleasesRepoUrl`), read with
+  Velopack's `GithubSource` (`VelopackUpdateEngine.CreateSource`): it lists the 10 newest releases, prereleases
+  included, and merges `releases.<channel>.json` from each one that has it. Each channel reads only its own feed
+  file, so including prereleases does not offer a beta to a stable install. The assets come by their browser URLs
+  (no token), so `SignedFeedDownloader` still checks each feed's `.sig`. This replaced a fixed base of
+  `releases/latest/download/`, which could never serve a beta: GitHub's "latest" is the newest release that is not
+  a prerelease. Limit: an install sees only the 10 newest releases, so ten betas in a row hide the stable feed
+  until the next stable release. `BEAGLE_UPDATE_URL` still selects a fixed directory (`SimpleWebSource`).
 - **Trust:** the feed (`releases.<channel>.json`) is signed with an ECDSA P-256 key
   (`releases.<channel>.json.sig`). `SignedFeedDownloader` refuses an unsigned or mis-signed feed and any
   non-https URL. The feed lists each package's SHA-256, which Velopack checks, so one signature covers the packages.
@@ -37,7 +43,7 @@ Local dry run: `pwsh scripts/release-windows.ps1 -Version 0.0.1-test -PrivateKey
 
 ## Environment
 
-`BEAGLE_UPDATE=off` disables · `BEAGLE_UPDATE_CHANNEL` selects a channel · `BEAGLE_UPDATE_URL` overrides the feed base (https, still signed).
+`BEAGLE_UPDATE=off` disables · `BEAGLE_UPDATE_CHANNEL` selects a channel · `BEAGLE_UPDATE_URL` replaces the releases repository with a fixed feed directory (https, still signed).
 
 ## Not done yet
 

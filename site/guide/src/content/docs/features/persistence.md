@@ -29,11 +29,11 @@ A daemon restart ends its processes. What remains is the record:
 - On restore, a chat reopens read-only with its conversation replayed and a Resume button. Resume continues the provider's conversation where the provider supports it (Claude Code, Copilot, and ACP agents that advertise `loadSession`) and starts fresh otherwise.
 - A session that cannot be verified is never deleted. It shows as an interruption with a Restart button.
 
-Transcripts are kept 7 days by default and each file is capped at 8 MB. See [Environment variables](/reference/environment/).
+Transcripts are kept 7 days by default and each file is capped at 8 MB. See [Environment variables](../../reference/environment/).
 
 ## What does not persist
 
 - A running process does not survive a daemon restart. The in-app update restart also stops the local daemon.
-- Port forwards belong to the window and end when it closes. See [Port forwarding](/features/port-forwarding/).
+- Port forwards belong to the window and end when it closes. See [Port forwarding](../../features/port-forwarding/).
 - Git panels persist only for `gitStatus`, `gitBisect`, and `gitConflict`, and they re-fetch their contents on restore.
 - A raw `ssh://` or `docker://` session has no session server, so none of this applies to it.

@@ -1,11 +1,16 @@
 name: Deploy Documentation to GitHub Pages
 
+# One Pages site, two generators: the developer docs (site/devdocs, Docusaurus, rendering docs/) at
+# https://dev.standardbeagle.com/beagle-term/, and the user guide (site/guide, Astro Starlight) under it at
+# /beagle-term/guide/. The guide's build output is copied into the devdocs build before the upload.
+
 on:
   push:
     branches: [main]
     paths:
       - 'docs/**'
       - 'site/devdocs/**'
+      - 'site/guide/**'
       - '.github/workflows/deploy-docs.yml'
   workflow_dispatch:
 
@@ -36,9 +41,12 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          # 22: the guide's Astro needs it (site/guide/package.json engines); Docusaurus runs on it too.
+          node-version: '22'
           cache: 'npm'
-          cache-dependency-path: site/devdocs/package-lock.json
+          cache-dependency-path: |
+            site/devdocs/package-lock.json
+            site/guide/package-lock.json
 
       - name: Install dependencies
         run: npm ci
@@ -47,6 +55,23 @@ jobs:
       - name: Build Docusaurus
         run: npm run build
         working-directory: site/devdocs
+
+      - name: Install guide dependencies
+        run: npm ci
+        working-directory: site/guide
+
+      - name: Build the user guide under /beagle-term/guide/
+        run: npm run build
+        working-directory: site/guide
+        env:
+          SITE_URL: https://dev.standardbeagle.com
+          BASE_PATH: /beagle-term/guide
+
+      - name: Put the guide inside the docs site
+        run: |
+          test -f site/guide/dist/index.html
+          rm -rf site/devdocs/build/guide
+          cp -a site/guide/dist site/devdocs/build/guide
 
       - name: Setup Pages
         uses: actions/configure-pages@v4

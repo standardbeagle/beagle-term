@@ -2,10 +2,16 @@
 import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
 
-// SITE_URL / BASE_PATH are set by the deploy workflow once the public home of the docs is decided.
+// SITE_URL / BASE_PATH are set by the deploy workflow (.github/workflows/deploy-docs.yml), which publishes the
+// guide at https://dev.standardbeagle.com/beagle-term/guide/.
+const base = process.env.BASE_PATH ?? '/';
+
+// Pages link to each other with relative paths ("../features/bash/"), never root-relative: Markdown leaves a
+// root-relative link alone, so under a base path it would leave the site.
+
 export default defineConfig({
   site: process.env.SITE_URL ?? 'http://localhost:4321',
-  base: process.env.BASE_PATH ?? '/',
+  base,
   integrations: [
     starlight({
       title: 'BeagleTerm',
@@ -30,6 +36,7 @@ export default defineConfig({
             'features/bash',
             'features/background-and-dock',
             'features/coding-agents',
+            'features/phone-access',
           ],
         },
         {

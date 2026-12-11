@@ -14,8 +14,8 @@ BeagleTerm does not replace your shell. Its default session is PowerShell with P
 
 ## What BeagleTerm adds
 
-- Bash and PowerShell on one prompt, because each line is tried as bash first. See [Cross-platform bash](/features/bash/).
-- Object pipelines are rendered as interactive widgets. See [Live output](/features/live-output/).
+- Bash and PowerShell on one prompt, because each line is tried as bash first. See [Cross-platform bash](../../features/bash/).
+- Object pipelines are rendered as interactive widgets. See [Live output](../../features/live-output/).
 - The shell runs on the host that serves the session, so the same syntax works on Windows, WSL, and SSH.
 
 ## What it does not do
