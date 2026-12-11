@@ -103,20 +103,20 @@ test('Esc at the prompt stops the command as cancelled by the user', async ({ lo
 });
 
 test('a plain Read-Host shows what was typed; a -Confirm choice is a button', async ({ localPage: page }) => {
-  const block = await submit(page,
-    `$n = Read-Host 'name'; "hello $n"\n` +
-    `function Remove-Thing { [CmdletBinding(SupportsShouldProcess)] param() if ($PSCmdlet.ShouldProcess('thing')) { 'did-' + 'remove' } else { 'did-' + 'keep' } }\n` +
-    `Remove-Thing -Confirm`);
-  await expect(block.getByTestId('console-prompt-input')).toBeFocused({ timeout: 30_000 });
+  const asked = await submit(page, `$n = Read-Host 'name'; "hello $n"`);
+  await expect(asked.getByTestId('console-prompt-input')).toBeFocused({ timeout: 30_000 });
   await page.keyboard.type('Ada');
   await page.keyboard.press('Enter');
-  await expect(block).toContainText('hello Ada', { timeout: 15_000 });
+  await expect(asked).toContainText('hello Ada', { timeout: 15_000 });
 
-  const no = block.getByTestId('console-prompt-choice').filter({ hasText: /^No$/ });
-  await expect(no).toBeVisible({ timeout: 15_000 });
+  // A real cmdlet's ShouldProcess (a function definition would read as bash in the console's bash mode).
+  const confirm = await submit(page,
+    `$d = Join-Path ([IO.Path]::GetTempPath()) ('bt-confirm-' + [guid]::NewGuid()); ` +
+    `New-Item -ItemType Directory -Path $d -Confirm | Out-Null; 'exists=' + (Test-Path $d)`);
+  const no = confirm.getByTestId('console-prompt-choice').filter({ hasText: /^No$/ });
+  await expect(no).toBeVisible({ timeout: 30_000 });
   await no.click();
-  await expect(block).toContainText('did-keep', { timeout: 15_000 });
-  await expect(block).not.toContainText('did-remove');
+  await expect(confirm).toContainText('exists=False', { timeout: 15_000 });
 });
 
 test('a single-line command that prompts runs in the console, not a terminal', async ({ localPage: page }) => {
