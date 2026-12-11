@@ -107,6 +107,16 @@ instances never see the installed app's vault.
 - **No OS store** (a headless Linux box running the GUI is the case): the vault key is wrapped
   with a passphrase through Argon2id, asked once per daemon start. The vault says which it is
   using, in Settings.
+- **E2E test unlock** (tests only): `BEAGLE_E2E_VAULT_PASSPHRASE` set AND the instance named `e2e`.
+  - Effect: the vault key is wrapped with that passphrase instead of the OS. The wrap is AES-256-GCM under
+    PBKDF2-HMAC-SHA256 with 600,000 iterations, stored as `vault.key.passphrase` in the e2e instance's
+    vault directory.
+  - Why: the Windows E2E boxes run the daemon under a key-authenticated SSH logon, and DPAPI refuses it.
+  - Other instances: the switch is logged and ignored.
+  - Visibility: its use is logged once without the value, and Settings shows "TEST UNLOCK".
+  - This is not the Argon2id passphrase wrap above, which is still not built: a machine with no OS store
+    uses an owner-only key file today (`OwnerOnlyFileKeyProtector`). The test unlock is never offered to
+    a user.
 - Metadata stays readable without unlocking — names, scopes, last-used — so the UI can list what
   exists without decrypting anything.
 - File mode 0600 / owner-only ACL; written by replace-rename so a crash never leaves half a vault.

@@ -199,7 +199,8 @@
   }
 
   const protectionText = $derived(
-    secretsStore.protection === 'keychain' ? 'The vault key is in your macOS login keychain.'
+    secretsStore.protection === 'passphrase' ? 'TEST UNLOCK: the vault key is wrapped with the E2E test passphrase, not your OS account.'
+    : secretsStore.protection === 'keychain' ? 'The vault key is in your macOS login keychain.'
     : secretsStore.protection === 'libsecret' ? 'The vault key is in your desktop keyring (Secret Service).'
     : secretsStore.osProtected ? 'The vault is protected by your Windows account.'
     : secretsStore.protection ? 'The vault key is a file only your user can read: anyone who can read your files can open it.'

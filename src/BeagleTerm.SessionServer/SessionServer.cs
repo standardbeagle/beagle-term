@@ -648,7 +648,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         // an in-process test daemon (nonzero seed) must never open the real one, and has nothing to lend.
         if (port == 0)
         {
-            var (vault, problem) = Secrets.SecretRpcHandler.TryOpen(BeagleTermPaths.SecretsDirectory, BeagleTerm.Secrets.SecretKeyProtectors.ForPlatform(m => ServerLog.Log(m)));
+            var (vault, problem) = Secrets.SecretRpcHandler.TryOpen(BeagleTermPaths.SecretsDirectory, BeagleTerm.Secrets.SecretKeyProtectors.ForInstance(BeagleTermPaths.InstanceName, Environment.GetEnvironmentVariable, m => ServerLog.Log(m)));
             // Its backups (SPEC §4.4): to the folder the user chose, with a failure posted to the Inbox, never silent.
             var backup = vault is null ? null : new Secrets.SecretBackupService(vault, BeagleTermPaths.SecretsDirectory,
                 BeagleTermPaths.InstanceName, Environment.MachineName, Secrets.SecretLeaseCache.Process,

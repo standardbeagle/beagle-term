@@ -33,6 +33,34 @@ internal static class SecretKeyProtectors
         : OperatingSystem.IsLinux() ? new OsKeyStoreProtector(new LibsecretStore(KeyStoreProcess.Real, Environment.GetEnvironmentVariable), log)
         : new OwnerOnlyFileKeyProtector();
 
+    /// <summary>The E2E test switch: a passphrase that wraps the vault key in place of the OS (never for a real user).</summary>
+    internal const string E2ePassphraseVariable = "BEAGLE_E2E_VAULT_PASSPHRASE";
+
+    /// <summary>The only instance the test switch is honoured on.</summary>
+    internal const string E2eInstance = "e2e";
+
+    /// <summary>
+    /// The protector for the local daemon's vault. That is <see cref="ForPlatform"/>, except for one test switch.
+    /// The Windows E2E boxes run the backend under a key-authenticated SSH logon, and DPAPI refuses that logon
+    /// ("Access is denied"), so no vault opened there. With <see cref="E2ePassphraseVariable"/> set AND the instance
+    /// named <c>e2e</c>, the vault key is wrapped with that passphrase instead (<see cref="PassphraseKeyProtector"/>),
+    /// in the e2e instance's own vault directory.
+    /// On any other instance the switch is refused: logged and ignored, and the platform's protection is used. Its
+    /// use is logged once, never its value. Like <c>BEAGLE_AUTO_REPLACE_SERVER</c>, never set it for a real user.
+    /// </summary>
+    internal static ISecretKeyProtector ForInstance(string instance, Func<string, string?> getenv, Action<string>? log = null)
+    {
+        var passphrase = getenv(E2ePassphraseVariable);
+        if (string.IsNullOrEmpty(passphrase)) return ForPlatform(log);
+        if (!string.Equals(instance, E2eInstance, StringComparison.Ordinal))
+        {
+            log?.Invoke($"[secrets] {E2ePassphraseVariable} is set but ignored: the test unlock is only for the '{E2eInstance}' instance, not '{instance}'");
+            return ForPlatform(log);
+        }
+        log?.Invoke($"[secrets] TEST UNLOCK: the '{E2eInstance}' instance's vault key is wrapped with {E2ePassphraseVariable}, not the OS (E2E only)");
+        return new PassphraseKeyProtector(passphrase);
+    }
+
     internal static byte[] NewKey() => RandomNumberGenerator.GetBytes(32);
 
     /// <summary>Writes beside and renames over, so a crash never leaves a truncated key behind.</summary>
@@ -165,4 +193,67 @@ internal sealed class OwnerOnlyFileKeyProtector : ISecretKeyProtector
         SecretKeyProtectors.WriteAtomically(path, created);
         return created;
     }
+}
+
+/// <summary>
+/// Wraps the vault key with a passphrase: AES-256-GCM under PBKDF2-HMAC-SHA256 (600,000 iterations, random 16-byte
+/// salt), stored as <c>vault.key.passphrase</c>. Only <see cref="SecretKeyProtectors.ForInstance"/> builds one, for the
+/// E2E instance's test unlock. It is not the Argon2id passphrase wrap SPEC §4.2 describes for machines with no OS key
+/// store, which is not built (Argon2id is not in the BCL). A wrong passphrase fails the tag check, and the key file is
+/// never replaced on a failed unwrap.
+/// </summary>
+internal sealed class PassphraseKeyProtector : ISecretKeyProtector
+{
+    internal const string FileName = "vault.key.passphrase";
+    internal const int Iterations = 600_000;
+    private const int Version = 1;
+    private static readonly byte[] Aad = "BeagleTerm vault passphrase wrap v1"u8.ToArray();
+    private readonly string _passphrase;
+
+    public PassphraseKeyProtector(string passphrase)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(passphrase);
+        _passphrase = passphrase;
+    }
+
+    public string Kind => "passphrase";
+    public bool IsOsProtected => false;
+
+    public byte[] LoadOrCreateKey(string vaultDirectory)
+    {
+        var path = Path.Combine(vaultDirectory, FileName);
+        if (File.Exists(path))
+        {
+            var bytes = File.ReadAllBytes(path);
+            // version(1) salt(16) nonce(12) tag(16) wrapped(32)
+            if (bytes.Length != 1 + 16 + 12 + 16 + 32 || bytes[0] != Version)
+                throw new CryptographicException("vault passphrase key file is not a version-1 wrap");
+            var kek = Kek(bytes.AsSpan(1, 16));
+            try
+            {
+                var key = new byte[32];
+                using var gcm = new AesGcm(kek, 16);
+                gcm.Decrypt(bytes.AsSpan(17, 12), bytes.AsSpan(45, 32), bytes.AsSpan(29, 16), key, Aad);
+                return key;
+            }
+            finally { CryptographicOperations.ZeroMemory(kek); }
+        }
+        var created = SecretKeyProtectors.NewKey();
+        var file = new byte[1 + 16 + 12 + 16 + 32];
+        file[0] = Version;
+        RandomNumberGenerator.Fill(file.AsSpan(1, 16));
+        RandomNumberGenerator.Fill(file.AsSpan(17, 12));
+        var newKek = Kek(file.AsSpan(1, 16));
+        try
+        {
+            using var gcm = new AesGcm(newKek, 16);
+            gcm.Encrypt(file.AsSpan(17, 12), created, file.AsSpan(45, 32), file.AsSpan(29, 16), Aad);
+        }
+        finally { CryptographicOperations.ZeroMemory(newKek); }
+        SecretKeyProtectors.WriteAtomically(path, file);
+        return created;
+    }
+
+    private byte[] Kek(ReadOnlySpan<byte> salt) =>
+        Rfc2898DeriveBytes.Pbkdf2(System.Text.Encoding.UTF8.GetBytes(_passphrase), salt, Iterations, HashAlgorithmName.SHA256, 32);
 }

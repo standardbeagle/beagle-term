@@ -88,6 +88,15 @@ if ($IsolatedRuntime) {
     # MessageRouter.AutoReplaceServerEnvVar). Never set it for a real user.
     $env:BEAGLE_AUTO_REPLACE_SERVER = '1'
     Write-Host "Replace stale remote session servers without asking (headless)" -ForegroundColor Gray
+    # The vault's test unlock: DPAPI refuses the key-authenticated SSH logon the Windows E2E boxes run
+    # the backend under, so the e2e instance's vault key is wrapped with this fixed test passphrase
+    # instead (SecretKeyProtectors.ForInstance). The daemon honours it ONLY on the `e2e` instance
+    # and logs that it is in use. A fixed value, so the vault it makes opens again on the next run;
+    # it protects nothing but test secrets. Never set it for a real user.
+    if ($Instance -eq 'e2e') {
+        $env:BEAGLE_E2E_VAULT_PASSPHRASE = 'beagle-e2e-test-vault-not-a-secret'
+        Write-Host "Secrets vault: E2E test unlock (passphrase, not the OS)" -ForegroundColor Gray
+    }
 }
 
 # The DEV backend is its own instance unless told otherwise. It used to run as `default`, the
