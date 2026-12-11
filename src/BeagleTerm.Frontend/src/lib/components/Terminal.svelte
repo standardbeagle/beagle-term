@@ -2239,13 +2239,21 @@ import type { Execution } from '$lib/types';
   .pane.focused { border-color: var(--accent, var(--border-color)); }
   /* A terminal tile's pane: its block is drawn full size inside it (ExecutionBlock fillsPane). */
   .pane.fill { position: relative; overflow: hidden; padding: 0; }
+  /* No padding-top on the scroller: a sticky element sticks to the scroller's padding edge, not its
+     top, so a listing's or table's sticky header (file-listing.css, ObjectTable) stuck 16px down,
+     with the rows it had scrolled past showing above it. The gap is a spacer that scrolls away. */
   .output-container {
     flex: 1;
     overflow-y: auto;
     scrollbar-gutter: stable;
-    padding: var(--spacing-md);
-    padding-bottom: 0;
+    padding: 0 var(--spacing-md);
     min-height: 0;
+  }
+  .output-container::before {
+    content: '';
+    display: block;
+    flex: none;
+    height: var(--spacing-md);
   }
 
   .command-input-slot {
