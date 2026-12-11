@@ -62,7 +62,10 @@ test.describe('mobile Start agent', () => {
     let itemId: string | null = null;
     const phone = await openPhone(browser, baseURL, '?scopes=agents');
     try {
-      await runCommand(page, `cd '${repo.replace(/\\/g, '/')}'; node idle.js`);
+      // Two commands: the cd sets the session's folder (the program's project), then the program runs as a terminal
+      // of its own. One `cd …; node …` line runs in the shell and never comes back to its prompt.
+      await runCommand(page, `cd '${repo.replace(/\\/g, '/')}'`);
+      await runCommand(page, `node '${join(repo, 'idle.js').replace(/\\/g, '/')}'`);
       await expect(page.locator(`${ACTIVE} .xterm`).filter({ hasText: `idle-${token}` }).first()).toBeVisible({ timeout: 30_000 });
 
       await phone.getByTestId('mobile-refresh').tap();
@@ -116,7 +119,10 @@ test.describe('mobile Start agent', () => {
     await waitForSession(page, '/?auto-session');
     const phone = await openPhone(browser, baseURL);
     try {
-      await runCommand(page, `cd '${repo.replace(/\\/g, '/')}'; node idle.js`);
+      // Two commands: the cd sets the session's folder (the program's project), then the program runs as a terminal
+      // of its own. One `cd …; node …` line runs in the shell and never comes back to its prompt.
+      await runCommand(page, `cd '${repo.replace(/\\/g, '/')}'`);
+      await runCommand(page, `node '${join(repo, 'idle.js').replace(/\\/g, '/')}'`);
       await expect(page.locator(`${ACTIVE} .xterm`).filter({ hasText: `idle-${token}` }).first()).toBeVisible({ timeout: 30_000 });
       await phone.getByTestId('mobile-refresh').tap();
       await phone.getByTestId('mobile-tab-terminals').tap();
