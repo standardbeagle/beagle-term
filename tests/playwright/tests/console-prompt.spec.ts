@@ -1,7 +1,8 @@
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { test, expect } from '../fixtures/shared';
-import { resetAppState, textarea, runCommand } from '../fixtures';
+import { resetAppState, textarea, runCommand, closeAllSessions } from '../fixtures';
+import { installBackendSocketSeam, waitForLayoutPersisted } from '../fixtures/layout-signals';
 
 /**
  * A command in a console block that asks the user something (Read-Host, Get-Credential, -Confirm) is answered inline
@@ -75,12 +76,6 @@ test("the user's script: a masked Read-Host token reaches curl.exe, and the stat
   // Never echoed anywhere on the page.
   expect(await page.content()).not.toContain(TOKEN);
   await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 15_000 });
-
-  // The transcript a reload rebuilds from says what was asked, never the value.
-  await page.reload();
-  await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 60_000 });
-  await expect(page.locator('.desktop-content:not(.hidden)')).toContainText('token: [hidden input]', { timeout: 30_000 });
-  expect(await page.content()).not.toContain(TOKEN);
 });
 
 test('a wrong token prints the mock\'s 401: the answer is what was typed', async ({ localPage: page }) => {
@@ -132,4 +127,62 @@ test('a single-line command that prompts runs in the console, not a terminal', a
   await prompt.getByTestId('console-prompt-secure').fill('pw');
   await prompt.getByTestId('console-prompt-submit').click();
   await expect(block).toContainText('e2e-user', { timeout: 15_000 });
+});
+
+// A reload is the cheap stand-in for "the GUI died" (see persistence-reload.spec.ts): a fresh context, set up with
+// ?auto-session, then "/" so restore rebuilds the desktop from what the daemon kept.
+test.describe('across a reload', () => {
+  const restoredBlocks = (page: import('@playwright/test').Page) =>
+    page.locator('.desktop-content:not(.hidden) .execution-block');
+
+  async function freshSession(browser: import('@playwright/test').Browser) {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    await installBackendSocketSeam(page);
+    await closeAllSessions();
+    await page.goto('/?auto-session');
+    await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 60_000 });
+    return { context, page };
+  }
+
+  test('the rebuilt transcript says what was asked, never the answer', async ({ browser }) => {
+    const { context, page } = await freshSession(browser);
+    try {
+      const marker = `asked-${Date.now()}`;
+      const block = await submit(page, `$t = Read-Host -AsSecureString "token"; "${marker} len=$($t.Length)"`);
+      await expect(block.getByTestId('console-prompt-secure')).toBeFocused({ timeout: 30_000 });
+      await page.keyboard.type(TOKEN);
+      await page.keyboard.press('Enter');
+      await expect(block).toContainText(`${marker} len=${TOKEN.length}`, { timeout: 30_000 });
+      await waitForLayoutPersisted(page);
+
+      await page.goto('/');
+      await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 60_000 });
+      const restored = restoredBlocks(page).filter({ hasText: `${marker} len=` });
+      await expect(restored).toHaveCount(1, { timeout: 30_000 });
+      await expect(restored).toContainText('token: [hidden input]');
+      expect(await page.content()).not.toContain(TOKEN);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test('a prompt still open when the page reloads is asked again, and its answer finishes the command', async ({ browser }) => {
+    const { context, page } = await freshSession(browser);
+    try {
+      const marker = `reasked-${Date.now()}`;
+      const block = await submit(page, `$n = Read-Host 'name'; "${marker}:$n"`);
+      await expect(block.getByTestId('console-prompt-input')).toBeFocused({ timeout: 30_000 });
+      await waitForLayoutPersisted(page);
+
+      await page.goto('/');
+      const prompt = page.locator('.desktop-content:not(.hidden)').getByTestId('console-prompt-input');
+      await expect(prompt).toBeVisible({ timeout: 60_000 });
+      await prompt.fill('Ada');
+      await prompt.press('Enter');
+      await expect(page.locator('.desktop-content:not(.hidden)')).toContainText(`${marker}:Ada`, { timeout: 30_000 });
+    } finally {
+      await context.close();
+    }
+  });
 });
