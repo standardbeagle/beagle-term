@@ -11,7 +11,7 @@ namespace BeagleTerm.Tests.Sessions;
 /// <summary>
 /// A live upgrade hands a terminal's screen to the next daemon, and the screen carries the title. What the program
 /// said about itself out of band — its OSC 7501 status records, status line, progress, user variables and badges —
-/// is not on the screen, and was dropped: build2's agents came back from a deploy with their dock task lines gone
+/// is not on the screen, and was dropped: buildhost2's agents came back from a deploy with their dock task lines gone
 /// (seven records before, one or none after). These hold the manifest to carrying it.
 /// </summary>
 public class ProgramStateHandoverTests
@@ -75,11 +75,11 @@ public class ProgramStateHandoverTests
     [Fact]
     public void TheTitle_RidesTheScreen_AndRestoringWhatTheProgramSaidLeavesIt()
     {
-        // Claude Code titles its terminal with what the session is about ("✳ beagle-term-private"): that is the
+        // Claude Code titles its terminal with what the session is about ("✳ my-project"): that is the
         // label a window shows for it, so an upgrade that lost it named the terminal "claude".
         var donor = NewProcess();
-        donor.SeedScreen(B64("\u001b]0;\u2733 beagle-term-private\u0007> "));
-        Assert.Equal("beagle-term-private", donor.CurrentSurface().Title);
+        donor.SeedScreen(B64("\u001b]0;\u2733 my-project\u0007> "));
+        Assert.Equal("my-project", donor.CurrentSurface().Title);
         donor.OnOscForTest("7501;state=idle:msg=" + B64("waiting"));
 
         var adopter = NewProcess();
@@ -87,7 +87,7 @@ public class ProgramStateHandoverTests
         adopter.RestoreProgramState(OverTheWire(donor.DescribeProgramState()));
 
         var after = adopter.CurrentSurface();
-        Assert.Equal("beagle-term-private", after.Title);
+        Assert.Equal("my-project", after.Title);
         Assert.Equal("waiting", Assert.Single(after.ProgramStatus!).Record.Msg);
     }
 

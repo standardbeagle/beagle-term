@@ -39,25 +39,25 @@ public class ProvenanceResolverTests
     }
 
     private static readonly TerminalInfo StoryClaude =
-        new("beagle-inspiron", "p6", "%6", "claude", "claude", "github.com/x/story", "story", "d1", "Story", "hub");
+        new("basehub", "p6", "%6", "claude", "claude", "github.com/x/story", "story", "d1", "Story", "hub");
 
     [Fact]
     public async Task Label_Origin_NamesTheTerminal_WithoutReadingTheHost()
     {
         var w = new World { Terminals = { ["p6"] = StoryClaude } };
-        var a = await ProvenanceResolver.ResolveAsync(w, "build3", [100], new Dictionary<string, string> { ["origin"] = "beagle-inspiron/p6" }, default);
+        var a = await ProvenanceResolver.ResolveAsync(w, "buildhost3", [100], new Dictionary<string, string> { ["origin"] = "basehub/p6" }, default);
 
         Assert.Equal(ProvenanceAnswer.Label, a.Method);
         Assert.Equal("%6", a.Terminal!.PaneAddress);
         Assert.DoesNotContain(w.Asked, s => s.StartsWith("read", StringComparison.Ordinal));
-        Assert.Contains("describe beagle-inspiron p6", w.Asked);
+        Assert.Contains("describe basehub p6", w.Asked);
     }
 
     [Fact]
     public async Task Label_Btproc_IsFleetRunsOwnLabel()
     {
         var w = new World { Terminals = { ["p6"] = StoryClaude } };
-        var a = await ProvenanceResolver.ResolveAsync(w, "build3", [], new Dictionary<string, string> { ["btproc"] = "p6", ["agent"] = "w1" }, default);
+        var a = await ProvenanceResolver.ResolveAsync(w, "buildhost3", [], new Dictionary<string, string> { ["btproc"] = "p6", ["agent"] = "w1" }, default);
         Assert.Equal(ProvenanceAnswer.Label, a.Method);
         Assert.Equal("story", a.Terminal!.ProjectName);
     }
@@ -65,7 +65,7 @@ public class ProvenanceResolverTests
     [Fact]
     public async Task Label_ForAGoneTerminal_StillSaysWhichOne()
     {
-        var a = await ProvenanceResolver.ResolveAsync(new World(), "build3", [], new Dictionary<string, string> { ["origin"] = "hub/p9" }, default);
+        var a = await ProvenanceResolver.ResolveAsync(new World(), "buildhost3", [], new Dictionary<string, string> { ["origin"] = "hub/p9" }, default);
         Assert.Equal(ProvenanceAnswer.Label, a.Method);
         Assert.Null(a.Terminal);
         Assert.Equal("p9", a.ProcessId);
@@ -78,10 +78,10 @@ public class ProvenanceResolverTests
     {
         var w = new World
         {
-            Chains = { ["build3"] = [[Step(100, 50, "make", ("BEAGLE_ORIGIN", "build3/p2")), Step(50, 1, "bash")]] },
-            Terminals = { ["p2"] = StoryClaude with { ProcessId = "p2", Host = "build3" } },
+            Chains = { ["buildhost3"] = [[Step(100, 50, "make", ("BEAGLE_ORIGIN", "buildhost3/p2")), Step(50, 1, "bash")]] },
+            Terminals = { ["p2"] = StoryClaude with { ProcessId = "p2", Host = "buildhost3" } },
         };
-        var a = await ProvenanceResolver.ResolveAsync(w, "build3", [100], null, default);
+        var a = await ProvenanceResolver.ResolveAsync(w, "buildhost3", [100], null, default);
         Assert.Equal(ProvenanceAnswer.Ancestry, a.Method);
         Assert.Equal("p2", a.Terminal!.ProcessId);
         Assert.Equal("env:BEAGLE_ORIGIN", a.Chain[0].Via);
@@ -90,24 +90,24 @@ public class ProvenanceResolverTests
     [Fact]
     public async Task Ancestry_BareProcessId_IsTheRunHostsOwnTerminal()
     {
-        var w = new World { Chains = { ["build3"] = [[Step(100, 1, "dotnet", ("BEAGLE_PROCESS_ID", "p3"))]] } };
-        var a = await ProvenanceResolver.ResolveAsync(w, "build3", [100], null, default);
+        var w = new World { Chains = { ["buildhost3"] = [[Step(100, 1, "dotnet", ("BEAGLE_PROCESS_ID", "p3"))]] } };
+        var a = await ProvenanceResolver.ResolveAsync(w, "buildhost3", [100], null, default);
         Assert.Equal(ProvenanceAnswer.Ancestry, a.Method);
         Assert.Equal("p3", a.ProcessId);
-        Assert.Contains("describe build3 p3", w.Asked);
+        Assert.Contains("describe buildhost3 p3", w.Asked);
     }
 
     [Fact]
     public async Task Ancestry_OriginInInheritedTmanLabels()
     {
-        var w = new World { Chains = { ["build3"] = [[Step(100, 1, "dotnet", ("TMAN_LABELS", "task=T1,origin=hub/p4"))]] } };
-        var a = await ProvenanceResolver.ResolveAsync(w, "build3", [100], null, default);
+        var w = new World { Chains = { ["buildhost3"] = [[Step(100, 1, "dotnet", ("TMAN_LABELS", "task=T1,origin=hub/p4"))]] } };
+        var a = await ProvenanceResolver.ResolveAsync(w, "buildhost3", [100], null, default);
         Assert.Equal(ProvenanceAnswer.Ancestry, a.Method);
         Assert.Equal("p4", a.ProcessId);
     }
 
     /// <summary>
-    /// The bookworm-r4n case: <c>ssh build3 'tman run …'</c> from the hub carries no environment, so the run has only
+    /// The bookworm-r4n case: <c>ssh buildhost3 'tman run …'</c> from the hub carries no environment, so the run has only
     /// sshd's <c>SSH_CLIENT</c>/<c>SSH_CONNECTION</c>; the hub's daemon finds its ssh client by that source port.
     /// </summary>
     [Fact]
@@ -115,16 +115,16 @@ public class ProvenanceResolverTests
     {
         var w = new World
         {
-            Chains = { ["build3"] = [[Step(500, 499, "bash",
-                ("SSH_CLIENT", "100.69.135.95 41522 22"), ("SSH_CONNECTION", "100.69.135.95 41522 100.80.1.3 22"))]] },
-            Sockets = { [41522] = new SocketAnswer("beagle-inspiron", 777, StoryClaude, [Step(777, 2636244, "ssh")], "hub") },
+            Chains = { ["buildhost3"] = [[Step(500, 499, "bash",
+                ("SSH_CLIENT", "100.64.0.12 41522 22"), ("SSH_CONNECTION", "100.64.0.12 41522 100.64.0.21 22"))]] },
+            Sockets = { [41522] = new SocketAnswer("basehub", 777, StoryClaude, [Step(777, 2636244, "ssh")], "hub") },
         };
-        var a = await ProvenanceResolver.ResolveAsync(w, "build3", [500], null, default);
+        var a = await ProvenanceResolver.ResolveAsync(w, "buildhost3", [500], null, default);
 
         Assert.Equal(ProvenanceAnswer.SshSocket, a.Method);
         Assert.Equal("story", a.Terminal!.ProjectName);
         Assert.Equal("%6", a.Terminal.PaneAddress);
-        Assert.Contains("socket 100.69.135.95:41522 -> 100.80.1.3:22", w.Asked);
+        Assert.Contains("socket 100.64.0.12:41522 -> 100.64.0.21:22", w.Asked);
         Assert.Equal(["env:SSH_CLIENT", "ssh-socket"], a.Chain.Select(c => c.Via));
         Assert.Equal("ssh", a.Chain[1].Comm);
     }
@@ -132,20 +132,20 @@ public class ProvenanceResolverTests
     [Fact]
     public async Task SshSocket_SshInsideSsh_FollowsEachHop()
     {
-        // build3 <- ssh from jump (no terminal there; jump itself was reached by ssh from the hub) <- hub's claude.
+        // buildhost3 <- ssh from jump (no terminal there; jump itself was reached by ssh from the hub) <- hub's claude.
         var w = new World
         {
-            Chains = { ["build3"] = [[Step(500, 1, "bash", ("SSH_CLIENT", "10.0.0.2 40001 22"))]] },
+            Chains = { ["buildhost3"] = [[Step(500, 1, "bash", ("SSH_CLIENT", "10.0.0.2 40001 22"))]] },
             Sockets =
             {
                 [40001] = new SocketAnswer("jump", 60, null, [Step(60, 59, "ssh", ("SSH_CLIENT", "10.0.0.1 40002 22")), Step(59, 1, "bash")]),
-                [40002] = new SocketAnswer("beagle-inspiron", 777, StoryClaude, [Step(777, 1, "ssh")], "hub"),
+                [40002] = new SocketAnswer("basehub", 777, StoryClaude, [Step(777, 1, "ssh")], "hub"),
             },
         };
-        var a = await ProvenanceResolver.ResolveAsync(w, "build3", [500], null, default);
+        var a = await ProvenanceResolver.ResolveAsync(w, "buildhost3", [500], null, default);
         Assert.Equal(ProvenanceAnswer.SshSocket, a.Method);
         Assert.Equal("p6", a.Terminal!.ProcessId);
-        Assert.Equal(["build3", "jump", "jump", "beagle-inspiron"], a.Chain.Select(c => c.Host));
+        Assert.Equal(["buildhost3", "jump", "jump", "basehub"], a.Chain.Select(c => c.Host));
     }
 
     [Fact]
@@ -161,8 +161,8 @@ public class ProvenanceResolverTests
     [Fact]
     public async Task SshSocket_NobodyOwnsTheConnection_IsUnknown()
     {
-        var w = new World { Chains = { ["build3"] = [[Step(500, 1, "bash", ("SSH_CLIENT", "100.69.135.95 41522 22"))]] } };
-        var a = await ProvenanceResolver.ResolveAsync(w, "build3", [500], null, default);
+        var w = new World { Chains = { ["buildhost3"] = [[Step(500, 1, "bash", ("SSH_CLIENT", "100.64.0.12 41522 22"))]] } };
+        var a = await ProvenanceResolver.ResolveAsync(w, "buildhost3", [500], null, default);
         Assert.Equal(ProvenanceAnswer.Unknown, a.Method);
         Assert.Contains("no BeagleTerm host owns", a.Note);
     }
@@ -174,10 +174,10 @@ public class ProvenanceResolverTests
         // nearest readable environment is the run's own, so the ssh hop is followed, not the stale id.
         var w = new World
         {
-            Chains = { ["build3"] = [[Step(500, 400, "bash", ("SSH_CLIENT", "10.0.0.1 40002 22")), Step(400, 1, "x", ("BEAGLE_PROCESS_ID", "stale"))]] },
+            Chains = { ["buildhost3"] = [[Step(500, 400, "bash", ("SSH_CLIENT", "10.0.0.1 40002 22")), Step(400, 1, "x", ("BEAGLE_PROCESS_ID", "stale"))]] },
             Sockets = { [40002] = new SocketAnswer("hub", 777, StoryClaude, []) },
         };
-        var a = await ProvenanceResolver.ResolveAsync(w, "build3", [500], null, default);
+        var a = await ProvenanceResolver.ResolveAsync(w, "buildhost3", [500], null, default);
         Assert.Equal(ProvenanceAnswer.SshSocket, a.Method);
     }
 
@@ -198,8 +198,8 @@ public class ProvenanceResolverTests
     public async Task TheRunnersEnvironment_CountsWhenTheRunHasNone()
     {
         // A queued run has no process yet (pid 0): its runner's environment is the starter's.
-        var w = new World { Chains = { ["build3"] = [[], [Step(432265, 1, "tman", ("BEAGLE_ORIGIN", "hub/p6"))]] }, Terminals = { ["p6"] = StoryClaude } };
-        var a = await ProvenanceResolver.ResolveAsync(w, "build3", [0, 432265], null, default);
+        var w = new World { Chains = { ["buildhost3"] = [[], [Step(432265, 1, "tman", ("BEAGLE_ORIGIN", "hub/p6"))]] }, Terminals = { ["p6"] = StoryClaude } };
+        var a = await ProvenanceResolver.ResolveAsync(w, "buildhost3", [0, 432265], null, default);
         Assert.Equal(ProvenanceAnswer.Ancestry, a.Method);
     }
 
@@ -207,7 +207,7 @@ public class ProvenanceResolverTests
     public void TheWireAnswer_ReadsBackAsItWasSent()
     {
         var sent = new ProvenanceAnswer(ProvenanceAnswer.SshSocket, StoryClaude,
-            [new ProvenanceHop("build3", 500, "bash", "env:SSH_CLIENT", "x"), new ProvenanceHop("beagle-inspiron", 777, "ssh", "ssh-socket")]);
+            [new ProvenanceHop("buildhost3", 500, "bash", "env:SSH_CLIENT", "x"), new ProvenanceHop("basehub", 777, "ssh", "ssh-socket")]);
         var json = System.Text.Json.JsonSerializer.SerializeToElement(ProvenanceRpcHandler.Wire(sent), ProvenanceRpcHandler.Json);
         var back = ProvenanceRpcHandler.ReadAnswer(json);
         Assert.Equal(sent.Method, back.Method);

@@ -28,7 +28,7 @@ export interface SessionManagerModel {
   hostLabel?: string;
   /**
    * The computer the connection reaches, as the backend named it (`TransportConfig.ComputerNameFor`:
-   * the host's own name, `beagle-ab (WSL Ubuntu)` for a distro). Print a host through
+   * the host's own name, `basebox (WSL Ubuntu)` for a distro). Print a host through
    * `hostLabelOf`, never this field: it is remembered there per key, renames and twins included.
    */
   computerName?: string;

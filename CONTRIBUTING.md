@@ -21,6 +21,7 @@ tman e2e1 tests/pty.spec.ts   # one Playwright spec (dev servers must be up)
 3. New SSH, WSL, or remoting tests never skip silently. Use `[SkippableFact]` with `Skip.If(...)` and a reason.
 4. Tests never construct `SessionStore()` without a store; use `TempStore.Create()`.
 5. Event subscriptions on long-lived publishers go through `EventSubscriptionTracker`.
+6. No private infrastructure names: machine names, tailnet addresses, personal mailboxes, client project names. Use neutral examples (`example-host`, `100.64.0.10`, `/home/dev/work/app`). `bash tools/lint/check-private-names.sh` (or the `.ps1`) checks the tree against `tools/lint/private-names.txt`, which CI runs on every change. That list is stored hashed; add a name with `--hash 'name'` (`-Hash` in PowerShell).
 
 `AGENTS.md` describes the architecture and the invariants behind these rules, and `.claude/rules/` holds one short note per invariant. Read the one that matches the area you are changing.
 

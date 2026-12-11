@@ -62,7 +62,7 @@ Prefer the mailbox for an agent: typing interrupts it. See the beagleterm-messag
 Who started a process or tman run, here or on another machine (its terminal, agent, project, pane),
 traced through ssh hops too:
 
-    beaglectl provenance build3 8fa04d6258edba86   # host, then a pid or a tman run id
+    beaglectl provenance buildhost3 8fa04d6258edba86   # host, then a pid or a tman run id
 
 ## Wait for what happens next
 

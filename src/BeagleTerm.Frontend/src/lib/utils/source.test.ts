@@ -98,12 +98,12 @@ describe('getHostname', () => {
   });
 
   it("names the computer the backend reported instead of the address", () => {
-    hostIdentity.learn('beagle@100.69.135.95:22', 'beagle-inspiron');
+    hostIdentity.learn('beagle@100.64.0.12:22', 'basehub');
     mockGetSessionManager.mockReturnValue({
-      connectionKind: 'ssh', connectionUri: 'workspace://beagle@100.69.135.95:22',
-      connectionKey: 'beagle@100.69.135.95:22', hostLabel: '100.69.135.95'
+      connectionKind: 'ssh', connectionUri: 'workspace://beagle@100.64.0.12:22',
+      connectionKey: 'beagle@100.64.0.12:22', hostLabel: '100.64.0.12'
     });
-    expect(getHostname('sm-1')).toBe('beagle-inspiron');
+    expect(getHostname('sm-1')).toBe('basehub');
   });
 
   it('extracts hostname from wsl URI', () => {

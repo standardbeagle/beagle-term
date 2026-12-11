@@ -154,7 +154,7 @@ jobs:
       # A service worker that imported a shared chunk merged green and broke every publish
       # (`tman push-win`) on main. Here, not only in Fast Checks: this job runs on every pull
       # request on the runners publishing uses, and the Fast Checks frontend job depends on
-      # build3's runners alone (~35s).
+      # buildhost3's runners alone (~35s).
       - name: Production frontend build
         run: pnpm --dir src/BeagleTerm.Frontend build
 

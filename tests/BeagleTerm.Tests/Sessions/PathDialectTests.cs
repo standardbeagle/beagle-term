@@ -30,8 +30,8 @@ public sealed class PathDialectTests
     {
         var win = PathDialect.Windows();
 
-        Assert.True(win.PathEquals(@"C:\Users\Andy", @"c:\users\andy"));
-        Assert.True(win.IsUnder(@"C:\Users\Andy\src", @"c:\users\andy"));
+        Assert.True(win.PathEquals(@"C:\Users\Jdoe", @"c:\users\jdoe"));
+        Assert.True(win.IsUnder(@"C:\Users\Jdoe\src", @"c:\users\jdoe"));
     }
 
     [Fact]
@@ -62,8 +62,8 @@ public sealed class PathDialectTests
     [Fact]
     public void Join_UsesTheSessionsSeparator_NotTheHosts()
     {
-        Assert.Equal("/home/andy/src", PathDialect.Posix().Join("/home/andy", "src"));
-        Assert.Equal(@"C:\Users\andy\src", PathDialect.Windows().Join(@"C:\Users\andy\", @"\src"));
+        Assert.Equal("/home/jdoe/src", PathDialect.Posix().Join("/home/jdoe", "src"));
+        Assert.Equal(@"C:\Users\jdoe\src", PathDialect.Windows().Join(@"C:\Users\jdoe\", @"\src"));
     }
 
     // --- the ~ alias --------------------------------------------------------
@@ -71,10 +71,10 @@ public sealed class PathDialectTests
     [Fact]
     public void Expand_ResolvesAgainstTheSessionsHome()
     {
-        var wsl = PathDialect.Posix(home: "/home/andy");
+        var wsl = PathDialect.Posix(home: "/home/jdoe");
 
-        Assert.Equal("/home/andy", wsl.Expand("~"));
-        Assert.Equal("/home/andy/src", wsl.Expand("~/src"));
+        Assert.Equal("/home/jdoe", wsl.Expand("~"));
+        Assert.Equal("/home/jdoe/src", wsl.Expand("~/src"));
         Assert.Equal("/srv/other", wsl.Expand("/srv/other"));
     }
 
@@ -90,11 +90,11 @@ public sealed class PathDialectTests
     public void TwoSessionsInTheirOwnHomes_RenderIdenticallyButAreNotEqual()
     {
         // The exact trap the E2E comparisons fell into: both prompts read "~".
-        var wsl = PathDialect.Posix(home: "/home/andy");
-        var win = PathDialect.Windows(home: @"C:\Users\andy");
+        var wsl = PathDialect.Posix(home: "/home/jdoe");
+        var win = PathDialect.Windows(home: @"C:\Users\jdoe");
 
-        Assert.Equal("~", wsl.Collapse("/home/andy"));
-        Assert.Equal("~", win.Collapse(@"C:\Users\andy"));
+        Assert.Equal("~", wsl.Collapse("/home/jdoe"));
+        Assert.Equal("~", win.Collapse(@"C:\Users\jdoe"));
 
         // Same rendering, different directories on different machines.
         Assert.NotEqual(wsl.Expand("~"), win.Expand("~"));
@@ -103,30 +103,30 @@ public sealed class PathDialectTests
     [Fact]
     public void Collapse_OnlyAtASegmentBoundary()
     {
-        var d = PathDialect.Posix(home: "/home/andy");
+        var d = PathDialect.Posix(home: "/home/jdoe");
 
-        Assert.Equal("~/src", d.Collapse("/home/andy/src"));
-        // /home/andy2 is a different user, not a child of /home/andy.
-        Assert.Equal("/home/andy2", d.Collapse("/home/andy2"));
+        Assert.Equal("~/src", d.Collapse("/home/jdoe/src"));
+        // /home/jdoe2 is a different user, not a child of /home/jdoe.
+        Assert.Equal("/home/jdoe2", d.Collapse("/home/jdoe2"));
     }
 
     [Fact]
     public void Cmd_HasNoHomeAlias()
     {
         // cmd.exe expands nothing, so `~` there is a literal directory name.
-        var cmd = PathDialect.Windows(ShellFamily.Cmd, home: @"C:\Users\andy");
+        var cmd = PathDialect.Windows(ShellFamily.Cmd, home: @"C:\Users\jdoe");
 
         Assert.False(cmd.SupportsHomeAlias);
         Assert.False(cmd.IsHomeAlias("~"));
         Assert.Equal("~", cmd.Expand("~"));
-        Assert.Equal(@"C:\Users\andy", cmd.Collapse(@"C:\Users\andy"));
+        Assert.Equal(@"C:\Users\jdoe", cmd.Collapse(@"C:\Users\jdoe"));
     }
 
     [Fact]
     public void PathEquals_TreatsAnAliasAndItsExpansionAsTheSameDirectory()
     {
-        var d = PathDialect.Posix(home: "/home/andy");
-        Assert.True(d.PathEquals("~/src", "/home/andy/src"));
+        var d = PathDialect.Posix(home: "/home/jdoe");
+        Assert.True(d.PathEquals("~/src", "/home/jdoe/src"));
     }
 
     [Fact]
@@ -159,14 +159,14 @@ public sealed class PathDialectTests
     {
         var wsl = new SessionLocation
         {
-            Cwd = "~/src", Home = "/home/andy", Platform = "Unix", Shell = "/bin/bash"
+            Cwd = "~/src", Home = "/home/jdoe", Platform = "Unix", Shell = "/bin/bash"
         };
-        Assert.Equal("/home/andy/src", wsl.AbsoluteCwd);
+        Assert.Equal("/home/jdoe/src", wsl.AbsoluteCwd);
 
         // An alias with no reported home is unresolvable — null, never a local substitute.
         Assert.Null(new SessionLocation { Cwd = "~", Platform = "Unix" }.AbsoluteCwd);
 
         // A Windows path reported by a POSIX session is not absolute there.
-        Assert.Null(new SessionLocation { Cwd = @"C:\Users\andy", Platform = "Unix" }.AbsoluteCwd);
+        Assert.Null(new SessionLocation { Cwd = @"C:\Users\jdoe", Platform = "Unix" }.AbsoluteCwd);
     }
 }

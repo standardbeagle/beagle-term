@@ -365,10 +365,10 @@ describe('a daemon-restart tombstone can be cleared for good', () => {
   });
 
   it('the tombstone carries the directory its record says the terminal ran in', async () => {
-    await restoreLostPty({ cwd: '/home/u/work/client/tdo-2020' });
+    await restoreLostPty({ cwd: '/home/u/work/client/acme-2020' });
 
     const [tombstone] = desktopStore.executionsForDesktop('d1').filter((e) => e.lostSessionId === 'p-top');
-    expect(tombstone.renderState?.cwd).toBe('/home/u/work/client/tdo-2020');
+    expect(tombstone.renderState?.cwd).toBe('/home/u/work/client/acme-2020');
     expect(tombstone.sessionManagerId).toBe('sm-1');
   });
 

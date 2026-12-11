@@ -208,7 +208,7 @@ public sealed class NoticeTests : IDisposable
     [Fact]
     public async Task Only_the_window_reads_dismisses_or_presses_and_a_press_reaches_the_waiting_poster()
     {
-        var repo = Repo("haam");
+        var repo = Repo("widgetco");
         var rig = NewRig();
         var n = Result(await CallAsync(rig, rig.Agent, "notice.post", new
         {

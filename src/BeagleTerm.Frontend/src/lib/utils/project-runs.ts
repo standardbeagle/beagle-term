@@ -21,7 +21,7 @@ export interface RunLine {
   kind: RunLineKind;
   name: string;
   state: RunLineState;
-  /** "2 failed · 10 passed", "waiting", "on build3". */
+  /** "2 failed · 10 passed", "waiting", "on buildhost3". */
   detail: string;
   /** Epoch ms. */
   startedAt: number;

@@ -69,8 +69,8 @@ into its prompt reads to it as the user, and races the user's own keys. A messag
 authority, and the receiving agent is told so.
 
 Teammates on other machines work the same way. `beaglectl msg peers --agents` lists every agent on
-every host the BeagleTerm window is connected to, and `beaglectl msg send build3/agnt-34 "…"` (or
-`message_send` with `to: "build3/agnt-34"`) reaches one. Replies route back by themselves. With no
+every host the BeagleTerm window is connected to, and `beaglectl msg send buildhost3/agnt-34 "…"` (or
+`message_send` with `to: "buildhost3/agnt-34"`) reaches one. Replies route back by themselves. With no
 BeagleTerm window open, a cross-host send is refused (`no-window`) and the error names the host.
 
 As in tmux, a command with no `-t` after `new-window` or `split-window` (without `-d`) means the

@@ -98,7 +98,7 @@ describe('allocationOrigin', () => {
   });
 
   it('falls back to the terminal, then says unknown, and says nothing before it has looked', () => {
-    expect(allocationOrigin(a({ method: 'ancestry', name: 'bash', host: 'build3', processId: 'p' }))).toBe('started by bash on build3');
+    expect(allocationOrigin(a({ method: 'ancestry', name: 'bash', host: 'buildhost3', processId: 'p' }))).toBe('started by bash on buildhost3');
     expect(allocationOrigin(a({ method: 'label', processId: '0123456789abcdef' }))).toBe('started by 01234567');
     expect(allocationOrigin(a({ method: 'unknown' }))).toBe('origin unknown');
     expect(allocationOrigin(a(undefined))).toBe('');

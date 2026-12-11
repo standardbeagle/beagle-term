@@ -4,7 +4,7 @@ import { baseName, collapseHome, isCaseInsensitivePlatform } from './path-displa
 describe('baseName', () => {
   it('handles both separators', () => {
     expect(baseName('/srv/app/notes.txt')).toBe('notes.txt');
-    expect(baseName('C:\\Users\\andy\\notes.txt')).toBe('notes.txt');
+    expect(baseName('C:\\Users\\jdoe\\notes.txt')).toBe('notes.txt');
   });
 
   it('fixes the copied idiom that never worked on Windows paths', () => {
@@ -12,7 +12,7 @@ describe('baseName', () => {
     //   p.split('/').pop() || p.split('\\').pop()
     // '.split("/")' finds no '/' in a Windows path, so pop() returns the whole string, which is
     // truthy, so the second branch is unreachable. Editor and viewer titles showed the full path.
-    const windowsPath = 'C:\\Users\\andy\\notes.txt';
+    const windowsPath = 'C:\\Users\\jdoe\\notes.txt';
     const oldIdiom = windowsPath.split('/').pop() || windowsPath.split('\\').pop();
 
     expect(oldIdiom).toBe(windowsPath); // the bug, pinned
@@ -21,7 +21,7 @@ describe('baseName', () => {
 
   it('names the directory when a separator trails', () => {
     expect(baseName('/srv/app/')).toBe('app');
-    expect(baseName('C:\\Users\\andy\\')).toBe('andy');
+    expect(baseName('C:\\Users\\jdoe\\')).toBe('jdoe');
   });
 
   it('is safe on degenerate input', () => {
@@ -33,22 +33,22 @@ describe('baseName', () => {
 
 describe('collapseHome', () => {
   it('collapses the home directory and its children', () => {
-    expect(collapseHome('/home/andy', '/home/andy')).toBe('~');
-    expect(collapseHome('/home/andy/src', '/home/andy')).toBe('~/src');
-    expect(collapseHome('C:\\Users\\andy\\src', 'C:\\Users\\andy')).toBe('~\\src');
+    expect(collapseHome('/home/jdoe', '/home/jdoe')).toBe('~');
+    expect(collapseHome('/home/jdoe/src', '/home/jdoe')).toBe('~/src');
+    expect(collapseHome('C:\\Users\\jdoe\\src', 'C:\\Users\\jdoe')).toBe('~\\src');
   });
 
   it('only collapses on a segment boundary', () => {
-    // /home/andy2 is a different user. The previous prompt logic used a bare startsWith and
+    // /home/jdoe2 is a different user. The previous prompt logic used a bare startsWith and
     // rendered this as "~2".
-    expect(collapseHome('/home/andy2', '/home/andy')).toBe('/home/andy2');
+    expect(collapseHome('/home/jdoe2', '/home/jdoe')).toBe('/home/jdoe2');
   });
 
   it('respects the session platform for case, not the browser', () => {
     // A Windows session whose cwd casing differs from its home casing still collapses...
-    expect(collapseHome('c:\\users\\andy\\src', 'C:\\Users\\andy', true)).toBe('~\\src');
+    expect(collapseHome('c:\\users\\jdoe\\src', 'C:\\Users\\jdoe', true)).toBe('~\\src');
     // ...while a POSIX session must not treat differing case as the same directory.
-    expect(collapseHome('/home/Andy/src', '/home/andy', false)).toBe('/home/Andy/src');
+    expect(collapseHome('/home/Jdoe/src', '/home/jdoe', false)).toBe('/home/Jdoe/src');
   });
 
   it('collapses nothing without a reported home rather than guessing one', () => {
@@ -59,8 +59,8 @@ describe('collapseHome', () => {
   });
 
   it('is safe on degenerate input', () => {
-    expect(collapseHome('', '/home/andy')).toBe('');
-    expect(collapseHome(undefined, '/home/andy')).toBe('');
+    expect(collapseHome('', '/home/jdoe')).toBe('');
+    expect(collapseHome(undefined, '/home/jdoe')).toBe('');
     expect(collapseHome('/srv', '/')).toBe('/srv');
   });
 });

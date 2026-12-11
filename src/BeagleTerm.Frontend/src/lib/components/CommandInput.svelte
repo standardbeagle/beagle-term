@@ -65,7 +65,7 @@
   // Case rules follow the SESSION's platform, not the browser's: a Windows session whose cwd
   // casing differs from its home casing must still collapse. Shared with the desktop cards so
   // the two cannot drift — the inline version here was a bare startsWith, which both missed
-  // that and rendered /home/andy2 as "~2" by matching mid-segment.
+  // that and rendered /home/jdoe2 as "~2" by matching mid-segment.
   const promptCwd = $derived(
     collapseHome(
       promptRawCwd,

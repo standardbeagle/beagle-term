@@ -35,7 +35,7 @@ function emit(type: string, payload: unknown) {
 }
 
 const flow = (phase: string, over: Record<string, unknown> = {}) => ({
-  connectionKey: 'beagle@inspiron:22', planId: 'sd-1', phase, working: 1, needsInput: 0, held: 0, legacy: false,
+  connectionKey: 'beagle@basehub:22', planId: 'sd-1', phase, working: 1, needsInput: 0, held: 0, legacy: false,
   startedAt: 1, phaseAt: 1, ...over
 });
 
@@ -54,22 +54,22 @@ beforeEach(() => {
 describe('the waiting line follows the flow', () => {
   it('a drain shows the host as waiting', () => {
     emit('connection:replaceFlow', flow('drain'));
-    expect(h.waiting.has('beagle@inspiron:22')).toBe(true);
+    expect(h.waiting.has('beagle@basehub:22')).toBe(true);
   });
 
   for (const phase of ['continue', 'cancelled', 'failed']) {
     it(`a flow that ends (${phase}) ends the waiting line with it`, () => {
       emit('connection:replaceFlow', flow('drain'));
       emit('connection:replaceFlow', flow(phase));
-      expect(h.endWaitingReplace).toHaveBeenCalledWith('beagle@inspiron:22');
-      expect(h.waiting.has('beagle@inspiron:22')).toBe(false);
+      expect(h.endWaitingReplace).toHaveBeenCalledWith('beagle@basehub:22');
+      expect(h.waiting.has('beagle@basehub:22')).toBe(false);
     });
   }
 
   it('a page that loads after the flow ended shows no waiting line for it', async () => {
     h.request.mockResolvedValueOnce({ ok: true, value: { flows: [flow('continue')], held: [] } });
     replaceFlows.initialize();
-    await vi.waitFor(() => expect(replaceFlows.flowFor('beagle@inspiron:22')?.phase).toBe('continue'));
+    await vi.waitFor(() => expect(replaceFlows.flowFor('beagle@basehub:22')?.phase).toBe('continue'));
     expect(h.noteReplaceChosen).not.toHaveBeenCalled();
   });
 });

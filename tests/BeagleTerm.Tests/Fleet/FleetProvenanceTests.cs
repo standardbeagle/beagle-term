@@ -88,9 +88,9 @@ public sealed class FleetProvenanceTests
         try
         {
             var inv = Path.Combine(dir.FullName, "fleet.kdl");
-            await File.WriteAllTextAsync(inv, "machine \"build3\" { ssh \"build3\"; role \"runner\"; host \"build3\"; os \"linux\"; surface \"native\" }\n");
+            await File.WriteAllTextAsync(inv, "machine \"buildhost3\" { ssh \"buildhost3\"; role \"runner\"; host \"buildhost3\"; os \"linux\"; surface \"native\" }\n");
             using var alloc = new FleetAllocations(aggregates: true, inventoryPath: inv, new FleetAllocationRpcTests.FakeLauncher(),
-                transportOf: spec => spec.Name == "build3" ? new SshTmanTransport("build3", "build3") : new LocalTmanTransport(spec.Name),
+                transportOf: spec => spec.Name == "buildhost3" ? new SshTmanTransport("buildhost3", "buildhost3") : new LocalTmanTransport(spec.Name),
                 startPolling: false, localName: "testbox", isMe: _ => false);
             string? file = null, stdin = null;
             IReadOnlyList<string>? args = null;
@@ -98,10 +98,10 @@ public sealed class FleetProvenanceTests
             {
                 Run = (f, a, s, _) => { (file, args, stdin) = (f, a, s); return Task.FromResult<string?>("B 4321\nP 4321 1 bash\nE SSH_CLIENT=10.0.0.1 40002 22\n"); },
             };
-            Assert.True(source.Reads("build3"));
-            var chains = await source.ReadChainAsync("build3", [4321, 4300], CancellationToken.None);
+            Assert.True(source.Reads("buildhost3"));
+            var chains = await source.ReadChainAsync("buildhost3", [4321, 4300], CancellationToken.None);
             Assert.Equal(TmanExec.SshClient, file);
-            Assert.Equal("build3", args![^2]);
+            Assert.Equal("buildhost3", args![^2]);
             Assert.Equal("sh -s -- 4321 4300", args[^1]);
             Assert.Equal(ProcChain.Script, stdin);
             Assert.DoesNotContain('\r', stdin);   // POSIX sh on the far side: never CRLF, whatever this host checks out
@@ -113,10 +113,10 @@ public sealed class FleetProvenanceTests
     [Fact]
     public void AnSshMachine_RunsShAsOneBareLine()
     {
-        var t = new SshTmanTransport("build3", "build3");
+        var t = new SshTmanTransport("buildhost3", "buildhost3");
         var cmd = ((ITmanTransport)t).ShellFor(["-s", "--", "4321"])!.Value;
         Assert.Equal("sh -s -- 4321", cmd.Args[^1]);
-        Assert.Equal("build3", cmd.Args[^2]);
+        Assert.Equal("buildhost3", cmd.Args[^2]);
         Assert.Null(((ITmanTransport)t).ShellFor(["-s", "$(evil)"]));
     }
 
@@ -128,7 +128,7 @@ public sealed class FleetProvenanceTests
         var origins = new FleetOrigins((machine, id, _) =>
         {
             lock (traced) traced.Add(machine + "/" + id);
-            var t = new TerminalInfo("beagle-inspiron", "p6", "%6", "claude", "claude", "k", "story", null, null, "hub");
+            var t = new TerminalInfo("basehub", "p6", "%6", "claude", "claude", "k", "story", null, null, "hub");
             return Task.FromResult<ProvenanceAnswer?>(id.StartsWith("8fa04d62", StringComparison.Ordinal)
                 ? new ProvenanceAnswer(ProvenanceAnswer.SshSocket, t, [])
                 : new ProvenanceAnswer(ProvenanceAnswer.Unknown, null, [], "nothing"));
@@ -143,7 +143,7 @@ public sealed class FleetProvenanceTests
         await origins.Idle.WaitAsync(TestTimeouts.Hang);
         var marked = origins.Annotate(snap).Allocations.ToDictionary(a => a.Id);
 
-        Assert.Equal(new FleetOriginWire("ssh-socket", "beagle-inspiron", "p6", "%6", "claude", "story", "claude", "hub"), marked["8fa04d6258edba86"].Origin);
+        Assert.Equal(new FleetOriginWire("ssh-socket", "basehub", "p6", "%6", "claude", "story", "claude", "hub"), marked["8fa04d6258edba86"].Origin);
         Assert.Equal("unknown", marked["8fa04d00aaaaaaaa"].Origin!.Method);
         Assert.Equal(new FleetOriginWire("label", "hub", "p9", Name: "claude"), marked["h1"].Origin);
         // Traced once each: a known answer is kept, an unknown one waits for the retry interval.

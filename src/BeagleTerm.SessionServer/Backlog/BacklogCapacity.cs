@@ -2,7 +2,7 @@ namespace BeagleTerm.SessionServer.Backlog;
 
 /// <summary>What a capacity provider says about starting one more item now.</summary>
 /// <param name="State"><c>free</c>, <c>full</c>, or <c>unknown</c> (the provider cannot tell: the core's own cap decides).</param>
-/// <param name="Text">A sentence for the window ("2 of 2 agent slots busy on build3").</param>
+/// <param name="Text">A sentence for the window ("2 of 2 agent slots busy on buildhost3").</param>
 internal sealed record BacklogRoom(string State, string? Text)
 {
     public const string Free = "free";

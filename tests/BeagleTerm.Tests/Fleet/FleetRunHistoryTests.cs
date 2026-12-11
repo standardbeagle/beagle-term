@@ -122,11 +122,11 @@ public sealed class FleetRunHistoryTests
     {
         var h = new FleetRunHistory();
         var hour = T0.AddMinutes(-30);
-        var result = h.Ingest("build3", "build3", 32, Records(
+        var result = h.Ingest("buildhost3", "buildhost3", 32, Records(
             Run("b1", hour, kind: "build", wait: 0, wall: 600, cpu: 1200, cores: 4),
             Run("t1", hour.AddMinutes(5), kind: "test", wait: 300, wall: 300, cpu: 600, cores: 2, exit: 1),
             Run("c1", hour.AddMinutes(10), kind: "ci", wait: 60, wall: 100, cpu: 50, cores: 1),
-            Run("j1", hour.AddMinutes(11), kind: "job", extraLabels: "\"runner\":\"build3-1\",\"job\":\"build\""),
+            Run("j1", hour.AddMinutes(11), kind: "job", extraLabels: "\"runner\":\"buildhost3-1\",\"job\":\"build\""),
             Run("k1", hour.AddMinutes(12), kind: "lint", endReason: "max-time", exit: 0)), T0);
         Assert.Equal(5, result.Added);
         var row = Only(h);
@@ -163,10 +163,10 @@ public sealed class FleetRunHistoryTests
     {
         var h = new FleetRunHistory();
         var listing = Records(Run("r1", T0.AddMinutes(-50)), Run("r2", T0.AddMinutes(-40), cpu: 90), Run("r3", T0.AddMinutes(-10)));
-        Assert.Equal(3, h.Ingest("build3", "build3", 32, listing, T0).Added);
+        Assert.Equal(3, h.Ingest("buildhost3", "buildhost3", 32, listing, T0).Added);
         var before = h.Rows();
 
-        var again = h.Ingest("build3", "build3", 32, listing, T0.AddMinutes(10));
+        var again = h.Ingest("buildhost3", "buildhost3", 32, listing, T0.AddMinutes(10));
         Assert.Equal(0, again.Added);
         Assert.Equal(3, again.AlreadyCounted);
         Assert.False(again.Changed);
@@ -179,10 +179,10 @@ public sealed class FleetRunHistoryTests
     public void RecordsTmanPruned_KeepTheirCount_AndNewOnesAreAdded()
     {
         var h = new FleetRunHistory();
-        h.Ingest("build3", "build3", 32, Records(Run("old1", T0.AddMinutes(-50)), Run("old2", T0.AddMinutes(-45)), Run("kept", T0.AddMinutes(-20))), T0);
+        h.Ingest("buildhost3", "buildhost3", 32, Records(Run("old1", T0.AddMinutes(-50)), Run("old2", T0.AddMinutes(-45)), Run("kept", T0.AddMinutes(-20))), T0);
 
         // tman pruned old1 and old2; kept is listed again beside a new run.
-        var result = h.Ingest("build3", "build3", 32, Records(Run("kept", T0.AddMinutes(-20)), Run("new", T0.AddMinutes(5))), T0.AddMinutes(10));
+        var result = h.Ingest("buildhost3", "buildhost3", 32, Records(Run("kept", T0.AddMinutes(-20)), Run("new", T0.AddMinutes(5))), T0.AddMinutes(10));
         Assert.Equal(1, result.Added);
         Assert.Equal(4, h.Rows().Sum(r => r.Runs));
     }
@@ -267,7 +267,7 @@ public sealed class FleetRunHistoryFileTests : IDisposable
     private static List<FleetRunHour> SomeHours()
     {
         var h = new FleetRunHistory();
-        h.Ingest("build3", "build3", 32, FleetRunHistoryTests.Records(
+        h.Ingest("buildhost3", "buildhost3", 32, FleetRunHistoryTests.Records(
             FleetRunHistoryTests.Run("r1", FleetRunHistoryTests.T0.AddMinutes(-70), wait: 5),
             FleetRunHistoryTests.Run("r2", FleetRunHistoryTests.T0.AddMinutes(-10), kind: "ci", wait: 120)), FleetRunHistoryTests.T0);
         return h.Rows();
@@ -352,18 +352,18 @@ public sealed class FleetRunCollectorTests : IDisposable
         {
             Run = (_, args, _, _) => { asked.Add(string.Join(' ', args)); return Task.FromResult(new TmanResult(0, listing, "", false, false)); },
         };
-        Assert.Equal(2, await c.CollectAsync("build3", "build3", new Transport("build3"), 32, CancellationToken.None));
+        Assert.Equal(2, await c.CollectAsync("buildhost3", "buildhost3", new Transport("buildhost3"), 32, CancellationToken.None));
         Assert.Equal("ls --all --json", Assert.Single(asked));
         Assert.True(File.Exists(path));
         time.Advance(TimeSpan.FromMinutes(10));
-        Assert.Equal(0, await c.CollectAsync("build3", "build3", new Transport("build3"), 32, CancellationToken.None));
+        Assert.Equal(0, await c.CollectAsync("buildhost3", "buildhost3", new Transport("buildhost3"), 32, CancellationToken.None));
 
         // A new daemon reads the file back and knows what was counted.
         using var restarted = new FleetRunCollector(new FleetRunHistoryFile(path, _ => long.MaxValue), time)
         {
             Run = (_, _, _, _) => Task.FromResult(new TmanResult(0, listing, "", false, false)),
         };
-        Assert.Equal(0, await restarted.CollectAsync("build3", "build3", new Transport("build3"), 32, CancellationToken.None));
+        Assert.Equal(0, await restarted.CollectAsync("buildhost3", "buildhost3", new Transport("buildhost3"), 32, CancellationToken.None));
         var stats = restarted.Stats(1, TimeZoneInfo.Utc);
         Assert.Equal(2, stats.Fleet.Total.Runs);
         var col = Assert.Single(stats.Collection);

@@ -103,7 +103,7 @@ terminals. So make the title say what happened, and when one line is not enough 
 (`--summary`): one line, up to 200 characters, shown under the title in the row. Without a summary
 the row shows the title alone.
 
-    notice_post {title: "Gate green", summary: "4012 passed; two known build3 network flakes skipped.", body: "..."}
+    notice_post {title: "Gate green", summary: "4012 passed; two known buildhost3 network flakes skipped.", body: "..."}
 
 ## A status that updates in place
 

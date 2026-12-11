@@ -127,7 +127,7 @@
     const cwd = rawCwd
       ? collapseHome(rawCwd, sm?.env?.home, isCaseInsensitivePlatform(sm?.env?.platform)) || rawCwd
       : undefined;
-    // The host by THE host-name rule: the computer's name (`beagle-inspiron`), never the address
+    // The host by THE host-name rule: the computer's name (`basehub`), never the address
     // the connection was made with; the address is in the tooltip.
     const key = sm ? managerConnectionKey(sm) : undefined;
     const where = key ? hostLabelOf(key, sm?.hostLabel) : undefined;

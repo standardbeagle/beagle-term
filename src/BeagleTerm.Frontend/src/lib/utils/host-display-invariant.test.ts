@@ -3,8 +3,8 @@ import { describe, it, expect } from 'vitest';
 /**
  * Components print a host through the one host-name rule, never a raw host field.
  *
- * The same machine read `100.69.135.95` in a command block, `beagle@100.69.135.95` in the status
- * bar, `workspace://beagle@100.69.135.95:22` in a tab's tooltip and `beagle-inspiron` in the fleet
+ * The same machine read `100.64.0.12` in a command block, `beagle@100.64.0.12` in the status
+ * bar, `workspace://beagle@100.64.0.12:22` in a tab's tooltip and `basehub` in the fleet
  * panel, because each component printed whatever address or URI it had to hand. Every host is now
  * printed by `hostLabelOf` (tooltip: `hostTitleOf`; one per computer: `hostComputerOf`;
  * `getHostname(sessionManagerId)` wraps it), which names the COMPUTER (`host-name.ts`).

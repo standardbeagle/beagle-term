@@ -83,7 +83,7 @@ BeagleTerm never edits ssh configuration.
 
 ## Acceptance example: bookworm-r4n
 
-tman run `8fa04d6258edba86` on build3 (`bash r4n.sh`) had no labels and no agent session: the agent launched it
-with a raw `ssh build3 'tman run …'`. Its environment carries `SSH_CLIENT=100.69.135.95 <port> 22` — the hub. The
-hub's daemon finds the `ssh build3 …` client holding that source port; its parent is the claude in
+tman run `8fa04d6258edba86` on buildhost3 (`bash r4n.sh`) had no labels and no agent session: the agent launched it
+with a raw `ssh buildhost3 'tman run …'`. Its environment carries `SSH_CLIENT=100.64.0.12 <port> 22` — the hub. The
+hub's daemon finds the `ssh buildhost3 …` client holding that source port; its parent is the claude in
 `~/work/personal/story`, pane `%6`: `method: ssh-socket`, started by story · claude %6.

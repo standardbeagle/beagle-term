@@ -345,7 +345,7 @@ describe('an exited tile\'s row', () => {
   const RESUME_ID = '19498993-bda9-47f9-9b6b-f9fba940e230';
 
   async function renderWithExitedTile() {
-    desktopStore.createPtyProcess('dA', 'claude', ['--resume', RESUME_ID], 'sm-tile', { cwd: '/work/kadence-child' }, 'pT', 'pT');
+    desktopStore.createPtyProcess('dA', 'claude', ['--resume', RESUME_ID], 'sm-tile', { cwd: '/work/theme-child' }, 'pT', 'pT');
     const block = desktopStore.executionsForDesktop('dA').find((e) => e.outputs.some((o) => o.type === 'pty'))!;
     desktopStore.registerInlineSpawn(block.id, 'corr-pT');
     emit('process:spawned', { correlationId: 'corr-pT', processId: 'process:pT', pid: 1, sessionManagerId: 'sm-tile' });
@@ -381,7 +381,7 @@ describe('an exited tile\'s row', () => {
     await renderWithExitedTile();
     const resume = tileRow()!.querySelector<HTMLButtonElement>('[data-testid="ended-tile-resume"]')!;
     expect(resume.title).toContain(`claude --resume ${RESUME_ID}`);
-    expect(resume.title).toContain('/work/kadence-child');
+    expect(resume.title).toContain('/work/theme-child');
 
     resume.click();
     await settle();
@@ -392,7 +392,7 @@ describe('an exited tile\'s row', () => {
     const ptys = desktopStore.executionsForDesktop('dA').flatMap((e) => e.outputs).filter((o) => o.type === 'pty');
     expect(ptys).toHaveLength(2);
     const pty = ptys[1];
-    expect(pty).toEqual(expect.objectContaining({ command: 'claude', args: ['--resume', RESUME_ID], cwd: '/work/kadence-child' }));
+    expect(pty).toEqual(expect.objectContaining({ command: 'claude', args: ['--resume', RESUME_ID], cwd: '/work/theme-child' }));
     expect(tileRow()!.querySelector('[data-testid="ended-tile-actions"]')).toBeNull();
   });
 });

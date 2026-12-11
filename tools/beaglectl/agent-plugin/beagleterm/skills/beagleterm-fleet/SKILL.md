@@ -109,8 +109,8 @@ for next time. MCP: `fleet_overuse_reply {incident, action, note}`.
 Every run and hold in `fleet top` and the Fleet panel says who started it ("started by <project> ·
 <agent> %N"). To ask about one run or process:
 
-    beaglectl provenance build3 8fa04d6258edba86     # a tman run id (or a unique 6+ prefix)
-    beaglectl provenance build3 41234 --json         # a pid on that machine
+    beaglectl provenance buildhost3 8fa04d6258edba86     # a tman run id (or a unique 6+ prefix)
+    beaglectl provenance buildhost3 41234 --json         # a pid on that machine
     beaglectl provenance . 41234                     # a pid on this machine
 
 It answers the terminal (host, process id, pane, agent, project, desktop), the host key to message it
@@ -119,7 +119,7 @@ by (`beaglectl msg send <hostKey>/<processId> ...`), how it was found and the ch
 - `label` - the run's own labels. Every BeagleTerm terminal sets `TMAN_LABELS=origin=<host>/<processId>`
   (and `BEAGLE_ORIGIN`), so a `tman run` or `fleet-run` from a terminal is labelled with no effort;
 - `ancestry` - the process's inherited environment on its host (`BEAGLE_ORIGIN`, `BEAGLE_PROCESS_ID`);
-- `ssh-socket` - it arrived over ssh (`ssh build3 'tman run ...'`, which carries no environment): its
+- `ssh-socket` - it arrived over ssh (`ssh buildhost3 'tman run ...'`, which carries no environment): its
   `SSH_CLIENT` names the client's address and port, and the BeagleTerm host owning that connection
   finds its ssh client and that client's terminal. ssh inside ssh is followed hop by hop;
 - `unknown` - none of these, with the chain read so far.

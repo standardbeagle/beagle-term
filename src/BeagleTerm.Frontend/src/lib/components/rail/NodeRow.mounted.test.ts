@@ -96,13 +96,13 @@ describe('NodeRow identity', () => {
 
   it('an agent launched by an alias (`cdsp -c` runs claude) leads with its project, not the line typed', async () => {
     // The live case: the row's command is what ran, `claude`; its name is the typed alias line.
-    h.activity.set('d2', { state: 'working', agent: 'claude', title: 'Dallas Opera run-fast stage setup' });
+    h.activity.set('d2', { state: 'working', agent: 'claude', title: 'Acme run-fast stage setup' });
     for (const nameSource of [undefined, 'auto'] as const) {
       render({ process: { ...claude, name: 'cdsp -c', command: 'claude', ...(nameSource ? { nameSource } : {}) },
         node: { ...node, title: 'cdsp -c', detail: 'claude' } });
       await settle();
       expect(row().querySelector('[data-testid="rail-lead"]')?.textContent).toBe('alpha-proj');
-      expect(row().textContent).toContain('feat/alpha · Dallas Opera run-fast stage setup');
+      expect(row().textContent).toContain('feat/alpha · Acme run-fast stage setup');
       unmount(mounted!);
       mounted = null;
       host?.remove();
@@ -187,14 +187,14 @@ describe('NodeRow — where a terminal that is not running ran', () => {
   } as unknown as RailNode;
   const tdo = {
     ...claude, name: 'cdsp -c', command: 'cdsp', args: ['-c'],
-    startRepo: { state: 'repo', root: '/home/beagle/work/client/tdo-2020', mainRoot: '/home/beagle/work/client/tdo-2020', branch: 'main' },
-    startCwd: '/home/beagle/work/client/tdo-2020', sessionManagerId: 'sm-cwd'
+    startRepo: { state: 'repo', root: '/home/dev/work/client/acme-2020', mainRoot: '/home/dev/work/client/acme-2020', branch: 'main' },
+    startCwd: '/home/dev/work/client/acme-2020', sessionManagerId: 'sm-cwd'
   };
 
   beforeEach(() => {
     sessionManagerStore.adoptSessionManager({
-      id: 'sm-cwd', connectionKind: 'local', connectionUri: null, connectionKey: 'local', cwd: '/home/beagle',
-      env: { home: '/home/beagle', platform: 'Unix' }, shellPath: '/bin/bash', state: 'connected'
+      id: 'sm-cwd', connectionKind: 'local', connectionUri: null, connectionKey: 'local', cwd: '/home/dev',
+      env: { home: '/home/dev', platform: 'Unix' }, shellPath: '/bin/bash', state: 'connected'
     } as never);
   });
 
@@ -205,15 +205,15 @@ describe('NodeRow — where a terminal that is not running ran', () => {
     await settle();
     expect(row().textContent).toContain('lost');
     expect(row().textContent).toContain('daemon restarted');
-    expect(cwdPhrase()?.textContent).toBe('~/work/client/tdo-2020');
-    expect(cwdPhrase()?.title).toBe('/home/beagle/work/client/tdo-2020');
+    expect(cwdPhrase()?.textContent).toBe('~/work/client/acme-2020');
+    expect(cwdPhrase()?.title).toBe('/home/dev/work/client/acme-2020');
   });
 
   it('an ended, a disconnected and an unverifiable row say it too', async () => {
     for (const status of ['exited', 'disconnected', 'unverified'] as const) {
       render({ process: tdo, node: { ...lostNode, status, interruption: undefined, facts: {} } });
       await settle();
-      expect(cwdPhrase()?.textContent).toBe('~/work/client/tdo-2020');
+      expect(cwdPhrase()?.textContent).toBe('~/work/client/acme-2020');
       unmount(mounted!);
       mounted = null;
       host?.remove();
@@ -223,12 +223,12 @@ describe('NodeRow — where a terminal that is not running ran', () => {
   it('a host whose home is not known shows the whole path', async () => {
     render({ process: { ...tdo, sessionManagerId: 'gone', source: { kind: 'ssh', uri: 'ssh://elsewhere' } }, node: lostNode });
     await settle();
-    expect(row().textContent).toContain('/home/beagle/work/client/tdo-2020');
+    expect(row().textContent).toContain('/home/dev/work/client/acme-2020');
   });
 
   it('a running row is left as it was: its pane shows where it is', async () => {
     render({ process: tdo, node: { ...lostNode, status: 'quiet', interruption: undefined, facts: {} } });
     await settle();
-    expect(row().textContent).not.toContain('work/client/tdo-2020');
+    expect(row().textContent).not.toContain('work/client/acme-2020');
   });
 });

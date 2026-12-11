@@ -851,7 +851,7 @@ so a signal to the daemon's process group does not reach it.
 
 ### 11.10 Measured
 
-Phase A, Linux (build3, 8 cores, Debug), `tests/BeagleTerm.Tests/Perf/RunspaceHostProbe.cs`, each
+Phase A, Linux (buildhost3, 8 cores, Debug), `tests/BeagleTerm.Tests/Perf/RunspaceHostProbe.cs`, each
 fact in a process of its own:
 
 | | |

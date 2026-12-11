@@ -163,11 +163,11 @@ func TestNoticePostRefusesBeforeSending(t *testing.T) {
 }
 
 func TestNoticeParamsCarryTheSummary(t *testing.T) {
-	params, err := noticePost{Title: "Build", Summary: "Green on build3; 3 flakes noted."}.params("/")
+	params, err := noticePost{Title: "Build", Summary: "Green on buildhost3; 3 flakes noted."}.params("/")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if params["summary"] != "Green on build3; 3 flakes noted." {
+	if params["summary"] != "Green on buildhost3; 3 flakes noted." {
 		t.Fatalf("summary not sent: %v", params)
 	}
 	params, _ = noticePost{Title: "Build"}.params("/")

@@ -324,20 +324,20 @@ describe('identities a launch path is asked for (the Unknown repository bug)', (
 
   it("an agent's launch cwd on a remote host is asked of THAT host's daemon", async () => {
     adopt('sm-local');
-    adopt('sm-haam', 'u@haam:22');
-    expect(projectsStore().identityOf('u@haam:22', '/home/u/work/client/haam/src')).toBeUndefined();
+    adopt('sm-widgetco', 'u@widgetco:22');
+    expect(projectsStore().identityOf('u@widgetco:22', '/home/u/work/client/widgetco/src')).toBeUndefined();
     await settle();
     const [req] = identifyRequests();
-    expect(req.sessionManagerId).toBe('sm-haam');
-    expect(req.paths).toEqual(['/home/u/work/client/haam/src']);
+    expect(req.sessionManagerId).toBe('sm-widgetco');
+    expect(req.paths).toEqual(['/home/u/work/client/widgetco/src']);
     emit('project:identify:result', {
       correlationId: req.correlationId,
-      identities: [{ path: '/home/u/work/client/haam/src', repo: { state: 'repo', root: '/home/u/work/client/haam', mainRoot: '/home/u/work/client/haam', originUrl: 'example.com/client/haam' } }]
+      identities: [{ path: '/home/u/work/client/widgetco/src', repo: { state: 'repo', root: '/home/u/work/client/widgetco', mainRoot: '/home/u/work/client/widgetco', originUrl: 'example.com/client/widgetco' } }]
     });
     await settle();
-    expect(projectsStore().identityOf('u@haam:22', '/home/u/work/client/haam/src')?.originUrl).toBe('example.com/client/haam');
+    expect(projectsStore().identityOf('u@widgetco:22', '/home/u/work/client/widgetco/src')?.originUrl).toBe('example.com/client/widgetco');
     // And anything else under that root on that host resolves from the same answer.
-    expect(projectsStore().identityOf('u@haam:22', '/home/u/work/client/haam/docs')?.root).toBe('/home/u/work/client/haam');
+    expect(projectsStore().identityOf('u@widgetco:22', '/home/u/work/client/widgetco/docs')?.root).toBe('/home/u/work/client/widgetco');
   });
 });
 
