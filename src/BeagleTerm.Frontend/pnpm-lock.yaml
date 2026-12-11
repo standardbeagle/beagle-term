@@ -103,8 +103,8 @@ importers:
         specifier: ^4.13.0
         version: 4.13.0
       happy-dom:
-        specifier: ^20.14.0
-        version: 20.14.0
+        specifier: ^21.0.4
+        version: 21.0.4
       prettier:
         specifier: ^3.9.9
         version: 3.9.9
@@ -125,7 +125,7 @@ importers:
         version: 6.4.1(@types/node@26.5.0)(yaml@2.8.2)
       vitest:
         specifier: ^3.0.0
-        version: 3.2.4(@types/node@26.5.0)(happy-dom@20.14.0)(yaml@2.8.2)
+        version: 3.2.4(@types/node@26.5.0)(happy-dom@21.0.4)(yaml@2.8.2)
 
 packages:
 
@@ -1059,8 +1059,8 @@ packages:
   hachure-fill@0.5.2:
     resolution: {integrity: sha512-3GKBOn+m2LX9iq+JC1064cSFprJY4jL1jCXTcpnfER5HYE2l/4EfWSGzkPa/ZDBmYI0ZOEj5VHV/eKnPGkHuOg==}
 
-  happy-dom@20.14.0:
-    resolution: {integrity: sha512-4bRh1KzRvKDnFNTlLhzT1RZTpkKhQbQDl9j+7GXszWsvuspYdo29k6OHRf4PwiM6oLb8r/pMWeYiJjkfod5AvQ==}
+  happy-dom@21.0.4:
+    resolution: {integrity: sha512-tFm+GaLBgo6o0awHnvHaNoraVo27qJ+2tZEtZ+cIa08hXbeitrxAJajLI05hsUy/2/YTKcUjQYzHe5mCcraLBw==}
     engines: {node: '>=20.0.0'}
 
   iconv-lite@0.6.3:
@@ -2344,7 +2344,7 @@ snapshots:
 
   hachure-fill@0.5.2: {}
 
-  happy-dom@20.14.0:
+  happy-dom@21.0.4:
     dependencies:
       '@types/node': 26.5.0
       '@types/whatwg-mimetype': 3.0.2
@@ -2623,7 +2623,7 @@ snapshots:
     optionalDependencies:
       vite: 6.4.1(@types/node@26.5.0)(yaml@2.8.2)
 
-  vitest@3.2.4(@types/node@26.5.0)(happy-dom@20.14.0)(yaml@2.8.2):
+  vitest@3.2.4(@types/node@26.5.0)(happy-dom@21.0.4)(yaml@2.8.2):
     dependencies:
       '@types/chai': 5.2.3
       '@vitest/expect': 3.2.4
@@ -2650,7 +2650,7 @@ snapshots:
       why-is-node-running: 2.3.0
     optionalDependencies:
       '@types/node': 26.5.0
-      happy-dom: 20.14.0
+      happy-dom: 21.0.4
     transitivePeerDependencies:
       - jiti
       - less
