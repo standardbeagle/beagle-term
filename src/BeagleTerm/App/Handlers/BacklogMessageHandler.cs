@@ -124,7 +124,9 @@ internal sealed class BacklogMessageHandler : IMessageHandler
 
     private static Dictionary<string, object?>? AddArgs(JsonElement p)
     {
-        if (Str(p, "prompt", MaxPromptChars) is not { } prompt) return null;
+        // A prompt is optional (the agent then opens at its own prompt); one that is present must pass.
+        if (Bad(p, "prompt", MaxPromptChars)) return null;
+        var prompt = Str(p, "prompt", MaxPromptChars) ?? "";
         if (Bad(p, "project", MaxKeyChars) || Bad(p, "cwd", MaxPathChars) || Bad(p, "agent", 16) || Bad(p, "priority", 16)
             || Bad(p, "title", MaxTitleChars) || Bad(p, "desktop", MaxDesktopChars)) return null;
         var args = new Dictionary<string, object?> { ["prompt"] = prompt, ["source"] = new Dictionary<string, object?> { ["kind"] = "window" } };

@@ -153,10 +153,13 @@
     if (focusKey && location.hash) history.replaceState(null, '', location.pathname + location.search);
   });
   const opened = $derived(store?.opened ?? null);
-  /** The device's scopes, re-read whenever a terminal opens (Full terminal can be turned on or off at the computer). */
+  /**
+   * The device's scopes, re-read whenever a terminal or a project opens (Full terminal and Start agents can be turned
+   * on or off at the computer).
+   */
   let scopes = $state<readonly string[]>(['observe', 'respond']);
   $effect(() => {
-    if (!opened || !transport) return;
+    if ((!opened && !project) || !transport) return;
     void transport.scopes().then((s) => (scopes = s)).catch(() => {});
   });
   const linkWord = $derived(
@@ -263,7 +266,9 @@
   {/if}
 
   {#if store && project && !opened}
-    <ProjectScreen {store} group={project} onclose={() => (project = null)} />
+    {#key project.id}
+      <ProjectScreen {store} transport={transport ?? undefined} {scopes} group={project} onclose={() => (project = null)} />
+    {/key}
   {/if}
 
   {#if store && !opened}

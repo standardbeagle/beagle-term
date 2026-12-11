@@ -3,6 +3,9 @@
    * One project on a phone, in a bottom sheet: its sections are tabs you swipe between (`SwipeTabs`) — its terminals,
    * its messages, and its summary.
    *
+   * A project's Terminals tab also starts an agent in it ("Start agent", `StartAgent`): claude or agy, queued on the
+   * project's own host through its backlog, which starts it when the host has room; the tab then lists that queue.
+   *
    * The summary is the project view's data (#97: timing, agents, resources, builds and tests, features, prompts), asked
    * of this project's host while its tab shows (`ProjectSummary`). Terminals in no project have no summary to ask for.
    */
@@ -13,14 +16,29 @@
   import TerminalCard from './TerminalCard.svelte';
   import InboxItem from './InboxItem.svelte';
   import ProjectSummary from './ProjectSummary.svelte';
+  import StartAgent from './StartAgent.svelte';
+  import { createProjectAgents, START_AGENTS_SCOPE } from '../project-agents.svelte';
+  import type { MobileTransport } from '../transport';
+  import { onDestroy, untrack } from 'svelte';
 
   interface Props {
     store: MobileInboxStore;
     group: ProjectGroup;
     onclose: () => void;
+    /** The wire, for the project's backlog ("Start agent"); absent, the tab offers no agents. */
+    transport?: Pick<MobileTransport, 'request' | 'on'>;
+    /** The device's scopes (`agents` = Start agents). */
+    scopes?: readonly string[];
   }
 
-  let { store, group, onclose }: Props = $props();
+  let { store, group, onclose, transport, scopes = [] }: Props = $props();
+
+  // The sheet is for one project on one host for as long as it is open (MobileApp mounts one per project, keyed).
+  const agents = untrack(() => transport && group.key
+    ? createProjectAgents(transport, { key: group.key, name: group.name, hostKey: group.hostKey, via: group.via })
+    : null);
+  agents?.start();
+  onDestroy(() => agents?.stop());
 
   const TABS = [
     { id: 'terminals', label: 'Terminals' },
@@ -68,6 +86,9 @@
           </button>
         {/if}
         {#if error}<p class="error" role="alert">{error}</p>{/if}
+        {#if agents}
+          <StartAgent {agents} canStart={scopes.includes(START_AGENTS_SCOPE)} onopen={jump} />
+        {/if}
       {:else if id === 'messages'}
         {#each messages as row (row.key)}
           <InboxItem {store} {row} />

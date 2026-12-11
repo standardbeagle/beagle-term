@@ -92,6 +92,11 @@
     run(`full:${d.id}`, async () => {
       devices = (await request<{ devices: Device[] }>('remote:setFullTerminal', { deviceId: d.id, enabled })).devices ?? [];
     });
+  /** Start agents: the device may queue a claude or agy session in a project, through its host's backlog. */
+  const setStartAgents = (d: Device, enabled: boolean) =>
+    run(`agents:${d.id}`, async () => {
+      devices = (await request<{ devices: Device[] }>('remote:setStartAgents', { deviceId: d.id, enabled })).devices ?? [];
+    });
   /** Approve: the device may answer consent cards, each answer verified on the phone (Face ID / fingerprint). */
   const setApprove = (d: Device, enabled: boolean) =>
     run(`approve:${d.id}`, async () => {
@@ -233,6 +238,11 @@
               <input type="checkbox" checked={d.scopes?.includes('terminal') ?? false} disabled={busy !== null}
                 onchange={(e) => setFullTerminal(d, e.currentTarget.checked)} data-testid="remote-full-terminal" />
               Full terminal: also type into plain shells
+            </label>
+            <label class="ra-scope">
+              <input type="checkbox" checked={d.scopes?.includes('agents') ?? false} disabled={busy !== null}
+                onchange={(e) => setStartAgents(d, e.currentTarget.checked)} data-testid="remote-start-agents" />
+              Start agents: start or queue claude or agy in a project, through its host’s backlog
             </label>
             <label class="ra-scope">
               <input type="checkbox" checked={d.scopes?.includes('approve') ?? false} disabled={busy !== null}

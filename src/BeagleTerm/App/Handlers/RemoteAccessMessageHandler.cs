@@ -40,6 +40,7 @@ internal sealed class RemoteAccessMessageHandler : IMessageHandler
         register("remote:revoke", p => Guard("remote:revoke", p, RevokeAsync));
         register("remote:setFullTerminal", p => Guard("remote:setFullTerminal", p, SetFullTerminalAsync));
         register("remote:setApprove", p => Guard("remote:setApprove", p, SetApproveAsync));
+        register("remote:setStartAgents", p => Guard("remote:setStartAgents", p, SetStartAgentsAsync));
         register("remote:testPush", p => Guard("remote:testPush", p, TestPushAsync));
     }
 
@@ -211,6 +212,16 @@ internal sealed class RemoteAccessMessageHandler : IMessageHandler
     /// </summary>
     private Task SetApproveAsync(string method, RequestIds ids, JsonElement payload) =>
         SetScopeAsync(method, ids, payload, ApproveScope, "approve");
+
+    /// <summary>The device scope for queueing new agent sessions in a project (the web host's <c>DeviceGate.Agents</c>).</summary>
+    internal const string StartAgentsScope = "agents";
+
+    /// <summary>
+    /// <c>remote:setStartAgents {deviceId, enabled}</c>: turns a device's Start agents scope (queueing a claude or agy
+    /// session in a project through its host's backlog) on or off, the same way as Full terminal.
+    /// </summary>
+    private Task SetStartAgentsAsync(string method, RequestIds ids, JsonElement payload) =>
+        SetScopeAsync(method, ids, payload, StartAgentsScope, "start agents");
 
     private async Task SetScopeAsync(string method, RequestIds ids, JsonElement payload, string scope, string what)
     {
