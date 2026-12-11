@@ -57,6 +57,9 @@
     remove?: (item: T) => Promise<string | null>;
     /** What deleting loses, said in the confirmation ("The value is erased."). */
     removeWarning?: (item: T) => string;
+    /** What a successful save says, shown under the toolbar until the next edit and read out — for a
+        save whose effect is not obvious ("Saved — value unchanged"). Without it only "Saved NAME" is read out. */
+    savedText?: (draft: D, mode: EditMode, item: T | null) => string | null;
     /** Restores a removed item. When given, delete happens at once and offers Undo. */
     undoRemove?: (item: T) => Promise<string | null>;
     /** Replaces the Add button (e.g. an import-from-file button). */
@@ -70,7 +73,7 @@
 
   let {
     items, getKey, noun, nounPlural = `${noun}s`, itemLabel, searchText, searchThreshold = 6, empty,
-    createDraft, editDraft, validate, save, remove, removeWarning, undoRemove, addAction, row, editor,
+    createDraft, editDraft, validate, save, savedText, remove, removeWarning, undoRemove, addAction, row, editor,
     loading = false, error = null,
   }: Props = $props();
 
@@ -88,6 +91,8 @@
   let undoNotice = $state<{ item: T; label: string } | null>(null);
   let undoTimer: ReturnType<typeof setTimeout> | undefined;
   let status = $state('');
+  /** The visible result of the last save, when the page gave one (savedText). */
+  let savedNote = $state<string | null>(null);
   let query = $state('');
   let rootEl: HTMLDivElement | undefined = $state();
   let returnFocus: HTMLElement | null = null;
@@ -137,6 +142,7 @@
     if (!start) return;
     returnFocus = trigger instanceof HTMLElement ? trigger : null;
     confirmRemoveKey = null;
+    savedNote = null;
     editing = { mode, key: item ? getKey(item) : null };
     draft = start;
     baseline = JSON.stringify($state.snapshot(draft));
@@ -187,7 +193,9 @@
       saveError = failure;
       return;
     }
-    announce(label ? `Saved ${label}` : `Added ${noun}`);
+    const said = savedText?.(draft, editing.mode, editingItem) ?? null;
+    savedNote = said;
+    announce(said ?? (label ? `Saved ${label}` : `Added ${noun}`));
     close();
   }
 
@@ -311,6 +319,11 @@
     </div>
   {/if}
 
+  {#if savedNote && !editing}
+    <!-- Read out by the status region below; this is the copy that stays on screen. -->
+    <div class="saved" data-testid="collection-saved">{savedNote}</div>
+  {/if}
+
   {#if editing?.mode === 'create'}{@render editorFrame()}{/if}
 
   {#if items.length === 0 && !loading}
@@ -373,6 +386,7 @@
 
 <style>
   .collection { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+  .saved { font-size: 12px; color: var(--text-muted); }
   .toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
   .count { font-size: 0.82em; color: var(--text-subtle); }
   .search { max-width: 16rem; }

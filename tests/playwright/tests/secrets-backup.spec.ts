@@ -132,3 +132,43 @@ test('recovery key → backup → hook → restore, all from Settings', async ({
     rmSync(folder, { recursive: true, force: true });
   }
 });
+
+test('an edit says whether the value changed, and a paste over the hidden value replaces it', async ({ localPage: page }) => {
+  test.setTimeout(90_000);
+  await resetAppState(page);
+  const name = `E2E_EDIT_${randomUUID().slice(0, 8).toUpperCase()}`;
+  const put = await rpc(page, 'secret:put', { name, value: 'e2e-original-value-123', scopes: ['local'] });
+  expect(put.ok, put.error).toBe(true);
+  try {
+    await openSecrets(page);
+    const row = page.locator('li.sk-item', { hasText: name });
+    const saved = page.getByTestId('collection-saved');
+
+    // An edit that does not touch the value says so where it can be seen.
+    await row.getByRole('button', { name: 'Edit' }).click();
+    const replace = page.getByTestId('secret-replace-value');
+    await expect(replace).toBeVisible();
+    await expect(replace).toHaveClass(/sk-btn-primary/);
+    await page.locator('[data-sk-editor]').getByLabel('Description').fill('release uploads');
+    await page.getByRole('button', { name: 'Save changes' }).click();
+    await expect(saved).toHaveText(`${name}: Saved — value unchanged`);
+    await page.locator('.collection').first().screenshot({ path: test.info().outputPath('saved-value-unchanged.png') });
+
+    // A paste while the value is hidden opens the field and lands there.
+    await row.getByRole('button', { name: 'Edit' }).click();
+    await expect(saved).toHaveCount(0);
+    await replace.focus();
+    await replace.evaluate((el) => {
+      const data = new DataTransfer();
+      data.setData('text/plain', 'e2e-pasted-value-456\n');
+      el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+    });
+    const newValue = page.locator('[data-sk-editor]').getByLabel('New value');
+    await expect(newValue).toBeFocused();
+    await expect(newValue).toHaveValue('e2e-pasted-value-456');
+    await page.getByRole('button', { name: 'Save changes' }).click();
+    await expect(saved).toHaveText(`${name}: Saved — value replaced`);
+  } finally {
+    await rpc(page, 'secret:delete', { name }).catch(() => undefined);
+  }
+});

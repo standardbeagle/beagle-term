@@ -146,6 +146,23 @@ export function processCount(n: number): string {
 }
 
 /**
+ * What saving a secret says. An edit that kept the stored value says so in as many words: the panel keeps
+ * the value unless Replace value is pressed, and "Saved" alone read as if a pasted value had been stored.
+ */
+export function savedSecretText(name: string, mode: 'create' | 'edit', valueReplaced: boolean): string {
+  if (mode === 'create') return `Added ${name}`;
+  return valueReplaced ? `${name}: Saved — value replaced` : `${name}: Saved — value unchanged`;
+}
+
+/**
+ * A paste meant for the hidden value field, as the field itself would take it: a single-line input drops
+ * line breaks, so a token copied with its trailing newline is stored without it.
+ */
+export function pastedSecretValue(text: string): string {
+  return text.replace(/[\r\n]+/g, '');
+}
+
+/**
  * "set 3 days ago": when the stored value was last set (replaced, else first entered), for the
  * edit panel's hidden-value row. Empty when the vault did not say.
  */

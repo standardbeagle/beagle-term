@@ -19,6 +19,8 @@
     orphanedUsage,
     processCount,
     valueSetText,
+    savedSecretText,
+    pastedSecretValue,
     type SecretInfo,
     type SecretDelivery,
   } from '$lib/stores/secrets.svelte';
@@ -52,6 +54,8 @@
   let hostNote = $state<string | null>(null);
   /** The backup section's restore panel is open (the empty state offers it). */
   let restoreOpen = $state(false);
+  /** Whether the last successful save stored a new value (for what Save then says). */
+  let lastValueReplaced = false;
   /** "Keep current value" was pressed: focus goes back to the Replace value button it hid. */
   let focusReplace = $state(false);
 
@@ -118,10 +122,11 @@
   }
 
   async function save(d: SecretDraft, mode: 'create' | 'edit'): Promise<string | null> {
+    const replacing = d.replaceValue && !!d.value;
     const ok = await secretsStore.save(
       {
         name: d.name,
-        value: d.replaceValue && d.value ? d.value : undefined,
+        value: replacing ? d.value : undefined,
         aliases: commitAliases(d.name, d.aliases, d.aliasText),
         description: d.description,
         delivery: d.delivery,
@@ -132,7 +137,25 @@
     // The typed value is dropped either way; a failed save is retyped, never kept around.
     d.value = '';
     showValue = false;
+    lastValueReplaced = ok && replacing;
     return ok ? null : (secretsStore.error ?? 'Could not save the secret.');
+  }
+
+  /**
+   * A paste in the edit panel while the value is hidden behind Replace value: it was meant as the new
+   * value, so open the field and put it there instead of dropping it. A paste into another field
+   * (description, alias, host) is that field's.
+   */
+  function pasteIntoValue(d: SecretDraft, mode: 'create' | 'edit', event: ClipboardEvent) {
+    if (mode !== 'edit' || d.replaceValue) return;
+    const target = event.target;
+    if (target instanceof HTMLElement && target.closest('input, textarea, [contenteditable="true"]')) return;
+    const text = event.clipboardData?.getData('text/plain') ?? '';
+    if (!text) return;
+    event.preventDefault();
+    focusReplace = false;
+    d.replaceValue = true;
+    d.value = pastedSecretValue(text);
   }
 
   async function remove(s: SecretInfo): Promise<string | null> {
@@ -252,6 +275,8 @@
 {/snippet}
 
 {#snippet secretEditor({ draft: d, errors, mode, item }: { draft: SecretDraft; errors: Record<string, string>; mode: 'create' | 'edit'; item: SecretInfo | null })}
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div class="secret-editor" onpaste={(e) => pasteIntoValue(d, mode, e)}>
   {#if mode === 'edit'}
     <!-- Replacing the value is what an edit is usually for, so it leads the panel. -->
     <div class="value-block">
@@ -267,6 +292,7 @@
                 <span>Stored{setText ? `, ${setText}` : ''}</span>
               </output>
               <button type="button" class="sk-btn sk-btn-primary replace" use:focusIf={focusReplace}
+                data-testid="secret-replace-value"
                 onclick={() => { focusReplace = false; d.replaceValue = true; }}>Replace value</button>
             </div>
           {/snippet}
@@ -353,6 +379,7 @@
       </div>
     {/snippet}
   </Field>
+  </div>
 {/snippet}
 
 <SettingGroup title="Secrets" description={intro}>
@@ -371,6 +398,7 @@
       {editDraft}
       {validate}
       {save}
+      savedText={(d, mode) => savedSecretText(d.name, mode, lastValueReplaced)}
       {remove}
       removeWarning={() => 'The value is erased from the vault and cannot be recovered. Processes already running keep it until they exit.'}
       row={secretRow}
@@ -399,6 +427,8 @@
   .editor-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: 0 18px; }
   .value-line { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
   .value-line :global(.sk-input) { flex: 1; min-width: 10rem; }
+  /* Only there to catch a paste; the editor's own layout sees its children. */
+  .secret-editor { display: contents; }
   .value-block {
     padding: 10px 12px 2px;
     margin-bottom: 12px;
