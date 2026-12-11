@@ -49,6 +49,19 @@ async function cellOf(page: Page, needle: string): Promise<{ x: number; y: numbe
   }, { selector: `${active}.inline-pty .xterm`, needle });
 }
 
+/** What is under a point, for a failure's trace: the element, its classes, and its ancestors' up to the terminal. */
+async function under(page: Page, at: { x: number; y: number }): Promise<string> {
+  return page.evaluate(({ x, y }) => {
+    const out: string[] = [];
+    for (let el = document.elementFromPoint(x, y); el && out.length < 6; el = el.parentElement) {
+      out.push(`${el.tagName.toLowerCase()}.${[...el.classList].join('.')}`);
+    }
+    return out.join(' < ');
+  }, at);
+}
+
+const probes: string[] = [];
+
 /** Hovers `needle` until xterm takes it for a link, then right-clicks it. */
 async function rightClick(page: Page, needle: string) {
   await expect.poll(async () => {
@@ -58,7 +71,9 @@ async function rightClick(page: Page, needle: string) {
     await page.mouse.move(1, 1);
     await page.mouse.move(at.x + 4, at.y);
     await page.mouse.move(at.x + 8, at.y);
-    return (await page.locator(`${active}.inline-pty .xterm-cursor-pointer`).count()) > 0;
+    const hit = (await page.locator(`${active}.inline-pty .xterm-cursor-pointer`).count()) > 0;
+    if (!hit) probes.push(`${needle} @${Math.round(at.x)},${Math.round(at.y)}: ${await under(page, { x: at.x + 8, y: at.y })}`);
+    return hit;
   }, { timeout: 10_000, message: `${needle} is not a link` }).toBe(true);
   const at = (await cellOf(page, needle))!;
   await page.mouse.click(at.x + 8, at.y, { button: 'right' });
@@ -181,7 +196,7 @@ test.describe('desktop link menu and save to computer', () => {
       await expect(row).toBeVisible({ timeout: 20_000 });
       await expect(row).toHaveClass(/revealed/);
     } catch (error) {
-      console.log(`[link menu] trace:\n${trace.join('\n')}`);
+      console.log(`[link menu] trace:\n${trace.join('\n')}\n[link menu] probes:\n${probes.slice(-4).join('\n')}`);
       throw error;
     } finally {
       for (const f of saved) if (existsSync(f)) rmSync(f, { force: true });
