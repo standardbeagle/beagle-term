@@ -91,6 +91,14 @@ test.describe('desktop link menu and save to computer', () => {
       ''
     ].join('\n'));
     const saved: string[] = [];
+    // What crossed the wire for a save, and what the page said: printed when the test fails.
+    const trace: string[] = [];
+    page.on('websocket', (ws) => {
+      ws.on('framesent', (f) => { if (String(f.payload).includes('saveLocal')) trace.push(`>> ${String(f.payload).slice(0, 400)}`); });
+      ws.on('framereceived', (f) => { if (String(f.payload).includes('saveLocal')) trace.push(`<< ${String(f.payload).slice(0, 400)}`); });
+    });
+    page.on('console', (m) => { if (m.type() === 'error') trace.push(`console: ${m.text().slice(0, 400)}`); });
+    page.on('pageerror', (e) => trace.push(`pageerror: ${e.message}`));
 
     await closeAllSessions();
     await waitForSession(page, '/?auto-session');
@@ -170,6 +178,9 @@ test.describe('desktop link menu and save to computer', () => {
       const row = page.locator(`${active}.filetree [data-testid="filetree-row"][data-path$="note-${token}.md"]`);
       await expect(row).toBeVisible({ timeout: 20_000 });
       await expect(row).toHaveClass(/revealed/);
+    } catch (error) {
+      console.log(`[link menu] trace:\n${trace.join('\n')}`);
+      throw error;
     } finally {
       for (const f of saved) if (existsSync(f)) rmSync(f, { force: true });
       await page.keyboard.press('Escape').catch(() => {});
