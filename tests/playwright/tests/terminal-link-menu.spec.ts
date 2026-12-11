@@ -138,6 +138,9 @@ test.describe('desktop link menu and save to computer', () => {
       // ---- right click on a path: what the terminal can do with it ----------------------------------------
       await rightClick(page, `note-${token}.md`);
       await expect(menu(page)).toBeVisible();
+      // The right click is the menu's: it does not also open the path (xterm activates a link on any button's
+      // mouseup, which opened the viewer under the menu and took the terminal's focus).
+      await expect(page.locator('.viewer-overlay')).toHaveCount(0);
       await expect(menu(page).locator('.context-menu-item')).toHaveText([
         'Open in viewer', 'Open in editor', 'Save to this computer', 'Copy path', 'Insert path at prompt', 'Reveal in file tree'
       ]);
