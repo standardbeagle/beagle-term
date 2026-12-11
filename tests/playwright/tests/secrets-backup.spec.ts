@@ -37,6 +37,20 @@ async function requireVault(page: Page): Promise<void> {
   test.skip(!list.ok, `the secrets vault is not available to this E2E daemon: ${list.error}`);
 }
 
+/** Settings is a modal: left open, it covers the tabs the next test's resetAppState clicks. */
+async function closeSettings(page: Page): Promise<void> {
+  const dialog = page.getByRole('dialog', { name: /Settings/i });
+  if (!(await dialog.isVisible().catch(() => false))) return;
+  await page.getByRole('button', { name: 'Close settings' }).click();
+  const discard = page.getByRole('button', { name: 'Discard changes' });
+  if (await discard.isVisible({ timeout: 1_000 }).catch(() => false)) await discard.click();
+  await expect(dialog).toHaveCount(0, { timeout: 5_000 });
+}
+
+test.afterEach(async ({ localPage: page }) => {
+  await closeSettings(page);
+});
+
 async function openSecrets(page: Page): Promise<void> {
   await statusMenu(page, 'settings');
   const dialog = page.getByRole('dialog', { name: /Settings/i });
