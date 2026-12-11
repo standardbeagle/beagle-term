@@ -90,12 +90,13 @@ test('a wrong token prints the mock\'s 401: the answer is what was typed', async
 });
 
 test('Esc at the prompt stops the command as cancelled by the user', async ({ localPage: page }) => {
-  const block = await submit(page, `$n = Read-Host 'name'; "after:$n"`);
+  const block = await submit(page, `$n = Read-Host 'name'; 'af' + "ter:$n"`);
   const input = block.getByTestId('console-prompt-input');
   await expect(input).toBeFocused({ timeout: 30_000 });
   await page.keyboard.press('Escape');
 
   await expect(block).toContainText('Cancelled by user at the prompt.', { timeout: 15_000 });
+  // Built at run time, so only the command's own output could contain it (its text does not).
   await expect(block).not.toContainText('after:');
   await expect(block.getByTestId('console-prompt-display')).toContainText('(cancelled)');
   await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 15_000 });
