@@ -103,54 +103,6 @@
     "optional": true,
     "segments": [
       {
-        "id": "n1",
-        "text": "BeagleTerm's dock is now columns beside your tiles. A preview column shows each docked terminal's live screen."
-      },
-      {
-        "id": "n2",
-        "text": "Move a card to a compact column, and it becomes an icon with its state ring and badges."
-      },
-      {
-        "id": "n3",
-        "text": "Hover an icon for one card that says it all."
-      },
-      {
-        "id": "n4",
-        "text": "Background work waits on a strip with a count. The dock never jumps."
-      },
-      {
-        "id": "n5",
-        "text": "The status bar is slimmer: state on the left, the main entries on the right."
-      },
-      {
-        "id": "n6",
-        "text": "Fleet opens in the left rail: machines, agents and builds at a glance."
-      },
-      {
-        "id": "n7",
-        "text": "So does Projects, headed by each project's live gauges."
-      },
-      {
-        "id": "n8",
-        "text": "And every session row leads with its project."
-      },
-      {
-        "id": "n9",
-        "text": "Everything the bar dropped is one click away, in this menu."
-      },
-      {
-        "id": "n10",
-        "text": "Settings has a name, and Control comma opens it."
-      },
-      {
-        "id": "n11",
-        "text": "Exit opens a menu that says what each choice does. Only Close all stops your sessions, and it asks first."
-      },
-      {
-        "id": "n12",
-        "text": "Each pane's title now names its project, so two agents on two repositories never look alike."
-      },
-      {
         "id": "n13",
         "text": "A running inline terminal has the same grip and close as a tile."
       },
