@@ -6,8 +6,9 @@ sidebar_position: 1
 
 # Installation
 
-BeagleTerm can be installed on Windows from a Velopack `Setup.exe` release, or built from source.
-There are no MSI, DMG or AppImage packages. macOS and Linux are source-only.
+BeagleTerm can be installed on Windows from a Velopack `Setup.exe` release, on Linux and macOS (a preview) from a
+release archive (`BeagleTerm-<rid>.tar.gz`), or built from source. There are no MSI, DMG or AppImage
+packages. The user guide's Install page has the steps for each platform.
 
 ## Install from a release (Windows)
 
@@ -25,7 +26,8 @@ first install. A release install and a `tman install-win` install are separate i
 | Role | Supported | Notes |
 | --- | --- | --- |
 | Desktop app (client) | Windows 11 x64 | Velopack `Setup.exe` (none published yet) or `tman install-win`. |
-| Desktop app (client) | macOS, Linux | Run from source only. No installer or acceptance testing. |
+| Desktop app (client) | Linux x64 | Release archive (`scripts/release-unix.sh`), needs the .NET 10 runtime. No self-update. |
+| Desktop app (client) | macOS arm64/x64, **preview** | Release archive, unsigned and not notarized, not yet tested on a Mac. Needs the .NET 10 runtime. No self-update. |
 | Remote host (WSL or SSH) | Linux x64 | The session server payload is built for `linux-x64` only. An ARM64 host is detected but has no payload to deploy. |
 
 ## Prerequisites
@@ -47,7 +49,7 @@ A remote host needs no .NET installation. If it has a .NET 10.x runtime, BeagleT
 ### Linux (building from source)
 
 - libgtk-3-dev
-- libwebkit2gtk-4.0-dev
+- libwebkit2gtk-4.1-dev (running needs `libwebkit2gtk-4.1-0` and `libnotify4`)
 
 ### macOS (building from source)
 

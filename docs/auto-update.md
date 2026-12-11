@@ -36,7 +36,42 @@ payload hash and redeploys through the existing replace-the-server flow (`IServe
    token (contents: write on that repo) as `RELEASES_REPO_TOKEN`.
 2. Tag a commit on `main` whose .NET Tests and Fast Checks are green: `git tag v1.2.0 && git push origin v1.2.0`.
    `vX.Y.Z-beta.N` publishes to the `beta-win` channel (GitHub *prerelease*; point a build at it with `BEAGLE_UPDATE_CHANNEL=beta-win`).
-3. `.github/workflows/release.yml` builds, packs (`scripts/release-windows.ps1`), signs and uploads.
+3. `.github/workflows/release.yml` builds, packs (`scripts/release-windows.ps1`), signs and uploads. The same release
+   carries the Linux and macOS archives (`scripts/release-unix.sh`: `BeagleTerm-linux-x64.tar.gz`,
+   `BeagleTerm-osx-arm64.tar.gz`, `BeagleTerm-osx-x64.tar.gz`; macOS is an unsigned preview), the standalone beaglectl binaries and
+   `install-beaglectl.sh` (`scripts/release-beaglectl.sh`), and `SHA256SUMS` over every asset. The Windows job publishes
+   only after every other build has passed, so a release is complete or absent. After publishing,
+   `installer-smoke.yml` installs the release on clean hosted Linux and macOS machines and checks it. The release
+   notes come from `.github/release-notes.md`, which labels macOS a preview; keep it in step with the install guide.
+
+Dry run (nothing signed or published): `gh workflow run release.yml --ref <branch> -f version=0.0.0-dryrun`. It builds
+and verifies the Linux, macOS and beaglectl assets, then runs `installer-smoke.yml` against that run's artifacts. To
+smoke-test a published release again: `gh workflow run installer-smoke.yml -f tag=v1.2.0`.
+
+**macOS has not been run yet.** Hosted runners are refused while the repository is private, so neither the macOS
+build nor its installer smoke test has ever run. Right after the repository goes public, before the first release tag,
+run the dry run above and confirm its `macos` and `smoke` jobs are green. Until then the macOS archives are untested.
+
+### winget
+
+For a stable tag, the Windows job writes the three winget manifests for `StandardBeagle.BeagleTerm`
+(`scripts/winget-manifest.ps1`: installer type `exe`, per-user scope, `--silent`, the Setup.exe URL on the releases
+repository and its SHA-256) and uploads them as the run's `winget-manifests-<version>` artifact, laid out as
+`manifests/s/StandardBeagle/BeagleTerm/<version>/` exactly as in microsoft/winget-pkgs. Nothing is submitted
+automatically. To submit:
+
+1. Download the artifact: `gh run download <run-id> -n winget-manifests-<version> -D winget`.
+2. Test it on Windows: `winget validate winget/manifests/s/StandardBeagle/BeagleTerm/<version>`, then
+   `winget settings --enable LocalManifestFiles` (admin) and
+   `winget install --manifest winget/manifests/s/StandardBeagle/BeagleTerm/<version>`.
+3. Submit, either with [wingetcreate](https://github.com/microsoft/winget-create):
+   `wingetcreate submit --token <PAT with public_repo> winget/manifests/s/StandardBeagle/BeagleTerm/<version>`,
+   or by hand: copy the directory into a fork of microsoft/winget-pkgs at the same path and open a pull request titled
+   `New package: StandardBeagle.BeagleTerm version <version>` (later releases: `New version: …`).
+4. The winget-pkgs validation pipeline installs the package in a sandbox. Its first review can take days.
+
+Later versions repeat steps 1-3. `vedantmgoyal9/winget-releaser` could automate step 3 from this workflow once the
+package exists in winget-pkgs; it needs a token that can push to a fork, which this workflow does not hold.
 
 Local dry run: `pwsh scripts/release-windows.ps1 -Version 0.0.1-test -PrivateKeyPath ~/.beagle-release/update-signing.key`
 (outputs to `releases/`, gitignored).
@@ -47,5 +82,7 @@ Local dry run: `pwsh scripts/release-windows.ps1 -Version 0.0.1-test -PrivateKey
 
 ## Not done yet
 
-Delta packages (full ~190 MB each time), Authenticode signing (SmartScreen warns on first install), macOS/Linux self-update,
+Delta packages (full ~190 MB each time), Authenticode signing (SmartScreen warns on first install), macOS/Linux self-update
+(they ship as archives), Apple Developer ID signing and notarization (Gatekeeper blocks a browser-downloaded archive until
+its quarantine is cleared), a macOS `.app` bundle,
 and a persistent in-app channel/auto-download preference.

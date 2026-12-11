@@ -105,6 +105,11 @@ write_payload_hash() {
     fi
 }
 
+# BEAGLE_VERSION also stamps the .NET assemblies, as publish-windows.ps1's -Version does: the app,
+# the local session server and the web host report it as their version.
+VERSION_ARGS=()
+if [ -n "${BEAGLE_VERSION:-}" ]; then VERSION_ARGS=("-p:Version=$BEAGLE_VERSION"); fi
+
 echo "Building BeagleTerm ($CONFIGURATION) for: ${RIDS[*]}"
 
 # Build frontend once upfront, then skip per-RID with SkipFrontend.
@@ -137,7 +142,7 @@ for rid in "${RIDS[@]}"; do
         -r "$rid" \
         -o "$outdir" \
         -p:SkipFrontend=true \
-        --no-restore
+        --no-restore ${VERSION_ARGS[@]+"${VERSION_ARGS[@]}"}
 
     # LOCAL session server, alongside the app binary.
     #
@@ -159,7 +164,7 @@ for rid in "${RIDS[@]}"; do
         -p:SkipFrontend=true \
         -o "$local_srv_stage" \
         --no-restore \
-        --nologo -v:q
+        --nologo -v:q ${VERSION_ARGS[@]+"${VERSION_ARGS[@]}"}
 
     # Copy only what the app does not already carry. App and server are built from the same
     # source in the same run, so their shared Core/Services assemblies are identical, but
@@ -191,7 +196,7 @@ for rid in "${RIDS[@]}"; do
             -p:SkipFrontend=true \
             -o "$web_stage" \
             --no-restore \
-            --nologo -v:q
+            --nologo -v:q ${VERSION_ARGS[@]+"${VERSION_ARGS[@]}"}
         (
             cd "$web_stage"
             find . -type f ! -name '*.pdb' -print0 | while IFS= read -r -d '' f; do
