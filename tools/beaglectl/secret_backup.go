@@ -429,12 +429,14 @@ func runBackupHook(c caller, args []string, out, errOut io.Writer) int {
 			return rpcFail(errOut, err, 1)
 		}
 		var r struct {
-			OK      bool   `json:"ok"`
-			Message string `json:"message"`
+			Run struct {
+				OK      bool   `json:"ok"`
+				Message string `json:"message"`
+			} `json:"run"`
 		}
 		_ = json.Unmarshal(raw, &r)
-		if !r.OK {
-			fmt.Fprintf(errOut, "beaglectl: the hook failed: %s (beaglectl secret backup-hook log)\n", r.Message)
+		if !r.Run.OK {
+			fmt.Fprintf(errOut, "beaglectl: the hook failed: %s (beaglectl secret backup-hook log)\n", r.Run.Message)
 			return 2
 		}
 		fmt.Fprintln(out, "the hook ran and exited 0")

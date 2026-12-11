@@ -163,12 +163,11 @@ internal sealed partial class SecretRpcHandler
             await BadAsync(client, request, ex is ArgumentException or SecretBackupException ? ex.Message : "The newest backup could not be read", ct);
             return;
         }
+        // The run's outcome is nested: a top-level `ok: false` is read by the frontend's request layer as
+        // the request having failed (rpc.ts), which hid a hook that ran and failed behind an error.
         await client.ReplyAsync(request, new
         {
-            ok = result.Ok,
-            outcome = result.Outcome,
-            exitCode = result.ExitCode,
-            message = result.Message,
+            run = new { ok = result.Ok, outcome = result.Outcome, exitCode = result.ExitCode, message = result.Message },
             status = Status(vault, backup),
         }, ct);
     }

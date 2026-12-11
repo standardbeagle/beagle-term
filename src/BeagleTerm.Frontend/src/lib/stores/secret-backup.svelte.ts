@@ -215,7 +215,7 @@ class SecretBackupStore {
   }
 
   testHook() {
-    return this.withStatus<{ ok: boolean; message: string; status?: BackupStatus }>('secret:backupHookTest');
+    return this.withStatus<{ run: { ok: boolean; outcome: string; exitCode?: number | null; message: string }; status?: BackupStatus }>('secret:backupHookTest');
   }
 
   hookLog() {

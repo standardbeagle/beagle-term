@@ -91,6 +91,31 @@ public sealed class SecretBackupRpcTests : IAsyncDisposable
         Assert.DoesNotContain(key.Replace("-", ""), _caller.Text());
     }
 
+    /// <summary>
+    /// A hook that ran and failed is an answer, not a failed request: the frontend's request layer reads a
+    /// top-level <c>ok: false</c> as the request failing, which showed "exit 7" as an error and never the status.
+    /// </summary>
+    [Fact]
+    public async Task HookTest_ReportsAFailingRun_NestedUnderRun_NeverAsATopLevelOk()
+    {
+        var (vault, service, handler) = Local();
+        using var _s = service;
+        var (id, key, _) = vault.BeginRecovery();
+        vault.ConfirmRecovery(id, RecoveryKey.LastGroup(key));
+        var folder = Path.Combine(_root, "backups");
+        Directory.CreateDirectory(folder);
+        service.Configure(folder);
+        Assert.True((await service.RunAsync("manual")).Ok);
+        service.SetHook("exit 7", [], null);
+
+        var reply = (await Call(handler, "secret.backup.hook.test", new { })).GetProperty("result");
+        Assert.False(reply.TryGetProperty("ok", out _));
+        var run = reply.GetProperty("run");
+        Assert.False(run.GetProperty("ok").GetBoolean());
+        Assert.Equal(7, run.GetProperty("exitCode").GetInt32());
+        Assert.Equal("exit", reply.GetProperty("status").GetProperty("hookState").GetProperty("lastOutcome").GetString());
+    }
+
     [Fact]
     public async Task Status_WithoutARecoveryKey_SaysSo()
     {

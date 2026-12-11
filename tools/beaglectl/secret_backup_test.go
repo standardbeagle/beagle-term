@@ -201,3 +201,22 @@ func TestBackupHookOnARemoteHostSaysNotHere(t *testing.T) {
 		t.Fatalf("stderr: %s", errOut.String())
 	}
 }
+
+func TestBackupHookTestReadsTheNestedRun(t *testing.T) {
+	for _, tc := range []struct {
+		reply string
+		code  int
+	}{
+		{`{"run":{"ok":true,"outcome":"ok","exitCode":0,"message":"exit 0"}}`, 0},
+		{`{"run":{"ok":false,"outcome":"exit","exitCode":7,"message":"exit 7"}}`, 2},
+	} {
+		d := &backupDaemon{fakeSecretDaemon: fakeSecretDaemon{replies: map[string]string{"secret.backup.hook.test": tc.reply}}}
+		var out, errOut bytes.Buffer
+		if code := runBackupHook(d, []string{"test"}, &out, &errOut); code != tc.code {
+			t.Fatalf("%s: exit %d (%s)", tc.reply, code, errOut.String())
+		}
+		if tc.code == 2 && !strings.Contains(errOut.String(), "exit 7") {
+			t.Fatalf("stderr: %s", errOut.String())
+		}
+	}
+}

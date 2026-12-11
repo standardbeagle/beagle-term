@@ -162,7 +162,7 @@
   async function testHook() {
     hookMessage = 'Running…';
     const r = await secretBackupStore.testHook();
-    hookMessage = r.ok ? (r.value.ok ? 'The command ran and exited 0.' : `The command failed: ${r.value.message}.`) : null;
+    hookMessage = r.ok ? (r.value.run.ok ? 'The command ran and exited 0.' : `The command failed: ${r.value.run.message}.`) : null;
   }
 
   async function viewLog() {
