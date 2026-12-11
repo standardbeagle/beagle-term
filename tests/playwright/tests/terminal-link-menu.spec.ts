@@ -102,6 +102,8 @@ test.describe('desktop link menu and save to computer', () => {
     writeFileSync(script, [
       // Relative, as a build or an agent prints it: the host resolves it against where the program runs. A long
       // absolute temp path would wrap across rows, which the cell lookup below does not follow.
+      // Below the block's header, which shows on hover over the terminal's first rows.
+      `process.stdout.write('start\\r\\n\\r\\n');`,
       `process.stdout.write('file ./note-${token}.md:2 here\\r\\n');`,
       `process.stdout.write('see https://example.com/menu-${token} now ok-${token}\\r\\n');`,
       'setInterval(() => {}, 1 << 30);',
