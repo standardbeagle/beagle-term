@@ -9,12 +9,15 @@
 # `dotnet` on PATH, and on Linux WebKitGTK 4.1 and a display); .github/workflows/installer-smoke.yml
 # installs them with the guide's own commands before calling this.
 #
+# Linux also needs xdotool (and ImageMagick's `import` for screenshots) to drive the window.
+#
 # Checks, each a failure if it does not hold:
 #   1. the archive matches SHA256SUMS, and unpacks into ~/.local/opt/BeagleTerm (the guide's path)
 #   2. the packaged beaglectl runs (`beaglectl version`)
 #   3. the app starts and stays up
 #   4. its local session server comes up (`beaglectl capabilities --json`: daemon reachable)
-#   5. a PowerShell command runs through it (`beaglectl exec` -> the window -> the session server)
+#   5. a PowerShell command runs through it: typed into the window's prompt as a user would, which
+#      opens a local PowerShell session, then `beaglectl exec` (-> the window -> the session server)
 #   6. the standalone beaglectl installs with install-beaglectl.sh and runs, and the host's raw
 #      beaglectl-<os>-<arch> runs
 #
@@ -45,6 +48,12 @@ fail() { echo "SMOKE FAILED: $*" >&2; exit 1; }
 sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk '{print $1}'; else shasum -a 256 "$1" | awk '{print $1}'; fi; }
 # Run with a time limit; macOS has no timeout(1).
 limit() { local s="$1"; shift; perl -e 'alarm shift; exec @ARGV or die "exec: $!"' "$s" "$@"; }
+# Evidence for a human, never a verdict: the whole screen as the user would see it.
+shot() {
+    if [ "$(uname -s)" = Darwin ]; then screencapture -x "$OUT/$1.png" 2>/dev/null || true
+    elif command -v import >/dev/null 2>&1; then import -window root "$OUT/$1.png" 2>/dev/null || true
+    fi
+}
 
 # Every app location under OUT so the logs can be uploaded; nothing else on the machine steers it.
 export BEAGLE_LOG_DIR="$OUT/logs"
@@ -126,10 +135,32 @@ for _ in $(seq 1 60); do
     fi
     sleep 2
 done
-[ -n "$reachable" ] || { cat "$OUT/capabilities.json" "$OUT/capabilities.err" >&2 || true; fail "session server not reachable within 120s"; }
+[ -n "$reachable" ] || { shot server-unreachable; cat "$OUT/capabilities.json" "$OUT/capabilities.err" >&2 || true; fail "session server not reachable within 120s"; }
 grep -o '"version": *"[^"]*"' "$OUT/capabilities.json" | head -2
+sleep 5
+shot started
 
 step "5. a PowerShell command through the session server"
+# A new desktop has no shell until the user starts one: typing a command into its prompt opens a
+# local PowerShell session and runs the command there. Do exactly that, with real keystrokes.
+type_into_window() {
+    local text="$1"
+    if [ "$goos" = darwin ]; then
+        # Needs the Accessibility permission for the shell running this (GitHub's macOS images grant it).
+        osascript \
+            -e "tell application \"System Events\" to set frontmost of (first process whose unix id is $app_pid) to true" \
+            -e 'delay 1' \
+            -e "tell application \"System Events\" to keystroke \"$text\"" \
+            -e 'tell application "System Events" to key code 36'
+    else
+        local win
+        win="$(xdotool search --sync --onlyvisible --name 'Beagle Terminal' | head -1)"
+        [ -n "$win" ] || return 1
+        xdotool windowfocus --sync "$win" && sleep 1 \
+            && xdotool type --delay 40 "$text" && xdotool key Return
+    fi
+}
+type_into_window 'Get-Location' || fail "could not type into the window (no window found, or no permission to send keys)"
 ok=""
 for _ in $(seq 1 45); do
     # Computed, so the marker cannot come from echoing the command's own text.
@@ -139,20 +170,16 @@ for _ in $(seq 1 45); do
     fi
     sleep 2
 done
-[ -n "$ok" ] || { cat "$OUT/exec.json" "$OUT/exec.err" >&2 || true; fail "beaglectl exec did not run PowerShell"; }
+[ -n "$ok" ] || { shot exec-failed; cat "$OUT/exec.json" "$OUT/exec.err" >&2 || true; fail "beaglectl exec did not run PowerShell"; }
 cat "$OUT/exec.json"
 
-# Evidence for a human, never a verdict: a screenshot of the window or the screen.
-if [ "$goos" = darwin ]; then
-    screencapture -x "$OUT/screen.png" 2>/dev/null || true
-else
-    command -v import >/dev/null 2>&1 && import -window root "$OUT/screen.png" 2>/dev/null || true
-fi
-limit 30 "$ctl" screenshot --out "$OUT/window.png" >/dev/null 2>&1 || true
+shot screen
 
 step "6. standalone beaglectl"
-raw="$ASSETS/beaglectl-$goos-$goarch"
-[ -f "$raw" ] || fail "no $raw"
+[ -f "$ASSETS/beaglectl-$goos-$goarch" ] || fail "no beaglectl-$goos-$goarch"
+# A copy: a downloaded file (and an Actions artifact) arrives without its execute bit.
+raw="$(mktemp -d)/beaglectl-$goos-$goarch"
+cp "$ASSETS/beaglectl-$goos-$goarch" "$raw"
 chmod +x "$raw"
 rv="$(limit 30 "$raw" version)" || fail "beaglectl-$goos-$goarch does not run"
 echo "beaglectl-$goos-$goarch version: $rv"

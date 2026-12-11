@@ -51,7 +51,7 @@ mkdir -p ~/.local/opt && tar xzf BeagleTerm-linux-x64.tar.gz -C ~/.local/opt
 ~/.local/opt/BeagleTerm/BeagleTerm
 ```
 
-The release's `SHA256SUMS` lists each archive's checksum: `sha256sum --ignore-missing -c SHA256SUMS`. There is no self-update on Linux yet. To upgrade, unpack a newer archive over the old directory.
+The release's `SHA256SUMS` lists each archive's checksum: `sha256sum --ignore-missing -c SHA256SUMS`. There is no self-update on Linux yet. To upgrade, quit BeagleTerm, delete `~/.local/opt/BeagleTerm` and unpack the newer archive in its place; unpacking over the old directory would leave files the new version no longer ships. Your desktops, history and settings live elsewhere and are kept.
 
 ## Install on macOS
 
@@ -76,7 +76,7 @@ The app is not signed with an Apple Developer ID or notarized. A download made w
 xattr -dr com.apple.quarantine ~/.local/opt/BeagleTerm
 ```
 
-The app runs from a terminal; there is no `.app` bundle or DMG yet, and no self-update. To upgrade, unpack a newer archive over the old directory.
+The app runs from a terminal; there is no `.app` bundle or DMG yet, and no self-update. Upgrade as on Linux: quit BeagleTerm, delete `~/.local/opt/BeagleTerm`, unpack the newer archive, and clear its quarantine again if a browser downloaded it.
 
 ## beaglectl on its own
 

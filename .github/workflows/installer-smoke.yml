@@ -83,10 +83,10 @@ jobs:
           echo "DOTNET_ROOT=$HOME/.dotnet" >> "$GITHUB_ENV"
           echo "$HOME/.dotnet" >> "$GITHUB_PATH"
 
-      # Test-only: a display for the window, and `import` for a screenshot.
+      # Test-only: a display for the window, xdotool to type into it, and `import` for screenshots.
       - name: Virtual display
         run: |
-          sudo apt-get install -y -q xvfb imagemagick
+          sudo apt-get install -y -q xvfb imagemagick xdotool
           Xvfb :99 -screen 0 1440x900x24 >/dev/null 2>&1 &
           echo "DISPLAY=:99" >> "$GITHUB_ENV"
 
