@@ -12,7 +12,7 @@ After this page you have BeagleTerm running and know how to keep it updated.
 
 ## Install from a release
 
-Releases are published to [standardbeagle/beagle-term-releases](https://github.com/standardbeagle/beagle-term-releases). Download `Setup.exe` from the latest release and run it. It installs per user into `%LOCALAPPDATA%\BeagleTerm`.
+Releases are published to [standardbeagle/beagle-term-releases](https://github.com/standardbeagle/beagle-term-releases). Download `BeagleTerm-win-Setup.exe` from the latest release and run it. It installs per user into `%LOCALAPPDATA%\BeagleTerm`.
 
 The installer is not signed with Authenticode, so Windows SmartScreen warns on first install. The update feed itself is signed; see [Auto-update](/reference/auto-update/).
 
