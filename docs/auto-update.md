@@ -51,6 +51,9 @@ smoke-test a published release again: `gh workflow run installer-smoke.yml -f ta
 **macOS has not been run yet.** Hosted runners are refused while the repository is private, so neither the macOS
 build nor its installer smoke test has ever run. Right after the repository goes public, before the first release tag,
 run the dry run above and confirm its `macos` and `smoke` jobs are green. Until then the macOS archives are untested.
+A tag pushed while the repository is still private skips the macOS job (and the hosted installer smoke tests) and
+publishes a prerelease without macOS archives, saying so at the top of its notes; once public, a skipped macOS job fails
+the release again.
 
 ### winget
 
