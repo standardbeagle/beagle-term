@@ -153,7 +153,10 @@ export default defineConfig({
     // context's modules are only reclaimed when its worker is recycled past memoryLimit, so the
     // run peaks at ~2.0GB against threads' ~1.1GB. Four workers rather than the default seven
     // (2.6GB peak, ~2s faster) because this machine runs builds beside it.
+    // (Vitest 4 moved these out of `poolOptions.vmThreads`: `memoryLimit` is `vmMemoryLimit`,
+    // `maxThreads` is `maxWorkers`.)
     pool: 'vmThreads',
-    poolOptions: { vmThreads: { memoryLimit: '300MB', maxThreads: 4 } },
+    vmMemoryLimit: '300MB',
+    maxWorkers: 4,
   }
 });

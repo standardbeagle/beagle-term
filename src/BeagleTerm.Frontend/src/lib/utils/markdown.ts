@@ -3,13 +3,13 @@
 import { Marked, type MarkedExtension, type TokenizerExtension, type RendererExtension } from 'marked';
 import katex from 'katex';
 import 'katex/dist/katex.min.css';
-// Pinned to 3.4.7 (see package.json) — DOMPurify >=3.4.8 changed its detached-node handling in
-// a way that happy-dom (this repo's `@vitest-environment` for DOM tests) does not implement
-// correctly: sanitizing any HTML with a nested element (e.g. marked's own `<p><a href="...">`)
-// silently stops mid-walk and leaves everything after the nesting point, attributes included,
-// completely unsanitized in tests — while behaving correctly in a real browser. Bumping this
-// past 3.4.7 will not break production, but will make `markdown.test.ts`'s XSS assertions pass
-// spuriously against unsanitized output. Re-verify against happy-dom before upgrading.
+// Pinned exactly (see package.json). Its tests run under jsdom, never happy-dom (the default
+// `@vitest-environment` for DOM tests here): since DOMPurify 3.4.8, sanitizing any HTML with a nested
+// element (e.g. marked's own `<p><a href="...">`) under happy-dom silently stops mid-walk and returns
+// everything after the nesting point unsanitized, while a real browser and jsdom are fine (happy-dom
+// issues #2182 and #2310, still open in 21.0.4). That held this pin at 3.4.7 until 3.5.0's security
+// fixes. Any test file whose assertions go through DOMPurify must say `@vitest-environment jsdom`;
+// `markdown.test.ts`'s "sanitizes what follows a nested element" fails if the walk stops early.
 import DOMPurify from 'dompurify';
 import { fenceBareTrees, looksLikeTreeOutput, renderTree } from './md-tree';
 

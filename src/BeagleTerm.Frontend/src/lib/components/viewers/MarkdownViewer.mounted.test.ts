@@ -1,4 +1,4 @@
-// @vitest-environment happy-dom
+// @vitest-environment jsdom
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 
 // Mounts the REAL viewer; force Svelte's client build (see file-editor.test.ts).

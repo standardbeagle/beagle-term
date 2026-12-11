@@ -1,4 +1,4 @@
-// @vitest-environment happy-dom
+// @vitest-environment jsdom
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 
 /**
@@ -49,6 +49,10 @@ const mermaidRender = vi.hoisted(() => vi.fn(async () => ({ svg: '<svg id="m"><r
 vi.mock('mermaid', () => ({ default: { initialize: () => {}, render: mermaidRender } }));
 
 import { mount, unmount, tick, flushSync } from 'svelte';
+
+// jsdom (this file's environment: DOMPurify needs a DOM happy-dom does not get right, see markdown.ts)
+// has no layout, so no scrollIntoView; ProjectNotices scrolls the notice it opens into view.
+Element.prototype.scrollIntoView ??= function scrollIntoView() {};
 import NoticeColumn from './NoticeColumn.svelte';
 import ProjectNotices from './rail/ProjectNotices.svelte';
 import { notices } from '$lib/stores/posts.svelte';
