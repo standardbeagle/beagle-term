@@ -239,6 +239,19 @@ async function pickLocalTarget(page, {timeout = 5000} = {}) {
  * it, check the store says it is active, and wait for its session. Resolves to its id.
  */
 export async function newDesktop(page, {timeout = 60_000} = {}) {
+  // After a load the + is up before the restore has filled the store: a snapshot taken then misses
+  // the restored desktops, and the first of them was taken for the new one (exited ran on Desktop 1
+  // while the desktop it made sat empty). Wait until the store's desktops have stopped changing.
+  let last = '', since = Date.now();
+  const s0 = Date.now();
+  for (;;) {
+    const {ids} = await desktopState(page);
+    const key = ids.join(',');
+    if (key !== last || ids.length === 0) { last = key; since = Date.now(); }
+    else if (Date.now() - since >= 1500) break;
+    if (Date.now() - s0 > 30_000) break;
+    await page.waitForTimeout(150);
+  }
   const before = new Set((await desktopState(page)).ids);
   await clickOn(page, sel.newDesktop);
   const popover = page.locator('.picker-popover');
@@ -247,7 +260,8 @@ export async function newDesktop(page, {timeout = 60_000} = {}) {
   }
   let id;
   const t0 = Date.now();
-  while (!(id = (await desktopState(page)).ids.find((x) => !before.has(x)))) {
+  const fresh = ({ids, active}) => { const n = ids.filter((x) => !before.has(x)); return n.includes(active) ? active : n[n.length - 1]; };
+  while (!(id = fresh(await desktopState(page)))) {
     if (Date.now() - t0 > 15_000) throw new Error('newDesktop: no new desktop appeared');
     await page.waitForTimeout(150);
   }
