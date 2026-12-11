@@ -9,8 +9,9 @@
  * tile (which had no blocks), the daemon refused the tile's history clear (it does not own the
  * shell), and the console kept every block — the clear block itself ending green with "no output".
  *
- * The arrangement that reproduces it: Desktop 2's console spawns a `/tile`, and the tile is moved
- * to Desktop 1, so iterating desktops finds the tile before the console that owns the manager.
+ * The arrangement that reproduces it: a terminal block in Desktop 2's console opens a tmux pane
+ * (`tmux split-window`), which becomes a tile on the console's manager, and the tile is moved to
+ * Desktop 1, so iterating desktops finds the tile before the console that owns the manager.
  * `terminal:clear` now carries the clear block's execution id, which names the console exactly.
  */
 
@@ -38,24 +39,28 @@ async function consoleWithATileAheadOfIt(page: Page): Promise<{ consoleId: strin
   await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 60_000 });
   await addDesktop(page);
 
-  await textarea(page).fill('/tile pwsh -NoLogo -NoProfile -NoExit');
+  // A tmux pane opened from a terminal block in the console rides the CONSOLE's manager — what
+  // Claude Code agent teams do (`tmux split-window`), and how a host's console comes to share its
+  // manager with tiles. (A `/tile` gets a manager of its own.) The block runs the split and exits,
+  // so it is also an ENDED block the clear has to take.
+  const split = Buffer.from('tmux split-window -d pwsh -NoLogo -NoProfile -NoExit', 'utf16le').toString('base64');
+  await textarea(page).fill(`/x pwsh -NoLogo -NoProfile -EncodedCommand ${split}`);
   await textarea(page).press('Enter');
 
   await expect.poll(async () => page.evaluate(async () => {
     const { desktopStore } = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as { desktopStore: DesktopStore };
     const [first, second] = desktopStore.desktops;
     if (!first || !second) return null;
-    const tile = second.processes.find((p) => p.type === 'pty');
     const shell = second.processes.find((p) => p.type !== 'pty');
-    if (!tile?.sessionManagerId || !shell?.sessionManagerId) return null;
-    return tile.sessionManagerId === shell.sessionManagerId ? 'ready' : `different managers ${tile.sessionManagerId} ${shell.sessionManagerId}`;
-  }), { timeout: 60_000, message: 'the tile did not come up on the console\'s session manager' }).toBe('ready');
+    const tile = second.processes.find((p) => p.type === 'pty' && !!shell?.sessionManagerId && p.sessionManagerId === shell.sessionManagerId);
+    return tile ? 'ready' : JSON.stringify(second.processes.map((p) => [p.type, p.sessionManagerId]));
+  }), { timeout: 60_000, message: 'no tmux pane tile came up on the console\'s session manager' }).toBe('ready');
 
   const ids = await page.evaluate(async () => {
     const { desktopStore } = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as { desktopStore: DesktopStore };
     const [first, second] = desktopStore.desktops;
-    const tile = second.processes.find((p) => p.type === 'pty')!;
     const shell = second.processes.find((p) => p.type !== 'pty')!;
+    const tile = second.processes.find((p) => p.type === 'pty' && p.sessionManagerId === shell.sessionManagerId)!;
     if (!desktopStore.moveProcess(tile.id, first.id)) throw new Error('moving the tile to Desktop 1 was refused');
     return { consoleId: shell.id, tileId: tile.id, manager: shell.sessionManagerId! };
   });
