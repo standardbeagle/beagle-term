@@ -119,7 +119,7 @@ test('a plain Read-Host shows what was typed; a -Confirm choice is a button', as
   await expect(confirm).toContainText('exists=False', { timeout: 15_000 });
 });
 
-test('a single-line command that prompts runs in the console, not a terminal', async ({ localPage: page }) => {
+test('Get-Credential asks for the password; typed alone it still runs in the console, not a terminal', async ({ localPage: page }) => {
   // submit, not runCommand: runCommand waits for the command to finish, and this one waits for the answer.
   const block = await submit(page, `$c = Get-Credential -UserName e2e-user -Message 'sign in'; 'user=' + $c.UserName + ' pwlen=' + $c.Password.Length`);
   const prompt = block.getByTestId('console-prompt');
@@ -128,6 +128,15 @@ test('a single-line command that prompts runs in the console, not a terminal', a
   await prompt.getByTestId('console-prompt-secure').fill('pw');
   await prompt.getByTestId('console-prompt-submit').click();
   await expect(block).toContainText('user=e2e-user pwlen=2', { timeout: 15_000 });
+
+  // One simple invocation goes through PTY routing (a compound line never does): a cmdlet stays in the console.
+  const alone = await submit(page, `Get-Credential -UserName e2e-user -Message 'sign in'`);
+  const asked = alone.getByTestId('console-prompt');
+  await expect(asked).toHaveAttribute('data-prompt-kind', 'credential', { timeout: 30_000 });
+  await asked.getByTestId('console-prompt-secure').fill('pw');
+  await asked.getByTestId('console-prompt-submit').click();
+  await expect(alone.getByTestId('console-prompt-display')).toContainText('[hidden input]', { timeout: 15_000 });
+  await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 15_000 });
 });
 
 // A reload is the cheap stand-in for "the GUI died" (see persistence-reload.spec.ts): a fresh context, set up with
