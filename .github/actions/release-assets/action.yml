@@ -1,0 +1,70 @@
+name: Release assets
+description: >-
+  Fetch release assets for the installer smoke test into one directory: from a published release
+  (downloaded from the public releases repository, as a user would), or from a Release workflow
+  run's `release-unix` artifact (a dry run).
+inputs:
+  tag:
+    description: Release tag on standardbeagle/beagle-term-releases
+    required: false
+  run_id:
+    description: Release workflow run id whose release-unix artifact to use
+    required: false
+  version:
+    description: Version every binary must report; defaults to the tag without its leading v
+    required: false
+  files:
+    description: Space-separated asset names to fetch from a tag (a run's artifact is taken whole)
+    required: true
+outputs:
+  dir:
+    description: Directory holding the assets
+    value: ${{ steps.where.outputs.dir }}
+  version:
+    description: The version to expect (empty when neither given nor derivable)
+    value: ${{ steps.where.outputs.version }}
+runs:
+  using: composite
+  steps:
+    - name: Check inputs
+      id: where
+      shell: bash
+      env:
+        TAG: ${{ inputs.tag }}
+        RUN_ID: ${{ inputs.run_id }}
+        VERSION: ${{ inputs.version }}
+      run: |
+        if [ -n "$TAG" ] && [ -n "$RUN_ID" ]; then echo "::error::give tag OR run_id, not both"; exit 1; fi
+        if [ -z "$TAG" ] && [ -z "$RUN_ID" ]; then echo "::error::give a release tag or a Release run id"; exit 1; fi
+        case "$TAG" in ''|v[0-9]*) ;; *) echo "::error::tag '$TAG' is not vX.Y.Z"; exit 1 ;; esac
+        case "$RUN_ID" in ''|*[!0-9]*) [ -z "$RUN_ID" ] || { echo "::error::run_id '$RUN_ID' is not a number"; exit 1; } ;; esac
+        dir="$RUNNER_TEMP/release-assets"
+        mkdir -p "$dir"
+        v="$VERSION"; [ -n "$v" ] || v="${TAG#v}"
+        { echo "dir=$dir"; echo "version=$v"; } >> "$GITHUB_OUTPUT"
+
+    - name: From a Release run
+      if: inputs.run_id != ''
+      uses: actions/download-artifact@v4
+      with:
+        name: release-unix
+        run-id: ${{ inputs.run_id }}
+        github-token: ${{ github.token }}
+        path: ${{ steps.where.outputs.dir }}
+
+    - name: From a published release
+      if: inputs.tag != ''
+      shell: bash
+      env:
+        TAG: ${{ inputs.tag }}
+        FILES: ${{ inputs.files }}
+        DIR: ${{ steps.where.outputs.dir }}
+      run: |
+        for f in $FILES; do
+          echo "downloading $RELEASES_URL/$TAG/$f"
+          curl -fsSL --retry 3 "$RELEASES_URL/$TAG/$f" -o "$DIR/$f"
+        done
+
+    - name: List
+      shell: bash
+      run: ls -la '${{ steps.where.outputs.dir }}'

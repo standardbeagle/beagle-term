@@ -1,31 +1,226 @@
 name: Release
 
-# Push a tag `vX.Y.Z` (or `vX.Y.Z-beta.1` for the beta channel) to publish an update that every
-# installed copy picks up. Builds the Windows package with Velopack, signs the release feed with
-# the update key, and uploads to the PUBLIC releases repo — the private source repo cannot be
-# read by clients, and the updater needs no credentials.
+# Push a tag `vX.Y.Z` (or `vX.Y.Z-beta.1` for the beta channel) to publish a release: the Windows
+# installer and the update every installed copy picks up, the Linux and macOS archives, the standalone
+# beaglectl binaries, SHA256SUMS over all of them, and (stable tags) the winget manifests as a build
+# artifact. Everything is uploaded to the PUBLIC releases repo as ONE release — the private source
+# repo cannot be read by clients, and the updater needs no credentials.
+#
+#   windows   Velopack Setup.exe, Portable zip, signed feed (scripts/release-windows.ps1)
+#   linux     BeagleTerm-linux-x64.tar.gz                    (scripts/release-unix.sh)
+#   macos     BeagleTerm-osx-arm64.tar.gz, BeagleTerm-osx-x64.tar.gz
+#   beaglectl beaglectl-{linux,darwin}-{amd64,arm64}, beaglectl-windows-amd64.exe, install-beaglectl.sh
+#
+# The build jobs hold no secrets. Only the `windows` job does, and it is the one that publishes: it
+# waits for every other build, so a release is all of these assets or none of them.
 #
 # Secrets (environment `release`, which requires a reviewer's approval before the job starts):
 #   BEAGLE_UPDATE_SIGNING_KEY  PKCS#8 base64 from scripts/new-update-key.ps1 (private key)
 #   RELEASES_REPO_TOKEN        fine-grained PAT, contents:write on standardbeagle/beagle-term-releases
 #
-# Only a tag pushed to THIS repository runs it: a fork cannot push a tag here, and the `if:` refuses
-# a run in a fork of the repository (where a tag push would otherwise start it on a fork's runner).
+# Dry run: Actions > Release > Run workflow (or `gh workflow run release.yml --ref <branch>`). A
+# dispatch builds and verifies every Linux, macOS and beaglectl asset, then installs them on clean
+# hosted machines (installer-smoke.yml); it never enters the `release` environment, never signs and
+# never publishes. Only a tag push publishes.
+#
+# Only this repository runs it: a fork cannot push a tag here, workflow_dispatch needs write access,
+# and every job's `if:` refuses a run in a fork of the repository.
 
 on:
   push:
     tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to stamp on the dry-run build (nothing is published)"
+        required: false
+        default: "0.0.0-dryrun"
 
 permissions:
   contents: read
 
 concurrency:
-  group: release
+  # Releases queue behind each other; a dry run never holds up (or cancels) a release.
+  group: ${{ github.event_name == 'push' && 'release' || format('release-dryrun-{0}', github.run_id) }}
   cancel-in-progress: false
 
 jobs:
+  version:
+    if: github.repository == 'standardbeagle/beagle-term' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')))
+    runs-on: [self-hosted, Linux, X64, buildhost3]
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      channel: ${{ steps.v.outputs.channel }}
+      prerelease: ${{ steps.v.outputs.prerelease }}
+      publish: ${{ steps.v.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Version
+        id: v
+        env:
+          EVENT: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [ "$EVENT" = push ]; then
+            version="${REF_NAME#v}"; publish=true
+          else
+            version="${INPUT_VERSION:-0.0.0-dryrun}"; publish=false
+          fi
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::'$version' is not X.Y.Z or X.Y.Z-pre"; exit 1
+          fi
+          case "$version" in *-*) channel=beta-win; prerelease=true ;; *) channel=win; prerelease=false ;; esac
+          { echo "version=$version"; echo "channel=$channel"; echo "prerelease=$prerelease"; echo "publish=$publish"; } >> "$GITHUB_OUTPUT"
+          echo "version $version, channel $channel, publish $publish"
+
+      # Tag a commit whose .NET Tests (gate + suite) and Fast Checks are green: this workflow packages and ships, it does not re-run them.
+      - name: Refuse a tag whose commit is not on main
+        if: github.event_name == 'push'
+        run: |
+          git fetch origin main --depth=200
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "::error::Tag $GITHUB_REF_NAME is not on main; releases ship from main only."; exit 1; }
+
+  beaglectl:
+    needs: version
+    runs-on: [self-hosted, Linux, X64, buildhost3]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: tools/beaglectl/go.mod
+          cache-dependency-path: tools/beaglectl/go.mod
+      - name: Build beaglectl for every platform
+        run: scripts/release-beaglectl.sh '${{ needs.version.outputs.version }}'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-beaglectl
+          path: releases/
+          if-no-files-found: error
+          retention-days: 14
+
+  linux:
+    needs: version
+    runs-on: [self-hosted, Linux, X64, buildhost3]
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        env:
+          # The runner's own tool cache: the service account cannot write the system dotnet directory.
+          DOTNET_INSTALL_DIR: ${{ runner.tool_cache }}/dotnet
+        with:
+          dotnet-version: "10.0.x"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: tools/beaglectl/go.mod
+          cache-dependency-path: tools/beaglectl/go.mod
+      # build.sh verifies every package with scripts/verify-package.ps1, so pwsh is a prerequisite.
+      - name: PowerShell
+        run: |
+          if ! command -v pwsh >/dev/null; then
+            dotnet tool install --tool-path "$RUNNER_TEMP/pwsh" PowerShell
+            echo "$RUNNER_TEMP/pwsh" >> "$GITHUB_PATH"
+          fi
+      - name: Build, verify, pack
+        run: scripts/release-unix.sh '${{ needs.version.outputs.version }}' linux-x64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-x64
+          path: releases/
+          if-no-files-found: error
+          retention-days: 14
+
+  # GitHub-hosted: there is no Mac among the self-hosted runners. Each architecture builds on its own
+  # kind of Mac, so verify-package.ps1 smoke-runs the packaged session server natively for both.
+  # Hosted macOS minutes are billed while the repository is private (see e2e.yml).
+  macos:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - rid: osx-arm64
+            os: macos-15
+          - rid: osx-x64
+            os: macos-15-intel
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: tools/beaglectl/go.mod
+          cache-dependency-path: tools/beaglectl/go.mod
+      - name: Build, verify, pack
+        run: scripts/release-unix.sh '${{ needs.version.outputs.version }}' '${{ matrix.rid }}'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.rid }}
+          path: releases/
+          if-no-files-found: error
+          retention-days: 14
+
+  # The Linux, macOS and beaglectl assets as one set, with SHA256SUMS over them: what the installer
+  # smoke test (and, on a tag, the windows job) takes.
+  assemble:
+    needs: [version, beaglectl, linux, macos]
+    runs-on: [self-hosted, Linux, X64, buildhost3]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: assets
+          merge-multiple: true
+      - name: SHA256SUMS
+        working-directory: assets
+        run: |
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-unix
+          path: assets/
+          if-no-files-found: error
+          retention-days: 14
+
+  # A dry run's proof that the archives install and work on clean machines. On a tag, the same check
+  # runs against the published release (smoke-published below).
+  smoke:
+    needs: [version, assemble]
+    if: needs.version.outputs.publish != 'true'
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/installer-smoke.yml
+    with:
+      run_id: ${{ github.run_id }}
+      version: ${{ needs.version.outputs.version }}
+
   windows:
-    if: github.repository == 'standardbeagle/beagle-term' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [version, assemble]
+    if: github.repository == 'standardbeagle/beagle-term' && github.event_name == 'push' && needs.version.outputs.publish == 'true'
     environment: release
     runs-on: [self-hosted, Windows, X64]
     timeout-minutes: 60
@@ -73,31 +268,56 @@ jobs:
       - name: Install frontend dependencies
         run: pnpm --dir src/BeagleTerm.Frontend install --frozen-lockfile
 
-      - name: Version from tag
-        id: v
-        shell: pwsh
-        run: |
-          $version = '${{ github.ref_name }}'.TrimStart('v')
-          $channel = if ($version -match '-') { 'beta-win' } else { 'win' }
-          "version=$version"  >> $env:GITHUB_OUTPUT
-          "channel=$channel"  >> $env:GITHUB_OUTPUT
-          "prerelease=$($version -match '-')".ToLower() >> $env:GITHUB_OUTPUT
-
-      # Tag a commit whose .NET Tests (gate + suite) and Fast Checks are green: this job packages and ships, it does not re-run them.
-      - name: Refuse a tag whose commit is not on main
-        shell: pwsh
-        run: |
-          git fetch origin main --depth=200
-          git merge-base --is-ancestor $env:GITHUB_SHA origin/main
-          if ($LASTEXITCODE -ne 0) { throw "Tag $env:GITHUB_REF_NAME is not on main; releases ship from main only." }
-
       - name: Build, package, sign
         shell: pwsh
-        run: pwsh scripts/release-windows.ps1 -Version '${{ steps.v.outputs.version }}' -Channel '${{ steps.v.outputs.channel }}'
+        run: pwsh scripts/release-windows.ps1 -Version '${{ needs.version.outputs.version }}' -Channel '${{ needs.version.outputs.channel }}'
+
+      # The Linux, macOS and beaglectl assets, beside the Windows ones.
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-unix
+          path: releases
+
+      - name: SHA256SUMS over every asset
+        shell: pwsh
+        run: |
+          $files = Get-ChildItem releases -File | Where-Object Name -ne 'SHA256SUMS' | Sort-Object Name
+          # sha256sum's format, so `sha256sum -c SHA256SUMS` and install-beaglectl.sh read it.
+          $lines = $files | ForEach-Object { "$((Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLowerInvariant())  $($_.Name)" }
+          [System.IO.File]::WriteAllText((Join-Path $PWD 'releases/SHA256SUMS'), (($lines -join "`n") + "`n"))
+          Get-Content releases/SHA256SUMS
+
+      # winget-pkgs takes stable versions only. The manifests are an artifact of this run, never a
+      # release asset and never submitted from here: docs/auto-update.md says how to submit them.
+      - name: winget manifests
+        if: needs.version.outputs.prerelease != 'true'
+        shell: pwsh
+        run: pwsh scripts/winget-manifest.ps1 -Version '${{ needs.version.outputs.version }}' -Installer releases/BeagleTerm-win-Setup.exe -OutDir winget
+
+      - name: Upload winget manifests
+        if: needs.version.outputs.prerelease != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: winget-manifests-${{ needs.version.outputs.version }}
+          path: winget/
+          if-no-files-found: error
+          retention-days: 90
 
       - name: Publish release
         shell: pwsh
         run: |
-          $files = Get-ChildItem releases | ForEach-Object FullName
-          $pre = if ('${{ steps.v.outputs.prerelease }}' -eq 'true') { '--prerelease' } else { '' }
-          gh release create '${{ github.ref_name }}' @files --repo $env:RELEASES_REPO --title 'BeagleTerm ${{ steps.v.outputs.version }}' --generate-notes $pre
+          $files = Get-ChildItem releases -File | ForEach-Object FullName
+          $pre = if ('${{ needs.version.outputs.prerelease }}' -eq 'true') { '--prerelease' } else { '' }
+          gh release create '${{ github.ref_name }}' @files --repo $env:RELEASES_REPO --title 'BeagleTerm ${{ needs.version.outputs.version }}' --generate-notes $pre
+
+  # The published release, installed the way the guide says on clean machines.
+  smoke-published:
+    needs: [version, windows]
+    if: needs.version.outputs.publish == 'true'
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/installer-smoke.yml
+    with:
+      tag: ${{ github.ref_name }}
+      version: ${{ needs.version.outputs.version }}

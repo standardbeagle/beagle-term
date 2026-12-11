@@ -1,0 +1,194 @@
+name: Installer smoke
+
+# Installs the Linux and macOS releases on clean GitHub-hosted machines the way the install guide
+# (site/guide/src/content/docs/install.md) tells users to, then proves each one works:
+# scripts/installer-smoke.sh starts the app, waits for its local session server, runs a PowerShell
+# command through it with `beaglectl exec`, and runs the standalone beaglectl and its installer.
+# Windows gets the standalone beaglectl check (its installer is the Velopack Setup.exe).
+#
+# Give it ONE of:
+#   tag     a published release on standardbeagle/beagle-term-releases (downloaded like a user would)
+#   run_id  a Release workflow run whose `release-unix` artifact to test (a dry run: Actions >
+#           Release > Run workflow)
+# release.yml calls it too: on a dry run with its own run id, and on a tag after publishing.
+#
+# No secrets. The only token is this run's own GITHUB_TOKEN, read-only, to fetch another run's
+# artifact. No pull_request trigger: nothing from a fork reaches it.
+#
+# Hosted runners are billed while the repository is private (see e2e.yml): until it is public, a
+# run may be refused before it starts.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag on standardbeagle/beagle-term-releases (e.g. v1.2.0)"
+        required: false
+      run_id:
+        description: "Or: a Release workflow run id whose release-unix artifact to test"
+        required: false
+      version:
+        description: "Version every binary must report (optional; derived from tag when given)"
+        required: false
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: false
+      run_id:
+        type: string
+        required: false
+      version:
+        type: string
+        required: false
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  RELEASES_URL: https://github.com/standardbeagle/beagle-term-releases/releases/download
+
+jobs:
+  linux:
+    if: github.repository == 'standardbeagle/beagle-term'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch the release assets
+        id: assets
+        uses: ./.github/actions/release-assets
+        with:
+          tag: ${{ inputs.tag }}
+          run_id: ${{ inputs.run_id }}
+          version: ${{ inputs.version }}
+          files: BeagleTerm-linux-x64.tar.gz beaglectl-linux-amd64 install-beaglectl.sh SHA256SUMS
+
+      # The hosted image ships .NET SDKs; a user's machine may have none. Remove them so the guide's
+      # runtime install is the only .NET this test can find.
+      - name: Remove the image's .NET
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/lib/dotnet "$HOME/.dotnet" /etc/dotnet
+          hash -r
+          if command -v dotnet; then echo "::error::dotnet still on PATH"; exit 1; fi
+
+      # The install guide's Linux prerequisites, as written there.
+      - name: Prerequisites (install guide)
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q libwebkit2gtk-4.1-0 libnotify4
+          curl -fsSL https://dot.net/v1/dotnet-install.sh | bash -s -- --runtime dotnet --channel 10.0
+          echo "DOTNET_ROOT=$HOME/.dotnet" >> "$GITHUB_ENV"
+          echo "$HOME/.dotnet" >> "$GITHUB_PATH"
+
+      # Test-only: a display for the window, and `import` for a screenshot.
+      - name: Virtual display
+        run: |
+          sudo apt-get install -y -q xvfb imagemagick
+          Xvfb :99 -screen 0 1440x900x24 >/dev/null 2>&1 &
+          echo "DISPLAY=:99" >> "$GITHUB_ENV"
+
+      - name: Install and smoke test
+        env:
+          SMOKE_OUT: ${{ runner.temp }}/smoke-out
+        run: scripts/installer-smoke.sh '${{ steps.assets.outputs.dir }}' '${{ steps.assets.outputs.version }}'
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: installer-smoke-linux-x64
+          path: ${{ runner.temp }}/smoke-out
+          if-no-files-found: ignore
+
+  macos:
+    if: github.repository == 'standardbeagle/beagle-term'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest      # Apple silicon: osx-arm64
+          - os: macos-15-intel    # Intel: osx-x64 (macos-13, the last Intel image of its line, is retired)
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Which archive
+        id: arch
+        run: |
+          if [ "$(uname -m)" = arm64 ]; then echo "rid=osx-arm64" >> "$GITHUB_OUTPUT"; echo "go=darwin-arm64" >> "$GITHUB_OUTPUT"
+          else echo "rid=osx-x64" >> "$GITHUB_OUTPUT"; echo "go=darwin-amd64" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Fetch the release assets
+        id: assets
+        uses: ./.github/actions/release-assets
+        with:
+          tag: ${{ inputs.tag }}
+          run_id: ${{ inputs.run_id }}
+          version: ${{ inputs.version }}
+          files: BeagleTerm-${{ steps.arch.outputs.rid }}.tar.gz beaglectl-${{ steps.arch.outputs.go }} install-beaglectl.sh SHA256SUMS
+
+      - name: Remove the image's .NET
+        run: |
+          sudo rm -rf /usr/local/share/dotnet "$HOME/.dotnet" /etc/paths.d/dotnet
+          hash -r
+          if command -v dotnet; then echo "::error::dotnet still on PATH"; exit 1; fi
+
+      # The install guide's macOS prerequisite: the .NET 10 runtime, by Microsoft's install script.
+      - name: Prerequisites (install guide)
+        run: |
+          curl -fsSL https://dot.net/v1/dotnet-install.sh | bash -s -- --runtime dotnet --channel 10.0
+          echo "DOTNET_ROOT=$HOME/.dotnet" >> "$GITHUB_ENV"
+          echo "$HOME/.dotnet" >> "$GITHUB_PATH"
+
+      # SMOKE_QUARANTINE: install the archive as a browser download arrives (quarantined), record what
+      # Gatekeeper does, then apply the guide's `xattr -dr com.apple.quarantine` and test the result.
+      - name: Install and smoke test
+        env:
+          SMOKE_OUT: ${{ runner.temp }}/smoke-out
+          SMOKE_QUARANTINE: "1"
+        run: scripts/installer-smoke.sh '${{ steps.assets.outputs.dir }}' '${{ steps.assets.outputs.version }}'
+
+      - name: Gatekeeper findings
+        if: always()
+        run: |
+          f='${{ runner.temp }}/smoke-out/gatekeeper.txt'
+          if [ -f "$f" ]; then { echo '### Gatekeeper (${{ steps.arch.outputs.rid }})'; echo '```'; cat "$f"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"; fi
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: installer-smoke-${{ steps.arch.outputs.rid }}
+          path: ${{ runner.temp }}/smoke-out
+          if-no-files-found: ignore
+
+  beaglectl-windows:
+    if: github.repository == 'standardbeagle/beagle-term'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch the release assets
+        id: assets
+        uses: ./.github/actions/release-assets
+        with:
+          tag: ${{ inputs.tag }}
+          run_id: ${{ inputs.run_id }}
+          version: ${{ inputs.version }}
+          files: beaglectl-windows-amd64.exe SHA256SUMS
+      - name: beaglectl-windows-amd64.exe
+        shell: pwsh
+        env:
+          ASSETS: ${{ steps.assets.outputs.dir }}
+          EXPECT: ${{ steps.assets.outputs.version }}
+        run: |
+          $exe = Join-Path $env:ASSETS 'beaglectl-windows-amd64.exe'
+          $want = (Get-Content (Join-Path $env:ASSETS 'SHA256SUMS') | Where-Object { $_ -match '\sbeaglectl-windows-amd64\.exe$' }) -split '\s+' | Select-Object -First 1
+          $got = (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLowerInvariant()
+          if (-not $want -or $got -ne $want) { throw "beaglectl-windows-amd64.exe does not match SHA256SUMS ($got vs $want)" }
+          $v = (& $exe version | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0) { throw "beaglectl-windows-amd64.exe exited $LASTEXITCODE" }
+          if ($env:EXPECT -and $v -ne $env:EXPECT) { throw "beaglectl-windows-amd64.exe is $v, expected $env:EXPECT" }
+          "beaglectl-windows-amd64.exe version: $v"
