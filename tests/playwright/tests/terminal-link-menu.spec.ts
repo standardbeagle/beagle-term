@@ -142,24 +142,24 @@ test.describe('desktop link menu and save to computer', () => {
         'Open in viewer', 'Open in editor', 'Save to this computer', 'Copy path', 'Insert path at prompt', 'Reveal in file tree'
       ]);
       await page.screenshot({ path: testInfo.outputPath('desktop-path-menu.png') });
-      await page.getByTestId('link-menu-save-local').click();
+      await page.getByTestId('link-menu-save-local').click({ timeout: 15_000 });
       const fromMenu = await savedFile(page, 'Saved to this computer');
       saved.push(fromMenu);
       expect(readFileSync(fromMenu, 'utf8')).toBe(`# found-${token}\nsecond line\n`);
 
       // ---- the keyboard: Shift+F10 lists the screen's links, then the chosen one's menu --------------------
-      await page.locator(`${active}.inline-pty .xterm`).last().click();
+      await page.locator(`${active}.inline-pty .xterm`).last().click({ timeout: 15_000 });
       await page.keyboard.press('Shift+F10');
       const picks = page.getByTestId('link-menu-pick');
       await expect(picks.filter({ hasText: `note-${token}.md:2` })).toHaveCount(1);
       await expect(picks.filter({ hasText: `https://example.com/menu-${token}` })).toHaveCount(1);
-      await picks.filter({ hasText: `note-${token}.md:2` }).click();
-      await page.getByTestId('link-menu-open-viewer').click();
+      await picks.filter({ hasText: `note-${token}.md:2` }).click({ timeout: 15_000 });
+      await page.getByTestId('link-menu-open-viewer').click({ timeout: 15_000 });
       await expect(page.getByTestId('viewer-save')).toBeVisible({ timeout: 15_000 });
       await expect(page.getByRole('heading', { name: `found-${token}` })).toBeVisible();
 
       // ---- the viewer saves the file it shows ---------------------------------------------------------------
-      await page.getByTestId('viewer-save').click();
+      await page.getByTestId('viewer-save').click({ timeout: 15_000 });
       const fromViewer = await savedFile(page, 'Saved to this computer');
       saved.push(fromViewer);
       expect(readFileSync(fromViewer, 'utf8')).toBe(`# found-${token}\nsecond line\n`);
@@ -167,22 +167,22 @@ test.describe('desktop link menu and save to computer', () => {
 
       // ---- the editor: with unsaved edits, the menu says which one is saved ----------------------------------
       await rightClick(page, `note-${token}.md`);
-      await page.getByTestId('link-menu-open-editor').click();
+      await page.getByTestId('link-menu-open-editor').click({ timeout: 15_000 });
       const editor = page.locator('.file-editor').last();
       await expect(editor.locator('.cm-content')).toContainText(`found-${token}`, { timeout: 15_000 });
-      await editor.locator('.cm-content').click();
+      await editor.locator('.cm-content').click({ timeout: 15_000 });
       await page.keyboard.press('Control+End');
-      await page.keyboard.type(`edited-${token}`);
-      await editor.getByTestId('editor-save-local').click();
+      await page.keyboard.type(`edited-${token}`, { delay: 5 });
+      await editor.getByTestId('editor-save-local').click({ timeout: 15_000 });
       await expect(page.getByTestId('editor-save-local-buffer')).toHaveText('Your edits (as on screen, unsaved)');
       await expect(page.getByTestId('editor-save-local-disk')).toHaveText('The file on disk (without your edits)');
       await page.screenshot({ path: testInfo.outputPath('desktop-editor-save-local.png') });
-      await page.getByTestId('editor-save-local-buffer').click();
+      await page.getByTestId('editor-save-local-buffer').click({ timeout: 15_000 });
       const buffer = await savedFile(page, 'Saved your edits to this computer');
       saved.push(buffer);
       expect(readFileSync(buffer, 'utf8')).toContain(`edited-${token}`);
-      await editor.getByTestId('editor-save-local').click();
-      await page.getByTestId('editor-save-local-disk').click();
+      await editor.getByTestId('editor-save-local').click({ timeout: 15_000 });
+      await page.getByTestId('editor-save-local-disk').click({ timeout: 15_000 });
       const disk = await savedFile(page, 'Saved the file on disk to this computer');
       saved.push(disk);
       expect(readFileSync(disk, 'utf8')).toBe(`# found-${token}\nsecond line\n`);
@@ -190,12 +190,12 @@ test.describe('desktop link menu and save to computer', () => {
       expect(readFileSync(note, 'utf8')).toBe(`# found-${token}\nsecond line\n`);
       // Close it, unsaved edits and all (the editor asks first).
       page.once('dialog', (d) => void d.accept());
-      await editor.locator('.close-btn').click();
+      await editor.locator('.close-btn').click({ timeout: 15_000 });
       await expect(editor).toHaveCount(0);
 
       // ---- reveal in file tree --------------------------------------------------------------------------------
       await rightClick(page, `note-${token}.md`);
-      await page.getByTestId('link-menu-reveal').click();
+      await page.getByTestId('link-menu-reveal').click({ timeout: 15_000 });
       const row = page.locator(`${active}.filetree [data-testid="filetree-row"][data-path$="note-${token}.md"]`);
       await expect(row).toBeVisible({ timeout: 20_000 });
       await expect(row).toHaveClass(/revealed/);
