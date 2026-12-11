@@ -19,9 +19,11 @@
     url: string;
     sizeBytes?: number | null;
     onClose: () => void;
+    /** Save the file to this computer (the viewer overlay's; absent where it cannot). */
+    onSave?: () => void;
   }
 
-  let { kind, filePath, url, sizeBytes = null, onClose }: Props = $props();
+  let { kind, filePath, url, sizeBytes = null, onClose, onSave }: Props = $props();
 
   const fileName = $derived(baseName(filePath));
   let natural = $state<{ w: number; h: number } | null>(null);
@@ -101,6 +103,7 @@
       <button type="button" class="hdr-btn" data-testid="image-zoom-toggle" aria-pressed={zoom !== 'fit'} title="Fit / actual size (0)"
         onclick={() => (zoom = zoom === 'fit' ? 1 : 'fit')}>{zoom === 'fit' ? '1:1' : 'Fit'}</button>
     {/if}
+    {#if onSave}<button type="button" class="hdr-btn" data-testid="viewer-save" title="Save a copy of this file to this computer's Downloads folder" onclick={onSave}>Save to computer</button>{/if}
     <button type="button" class="hdr-btn" title="Close (Esc)" onclick={onClose}>Close</button>
   </div>
 

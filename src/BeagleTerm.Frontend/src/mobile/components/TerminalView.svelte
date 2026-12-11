@@ -97,8 +97,13 @@
 
   const sending = $derived(view.status?.kind === 'sending');
 
-  /** The file path tapped on the screen, while its sheet is open. */
-  let path = $state<Extract<ScreenLink, { kind: 'path' }> | null>(null);
+  /** The link whose sheet is open: a path tapped, a link held, or (with `links`) the screen's list to choose from. */
+  let path = $state<ScreenLink | null>(null);
+  let links = $state<ScreenLink[] | null>(null);
+  function closeLinks() {
+    path = null;
+    links = null;
+  }
   function insert(label: string) {
     text = text && !/\s$/.test(text) ? `${text} ${label}` : `${text}${label}`;
   }
@@ -121,7 +126,8 @@
   {/if}
 
   {#if view.screen}
-    <WatchScreen screen={view.screen} onpath={(link) => (path = link)} />
+    <WatchScreen screen={view.screen} onpath={(link) => { links = null; path = link; }}
+      onlinks={(all, link) => { links = link ? null : all; path = link ?? null; }} />
   {:else if !view.watchError}
     <p class="muted center">Loading the screen…</p>
   {/if}
@@ -172,9 +178,9 @@
       BeagleTerm › Settings › Remote access on your computer.
     </p>
   {/if}
-  {#if path}
-    <PathSheet link={path} oninsert={view.canType && !view.screen?.exited ? insert : undefined}
-      ondownload={(p) => { path = null; openFiles(p); }} onclose={() => (path = null)} />
+  {#if path || links}
+    <PathSheet link={path} links={links ?? []} oninsert={view.canType && !view.screen?.exited ? insert : undefined}
+      ondownload={(p) => { closeLinks(); openFiles(p); }} onclose={closeLinks} />
   {/if}
 
   {#if files.status && !filesOpen}

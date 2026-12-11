@@ -31,7 +31,10 @@
    * every inline terminal of the old tab and the cleanup killed each live one.
    */
   import { onMount, untrack } from 'svelte';
-  import { openLink, linkMenu, targetFromModifiers, type LinkOrigin } from '$lib/stores/link-open.svelte';
+  import { openLink, linkMenu, targetFromModifiers, type LinkOrigin, type PathMenuContext } from '$lib/stores/link-open.svelte';
+  import { isTouchFirst, linksOnRows, type LinkActionId, type MenuLink } from '$lib/utils/link-actions';
+  import { menuLinkOf, saveToComputer } from '$lib/utils/save-local';
+  import { fileTreeReveal } from '$lib/stores/file-tree-reveal.svelte';
   import { linksOnScreen } from '$lib/utils/link-scan';
   import { tryRequest } from '$lib/stores/rpc';
   import { isAbsolutePath, resolveAgentPath, type PathMatch } from '$lib/utils/agent-path-links';
@@ -47,7 +50,7 @@
   import { inputLatency, registerOutputGate } from '$lib/terminal/input-latency-reporter';
   import { pageVisibility } from '$lib/stores/page-visibility.svelte';
   import { ptyReattach } from '$lib/stores/pty-reattach';
-  import { createPtyInstance, calculateDimensions, measureCellDimensions, computeShrinkHeight, type PtyInstance } from '$lib/utils/pty-setup';
+  import { createPtyInstance, visibleRows, calculateDimensions, measureCellDimensions, computeShrinkHeight, type PtyInstance } from '$lib/utils/pty-setup';
   import { noteCellSize } from '$lib/terminal/cell-pixels';
   import { computeLiveFitHeight, nextMaxCursorY, hasDrawn } from '$lib/utils/pty-shrink';
   import { desktopStore } from '$lib/stores/desktop.svelte';
@@ -329,11 +332,9 @@
    * desktop process holding this terminal's session, so the viewer reads it there. A relative path
    * is resolved against the directory the program last reported (OSC 7), else its session's cwd.
    */
-  async function openPath(match: PathMatch) {
-    const overlay = overlayManager?.activeOverlay;
+  /** The file a printed path names on this terminal's host: the host decides, else this window's guess. */
+  async function resolvePrinted(match: PathMatch): Promise<string> {
     const smId = routeManager(processId);
-    if (!overlay || !overlayManager) return;
-    const owner = smId ? findSessionProcess(desktopStore.desktops, desktopStore.activeDesktopId, smId) : null;
     const base = desktopStore.getExecutionRenderState(_executionId)?.cwd ?? sessionManagerStore.getCwd(smId) ?? cwd;
     let target = resolveAgentPath(match.path, base);
     // A relative path is relative to the program that printed it, which may stand somewhere other
@@ -346,7 +347,24 @@
       }, { timeoutMs: 5_000 });
       if (outcome.ok && outcome.value.exists && outcome.value.path) target = outcome.value.path;
     }
-    overlayManager.openViewer(overlay, target, { ownerProcessId: owner?.processId ?? null });
+    return target;
+  }
+
+  async function openPath(match: PathMatch, editor = false) {
+    const overlay = overlayManager?.activeOverlay;
+    const smId = routeManager(processId);
+    if (!overlay || !overlayManager) return;
+    const owner = smId ? findSessionProcess(desktopStore.desktops, desktopStore.activeDesktopId, smId) : null;
+    const target = await resolvePrinted(match);
+    if (editor) {
+      overlayManager.openEditor(overlay, target, {
+        ownerProcessId: owner?.processId ?? null,
+        ...(match.line !== undefined ? { line: match.line } : {}),
+        ...(match.column !== undefined ? { column: match.column } : {})
+      });
+    } else {
+      overlayManager.openViewer(overlay, target, { ownerProcessId: owner?.processId ?? null });
+    }
   }
   function openTextPath(event: MouseEvent, match: PathMatch) {
     event.preventDefault();
@@ -354,19 +372,78 @@
     void openPath(match);
   }
 
+  /** What this terminal can do with a path it printed (link-actions.ts), and doing it. */
+  function pathMenuContext(): PathMenuContext {
+    const smId = routeManager(processId);
+    return {
+      surface: {
+        surface: 'desktop',
+        canType: !readonlyState && !exited && !completed,
+        hasOverlays: !!overlayManager,
+        canSave: !!smId,
+        hasFileTree: !!smId
+      },
+      perform: (action, link) => performPathAction(action, link)
+    };
+  }
+
+  async function performPathAction(action: LinkActionId, link: Extract<MenuLink, { kind: 'path' }>) {
+    const match: PathMatch = { path: link.path, start: 0, end: link.path.length,
+      ...(link.line !== undefined ? { line: link.line } : {}), ...(link.column !== undefined ? { column: link.column } : {}) } as PathMatch;
+    const smId = routeManager(processId);
+    switch (action) {
+      case 'open-viewer': return openPath(match);
+      case 'open-editor': return openPath(match, true);
+      case 'copy-path':
+        await navigator.clipboard?.writeText(link.path).catch(() => {});
+        return;
+      case 'insert-path':
+        // Typed as printed: a path the scanner finds has no spaces or quotes, so it needs none.
+        if (pty && !destroyed) { pty.terminal.paste(link.path + ' '); pty.terminal.focus(); }
+        return;
+      case 'save-local': {
+        const outcome = await saveToComputer({ path: link.path, ...(processId ? { processId } : {}) }, smId);
+        if (outcome) notificationStore.showToast('Saved to this computer', outcome, 'success');
+        return;
+      }
+      case 'reveal': {
+        if (!smId) return;
+        const request = fileTreeReveal.reveal(smId, await resolvePrinted(match));
+        // The tree shown may be another session's, which no node of answers: say so rather than nothing.
+        setTimeout(() => {
+          if (fileTreeReveal.current?.seq !== request.seq) return;
+          fileTreeReveal.settle(request);
+          notificationStore.showToast('Not in the file tree', 'The file tree shows another terminal\'s folder. Open the file tree from this terminal\'s desktop.', 'info');
+        }, 4_000);
+        return;
+      }
+    }
+  }
+
   function linkContext() {
     return {
       ...(overlayManager ? { onPath: (match: PathMatch) => { void openPath(match); } } : {}),
       onLink: (uri: string, event: MouseEvent) => { void openLink(uri, linkOrigin(), targetFromModifiers(event)); },
       onLinkMenu: (uri: string, at: { x: number; y: number }) => linkMenu.show(uri, linkOrigin(), at),
+      onPathMenu: (match: PathMatch, at: { x: number; y: number }) => linkMenu.showPath(menuLinkOf(match), pathMenuContext(), at),
       asker: () => processId,
-      onLinksRequested: (rows: string[], at: { x: number; y: number }) => {
-        const urls = linksOnScreen(rows);
-        if (urls.length > 0) linkMenu.pick(urls, linkOrigin(), at);
-        else notificationStore.showToast('No links on screen', 'This terminal shows no web addresses right now.', 'info');
-      }
+      onLinksRequested: (rows: string[], at: { x: number; y: number }) => showScreenLinks(rows, at)
     };
   }
+
+  function showScreenLinks(rows: string[], at: { x: number; y: number }, returnFocus?: HTMLElement | null) {
+    const links = overlayManager ? linksOnRows(rows) : linksOnScreen(rows).map((url) => ({ kind: 'url', url }) as MenuLink);
+    if (links.length > 0) linkMenu.pick(links, linkOrigin(), at, returnFocus ?? undefined, pathMenuContext());
+    else notificationStore.showToast('No links on screen', 'This terminal shows no web addresses or file paths right now.', 'info');
+  }
+
+  /** The links button (touch-first displays: no hover, no right click): the screen's links, then their menu. */
+  function linksButton(event: MouseEvent) {
+    if (!pty) return;
+    const r = (event.currentTarget as HTMLElement).getBoundingClientRect();
+    showScreenLinks(visibleRows(pty.terminal), { x: r.left, y: r.bottom }, event.currentTarget as HTMLElement);
+  }
+  const touchFirst = isTouchFirst();
 
   function reportContext(update: { cwd?: string; title?: string }) {
     if (destroyed) return;
@@ -1594,6 +1671,12 @@
     event.stopPropagation();
     void openLink(href, linkOrigin(), targetFromModifiers(event));
   }
+  function textPathMenu(event: MouseEvent, match: PathMatch) {
+    event.preventDefault();
+    event.stopPropagation();
+    linkMenu.showPath(menuLinkOf(match), pathMenuContext(), { x: event.clientX, y: event.clientY },
+      event.currentTarget as HTMLElement);
+  }
   function textLinkMenu(event: MouseEvent, href: string) {
     event.preventDefault();
     event.stopPropagation();
@@ -1648,6 +1731,11 @@
   {/if}
   <div class="pty-container" class:behind-text={textShown} class:readonly={!!readonlyState}
     data-readonly={readonlyState} bind:this={containerRef}></div>
+  {#if touchFirst && !isFullscreen}
+    <!-- A touch-first display has no hover and no right click: this is its way to the screen's links and their menu. -->
+    <button type="button" class="pty-links-button" data-testid="pty-links-button" aria-label="Links on this screen"
+      title="Links on this screen" onclick={(e) => { e.stopPropagation(); linksButton(e); }}>⋯</button>
+  {/if}
   {#if textShown && textRows}
     <!-- One terminal row per line; the breaks are text nodes so a selection's text has them. A break
          the terminal made by wrapping is marked, so a copy rejoins the line (block-copy.ts). -->
@@ -1672,6 +1760,7 @@
       draggable="false"
       title="Open {run.path.path}"
       onclick={(e) => openTextPath(e, run.path!)}
+      oncontextmenu={(e) => textPathMenu(e, run.path!)}
     >{run.text}</a>{:else if run.style}<span style={run.style}>{run.text}</span>{:else}{run.text}{/if}{/each}{/each}</pre>
   {/if}
   {#if spawnFailure}
@@ -1689,6 +1778,20 @@
 </div>
 
 <style>
+  .pty-links-button {
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    z-index: 3;
+    min-width: 36px;
+    min-height: 36px;
+    border-radius: 6px;
+    border: 1px solid var(--border-color);
+    background: var(--bg-secondary);
+    color: var(--text-primary);
+    font-size: 18px;
+    line-height: 1;
+  }
   .secret-badge {
     position: absolute;
     top: 2px;

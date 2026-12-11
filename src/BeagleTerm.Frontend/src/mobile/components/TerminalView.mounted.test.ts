@@ -179,4 +179,28 @@ describe('links on the phone terminal', () => {
     await tick();
     expect(host.querySelector('[data-testid="mobile-files-off"]')).not.toBeNull();
   });
+
+  it('the Links button lists the screen’s links, newest first; choosing one shows what the shared model offers', async () => {
+    const host = await render([], { cols: 80, rows: 3, lines: ['see https://example.com/docs', 'at src/app.ts:42', ''] });
+    button(host, 'watch-links').click();
+    await tick();
+    const items = [...host.querySelectorAll('[data-testid="links-sheet-item"]')].map((b) => b.textContent?.trim());
+    expect(items).toEqual(['Filesrc/app.ts:42', 'Linkhttps://example.com/docs']);
+
+    (host.querySelectorAll('[data-testid="links-sheet-item"]')[1] as HTMLButtonElement).click();
+    await tick();
+    expect(host.querySelector('[data-testid="link-sheet"]')).not.toBeNull();
+    const actions = [...host.querySelectorAll('[data-testid="link-sheet"] .action')].map((b) => b.textContent?.trim());
+    expect(actions).toEqual(['Open in browser', 'Copy link']);
+  });
+
+  it('pressing and holding an address opens its sheet instead of the browser’s menu', async () => {
+    const host = await render([], { cols: 80, rows: 2, lines: ['see https://example.com/docs', ''] });
+    const url = host.querySelector('[data-testid="watch-link"]') as HTMLAnchorElement;
+    const held = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+    url.dispatchEvent(held);
+    await tick();
+    expect(held.defaultPrevented).toBe(true);
+    expect(host.querySelector('[data-testid="path-sheet-path"]')?.textContent).toBe('https://example.com/docs');
+  });
 });

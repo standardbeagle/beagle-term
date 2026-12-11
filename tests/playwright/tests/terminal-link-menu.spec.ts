@@ -1,0 +1,215 @@
+/**
+ * The desktop's link menu and "Save to computer" (link-actions.ts, the model the phone's link sheet shares;
+ * files:saveLocal), on the computer's own session server.
+ *
+ *  - Right-clicking a printed file path offers what the terminal can do with it — Open in viewer, Open in editor,
+ *    Save to this computer, Copy path, Insert path at prompt, Reveal in file tree — and right-clicking an address
+ *    offers both places a page opens plus Copy link address.
+ *  - The keyboard reaches the same menu: Shift+F10 in the terminal lists the screen's links, paths among them.
+ *  - Save to this computer writes the file into this computer's Downloads folder and the toast says where.
+ *  - The viewer saves the file it shows; the editor with unsaved edits asks which one to save, and saves that one.
+ *  - Reveal in file tree shows the tree, opened down to the file.
+ *  - A touch-first display (pointer: coarse) gets a visible links button that opens the same menu.
+ */
+
+import { test, expect, type Page } from '@playwright/test';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { closeAllSessions, runCommand, waitForSession } from '../fixtures';
+import { e2eTmpdir } from '../fixtures/temp';
+
+const active = '.desktop-content:not(.hidden) ';
+const menu = (page: Page) => page.locator('[role="menu"]');
+
+/** Viewport pixel of the middle of the first cell of `needle` in the inline terminal showing it, or null. */
+async function cellOf(page: Page, needle: string): Promise<{ x: number; y: number } | null> {
+  return page.evaluate(({ selector, needle }) => {
+    for (const el of [...document.querySelectorAll(selector)].reverse()) {
+      const term = (el as HTMLElement & {
+        __beagleXterm?: {
+          cols: number; rows: number;
+          buffer: { active: { length: number; viewportY: number; getLine(i: number): { translateToString(trim?: boolean): string } | undefined } };
+        };
+      }).__beagleXterm;
+      const screen = el.querySelector('.xterm-screen');
+      if (!term || !screen) continue;
+      const b = term.buffer.active;
+      for (let i = b.length - 1; i >= 0; i--) {
+        const col = b.getLine(i)?.translateToString(true).indexOf(needle) ?? -1;
+        if (col < 0) continue;
+        const row = i - b.viewportY;
+        if (row < 0 || row >= term.rows) return null;
+        const r = screen.getBoundingClientRect();
+        const w = r.width / term.cols, h = r.height / term.rows;
+        return { x: r.left + (col + 0.5) * w, y: r.top + (row + 0.5) * h };
+      }
+    }
+    return null;
+  }, { selector: `${active}.inline-pty .xterm`, needle });
+}
+
+/** Hovers `needle` until xterm takes it for a link, then right-clicks it. */
+async function rightClick(page: Page, needle: string) {
+  await expect.poll(async () => {
+    const at = await cellOf(page, needle);
+    if (!at) return false;
+    await page.mouse.move(at.x + 4, at.y);
+    await page.mouse.move(at.x + 8, at.y);
+    return (await page.locator(`${active}.inline-pty .xterm-cursor-pointer`).count()) > 0;
+  }, { timeout: 10_000, message: `${needle} is not a link` }).toBe(true);
+  const at = (await cellOf(page, needle))!;
+  await page.mouse.click(at.x + 8, at.y, { button: 'right' });
+}
+
+/** The file a "Saved …" toast names (`<name> is in <folder>.`); removed by the caller. */
+async function savedFile(page: Page, title: string): Promise<string> {
+  const toast = page.locator('.toast').filter({ hasText: title }).last();
+  await expect(toast, `no "${title}" toast`).toBeVisible({ timeout: 20_000 });
+  const text = (await toast.locator('.toast-message').innerText()).trim();
+  const m = /^(.*) is in (.*)\.$/.exec(text);
+  expect(m, `toast said: ${text}`).not.toBeNull();
+  await toast.locator('.toast-close').click().catch(() => {});
+  return join(m![2], m![1]);
+}
+
+test.describe('desktop link menu and save to computer', () => {
+  test.setTimeout(180_000);
+
+  test('right click, Shift+F10, Save to computer from the menu, the viewer and the editor, and Reveal', async ({ page }, testInfo) => {
+    const token = randomUUID().slice(0, 8);
+    const dir = mkdtempSync(join(e2eTmpdir(), `beagle-link-menu-${token}-`));
+    const note = join(dir, `note-${token}.md`).replace(/\\/g, '/');
+    writeFileSync(note, `# found-${token}\nsecond line\n`);
+    const script = join(dir, 'links.js');
+    writeFileSync(script, [
+      `process.stdout.write('file ${note}:2 here\\r\\n');`,
+      `process.stdout.write('see https://example.com/menu-${token} now ok-${token}\\r\\n');`,
+      'setInterval(() => {}, 1 << 30);',
+      ''
+    ].join('\n'));
+    const saved: string[] = [];
+
+    await closeAllSessions();
+    await waitForSession(page, '/?auto-session');
+    await runCommand(page, `cd '${dir.replace(/\\/g, '/')}'`);
+    await runCommand(page, `node '${script}'`);
+    await expect(page.locator(`${active}.xterm`).filter({ hasText: `ok-${token}` }).first()).toBeVisible({ timeout: 30_000 });
+
+    try {
+      // ---- right click on a path: what the terminal can do with it ----------------------------------------
+      await rightClick(page, `note-${token}.md`);
+      await expect(menu(page)).toBeVisible();
+      await expect(menu(page).locator('.context-menu-item')).toHaveText([
+        'Open in viewer', 'Open in editor', 'Save to this computer', 'Copy path', 'Insert path at prompt', 'Reveal in file tree'
+      ]);
+      await page.screenshot({ path: testInfo.outputPath('desktop-path-menu.png') });
+      await page.getByTestId('link-menu-save-local').click();
+      const fromMenu = await savedFile(page, 'Saved to this computer');
+      saved.push(fromMenu);
+      expect(readFileSync(fromMenu, 'utf8')).toBe(`# found-${token}\nsecond line\n`);
+
+      // ---- right click on an address: both places, and copy ----------------------------------------------
+      await rightClick(page, `https://example.com/menu-${token}`);
+      await expect(menu(page).locator('.context-menu-item')).toHaveCount(3);
+      await expect(page.getByTestId('link-menu-copy-link')).toHaveText('Copy link address');
+      await page.keyboard.press('Escape');
+      await expect(menu(page)).toHaveCount(0);
+
+      // ---- the keyboard: Shift+F10 lists the screen's links, then the chosen one's menu --------------------
+      await page.locator(`${active}.inline-pty .xterm`).last().click();
+      await page.keyboard.press('Shift+F10');
+      const picks = page.getByTestId('link-menu-pick');
+      await expect(picks.filter({ hasText: `note-${token}.md:2` })).toHaveCount(1);
+      await expect(picks.filter({ hasText: `https://example.com/menu-${token}` })).toHaveCount(1);
+      await picks.filter({ hasText: `note-${token}.md:2` }).click();
+      await page.getByTestId('link-menu-open-viewer').click();
+      const viewer = page.locator(`${active}.overlay-layer.viewer-layer`);
+      await expect(viewer).toContainText(`found-${token}`, { timeout: 15_000 });
+
+      // ---- the viewer saves the file it shows ---------------------------------------------------------------
+      await viewer.getByTestId('viewer-save').click();
+      const fromViewer = await savedFile(page, 'Saved to this computer');
+      saved.push(fromViewer);
+      expect(readFileSync(fromViewer, 'utf8')).toBe(`# found-${token}\nsecond line\n`);
+      await page.keyboard.press('Escape');
+
+      // ---- the editor: with unsaved edits, the menu says which one is saved ----------------------------------
+      await rightClick(page, `note-${token}.md`);
+      await page.getByTestId('link-menu-open-editor').click();
+      const editor = page.locator(`${active}.file-editor`);
+      await expect(editor.locator('.cm-content')).toContainText(`found-${token}`, { timeout: 15_000 });
+      await editor.locator('.cm-content').click();
+      await page.keyboard.press('Control+End');
+      await page.keyboard.type(`edited-${token}`);
+      await editor.getByTestId('editor-save-local').click();
+      await expect(page.getByTestId('editor-save-local-buffer')).toHaveText('Your edits (as on screen, unsaved)');
+      await expect(page.getByTestId('editor-save-local-disk')).toHaveText('The file on disk (without your edits)');
+      await page.screenshot({ path: testInfo.outputPath('desktop-editor-save-local.png') });
+      await page.getByTestId('editor-save-local-buffer').click();
+      const buffer = await savedFile(page, 'Saved your edits to this computer');
+      saved.push(buffer);
+      expect(readFileSync(buffer, 'utf8')).toContain(`edited-${token}`);
+      await editor.getByTestId('editor-save-local').click();
+      await page.getByTestId('editor-save-local-disk').click();
+      const disk = await savedFile(page, 'Saved the file on disk to this computer');
+      saved.push(disk);
+      expect(readFileSync(disk, 'utf8')).toBe(`# found-${token}\nsecond line\n`);
+      // The file on the host was never written.
+      expect(readFileSync(note, 'utf8')).toBe(`# found-${token}\nsecond line\n`);
+      // Close it, unsaved edits and all (the editor asks first).
+      page.once('dialog', (d) => void d.accept());
+      await editor.locator('.close-btn').click();
+      await expect(editor).toHaveCount(0);
+
+      // ---- reveal in file tree --------------------------------------------------------------------------------
+      await rightClick(page, `note-${token}.md`);
+      await page.getByTestId('link-menu-reveal').click();
+      const row = page.locator(`${active}.filetree [data-testid="filetree-row"][data-path$="note-${token}.md"]`);
+      await expect(row).toBeVisible({ timeout: 20_000 });
+      await expect(row).toHaveClass(/revealed/);
+    } finally {
+      for (const f of saved) if (existsSync(f)) rmSync(f, { force: true });
+      await page.keyboard.press('Escape').catch(() => {});
+      await closeAllSessions();
+    }
+  });
+
+  test('a touch-first display gets a visible links button that opens the same menu', async ({ page }) => {
+    // pointer: coarse — a tablet, or a touch screen with no mouse (the media query, not the user agent).
+    await page.addInitScript(() => {
+      const real = window.matchMedia.bind(window);
+      window.matchMedia = (q: string) => (q === '(pointer: coarse)'
+        ? ({ matches: true, media: q, onchange: null, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {}, dispatchEvent: () => false } as MediaQueryList)
+        : real(q));
+    });
+    const token = randomUUID().slice(0, 8);
+    const dir = mkdtempSync(join(e2eTmpdir(), `beagle-link-touch-${token}-`));
+    const note = join(dir, `touch-${token}.txt`).replace(/\\/g, '/');
+    writeFileSync(note, `touch ${token}\n`);
+    const script = join(dir, 'links.js');
+    writeFileSync(script, [
+      `process.stdout.write('file ${note} and https://example.com/touch-${token} ok-${token}\\r\\n');`,
+      'setInterval(() => {}, 1 << 30);',
+      ''
+    ].join('\n'));
+
+    await closeAllSessions();
+    await waitForSession(page, '/?auto-session');
+    await runCommand(page, `node '${script}'`);
+    await expect(page.locator(`${active}.xterm`).filter({ hasText: `ok-${token}` }).first()).toBeVisible({ timeout: 30_000 });
+    try {
+      const button = page.locator(`${active}[data-testid="pty-links-button"]`).last();
+      await expect(button).toBeVisible();
+      await button.click();
+      const picks = page.getByTestId('link-menu-pick');
+      await expect(picks).toHaveCount(2);
+      await picks.filter({ hasText: `touch-${token}.txt` }).click();
+      await expect(page.getByTestId('link-menu-open-viewer')).toBeVisible();
+      await expect(page.getByTestId('link-menu-save-local')).toBeVisible();
+    } finally {
+      await page.keyboard.press('Escape').catch(() => {});
+      await closeAllSessions();
+    }
+  });
+});
