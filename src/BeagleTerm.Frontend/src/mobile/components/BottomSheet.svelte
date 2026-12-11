@@ -14,9 +14,11 @@
     onclose: () => void;
     children: Snippet;
     testid?: string;
+    /** As tall as its content (a few actions), rather than nearly the whole screen. */
+    compact?: boolean;
   }
 
-  let { title, onclose, children, testid = 'mobile-sheet' }: Props = $props();
+  let { title, onclose, children, testid = 'mobile-sheet', compact = false }: Props = $props();
 
   /** How far down the handle must be dragged to close. */
   const CLOSE_PX = 96;
@@ -52,7 +54,7 @@
 
 <!-- svelte-ignore a11y_click_events_have_key_events (Esc and the ✕ close it from a keyboard) -->
 <div class="scrim" role="presentation" onclick={onclose} data-testid="{testid}-scrim"></div>
-<div class="sheet" bind:this={sheet} role="dialog" aria-modal="true" aria-label={title} tabindex="-1" data-testid={testid}>
+<div class="sheet" class:compact bind:this={sheet} role="dialog" aria-modal="true" aria-label={title} tabindex="-1" data-testid={testid}>
   <!-- svelte-ignore a11y_no_static_element_interactions (a touch handle; the ✕ is the accessible close) -->
   <div class="grab" ontouchstart={begin} ontouchmove={move} ontouchend={end} ontouchcancel={end}
     aria-hidden="true" data-testid="{testid}-handle">
@@ -92,6 +94,10 @@
     padding-bottom: env(safe-area-inset-bottom);
     transition: transform 0.18s ease-out;
     outline: none;
+  }
+
+  .sheet.compact {
+    height: auto;
   }
 
   @media (prefers-reduced-motion: reduce) {

@@ -1,39 +1,84 @@
 <script lang="ts">
   /**
-   * A terminal's screen on a phone (DESIGN.md "Mobile UI › Terminal view"): the daemon's rows drawn as DOM, at the
-   * desktop's own cols×rows, fitted to the phone's width. Pinch, or A−/A+, to change the text size (remembered on this
-   * device, `term-zoom.ts`), and pan by scrolling. Nothing here can change the terminal: there is no emulator, no PTY, and no size of the phone's that
-   * reaches the daemon.
+   * A terminal's screen on a phone (DESIGN.md "Mobile UI › Terminal view"): the daemon's rows drawn as DOM, two ways
+   * (`screen-layout.ts`). WRAPPED, the default: the lines the terminal soft-wrapped joined back and wrapped again at
+   * the phone's width, at a readable size. GRID: the desktop's exact cols×rows fitted to the width, which a
+   * full-screen program needs and which the alternate screen always gets. Pinch, or A−/A+, to change the text size
+   * (remembered on this device, `term-zoom.ts`; the wrap/grid choice too, `term-wrap.ts`), and pan by scrolling.
+   * Nothing here can change the terminal: there is no emulator, no PTY, and no size of the phone's that reaches the
+   * daemon.
+   *
+   * Links are the desktop terminal's: web addresses and OSC 8 hyperlinks open in the phone's browser, and a file
+   * path (with its `:line`) is handed to `onpath`.
    *
    * Styles go through the CSSOM (`el.style.cssText`), never a `style="…"` attribute: the web host's CSP
    * (`default-src 'self'`) refuses inline style attributes from markup.
    */
   import { runStyle, type PreviewDefaults } from '$lib/utils/preview-style';
-  import { rowRuns, type ScreenState } from '../screen-model';
+  import type { ScreenState } from '../screen-model';
+  import { layoutScreen, segmentsByRow, type ScreenLink, type Segment } from '../screen-layout';
+  import { loadWrap, saveWrap, wrapsNow, WRAP_DEFAULT_FONT_PX } from '../term-wrap';
   import {
     canGrow,
     canShrink,
+    clampFont,
     createPinch,
     effectiveFontPx,
     fitFontPx,
     loadFont,
     saveFont,
     stepFont,
+    MAX_FONT_PX,
+    MIN_FONT_PX,
     type TermFontSize
   } from '../term-zoom';
 
+  type PathLink = Extract<ScreenLink, { kind: 'path' }>;
+
   interface Props {
     screen: ScreenState;
+    /** A file path on screen was tapped. */
+    onpath?: (link: PathLink) => void;
   }
 
-  let { screen }: Props = $props();
+  let { screen, onpath }: Props = $props();
 
   let width = $state(360);
-  /** The size this device chose (null: fit the width), remembered across views and reloads. */
+  /** The size this device chose (null: fit the width, or the wrap view's default), remembered across views and reloads. */
   let chosen = $state<TermFontSize>(loadFont());
+  /** Whether this device wraps lines (the default) or shows the exact grid. */
+  let wrapChosen = $state(loadWrap());
+  const wrap = $derived(wrapsNow(wrapChosen, screen.alt));
 
-  const fitPx = $derived(fitFontPx(width, screen.cols));
-  const fontPx = $derived(effectiveFontPx(chosen, fitPx));
+  // The wrap view has no "fit": its lines are as wide as the phone at any size, so its zoom is a plain size.
+  const fitPx = $derived(wrap ? 0 : fitFontPx(width, screen.cols));
+  const fontPx = $derived(wrap ? (chosen ?? WRAP_DEFAULT_FONT_PX) : effectiveFontPx(chosen, fitPx));
+
+  const lines = $derived(layoutScreen(screen, { cursor: wrap, trimBottom: wrap }));
+  const byRow = $derived(wrap ? [] : segmentsByRow(lines, screen.rows));
+
+  function toggleWrap(): void {
+    wrapChosen = !wrapChosen;
+    saveWrap(wrapChosen);
+  }
+
+  function smaller(): void {
+    choose(wrap ? clampFont(Math.ceil(fontPx - 0.01) - 1) : stepFont(chosen, fitPx, -1));
+  }
+  function larger(): void {
+    choose(wrap ? clampFont(Math.floor(fontPx + 0.01) + 1) : stepFont(chosen, fitPx, 1));
+  }
+  const mayShrink = $derived(wrap ? fontPx > MIN_FONT_PX + 0.01 : canShrink(chosen));
+  const mayGrow = $derived(wrap ? fontPx < MAX_FONT_PX - 0.01 : canGrow(chosen, fitPx));
+
+  function segCss(seg: Segment): string {
+    return seg.run ? runStyle(seg.run, defaults) : '';
+  }
+
+  function tapPath(e: MouseEvent, link: PathLink): void {
+    e.preventDefault();
+    onpath?.(link);
+  }
 
   function choose(next: TermFontSize): void {
     chosen = next;
@@ -52,7 +97,7 @@
     };
   }
 
-  const gridCss = $derived(`font-size:${fontPx.toFixed(2)}px;width:${screen.cols}ch`);
+  const gridCss = $derived(wrap ? `font-size:${fontPx.toFixed(2)}px` : `font-size:${fontPx.toFixed(2)}px;width:${screen.cols}ch`);
   const cursorCss = $derived(
     `left:${screen.cursor.col}ch;top:calc(${screen.cursor.row} * 1.2em);`
   );
@@ -89,29 +134,47 @@
   }
 </script>
 
+{#snippet piece(seg: Segment)}{#if seg.link?.kind === 'url'}<a class="link" href={seg.link.url} target="_blank" rel="noopener noreferrer"
+  use:css={segCss(seg)} data-testid="watch-link" data-href={seg.link.url}>{seg.text}</a>{:else if seg.link?.kind === 'path'}{@const link = seg.link}<a
+  class="link path" href="#path" role="button" use:css={segCss(seg)} onclick={(e) => tapPath(e, link)} data-testid="watch-path"
+  data-path={link.path} data-line={link.line}>{seg.text}</a>{:else}<span use:css={segCss(seg)} class:cursor-cell={seg.cursor}>{seg.text}</span>{/if}{/snippet}
+
 <div class="watch" bind:clientWidth={width} data-testid="watch-screen" data-cols={screen.cols} data-rows={screen.rows}
-  data-font-px={fontPx.toFixed(1)} data-fit={chosen === null || undefined}>
+  data-font-px={fontPx.toFixed(1)} data-fit={(!wrap && chosen === null) || undefined} data-wrap={wrap}>
   <div class="tools" role="toolbar" aria-label="Text size">
     <span class="geom">{screen.cols}×{screen.rows}{#if screen.alt} · full screen{/if}</span>
     <div class="sizes">
-      <button type="button" class="zoom" disabled={!canShrink(chosen)} onclick={() => choose(stepFont(chosen, fitPx, -1))}
+      <button type="button" class="zoom wrap-toggle" aria-pressed={wrapChosen} disabled={screen.alt} onclick={toggleWrap}
+        aria-label={wrapChosen ? 'Wrapping lines; show the exact grid' : 'Showing the exact grid; wrap lines'}
+        title={screen.alt ? 'A full-screen program is always shown as its grid' : undefined}
+        data-testid="watch-wrap-toggle">{wrapChosen ? 'Wrap' : 'Grid'}</button>
+      <button type="button" class="zoom" disabled={!mayShrink} onclick={smaller}
         aria-label="Smaller text" data-testid="watch-zoom-out">A−</button>
-      <button type="button" class="zoom fit" disabled={chosen === null} onclick={() => choose(null)}
-        aria-label="Fit to width" data-testid="watch-zoom-fit">Fit</button>
-      <button type="button" class="zoom" disabled={!canGrow(chosen, fitPx)} onclick={() => choose(stepFont(chosen, fitPx, 1))}
+      {#if !wrap}
+        <button type="button" class="zoom fit" disabled={chosen === null} onclick={() => choose(null)}
+          aria-label="Fit to width" data-testid="watch-zoom-fit">Fit</button>
+      {/if}
+      <button type="button" class="zoom" disabled={!mayGrow} onclick={larger}
         aria-label="Larger text" data-testid="watch-zoom-in">A+</button>
     </div>
   </div>
-  <div class="pan" use:pinch>
-    <div class="grid" use:css={gridCss} role="img" aria-label="Terminal screen">
-      {#each screen.lines as line, i (i)}
-        {@const runs = rowRuns(screen, i)}
-        <div class="row" data-row={i}>{#if runs}{#each runs as run, j (j)}<span use:css={runStyle(run, defaults)}>{run.t}</span>{/each}{:else}{line}{/if}</div>
-      {/each}
-      {#if screen.cursor.visible && !screen.exited}
-        <span class="cursor" use:css={cursorCss} aria-hidden="true"></span>
-      {/if}
-    </div>
+  <div class="pan" class:wrapping={wrap} use:pinch>
+    {#if wrap}
+      <div class="grid wrapped" use:css={gridCss} role="document" aria-label="Terminal screen">
+        {#each lines as line (line.first)}
+          <div class="line" class:rule={line.rule} data-row={line.first} data-last-row={line.last}>{#each line.segments as seg, j (j)}{@render piece(seg)}{/each}</div>
+        {/each}
+      </div>
+    {:else}
+      <div class="grid" use:css={gridCss} role="document" aria-label="Terminal screen">
+        {#each byRow as segs, i (i)}
+          <div class="row" data-row={i}>{#each segs as seg, j (j)}{@render piece(seg)}{/each}</div>
+        {/each}
+        {#if screen.cursor.visible && !screen.exited}
+          <span class="cursor" use:css={cursorCss} aria-hidden="true"></span>
+        {/if}
+      </div>
+    {/if}
   </div>
 </div>
 
@@ -179,6 +242,46 @@
   .row {
     height: 1.2em;
     overflow: hidden;
+  }
+
+  .pan.wrapping {
+    /* Lines wrap at the phone's width: nothing to pan sideways. */
+    overflow-x: hidden;
+    touch-action: pan-y;
+  }
+
+  .grid.wrapped {
+    width: 100%;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+
+  .line {
+    min-height: 1.2em;
+  }
+
+  /* A rule or a box edge is clipped at the width rather than wrapped into two. */
+  .line.rule {
+    white-space: pre;
+    overflow: hidden;
+  }
+
+  .cursor-cell {
+    outline: 1px solid var(--term-fg, #d4d4d4);
+    background: color-mix(in srgb, var(--term-fg, #d4d4d4) 55%, transparent);
+  }
+
+  .link {
+    color: inherit;
+    text-decoration: underline;
+    text-decoration-color: color-mix(in srgb, currentColor 60%, transparent);
+    text-underline-offset: 2px;
+    -webkit-tap-highlight-color: rgba(255, 255, 255, 0.2);
+  }
+
+  .wrap-toggle[aria-pressed='true'] {
+    background: var(--surface-selected);
   }
 
   .cursor {

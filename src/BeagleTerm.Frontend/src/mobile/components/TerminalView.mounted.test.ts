@@ -14,6 +14,7 @@ import { mount, unmount, tick } from 'svelte';
 import type { RpcOutcome } from '$lib/stores/rpc';
 import type { MobileTransport } from '../transport';
 import { ZOOM_STORAGE_KEY } from '../term-zoom';
+import { WRAP_STORAGE_KEY } from '../term-wrap';
 import TerminalView from './TerminalView.svelte';
 
 function fakeTransport(sent: string[]) {
@@ -48,7 +49,7 @@ afterEach(() => {
   localStorage.clear();
 });
 
-async function render(sent: string[]) {
+async function render(sent: string[], snapshot: Record<string, unknown> = {}) {
   const t = fakeTransport(sent);
   const host = document.createElement('div');
   document.body.appendChild(host);
@@ -57,7 +58,7 @@ async function render(sent: string[]) {
     props: { transport: t.transport, target: { processId: 'p-1', sessionManagerId: null, agent: 'claude' }, name: 'claude', scopes: ['observe', 'respond'], onclose: () => {} }
   }) as Record<string, unknown>;
   await vi.waitFor(() => expect(sent).toContain('screen:watch'));
-  t.emit('screen:event', { watchId: 'w-1', event: { type: 'snapshot', cols: 120, rows: 30, lines: ['hello'], seq: 1 } });
+  t.emit('screen:event', { watchId: 'w-1', event: { type: 'snapshot', cols: 120, rows: 30, lines: ['hello'], seq: 1, ...snapshot } });
   await vi.waitFor(async () => {
     await tick();
     if (!host.querySelector('[data-testid="watch-screen"]')) throw new Error('no screen yet');
@@ -68,7 +69,9 @@ async function render(sent: string[]) {
 const screenOf = (host: HTMLElement) => host.querySelector('[data-testid="watch-screen"]') as HTMLElement;
 const button = (host: HTMLElement, id: string) => host.querySelector(`[data-testid="${id}"]`) as HTMLButtonElement;
 
-describe('the phone terminal’s text size', () => {
+describe('the phone terminal’s text size (the exact grid)', () => {
+  beforeEach(() => localStorage.setItem(WRAP_STORAGE_KEY, 'grid'));
+
   it('A+/A−/Fit change the text size, remember it on this device, and never send the terminal anything', async () => {
     const sent: string[] = [];
     const host = await render(sent);
@@ -103,5 +106,58 @@ describe('the phone terminal’s text size', () => {
     const host = await render([]);
     expect(screenOf(host).getAttribute('data-font-px')).toBe('14.0');
     expect(screenOf(host).hasAttribute('data-fit')).toBe(false);
+  });
+});
+
+describe('the phone terminal wraps lines', () => {
+  const LONG = { cols: 20, rows: 4, lines: ['$ echo aaaaaaaaaaaaa', 'aaaaaaaaaa and more', '$', ''], wrapped: [1],
+    cursor: { row: 2, col: 2, visible: true } };
+
+  it('by default: a soft-wrapped line is one line at the phone’s width, at a readable size, and nothing is sent', async () => {
+    const sent: string[] = [];
+    const host = await render(sent, LONG);
+    expect(screenOf(host).getAttribute('data-wrap')).toBe('true');
+    expect(screenOf(host).getAttribute('data-font-px')).toBe('13.0');
+    const lines = [...host.querySelectorAll('.line')] as HTMLElement[];
+    expect(lines.map((l) => l.textContent)).toEqual(['$ echo aaaaaaaaaaaaaaaaaaaaaaa and more', '$  ']);
+    expect(lines[1].querySelector('.cursor-cell')).not.toBeNull();
+    expect(host.querySelector('[data-testid="watch-zoom-fit"]')).toBeNull();
+    expect(sent).toEqual(['screen:watch']);
+  });
+
+  it('the toggle shows the exact grid, row for row, and is remembered on this device', async () => {
+    const host = await render([], LONG);
+    button(host, 'watch-wrap-toggle').click();
+    await tick();
+    expect(screenOf(host).getAttribute('data-wrap')).toBe('false');
+    expect(host.querySelectorAll('.row')).toHaveLength(4);
+    expect(localStorage.getItem(WRAP_STORAGE_KEY)).toBe('grid');
+  });
+
+  it('a full-screen program (the alternate screen) is always the grid', async () => {
+    const host = await render([], { ...LONG, alt: true });
+    expect(screenOf(host).getAttribute('data-wrap')).toBe('false');
+    expect(button(host, 'watch-wrap-toggle').disabled).toBe(true);
+  });
+});
+
+describe('links on the phone terminal', () => {
+  it('a web address is a link that opens in the browser; a path opens a sheet to copy it or add it to the message', async () => {
+    const host = await render([], { cols: 80, rows: 3, lines: ['see https://example.com/docs', 'at src/app.ts:42', ''] });
+    const url = host.querySelector('[data-testid="watch-link"]') as HTMLAnchorElement;
+    expect(url.getAttribute('href')).toBe('https://example.com/docs');
+    expect(url.target).toBe('_blank');
+    expect(url.rel).toContain('noopener');
+
+    const path = host.querySelector('[data-testid="watch-path"]') as HTMLAnchorElement;
+    expect(path.dataset.path).toBe('src/app.ts');
+    path.click();
+    await tick();
+    expect(host.querySelector('[data-testid="path-sheet-path"]')?.textContent).toBe('src/app.ts:42');
+
+    (host.querySelector('[data-testid="path-sheet-insert"]') as HTMLButtonElement).click();
+    await tick();
+    expect((host.querySelector('[data-testid="terminal-compose"]') as HTMLTextAreaElement).value).toBe('src/app.ts:42');
+    expect(host.querySelector('[data-testid="path-sheet"]')).toBeNull();
   });
 });
