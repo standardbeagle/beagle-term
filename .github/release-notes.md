@@ -1,7 +1,7 @@
 <!-- Release notes template. The release job replaces {{VERSION}} and {{WIN}} (`win`, or `beta-win` for a
      prerelease: the Windows asset names carry the channel), drops the <macos> blocks when the release has no
      macOS archives, and puts this above the generated notes. Keep the platform labels in step with
-     site/guide/src/content/docs/install.md. -->
+     site/src/content/docs/guide/install.md. -->
 ## Install
 
 | Platform | Asset | Status |
@@ -28,4 +28,4 @@ mkdir -p ~/.local/opt && tar xzf BeagleTerm-osx-arm64.tar.gz -C ~/.local/opt
 
 `beaglectl` on its own, any platform: `curl -fsSL https://github.com/standardbeagle/beagle-term-releases/releases/download/v{{VERSION}}/install-beaglectl.sh | BEAGLECTL_VERSION=v{{VERSION}} sh`. `SHA256SUMS` covers every asset.
 
-Full instructions: [Install](https://github.com/standardbeagle/beagle-term/blob/main/site/guide/src/content/docs/install.md).
+Full instructions: [Install](https://github.com/standardbeagle/beagle-term/blob/main/site/src/content/docs/guide/install.md).

@@ -2,7 +2,7 @@
 
 Current, durable reference for BeagleTerm: architecture, API and protocol reference, feature and
 operating guides, user-story catalogs (`stories/`), and the design records (`design/`). The
-developer docs site in `site/devdocs/` renders this folder; the user guide is `site/guide/`.
+documentation site (`site/`, Astro Starlight) renders this folder under https://dev.standardbeagle.com/beagle-term/docs/, except `design/` and this README; the user guide is `site/src/content/docs/guide/`.
 
 A plan that open work cites is committed under `docs/plans/` while the work is open, and removed
 once it lands.

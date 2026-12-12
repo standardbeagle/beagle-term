@@ -1,7 +1,7 @@
 name: Installer smoke
 
 # Installs the Linux and macOS releases on clean GitHub-hosted machines the way the install guide
-# (site/guide/src/content/docs/install.md) tells users to, then proves each one works:
+# (site/src/content/docs/guide/install.md) tells users to, then proves each one works:
 # scripts/installer-smoke.sh starts the app, waits for its local session server, runs a PowerShell
 # command through it with `beaglectl exec`, and runs the standalone beaglectl and its installer.
 # Windows gets the standalone beaglectl check (its installer is the Velopack Setup.exe).

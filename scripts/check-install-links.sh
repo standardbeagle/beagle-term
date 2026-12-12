@@ -22,7 +22,7 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 FILES=(
     README.md
     docs/getting-started/installation.md
-    site/guide/src/content/docs/install.md
+    site/src/content/docs/guide/install.md
     scripts/install-beaglectl.sh
 )
 

@@ -21,11 +21,11 @@ A Windows desktop terminal whose sessions live on a server process, not in the w
 - **Cross-platform bash.** Each command line is tried as bash first (through PsBash) and falls back to PowerShell. `ls -la | Select-Object -First 5` keeps its rich table.
 - **A dock for background work.** Long-running terminals show their activity state, status line, progress, and a live miniature of their screen. `beaglectl op start` runs a command that outlives the GUI.
 - **Coding agents.** `/claude`, `/pilot` (GitHub Copilot), and `/acp` (opencode, gemini, goose) run as daemon-owned chats that survive a reload and show up in the dock when they need input.
-- **Agents use the window, not just text.** An agent in a BeagleTerm terminal asks you questions as option cards, posts "done" and "needs you" to the Inbox and your phone, shows results as tables and charts, and opens dev servers in a browser panel. See [Agents in BeagleTerm](site/guide/src/content/docs/features/agents-in-beagleterm.md).
+- **Agents use the window, not just text.** An agent in a BeagleTerm terminal asks you questions as option cards, posts "done" and "needs you" to the Inbox and your phone, shows results as tables and charts, and opens dev servers in a browser panel. See [Agents in BeagleTerm](site/src/content/docs/guide/features/agents-in-beagleterm.md).
 
 ## Status
 
-- **Client platform:** Windows 11 x64 (installer, self-updating), Linux x64 (release archive), and macOS on Apple silicon or Intel as an unsigned **preview**, not yet tested on a Mac (install it with `curl`; the current beta has no macOS archive). The archives need the .NET 10 runtime and do not update themselves yet. See [Install](site/guide/src/content/docs/install.md).
+- **Client platform:** Windows 11 x64 (installer, self-updating), Linux x64 (release archive), and macOS on Apple silicon or Intel as an unsigned **preview**, not yet tested on a Mac (install it with `curl`; the current beta has no macOS archive). The archives need the .NET 10 runtime and do not update themselves yet. See [Install](site/src/content/docs/guide/install.md).
 - **Remote hosts:** Linux x64 only.
 - **Install:** the current release is the beta [v1.2.0-beta.1](https://github.com/standardbeagle/beagle-term-releases/releases/tag/v1.2.0-beta.1); all releases are on the [releases page](https://github.com/standardbeagle/beagle-term-releases/releases). Windows: [`BeagleTerm-beta-win-Setup.exe`](https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.1/BeagleTerm-beta-win-Setup.exe) or [`BeagleTerm-beta-win-Portable.zip`](https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.1/BeagleTerm-beta-win-Portable.zip). Linux: [`BeagleTerm-linux-x64.tar.gz`](https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.1/BeagleTerm-linux-x64.tar.gz). The [install guide](https://dev.standardbeagle.com/beagle-term/guide/install/) has the steps, the agent plugin and the phone web host. These links name the beta because GitHub's `releases/latest` skips prereleases; they move to `releases/latest/download/` at the first stable release.
 - **beaglectl** on its own: `curl -fsSL https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.1/install-beaglectl.sh | BEAGLECTL_VERSION=v1.2.0-beta.1 sh`, or `go install github.com/standardbeagle/beagle-term/tools/beaglectl@latest`.
@@ -42,16 +42,20 @@ tman run --name frontend --replace --alias frontend
 tman publish-win          # produces publish/win-x64
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for the development workflow and the user guide under [`site/guide/`](site/guide/) for the full guide, including how BeagleTerm compares with other terminals, multiplexers, shells, and agent CLIs.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the development workflow and the [user guide](https://dev.standardbeagle.com/beagle-term/guide/) (source in [`site/src/content/docs/guide/`](site/src/content/docs/guide/)) for the full guide, including how BeagleTerm compares with other terminals, multiplexers, shells, and agent CLIs.
 
-## Documentation sites
+## Documentation site
 
-`site/` holds two sites:
+`site/` is one Astro Starlight site, published to GitHub Pages at https://dev.standardbeagle.com/beagle-term/ by
+`.github/workflows/deploy-docs.yml`:
 
-- `site/guide/` (Astro Starlight): the user guide, published at https://dev.standardbeagle.com/beagle-term/guide/.
-  `cd site/guide && npm install && npm run dev`.
-- `site/devdocs/` (Docusaurus): the developer docs, rendered from `docs/` and deployed to GitHub Pages by
-  `.github/workflows/deploy-docs.yml`. `cd site/devdocs && npm install && npm start`.
+- `/beagle-term/`: the landing page (`site/src/pages/index.astro`; its copy is in `site/src/data/landing.mjs`).
+- `/beagle-term/guide/`: the user guide (`site/src/content/docs/guide/`).
+- `/beagle-term/docs/`: the developer docs, rendered from the repository's `docs/` folder (`docs/design/` stays
+  repo-only).
+
+`cd site && npm install && npm run dev` serves it locally; `npm run build && npm run check:old-urls` builds it,
+fails on a broken internal link, and proves every URL the earlier sites published still answers.
 
 ## Security
 
