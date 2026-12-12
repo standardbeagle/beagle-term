@@ -29,6 +29,15 @@ export interface TransferEntry {
   speedSamples: { time: number; bytes: number }[];
   /** The complete request this transfer was started from, as echoed by the backend. */
   retry?: TransferRetryDescriptor;
+  /** A whole folder (`transfer:downloadTree`): the tray offers "Open folder" once it is complete. */
+  folder?: boolean;
+  /** Files moved so far / in the end, when the backend counts them (folder transfers). */
+  files?: number;
+  /** Where a completed download landed on this computer. */
+  localPath?: string;
+  /** Entries of a downloaded folder that were not written (symlinks on SSH, unrepresentable names, devices). */
+  skipped?: { path: string; reason: string }[];
+  skippedCount?: number;
 }
 
 export interface TransferRetryDescriptor {
@@ -47,12 +56,14 @@ interface TransferStartedPayload {
   fileName?: string;
   operation?: TransferDirection;
   retry?: TransferRetryDescriptor;
+  folder?: boolean;
 }
 
 interface TransferProgressPayload {
   transferId: string;
   bytesTransferred: number;
   totalBytes: number;
+  files?: number;
 }
 
 interface TransferCompletePayload {
@@ -62,6 +73,11 @@ interface TransferCompletePayload {
   bytesTransferred?: number;
   totalSize?: number;
   duration: number;
+  filesTransferred?: number;
+  localPath?: string;
+  folder?: boolean;
+  skipped?: { path: string; reason: string }[];
+  skippedCount?: number;
 }
 
 interface TransferErrorPayload {
@@ -122,6 +138,7 @@ class TransferStore {
           startedAt: Date.now(),
           speedSamples: [],
           retry: payload.retry,
+          ...(payload.folder ? { folder: true } : {}),
         };
         const next = new Map(this.transfers);
         next.set(payload.transferId, entry);
@@ -144,6 +161,7 @@ class TransferStore {
           bytesTransferred: payload.bytesTransferred,
           totalBytes: payload.totalBytes,
           speedSamples: samples,
+          ...(typeof payload.files === 'number' ? { files: payload.files } : {}),
         };
         const next = new Map(this.transfers);
         next.set(payload.transferId, updated);
@@ -161,6 +179,10 @@ class TransferStore {
           bytesTransferred:
             payload.bytesTransferred ?? payload.totalSize ?? existing.bytesTransferred,
           completedAt: Date.now(),
+          ...(typeof payload.filesTransferred === 'number' ? { files: payload.filesTransferred } : {}),
+          ...(payload.localPath ? { localPath: payload.localPath } : {}),
+          ...(payload.folder ? { folder: true } : {}),
+          ...(payload.skipped ? { skipped: payload.skipped, skippedCount: payload.skippedCount ?? payload.skipped.length } : {}),
         };
         const next = new Map(this.transfers);
         next.set(payload.transferId, updated);
@@ -323,6 +345,15 @@ class TransferStore {
       this.transfers = next;
     }
     this._waiters.get(transferId)?.({ ok: false, transferId, error: 'Cancelled' });
+  }
+
+  /**
+   * Opens a completed folder download in the system file manager. The backend is told the transfer,
+   * never a path: it opens only folders it downloaded itself.
+   */
+  async openFolder(transferId: string): Promise<{ ok: true } | { ok: false; error: string }> {
+    const reply = await tryRequest('transfer:openFolder', { transferId });
+    return reply.ok ? { ok: true } : { ok: false, error: reply.error.message };
   }
 
   /** Removes a finished (complete, failed or cancelled) transfer from view. Active ones stay. */

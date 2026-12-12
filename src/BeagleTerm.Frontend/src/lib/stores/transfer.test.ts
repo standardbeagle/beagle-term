@@ -45,6 +45,21 @@ describe('transferStore wire contract', () => {
     expect(transferStore.get('t1')?.bytesTransferred).toBe(4096);
   });
 
+  it('a folder download records its file count, landing folder and what was not copied', () => {
+    emit('transfer:started', { transferId: 'tf', fileName: 'proj', filename: 'proj', operation: 'download', direction: 'download', totalBytes: null, folder: true });
+    emit('transfer:progress', { transferId: 'tf', bytesTransferred: 10, totalBytes: 40, files: 2 });
+    expect(transferStore.get('tf')).toMatchObject({ folder: true, files: 2, filename: 'proj', direction: 'download' });
+
+    emit('transfer:complete', {
+      transferId: 'tf', filesTransferred: 5, bytesTransferred: 40, duration: 3, localPath: 'C:\\Users\\me\\Downloads\\proj (2)',
+      folder: true, skipped: [{ path: 'bin/link', reason: 'symlink' }], skippedCount: 1
+    });
+    expect(transferStore.get('tf')).toMatchObject({
+      status: 'complete', files: 5, localPath: 'C:\\Users\\me\\Downloads\\proj (2)', skippedCount: 1,
+      skipped: [{ path: 'bin/link', reason: 'symlink' }]
+    });
+  });
+
   it('Cancel ends an active transfer here at once, and settles a run() waiting on it', async () => {
     const pending = transferStore.run('transfer:download', { path: '/x' });
     const req = sent.find((s) => s.type === 'transfer:download')!;
