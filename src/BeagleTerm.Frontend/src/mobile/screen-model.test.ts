@@ -25,6 +25,16 @@ describe('applyWatchEvent', () => {
     expect(s.exited).toBe(false);
   });
 
+  it('carries the program’s input modes: from the snapshot, kept by a delta that does not name them', () => {
+    let s = applyWatchEvent(null, snap(['x'], { alt: true, input: { mouse: 'any', encoding: 'sgr', appCursor: false } }));
+    expect(s!.input).toEqual({ mouse: 'any', encoding: 'sgr', appCursor: false });
+    s = applyWatchEvent(s, { type: 'delta', seq: 2, changes: [{ row: 0, text: 'y' }] });
+    expect(s!.input?.mouse).toBe('any');
+    s = applyWatchEvent(s, { type: 'delta', seq: 3, changes: [], input: { mouse: 'none', encoding: 'default', appCursor: true } });
+    expect(s!.input).toEqual({ mouse: 'none', encoding: 'default', appCursor: true });
+    expect(applyWatchEvent(null, snap(['x']))!.input).toBeNull();
+  });
+
   it('a delta patches only the rows it names, and the cursor when it moved', () => {
     let s = applyWatchEvent(null, snap(['one', 'two', 'three']));
     s = applyWatchEvent(s, {

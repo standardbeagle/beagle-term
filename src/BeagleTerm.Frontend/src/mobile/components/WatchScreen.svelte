@@ -15,6 +15,8 @@
    * (`default-src 'self'`) refuses inline style attributes from markup.
    */
   import { runStyle, type PreviewDefaults } from '$lib/utils/preview-style';
+  import { attachTouchScroll, type WheelDirection, type Point } from '$lib/utils/touch-scroll';
+  import { cellAt, dragAction, notchBytes } from '../drag-scroll';
   import type { ScreenState } from '../screen-model';
   import { layoutScreen, pathLabel, segmentsByRow, type ScreenLink, type Segment } from '../screen-layout';
   import { loadWrap, saveWrap, wrapsNow, WRAP_DEFAULT_FONT_PX } from '../term-wrap';
@@ -41,9 +43,14 @@
     onpath?: (link: PathLink) => void;
     /** A link was pressed and held (its menu), or the Links button was pressed (`links`: the screen's, newest first). */
     onlinks?: (links: ScreenLink[], link?: ScreenLink) => void;
+    /**
+     * A drag's notch, as the bytes the program asked for (`drag-scroll.ts`): wheel reports, or arrows on the
+     * alternate screen. Absent where the phone may not type — then a drag only pans.
+     */
+    onscroll?: (bytes: string) => void;
   }
 
-  let { screen, onpath, onlinks }: Props = $props();
+  let { screen, onpath, onlinks, onscroll }: Props = $props();
 
   let width = $state(360);
   /** The size this device chose (null: fit the width, or the wrap view's default), remembered across views and reloads. */
@@ -127,6 +134,37 @@
     `left:${screen.cursor.col}ch;top:calc(${screen.cursor.row} * 1.2em);`
   );
 
+  // ---- drag to scroll the program ------------------------------------------------------------------
+  const drag = $derived(onscroll ? dragAction(screen.input, screen.alt) : 'none');
+
+  /**
+   * A one-finger vertical drag scrolls the PROGRAM when it draws its own scrolling (`touch-scroll.ts`): a
+   * full-screen Claude Code, a pager. A view zoomed past the screen's height pans first and notches at its edge;
+   * a sideways drag, a tap, a hold and a pinch are left alone.
+   */
+  function dragScroll(node: HTMLElement) {
+    const canPan = (direction: WheelDirection) =>
+      direction === 'up' ? node.scrollTop > 0 : node.scrollTop + node.clientHeight < node.scrollHeight - 1;
+    return {
+      destroy: attachTouchScroll(node, {
+        claim: (direction) => drag !== 'none' && !canPan(direction),
+        notch: (direction, at) => {
+          const bytes = notchBytes(direction, cellUnder(node, at), screen.input, screen.alt);
+          if (bytes) onscroll?.(bytes);
+        }
+      })
+    };
+  }
+
+  /** The 1-based cell under a finger: from the grid's box, or (wrapped lines) the row of the line it is on. */
+  function cellUnder(node: HTMLElement, at: Point): { col: number; row: number } {
+    const grid = node.querySelector('.grid') as HTMLElement | null;
+    if (!wrap && grid) return cellAt(at, grid.getBoundingClientRect(), screen.cols, screen.rows);
+    const hit = document.elementFromPoint(at.x, at.y)?.closest('[data-row]') as HTMLElement | null;
+    const row = Number(hit?.dataset.row);
+    return { col: 1, row: Number.isFinite(row) ? Math.min(screen.rows, row + 1) : Math.ceil(screen.rows / 2) };
+  }
+
   // ---- pinch zoom ----------------------------------------------------------------------------------
   /**
    * Two fingers change the font size (`createPinch`); one finger scrolls natively. `touch-action: pan-x pan-y` on
@@ -165,7 +203,8 @@
   data-path={link.path} data-line={link.line}>{seg.text}</a>{:else}<span use:css={segCss(seg)} class:cursor-cell={seg.cursor}>{seg.text}</span>{/if}{/snippet}
 
 <div class="watch" bind:clientWidth={width} data-testid="watch-screen" data-cols={screen.cols} data-rows={screen.rows}
-  data-font-px={fontPx.toFixed(1)} data-fit={(!wrap && chosen === null) || undefined} data-wrap={wrap}>
+  data-font-px={fontPx.toFixed(1)} data-fit={(!wrap && chosen === null) || undefined} data-wrap={wrap}
+  data-drag={drag}>
   <div class="tools" role="toolbar" aria-label="Text size">
     <span class="geom">{screen.cols}×{screen.rows}{#if screen.alt} · full screen{/if}</span>
     <div class="sizes">
@@ -187,7 +226,7 @@
         aria-label="Larger text" data-testid="watch-zoom-in">A+</button>
     </div>
   </div>
-  <div class="pan" class:wrapping={wrap} use:pinch>
+  <div class="pan" class:wrapping={wrap} use:pinch use:dragScroll>
     {#if wrap}
       <div class="grid wrapped" use:css={gridCss} role="document" aria-label="Terminal screen">
         {#each lines as line (line.first)}
