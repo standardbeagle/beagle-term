@@ -98,6 +98,9 @@ async function windowNames(page: Page, project: string): Promise<void> {
   await expect(card).toContainText(/on task \d+[sm]/);
 
   await openLens(page, 'sessions');
+  // A desktop's terminals are listed under it once it is expanded (its chevron, on mousedown).
+  const closed = desktopSidebar(page).locator('.chev[title="Show what runs here"]');
+  for (let i = await closed.count(); i > 0; i--) await closed.first().dispatchEvent('mousedown');
   const row = desktopSidebar(page).locator('[data-testid="process-row"], li').filter({ hasText: TOPIC });
   await expect(row.first(), 'the Sessions rail never named the terminal').toBeVisible({ timeout: 30_000 });
 }
