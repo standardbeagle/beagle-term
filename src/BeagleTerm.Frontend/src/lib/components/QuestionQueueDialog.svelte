@@ -490,7 +490,7 @@
     font-size: 1.05em;
   }
   .tick {
-    color: var(--accent-green, var(--st-ready, #5c5));
+    color: var(--intent-success, var(--accent-green));
   }
   .qq-question {
     animation: qq-in 140ms ease-out;

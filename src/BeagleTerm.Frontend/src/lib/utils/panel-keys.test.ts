@@ -25,7 +25,7 @@ describe('matchPanelKey', () => {
 
   it('S skips a question; Alt+S skips from an answer box too, by code', () => {
     expect(matchPanelKey(k('s'), Q)).toEqual({ type: 'skip' });
-    expect(matchPanelKey(k('S'), Q)).toBeNull(); // Shift+S is not S
+    expect(matchPanelKey(k('S', { shiftKey: true }), Q)).toBeNull(); // Shift+S is not S
     expect(matchPanelKey(k('s'), { ...Q, inText: true })).toBeNull();
     expect(matchPanelKey(k('ß', { altKey: true, code: 'KeyS' }), { ...Q, inText: true })).toEqual({ type: 'skip' });
     expect(matchPanelKey(k('s'), U)).toBeNull();
