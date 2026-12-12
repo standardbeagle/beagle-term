@@ -257,3 +257,78 @@ func TestFleetMCP_ToolsAreListed_AndNeverTakeAHost(t *testing.T) {
 		}
 	}
 }
+
+// The window the lease table lives with can drop out for a moment (its computer slept, the relay to this
+// host reconnected). A queued lease used to fail outright on the first such answer and leave its place to
+// expire; it now waits through it, and the queue position it had is kept.
+func TestFleetLease_Queued_WaitsThroughAWindowBlip(t *testing.T) {
+	f := &fakeFleet{replies: map[string][]string{
+		"fleet.lease": {lease("l5", "queued", "", 1)},
+		"fleet.renew": {"!no-window", "!timeout", lease("l5", "held", "basebox-win", 0)},
+	}}
+	cli, _, errOut := newFleetCLI(f)
+	var slept []time.Duration
+	cli.sleep = func(d time.Duration) { slept = append(slept, d) }
+	if code := cli.run([]string{"lease", "e2e-windows", "--", "true"}); code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	if len(f.callsOf("fleet.renew")) != 3 || len(slept) != 2 || slept[1] <= slept[0] {
+		t.Fatalf("renews %d, pauses %v", len(f.callsOf("fleet.renew")), slept)
+	}
+	if !strings.Contains(errOut.String(), "trying again until") {
+		t.Fatalf("the wait through the blip was not said: %s", errOut)
+	}
+	if rel := f.callsOf("fleet.release"); len(rel) != 1 || rel[0]["leaseId"] != "l5" {
+		t.Fatalf("release %v", rel)
+	}
+}
+
+// A blip that outlasts --wait is still a failure: the wait is bounded by --wait, not extended by it.
+func TestFleetLease_WindowGoneForTheWholeWait_Fails(t *testing.T) {
+	f := &fakeFleet{replies: map[string][]string{
+		"fleet.lease": {lease("l6", "queued", "", 1)},
+		"fleet.renew": {"!no-window"},
+	}}
+	cli, _, errOut := newFleetCLI(f)
+	now := time.UnixMilli(1764400000000)
+	cli.now = func() time.Time { return now }
+	cli.sleep = func(d time.Duration) { now = now.Add(d) }
+	if code := cli.run([]string{"lease", "e2e-windows", "--wait", "1m"}); code == 0 {
+		t.Fatalf("a window gone for the whole wait reported success: %s", errOut)
+	}
+}
+
+// A refusal that is about the lease itself is not retried.
+func TestFleetLease_ARealRefusalWhileWaiting_IsNotRetried(t *testing.T) {
+	f := &fakeFleet{replies: map[string][]string{
+		"fleet.lease": {lease("l7", "queued", "", 1)},
+		"fleet.renew": {"!not-yours"},
+	}}
+	cli, _, errOut := newFleetCLI(f)
+	cli.sleep = func(time.Duration) { t.Fatal("slept on a real refusal") }
+	if code := cli.run([]string{"lease", "e2e-windows"}); code != 1 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	if n := len(f.callsOf("fleet.renew")); n != 1 {
+		t.Fatalf("renewed %d times", n)
+	}
+}
+
+// The release at the end asks again when the window blips, so the machine is not held for the TTL.
+func TestFleetLease_ReleaseAsksAgainThroughABlip(t *testing.T) {
+	f := &fakeFleet{replies: map[string][]string{
+		"fleet.lease":   {lease("l8", "held", "basebox-win", 0)},
+		"fleet.release": {"!window-gone", `{}`},
+	}}
+	cli, _, errOut := newFleetCLI(f)
+	cli.sleep = func(time.Duration) {}
+	if code := cli.run([]string{"lease", "e2e-windows", "--", "true"}); code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	if n := len(f.callsOf("fleet.release")); n != 2 {
+		t.Fatalf("released %d times: %s", n, errOut)
+	}
+	if strings.Contains(errOut.String(), "expires on its own") {
+		t.Fatalf("gave up on the release: %s", errOut)
+	}
+}
