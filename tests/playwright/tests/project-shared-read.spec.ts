@@ -1,0 +1,168 @@
+/**
+ * A project's messages are read in ONE place, the daemon's post record (docs/design/shared-attention.md), and every
+ * project-level view follows it: the Projects lens's notice count, the mini project view's ✉ badge (which used to be
+ * the project summary's polled snapshot of the count) and the phone's project sheet (whose Messages used to list only
+ * what needs the user and what is done, so a project's notices were not there at all, read or unread).
+ *
+ * Two desktop windows (separate browser contexts: two pages with their own stores, as a second window is) and a phone
+ * (an iPhone 13 viewport on the mobile shell). A pwsh tile in a fresh git checkout posts two notices to its project.
+ *
+ *   1. Window A reads the first (opens it from the project's queue): window B's counts and the phone's row turn read.
+ *   2. The phone looks at the project's Messages: the second is read there, and both windows' counts clear.
+ *
+ * Nothing reloads. "Within" is CLEARS_WITHIN: the daemon broadcasts the read at once, so anything slower is a view
+ * waiting for a poll.
+ */
+
+import { test, expect, devices, type Page, type Browser, type Locator } from '@playwright/test';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { closeAllSessions, textarea, isWindows, desktopSidebar, runCommand } from '../fixtures';
+import { e2eTmpdir } from '../fixtures/temp';
+
+const active = '.desktop-content:not(.hidden)';
+const cliDir = resolve(__dirname, '../../../tools/beaglectl');
+const psQuote = (s: string) => `'${s.replace(/'/g, "''")}'`;
+const processTabs = (page: Page) => page.locator('.children[data-active] [data-testid="process-row"]');
+/** A read leaves every other client's count within this (the broadcast is immediate; the slack is rendering). */
+const CLEARS_WITHIN = 3_000;
+
+const iphone: Record<string, unknown> = { ...devices['iPhone 13'] };
+delete iphone.defaultBrowserType;
+
+async function openPhone(browser: Browser, baseURL: string | undefined): Promise<Page> {
+  const context = await browser.newContext({ ...iphone, baseURL });
+  const phone = await context.newPage();
+  await phone.goto('/m/');
+  await expect(phone.getByTestId('mobile-app')).toBeVisible({ timeout: 30_000 });
+  await expect(phone.getByTestId('mobile-link')).toHaveAttribute('data-link', 'connected', { timeout: 30_000 });
+  return phone;
+}
+
+/** The active desktop's terminals as text (xterm draws to a canvas). */
+const screens = (page: Page) => page.evaluate((selector) => [...document.querySelectorAll(selector)].map((el) => {
+  const term = (el as HTMLElement & { __beagleXterm?: { buffer: { active: { length: number;
+    getLine(i: number): { translateToString(trim?: boolean): string } | undefined } } } }).__beagleXterm;
+  if (!term) return '';
+  const b = term.buffer.active;
+  return Array.from({ length: b.length }, (_, i) => b.getLine(i)?.translateToString(true) ?? '').join('\n');
+}).join('\n'), `${active} .inline-pty .xterm`);
+
+async function projectsLens(page: Page): Promise<void> {
+  const tab = desktopSidebar(page).locator('[data-testid="rail-lenses"] [data-lens="projects"]');
+  await expect(tab).toBeVisible({ timeout: 15_000 });
+  if ((await tab.getAttribute('aria-selected')) !== 'true') await tab.click();
+  await expect(tab).toHaveAttribute('aria-selected', 'true');
+}
+
+/** The project's row in the Projects lens, and its unread count (absent at zero). */
+const projectRow = (p: Page, name: string) => p.locator('[data-testid="projects-lens"] [data-kind="project"]').filter({ hasText: name }).first();
+const railCount = (p: Page, name: string) => projectRow(p, name).getByTestId('project-notice-count');
+/** The mini project view's line and its ✉ badge (absent at zero). */
+const dockBadge = (p: Page, name: string) =>
+  p.locator('[data-testid="dock-project-line"]').filter({ hasText: name }).first().locator('[data-badge="notices"]');
+
+test.describe('project messages read once', () => {
+  test.setTimeout(300_000);
+
+  test('a project notice read in one window or on the phone is read in every project view', async ({ page, browser, baseURL }, testInfo) => {
+    const token = randomUUID().slice(0, 8);
+    const dir = mkdtempSync(join(e2eTmpdir(), `beagle-project-read-${token}-`));
+    const bc = join(dir, isWindows ? 'beaglectl.exe' : 'beaglectl');
+    execFileSync('go', ['build', '-o', bc, '.'], { cwd: cliDir, timeout: 180_000, stdio: 'pipe' });
+    // A project of its own: a git checkout the session server records once a terminal runs in it.
+    const repo = mkdtempSync(join(e2eTmpdir(), `bt-proj-${token}-`));
+    execFileSync('git', ['init', '-q', repo]);
+    const projectName = repo.split(/[\\/]/).pop()!;
+    const first = `First news ${token}`;
+    const second = `Second news ${token}`;
+
+    await closeAllSessions();
+    await page.goto('/?auto-session');
+    await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
+
+    // ---- the poster: a tile in the project, posting two notices to it with its own identity -------
+    // The cd sets the session's folder, so the tile starts in the project (pwsh's Set-Location would not move the
+    // process's own working directory, which is what the session server reads).
+    await runCommand(page, `cd ${psQuote(repo.replace(/\\/g, '/'))}`);
+    const script = [
+      `& ${psQuote(bc)} notice post --title ${psQuote(first)} --body 'one'`,
+      `& ${psQuote(bc)} notice post --title ${psQuote(second)} --body 'two'`,
+      `Write-Output 'posted-${token}'`
+    ].join('; ');
+    const before = await processTabs(page).count();
+    await textarea(page).fill(`/tile pwsh -NoLogo -NoProfile -NoExit -EncodedCommand ${Buffer.from(script, 'utf16le').toString('base64')}`);
+    await textarea(page).press('Enter');
+    await expect.poll(() => processTabs(page).count(), { timeout: 30_000 }).toBeGreaterThan(before);
+    await expect.poll(() => screens(page), { timeout: 60_000, message: 'the tile never posted' }).toContain(`posted-${token}`);
+
+    const windowB = await (await browser.newContext({ baseURL })).newPage();
+    await windowB.goto('/');
+    await expect(windowB.locator(`${active} .command-input textarea`)).toBeAttached({ timeout: 30_000 });
+    const phone = await openPhone(browser, baseURL);
+    const shoot = async (p: Page, name: string) => {
+      const path = testInfo.outputPath(`${name}.png`);
+      await p.screenshot({ path, fullPage: true }).catch(() => {});
+      await testInfo.attach(name, { path, contentType: 'image/png' }).catch(() => {});
+    };
+
+    try {
+      // ---- every view starts at two unread --------------------------------------------------------
+      for (const w of [page, windowB]) {
+        await projectsLens(w);
+        await expect(railCount(w, projectName), 'the project row never counted its notices').toHaveText('2', { timeout: 45_000 });
+        await expect(dockBadge(w, projectName), 'the mini view never counted its notices').toHaveText('✉2', { timeout: 45_000 });
+      }
+
+      await phone.getByTestId('mobile-refresh').tap();
+      await phone.getByTestId('mobile-tab-terminals').tap();
+      await phone.getByTestId('mobile-terminals-by-project').tap();
+      const group = phone.getByTestId('mobile-project').filter({ hasText: projectName }).first();
+      await expect(group, 'the project never reached the phone').toBeVisible({ timeout: 45_000 });
+      await group.getByTestId('mobile-project-open').tap();
+      const sheet = phone.getByTestId('mobile-project-screen');
+      await expect(sheet).toBeVisible();
+      // The Messages panel is mounted beside the Terminals tab the sheet opens on: its rows are there, not yet looked at.
+      const phoneRow = (title: string) => sheet.locator('[data-panel="messages"] [data-testid="mobile-row"]').filter({ hasText: title });
+      await expect(phoneRow(first)).toHaveAttribute('data-unread', 'true', { timeout: 15_000 });
+      await expect(phoneRow(second)).toHaveAttribute('data-unread', 'true');
+      await expect(phoneRow(first)).toHaveAttribute('data-section', 'notice');
+
+      // ---- 1. window A reads the first, from the project's queue -----------------------------------
+      await railCount(page, projectName).click();
+      const queue = page.getByTestId('project-notices');
+      await expect(queue).toBeVisible({ timeout: 10_000 });
+      await queue.getByTestId('project-notice').filter({ hasText: first }).getByTestId('notice-row').click();
+      await expect(railCount(page, projectName)).toHaveText('1', { timeout: CLEARS_WITHIN });
+      await expect(dockBadge(page, projectName)).toHaveText('✉1', { timeout: CLEARS_WITHIN });
+      await expect(railCount(windowB, projectName), 'window B kept the read notice unread').toHaveText('1', { timeout: CLEARS_WITHIN });
+      await expect(dockBadge(windowB, projectName), 'window B’s mini view waited for a poll').toHaveText('✉1', { timeout: CLEARS_WITHIN });
+      await expect(phoneRow(first), 'the phone kept the read notice unread').not.toHaveAttribute('data-unread', /.*/, { timeout: CLEARS_WITHIN });
+      await expect(phoneRow(second)).toHaveAttribute('data-unread', 'true');
+      await shoot(windowB, 'window-b-after-desktop-read');
+
+      // ---- 2. the phone looks at the project's Messages: the second is read everywhere ----------------
+      await sheet.locator('[data-testid="mobile-project-tabs-tab"][data-tab="messages"]').tap();
+      await expect(phoneRow(second)).not.toHaveAttribute('data-unread', /.*/, { timeout: CLEARS_WITHIN });
+      await shoot(phone, 'phone-messages-read');
+      for (const w of [page, windowB]) {
+        await expect(railCount(w, projectName), 'a window kept the phone’s read notice unread').toHaveCount(0, { timeout: CLEARS_WITHIN });
+        await expect(dockBadge(w, projectName), 'a window’s mini view kept the phone’s read notice unread').toHaveCount(0, { timeout: CLEARS_WITHIN });
+      }
+      // Both notices are still listed (read, not gone) on the phone and in the queue.
+      await expect(phoneRow(first)).toBeVisible();
+      await expect(queue.getByTestId('project-notice').filter({ hasText: second })).not.toHaveClass(/unread/);
+    } catch (error) {
+      await shoot(page, 'window-a-failure');
+      await shoot(windowB, 'window-b-failure');
+      await shoot(phone, 'phone-failure');
+      throw error;
+    } finally {
+      await phone.context().close();
+      await windowB.context().close();
+      await closeAllSessions();
+    }
+  });
+});

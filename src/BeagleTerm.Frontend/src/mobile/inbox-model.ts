@@ -94,7 +94,12 @@ export interface InboxHost {
   reason: string | null;
 }
 
-export type InboxSection = 'needs' | 'done' | 'working' | 'idle';
+/**
+ * `notice` is a project's own message that only informs — a status update, a direct answer, a call to act already
+ * read — listed only on that project's sheet (Messages), never in the inbox's sections: the inbox is what waits on
+ * the user or finished, and the project queue is everything the project's agents posted, read or not.
+ */
+export type InboxSection = 'needs' | 'done' | 'working' | 'idle' | 'notice';
 
 /** The session server's consent questions (`UserConsent`): `beagle-consent-<n>` surfaces it posts on a held terminal. */
 export const CONSENT_PREFIX = 'beagle-consent-';
@@ -191,6 +196,37 @@ export function postIsDone(p: Post): boolean {
   if (p.dismissedAt !== null) return false;
   if (p.state === 'answered' || p.answer) return true;
   return p.kind === 'action' && (p.pressed !== null || p.resolved !== null);
+}
+
+/**
+ * A post in its project's queue that is neither waiting on the user nor done: what the desktop's project queue
+ * (`notices.forProject`) lists beside the questions. Read or unread is the daemon's `readAt`, nothing here.
+ */
+export function postIsNotice(p: Post): boolean {
+  return p.dismissedAt === null && !postNeedsYou(p) && !postIsDone(p) && !asks(p);
+}
+
+/**
+ * One project's messages on one host (the project sheet's Messages): what needs the user first, then the project's
+ * notices newest first, then what is done. `inbox` is the built inbox (its rows are reused, so a row that needs the
+ * user keeps its answer controls); `posts` is every post the page holds, for the notices the inbox does not list.
+ */
+export function projectMessageRows(inbox: Pick<MobileInbox, 'needs' | 'done'>, posts: readonly Post[], projectKey: string, hostKey: string): InboxRow[] {
+  const mine = (r: InboxRow): boolean => {
+    if (r.kind === 'post') return r.post.projectKey === projectKey && r.post.hostKey === hostKey;
+    if (r.kind === 'consent') return false;
+    return r.activity.project?.key === projectKey && r.activity.hostKey === hostKey;
+  };
+  const notices: InboxRow[] = posts
+    .filter((p) => p.projectKey === projectKey && p.hostKey === hostKey && postIsNotice(p))
+    .map((p) => ({ kind: 'post' as const, key: `post:${p.id}`, section: 'notice' as const, at: time(p.updatedAt), post: p }))
+    .sort((x, y) => y.at - x.at || (x.key < y.key ? -1 : 1));
+  return [...inbox.needs.filter(mine), ...notices, ...inbox.done.filter(mine)];
+}
+
+/** The unread notices among a project's message rows: what looking at its Messages reads (`post:read`). */
+export function unreadNotices(rows: readonly InboxRow[]): Post[] {
+  return rows.flatMap((r) => (r.kind === 'post' && r.section === 'notice' && r.post.readAt === null ? [r.post] : []));
 }
 
 /** When a post entered the section it is in. */

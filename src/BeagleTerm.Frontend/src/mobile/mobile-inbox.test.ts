@@ -734,6 +734,36 @@ describe('answering from the inbox card', () => {
     store.stop();
   });
 
+  it('a project’s Messages lists its notices, and looking reads them on their host; post:changed turns them read', async () => {
+    const news = (id: string, over: Record<string, unknown> = {}) => ({
+      id, projectKey: 'repo:/w/demo', projectName: 'demo', kind: 'update', title: `News ${id}`, state: 'open', readAt: null,
+      createdAt: new Date(NOW - 30_000).toISOString(), updatedAt: new Date(NOW - 30_000).toISOString(), from: { processId: 'p-claude' }, ...over
+    });
+    const t = fakeTransport({
+      'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [news('s1'), news('s2', { readAt: new Date(NOW).toISOString() })] }),
+      'post:read': () => ok({ ids: ['s1'] })
+    });
+    const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
+    store.start();
+    await settle();
+    await settle();
+    const rows = store.rowsForProject('repo:/w/demo', 'local');
+    expect(rows.map((r) => `${r.section}:${r.key}`).sort()).toEqual(['notice:post:s1', 'notice:post:s2']);
+    // The phone's inbox is unchanged: informing notices are the project sheet's, not Needs you / Done.
+    expect([...store.inbox.needs, ...store.inbox.done]).toEqual([]);
+
+    const unread = rows.flatMap((r) => (r.kind === 'post' && r.post.readAt === null ? [r.post] : []));
+    expect(await store.readNotices(unread)).toBeNull();
+    expect(t.sent.filter((s) => s.method === 'post:read').map((s) => s.payload)).toEqual([{ sessionManagerId: 'sm-1', ids: ['s1'] }]);
+    // Nothing is marked by the page: the daemon's frame is what turns it read.
+    const readAtOf = (key: string) => store.rowsForProject('repo:/w/demo', 'local').flatMap((r) => (r.kind === 'post' && r.key === key ? [r.post.readAt] : []))[0];
+    expect(readAtOf('post:s1')).toBeNull();
+    t.emit('post:changed', { sessionManagerId: 'sm-1', post: news('s1', { readAt: new Date(NOW).toISOString(), updatedAt: new Date(NOW).toISOString() }) });
+    const now = store.rowsForProject('repo:/w/demo', 'local');
+    expect(now.every((r) => r.kind === 'post' && r.post.readAt !== null)).toBe(true);
+    store.stop();
+  });
+
   describe('project summary', () => {
     it('asks the project’s host for that project, through the web host (no routing id), and reads it', async () => {
       const { fixtureReply } = await import('$lib/components/project/project-fixtures');
