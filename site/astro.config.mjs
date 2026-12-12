@@ -133,6 +133,8 @@ export default defineConfig({
             { label: 'Overview', link: '/compare/' },
             'compare/tmux-zellij',
             'compare/warp',
+            'compare/herdr',
+            'compare/rex',
             'compare/agent-clis',
             'compare/terminals',
             'compare/multiplexers',
