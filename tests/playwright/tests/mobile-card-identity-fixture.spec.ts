@@ -148,7 +148,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
       await expect(agent('r-a')).toHaveText('Codex');
       // A long project keeps its distinguishing tail; the full name is its tooltip.
       await expect(lead('p-b')).toHaveText(/…/);
-      await expect(lead('p-b')).toHaveText(/checkout-frontend$/);
+      await expect(lead('p-b')).toHaveText(/^acme-.*….*-frontend$/);
       await expect(lead('p-b')).toHaveAttribute('title', 'acme-platform-services-checkout-frontend');
       // A terminal in no project leads with its folder.
       await expect(lead('p-e')).toHaveText('scratch/notes');

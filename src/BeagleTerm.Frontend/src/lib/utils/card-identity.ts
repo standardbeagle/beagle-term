@@ -13,7 +13,8 @@
  * ONE disambiguator, the first fact that actually differs between them (their tmux pane, else when they started, else
  * their order) — never every field (`disambiguators`).
  */
-import { agentFace, chosenName as dockChosenName } from './dock-identity';
+import { agentFace, chosenName as dockChosenName, programOf } from './dock-identity';
+import { monogram } from './monogram';
 
 /** What the daemon (and the window's desktop listing) says about one terminal. */
 export interface CardFacts {
@@ -25,6 +26,8 @@ export interface CardFacts {
   folder: string | null;
   /** The agent CLI the daemon found running in it (`claude`, `agy`, `copilot`, …), null for a plain shell. */
   agent: string | null;
+  /** The program it was started with (`bash`, `node idle.js`), when said: names a terminal that runs no agent. */
+  program?: string | null;
   /** The host, already named by the host-name rule (`hostLabelOf`). */
   host: string;
   /** The desktop that shows it, when one does. */
@@ -61,12 +64,23 @@ export interface CardIdentity {
 
 export const SHELL: CardAgent = { key: null, label: 'Shell', mark: '>_', color: null };
 
-/** The agent a card names: the daemon's word, given the window's face for it; a plain shell when it names none. */
-export function cardAgent(agent: string | null | undefined): CardAgent {
+/** Programs that ARE a shell: a terminal running one is "Shell", whatever it is called. */
+const SHELLS = new Set(['bash', 'sh', 'zsh', 'fish', 'dash', 'ksh', 'tcsh', 'csh', 'nu', 'elvish', 'xonsh', 'pwsh', 'powershell', 'cmd', 'login']);
+
+/**
+ * What a card says runs in a terminal: the agent the daemon found, given the window's face for it; else the program it
+ * was started with when that is not a shell (`node`, `htop` — the dock's `who` says the same); else "Shell".
+ */
+export function cardAgent(agent: string | null | undefined, program?: string | null): CardAgent {
   const key = agent?.trim().toLowerCase();
-  if (!key) return SHELL;
-  const face = agentFace(key);
-  return { key, label: face.label, mark: face.mark, color: face.color };
+  if (key) {
+    const face = agentFace(key);
+    return { key, label: face.label, mark: face.mark, color: face.color };
+  }
+  const name = programOf(program ?? undefined);
+  if (!name || SHELLS.has(name)) return SHELL;
+  const m = monogram(name);
+  return { key: null, label: name, mark: m.length > 1 ? m[0] + m.slice(1).toLowerCase() : m, color: null };
 }
 
 export function cardIdentity(f: CardFacts): CardIdentity {
@@ -76,7 +90,7 @@ export function cardIdentity(f: CardFacts): CardIdentity {
     lead: lead ?? 'No folder',
     leadKind: f.project ? 'project' : f.folder ? 'folder' : 'none',
     branch: f.project ? f.branch : null,
-    agent: cardAgent(f.agent),
+    agent: cardAgent(f.agent, f.program),
     secondary
   };
 }
@@ -97,7 +111,7 @@ export function chosenName(
 
 /** What makes two cards look the same: everything their two lines show. */
 function lookKey(id: CardIdentity): string {
-  return JSON.stringify([id.lead, id.branch, id.agent.key, id.secondary]);
+  return JSON.stringify([id.lead, id.branch, id.agent.key, id.agent.label, id.secondary]);
 }
 
 const pad = (n: number) => String(n).padStart(2, '0');

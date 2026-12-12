@@ -4,16 +4,17 @@
  * `beta`, and two Claudes in `gamma` — and each card on the phone's Terminals tab must lead with its project and the
  * branch the daemon read, name its agent, and the two `gamma` Claudes must each carry a disambiguator that differs.
  *
- * The agents are scripts named after the CLIs (`claude.js`, `agy.js`) run by node: the daemon's AgentProcessDetector
- * names an interpreter-hosted CLI by its script, exactly as it does `node …/codex.js`, so no real agent runs. They are
- * spawned through the window's bus with a `cwd` (no desktop row: the phone lists every live terminal, placed or not).
+ * The agents are copies of this test's own node executable named after the CLIs (`claude`, `agy`), running an idle
+ * script: the daemon's AgentProcessDetector names an agent by its executable — on Windows the process table carries no
+ * arguments, so a `node claude.js` would not do — and no real agent runs. They are spawned through the window's bus with
+ * a `cwd` (no desktop row: the phone lists every live terminal, placed or not).
  *
  * `mobile-card-identity-fixture.spec.ts` covers every card kind on a fixed picture (and takes the screenshots).
  */
 
 import { test, expect, devices, type Browser, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { closeAllSessions, waitForSession } from '../fixtures';
@@ -31,21 +32,26 @@ async function openPhone(browser: Browser, baseURL: string | undefined): Promise
   return phone;
 }
 
-/** A git repository on branch `branch`, with one commit, holding a fake agent CLI named `<agent>.js`. */
-function repo(parent: string, name: string, branch: string, agents: string[]): string {
+/** A git repository on branch `branch`, with one commit and an idle script for a fake agent to run. */
+function repo(parent: string, name: string, branch: string): string {
   const dir = join(parent, name);
   mkdirSync(dir, { recursive: true });
   execFileSync('git', ['init', '-q', '-b', branch, dir]);
   execFileSync('git', ['-C', dir, '-c', 'user.email=e2e@example.invalid', '-c', 'user.name=e2e', 'commit', '-q', '--allow-empty', '-m', 'init']);
-  for (const agent of agents) {
-    writeFileSync(join(dir, `${agent}.js`), `process.stdout.write('${agent} ready in ${name}\\r\\n> '); setInterval(() => {}, 1 << 30);\n`);
-  }
+  writeFileSync(join(dir, 'agent.js'), `process.stdout.write('ready in ${name}\\r\\n> '); setInterval(() => {}, 1 << 30);\n`);
   return dir;
 }
 
-/** Starts `node <dir>/<agent>.js` in `dir` through the window's bus, with no desktop row. Returns its process id. */
-async function spawnAgent(page: Page, dir: string, agent: string): Promise<string> {
-  return page.evaluate(async ({ dir, script }) => {
+/** A copy of this node executable named after an agent CLI, so the daemon sees that agent running. */
+function fakeAgent(bin: string, agent: string): string {
+  const path = join(bin, process.platform === 'win32' ? `${agent}.exe` : agent);
+  copyFileSync(process.execPath, path);
+  return path;
+}
+
+/** Starts `<exe> agent.js` in `dir` through the window's bus, with no desktop row. Returns its process id. */
+async function spawnAgent(page: Page, dir: string, exe: string): Promise<string> {
+  return page.evaluate(async ({ dir, exe, script }) => {
     const ds = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as {
       desktopStore: { activeDesktop: { processes: Array<{ sessionManagerId?: string }> } | null };
     };
@@ -64,10 +70,10 @@ async function spawnAgent(page: Page, dir: string, agent: string): Promise<strin
         resolve(String(p.processId ?? p.sessionId));
       });
       msgs.send('process:spawn', {
-        sessionManagerId: sm, command: 'node', args: [script], cwd: dir, cols: 100, rows: 30, correlationId, usePty: true
+        sessionManagerId: sm, command: exe, args: [script], cwd: dir, cols: 100, rows: 30, correlationId, usePty: true
       });
     });
-  }, { dir, script: join(dir, `${agent}.js`) });
+  }, { dir, exe, script: join(dir, 'agent.js') });
 }
 
 test.describe('mobile card identity', () => {
@@ -80,20 +86,24 @@ test.describe('mobile card identity', () => {
     const beta = `beta-${token}`;
     const gamma = `gamma-${token}`;
     const dirs = {
-      alpha: repo(parent, alpha, 'main', ['claude']),
-      beta: repo(parent, beta, 'feat/login', ['agy']),
-      gamma: repo(parent, gamma, 'main', ['claude'])
+      alpha: repo(parent, alpha, 'main'),
+      beta: repo(parent, beta, 'feat/login'),
+      gamma: repo(parent, gamma, 'main')
     };
+    const bin = join(parent, 'bin');
+    mkdirSync(bin);
+    const claude = fakeAgent(bin, 'claude');
+    const agy = fakeAgent(bin, 'agy');
 
     await closeAllSessions();
     await waitForSession(page, '/?auto-session');
     const phone = await openPhone(browser, baseURL);
     try {
       const ids = {
-        alpha: await spawnAgent(page, dirs.alpha, 'claude'),
-        beta: await spawnAgent(page, dirs.beta, 'agy'),
-        gamma1: await spawnAgent(page, dirs.gamma, 'claude'),
-        gamma2: await spawnAgent(page, dirs.gamma, 'claude')
+        alpha: await spawnAgent(page, dirs.alpha, claude),
+        beta: await spawnAgent(page, dirs.beta, agy),
+        gamma1: await spawnAgent(page, dirs.gamma, claude),
+        gamma2: await spawnAgent(page, dirs.gamma, claude)
       };
       await phone.getByTestId('mobile-tab-terminals').tap();
       const card = (id: string) => phone.locator(`[data-testid="mobile-terminal-card"][data-process-id="${id}"]`);

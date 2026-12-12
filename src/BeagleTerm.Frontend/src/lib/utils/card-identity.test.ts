@@ -65,6 +65,16 @@ describe('cardAgent', () => {
     // A name the faces do not know still gets one of its own, never "Shell".
     expect(cardAgent('newagent')).toMatchObject({ key: 'newagent', label: 'newagent' });
   });
+
+  it('a terminal running no agent names its program, unless that program is a shell', () => {
+    expect(cardAgent(null, 'node idle.js')).toMatchObject({ key: null, label: 'node', color: null });
+    expect(cardAgent(null, 'C:\\tools\\htop.exe')).toMatchObject({ label: 'htop' });
+    expect(cardAgent(null, 'bash')).toMatchObject({ label: 'Shell' });
+    expect(cardAgent(null, 'pwsh -NoLogo')).toMatchObject({ label: 'Shell' });
+    expect(cardAgent(null, null)).toMatchObject({ label: 'Shell' });
+    // An agent outranks the program it runs under.
+    expect(cardAgent('claude', 'node')).toMatchObject({ label: 'Claude Code' });
+  });
 });
 
 describe('chosenName', () => {
