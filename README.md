@@ -1,8 +1,15 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/icon/sb-lockup.svg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/icon/sb-lockup-light.svg">
+    <img alt="Standard Beagle" src="assets/icon/sb-lockup-light.svg" width="440">
+  </picture>
+</p>
+
 # BeagleTerm
 
 A Windows desktop terminal whose sessions live on a server process, not in the window. Close the window and your shells, running commands, and agent chats are still there when you open it again. The same applies to WSL and SSH hosts, where BeagleTerm deploys its own session server for you.
 
-![BeagleTerm icon](assets/icon/beagle-term.svg)
 
 ## What you get
 

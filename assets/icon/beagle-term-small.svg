@@ -1,33 +1,42 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
   <!--
-    BeagleTerm application icon — small variant, drawn for the 16/24/32 px entries.
+    BeagleTerm application icon: small variant, drawn for the 16, 24 and 32 px entries
+    (taskbar, title bar, tray, browser tab).
 
-    A separate drawing rather than a downscale: the full version turns to mush at 16px — the
-    cursor bar merges into the chevron, the tile's hairline border greys the edge away, and the
-    ear gradient flattens to a single muddy brown. An .ico carries independent images per size,
-    so the small sizes get art made for them:
-      - no cursor bar (it and the chevron become one smudge)
-      - flat ear fill, no gradient or outline
-      - ears longer and blunter, hanging further below the tile so the silhouette keeps lobes
-      - chevron thicker and larger — the one element that must survive
+    A separate drawing rather than a downscale. The full mark's outline and beagle turn to a
+    green smudge at 32 px and below, so this keeps only what survives: the letters "SB" as
+    two single strokes, in the vector-display style of beagle-term.svg (one weight, round
+    caps, phosphor core, hot centre, bloom). Like the brand mark, the S has the larger top
+    bowl and the B the larger lower bowl and square left corners.
+      - stroke 26 units = 1.6 px at 16 px, so each stroke lands on at least one full pixel
+      - the bloom is tight (radii 1.2/3/6): a wide bloom at 16 px fills the counters
+      - no beam-dwell dots, no gradient on the tile
   -->
   <defs>
-    <linearGradient id="tileFillSmall" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#3c3c45"/>
-      <stop offset="1" stop-color="#161619"/>
-    </linearGradient>
+    <filter id="bloom" x="-30%" y="-30%" width="160%" height="160%" color-interpolation-filters="sRGB">
+      <feGaussianBlur in="SourceGraphic" stdDeviation="1.2" result="b1"/>
+      <feGaussianBlur in="SourceGraphic" stdDeviation="3" result="b2"/>
+      <feGaussianBlur in="SourceGraphic" stdDeviation="6" result="b3"/>
+      <feBlend in="b2" in2="b3" mode="screen" result="b23"/>
+      <feBlend in="b1" in2="b23" mode="screen"/>
+    </filter>
   </defs>
-
-  <g fill="#a8672f">
-    <path d="M 86 44 C 50 44, 26 88, 24 144 C 22 194, 40 232, 70 234 C 96 235, 104 208, 98 178 C 88 128, 84 82, 86 44 Z"/>
-    <g transform="translate(256,0) scale(-1,1)"><path d="M 86 44 C 50 44, 26 88, 24 144 C 22 194, 40 232, 70 234 C 96 235, 104 208, 98 178 C 88 128, 84 82, 86 44 Z"/></g>
+  <rect width="256" height="256" rx="52" fill="#020a04"/>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <!-- bloom: a wider copy, blurred at three radii and screen-blended -->
+    <g stroke="#00ff66" stroke-width="39.00" opacity="0.8" filter="url(#bloom)">
+      <path d="M112 72C102 50 82 44 66 46C42 49 32 66 34 84C36 104 54 112 76 120C100 128 116 138 116 164C116 192 96 208 70 208C50 208 36 198 30 184"/>
+      <path d="M146 128L188 128C210 128 220 112 220 92C220 64 206 48 182 48L146 48L146 208L190 208C214 208 228 192 228 168C228 142 212 128 188 128"/>
+    </g>
+    <!-- phosphor core -->
+    <g stroke="#39ff14" stroke-width="26.00">
+      <path d="M112 72C102 50 82 44 66 46C42 49 32 66 34 84C36 104 54 112 76 120C100 128 116 138 116 164C116 192 96 208 70 208C50 208 36 198 30 184"/>
+      <path d="M146 128L188 128C210 128 220 112 220 92C220 64 206 48 182 48L146 48L146 208L190 208C214 208 228 192 228 168C228 142 212 128 188 128"/>
+    </g>
+    <!-- hot centre of the beam -->
+    <g stroke="#d9ffd0" stroke-width="7.80" opacity="0.8">
+      <path d="M112 72C102 50 82 44 66 46C42 49 32 66 34 84C36 104 54 112 76 120C100 128 116 138 116 164C116 192 96 208 70 208C50 208 36 198 30 184"/>
+      <path d="M146 128L188 128C210 128 220 112 220 92C220 64 206 48 182 48L146 48L146 208L190 208C214 208 228 192 228 168C228 142 212 128 188 128"/>
+    </g>
   </g>
-
-  <!-- No border stroke: at 16px a hairline only softens the edge into the background. -->
-  <rect x="48" y="30" width="160" height="152" rx="34"
-        fill="url(#tileFillSmall)" stroke="#0d0d0f" stroke-width="12"/>
-
-  <path d="M 96 78 L 152 122 L 96 166"
-        fill="none" stroke="#74b6ea" stroke-width="30"
-        stroke-linecap="round" stroke-linejoin="round"/>
 </svg>

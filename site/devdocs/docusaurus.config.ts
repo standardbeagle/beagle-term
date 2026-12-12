@@ -46,7 +46,7 @@ const config = {
 
   themeConfig:
     {
-      image: 'img/beagle-term-social-card.svg',
+      image: 'img/beagle-term-social-card.png',
       navbar: {
         title: 'BeagleTerm',
         logo: {
