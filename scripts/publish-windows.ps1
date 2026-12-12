@@ -137,6 +137,15 @@ if (-not $NoClean -and (Test-Path $srcWwwroot)) {
     Remove-Item -Recurse -Force $srcWwwroot
 }
 
+# Restore the whole solution first. The app's BuildLocalSessionServer target builds the session
+# server through an MSBuild task, outside the app's own restore graph, so on a fresh checkout
+# (the release runner) BeagleTerm.SessionServer has no obj\project.assets.json and the publish
+# fails with NETSDK1004. A dev box always had one from an earlier build, which is why only the
+# first tagged release found this. A plain solution restore produces every declared RID.
+Write-Host "==> Restoring the solution" -ForegroundColor Cyan
+dotnet restore (Join-Path $repo 'BeagleTerm.sln') --nologo -v:q
+if ($LASTEXITCODE -ne 0) { throw "dotnet restore failed ($LASTEXITCODE)" }
+
 Write-Host "==> Publishing $rid ($Configuration)" -ForegroundColor Cyan
 [string[]]$versionArgs = if ($Version) { @("-p:Version=$Version") } else { @() }
 dotnet publish $project -c $Configuration -r $rid -o $publishDir @versionArgs
