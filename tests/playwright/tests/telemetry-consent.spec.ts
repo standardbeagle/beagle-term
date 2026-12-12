@@ -97,6 +97,7 @@ test('Send feedback opens from Settings, shows the message it would send, and Ca
   const message = JSON.parse((await dialog.getByTestId('feedback-preview').textContent()) ?? '');
   expect(Object.keys(message.diagnostics.app).sort()).toEqual(['arch', 'channel', 'install', 'os', 'osVersion', 'version']);
   expect(message.installId).toBeUndefined();
+  await expect(dialog.getByTestId('feedback-send')).toBeInViewport();
   await page.screenshot({ path: testInfo.outputPath('feedback-dialog.png') });
 
   await dialog.getByRole('button', { name: 'Cancel' }).click();

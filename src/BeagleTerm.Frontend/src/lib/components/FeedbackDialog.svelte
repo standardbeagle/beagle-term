@@ -166,12 +166,17 @@
     border: 1px solid var(--border); border-radius: 4px; white-space: pre-wrap;
   }
   .note { margin: 0 0 8px; }
-  .actions { display: flex; gap: 8px; align-items: center; }
+  /* The card scrolls; its buttons stay at its bottom edge, however short the window. */
+  .actions {
+    position: sticky; bottom: -20px; display: flex; gap: 8px; align-items: center;
+    margin: 0 -24px -20px; padding: 10px 24px 20px;
+    background-color: var(--surface-raised); border-top: 1px solid var(--border);
+  }
   .spacer { flex: 1; }
   button {
     font: inherit; padding: 6px 14px; border: 1px solid var(--border); border-radius: 4px;
     background: var(--surface-raised); color: inherit; cursor: pointer;
   }
-  button.primary { background: var(--accent, #0b6bcb); color: #fff; border-color: transparent; }
+  button.primary { background: var(--accent); color: #fff; border-color: transparent; }
   button:disabled { opacity: 0.6; cursor: default; }
 </style>
