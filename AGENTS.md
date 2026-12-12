@@ -319,6 +319,18 @@ is its own instance too (`dev`, defaulted by `start-backend.ps1`/`.sh`); only th
 share an instance: a different E2E test fails on each run, because the tests are sometimes driving
 a daemon spawned by another build instead of the tree under test.
 
+**`backend-e2e` also unlocks the secrets vault with a test passphrase.** On Windows the vault key is
+wrapped by DPAPI, and DPAPI refuses the key-authenticated SSH logon the E2E boxes run the backend under
+("Access is denied" from a one-line `ProtectedData.Protect`). So no vault opened there, and every
+secrets spec could only skip. `start-backend.ps1 -IsolatedRuntime` (and `playwright.config.ts` for a
+CI-started backend) sets `BEAGLE_E2E_VAULT_PASSPHRASE` to a fixed test value. The daemon honours it
+only when the instance is `e2e` (`SecretKeyProtectors.ForInstance`): it then wraps that instance's vault
+key with the passphrase (`PassphraseKeyProtector`, `vault.key.passphrase` in the e2e vault directory),
+logs `TEST UNLOCK` once without the value, and Settings says so. On `default`, `dev` or any other
+instance the variable is logged as ignored, and the OS protects the vault as always. Like
+`BEAGLE_AUTO_REPLACE_SERVER`, never set it for a real user. The `secrets-backup` spec still skips, with
+the reason, when a daemon has no vault, which is what a backend without the switch looks like.
+
 **Instance isolation is both halves or neither — locally AND on every remote host.**
 `BeagleTermPaths` scopes the database AND the socket namespace off one instance name, because
 isolating either alone leaves a hole: separate databases but a shared daemon means one instance can

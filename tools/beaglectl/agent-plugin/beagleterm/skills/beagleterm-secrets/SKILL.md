@@ -71,6 +71,16 @@ answer); the key is then allowed on this computer and that host unless `--hosts`
 Exit 3 means it is already stored: pass `--replace` only if the user said to overwrite it. Never
 pipe a value from a command whose output you can see, and never add a key the user did not ask for.
 
+## Backups (the user's, not yours)
+
+`beaglectl secret backup-status` says whether the vault has a recovery key and when the last good
+backup was written. It exits 2 when backups are failing or not set up. If the user asks why, report
+what it prints. Recovery keys, restores (`beaglectl secret restore`) and the after-backup hook
+(`beaglectl secret backup-hook`) are the user's acts:
+- never type a recovery key;
+- never set a hook unless asked;
+- never restore over their secrets.
+
 ## Commands that outlive you, and MCP
 
     beaglectl op start --secret OPENAI_API_KEY -- python long_eval.py

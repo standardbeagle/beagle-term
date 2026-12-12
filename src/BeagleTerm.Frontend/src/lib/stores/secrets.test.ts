@@ -3,7 +3,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const mockTryRequest = vi.fn();
 vi.mock('./rpc', () => ({ tryRequest: (...a: unknown[]) => mockTryRequest(...a) }));
 
-import { secretsStore, commitAliases, isValidSecretName, describeScope, hostScope, groupUsage, staleProcesses, orphanedUsage, processCount, resolveHostKey, valueSetText } from './secrets.svelte';
+import { secretsStore, commitAliases, isValidSecretName, describeScope, hostScope, groupUsage, staleProcesses, orphanedUsage, processCount, resolveHostKey, valueSetText, savedSecretText, pastedSecretValue } from './secrets.svelte';
 
 const listReply = {
   ok: true,
@@ -191,5 +191,19 @@ describe('valueSetText', () => {
   it('is empty when the vault did not say', () => {
     expect(valueSetText({ createdAt: '' }, now)).toBe('');
     expect(valueSetText({} as never, now)).toBe('');
+  });
+});
+
+describe('saving says what happened to the value', () => {
+  it('an edit that kept the stored value says so, distinctly from one that replaced it', () => {
+    expect(savedSecretText('RELEASES_REPO_TOKEN', 'edit', false)).toBe('RELEASES_REPO_TOKEN: Saved — value unchanged');
+    expect(savedSecretText('RELEASES_REPO_TOKEN', 'edit', true)).toBe('RELEASES_REPO_TOKEN: Saved — value replaced');
+    expect(savedSecretText('NEW_KEY', 'create', true)).toBe('Added NEW_KEY');
+  });
+
+  it('a pasted value loses its line breaks, as the single-line field would drop them', () => {
+    expect(pastedSecretValue('ghp_abc123\n')).toBe('ghp_abc123');
+    expect(pastedSecretValue('ghp_abc123\r\n')).toBe('ghp_abc123');
+    expect(pastedSecretValue('a b')).toBe('a b');
   });
 });

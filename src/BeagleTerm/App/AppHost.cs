@@ -168,11 +168,15 @@ public sealed class AppHost : IDisposable
     }
 
     /// <summary>The window's native picker. Photino runs the dialog on the UI thread and awaits the choice.</summary>
-    private async Task<string[]> PickPathsAsync(bool folders)
+    /// <remarks>
+    /// A caller that names its own title picks ONE thing (the secrets backup folder, a backup file); the
+    /// untitled upload pickers take several.
+    /// </remarks>
+    private async Task<string[]> PickPathsAsync(bool folders, string? title)
     {
         var chosen = folders
-            ? await _window.ShowOpenFolderAsync("Choose folders to upload", null, multiSelect: true)
-            : await _window.ShowOpenFileAsync("Choose files to upload", null, multiSelect: true);
+            ? await _window.ShowOpenFolderAsync(title ?? "Choose folders to upload", null, multiSelect: title is null)
+            : await _window.ShowOpenFileAsync(title ?? "Choose files to upload", null, multiSelect: title is null);
         return chosen ?? [];
     }
 

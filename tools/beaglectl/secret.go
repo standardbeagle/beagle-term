@@ -49,8 +49,20 @@ const secretUsage = `beaglectl secret — use and add the keys the user stores i
                                                   a git credential helper: git config credential.https://github.com.helper
                                                   '!beaglectl secret git-helper --secret GITHUB_TOKEN'
 
+  beaglectl secret backup-status [--json]          the vault's recovery key, backup folder, last good backup and any
+                                                  failure (exit 2 when backups are failing or cannot run)
+  beaglectl secret restore <file> [--keep newer|local|backup] [--key-from-env VAR] [--replace]
+                                                  restore a .btbackup file: asks for the recovery key without echo,
+                                                  and for each secret that differs from this computer's which to keep.
+                                                  On a WSL/SSH host the window asks you to approve, as for set
+  beaglectl secret backup-hook set <command> [--secret NAME]... [--timeout 5m]
+  beaglectl secret backup-hook show | clear | test | log
+                                                  a command run after each verified backup (e.g. an upload), with the
+                                                  backup in BEAGLE_BACKUP_FILE and only the named secrets set. Set on
+                                                  the computer that runs BeagleTerm only
+
 There is no command that prints a value: put it in a process's environment with "run" instead.
-Exit codes for set/import: 2 a variable is not set, 3 already stored (use --replace), 4 declined or unanswered.
+Exit codes for set/import/restore: 2 a variable is not set, 3 already stored or undecided conflicts, 4 declined or unanswered.
 Every "secret" command takes --host wsl://… | ssh://… like "term", for listing another host.`
 
 func cmdSecret(args []string) {
@@ -62,7 +74,8 @@ func cmdSecret(args []string) {
 		return
 	}
 	host, rest := takeHostFlag(args[1:])
-	if (args[0] == "run" || args[0] == "set" || args[0] == "import") && host != "" {
+	if (args[0] == "run" || args[0] == "set" || args[0] == "import" || args[0] == "restore" || args[0] == "backup-hook" ||
+		args[0] == "backup-status") && host != "" {
 		fatal("secret " + args[0] + " works on this host; --host is for list and has")
 	}
 	c, err := connectForOp(host)
@@ -214,6 +227,15 @@ func runSecret(c caller, sub string, args []string, run childRunner, out, errOut
 
 	case "set", "import":
 		return runSecretStore(c, sub, args, defaultStoreInput(), out, errOut)
+
+	case "backup-status":
+		return runBackupStatus(c, args, out, errOut)
+
+	case "restore":
+		return runSecretRestore(c, args, defaultBackupInput(), out, errOut)
+
+	case "backup-hook":
+		return runBackupHook(c, args, out, errOut)
 
 	case "git-helper":
 		return runGitHelper(c, args, readStdin, stdoutIsTerminal(), out, errOut)

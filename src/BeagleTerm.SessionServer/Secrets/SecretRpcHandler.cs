@@ -42,9 +42,11 @@ internal sealed partial class SecretRpcHandler : RpcHandlerBase
     private readonly SecretUsage _usage;
 
     public SecretRpcHandler(SecretVault? vault, SecretLeaseCache cache, TimeProvider? time = null, string? vaultProblem = null,
-        SecretUsage? usage = null, System.Collections.Concurrent.ConcurrentDictionary<string, ServerClient>? clients = null)
+        SecretUsage? usage = null, System.Collections.Concurrent.ConcurrentDictionary<string, ServerClient>? clients = null,
+        SecretBackupService? backup = null)
     {
         _clients = clients;
+        _backup = backup;
         _vault = vault;
         _usage = usage ?? SecretUsage.Process;
         _cache = cache;
@@ -62,6 +64,7 @@ internal sealed partial class SecretRpcHandler : RpcHandlerBase
         Register("secret.resolve", RpcWork.Plumbing, HandleResolve);
         Register("secret.usage", RpcWork.Plumbing, HandleUsage);
         RegisterStore();
+        RegisterBackup();
 
         // Get-BeagleSecret in this daemon's session runspaces reads the process-wide cache — the one
         // the PTY environment and the command bar's redaction read (a test's private cache is not it).
@@ -151,7 +154,7 @@ internal sealed partial class SecretRpcHandler : RpcHandlerBase
         {
             var meta = vault.Put(name, value, StringList(request, "aliases"), request.GetStringParam("description"),
                 request.GetStringParam("delivery"), StringList(request, "scopes"), legacyEnvName: request.GetStringParam("envName"));
-            LendToSelf();
+            VaultChanged();
             await client.ReplyAsync(request, new { secret = Describe(meta) }, ct);
         }
         catch (ArgumentException ex)
@@ -176,7 +179,7 @@ internal sealed partial class SecretRpcHandler : RpcHandlerBase
                 await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "No such secret", new { reason = "not-found" }, ct);
             else
             {
-                LendToSelf();
+                VaultChanged();
                 await client.ReplyAsync(request, new { secret = Describe(meta) }, ct);
             }
         }
@@ -195,7 +198,7 @@ internal sealed partial class SecretRpcHandler : RpcHandlerBase
             return;
         }
         var deleted = vault.Delete(name);
-        if (deleted) LendToSelf();
+        if (deleted) VaultChanged();
         await client.ReplyAsync(request, new { deleted }, ct);
     }
 

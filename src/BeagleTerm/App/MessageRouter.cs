@@ -549,7 +549,7 @@ public sealed class MessageRouter : IDisposable
     /// also stops the local daemon. Registered by the host, which owns the window — the router
     /// cannot close what it does not hold.
     /// </summary>
-    internal void RegisterAppHandlers(Action<AppCommand> onCommand, Func<bool, Task<string[]>>? pickPaths = null)
+    internal void RegisterAppHandlers(Action<AppCommand> onCommand, Func<bool, string?, Task<string[]>>? pickPaths = null)
     {
         new DialogMessageHandler(_dispatcher.Sender, pickPaths).Register(_dispatcher.RegisterHandler);
         _dispatcher.RegisterHandler("app:exit", _ => { onCommand(AppCommand.Exit); return Task.CompletedTask; });
