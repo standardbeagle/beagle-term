@@ -241,7 +241,17 @@ async function drag(page: Page, from: { x: number; y: number }, to: { x: number;
 
 /** Where a swipe on `row` starts: its headline, never a control. */
 async function grip(row: Locator): Promise<{ x: number; y: number }> {
-  const box = (await row.locator('h3.headline').boundingBox())!;
+  // Once it has stopped moving: the round scrolls the new current row into view (smoothly, unless reduced motion).
+  const head = row.locator('h3.headline');
+  let last = '';
+  for (let i = 0; i < 20; i++) {
+    const b = await head.boundingBox();
+    const now = JSON.stringify(b);
+    if (b && now === last) return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+    last = now;
+    await row.page().waitForTimeout(100);
+  }
+  const box = (await head.boundingBox())!;
   return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
 }
 
