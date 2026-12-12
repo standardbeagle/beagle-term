@@ -5,6 +5,7 @@ import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
 import starlightLinksValidator from 'starlight-links-validator';
 import remarkRepoDocs from './plugins/remark-repo-docs.mjs';
+import brandAssets from './plugins/brand-assets.mjs';
 import { redirects } from './redirects.mjs';
 import { brand } from './src/brand/brand.mjs';
 
@@ -55,9 +56,9 @@ export default defineConfig({
     starlight({
       title: brand.name,
       description: brand.description,
-      // The logo, favicon and accent colour are the brand's three swap points: src/brand/logo.svg,
-      // public/favicon.svg and src/brand/brand.css. Nothing else names them.
-      logo: { src: './src/brand/logo.svg', alt: brand.name },
+      // Logo and favicon are the repository's own files (assets/icon/), named in src/brand/brand.mjs;
+      // the accent colours are in src/brand/brand.css.
+      logo: { src: brand.assets.logo, alt: brand.name },
       favicon: '/favicon.svg',
       customCss: ['./src/brand/brand.css', './src/styles/custom.css'],
       social: [
@@ -147,6 +148,10 @@ export default defineConfig({
           ],
         },
       ],
+    }),
+    brandAssets({
+      root: new URL('./', import.meta.url),
+      files: { '/favicon.svg': brand.assets.favicon, '/og/standard-beagle-logo.png': brand.assets.logoPng },
     }),
     legacySitemap,
   ],

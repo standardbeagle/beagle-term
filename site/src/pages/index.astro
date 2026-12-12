@@ -3,10 +3,13 @@
 // src/data/landing.mjs; brand (name, URLs, logo, colours) in src/brand/.
 import Landing from '../layouts/Landing.astro';
 import DemoVideo from '../components/landing/DemoVideo.astro';
-import logoUrl from '../brand/logo.svg?url';
+import { brandUrl } from '../brand/assets';
 import { brand } from '../brand/brand.mjs';
 import { landing } from '../data/landing.mjs';
 
+const logoUrl = brandUrl('logo');
+const markUrl = brandUrl('mark');
+const lockupUrl = brandUrl('lockup');
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 const href = (path: string) =>
   path === 'repo' ? brand.repoUrl : path === 'releases' ? brand.releasesUrl : `${base}${path}`;
@@ -91,7 +94,7 @@ const { hero, demo, features, more } = landing;
         <p class="platforms">{hero.platforms}</p>
       </div>
       <div class="hero-mark" aria-hidden="true">
-        <img src={logoUrl} width="220" height="220" alt="" fetchpriority="high" />
+        <img src={markUrl} width="240" height="240" alt="" fetchpriority="high" />
       </div>
     </section>
 
@@ -141,10 +144,10 @@ const { hero, demo, features, more } = landing;
 
   <footer class="site-footer">
     <div class="wrap footer-row">
-      <p>
-        {brand.name} is open source under the Apache License 2.0, made by
-        <a href={brand.org.hub}>{brand.org.name}</a>.
-      </p>
+      <a class="org" href={brand.org.hub}>
+        <img src={lockupUrl} width="183" height="48" alt={brand.org.name} loading="lazy" />
+      </a>
+      <p>{brand.name} is open source under the Apache License 2.0.</p>
       <ul class="footer-links">
         <li><a href={href('/guide/install/')}>Install</a></li>
         <li><a href={href('/guide/')}>Guide</a></li>

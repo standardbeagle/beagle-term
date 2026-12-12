@@ -1,27 +1,28 @@
 /*
   Brand colours, the one place they are set. Starlight's accent and the landing page both read these
-  variables, so a new palette (the green Standard Beagle mark, when it lands) is an edit here only.
+  variables, so a new palette is an edit here only.
   --brand-accent       the accent on dark backgrounds (links, buttons, focus)
   --brand-accent-low   a dark tint for fills behind accent text
   --brand-accent-high  a light tint for accent text on the dark tint
   The *-light variants are the same roles for the light theme.
 */
 :root {
-  --brand-accent: #e39a3b;
-  --brand-accent-low: #3a2a12;
-  --brand-accent-high: #f5d4a1;
-  --brand-accent-ink: #1a1206; /* text on a filled accent button */
+  /* Green glow, from the Standard Beagle mark (assets/icon/: beam #39ff14, core #eaffe4, tube #020a04). */
+  --brand-accent: #4dff2e;
+  --brand-accent-low: #0b2a0d;
+  --brand-accent-high: #c9ffbd;
+  --brand-accent-ink: #020a04; /* text on a filled accent button */
 
-  --brand-accent-light: #8a4f06;
-  --brand-accent-low-light: #f9e6c8;
-  --brand-accent-high-light: #4f2e04;
+  --brand-accent-light: #1a6b12;
+  --brand-accent-low-light: #dcf7d6;
+  --brand-accent-high-light: #0d3b08;
 
-  --brand-bg: #0e1013;
-  --brand-surface: #171a1f;
-  --brand-border: #2a2f37;
-  --brand-text: #e8eaed;
-  --brand-muted: #a9b0ba;
-  --brand-glow: rgba(227, 154, 59, 0.18);
+  --brand-bg: #05090a;
+  --brand-surface: #0d1412;
+  --brand-border: #1f2b26;
+  --brand-text: #e9f2ec;
+  --brand-muted: #a3b2aa;
+  --brand-glow: rgba(57, 255, 20, 0.16);
 
   --sl-color-accent-low: var(--brand-accent-low);
   --sl-color-accent: var(--brand-accent);

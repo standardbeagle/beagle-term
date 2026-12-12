@@ -1,26 +1,26 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 630" width="1200" height="630">
-  <!-- Social preview source; scripts/make-og.mjs inlines the logo at LOGO and writes public/og/beagle-term.png. -->
+  <!-- Social preview source; scripts/make-og.mjs inlines the mark at MARK and the lockup at LOCKUP and writes public/og/beagle-term.png. -->
   <defs>
     <linearGradient id="ogbg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#171a1f"/>
+      <stop offset="0" stop-color="#0d1412"/>
       <stop offset="1" stop-color="#0b0d10"/>
     </linearGradient>
     <radialGradient id="ogglow" cx="0.78" cy="0.5" r="0.45">
-      <stop offset="0" stop-color="#e39a3b" stop-opacity="0.28"/>
-      <stop offset="1" stop-color="#e39a3b" stop-opacity="0"/>
+      <stop offset="0" stop-color="#39ff14" stop-opacity="0.28"/>
+      <stop offset="1" stop-color="#39ff14" stop-opacity="0"/>
     </radialGradient>
   </defs>
   <rect width="1200" height="630" fill="url(#ogbg)"/>
   <rect width="1200" height="630" fill="url(#ogglow)"/>
-  <rect x="0" y="0" width="1200" height="8" fill="#e39a3b"/>
+  <rect x="0" y="0" width="1200" height="8" fill="#39ff14"/>
   <g font-family="DejaVu Sans, Liberation Sans, Arial, sans-serif">
-    <text x="80" y="150" font-size="30" font-weight="bold" fill="#e39a3b" letter-spacing="2">STANDARD BEAGLE</text>
     <text x="80" y="250" font-size="96" font-weight="bold" fill="#e8eaed">BeagleTerm</text>
     <text x="80" y="330" font-size="40" fill="#e8eaed">Close the window.</text>
     <text x="80" y="384" font-size="40" fill="#e8eaed">Your work keeps running.</text>
     <text x="80" y="470" font-size="26" fill="#a9b0ba">Persistent sessions · WSL and SSH · live output</text>
     <text x="80" y="510" font-size="26" fill="#a9b0ba">cross-platform bash · built-in coding agents</text>
-    <text x="80" y="570" font-size="24" fill="#e39a3b">dev.standardbeagle.com/beagle-term</text>
+    <text x="80" y="570" font-size="24" fill="#39ff14">dev.standardbeagle.com/beagle-term</text>
   </g>
-  <!--LOGO-->
+  <!--MARK-->
+  <!--LOCKUP-->
 </svg>
