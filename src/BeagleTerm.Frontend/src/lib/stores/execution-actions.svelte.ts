@@ -34,7 +34,7 @@ import { xrayEnabled } from './object-preferences.svelte';
 import { consolePrompts, type ConsolePromptOutcome, type ConsolePromptWire } from './console-prompts.svelte';
 import type { SmXrayPayload } from '$lib/types/xray';
 import type { PlaceDelivery } from '$lib/types/session-models';
-import { processActivity } from './process-activity.svelte';
+import { terminalPlaces } from './terminal-places.svelte';
 
 interface SmOutputPayload {
   sessionId: string;
@@ -1549,7 +1549,7 @@ export function createExecutionActions(ctx: DesktopContext) {
         // freezes at the value captured when the session was created.
         // Where the shell now is, as a project · branch or folder (the daemon's place for the runspace location
         // the command left): the tab is no daemon process, so this is the only way its row learns it.
-        if (payload.place) processActivity.notePlaceOf(processId, payload.place);
+        if (payload.place) terminalPlaces.noteShell(processId, payload.place);
         if (payload.cwd) {
           const proc = ctx.getDesktops().flatMap((d) => d.processes).find((p) => p.id === processId);
           const sessionId = proc?.sessionId;
