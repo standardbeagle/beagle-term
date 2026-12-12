@@ -1,0 +1,21 @@
+{
+  "name": "beagleterm-telemetry-collector",
+  "private": true,
+  "type": "module",
+  "description": "BeagleTerm's opt-in usage statistics and feedback collector (Cloudflare Worker + D1).",
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "dev": "wrangler dev",
+    "db:migrate:local": "wrangler d1 migrations apply beagleterm-telemetry --local",
+    "db:migrate:remote": "wrangler d1 migrations apply beagleterm-telemetry --remote",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "1.11.3",
+    "@cloudflare/workers-types": "5.20261209.1",
+    "typescript": "5.9.3",
+    "vitest": "4.1.12",
+    "wrangler": "4.173.1"
+  }
+}

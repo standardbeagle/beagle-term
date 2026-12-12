@@ -39,6 +39,17 @@
    * opens and stays. The card's button is its own Tab stop inside the item.
    */
   import { tick } from 'svelte';
+  import { slide } from 'svelte/transition';
+  import { cubicOut } from 'svelte/easing';
+  import { SETTLE_DELAY_MS, SETTLE_DURATION_MS } from '$lib/actions/settle-height';
+
+  // A card that comes or goes while the list is open ("held in another window" raised, then cleared when the
+  // holder lets go) opens or closes its space after the settle delay, in one ease-out move, instead of
+  // stepping every card below it. Not on the list's first paint (a local transition), none under reduced motion.
+  function cardMotion() {
+    const reduce = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+    return reduce ? { duration: 0 } : { delay: SETTLE_DELAY_MS, duration: SETTLE_DURATION_MS, easing: cubicOut };
+  }
   import { inboxStore } from '$lib/stores/inbox.svelte';
   import { railClock, railStore } from '$lib/stores/rail.svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
@@ -307,6 +318,7 @@
                §5.3: the Inbox is a list of focusable items (one roving stop), not a tree or a grid. -->
           <li
             class="card"
+            transition:slide={cardMotion()}
             tabindex={entry.key === stop ? 0 : -1}
             aria-label={nameOf(entry)}
             data-inbox-key={entry.key}

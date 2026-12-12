@@ -178,7 +178,7 @@
   });
   const stateWord = $derived(
     consent ? 'Asks to use a terminal'
-      : post ? (row.section === 'needs' ? 'Asks you' : 'Answered')
+      : post ? (row.section === 'needs' ? 'Asks you' : row.section === 'notice' ? (post.readAt === null ? 'Unread' : 'Read') : 'Answered')
       : terminalWord
   );
 
@@ -203,6 +203,7 @@
   data-kind={row.kind}
   data-section={row.section}
   data-surface-id={post?.surface?.id}
+  data-unread={row.section === 'notice' && post?.readAt === null ? 'true' : undefined}
   data-dismissible={canDismiss || undefined}
   aria-busy={busy}
   aria-label={cardAccessibleName(identity, stateWord, tell)}
@@ -288,6 +289,18 @@
 
       {#if answerElsewhere}
         <p class="note">Answer this one on your computer.</p>
+      {/if}
+    {:else if row.section === 'notice'}
+      <!-- A project's message that only informs: read or not is the daemon's readAt, which looking at the sheet sets. -->
+      {#if markdown && markdown.trim() !== postHeadline(post)}
+        <RichBody class="body" markdown={markdown} maxDiagrams={2} />
+      {/if}
+      {#if noticeActs.length}
+        <div class="actions">
+          {#each noticeActs as a (a.id)}
+            <button type="button" class="act" disabled={busy} onclick={() => void store.press(post, a.id)}>{a.label}</button>
+          {/each}
+        </div>
       {/if}
     {:else}
       <p class="outcome" data-testid="mobile-answered">{answerSummary(post) ?? 'Done.'}</p>
@@ -394,6 +407,11 @@
     background: var(--surface-raised);
     border: 1px solid var(--border);
     min-width: 0;
+  }
+
+  /* An unread project message: the accent rule the desktop's queue gives an unread row, gone once it is read anywhere. */
+  .item[data-unread] {
+    border-left: 3px solid var(--accent, var(--intent-info));
   }
 
   .item[data-dismissible] .meta-id {

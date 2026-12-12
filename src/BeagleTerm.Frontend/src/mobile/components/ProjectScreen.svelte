@@ -14,7 +14,7 @@
   import BottomSheet from './BottomSheet.svelte';
   import SwipeTabs from './SwipeTabs.svelte';
   import TerminalCard from './TerminalCard.svelte';
-  import InboxItem from './InboxItem.svelte';
+  import ProjectMessages from './ProjectMessages.svelte';
   import ProjectSummary from './ProjectSummary.svelte';
   import StartAgent from './StartAgent.svelte';
   import { createProjectAgents, START_AGENTS_SCOPE } from '../project-agents.svelte';
@@ -90,11 +90,7 @@
           <StartAgent {agents} canStart={scopes.includes(START_AGENTS_SCOPE)} onopen={jump} />
         {/if}
       {:else if id === 'messages'}
-        {#each messages as row (row.key)}
-          <InboxItem {store} {row} />
-        {:else}
-          <p class="muted">No messages from this project.</p>
-        {/each}
+        <ProjectMessages {store} rows={messages} {shown} />
       {:else if group.key}
         <ProjectSummary load={(p) => store.projectSummary(p)} project={{ hostKey: group.hostKey, key: group.key }}
           active={shown} onjump={jump} />

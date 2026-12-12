@@ -232,9 +232,10 @@ function createProcessActivityStore() {
   /** Each terminal's name as its daemon resolved it; replaced only when it changes, so a read wakes on a rename. */
   const names = new SvelteMap<string, TerminalNameFacts>();
 
-  function noteName(id: string, payload: ActivityPayload) {
+  function noteName(id: string, payload: ActivityPayload, listed = false) {
     // Where it is is kept apart from the activity record: a plain shell the record forgets is still in a project.
-    terminalPlaces.note(id, payload as PlaceDelivery);
+    // A listing row settles it even when it names none (terminal-places `listed`).
+    terminalPlaces.note(id, payload as PlaceDelivery, listed);
     const name = typeof payload.name === 'string' ? payload.name.trim() : '';
     // An older daemon sends its spawn name as `name` with no source: that is not a resolved name.
     if (!name || typeof payload.nameSource !== 'string' || !payload.nameSource) return;
@@ -277,6 +278,10 @@ function createProcessActivityStore() {
   let clock = 0;
   const touched = new Map<string, number>();
   const seeding = new Set<string>();
+  // Whether a listing that may name places is still to come: one in flight, or none answered yet since the page
+  // loaded. A row reserves the line for its place only then — at load, never for a terminal started later.
+  let listingsInFlight = $state(0);
+  let listedOnce = $state(false);
   const MAX_TOUCHED = 4096;
 
   function touch(id: string) {
@@ -299,6 +304,7 @@ function createProcessActivityStore() {
   async function seed(sessionManagerId: string): Promise<void> {
     if (!sessionManagerId || seeding.has(sessionManagerId)) return;
     seeding.add(sessionManagerId);
+    listingsInFlight++;
     const asked = clock;
     try {
       const outcome = await tryRequest<ListActivityResult>('process:listActivity', { sessionManagerId });
@@ -308,12 +314,14 @@ function createProcessActivityStore() {
         const id = row?.processId;
         // The name is always the listing's to give: a known terminal's push may have come from a daemon that
         // named it before the user renamed it from another client.
-        if (id && (touched.get(id) ?? 0) <= asked) noteName(id, row);
+        if (id && (touched.get(id) ?? 0) <= asked) noteName(id, row, true);
         if (!id || id in byProcess || (touched.get(id) ?? 0) > asked) continue;
         apply(row);
       }
     } finally {
       seeding.delete(sessionManagerId);
+      listingsInFlight--;
+      listedOnce = true;
     }
   }
 
@@ -461,6 +469,10 @@ function createProcessActivityStore() {
     placeOf(processId: string | undefined | null): TerminalPlace | undefined {
       return terminalPlaces.of(processId);
     },
+    /** A listing that may name terminals' places is still to come (one in flight, or none answered yet). Reactive. */
+    placesPending(): boolean {
+      return listingsInFlight > 0 || !listedOnce;
+    },
     /** The user typed into it: whatever it was waiting for has been answered. */
     answered: forget,
     /** The GUI holds `needs-input` on this process until `release` (an open question about its host). */
@@ -510,6 +522,8 @@ function createProcessActivityStore() {
       terminalPlaces.clear();
       touched.clear();
       seeding.clear();
+      listingsInFlight = 0;
+      listedOnce = false;
       clock = 0;
     }
   };

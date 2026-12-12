@@ -22,16 +22,20 @@ const places = new SvelteMap<string, TerminalPlace>();
  * Records what a delivery says. One that carries `folder` (a listing row, a push from a daemon that sends places, a
  * shell's `place`) says everything; one without it (an older daemon's push) names the project alone and keeps a branch
  * it did not mention.
+ *
+ * A listing row says everything even without `folder` (`listed`): the wire omits nulls, so "in no project, no folder"
+ * is a row with neither key, and a rail row reserving the line for its place must learn there is none, not wait on.
+ * A complete delivery is also the whole truth about the branch: one it does not name is gone.
  */
-function note(id: string, delivery: PlaceDelivery): void {
-  const complete = 'folder' in delivery;
+function note(id: string, delivery: PlaceDelivery, listed = false): void {
+  const complete = listed || 'folder' in delivery;
   const raw = delivery.project;
   const name = typeof raw?.name === 'string' ? raw.name.trim() : '';
   const was = places.get(id);
   if (!name && !complete) return;   // a push with no project says nothing new about where it is
   const key = typeof raw?.key === 'string' ? raw.key : '';
   const branch = raw && 'branch' in raw ? (typeof raw.branch === 'string' && raw.branch ? raw.branch : null)
-    : was?.project && was.project.key === key ? was.project.branch : null;
+    : !complete && was?.project && was.project.key === key ? was.project.branch : null;
   const folder = typeof delivery.folder === 'string' && delivery.folder ? delivery.folder : complete ? null : was?.folder ?? null;
   const next: TerminalPlace = { project: name ? { key, name, branch } : null, folder: name ? null : folder };
   if (was && was.project?.key === next.project?.key && was.project?.name === next.project?.name
@@ -40,9 +44,9 @@ function note(id: string, delivery: PlaceDelivery): void {
 }
 
 export const terminalPlaces = {
-  /** What an activity push or listing row says about where `id` is. */
-  note(id: string, delivery: PlaceDelivery): void {
-    note(id, delivery);
+  /** What an activity push or listing row says about where `id` is; `listed` for a listing row. */
+  note(id: string, delivery: PlaceDelivery, listed = false): void {
+    note(id, delivery, listed);
   },
   /**
    * A PowerShell tab's place, from its session's `sm:complete` / connect reply (`place`), under the tab's process id —

@@ -36,6 +36,7 @@ import { buildTerminalGroups, parseProject, parseProjects, type HostGroup, type 
 import { summaryOf, SUMMARY_TIMEOUT_MS, type MobileSummary } from './project-summary-model';
 import {
   buildMobileInbox,
+  projectMessageRows,
   consentKey,
   clearAnswersAgent,
   dismissible,
@@ -1011,17 +1012,27 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
       return pending;
     },
     /**
-     * The inbox rows about one project on one host (the project screen's Messages): its posts, and its terminals'
-     * waiting questions and ended turns, needs first.
+     * The rows about one project on one host (the project screen's Messages): what needs the user, the project's
+     * notices read or not (as the desktop's project queue lists them), and what is done.
      */
     rowsForProject(projectKey: string, hostKey: string): InboxRow[] {
-      const box = this.inbox;
-      const mine = (r: InboxRow): boolean => {
-        if (r.kind === 'post') return r.post.projectKey === projectKey && r.post.hostKey === hostKey;
-        if (r.kind === 'consent') return false;
-        return r.activity.project?.key === projectKey && r.activity.hostKey === hostKey;
-      };
-      return [...box.needs, ...box.done].filter(mine);
+      const hidden = new Set(pending.map((p) => p.key));
+      return projectMessageRows(this.inbox, Object.values(posts), projectKey, hostKey).filter((r) => !hidden.has(r.key));
+    },
+    /**
+     * The user looked at a project's Messages: its unread notices are read, on their host (`post:read`), so the
+     * desktop's project count and every other window drop with the daemon's post:changed. Nothing is marked here:
+     * the rows turn read when that frame arrives. Resolves to the first refusal, or null.
+     */
+    async readNotices(list: readonly Post[]): Promise<string | null> {
+      const byRoute = new Map<string, string[]>();
+      for (const p of list.filter((x) => x.readAt === null)) byRoute.set(p.sessionManagerId, [...(byRoute.get(p.sessionManagerId) ?? []), p.id]);
+      let refused: string | null = null;
+      for (const [sessionManagerId, ids] of byRoute) {
+        const outcome = await transport.request('post:read', { ...(sessionManagerId ? { sessionManagerId } : {}), ids });
+        if (!outcome.ok) refused ??= outcome.error.message;
+      }
+      return refused;
     },
     /** Every terminal on every host, grouped by host and project (the Terminals view). */
     get terminals(): HostGroup[] {

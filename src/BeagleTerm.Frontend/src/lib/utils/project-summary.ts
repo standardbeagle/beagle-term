@@ -270,6 +270,26 @@ export function agoText(at: number | null | undefined, now: number): string {
   return `${durationText(now - at)} ago`;
 }
 
+/** What the window holds of the daemons' shared post record (`notices` in posts.svelte.ts): the one source of read. */
+export interface SharedNoticeRead {
+  /** Whether the host's posts have been listed (and its post feed followed) by this window. */
+  listed(hostKey: string): boolean;
+  /** Unread notices in a project's queue, by the window's project key. */
+  unreadCount(windowKey: string): number;
+}
+
+/**
+ * A project's counts with its unread notices read from the shared post record, not from the summary. The summary's
+ * `unreadNotices` is the daemon's count at the moment it was asked (polled every few seconds); the post record is the
+ * same daemon fact followed live (`post:changed`), so a notice read in another window, on the phone, or here drops the
+ * project's count at once and agrees with the rail's and the queue's. Until every host of the project has been listed
+ * here the summary's number is all there is, and it is kept.
+ */
+export function countsWithSharedRead(view: Pick<ProjectView, 'key' | 'counts' | 'parts'>, shared: SharedNoticeRead): ProjectCounts {
+  if (view.parts.length === 0 || !view.parts.every((p) => shared.listed(p.hostKey))) return view.counts;
+  return { ...view.counts, unreadNotices: shared.unreadCount(view.key) };
+}
+
 /** The compact badges of a mini row, in priority order: what needs you, then what runs, then what there is. */
 export interface CountBadge { id: string; text: string; label: string; tone: 'attention' | 'busy' | 'failed' | 'plain' }
 

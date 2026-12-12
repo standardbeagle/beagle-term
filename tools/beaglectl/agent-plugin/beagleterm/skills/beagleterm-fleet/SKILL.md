@@ -177,7 +177,9 @@ If the run stays over, the user is asked whether to cancel it, and their answer 
 - *no-tman*: that machine has no tman, so there is nothing to reserve there.
 
 - *not a BeagleTerm terminal*: run it inside the terminal that will hold the lease.
-- *no window is attached*: a WSL/SSH lease needs the BeagleTerm window open; there is no table
-  without it.
+- *no window is attached* / *did not answer in time*: a WSL/SSH lease needs the BeagleTerm window
+  open; there is no table without it. A waiting `fleet lease` and its final release ride out a short
+  gap by themselves (until `--wait`); if the command still fails, the window is gone: tell the user,
+  do not loop on it.
 - *No such lease*: it expired, or the window's session server restarted (leases are not kept across
   a restart). `fleet lease -- cmd` takes the machine again by name and says so.
