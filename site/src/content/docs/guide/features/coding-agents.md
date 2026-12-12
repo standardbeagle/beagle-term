@@ -1,12 +1,12 @@
 ---
 title: Coding agents
-description: Run Claude Code, GitHub Copilot and ACP agents as chats the session server owns. They survive a reload, raise attention when they need you, and can resume.
+description: Run coding agents (Claude Code, GitHub Copilot, ACP) as chats the session server owns. They survive reloads, raise attention when they need you, and can resume.
 head:
   - tag: title
     content: Coding agents - Claude Code, Copilot, ACP | BeagleTerm
 ---
 
-BeagleTerm runs Claude Code, GitHub Copilot, and Agent Client Protocol (ACP) agents as chat panels owned by the session server, and tracks bare agent CLIs you start at a shell prompt. Chats survive window reloads, run on remote WSL or SSH hosts beside your code, and raise attention when they need input.
+BeagleTerm runs Claude Code, GitHub Copilot, and Agent Client Protocol (ACP) coding agents as chat panels owned by the session server, and tracks bare agent CLIs you start at a shell prompt. Chats survive window reloads, run on remote WSL or SSH hosts beside your code, and raise attention when they need input.
 
 ## Start a chat
 
@@ -20,7 +20,7 @@ Type any of these slash commands in the command bar. Text after `/claude` or `/p
 
 The agent CLI must be installed on the machine that runs the session. In a WSL or SSH tab, `/claude` runs the CLI on that remote host, not on your desktop machine. The session server starts non-interactively, so it asks your interactive shell for its `PATH` once and applies it to everything it starts; a CLI added to `PATH` in `~/.bashrc` is found that way. On Windows it reads the current User and Machine `PATH` instead. If the CLI is still not found, check with `claude --version` (or your agent's binary) in a BeagleTerm tab, or point `/pilot` at a specific binary with `BEAGLE_COPILOT_PATH`.
 
-All three share one chat interface with permission prompts and the same activity ring and attention behaviour as terminals. BeagleTerm also provides one-shot inline text commands (`/summarize`, `/explain`, `/fix`, `/translate`, `/rewrite`, `/extract`) backed by a Copilot session. Type `/` in the input bar to list every registered slash command.
+All three share one chat interface with permission prompts and the same activity ring and attention behaviour as terminals. BeagleTerm also provides one-shot inline text commands (`/summarize`, `/explain`, `/fix`, `/translate`, `/rewrite`, `/extract`) backed by a Copilot session. Type `/` in the command bar to list every registered slash command.
 
 <!-- SCREENSHOT: coding-agent-chat.png | Claude Code chat panel open beside a terminal with a permission prompt visible and the dock card showing needs-input, 1440x900 -->
 
@@ -29,16 +29,16 @@ All three share one chat interface with permission prompts and the same activity
 Each agent chat runs inside the session server, not inside the desktop window:
 
 - Reloading the window, closing it, or losing a VPN link detaches the chat without stopping the agent. Output buffers on the server and replays when you reattach.
-- Closing a chat with its close button — not closing or reloading the window — is what ends the agent.
-- A permission prompt in a docked chat or terminal raises `needs-input` on its dock card, lights the desktop tab, and appears in the [Inbox](../../inbox/), so you can find it from another desktop and open the chat to answer it.
+- Only the chat's close button ends the agent; closing or reloading the window does not.
+- A permission prompt in a docked chat or terminal raises `needs-input` on its dock card, lights the desktop tab when you are on another tab or the window lacks focus, and appears in the [Inbox](../../inbox/), so you can find it from another desktop and open the chat to answer it.
 
 See [Persistence](../persistence/) for what survives a disconnect versus a server restart.
 
-## Agent CLIs at a shell prompt are recognised
+## Agent CLIs started at a shell prompt
 
 You do not have to use a chat slash command to get status tracking. When you start a bare agent CLI in any terminal, the session server looks for `claude`, `codex`, `gemini`, `opencode`, `copilot`, `kimi`, `goose`, `aider`, `amp`, `crush`, `cursor-agent`, `qwen`, or `agy` among the shell's child processes (including when hosted by a Node or Python launcher).
 
-- Every recognised agent reports `working` or `ready` from how recently it wrote.
+- Every recognised agent reports `working` or `ready` based on how recently it wrote output.
 - Claude Code, Codex CLI, and Gemini CLI also report `needs-input` when an approval prompt or question dialog is on screen.
 - Self-reports from hooks or `OSC 7501` take precedence over screen detection.
 - Process-list detection runs on Windows and Linux hosts. On a macOS client's local sessions, detection falls back to self-reports.
@@ -54,9 +54,9 @@ beaglectl activity report --state working # set a terminal's state by hand
 
 For the full escape-sequence and hook specification, see [Telling BeagleTerm what your CLI is doing](../../../docs/guides/ai-cli-hooks/).
 
-## Restart and Resume
+## Resume after a session-server restart
 
-A session-server restart ends running agent processes, while keeping their transcripts on disk on the host that ran them. When you reopen the desktop:
+A session-server restart ends running agent processes. Their transcripts stay on disk on the host that ran them. When you reopen the desktop:
 
 - The chat opens read-only with its recorded conversation replayed.
 - Selecting **Resume** continues the provider's conversation in a new process where the provider supports it: Claude Code (via `--resume`), GitHub Copilot, and ACP agents that advertise `loadSession`.

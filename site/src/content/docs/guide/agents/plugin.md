@@ -1,16 +1,16 @@
 ---
 title: Agent plugin and MCP server
-description: Give Claude Code, Codex, opencode, Gemini or Copilot BeagleTerm's skills and MCP server, so agents read terminals, split panes and ask you questions. Set it up.
+description: Give Claude Code, Codex, opencode, Gemini CLI or Copilot CLI the BeagleTerm MCP server and skills, so agents read terminals, split panes and ask you questions.
 head:
   - tag: title
-    content: BeagleTerm MCP server - let agents drive terminals
+    content: BeagleTerm MCP server and agent plugin for coding agents
 ---
 
 The `beagleterm` agent plugin combines 15 skills with the `beaglectl mcp` stdio MCP server so coding agents can read terminals, split panes, post questions to your Inbox, open files and browsers, and run background operations. Inside a BeagleTerm terminal, Claude Code loads it without writing any config file.
 
 ## Inside a BeagleTerm terminal
 
-Nothing needs to be installed for Claude Code inside a BeagleTerm terminal. Every packaged build ships `agent-plugin/beagleterm` beside `beaglectl` locally and on every WSL or SSH host the session server deploys to.
+You do not need to install the agent plugin for Claude Code inside a BeagleTerm terminal. Every packaged build ships `agent-plugin/beagleterm` beside `beaglectl` locally and on every WSL or SSH host the session server deploys to.
 
 When the session server starts a terminal, it appends that directory to `CLAUDE_CODE_PLUGIN_DIRS`. Claude Code (2.1.280 or later) loads it for that session only, writes no config, and replaces any installed copy of the same name so nothing loads twice. Other agent CLIs have no equivalent environment variable; use `beaglectl agents setup` below.
 
@@ -38,7 +38,7 @@ beaglectl plugin install --dry-run       # preview without writing
 
 Other `plugin` subcommands inspect or export without registering: `beaglectl plugin path`, `beaglectl plugin list`, and `beaglectl plugin export`.
 
-## Other CLIs
+## Codex, opencode, Gemini CLI, and Copilot CLI
 
 `beaglectl agents setup` registers `beaglectl mcp` in each CLI's config file. When you name any agent other than `claude`, it also copies all 15 skills into `~/.agents/skills/<name>/SKILL.md` (or `./.agents/skills/` with `--scope project`), which Codex, opencode, Gemini CLI, and Copilot CLI all read.
 
@@ -93,13 +93,13 @@ Or in a `.mcp.json` file:
 }
 ```
 
-The server exposes tool groups for terminals (`terminal_*`), operations and checks (`run_command`, `operation_*`, `checks_get`, `check_report`), notices and interviews (`notice_*`, `interview_*`), surfaces and widgets (`surface_*`, `note_pin`, `widget_*`), desktops (`desktop_*`), cross-host messaging (`process_list`, `message_*`), events (`events_*`), backlog (`backlog_*`), fleet (`fleet_*`), secrets (`secret_list`), HTTP and PowerShell (`http_request`, `powershell_*`), and window actions (`ui`). Every tool accepts an optional `host` (`wsl://...` or `ssh://...`); `BEAGLE_HOST` sets the default.
+The server exposes tool groups for terminals (`terminal_*`), operations and checks (`run_command`, `operation_*`, `checks_get`, `check_report`), notices and interviews (`notice_*`, `interview_*`), surfaces and widgets (`surface_*`, `note_pin`, `widget_*`), desktops (`desktop_*`), cross-host messaging (`process_list`, `message_*`), events (`events_*`), backlog (`backlog_*`), fleet (`fleet_*`), secrets (`secret_list`), HTTP and PowerShell (`http_request`, `powershell_*`), and window actions (`ui`). Most tools accept an optional `host` (`wsl://...` or `ssh://...`); `BEAGLE_HOST` sets the default.
 
 MCP calls require a reachable BeagleTerm session server and `beaglectl` on `PATH`. See [beaglectl on its own](../../install/#beaglectl-on-its-own) and [Background tasks and the dock](../../features/background-and-dock/).
 
 ## The 15 skills
 
-Each skill directs an agent to a window surface instead of terminal prose. See [Agents in BeagleTerm](../../features/agents-in-beagleterm/) for what these show you.
+Each skill teaches an agent to use one part of BeagleTerm instead of printing text into the terminal. See [Agents in BeagleTerm](../../features/agents-in-beagleterm/) for what these show you.
 
 | Skill | What it teaches the agent |
 | --- | --- |
@@ -119,7 +119,7 @@ Each skill directs an agent to a window surface instead of terminal prose. See [
 | `beagleterm-widgets` | Query JSON objects from PowerShell, rendered widgets, and the HTTP panel, or open problem reports. |
 | `beagleterm-window` | Open files, diffs, viewers, git panels, chat overlays, dock controls, and window screenshots. |
 
-## Holding and `force`
+## When another client holds a terminal
 
 The session server protects active terminals from accidental input. If an agent calls `terminal_send`, `terminal_key`, or `terminal_kill` on a terminal held by another client, the call is refused with a tool error that names the holder:
 

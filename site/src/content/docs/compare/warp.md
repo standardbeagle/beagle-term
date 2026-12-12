@@ -1,19 +1,19 @@
 ---
 title: BeagleTerm vs Warp
-description: Compare BeagleTerm and Warp on licensing, remote hosts, persistence and coding agents, with dated sources. See where Warp is the better fit and decide on facts.
+description: BeagleTerm is an open-source Warp alternative with no account. Compare licensing, remote hosts, persistence and coding agents, and see where Warp fits better.
 head:
   - tag: title
     content: Warp alternative, open source - BeagleTerm vs Warp
 ---
 
-BeagleTerm and Warp both pair a desktop terminal with remote-host support and coding-agent workflows, but they make different trade-offs. BeagleTerm is Apache-2.0, requires no account, and centres on a session server that keeps terminals and agents running on your own machines. Warp offers weekly releases, cloud agent orchestration (Oz), and an AGPL-3.0 client.
+BeagleTerm and Warp both pair a desktop terminal with remote-host support and coding-agent workflows. If you want an open-source Warp alternative, BeagleTerm is Apache-2.0, needs no account, and keeps terminals and agents running on your own machines after you close the window. Warp offers weekly releases, cloud agent orchestration (Oz), and an AGPL-3.0 client.
 
 :::note[Choose Warp instead if...]
-- You want a polished terminal backed by a funded team shipping weekly releases (`2026-12-12`).
+- You want a terminal backed by a funded team that ships weekly releases (`2026-12-12`).
 - You want Warp's cloud orchestration (Oz) or its ADE workflow with BYOK on the free plan (`2026-12-12`).
-- Your daily desktop is macOS — BeagleTerm on macOS is an untested preview with no archive in the current beta.
-- You connect to macOS remote hosts — SSH Warpify installs a companion on Linux and macOS hosts (`2026-11-06`), while BeagleTerm remote hosts must be Linux x64.
-- You need a signed installer and standard package-manager distribution today. <!-- VERIFY: Warp installer signing and package-manager distribution; not stated in the compare sources (BeagleTerm's side is sourced: no Authenticode signature, not on winget) -->
+- Your daily desktop is macOS: BeagleTerm on macOS is an untested preview with no archive in the current beta. Warp's desktop platforms are not documented in the sources checked, so confirm its macOS support first.
+- You connect to macOS remote hosts: SSH Warpify installs a companion on Linux and macOS hosts (`2026-11-06`), while BeagleTerm remote hosts must be Linux x64.
+- You need a signed Windows installer or a winget package today: BeagleTerm offers neither yet. Warp's signing and package-manager distribution are not documented in the sources checked. <!-- VERIFY: Warp installer signing and package-manager distribution; not stated in the compare sources (BeagleTerm's side is sourced: no Authenticode signature, not on winget) -->
 :::
 
 **Last verified:** `2026-11-06` (license, SSH Warpify, account status from Warp's documentation) and `2026-12-12` (Oz launch `2026-02-10`, Claude Code and Codex orchestration `2026-03-31`, open-source ADE `2026-04-28`, BYOK on the free plan `2026-05-20`, from Warp's blog and changelog). Warp ships weekly; re-verify monthly. <!-- NEEDS SOURCE: current Warp version and upstream URLs for Warp's AGPL-3.0 license/open-source ADE announcement (2026-04-28), Oz launch (2026-02-10), Claude Code and Codex orchestration (2026-03-31), BYOK on the free plan (2026-05-20), SSH Warpify docs, current account requirement, desktop OS matrix, and session persistence across window close -->
@@ -35,17 +35,17 @@ BeagleTerm's own limits are listed in the same table. Where the sources checked 
 
 ## Where the two approaches diverge
 
-- **Local session server vs cloud orchestration:** BeagleTerm runs everything on your own machines—Windows, WSL, or Linux x64 SSH hosts—with optional phone access over your own Tailscale tailnet. Warp adds Oz cloud orchestration (`2026-02-10`) alongside its ADE.
+- **Local session server vs cloud orchestration:** BeagleTerm runs everything on your own machines (Windows, WSL, or Linux x64 SSH hosts), with optional phone access over your own Tailscale tailnet. Warp adds Oz cloud orchestration (`2026-02-10`) alongside its ADE.
 - **License and account model:** BeagleTerm is Apache-2.0 and needs no account. Warp's client is AGPL-3.0 with MIT UI crates (`2026-11-06`), with BYOK on the free plan (`2026-05-20`).
-- **Host support and polish:** Warp's SSH Warpify covers macOS hosts in addition to Linux (`2026-11-06`), and Warp ships weekly. BeagleTerm's remote hosts are Linux x64 only, its macOS client is an untested preview, and its Windows installer is not yet code-signed.
+- **Host support and release pace:** Warp's SSH Warpify covers macOS hosts in addition to Linux (`2026-11-06`), and Warp ships weekly. BeagleTerm's remote hosts are Linux x64 only, its macOS client is an untested preview, and its Windows installer is not yet code-signed.
 
 ## Related pages
 
-- [How BeagleTerm compares](../) — overview of all comparisons.
-- [Other terminals](../terminals/) — Windows Terminal, WezTerm, Ghostty, kitty, Alacritty, Wave Terminal, Tabby, iTerm2, and Hyper.
-- [Persistence](../../guide/features/persistence/) — how BeagleTerm's session server keeps shells and agents running.
-- [Coding agents](../../guide/features/coding-agents/) — `/claude`, `/pilot`, `/acp`, hooks, and the `beagleterm` agent plugin.
-- [Limitations](../../guide/reference/limitations/) — full list of current limits.
-- [Install](../../guide/install/) — Windows installer, portable zip, and Linux archive.
+- [How BeagleTerm compares](../): overview of all comparisons.
+- [Other terminals](../terminals/): Windows Terminal, WezTerm, Ghostty, kitty, Alacritty, Wave Terminal, Tabby, iTerm2, and Hyper.
+- [Persistence](../../guide/features/persistence/): how BeagleTerm's session server keeps shells and agents running.
+- [Coding agents](../../guide/features/coding-agents/): `/claude`, `/pilot`, `/acp`, hooks, and the `beagleterm` agent plugin.
+- [Limitations](../../guide/reference/limitations/): full list of current limits.
+- [Install](../../guide/install/): Windows installer, portable zip, and Linux archive.
 
 Warp ships weekly. If a fact on this page has changed, use **Edit this page** below. <!-- NEEDS SOURCE: comparison-correction GitHub issue template URL -->

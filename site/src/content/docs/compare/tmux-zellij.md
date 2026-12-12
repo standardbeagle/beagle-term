@@ -1,31 +1,31 @@
 ---
 title: BeagleTerm vs tmux and Zellij
-description: Compare BeagleTerm with tmux and Zellij for keeping sessions alive: what survives, what you install on the host, and when tmux or Zellij is the better pick.
+description: "BeagleTerm as a tmux alternative: compare it with tmux and Zellij on what survives, what you install on the host, and when tmux or Zellij is the better pick."
 head:
   - tag: title
-    content: tmux alternative for Windows - BeagleTerm vs tmux, Zellij
+    content: BeagleTerm vs tmux and Zellij - tmux alternative for Windows
 ---
 
-tmux and Zellij are terminal multiplexers you install on a host and attach to from any terminal. BeagleTerm builds the same session-server model into a desktop terminal for Windows, Linux, WSL, and SSH, deploying its server to remote hosts for you. Use this page to pick between them.
+tmux and Zellij are terminal multiplexers you install on a host and attach to from any terminal. BeagleTerm is a tmux alternative for Windows and Linux: a desktop terminal with the same session-server model built in, which deploys its session server to WSL and SSH hosts for you. Use this page to pick between them.
 
 :::note[Choose tmux or Zellij instead if...]
-- Your remote hosts are macOS or ARM Linux — BeagleTerm remote hosts must be Linux x64.
-- Your daily machine is a Mac — BeagleTerm on macOS is an untested preview with no archive in the current beta.
+- Your remote hosts are macOS or ARM Linux. BeagleTerm remote hosts must be Linux x64.
+- Your daily machine is a Mac. BeagleTerm on macOS is an untested preview with no archive in the current beta.
 - You want to keep your existing terminal emulator, dotfiles, or `mosh` workflow across roaming networks.
-- You want twenty years of trust (tmux) or a browser client (Zellij) without adopting a new desktop app.
+- You want a multiplexer with twenty years in use (tmux) or a browser client (Zellij) without adopting a new desktop app.
 :::
 
 **Last verified:** `2026-11-06` (`tmux` 3.8, `Zellij` 0.45 from each project's documentation) and `2026-12-12` (`Zellij` 0.44 Windows support and browser client from release notes). Re-checked quarterly. <!-- NEEDS SOURCE: upstream documentation and release-note URLs for tmux 3.8 and Zellij 0.44/0.45 (Windows support, browser client, session resurrection); reconcile Zellij 0.44 vs 0.45 version across sources -->
 
 ## Side-by-side comparison
 
-BeagleTerm's own limits are listed in the same table.
+BeagleTerm's own limits appear in the same table as tmux and Zellij.
 
 | Area | BeagleTerm | tmux (3.8) | Zellij (0.44 / 0.45) |
 | --- | --- | --- | --- |
 | What it is | Desktop terminal with a built-in session server | Terminal multiplexer on the host, attached by SSH from any terminal | Terminal multiplexer on the host with session resurrection and a browser client |
 | Client platforms | Windows 11 x64 (self-updating installer, portable zip); Linux x64 (archive, needs .NET 10 runtime and WebKitGTK 4.1, no self-update); macOS is an untested preview with no archive in the current beta | Any terminal with SSH | Any terminal with SSH; added Windows support and a browser client in 2026 (`2026-12-12`) |
-| Remote host platforms | Linux x64 only (ARM64 detected, no payload; no macOS hosts) | Runs everywhere, including macOS and ARM hosts (`2026-12-12`) | Linux, macOS, and ARM hosts (`2026-12-12`) |
+| Remote host platforms | Linux x64 only (ARM64 detected, no payload; no macOS hosts) | Runs on macOS and ARM hosts as well as Linux x64 (`2026-12-12`) | Linux, macOS, and ARM hosts (`2026-12-12`) |
 | Host setup | Nothing to install on the host for the self-contained payload; `/wsl` and `/workspace user@host` upload the daemon to `~/.beagle-term` (uses smaller framework-dependent build if .NET 10 runtime is present) | You install and update tmux on each host | You install and update Zellij on each host |
 | Closing the window | Running processes, layout, history, and screen state (including Sixel and iTerm2 inline images while on screen) survive | Running processes and screen state survive on the host | Running processes and screen state survive on the host |
 | Server or daemon restart | Processes stop on daemon restart; console history, transcripts, and layout stay on disk, and agent chats offer Resume where the provider supports it. On Linux, live server upgrade hands terminals to the new server without stopping them. On Windows, an app update restarts the local daemon | Not covered in the sources checked <!-- VERIFY: tmux behaviour when its server exits; no source in the compare research --> | Session resurrection re-runs commands rather than keeping the live process (`2026-11-06`) |
@@ -41,7 +41,7 @@ BeagleTerm follows the tmux model: a session server owns every terminal, agent c
 
 - **Close the window or press `Ctrl+W`:** the process keeps running. Reattach paints the current screen from a server-side terminal emulator (50 redraw frames reattach in 81 bytes; 2,000 scrolling lines in 31 KB in project measurements) rather than replaying raw byte history.
 - **Upgrade the session server on Linux:** the old server hands live terminals to the new one, so processes keep running.
-- **Restart the daemon or update on Windows:** running processes end. History, transcripts (never deleted by age; live file capped at 8 MB with older lines moved to `.archive`), and layout stay on disk, and agent chats reopen read-only, with **Resume** where the provider supports it (Claude Code, GitHub Copilot, ACP agents that advertise `loadSession`) and a fresh restart otherwise. In outcome for commands, that is similar to Zellij's session resurrection, which re-runs commands rather than keeping the live process.
+- **Restart the daemon or update on Windows:** running processes end. History, transcripts (never deleted by age; live file capped at 8 MB with older lines moved to `.archive`), and layout stay on disk, and agent chats reopen read-only, with **Resume** where the provider supports it (Claude Code, GitHub Copilot, ACP agents that advertise `loadSession`) and a fresh restart otherwise. Zellij's session resurrection also loses the live process across a restart; it re-runs commands instead.
 
 See [Persistence](../../guide/features/persistence/) for the full breakdown.
 
@@ -58,7 +58,7 @@ Raw `/ssh user@host` and `/docker` tabs deploy no session server and have no per
 
 ## Using tmux inside BeagleTerm
 
-BeagleTerm does not stop you from running real tmux on hosts that already use it:
+You can still run real tmux on hosts that already use it:
 
 - `/ssh user@host` opens a raw SSH terminal where you attach to tmux as usual.
 - Inside a normal BeagleTerm terminal, bare `tmux`, `tmux attach`, an attached `tmux new-session`, and `tmux -L` or `tmux -S` pass through to a real `tmux` binary when one is installed. Sessions started that way are real tmux sessions, not BeagleTerm tiles.
@@ -71,7 +71,7 @@ Supported commands open panes as visible BeagleTerm tiles (up to 12 tiled panes 
 
 - `split-window`, `new-window`, `new-session -d`, `rename-window`, `list-windows`
 - `select-layout`, `select-pane`, `resize-pane`, `swap-pane`, `break-pane`, `join-pane` / `move-pane`
-- `send-keys`, `capture-pane`, `list-panes`, `respawn-pane`, `kill-pane`, `display-message`, `show-options`, `has-session`
+- `send-keys`, `capture-pane`, `list-panes`, `respawn-pane`, `kill-pane`, `display-message`, `show-options`, `has-session`, `wait-for`
 
 Limits of the built-in tmux shim:
 
@@ -81,10 +81,10 @@ Limits of the built-in tmux shim:
 
 ## Related pages
 
-- [How BeagleTerm compares](../) — overview of all comparisons.
-- [Multiplexers and remote tools](../multiplexers/) — mosh, Eternal Terminal, VS Code Remote-SSH, and Termius.
-- [Persistence](../../guide/features/persistence/) — what survives closing the window or restarting the daemon.
-- [Limitations](../../guide/reference/limitations/) — full list of current limits.
-- [Install](../../guide/install/) — Windows installer, portable zip, and Linux archive.
+- [How BeagleTerm compares](../): overview of all comparisons.
+- [Multiplexers and remote tools](../multiplexers/): mosh, Eternal Terminal, VS Code Remote-SSH, and Termius.
+- [Persistence](../../guide/features/persistence/): what survives closing the window or restarting the daemon.
+- [Limitations](../../guide/reference/limitations/): full list of current limits.
+- [Install](../../guide/install/): Windows installer, portable zip, and Linux archive.
 
 If a fact on this page is out of date, use **Edit this page** below. <!-- NEEDS SOURCE: comparison-correction GitHub issue template URL -->

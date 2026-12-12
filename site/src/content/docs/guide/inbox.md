@@ -1,12 +1,12 @@
 ---
 title: Inbox and attention
-description: Get told the moment a coding agent needs you: its ring turns needs-input, the tab lights up, a system notification fires, and the question waits in the Inbox.
+description: Get a notification when Claude Code or another coding agent needs input. Its ring changes, its desktop tab lights up, and the question waits in the Inbox.
 head:
   - tag: title
     content: Claude Code notifications when it needs input | BeagleTerm
 ---
 
-BeagleTerm tracks every running terminal and coding agent across local, WSL, and SSH hosts using one set of five states. When an agent hits a permission prompt, asks a question, or finishes a turn, its ring updates, its desktop tab lights up, an OS notification fires if you are elsewhere, and the item waits in the Inbox.
+BeagleTerm tracks every running terminal and coding agent across local, WSL, and SSH hosts using one set of five states. When Claude Code or another agent hits a permission prompt, asks a question, or finishes a turn, its ring updates, its desktop tab lights up, an OS notification fires if you are elsewhere, and the item waits in the Inbox.
 
 ## The five states and their order
 
@@ -24,9 +24,9 @@ Priority order keeps urgent prompts visible. `disconnected` outranks everything,
 
 `stalled` measures silence since the last output, not total turn duration, so a slow agent that keeps writing stays `working`. Terminal cards in the dock never report `stalled` because they carry no per-output timestamp; agent chat cards and Inbox rows do.
 
-## Where attention shows
+## Where notifications and attention show
 
-The same daemon state drives four places in the window:
+The same session-server state drives four places:
 
 - **The dock.** Backgrounded cards show their state ring, status line, progress bar when reported, and a marker button when the process has an open question or interview.
 - **Desktop tabs and OS notifications.** Any process needing you lights its desktop tab when another tab is active or the window lacks focus. While the window lacks focus, BeagleTerm also raises an OS notification (and on Windows flashes the taskbar button). The optional attention chime (**Sound when something needs you** in Settings, off by default) plays in both cases.
@@ -51,16 +51,16 @@ See [Agents in BeagleTerm](../features/agents-in-beagleterm/) for the full list 
 
 You can keep more than one desktop window open and pair a phone through [Phone access](../features/phone-access/). Each kind of pending item has one owner in the session server, so answering on one client clears it on every other client:
 
-| Item | Daemon owner | How it settles |
+| Item | Owner in the session server | How it settles |
 | --- | --- | --- |
 | Notices, option cards, interviews, and forms | `PostStore` | First answer wins; the record notes whether it was answered on `desktop` or `web`. |
 | Consent prompts (allowing another client on a held terminal) | `UserConsent` | Settled once by a local window or a WebAuthn-verified phone; removed from every client. |
 | Console prompts (`Read-Host`, choices, `-Confirm`) | `ConsolePromptBroker` | Posted as a host notice after 15 seconds; first answer closes the prompt everywhere. |
 | Terminal waiting on input or finished turn | Activity classifier | Clears across every window as soon as input is sent or the agent starts working again. |
 
-Every post change travels over a revisioned feed (`PostFeed`). A client that misses a frame reloads the host's list instead of leaving a stale card open. Clicking an item already answered elsewhere updates the card to show where it settled (`desktop` or `web`) rather than sending a duplicate answer. If an agent re-posts a question with new wording while you are reading it, the server rejects the stale answer and reloads the new text first.
+Every change to a post travels over a revisioned feed (`PostFeed`). A client that misses a frame reloads the host's list instead of leaving a stale card open. Clicking an item already answered elsewhere updates the card to show where it settled (`desktop` or `web`) rather than sending a duplicate answer. If an agent re-posts a question with new wording while you are reading it, the server rejects the stale answer and reloads the new text first.
 
-When a phone received a Web Push notification for a waiting item, the web host sends a clear push as soon as that item settles on any client. On iOS and macOS Safari, where WebKit requires every push to show a notification, the service worker silently replaces it with an "Answered elsewhere" notice under the same tag.
+When a phone has received a Web Push notification for a waiting item, the web host sends a clear push as soon as that item settles on any client. On iOS and macOS Safari, where WebKit requires every push to show a notification, the service worker silently replaces it with an "Answered elsewhere" notice under the same tag.
 
 Two prompts stay local by design: SSH credential prompts stay in the connecting window, and permission prompts inside `/claude`, `/pilot`, or `/acp` chats are answered in the attached chat (their `needs-input` state still clears everywhere once answered).
 
@@ -69,7 +69,7 @@ Two prompts stay local by design: SSH credential prompts stay in the connecting 
 BeagleTerm separates whether an item is **pending** from whether a tab is **lit**:
 
 - Nothing flashes on the tab you are looking at while the window has focus.
-- Switching to a lit tab puts its tab light down.
+- Switching to a lit tab turns its light off.
 - If the source is still blocked (a permission prompt or an unanswered question), it stays pending and lights the tab again if you switch away without answering.
 - If the source only finished a turn, looking at the tab once retires the alert. Sending a new prompt from any client, including a phone, also clears it on every window.
 
@@ -77,7 +77,7 @@ BeagleTerm separates whether an item is **pending** from whether a tab is **lit*
 
 For bare agent CLIs started at a shell prompt, the session server recognises 13 programs (`claude`, `codex`, `gemini`, `opencode`, `copilot`, `kimi`, `goose`, `aider`, `amp`, `crush`, `cursor-agent`, `qwen`, and `agy`) from the process list on Windows and Linux hosts, and detects approval prompts on screen for Claude Code, Codex CLI, and Gemini CLI.
 
-For faster, exact state transitions — or for CLIs without built-in screen rules — install hooks or report state directly:
+For faster, exact state transitions, or for CLIs without built-in screen rules, install hooks or report state directly:
 
 ```bash
 beaglectl hooks install claude --dry-run   # preview changes to ~/.claude/settings.json

@@ -1,6 +1,6 @@
 ---
 title: Download BeagleTerm
-description: Download BeagleTerm for Windows 11 or Linux x64, check the SHA-256 checksums, and get past the first-run SmartScreen warning. macOS is a preview.
+description: Download BeagleTerm for Windows 11 x64 or Linux x64, verify the SHA-256 checksums, and get past the SmartScreen warning the first time you run the installer.
 head:
   - tag: title
     content: Download BeagleTerm for Windows and Linux | BeagleTerm
@@ -57,7 +57,7 @@ There is no self-update on Linux yet. To upgrade, quit BeagleTerm, remove `~/.lo
 
 ## macOS (preview)
 
-:::caution[Preview — no archive in this beta]
+:::caution[Preview: no archive in this beta]
 macOS builds are an unsigned, unnotarized preview and have not been tested on a Mac. The current beta (`v1.2.0-beta.1`) has no macOS archive.
 :::
 
@@ -73,7 +73,7 @@ On Linux or macOS:
 curl -fsSL https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.1/install-beaglectl.sh | BEAGLECTL_VERSION=v1.2.0-beta.1 sh
 ```
 
-The script downloads the binary for your OS and architecture, checks it against `SHA256SUMS`, and installs it to `~/.local/bin`. Set `BEAGLECTL_INSTALL_DIR` to install elsewhere. `BEAGLECTL_VERSION` is required with the first beta's script because without it the script requests `releases/latest`.
+The script downloads the binary for your OS and architecture, checks it against `SHA256SUMS`, and installs it to `~/.local/bin`. Set `BEAGLECTL_INSTALL_DIR` to install elsewhere. Set `BEAGLECTL_VERSION` with the first beta's script; without it the script requests `releases/latest`, which returns 404 while every release is a beta.
 
 Individual binaries for `v1.2.0-beta.1`:
 
@@ -107,7 +107,7 @@ On Windows PowerShell, print the hash and compare it with the matching line in `
 Get-FileHash .\BeagleTerm-beta-win-Setup.exe -Algorithm SHA256
 ```
 
-## Why Windows warns
+## Why Windows SmartScreen warns
 
 The Windows installer is not signed with Authenticode yet, so Windows SmartScreen warns on first install. Select **More info**, then **Run anyway** to proceed.
 
@@ -117,6 +117,6 @@ After installation, the app's update feed is signed with an ECDSA P-256 / SHA-25
 
 ## Next: install steps
 
-1. Follow the full [install steps](../guide/install/) for optional pieces and source builds, or verify your install by running `Get-Location` in the first tab.
+1. Verify your install by running `Get-Location` in the first tab, then see the full [install steps](../guide/install/) for optional pieces and source builds.
 2. Run [your first session](../guide/first-session/) to connect a WSL or SSH host, close the window, and see your work come back.
 3. Read [Limitations](../guide/reference/limitations/) for what BeagleTerm does not do yet, and see all releases on the [releases page](https://github.com/standardbeagle/beagle-term-releases/releases).

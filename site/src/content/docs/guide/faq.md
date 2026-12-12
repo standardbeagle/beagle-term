@@ -1,6 +1,6 @@
 ---
 title: FAQ
-description: Get short answers about BeagleTerm: supported platforms, the beta, the Apache-2.0 license, what survives a restart, whether it has a model, and what it sends.
+description: "Short answers about BeagleTerm: supported platforms, release status, the Apache-2.0 license, what survives a restart, whether it has a model, and what it sends."
 head:
   - tag: title
     content: BeagleTerm FAQ - platforms, license, agents, privacy
@@ -24,7 +24,7 @@ Yes. BeagleTerm is licensed under the **Apache License 2.0**. Its vendored termi
 
 ## Does BeagleTerm replace tmux?
 
-For keeping local, WSL, and SSH sessions alive when you close the window, yes: BeagleTerm runs its own session server on each host and deploys it over WSL and SSH for you, with nothing to install manually on the remote machine.
+For keeping local, WSL, and SSH sessions alive when you close the window, yes. BeagleTerm runs its own session server on each host and deploys it over WSL and SSH for you, so you install nothing on the remote host.
 
 You can still use tmux alongside BeagleTerm. `/ssh user@host` opens a raw SSH terminal where you can attach to an existing tmux session as usual. Inside BeagleTerm terminals, `TMUX` and `TMUX_PANE` are also set and a built-in tmux compatibility layer answers commands such as `split-window`, `send-keys`, and `capture-pane` so tools like Claude Code agent teams open real BeagleTerm tiles. See [Persistence](../features/persistence/) and [Compare multiplexers](../../compare/multiplexers/).
 
@@ -32,11 +32,11 @@ You can still use tmux alongside BeagleTerm. `/ssh user@host` opens a raw SSH te
 
 No. BeagleTerm has no built-in model and sells no model access. You bring the coding-agent CLIs you already use and their own accounts.
 
-BeagleTerm hosts them in daemon-owned chats (`/claude`, `/pilot` for GitHub Copilot, and `/acp` for opencode, Gemini, or goose) or recognises bare CLIs (`claude`, `codex`, `gemini`, `opencode`, `copilot`, `kimi`, `goose`, `aider`, `amp`, `crush`, `cursor-agent`, `qwen`, `agy`) running at a shell prompt. It also ships an MCP server (`beaglectl mcp`) and an agent plugin so agents can read terminals, run background operations, and post questions to you. See [Coding agents](../features/coding-agents/) and [Compare agent CLIs](../../compare/agent-clis/).
+BeagleTerm hosts them in chats owned by the session server (`/claude`, `/pilot` for GitHub Copilot, and `/acp` for opencode, Gemini, or goose) or recognizes bare CLIs (`claude`, `codex`, `gemini`, `opencode`, `copilot`, `kimi`, `goose`, `aider`, `amp`, `crush`, `cursor-agent`, `qwen`, `agy`) running at a shell prompt. It also ships an MCP server (`beaglectl mcp`) and an agent plugin so agents can read terminals, run background operations, and post notices and questions to the Inbox. See [Coding agents](../features/coding-agents/) and [Compare agent CLIs](../../compare/agent-clis/).
 
 ## What survives closing the window or a restart?
 
-- **Closing the window or detaching a tab (`Ctrl+W`):** Every running shell, build, and agent chat owned by the session server keeps running. Reopening BeagleTerm or reattaching from the **Detached** list repaints the live screen.
+- **Closing the window or detaching a tab (`Ctrl+W`):** Every shell, build, and agent chat the session server owns keeps running. Reopening BeagleTerm or reattaching from the **Detached** list repaints the live screen.
 - **Restarting the session server or rebooting the host:** Running processes stop, including during a Windows in-app update restart. Command history, desktop layout, and agent chat transcripts stay on disk on the host that ran them. Chats reopen read-only; **Resume** continues the conversation where the provider supports it (Claude Code, GitHub Copilot, ACP agents that advertise `loadSession`), and other chats offer a restart that starts fresh.
 - **Transcript retention:** Transcripts are not deleted by age or size. Once a live transcript file reaches 8 MB (`BEAGLE_TRANSCRIPT_FILE_BYTES`), older lines move into a `.archive` file.
 - **What does not persist:** Port forwards end when the window closes, `gitDag` and `gitBlame` panels do not persist across a restart, and raw `/ssh` or `/docker` terminals have no session server.
@@ -49,9 +49,9 @@ The Windows installers are not signed with an Authenticode certificate yet, so W
 
 ## Does BeagleTerm send telemetry?
 
-BeagleTerm's own code contains no analytics or telemetry SDK calls. The only automatic outbound request BeagleTerm's code makes is the update check on Windows installs against `github.com/standardbeagle/beagle-term-releases`, which you can disable with `BEAGLE_UPDATE=off`. Problem reports are saved locally and never uploaded.
+BeagleTerm's own code contains no analytics or telemetry SDK calls. The only automatic outbound request BeagleTerm's code makes is the update check on Windows installs, which lists releases of `github.com/standardbeagle/beagle-term-releases` 45 seconds after launch and then every 6 hours. Disable it with `BEAGLE_UPDATE=off`. Problem reports are saved locally and never uploaded.
 
-One item remains open for verification: BeagleTerm hosts `Microsoft.PowerShell.SDK`, which pulls in `Microsoft.ApplicationInsights` transitively, and BeagleTerm does not currently set `POWERSHELL_TELEMETRY_OPTOUT`. See [Privacy and telemetry](../../privacy/) for the full breakdown.
+Whether the hosted PowerShell SDK sends telemetry has not been verified. BeagleTerm hosts `Microsoft.PowerShell.SDK`, which pulls in `Microsoft.ApplicationInsights` transitively, and BeagleTerm does not set `POWERSHELL_TELEMETRY_OPTOUT`. See [Privacy and telemetry](../../privacy/) for the full breakdown.
 
 ## Do I need the window open to run commands or agents?
 

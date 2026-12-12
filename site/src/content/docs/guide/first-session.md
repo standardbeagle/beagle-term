@@ -1,12 +1,12 @@
 ---
 title: Quick start
-description: Run a command, open a WSL or SSH host, then close the window and watch your work come back. Three steps and a few minutes. Then start your first coding agent.
+description: Quick start for BeagleTerm. Run a command, open a WSL or SSH host, close the window and watch your work come back, then detach a tab and start a coding agent.
 head:
   - tag: title
-    content: Quick start - your first session that survives | BeagleTerm
+    content: BeagleTerm quick start - reconnect to a running command
 ---
 
-Open BeagleTerm, run one pipeline to see structured output, connect a WSL or SSH host, and close the window while a command is running. When you reopen BeagleTerm, your tab and process are still there.
+In this quick start you open BeagleTerm, run one pipeline to see structured output, connect a WSL or SSH host, and close the window while a command is running. When you reopen BeagleTerm, your tab and process are still there.
 
 ## Run a command
 
@@ -24,11 +24,10 @@ From a grid you can:
 
 - Sort, filter, and group rows inline, and reuse your selection in the next command as `$sel`.
 - Expand a directory row in place and navigate with the keyboard.
-- Run `git status` inside a repository to open a live git panel beside the terminal.
 
 For full-screen terminal programs such as `htop` or `vim`, open a raw PTY block with `/x htop` or `/x vim`; the block ends when the program exits. Press `F1` in an empty command line to list keyboard shortcuts, or use the `Ctrl+B` prefix key (like tmux) to control panes and the dock even while a program holds focus.
 
-See [Cross-platform bash](../features/bash/) and [Live output](../features/live-output/).
+Run `git status` inside a repository to open a live git panel beside the terminal. See [Cross-platform bash](../features/bash/) and [Live output](../features/live-output/).
 
 ## Open a remote host
 
@@ -44,9 +43,9 @@ or over SSH:
 /workspace dev@build-box
 ```
 
-The first connect to a Linux x64 host probes the machine and uploads BeagleTerm's session server (`~/.beagle-term`), so it takes longer than later connects. If the host has a .NET 10 runtime, BeagleTerm uploads the smaller framework-dependent payload; otherwise it uploads the self-contained payload and needs nothing installed on the host.
+The first connect to a Linux x64 host probes the machine and uploads BeagleTerm's session server to `~/.beagle-term`, so it takes longer than later connects. If the host has a .NET 10 runtime, BeagleTerm uploads the smaller framework-dependent payload; otherwise it uploads the self-contained payload and needs nothing installed on the host.
 
-Omit the distro name in `/wsl` to open your default WSL distro. Use `/workspace` rather than `/ssh` when you want persistence, automatic port forwarding, the file tree, and git panels — `/ssh` opens a raw terminal with no session server. See [Remoting](../features/remoting/).
+Omit the distro name in `/wsl` to open your default WSL distro. Use `/workspace` rather than `/ssh` when you want persistence, automatic port forwarding, the file tree, and git panels. `/ssh` opens a raw terminal with no session server. See [Remoting](../features/remoting/).
 
 ## Close the window and come back
 
@@ -61,7 +60,7 @@ Omit the distro name in `/wsl` to open your default WSL distro. Use `/workspace`
 
 Your desktop returns with the tab open and `sleep 600` still running. The window is only a client; the session server owns the terminals, layout, and command history on each host.
 
-**Limits to keep in mind:** closing the window leaves every process running, and reattaching paints the current screen from the server's own terminal emulator. A session-server restart or host reboot ends running processes, though history and chat transcripts stay on disk. Port forwards belong to the window and end when it closes. See [Persistence](../features/persistence/).
+Reattaching paints the current screen from the session server's own terminal emulator. **Limits to keep in mind:** a session-server restart or host reboot ends running processes, though history and chat transcripts stay on disk. Port forwards belong to the window and end when it closes. See [Persistence](../features/persistence/).
 
 ## Detach one tab and reattach it
 

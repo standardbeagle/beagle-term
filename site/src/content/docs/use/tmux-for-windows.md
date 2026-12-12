@@ -1,26 +1,26 @@
 ---
 title: tmux for Windows
-description: Compare the ways to get tmux-style persistent sessions on Windows: tmux inside WSL, Zellij on Windows, and BeagleTerm. See when to pick each one and its limits.
+description: "Three ways to get tmux for Windows: tmux inside WSL, Zellij on Windows, or BeagleTerm's session server. See what survives, when to pick each, and the limits."
 head:
   - tag: title
     content: tmux for Windows - what actually works today | BeagleTerm
 ---
 
-There are three common ways to get persistent terminal sessions on Windows: run tmux inside WSL, run Zellij on Windows, or use a terminal whose sessions live in a session server such as BeagleTerm. Pick the one that matches where your shells run and what you want to maintain.
+There are three common ways to get tmux-style persistent sessions on Windows: run tmux inside WSL, run Zellij on Windows, or use a terminal with a built-in session server, such as BeagleTerm. Pick the one that matches where your shells run and what you want to maintain.
 
-:::note[Choose tmux or Zellij instead if…]
+:::note[Choose tmux or Zellij instead if...]
 - Your remote hosts are macOS or ARM Linux: BeagleTerm's remote session server supports Linux x64 only, while tmux and Zellij run on those hosts over plain SSH.
-- You already live in tmux on Linux or WSL and want the smallest possible terminal window on Windows.
-- You want a terminal-only multiplexer you can attach to from any SSH client or browser without switching desktop terminals.
+- You already use tmux on Linux or WSL and want to keep your current Windows terminal.
+- You want a terminal-only multiplexer you can attach to from any SSH client (or, with Zellij, a browser) without switching desktop terminals.
 :::
 
-## The short answer
+## tmux for Windows: the short answer
 
 | Approach | Native Windows shells survive window close | WSL and SSH Linux hosts | Host install required | Agent attention and Inbox |
 | --- | --- | --- | --- | --- |
 | **tmux inside WSL** | No (WSL shells only) | Yes, via SSH to hosts running tmux | Yes, install tmux on every host | Not documented in the sources checked |
 | **Zellij on Windows** | Native Windows support added in 2026 (0.44); whether Windows sessions survive window close is not covered in the sources checked. Session resurrection re-runs commands rather than keeping the process | Yes, via SSH to hosts running Zellij | Yes, install Zellij on every host | Not documented in the sources checked |
-| **BeagleTerm** | Yes, local session server owns terminals | Yes, Linux x64 hosts via `/wsl` and `/workspace` | No for Linux x64 (self-contained payload deployed on connect) | Yes (five states, dock, Inbox, optional phone client) |
+| **BeagleTerm** | Yes, local session server owns terminals | Yes, Linux x64 hosts via `/wsl` and `/workspace` | No for Linux x64 (session server deployed on connect) | Yes (five states, dock, Inbox, optional phone client) |
 
 <!-- SCREENSHOT: tmux-for-windows-diagram.png | Optional side-by-side diagram contrasting Window -> SSH -> host tmux vs BeagleTerm Window -> local/WSL/SSH session server daemons, 1200x600 -->
 
@@ -56,7 +56,7 @@ See [Persistence](../../guide/features/persistence/) and [Remoting](../../guide/
 You can keep using tmux beside BeagleTerm, and tools that drive tmux work without extra setup:
 
 - **Real tmux on a host:** `/ssh user@host` opens a raw SSH terminal where you attach to tmux as usual. Inside a BeagleTerm terminal, bare `tmux`, attached `tmux new-session`, `tmux attach`, and `-L`/`-S` targeting another server pass through to a real `tmux` binary when installed.
-- **Built-in tmux for agent teams:** every BeagleTerm terminal sets `TMUX` and `TMUX_PANE` (`%N`) and puts `tmux-shim/` first on `PATH` (backed by `beaglectl tmux`). It answers `split-window`, `new-window`, `new-session -d`, `send-keys`, `capture-pane`, `list-panes`, `list-windows`, `select-layout`, `select-pane`, `resize-pane`, `swap-pane`, `break-pane`, `join-pane`, `rename-window`, `respawn-pane`, `kill-pane`, `display-message`, `show-options`, `has-session`, and `wait-for`.
+- **Built-in tmux for agent teams:** every packaged BeagleTerm terminal sets `TMUX` and `TMUX_PANE` (`%N`) and puts `tmux-shim/` first on `PATH` (backed by `beaglectl tmux`). It answers `split-window`, `new-window`, `new-session -d`, `send-keys`, `capture-pane`, `list-panes`, `list-windows`, `select-layout`, `select-pane`, `resize-pane`, `swap-pane`, `break-pane`, `join-pane`, `rename-window`, `respawn-pane`, `kill-pane`, `display-message`, `show-options`, `has-session`, and `wait-for`.
 - **Panes become tiles:** Claude Code agent teams and other tmux-driving tools open teammates as visible tiles (up to 12 tiled panes per desktop; more become taskbar tabs), and new windows open as desktops. Set `BEAGLE_FAKE_TMUX=off` to opt out. Packaged builds (releases, `scripts/build.sh`, `tman publish-win`) ship the shim in WSL/SSH payloads; a plain debug build's payloads do not.
 
 See [Coding agents](../../guide/features/coding-agents/) and [`beaglectl tmux`](../../guide/reference/beaglectl/#tmux).
@@ -67,20 +67,20 @@ See [Coding agents](../../guide/features/coding-agents/) and [`beaglectl tmux`](
 - **Pick Zellij on Windows** if you want a standalone multiplexer on Windows and Linux hosts, prefer staying in your current terminal emulator, and are comfortable installing Zellij on each host.
 - **Pick BeagleTerm** if you want persistent local, WSL, and Linux x64 SSH sessions out of the box with no host install, automatic SSH port forwarding, and one Inbox for coding agents.
 
-For a deeper side-by-side comparison of persistence, setup, and network roaming, see [BeagleTerm and multiplexers and remote tools](../../compare/multiplexers/).
+For a side-by-side comparison of persistence, host setup, and network roaming, see [BeagleTerm vs tmux and Zellij](../../compare/tmux-zellij/) and [Multiplexers and remote tools](../../compare/multiplexers/).
 
 ## Sources
 
 Competitor facts on this page come from project documentation and release notes checked on the dates below. Check upstream before deciding:
 
-- **tmux (3.8) and Zellij (0.45):** checked 2026-11-06 in [BeagleTerm and multiplexers and remote tools](../../compare/multiplexers/).
+- **tmux (3.8) and Zellij (0.45):** checked 2026-11-06; see [Multiplexers and remote tools](../../compare/multiplexers/).
 - **Zellij 0.44 Windows support and browser client (2026):** noted in project market research on 2026-12-12.
 
 ## Limits
 
 - Remote session-server hosts must be Linux x64. ARM64 Linux and macOS hosts are not supported for `/workspace`.
 - Automatic port forwarding applies to SSH workspace connections only, TCP only, and ends when the window closes.
-- A machine reboot or a session-server daemon restart ends running processes, while keeping history, transcripts, and desktop layouts on disk. On Windows, applying an in-app update restarts the local daemon.
+- A machine reboot or a session server restart ends running processes. History, transcripts, and desktop layouts stay on disk. On Windows, applying an in-app update restarts the local session server.
 - Read the full [Limitations](../../guide/reference/limitations/) page before depending on BeagleTerm.
 
-Ready to try it? Follow the [Install guide](../../guide/install/) to get BeagleTerm on Windows 11 or Linux x64.
+To try BeagleTerm on Windows 11 or Linux x64, follow the [Install guide](../../guide/install/).

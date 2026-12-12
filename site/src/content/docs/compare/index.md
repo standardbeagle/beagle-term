@@ -6,9 +6,9 @@ head:
     content: How BeagleTerm compares - terminals, tmux and agents
 ---
 
-BeagleTerm combines a desktop terminal, a session server that keeps work alive after you close the window, and a remote-host daemon for WSL and SSH. It also hosts coding agents with one Inbox and an MCP server. Use this page to decide whether BeagleTerm fits or whether a tool you already use is enough.
+BeagleTerm is a desktop terminal whose session server keeps shells and coding agents running after you close the window, on your own machine and on WSL and SSH hosts. It also gives coding agents one Inbox and an MCP server. Use this comparison to decide whether BeagleTerm fits or whether a tool you already use is enough.
 
-## The short version
+## Which tool to look at
 
 | You want | Look at |
 | --- | --- |
@@ -16,24 +16,26 @@ BeagleTerm combines a desktop terminal, a session server that keeps work alive a
 | Persistent sessions on macOS clients, ARM Linux hosts, or from any terminal emulator you already configure | [tmux and Zellij](tmux-zellij/) |
 | A funded, weekly-release terminal with cloud agent orchestration (Oz) and SSH Warpify on macOS hosts | [Warp](warp/) |
 | A coding agent in any terminal, or first-party worktrees and phone hand-off without Tailscale | [Coding-agent CLIs](agent-clis/) |
-| The fastest or most customisable terminal emulator with no session server extras | [Other terminals](terminals/) |
+| A fast or highly configurable terminal emulator without a session server | [Other terminals](terminals/) |
 | Roaming UDP persistence (`mosh`), SFTP browsing (Termius), or a full remote editor (VS Code Remote-SSH) | [Multiplexers and remote tools](multiplexers/) |
 | A different shell language such as Nushell or fish | [Shells](shells/) |
 
 ## Comparison pages
 
-- [BeagleTerm vs tmux and Zellij](tmux-zellij/) — session survival, host setup, Windows support, and built-in tmux commands for agent teams.
-- [BeagleTerm vs Warp](warp/) — license, accounts, remote companions, persistence, and coding-agent workflows.
-- [BeagleTerm as a host for coding-agent CLIs](agent-clis/) — what BeagleTerm adds around Claude Code, Codex CLI, Gemini CLI, Copilot, and ACP agents, and what it leaves to the CLIs.
-- [Other terminals](terminals/) — Windows Terminal, WezTerm, Ghostty, kitty, Alacritty, Wave Terminal, Tabby, iTerm2, and Hyper.
-- [Multiplexers and remote tools](multiplexers/) — mosh, Eternal Terminal, VS Code Remote-SSH, and Termius.
-- [Shells](shells/) — PowerShell, Nushell, fish, and bash.
+- [BeagleTerm vs tmux and Zellij](tmux-zellij/): session survival, host setup, Windows support, and built-in tmux commands for agent teams.
+- [BeagleTerm vs Warp](warp/): license, accounts, remote companions, persistence, and coding-agent workflows.
+- [BeagleTerm vs Claude Code, Codex CLI and Gemini CLI](agent-clis/): what BeagleTerm adds around Claude Code, Codex CLI, Gemini CLI, Copilot, and ACP agents, and what it leaves to the CLIs.
+- [Other terminals](terminals/): Windows Terminal, WezTerm, Ghostty, kitty, Alacritty, Wave Terminal, Tabby, iTerm2, and Hyper.
+- [Multiplexers and remote tools](multiplexers/): mosh, Eternal Terminal, VS Code Remote-SSH, and Termius.
+- [Shells](shells/): PowerShell, Nushell, fish, and bash.
 
-Other tools where competitors lead today (research dated `2026-12-12`):
+## Where other agent tools lead
+
+Checked `2026-12-12`:
 
 - **Claude Code desktop and Remote Control:** first-party integration, a git worktree per session, and phone hand-off without Tailscale (paid plan, one remote session per instance).
 - **Conductor and Claude Squad:** built-in git worktree and pull-request review flows (Conductor is macOS-only).
-- **herdr:** shipped live daemon upgrade (`hc update`) before BeagleTerm; BeagleTerm's live upgrade design credits it.
+- **herdr:** shipped a live server upgrade (`hc update`) before BeagleTerm did; BeagleTerm's live upgrade design credits it.
 
 ## Where BeagleTerm is the weaker choice
 
@@ -44,7 +46,7 @@ Other tools where competitors lead today (research dated `2026-12-12`):
 - **Signing and package managers:** the Windows installer has no Authenticode signature yet, so Windows SmartScreen warns on first install (the update feed itself is signed). The winget package is not listed yet.
 - **Terminal emulator:** OSC 52 clipboard writes are discarded, OSC 133 handles prompt start (`A`) and exit status (`D`) only (`B` and `C` are ignored), and non-Sixel DCS queries get no reply. Sixel and iTerm2 inline images are supported and survive reattach while wholly on screen.
 
-See [Limitations](../guide/reference/limitations/) for the full list before you depend on BeagleTerm.
+Read the full [Limitations](../guide/reference/limitations/) list before you depend on BeagleTerm.
 
 ## How these comparisons are researched
 

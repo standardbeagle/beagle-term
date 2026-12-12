@@ -1,28 +1,28 @@
 ---
 title: Privacy and telemetry
-description: See what BeagleTerm sends over the network, how to turn off its update check, and the one open question about the PowerShell SDK it hosts.
+description: See what BeagleTerm sends over the network, how to turn off its Windows update check, and the open telemetry question about the PowerShell SDK it hosts.
 head:
   - tag: title
     content: BeagleTerm telemetry - what leaves your machine | BeagleTerm
 ---
 
-BeagleTerm's own code contains no analytics, usage tracking, or crash-upload SDK. On Windows, installed copies make one automatic outbound request to check GitHub releases for updates, which you can turn off. One third-party dependency—the hosted PowerShell SDK—still needs verification before we claim zero outbound telemetry.
+BeagleTerm's own code contains no analytics, usage tracking, or crash-upload SDK. On Windows, installer and portable copies check GitHub releases for updates 45 seconds after launch and every 6 hours after that, which you can turn off. One third-party dependency, the hosted PowerShell SDK, still needs verification before this page can claim zero outbound telemetry.
 
-## Summary
+## Telemetry at a glance
 
 | Component | Network contact | When | Control |
 | --- | --- | --- | --- |
-| BeagleTerm app code | None (no analytics, no account) | Never | Always off |
+| BeagleTerm app code | None (no analytics, no account) | Never | Nothing to turn off |
 | Windows update check | `https://github.com/standardbeagle/beagle-term-releases` | 45 seconds after launch, then every 6 hours | Set `BEAGLE_UPDATE=off` |
 | Linux / macOS archives and source builds | None for updates | Never | Self-update not enabled |
 | Problem reports (`/report`) | None | Never uploaded | Saved locally only |
 | Phone web host (`beagle-web`) | Local loopback (`127.0.0.1`), exposed only over your Tailscale tailnet when you publish it | Only if you start and publish it | Off by default; stop or revoke any time |
 | Remote hosts and coding-agent CLIs | Hosts and provider APIs you choose | Only when you connect or run them | Managed by your SSH config and CLI accounts |
-| Hosted `Microsoft.PowerShell.SDK` | Unverified (pulls in `Microsoft.ApplicationInsights`) | Open question — see below | See [The hosted PowerShell SDK](#the-hosted-powershell-sdk) |
+| Hosted `Microsoft.PowerShell.SDK` | Unverified (pulls in `Microsoft.ApplicationInsights`) | Open question; see below | See [The hosted PowerShell SDK](#the-hosted-powershell-sdk) |
 
 ## No analytics in BeagleTerm's own code
 
-BeagleTerm does not require an account, sign-in, or license key. Its own source code contains no analytics calls, session-tracking beacons, or automatic crash uploads. Sessions, desktop layouts, command history, and agent chat transcripts are stored locally on the machine that runs the session server.
+BeagleTerm does not require an account, sign-in, or license key. Its own source code contains no analytics calls, session-tracking beacons, or automatic crash uploads. Sessions, desktop layouts, command history, and agent chat transcripts are stored on the machine that runs the session server.
 
 ## The update check
 
@@ -45,7 +45,7 @@ You can also point the updater at your own HTTPS feed directory with `BEAGLE_UPD
 When you run `/report`, `beaglectl report`, or **Settings → General → Report a problem…**, BeagleTerm builds a preview of the diagnostics in the window and saves `report.md` and `state.json` into a `reports/` folder inside the app's data directory (keeping the newest 20 reports).
 
 - **Hide my user name, home folder, host name, tokens, e-mail and IP addresses** is checked by default.
-- BeagleTerm never uploads a problem report. Nothing leaves your machine unless you attach the saved files to a GitHub issue or email yourself.
+- BeagleTerm never uploads a problem report. Nothing leaves your machine unless you attach the saved files to a GitHub issue or email them yourself.
 
 See [Problem report](../guide/reference/problem-report/).
 
@@ -64,16 +64,16 @@ See [Phone access](../guide/features/phone-access/).
 
 BeagleTerm opens other network connections only when you ask it to:
 
-- **SSH and WSL sessions:** `/workspace` and `/ssh` connect directly to the remote hosts you name using your SSH config and keys. See [Remoting](../guide/features/remoting/).
+- **SSH sessions:** `/workspace` and `/ssh` connect directly to the remote hosts you name using your SSH config and keys. See [Remoting](../guide/features/remoting/).
 - **Coding-agent CLIs:** `/claude`, `/pilot`, `/acp`, and bare agent CLIs you run at a prompt talk directly to their own vendors' APIs using the CLI and account you configured. Those requests follow each provider's privacy policy. See [Coding agents](../guide/features/coding-agents/).
 - **PowerShell modules:** If you install modules from the PowerShell Gallery, PowerShell contacts the gallery directly.
 
 ## The hosted PowerShell SDK
 
-:::caution[Open question — not yet verified]
+:::caution[Open question: not yet verified]
 BeagleTerm hosts `Microsoft.PowerShell.SDK`, which transitively references `Microsoft.ApplicationInsights` (version `2.22.0` in the project lockfiles). BeagleTerm does not currently set `POWERSHELL_TELEMETRY_OPTOUT` when starting its session server, and it has not yet been verified whether the hosted SDK sends any telemetry in this configuration.
 
-Until that behaviour is verified—or BeagleTerm sets `POWERSHELL_TELEMETRY_OPTOUT=1` and confirms no outbound traffic—this page does not claim zero telemetry from third-party libraries. If you want PowerShell's opt-out variable set in your own environment now, set `POWERSHELL_TELEMETRY_OPTOUT=1` before launching BeagleTerm.
+Until that behaviour is verified, or BeagleTerm sets `POWERSHELL_TELEMETRY_OPTOUT=1` and confirms no outbound traffic, this page does not claim zero telemetry from third-party libraries. If you want PowerShell's opt-out variable set in your own environment now, set `POWERSHELL_TELEMETRY_OPTOUT=1` before launching BeagleTerm.
 :::
 
 <!-- NEEDS SOURCE: Verify whether the hosted Microsoft.PowerShell.SDK emits Microsoft.ApplicationInsights telemetry when BeagleTerm does not set POWERSHELL_TELEMETRY_OPTOUT, or set POWERSHELL_TELEMETRY_OPTOUT=1 in BeagleTerm and confirm with a network capture before removing this open note. -->

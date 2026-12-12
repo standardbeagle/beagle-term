@@ -1,19 +1,19 @@
 ---
 title: Install
-description: Install BeagleTerm on Windows 11 with the self-updating installer, or unpack the Linux archive or macOS preview. Covers beaglectl. Then verify a first session.
+description: Install BeagleTerm on Windows 11 with the self-updating installer or portable zip, or unpack the Linux x64 archive. Add beaglectl, then verify a first session.
 head:
   - tag: title
-    content: Install BeagleTerm on Windows, Linux or macOS | BeagleTerm
+    content: Install BeagleTerm on Windows 11 or Linux x64 - setup steps
 ---
 
-Install BeagleTerm on Windows 11 with the self-updating installer or portable zip, or unpack the Linux x64 release archive. macOS is available as an unsigned preview, and `beaglectl` can be installed on its own for scripting remote hosts.
+Install BeagleTerm on Windows 11 with the self-updating installer or portable zip, or unpack the Linux x64 release archive. macOS is available as an unsigned preview, and you can install `beaglectl` on its own to drive sessions from a machine without the app.
 
 ## Requirements
 
 | Role | Supported | Notes |
 | --- | --- | --- |
 | Windows client | Windows 11 x64 | Per-user installer or portable zip; both self-update. WebView2 is included with Windows 11. |
-| Linux client | Linux x64 | Release archive. Requires the .NET 10 runtime and WebKitGTK 4.1 (`libwebkit2gtk-4.1-0`, `libnotify4`). No self-update yet. |
+| Linux client | Linux x64 | Release archive. Requires the .NET 10 runtime, WebKitGTK 4.1 (`libwebkit2gtk-4.1-0`) and `libnotify4`. No self-update yet. |
 | macOS client (preview) | Apple silicon or Intel | Unsigned, not notarized, and not yet tested on a Mac. Requires the .NET 10 runtime. No archive in the current beta. |
 | Remote hosts (`wsl://` or SSH) | Linux x64 | Nothing required on the host. If a .NET 10 runtime is installed, BeagleTerm uploads the smaller framework-dependent payload. |
 
@@ -34,7 +34,7 @@ Each Windows release ships the same build in two forms:
 
 Both update themselves from the signed release feed; see [Auto-update](../reference/auto-update/). Beta releases (`vX.Y.Z-beta.N`) ship `BeagleTerm-beta-win-*` and follow the beta channel; stable releases ship `BeagleTerm-win-Setup.exe` and `BeagleTerm-win-Portable.zip`.
 
-The installer has no Authenticode signature yet, so SmartScreen warns on first install. Select **More info**, then **Run anyway**. The update feed is signed.
+The installer has no Authenticode signature yet, so Windows SmartScreen warns on first install. Select **More info**, then **Run anyway**. The update feed is signed. To check the download first, see [Troubleshooting](../troubleshooting/#windows-smartscreen-warning).
 
 <!-- SCREENSHOT: smartscreen-more-info.png | Windows SmartScreen prompt showing "More info" expanded and "Run anyway" visible for BeagleTerm-beta-win-Setup.exe, default dialog size -->
 
@@ -80,7 +80,9 @@ There is no self-update on Linux yet. To upgrade, quit BeagleTerm, remove `~/.lo
 ## macOS (preview)
 
 :::caution[Preview]
-macOS builds are a preview. They are not signed with an Apple Developer ID or notarized, and they have not yet been tested on a Mac. Expect rough edges and report what you find.
+macOS builds are a preview. They are not signed with an Apple Developer ID or notarized, and they have not yet been tested on a Mac. Report what you find.
+
+The current beta has no macOS archives. Set `TAG` in step 2 to a release on the [releases page](https://github.com/standardbeagle/beagle-term-releases/releases) that lists `BeagleTerm-osx-arm64.tar.gz`, or [build from source](#build-from-source) until one does.
 :::
 
 1. Install the .NET 10 runtime from [dotnet.microsoft.com](https://dotnet.microsoft.com/download/dotnet/10.0) (".NET Runtime", Arm64 for Apple silicon, x64 for Intel), or with Microsoft's script:
@@ -91,8 +93,6 @@ macOS builds are a preview. They are not signed with an Apple Developer ID or no
    ```
 
 2. Download the archive with `curl` (`osx-arm64` for Apple silicon, `osx-x64` for Intel). Using `curl` avoids browser quarantine so the unsigned binary starts without a Gatekeeper prompt.
-
-   The current beta has no macOS archives. Set `TAG` to a release on the [releases page](https://github.com/standardbeagle/beagle-term-releases/releases) that lists `BeagleTerm-osx-arm64.tar.gz`, or [build from source](#build-from-source) until one does.
 
    ```bash
    TAG=vX.Y.Z   # a release that includes macOS archives
@@ -119,7 +119,7 @@ On Linux or macOS:
 curl -fsSL https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.1/install-beaglectl.sh | BEAGLECTL_VERSION=v1.2.0-beta.1 sh
 ```
 
-The script downloads the binary for your OS and architecture, verifies it against `SHA256SUMS`, and installs it to `~/.local/bin`. Set `BEAGLECTL_INSTALL_DIR` to choose another directory. The v1.2.0-beta.1 script requires `BEAGLECTL_VERSION` because without it that script queries `releases/latest`; later scripts pick the newest release automatically.
+The script downloads the binary for your OS and architecture, verifies it against `SHA256SUMS`, and installs it to `~/.local/bin`. Set `BEAGLECTL_INSTALL_DIR` to choose another directory. The v1.2.0-beta.1 script requires `BEAGLECTL_VERSION`, because without it the script queries `releases/latest`, which returns 404 while every release is a beta. Later scripts pick the newest release automatically.
 
 Each release also includes standalone binaries: `beaglectl-linux-amd64`, `beaglectl-linux-arm64`, `beaglectl-darwin-amd64`, `beaglectl-darwin-arm64`, and `beaglectl-windows-amd64.exe`.
 
@@ -137,7 +137,7 @@ All three ship with the app and none is required to use it:
 - **Web host (`beagle-web`).** Lets you answer agent questions from a phone over your tailnet. It ships beside the app binary on Windows and Linux (unless built from source with `BEAGLE_NO_WEB=1` or `-NoWeb`) and stays off until you start it. See [Phone access](../features/phone-access/).
 - **`beaglectl`.** The command-line tool for terminals, background operations, hooks, and the web host. See [beaglectl on its own](#beaglectl-on-its-own).
 
-## Verify
+## Verify the install
 
 Start BeagleTerm and run `Get-Location` in the first tab.
 

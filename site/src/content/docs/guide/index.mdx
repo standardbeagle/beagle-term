@@ -1,22 +1,22 @@
 ---
 title: User guide
-description: Find your way around the BeagleTerm guide: install it, run a first session, start an agent, connect WSL and SSH hosts, and look up beaglectl and MCP tools.
+description: Find your way around the BeagleTerm user guide. Install it, run a first session, start an agent, connect WSL and SSH hosts, and look up beaglectl and MCP tools.
 head:
   - tag: title
-    content: BeagleTerm user guide - start here and find a page
+    content: BeagleTerm user guide - install, sessions, agents and hosts
 ---
 
 import { Card, CardGrid } from '@astrojs/starlight/components';
 
-BeagleTerm is a desktop terminal whose shells, builds, and coding-agent chats live on a session server instead of inside the window. Close the window or detach a tab and your work keeps running locally, in WSL, or on an SSH host. Start with [Install](install/) and [Quick start](first-session/), or jump to the section you need below.
+BeagleTerm is a desktop terminal whose shells, builds, and coding-agent chats live on a session server instead of inside the window. Close the window or detach a tab and your work keeps running locally, in WSL, or on an SSH host. Start with [Install](install/) and [Quick start](first-session/), or pick a section of the user guide below.
 
-## Three behaviours the guide builds on
+## What BeagleTerm does
 
-- **Persistence.** A session server owns every terminal, agent chat, desktop layout, and history log. Closing a tab detaches it; closing the window leaves every process running until you reattach. See [Persistence](features/persistence/).
-- **Remoting.** `/wsl` and `/workspace user@host` open sessions served by a daemon on that Linux x64 host. BeagleTerm uploads the daemon on first connect and redeploys it when the app changes. See [Remoting](features/remoting/).
+- **Persistence.** A session server owns every terminal, agent chat, desktop layout, and command history. Closing a tab detaches it; closing the window leaves every process running until you reattach. See [Persistence](features/persistence/).
+- **Remoting.** `/wsl` and `/workspace user@host` open sessions served by a session server on that Linux x64 host. BeagleTerm uploads it on first connect and redeploys it when the app changes. See [Remoting](features/remoting/).
 - **Coding agents you bring.** BeagleTerm has no AI model of its own. It runs Claude Code, GitHub Copilot, and ACP agents as server-owned chats, watches agent CLIs started in plain terminals, and collects questions and approvals in the Inbox. See [Your first agent](first-agent/) and [Coding agents](features/coding-agents/).
 
-## Browse the guide
+## Browse the user guide
 
 <CardGrid>
   <Card title="Start here" icon="rocket">
@@ -51,7 +51,7 @@ BeagleTerm is a desktop terminal whose shells, builds, and coding-agent chats li
     - [Cross-platform bash](features/bash/)
   </Card>
   <Card title="Reference" icon="open-book">
-    Look up environment variables, how updates are verified, what BeagleTerm does not do yet, and how to save a redacted problem report.
+    Look up beaglectl commands, MCP tools, environment variables, how updates are verified, what BeagleTerm does not do yet, and how to save a redacted problem report.
 
     - [beaglectl](reference/beaglectl/)
     - [MCP tools](reference/mcp-tools/)

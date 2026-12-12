@@ -7,4 +7,10 @@ export const redirects = {
   '/docs/guides/plugin-development-guide': '/docs/guides/plugin-development/',
   // The Docusaurus classic preset's blog route, empty but listed in its sitemap.
   '/blog': '/',
+  // The comparison pages moved out of the user guide to a top-level /compare/ (IA plan §6.1, P0).
+  '/guide/compare/overview': '/compare/',
+  '/guide/compare/terminals': '/compare/terminals/',
+  '/guide/compare/multiplexers': '/compare/multiplexers/',
+  '/guide/compare/shells': '/compare/shells/',
+  '/guide/compare/agent-clis': '/compare/agent-clis/',
 };

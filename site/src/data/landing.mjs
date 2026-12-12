@@ -7,7 +7,7 @@ export const landing = {
   // <title> and meta description: unique to this page.
   title: 'Terminal for AI agents that keeps running | BeagleTerm',
   description:
-    'Close the window and your shells, builds and coding agents keep running on Windows, in WSL and over SSH. Agents that need you ask in one Inbox. Open source.',
+    'A terminal for AI agents: close the window and your shells, builds and coding agents keep running on Windows, in WSL and over SSH. One Inbox for what needs you.',
 
   hero: {
     eyebrow: 'Open-source desktop terminal',
@@ -20,7 +20,7 @@ export const landing = {
   },
 
   demo: {
-    heading: 'See it survive',
+    heading: 'See it survive a closed window',
     caption:
       'Demo clips are on the way: a build surviving a closed window, an agent asking in the Inbox, and opening an SSH host in one command. Demo agents are scripted stand-ins.',
     // Set `src` (an .mp4/.webm under public/, or a URL) when the demo-video harness publishes one.
@@ -29,26 +29,26 @@ export const landing = {
   },
 
   features: {
-    heading: 'Close the window, keep the work',
+    heading: 'A terminal for AI agents that outlives its window',
     items: [
       {
         title: 'Persistent sessions',
-        body: 'A session server owns every terminal, agent chat, desktop layout and command history. Closing a tab detaches it; reattaching paints the current screen — including htop, vim and Sixel images.',
+        body: 'A session server owns every terminal, agent chat, desktop layout and command history. Closing a tab detaches it; reattaching paints the current screen, including htop, vim and Sixel images still on screen.',
         href: '/guide/features/persistence/',
       },
       {
         title: 'Agents ask, you answer',
-        body: 'Coding agents use the bundled plugin and `beaglectl mcp` to ask decisions as option cards, post "needs you" to one Inbox, and show tables, plans or diffs beside their terminal.',
+        body: 'With the bundled agent plugin and `beaglectl mcp`, coding agents ask for decisions as option cards in one Inbox and show tables, plans or diffs beside their terminal.',
         href: '/guide/features/agents-in-beagleterm/',
       },
       {
         title: 'Answer from your phone',
-        body: 'The optional `beagle-web` host shows the same Inbox on your phone over your Tailscale tailnet. Pair with a one-time QR code, set per-device permissions and revoke at once.',
+        body: 'The optional `beagle-web` host shows the same Inbox on your phone over your Tailscale tailnet. Pair with a one-time QR code, set per-device permissions, and revoke a device immediately.',
         href: '/guide/features/phone-access/',
       },
       {
-        title: 'Remote hosts with no setup',
-        body: '`/wsl` and `/workspace user@host` deploy the session server to a Linux x64 host on first connect and redeploy when the app changes. With no .NET 10 runtime on the host, the self-contained payload needs nothing installed there.',
+        title: 'WSL and SSH hosts, deployed for you',
+        body: '`/wsl` and `/workspace user@host` deploy the session server to a Linux x64 host on first connect and redeploy when the app changes. If the host has no .NET 10 runtime, BeagleTerm uploads a self-contained payload, so you install nothing there.',
         href: '/guide/features/remoting/',
       },
       {
@@ -80,11 +80,11 @@ export const landing = {
   },
 
   more: {
-    heading: 'Where it stands and what to read next',
+    heading: 'Status, comparisons and docs',
     links: [
       {
         title: 'Limitations and status',
-        body: 'Beta on Windows 11 x64 and Linux x64, macOS is an untested preview, remote hosts must be Linux x64, and the Windows installer is not Authenticode-signed yet.',
+        body: 'Beta on Windows 11 x64 and Linux x64. macOS is an untested preview, remote hosts must be Linux x64, and the Windows installer is not Authenticode-signed yet.',
         href: '/guide/reference/limitations/',
       },
       {

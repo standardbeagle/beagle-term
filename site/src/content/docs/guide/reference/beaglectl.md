@@ -1,12 +1,12 @@
 ---
 title: beaglectl commands
-description: Look up every beaglectl command for terminals, operations, desktops, messages, fleet, secrets and the web host, with --host and exit codes. Find yours fast.
+description: Look up every beaglectl command for terminals, operations, desktops, messages, fleet, secrets and the web host, with --host and exit codes. Grouped by task.
 head:
   - tag: title
     content: beaglectl commands - reference and exit codes | BeagleTerm
 ---
 
-`beaglectl` is the command-line client for BeagleTerm's session server and desktop window. Most commands talk to the session server directly, so they work with the window closed and across WSL and SSH hosts using `--host`. Run `beaglectl <verb> --help` or `beaglectl <verb> help` for subcommand details.
+`beaglectl` is the command-line client for BeagleTerm's session server and desktop window. Most beaglectl commands talk to the session server directly, so they work with the window closed and across WSL and SSH hosts using `--host`. Run `beaglectl <verb> --help` or `beaglectl <verb> help` for subcommand details.
 
 ## Where it is installed and how it finds the server
 
@@ -49,7 +49,7 @@ Accepted URI forms are `wsl://[Distro]`, `ssh://[user@]host[:port]`, and `worksp
 
 ### `term`
 
-Drive live terminals owned by the session server (works with the GUI closed, except `split` without `--template`).
+Drive live terminals owned by the session server (works with the window closed, except `split` without `--template`).
 
 | Command | Effect |
 | --- | --- |
@@ -106,7 +106,7 @@ Window commands route through the host's daemon to the BeagleTerm window holding
 
 ### `desktop`
 
-Manage desktops (window tabs) and pane/dock placement on this host or across hosts via the open window.
+Manage desktops (window tabs) and where terminals sit in panes or the dock, on this host or on other hosts through the open window.
 
 | Command | Effect |
 | --- | --- |
@@ -208,7 +208,7 @@ Verbs: `open`, `list`, `navigate`, `close`, `present` (`modal|tile|dock|front`),
 
 ### `msg`
 
-Process-to-process mailboxes and typed delivery across terminals on this host or across hosts connected to the open window. Identity comes from `BEAGLE_PROCESS_TOKEN`.
+Send messages between processes, to a mailbox or typed into a terminal, on this host or on other hosts connected to the open window. Identity comes from `BEAGLE_PROCESS_TOKEN`.
 
 | Command | Effect |
 | --- | --- |
@@ -231,7 +231,7 @@ Process-to-process mailboxes and typed delivery across terminals on this host or
 
 ### `notice`
 
-`beaglectl notice post|list|withdraw|wait` posts status updates, direct answers, and action questions to a project's notice queue and Inbox so they are not lost in scrollback, lists or withdraws notices, and waits for user answers. Run `beaglectl notice --help` for flags.
+`beaglectl notice post|list|withdraw|wait` posts status updates, direct answers, and action questions to a project's notice queue and the Inbox so they are not lost in scrollback. It also lists and withdraws notices and waits for the user's answer. Run `beaglectl notice --help` for flags.
 
 ### `interview`
 
@@ -334,7 +334,7 @@ Use and manage secrets stored in **Settings > Secrets**. There is no command tha
 
 | Command | Effect |
 | --- | --- |
-| `beaglectl secret list [--json]` | List secrets held on this host (names, aliases, delivery, expiry—never values). |
+| `beaglectl secret list [--json]` | List secrets held on this host (names, aliases, delivery, and expiry; never values). |
 | `beaglectl secret has <name>` | Exit `0` if held here by name or alias, `1` if not. |
 | `beaglectl secret run [<name>...] [--allow-missing] -- <cmd> [args]` | Run `<cmd>` with the named secrets (or all held secrets) injected under each secret's name and aliases. |
 | `beaglectl secret run --askpass <name> [--askpass-user <u>] -- <cmd> [args]` | Answer `<cmd>`'s `ssh`, `sudo -A`, or `git` password prompts using `<name>` without placing it in the environment. |
@@ -399,16 +399,16 @@ Use and manage secrets stored in **Settings > Secrets**. There is no command tha
 
 `beaglectl help` (aliases: `--help`, `-h`) prints the command usage summary.
 
-*(Note: the deprecated `beaglectl wait` command was replaced by `beaglectl op wait <operation-id>`.)*
+Use `beaglectl op wait <operation-id>` instead of the deprecated `beaglectl wait`.
 
-## Exit codes
+## beaglectl exit codes
 
 Scripts can branch on exit codes without parsing JSON:
 
 | Code | Meaning | Commands |
 | --- | --- | --- |
 | `0` | Success, target condition reached, or secret held. | All commands (`secret has` exits `0` when held). |
-| `1` | General error, invalid usage, refusal, secret not held (`secret has`), conflicting secret aliases (`secret run`), or failed delivery (`msg deliver`). | All commands. |
+| `1` | General error, invalid usage, refusal, secret not held (`secret has`), conflicting secret aliases (`secret run`), or failed delivery (`msg deliver`). | Most commands; `ask` and `edit` use their own codes (below). |
 | `2` | Dismissed by the user (`surface ask`, `interview`, `docs review`), missing named secret (`secret run`), unset variable (`secret set`/`import`/`restore`), failing backups (`secret backup-status`), or invalid arguments (`activity status`). | `surface`, `interview`, `docs`, `secret`, `activity status`. |
 | `3` | Secret already stored (without `--replace`), undecided restore conflicts, or changes requested (`docs review`). | `secret set`, `secret import`, `secret restore`, `docs review`. |
 | `4` | User declined or did not answer the window approval prompt. | `secret set`, `secret import`, `secret restore`. |

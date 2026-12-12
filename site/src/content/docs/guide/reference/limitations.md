@@ -1,12 +1,12 @@
 ---
 title: Limitations
-description: Read what BeagleTerm does not do today, from platforms and file transfer to the terminal emulator and updates, before you depend on it. Reviewed every release.
+description: BeagleTerm limitations today, from platforms and file transfer to persistence, the terminal emulator and updates. Read what it does not do before relying on it.
 head:
   - tag: title
     content: BeagleTerm limitations - what it does not do | BeagleTerm
 ---
 
-BeagleTerm is a beta release with clear platform, transfer, and terminal-emulator boundaries. Read these limits before you depend on it for daily work.
+BeagleTerm is in beta. These are its limitations today, grouped by platform, files and ports, persistence, interface, terminal emulator, and distribution. Read them before you depend on it for daily work.
 
 ## Platforms
 
@@ -29,25 +29,26 @@ Additional connection limits:
 - No mounted remote file share and no SFTP browser.
 - No directory download: `/sync down` is refused. Single-file `/download` works, and `/sync up` or drag-and-drop uploads files and folders. See [File transfer](../../features/file-transfer/).
 - Symbolic links and reparse points inside dropped folders are skipped rather than followed.
-- `/upload` is capped at 50 MiB per file. Daemon file operations (`/view`, `/edit`, and remote file reads and writes) are capped at 50 MB.
+- `/upload` is capped at 50 MiB per file. Session-server file operations (`/view`, `/edit`, and remote file reads and writes) are capped at 50 MB.
 - Automatic port forwarding covers SSH workspaces (`/workspace`) only, TCP only, and listeners bound to loopback or wildcard addresses (port 22 is excluded). Listeners bound to a specific external address are not forwarded.
 - Port forwarding ends when the BeagleTerm window closes, and there is no field to forward a port that is not already listening. See [Port forwarding](../../features/port-forwarding/).
 
 ## Persistence
 
-- A running process does not survive a daemon restart or a host reboot. The in-app Windows update restart stops the local daemon, which ends local sessions.
-- What survives a daemon restart is the record: command history, agent chat transcripts, and desktop layout. Agent chats reopen read-only with a **Resume** button. See [Persistence](../../features/persistence/).
+- A running process does not survive a session-server restart or a host reboot. The in-app Windows update restart stops the local session server, which ends local sessions.
+- What survives a session-server restart is the record: command history, agent chat transcripts, and desktop layout. Agent chats reopen read-only with **Resume** where the provider supports it, otherwise **Start over**. See [Persistence](../../features/persistence/).
 - Transcripts are not deleted by age or size; once a live transcript reaches 8 MB (`BEAGLE_TRANSCRIPT_FILE_BYTES`), older lines move into a `.archive` file. See [Environment variables](../environment/).
 - Only `gitStatus`, `gitBisect`, and `gitConflict` panels persist across a restart, and they re-fetch their data on restore. `gitDag` and `gitBlame` panels do not persist.
 - Raw `ssh://` and `docker://` sessions have no session server and do not persist.
 
 ## Interface
 
-- Object grids sort, filter, and group inline, and the selected rows are exposed as `$sel`. Row actions stay bound to the session that produced the grid and refuse to run if that session is gone. See [Live output](../../features/live-output/).
+- Object-grid row actions stay bound to the session that produced the grid and refuse to run if that session is gone. See [Live output](../../features/live-output/).
 - Several widget kinds declared in the frontend type definitions (`sqlResult`, `noSqlResult`, `graphqlResult`, `apiEndpoint`, `dockerContainer`, `logStream`, `markdown`, and `metrics`) have no built-in renderer yet.
-- BeagleTerm hosts coding-agent CLIs you install and authenticate yourself; it has no built-in model or agent. Dedicated chat windows cover `/claude`, `/pilot`, and `/acp`. Codex CLI and Gemini CLI run as terminal programs with prompt detection (Gemini can also run through `/acp`). See [Coding agents](../../features/coding-agents/).
+- BeagleTerm hosts coding-agent CLIs you install and authenticate yourself; it has no built-in model or agent. Dedicated chat panels cover `/claude`, `/pilot`, and `/acp`. Codex CLI and Gemini CLI run as terminal programs with prompt detection (Gemini can also run through `/acp`). See [Coding agents](../../features/coding-agents/).
 - On a macOS client's local sessions, bare agent detection falls back to self-reports (hooks or OSC 7501) rather than reading the host process list.
 - Terminal dock cards do not show the `stalled` state.
+- **Bash layer coverage:** Cross-platform bash runs through PsBash, whose coverage depends on the build. `[[ ]]`, `shopt`, and functions in rc files are not supported, `~/.psbashrc` is read instead of `.bashrc`, and `uname` inside PsBash reports a Windows-like value on every host. Run `/x bash` when you need the host's real shell. See [Cross-platform bash](../../features/bash/).
 
 ## Terminal emulator
 
@@ -68,7 +69,6 @@ BeagleTerm runs a server-side terminal emulator (vendored `XTerm.NET`) so reatta
 - **No Apple Developer ID signature or notarization:** Browser-downloaded macOS preview archives are quarantined by Gatekeeper until cleared.
 - **No self-update outside Windows:** Linux and macOS installs upgrade by replacing the unpacked directory. See [Install](../../install/).
 - **Not on winget yet:** Winget manifests are produced only for stable releases.
-- **Bash layer coverage:** Cross-platform bash runs through PsBash, whose coverage depends on the build. `[[ ]]`, `shopt`, and functions in rc files are not supported, `~/.psbashrc` is read instead of `.bashrc`, and `uname` inside PsBash reports a Windows-like value on every host. Run `/x bash` when you need the host's real shell. See [Cross-platform bash](../../features/bash/).
 
 ## Last reviewed
 

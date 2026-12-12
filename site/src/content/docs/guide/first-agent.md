@@ -1,9 +1,9 @@
 ---
 title: Your first agent
-description: Start Claude Code, GitHub Copilot or an ACP agent as a chat the session server owns, answer its permission prompt, and reload without losing it. Try it now.
+description: Start Claude Code, GitHub Copilot or an ACP agent as a chat the session server owns, answer its permission prompt, and close the window without losing the chat.
 head:
   - tag: title
-    content: Run your first coding agent in BeagleTerm | BeagleTerm
+    content: Run your first coding agent in a persistent BeagleTerm chat
 ---
 
 Start Claude Code, GitHub Copilot, or an ACP agent in BeagleTerm and the session server owns the chat instead of the window. Reload or close BeagleTerm while the agent is working and it keeps running, raises attention when it needs input, and replays its output when you return.
@@ -13,10 +13,10 @@ Start Claude Code, GitHub Copilot, or an ACP agent in BeagleTerm and the session
 BeagleTerm hosts coding agents you bring; it includes no AI model and no account of its own.
 
 1. Install the agent CLI (`claude`, `copilot`, or an ACP agent such as `opencode`, `gemini`, or `goose`) and sign in on the machine that will run the session.
-2. In a WSL or SSH tab, the agent runs on that remote host, next to your code — not on the desktop client.
-3. Make sure the CLI binary is reachable from the session server's `PATH`. The daemon starts non-interactively, then asks your interactive shell for its `PATH` (including what `~/.bashrc` adds) and uses that. On Windows it reads the current User and Machine `PATH`. Check from a BeagleTerm tab with `claude --version` (or your agent's binary).
+2. In a WSL or SSH tab, the agent runs on that remote host, next to your code, not on the desktop client.
+3. Make sure the CLI binary is reachable from the session server's `PATH`. The session server starts non-interactively, then asks your interactive shell for its `PATH` (including what `~/.bashrc` adds) and uses that. On Windows it reads the current User and Machine `PATH`. Check from a BeagleTerm tab with `claude --version` (or your agent's binary).
 
-If your Copilot binary lives outside the daemon's `PATH`, set `BEAGLE_COPILOT_PATH`. To choose the default agent for bare `/acp`, set `BEAGLE_ACP_COMMAND`.
+If your Copilot binary lives outside the session server's `PATH`, set `BEAGLE_COPILOT_PATH`. To choose the default agent for bare `/acp`, set `BEAGLE_ACP_COMMAND`.
 
 ## Start a chat with `/claude`, `/pilot`, or `/acp`
 
@@ -67,9 +67,9 @@ If you switch to another desktop or park the process in the dock (`Ctrl+Shift+D`
 
 <!-- SCREENSHOT: dock-card-needs-input.png | Right-hand dock showing a docked agent card with its activity ring in needs-input state and a live miniature of its output, 1280x800 -->
 
-If you want to answer questions and approvals away from your desk, pair a phone over Tailscale with [Phone access](../features/phone-access/).
+To answer questions and approvals away from your desk, pair a phone over Tailscale; see [Phone access](../features/phone-access/).
 
-## Reload and watch it survive
+## Close the window and reattach to the agent
 
 1. Send the agent a task that takes a moment, then close the BeagleTerm window (or detach the desktop with `Ctrl+W`).
 2. Reopen BeagleTerm (or reattach the desktop from **Closed here** in the sidebar).

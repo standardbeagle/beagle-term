@@ -23,4 +23,4 @@ These tools keep sessions alive or make remote work easier. BeagleTerm does both
 
 ## When to use something else
 
-If your hosts are macOS or ARM Linux, or you work from a non-Windows machine, tmux or Zellij over plain SSH works today. BeagleTerm can run beside them: `/ssh host` opens a raw terminal where you can attach to tmux as usual.
+If your remote hosts are macOS or ARM Linux, or your own machine is a Mac (the macOS client is an untested preview), tmux or Zellij over plain SSH works today. BeagleTerm can run beside them: `/ssh host` opens a raw terminal where you can attach to tmux as usual.

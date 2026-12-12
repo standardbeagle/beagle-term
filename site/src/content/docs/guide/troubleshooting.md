@@ -1,16 +1,16 @@
 ---
 title: Troubleshooting
-description: Fix common BeagleTerm problems: SmartScreen and Gatekeeper, dotnet not on PATH, agent CLIs not found, hosts that will not connect, and Replace now. Report it.
+description: "Fix common BeagleTerm problems: SmartScreen and Gatekeeper, dotnet not on PATH, agent CLIs not found, hosts that will not connect, and Replace now prompts."
 head:
   - tag: title
-    content: Troubleshooting BeagleTerm - fix common install problems
+    content: Troubleshooting BeagleTerm - install and connection fixes
 ---
 
-Common BeagleTerm setup problems come from unsigned installers, a missing `.NET 10` runtime on `PATH`, an agent CLI missing on the host running the session, or a stale remote deploy lock. Match the exact message below to fix it, or run `/doctor` on remote hosts.
+Most BeagleTerm problems come from the unsigned installer, `dotnet` missing from `PATH`, an agent CLI missing on the host that runs the session, or a stale remote deploy lock. Find the exact message you see below, or run `/doctor <host>` to diagnose a WSL or SSH host.
 
 ## Windows SmartScreen warning
 
-Windows SmartScreen warns on first install because Windows installers are not Authenticode-signed yet. The update feed is signed with ECDSA P-256 / SHA-256, and every release includes `SHA256SUMS`.
+Windows SmartScreen warns on first install because the Windows installers are not Authenticode-signed yet. The update feed is signed with ECDSA P-256 / SHA-256, and every release includes `SHA256SUMS`.
 
 1. Check the installer against `SHA256SUMS` from [standardbeagle/beagle-term-releases](https://github.com/standardbeagle/beagle-term-releases/releases) with `Get-FileHash`.
 2. In SmartScreen, click **More info**, then **Run anyway**.
@@ -30,7 +30,7 @@ macOS preview builds are neither signed with an Apple Developer ID nor notarized
 xattr -dr com.apple.quarantine ~/.local/opt/BeagleTerm
 ```
 
-The current beta ships no macOS archive yet; build from source or wait for a release listing `BeagleTerm-osx-arm64.tar.gz`.
+The current beta ships no macOS archive. [Build from source](../install/#build-from-source), or wait for a release that lists `BeagleTerm-osx-arm64.tar.gz`.
 
 ## `dotnet` is not on `PATH` (Linux and macOS)
 
@@ -43,17 +43,17 @@ Fix:
 
 1. Install the .NET 10 runtime (`dotnet-runtime-10.0` or Microsoft's script):
 
-```bash
-curl -fsSL https://dot.net/v1/dotnet-install.sh | bash -s -- --runtime dotnet --channel 10.0
-export DOTNET_ROOT="$HOME/.dotnet" PATH="$HOME/.dotnet:$PATH"
-```
+   ```bash
+   curl -fsSL https://dot.net/v1/dotnet-install.sh | bash -s -- --runtime dotnet --channel 10.0
+   export DOTNET_ROOT="$HOME/.dotnet" PATH="$HOME/.dotnet:$PATH"
+   ```
 
-2. Add that `export` line to your shell profile, confirm `dotnet --version` works in the shell that starts BeagleTerm, and relaunch.
+2. Add that `export` line to your shell profile, confirm `dotnet --list-runtimes` lists `Microsoft.NETCore.App 10` in the shell that starts BeagleTerm, and relaunch.
 
 Other Linux runtime errors:
 
 - **Window fails to open:** install WebKitGTK 4.1 (`sudo apt install libwebkit2gtk-4.1-0 libnotify4` on Ubuntu 24.04/Debian 13; `sudo dnf install webkit2gtk4.1 libnotify` on Fedora).
-- **Phone web host fails:** `The web host add-on needs the ASP.NET Core runtime (Microsoft.AspNetCore.App 10), which is not installed.` Install the ASP.NET Core 10 runtime (`--runtime aspnetcore --channel 10.0`).
+- **Phone web host fails:** `The web host add-on needs the ASP.NET Core runtime (Microsoft.AspNetCore.App 10), which is not installed.` Install the ASP.NET Core 10 runtime (the same install script with `--runtime aspnetcore --channel 10.0`).
 
 ## Agent CLI not found
 
@@ -68,7 +68,7 @@ Starting an agent chat or command fails with one of these messages:
 Fix:
 
 1. **Install on the session's host.** In `/wsl` or `/workspace` tabs, `/claude`, `/pilot`, and `/acp` run on that remote host, not on your desktop.
-2. **Export the binary directory, not an alias.** The daemon starts non-interactively and supplements its `PATH` from your shell's `PATH` (Unix) or User/Machine `PATH` (Windows), but aliases and shell functions cannot be spawned. Verify with `command -v claude` (Linux/WSL) or `where.exe claude` (Windows) and export custom directories in `~/.bashrc` or Windows `PATH`.
+2. **Add the binary's directory to `PATH`, not an alias.** The session server starts non-interactively and supplements its `PATH` from your shell's `PATH` (Unix) or User/Machine `PATH` (Windows), but aliases and shell functions cannot be spawned. Verify with `command -v claude` (Linux/WSL) or `where.exe claude` (Windows), then add the directory to `PATH` in `~/.bashrc` or in Windows.
 3. **Name the ACP agent.** Pass `/acp opencode`, `/acp gemini`, or `/acp goose`, or set `BEAGLE_ACP_COMMAND`. See [Coding agents](../features/coding-agents/).
 
 ## Diagnose a host with `/doctor`
@@ -97,20 +97,20 @@ Another deploy is in progress on <host> and no session server is running yet.
 
 BeagleTerm holds a per-instance lock at `~/.beagle-term.deploy.lock` (or `~/.beagle-term-<instance>.deploy.lock` with `BEAGLETERM_INSTANCE`) while uploading the daemon.
 
-- **Another window is deploying:** wait a few seconds and retry; BeagleTerm attaches once the daemon serves.
+- **Another window is deploying:** wait a few seconds and retry; BeagleTerm attaches once the session server is running.
 - **A previous process crashed mid-deploy:** BeagleTerm clears a lock owned by a dead process on the same machine automatically. A lock left by another machine or an older build without an owner token expires after **300 seconds (5 minutes)**.
 - **Inspect on the host:** `ls -la --time-style=+%s ~/.beagle-term.deploy.lock`. Remove it manually only if no deploy is running.
 
 ## "Replace now" after an update
 
-After updating BeagleTerm, connecting to a WSL or SSH host whose daemon runs a different build opens **Replace the session server?**. BeagleTerm connects first so running work does not stop without warning:
+After updating BeagleTerm, connecting to a WSL or SSH host whose session server runs a different build opens **Replace the session server?**. BeagleTerm connects first so running work does not stop without warning:
 
 - **Drain, then replace:** holds new terminals for the new build while running ones finish, then switches once idle.
 - **Replace now:** warns running terminals with a cancellable countdown, then replaces the server (live-upgradeable servers hand terminals over; others restart and stop running terminals and chats).
 - **Keep older server:** stays on the older daemon. Unanswered dialogs do the same (`Unanswered questions keep the running server; its tab then offers Replace now.`).
 - **Decide later** (`Esc`): closes the dialog without refusing while the countdown runs; the card stays in the Inbox.
 
-When the daemon can upgrade live and only some work would be cut off, the dialog is **Upgrade the session server?** instead, with **Upgrade now** (or **Restart now**) and **Later**; it lists what the upgrade would cut off, and an unanswered question keeps the running server (`Unanswered questions keep the running server; its tag then offers the upgrade again.`).
+When the session server can upgrade live and only some work would be cut off, the dialog is **Upgrade the session server?** instead, with **Upgrade now** (or **Restart now**) and **Later**; it lists what the upgrade would cut off, and an unanswered question keeps the running server (`Unanswered questions keep the running server; its tag then offers the upgrade again.`).
 
 Do not set `BEAGLE_AUTO_REPLACE_SERVER=1` outside headless tests. See [Environment variables](../reference/environment/).
 

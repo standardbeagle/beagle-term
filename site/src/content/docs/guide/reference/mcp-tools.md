@@ -1,16 +1,16 @@
 ---
-title: MCP tools
-description: Look up every tool the beaglectl mcp server gives a coding agent: terminals, operations, messages, notices, surfaces, desktops and fleet. Browse by group.
+title: BeagleTerm MCP tools for coding agents
+description: Look up every MCP tool the beaglectl mcp server gives a coding agent, grouped by terminals, operations, messages, notices, surfaces, desktops and fleet.
 head:
   - tag: title
-    content: BeagleTerm MCP tools - every tool, by group | BeagleTerm
+    content: MCP tools for coding agents - by group | BeagleTerm
 ---
 
-`beaglectl mcp` is a Model Context Protocol server over standard input and output that exposes 83 tools to coding agents. Through it, an agent can drive terminals, run daemon-owned operations, message peer agents, post notices and interviews to your Inbox, manage desktops and surfaces, and coordinate fleet resources.
+`beaglectl mcp` is a Model Context Protocol server over standard input and output that gives coding agents 83 MCP tools. Through it, an agent can drive terminals, run daemon-owned operations, message peer agents, post notices and interviews to your Inbox, manage desktops and surfaces, and coordinate fleet resources.
 
-## Register the server
+## Register the BeagleTerm MCP server
 
-Inside a BeagleTerm terminal, Claude Code loads the bundled `beagleterm` plugin automatically through `CLAUDE_CODE_PLUGIN_DIRS` without editing your config (`BEAGLE_AGENT_PLUGIN=off` disables this).
+Inside a BeagleTerm terminal you do not need to register anything: Claude Code loads the bundled `beagleterm` agent plugin through `CLAUDE_CODE_PLUGIN_DIRS` without editing your config (`BEAGLE_AGENT_PLUGIN=off` turns this off).
 
 To register `beaglectl mcp` explicitly with Claude Code:
 
@@ -35,6 +35,8 @@ To install the bundled plugin and skills for Claude Code offline, run `beaglectl
 
 ## Terminals
 
+In every table below, the **Hint** column marks tools that are `read-only` or `destructive`; a blank cell means the tool carries neither hint.
+
 Tools for inspecting and driving PTY terminals owned by the session server.
 
 | Tool | Hint | Summary |
@@ -51,7 +53,7 @@ Tools for inspecting and driving PTY terminals owned by the session server.
 
 ## Operations, templates, and secrets
 
-Tools for commands that outlive the chat and window, host agent templates, and stored secret names.
+Tools for commands that outlive the chat and the window, for the host's agent templates, and for the names of stored secrets.
 
 | Tool | Hint | Summary |
 | --- | --- | --- |
@@ -60,7 +62,7 @@ Tools for commands that outlive the chat and window, host agent templates, and s
 | `operation_wait` | read-only | Block until an operation finishes or `timeout_seconds` passes (default 120, max 600); follows daemon replace. |
 | `operation_cancel` | destructive | Stop a running operation by `id` (supports `force`). |
 | `templates_list` | read-only | List agent templates on the host (name, description, command, abridged role, and any file problems). |
-| `secret_list` | read-only | List keys stored in **Settings > Secrets** that the host holds (names, aliases, delivery, expiry—never values). |
+| `secret_list` | read-only | List keys stored in **Settings > Secrets** that the host holds (names, aliases, delivery, and expiry; never values). |
 
 ## Messaging
 
@@ -191,7 +193,7 @@ Tools for shared machine leases, `tman` capacity reservations, and process prove
 | `shutdown_cancel` | | Operator/user only (refused for terminal agents): cancel a pending shutdown countdown before it proceeds. |
 | `beagleterm_capabilities` | read-only | Report `beaglectl`'s version, verbs, and MCP tools, session-server reachability and features, and whether a window is reachable. |
 
-## Holding and `force`
+## When a tool is refused: holding and `force`
 
 The session server enforces ownership on terminals and operations. If another client holds a terminal when an agent calls `terminal_send`, `terminal_key`, `terminal_kill`, `operation_cancel`, or `message_send` (in `typed` mode), the daemon refuses the call and returns a tool error (`isError: true`) naming the holder.
 
