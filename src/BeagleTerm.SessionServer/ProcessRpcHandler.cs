@@ -771,7 +771,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         {
             var verdict = managed.CurrentActivity(now);
             if (onlyWaiting && verdict?.State != ActivityClassifier.NeedsInput) continue;
-            rows.Add(ActivityRow(managed, verdict, projects));
+            rows.Add(ActivityRow(managed, verdict, projects, client));
         }
         // hostName: the computer these terminals run on, as it calls itself (ComputerName) — a CLI prints it beside them.
         await client.WriteResponseAsync(request.Id,
@@ -783,7 +783,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
 
     /// <summary>One process's activity row: the shape of process.listActivity and process.waitActivity.</summary>
     private object ActivityRow(ManagedProcess managed, ActivityClassifier.Verdict? verdict,
-        Dictionary<string, (string Key, string Name, string? Branch)?>? projects = null)
+        Dictionary<string, (string Key, string Name, string? Branch)?>? projects = null, ServerClient? viewer = null)
     {
         var m = managed.Model;
         var outcome = OutcomeOf?.Invoke(m.Id);
@@ -852,6 +852,10 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             folder = projects is not null && project is null ? TerminalPlaceFacts.FolderLabel(cwd, HomeDirectory) : null,
             // Its tmux pane (%3) when it is one: what tells two panes of one agent in one project apart.
             pane = paneId,
+            // Who holds it, as the caller sees it (ProcessHolding): what a window re-checks a "held in another
+            // window" card against. Listing only; process.waitActivity has no viewer to say it to.
+            held = viewer is null ? null : ProcessHolding.HeldFor(managed.LiveHolderId, viewer),
+            holderClientId = viewer is null ? null : ProcessHolding.HolderIdFor(managed.LiveHolderId, viewer),
         };
     }
 

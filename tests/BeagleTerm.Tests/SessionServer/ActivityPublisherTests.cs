@@ -364,6 +364,96 @@ public class ActivityPublisherTests
         Assert.Equal(["needs-input", "working"], States(windowSink));
     }
 
+    // ── Who holds it: what a "held in another window" card is re-checked against ──────────────────
+
+    private static JsonElement Last(MemoryStream sink) => Sent(sink)[^1].GetProperty("params");
+
+    private static string? Str(JsonElement p, string name) =>
+        p.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+
+    [Fact]
+    public async Task EveryWindow_HearsWhoHoldsATerminal_AndThatTheHolderLetGo()
+    {
+        // The card stood after the other window closed: the refused window was never told anything more.
+        var (pub, pty, _, proc, _, clients) = Rig("claude");
+        var (_, refusedSink) = Window(clients);
+        var (holder, holderSink) = Window(clients);
+        pty.Feed(ClaudePrompt);
+        var at = await WaitForOutputAsync(proc);
+        Assert.True(await proc.AttachAsync(holder, null, null));
+        pub.Poll(at + TimeSpan.FromSeconds(3));
+        await SentEventually(refusedSink, 1);
+        await SentEventually(holderSink, 1);
+
+        var seen = Last(refusedSink);
+        Assert.Equal(ProcessHolding.Other, Str(seen, "held"));
+        Assert.Equal(holder.Id, Str(seen, "holderClientId"));
+        var own = Last(holderSink);
+        Assert.Equal(ProcessHolding.You, Str(own, "held"));
+        Assert.Null(Str(own, "holderClientId"));
+
+        // The holder's connection ends (the other window closed): its hold is not live, and that is news.
+        holder.Supersede();
+        pub.Poll(at + TimeSpan.FromSeconds(4));
+        await SentEventually(refusedSink, 2);
+        Assert.Equal(ProcessHolding.None, Str(Last(refusedSink), "held"));
+        Assert.Equal("needs-input", Str(Last(refusedSink), "state"));
+    }
+
+    [Fact]
+    public async Task AHolderThatDetaches_IsNews_AndAClaimOrADetachNudgesATick()
+    {
+        var (pub, pty, _, proc, handler, clients) = Rig("claude");
+        var nudges = CountNudges(handler);
+        var (_, refusedSink) = Window(clients);
+        var (holder, _) = Window(clients);
+        pty.Feed(ClaudePrompt);
+        var at = await WaitForOutputAsync(proc);
+        Assert.True(await proc.AttachAsync(holder, null, null));
+        Assert.True(nudges() >= 1, "a claim did not ask for a tick");
+        pub.Poll(at + TimeSpan.FromSeconds(3));
+        await SentEventually(refusedSink, 1);
+
+        var before = nudges();
+        Assert.True(proc.DetachIf(holder));
+        Assert.True(nudges() > before, "a release did not ask for a tick");
+        pub.Poll(at + TimeSpan.FromSeconds(4));
+        await SentEventually(refusedSink, 2);
+        Assert.Equal(ProcessHolding.None, Str(Last(refusedSink), "held"));
+    }
+
+    [Fact]
+    public async Task ATerminalThatEnded_IsSaidToBeGone_ToEveryWindowThatHeardIt()
+    {
+        var (pub, pty, _, proc, _, clients) = Rig("claude");
+        var (_, windowSink) = Window(clients);
+        pty.Feed(ClaudePrompt);
+        var at = await WaitForOutputAsync(proc);
+        pub.Poll(at + TimeSpan.FromSeconds(3));
+        await SentEventually(windowSink, 1);
+
+        proc.Model.State = ProcessModelState.Exited;
+        pub.Poll(at + TimeSpan.FromSeconds(5));
+        await SentEventually(windowSink, 2);
+        var gone = Last(windowSink);
+        Assert.True(gone.GetProperty("gone").GetBoolean());
+        Assert.Equal(ProcessHolding.None, Str(gone, "held"));
+    }
+
+    [Fact]
+    public void ANonWindow_IsToldWhetherItHolds_NeverWhoDoes()
+    {
+        var agent = new ServerClient(new StreamReader(Stream.Null), new StreamWriter(Stream.Null));
+        var window = new ServerClient(new StreamReader(Stream.Null), new StreamWriter(Stream.Null));
+        Assert.True(window.TryDeclareWindow());
+        Assert.Equal(ProcessHolding.Other, ProcessHolding.HeldFor("someone", agent));
+        Assert.Null(ProcessHolding.HolderIdFor("someone", agent));
+        Assert.Equal("someone", ProcessHolding.HolderIdFor("someone", window));
+        Assert.Equal(ProcessHolding.You, ProcessHolding.HeldFor(window.Id, window));
+        Assert.Null(ProcessHolding.HolderIdFor(window.Id, window));
+        Assert.Equal(ProcessHolding.None, ProcessHolding.HeldFor(null, window));
+    }
+
     [Fact]
     public async Task AWindowThatArrivesLater_IsToldTheCurrentState_Once()
     {
