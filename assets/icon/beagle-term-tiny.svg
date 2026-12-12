@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <!--
+    BeagleTerm application icon: tiny variant, the 16 and 20 px entries (tray, title bar,
+    browser tab, the small taskbar icon).
+
+    The beagle of beagle-term-small.svg, redrawn on the 16 px grid: one unit here is 16, and
+    every point sits on a pixel centre, so the back, the belly and the legs are each one
+    crisp pixel with one dark pixel row between back and belly. The head is a step up from the
+    back with a square muzzle, the tail rises from the rump, the front leg is straight and the
+    hind leg angles back, which is what keeps it a dog and not a table at this size.
+    The glow is cut to a faint 1 px fringe: any wider fills the body.
+  -->
+  <defs>
+    <filter id="t" x="-10%" y="-10%" width="120%" height="120%"><feGaussianBlur stdDeviation="10"/></filter>
+  </defs>
+  <rect width="256" height="256" rx="54" fill="#020a04"/>
+  <g fill="none" stroke-linecap="square" stroke-linejoin="miter">
+    <g stroke="#39ff14" stroke-width="22" opacity="0.35" filter="url(#t)"><path d="M72 120L168 120 184 88 184 56 216 56 232 72 232 88 200 88 200 216 184 216 184 152 104 152 80 216 56 216 56 136Z"/><path d="M64 112L41.6 86.4 40 48"/></g>
+    <g stroke="#7dff66" stroke-width="16"><path d="M72 120L168 120 184 88 184 56 216 56 232 72 232 88 200 88 200 216 184 216 184 152 104 152 80 216 56 216 56 136Z"/><path d="M64 112L41.6 86.4 40 48"/></g>
+  </g>
+</svg>

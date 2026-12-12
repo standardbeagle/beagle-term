@@ -9,7 +9,8 @@
  * Sources (hand-maintained; each carries its design notes in a comment):
  *   assets/icon/beagle-term.svg           full mark on the tube-black tile, 128 px and up
  *   assets/icon/beagle-term-mid.svg       simplified beagle, heavier beam, 40-64 px
- *   assets/icon/beagle-term-small.svg     the beagle alone, 16-32 px
+ *   assets/icon/beagle-term-small.svg     the beagle alone, 24-32 px
+ *   assets/icon/beagle-term-tiny.svg      the beagle on the 16 px pixel grid, 16-20 px
  *   assets/icon/beagle-term-maskable.svg  full bleed, mark in the safe zone: web app + iOS icons
  *   assets/icon/sb-mark.svg               the mark on transparent (websites, other projects)
  *   assets/icon/sb-lockup.svg             mark + "STANDARD BEAGLE", for dark backgrounds
@@ -65,13 +66,14 @@ const SRC = {
   full: r('assets/icon/beagle-term.svg'),
   mid: r('assets/icon/beagle-term-mid.svg'),
   small: r('assets/icon/beagle-term-small.svg'),
+  tiny: r('assets/icon/beagle-term-tiny.svg'),
   maskable: r('assets/icon/beagle-term-maskable.svg'),
   lockup: r('assets/icon/sb-lockup.svg'),
   card: r('site/devdocs/static/img/beagle-term-social-card.svg'),
 };
 
 /** Which drawing serves a square app-icon size. */
-const variantFor = (size) => (size <= 32 ? 'small' : size <= 64 ? 'mid' : 'full');
+const variantFor = (size) => (size <= 20 ? 'tiny' : size <= 32 ? 'small' : size <= 64 ? 'mid' : 'full');
 
 /** Every .ico entry. 20 and 40 are the 125% DPI small and large icons Windows asks for. */
 const ICO_SIZES = [16, 20, 24, 32, 40, 48, 64, 128, 256];
@@ -159,8 +161,9 @@ put('src/BeagleTerm.Frontend/public/m/icon-192.png', await render(page, svgText.
 put('src/BeagleTerm.Frontend/public/m/icon-512.png', await render(page, svgText.maskable, 512));
 
 // --- Favicons and site logos (copies, so a site can never drift from the app icon) ----------
-put('src/BeagleTerm.Frontend/public/favicon.svg', Buffer.from(svgText.small));
-put('site/guide/public/favicon.svg', Buffer.from(svgText.small));
+// A tab draws its favicon at 16 px (32 on a HiDPI screen): the pixel-grid drawing is the one for it.
+put('src/BeagleTerm.Frontend/public/favicon.svg', Buffer.from(svgText.tiny));
+put('site/guide/public/favicon.svg', Buffer.from(svgText.tiny));
 put('site/guide/src/assets/logo.svg', Buffer.from(svgText.mid));
 put('site/devdocs/static/img/logo.svg', Buffer.from(svgText.mid));
 put('site/devdocs/static/img/favicon.ico', await icoOf(FAVICON_SIZES));
