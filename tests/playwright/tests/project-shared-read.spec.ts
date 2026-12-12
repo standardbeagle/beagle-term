@@ -84,12 +84,15 @@ test.describe('project messages read once', () => {
     await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
 
     // ---- the poster: a tile in the project, posting two notices to it with its own identity -------
-    // The cd sets the session's folder, so the tile starts in the project (pwsh's Set-Location would not move the
-    // process's own working directory, which is what the session server reads).
+    // The cd puts the console in the project; the tile moves its own process into it too ([Environment] — pwsh's
+    // Set-Location alone does not move the process's working directory, which is what the session server reads), so
+    // the project has a live terminal and a summary. The notices name the project by its path.
     await runCommand(page, `cd ${psQuote(repo.replace(/\\/g, '/'))}`);
     const script = [
-      `& ${psQuote(bc)} notice post --title ${psQuote(first)} --body 'one'`,
-      `& ${psQuote(bc)} notice post --title ${psQuote(second)} --body 'two'`,
+      `Set-Location ${psQuote(repo)}`,
+      `[Environment]::CurrentDirectory = ${psQuote(repo)}`,
+      `& ${psQuote(bc)} notice post --project ${psQuote(repo)} --title ${psQuote(first)} --body 'one'`,
+      `& ${psQuote(bc)} notice post --project ${psQuote(repo)} --title ${psQuote(second)} --body 'two'`,
       `Write-Output 'posted-${token}'`
     ].join('; ');
     const before = await processTabs(page).count();
