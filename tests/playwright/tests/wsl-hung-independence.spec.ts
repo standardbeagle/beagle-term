@@ -116,7 +116,7 @@ test.describe('a hung WSL costs only WSL', () => {
   });
 
   test('the app loads and a local PowerShell command runs', async ({ page }) => {
-    await waitForSession(page, '/');
+    await waitForSession(page, '/?auto-session');
     await runCommand(page, 'Write-Output "local-$(6*7)-ok"');
     await assertTextOutput(page, 'local-42-ok');
   });
@@ -139,7 +139,7 @@ test.describe('a hung WSL costs only WSL', () => {
   });
 
   test('a WSL tab says WSL is not responding, with a retry, within seconds', async ({ page }) => {
-    await waitForSession(page, '/');
+    await waitForSession(page, '/?auto-session');
     await openTypedConnection(page, 'wsl://beagle-e2e-hung');
 
     await expect(textarea(page)).toHaveAttribute('placeholder', /WSL isn't responding — wsl\.exe didn't answer in \d+(\.\d+)?s/,
