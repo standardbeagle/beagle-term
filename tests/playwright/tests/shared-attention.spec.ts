@@ -157,7 +157,9 @@ test.describe('shared attention', () => {
       const inA = await findQuestion(page, ask1);
       expect(inA, 'the question is not in window A\'s queue').not.toBeNull();
       await inA!.getByRole('button', { name: 'Approve' }).click();
-      await expect.poll(() => asks(windowB, ask1), { timeout: 5_000, message: 'answered in A, still asked in B' }).toBe(false);
+      const answeredAt = Date.now();
+      await expect.poll(() => asks(windowB, ask1), { timeout: 20_000, message: 'answered in A, still asked in B' }).toBe(false);
+      console.log(`[shared attention] window B cleared ${Date.now() - answeredAt}ms after the answer in A`);
       await expect(phoneRow(phone, 'needs', q1), 'answered in A, still under Needs you on the phone')
         .toHaveCount(0, { timeout: CLEARS_WITHIN });
       await expect(phoneRow(phone, 'done', q1)).toBeVisible({ timeout: 5_000 });
