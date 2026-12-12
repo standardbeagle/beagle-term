@@ -90,7 +90,7 @@ async function waitForRestoredSession(page: Page): Promise<void> {
 
 /** Opens an inline PTY and writes a unique marker into its scrollback. */
 async function openPtyWithMarker(page: Page, marker: string): Promise<void> {
-  await textarea(page).fill('/x pwsh');
+  await textarea(page).fill('/x pwsh -NoProfile');
   await textarea(page).press('Enter');
   await expect(xtermContainer(page), 'the inline PTY never appeared').toBeVisible({
     timeout: 20_000,

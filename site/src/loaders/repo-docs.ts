@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { glob, type Loader, type LoaderContext } from 'astro/loaders';
-import { docsMeta } from '../../plugins/repo-docs-meta.mjs';
+import { docsMeta, REPO_ONLY } from '../../plugins/repo-docs-meta.mjs';
 
 /** Route prefix of the developer docs: `docs/api/messages` is served at `<base>/docs/api/messages/`. */
 export const DEV_DOCS_PREFIX = 'docs';
@@ -8,15 +8,17 @@ export const DEV_DOCS_PREFIX = 'docs';
 /**
  * The developer docs, read from the repository's `docs/` folder (relative to the site root).
  *
- * Design records (`design/`) and the folder's README are written for the repo's readers, not the site's,
- * as they were under Docusaurus. Ids are path-based and ignore Docusaurus' `id:` / `slug:` frontmatter, so a
+ * Design records (`design/`), marketing drafts (`marketing/`) and the folder's README are written for the
+ * repo's readers, not the site's (`REPO_ONLY`, shared with the link rewriter).
+ *
+ * Ids are path-based and ignore Docusaurus' `id:` / `slug:` frontmatter, so a
  * page's URL is its path; the one page whose Docusaurus `id` differed keeps its old URL as a redirect
  * (see `redirects.mjs`).
  */
 export function repoDocsLoader(): Loader {
   const inner = glob({
     base: '../docs',
-    pattern: ['**/*.{md,mdx}', '!design/**', '!README.md'],
+    pattern: ['**/*.{md,mdx}', ...REPO_ONLY.map((p) => `!${p}`)],
     generateId: ({ entry }) => {
       const path = entry.replace(/\.mdx?$/, '');
       const slug = path === 'index' ? '' : path.replace(/\/index$/, '');

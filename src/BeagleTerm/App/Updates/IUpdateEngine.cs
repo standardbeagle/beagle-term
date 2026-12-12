@@ -15,6 +15,11 @@ internal interface IUpdateEngine
     string CurrentVersion { get; }
     Task<UpdateOffer?> CheckAsync(CancellationToken ct);
     Task DownloadAsync(UpdateOffer offer, Action<int> progress, CancellationToken ct);
+    /// <summary>
+    /// Non-null when this install cannot update itself: the command the user runs to upgrade (Linux and macOS, where
+    /// re-running the installer upgrades in place). The service then only reports a newer release; it never downloads.
+    /// </summary>
+    string? ManualUpgradeCommand => null;
     /// <summary>Swaps the new version in and relaunches. Does not return on success.</summary>
     void ApplyAndRestart(UpdateOffer offer);
 }

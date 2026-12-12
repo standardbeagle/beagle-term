@@ -9,6 +9,7 @@
 //    prefix, so they 404ed on the Docusaurus site; they are resolved against the docs folder too.
 import { existsSync, statSync } from 'node:fs';
 import { dirname, relative, resolve, sep } from 'node:path';
+import { REPO_ONLY } from './repo-docs-meta.mjs';
 
 const PAGE_EXT = /\.mdx?$/;
 
@@ -27,8 +28,10 @@ export default function remarkRepoDocs({ docsDir, base, prefix, repoUrl, branch 
   const siteBase = base.replace(/\/$/, '');
 
   const published = (abs) => {
-    const rel = relative(docsDir, abs);
-    if (rel.startsWith('..') || rel.split(sep)[0] === 'design' || rel === 'README.md') return false;
+    const rel = relative(docsDir, abs).split(sep).join('/');
+    if (rel.startsWith('..')) return false;
+    const repoOnly = REPO_ONLY.some((g) => (g.endsWith('/**') ? rel.startsWith(g.slice(0, -2)) : rel === g));
+    if (repoOnly) return false;
     return PAGE_EXT.test(abs) && existsSync(abs);
   };
   const routeOf = (abs) => {

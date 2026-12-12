@@ -148,6 +148,7 @@ export default defineConfig({
             { label: 'Protocols', collapsed: true, items: [{ autogenerate: { directory: '../docs/protocols' } }] },
             { label: 'Architecture', collapsed: true, items: [{ autogenerate: { directory: '../docs/architecture' } }] },
             { label: 'Stories', collapsed: true, items: [{ autogenerate: { directory: '../docs/stories' } }] },
+            { label: 'Release', collapsed: true, items: [{ autogenerate: { directory: '../docs/release' } }] },
             {
               label: 'Operations',
               collapsed: true,
