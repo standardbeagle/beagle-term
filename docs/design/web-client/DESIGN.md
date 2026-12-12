@@ -70,6 +70,21 @@ Paths are relative to the repository root.
   - Sources: each host's processes plus `process.activity`, turn outcomes, surfaces, notices, host state, desktop names.
   - Sections in `buildInbox` order: Needs you / Done / Working, Stalled / Idle / Disconnected hosts.
   - Rows show the redacted prompt lines from `process.preview`.
+- **Cards** (`card-identity.ts`, drawn by `CardHeader.svelte`): every terminal card, inbox row, question and consent
+  card leads with WHO it is, so two Claude sessions are told apart at a glance.
+  - **First line:** the project (the daemon's project name: the repository's, else its folder's) and its branch; a
+    terminal in no project leads with its folder label. Beside it, the agent's mark — the same faces the window's dock
+    cards draw (`dock-identity.ts`): Claude Code, Antigravity, Copilot, ACP agent, …, or "Shell".
+  - **Second line:** the agent's name, then the host (`hostLabelOf`), the desktop that shows it, and the name the user
+    gave it (Rename; a name that is only its command is not one).
+  - **Then** the state in the shared vocabulary (`activity-state.ts`, `StateRing`), how long, when it last wrote, and
+    what it is working on (its program's title) or last said.
+  - Two cards that would still read the same get ONE disambiguator, the first fact that differs: the tmux pane, else
+    when each started (to the minute, then the second), else `#1`/`#2` — never every field.
+  - Long names are shortened in the middle, keeping the tail that tells them apart; the full name is the tooltip.
+  - Accessible name: "project, agent, state" (plus the disambiguator).
+  - The facts are the daemon's (`process.listActivity`: `project {key, name, branch}`, `folder`, `pane`, `agent`); a
+    terminal a push introduced has its host listed again so its card gets them.
 - **Terminal view:** a `screen:watch` / `screen:unwatch` relay over `process.watch` (counted per device). `WatchScreen.svelte` draws rows as DOM. Never resize, never attach.
   - **Wrapped by default** (2026-12-11, user request: "wrap the terminal lines by default"): the rows the desktop's emulator soft-wrapped are joined back into the line the program printed (the daemon names them: `wrapped` on the watch stream) and wrapped again at the phone's width at a readable size (`screen-layout.ts`). The PTY is never resized for it: the phone is one viewer of a terminal the desktop also shows, and resizing would reflow the desktop window. The cost: a program that positions its own output (a TUI's columns, Claude Code's box borders) loses that layout when wrapped, so the **Grid** toggle shows the exact cols×rows (fit to width, pinch zoom and pan), remembered per device, and the alternate screen (a full-screen program) is always the grid. A rule or box edge is clipped rather than wrapped into two.
   - **Links, as the desktop terminal has them:** a printed web address (`link-scan.ts`) and an OSC 8 hyperlink (the run's `href`, which the daemon sends only for http(s)) open in the phone's browser; a file path with `:line[:col]` (`agent-path-links.ts`, the desktop's detector) opens a sheet to copy it or add it to the message. Links are found on the joined line, so one the terminal wrapped is one link.

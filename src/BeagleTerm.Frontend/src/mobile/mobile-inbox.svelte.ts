@@ -27,6 +27,9 @@ import type { LinkStatus, MobileTransport } from './transport';
 import { hostIdentity } from '$lib/stores/host-identity.svelte';
 import type { Approvals } from './approvals';
 import { keysToBase64, refusalText } from './screen-model';
+import { hostLabelOf } from '$lib/utils/host-name';
+import { chosenName } from '$lib/utils/card-identity';
+import { cardLooks, type CardLook } from './card-facts';
 import { buildTerminalGroups, parseProject, parseProjects, type HostGroup, type HostProject } from './terminals-model';
 import { summaryOf, SUMMARY_TIMEOUT_MS, type MobileSummary } from './project-summary-model';
 import {
@@ -39,6 +42,7 @@ import {
   type ConsentCard,
   LOCAL_HOST,
   parseActivity,
+  hasPlaceFacts,
   THIS_COMPUTER,
   type InboxHost,
   type MobileInbox,
@@ -125,6 +129,8 @@ interface PreviewReply {
 /** Where a terminal is shown: the name its desktop gives it, and that desktop's name. */
 export interface TerminalPlace {
   name: string | null;
+  /** The name the user gave it (Rename), when they did: a name that is only its command is not one. */
+  given?: string | null;
   desktop: string;
 }
 
@@ -133,7 +139,7 @@ interface ListedDesktops {
   desktops?: Array<{
     name?: unknown;
     detachedAt?: unknown;
-    processes?: Array<{ id?: unknown; name?: unknown; daemonProcessId?: unknown }>;
+    processes?: Array<{ id?: unknown; name?: unknown; nameSource?: unknown; command?: unknown; daemonProcessId?: unknown }>;
     attachments?: Array<{ id?: unknown; kind?: unknown; command?: unknown }>;
   }>;
 }
@@ -194,6 +200,9 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
   const listVia = new Map<string, string | null>([[LOCAL, null]]);
   /** Every remote host the web host watches, as it last said. */
   let remote = $state<RemoteHost[]>([]);
+
+  /** Every terminal's card identity, disambiguated across all of them (one rule, `card-identity.ts`). */
+  const looks = $derived(cardLooks(Object.values(activity), (id) => places[id], (key) => hostLabelOf(key)));
 
   let unsubs: Array<() => void> = [];
   let timers: Array<ReturnType<typeof setInterval>> = [];
@@ -268,7 +277,8 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     for (const d of outcome.value.desktops ?? []) {
       const desktop = str(d.name) ?? 'Desktop';
       for (const p of d.processes ?? []) {
-        const place = { name: str(p.name), desktop };
+        // With no command to compare against, only a name the layout says the user chose counts as one.
+        const place = { name: str(p.name), given: chosenName(str(p.name), str(p.command) ?? str(p.name), str(p.nameSource)), desktop };
         for (const id of [str(p.daemonProcessId), str(p.id)]) if (id) next[id] = place;
       }
       // Terminals and chats a tab shows inline: named by what they run.
@@ -282,6 +292,20 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     }
     places = next;
     flushSync();
+  }
+
+  /** Terminals a re-listing has been asked for, so one in no folder at all does not ask again and again. */
+  const describedAsked: Record<string, true> = {};
+  const describeTimers = new Map<string | null, ReturnType<typeof setTimeout>>();
+
+  /** A terminal a push introduced: list its host again (debounced per host) so its row carries its project. */
+  function describeSoon(id: string, routing: string | null): void {
+    describedAsked[id] = true;
+    if (describeTimers.has(routing) || stoppedStore) return;
+    describeTimers.set(routing, setTimeout(() => {
+      describeTimers.delete(routing);
+      if (!stoppedStore) void listActivity(routing);
+    }, PLACES_DEBOUNCE_MS));
   }
 
   /** Terminals a listing has been asked for: one no desktop shows (unplaced) does not ask again and again. */
@@ -483,6 +507,9 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     }
     activity = { ...activity, [id]: next };
     flushSync();
+    // A push does not say where a terminal works (the listing does): one the listing has not described yet — a terminal
+    // started since — has its host listed again, once a burst is over, so its card can lead with its project.
+    if (!hasPlaceFacts(next) && !(id in describedAsked)) describeSoon(id, host.via);
     // Desktops are this computer's (a remote host's places are not listed yet), so only a local terminal asks.
     if (host.via === null && !(id in places)) placeSoon(id);
     if (next.state === 'needs-input') void pollPreviews();
@@ -761,6 +788,13 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     place(processId: string): TerminalPlace | undefined {
       return places[processId];
     },
+    /**
+     * Who a terminal's card is (`card-identity.ts`): its project and branch, its agent, its host / desktop / name, and
+     * what tells it apart from a card that would read the same. Undefined for a terminal the phone does not hold.
+     */
+    look(processId: string): CardLook | undefined {
+      return looks.get(processId);
+    },
     preview(processId: string): string[] | undefined {
       return previews[processId];
     },
@@ -1018,6 +1052,8 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
       if (retry) clearTimeout(retry);
       retry = null;
       if (placesTimer) clearTimeout(placesTimer);
+      for (const t of describeTimers.values()) clearTimeout(t);
+      describeTimers.clear();
       placesTimer = null;
     }
   };

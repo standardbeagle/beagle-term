@@ -71,7 +71,7 @@ internal sealed partial class ProcessRpcHandler
 
         var now = DateTime.UtcNow;
         var rows = new List<object>();
-        var projects = new Dictionary<string, (string Key, string Name)?>(StringComparer.Ordinal);
+        var projects = new Dictionary<string, (string Key, string Name, string? Branch)?>(StringComparer.Ordinal);
         foreach (var managed in UnplacedRule.Select(LiveProcesses(), recorded, placed, _commandTerminals.ContainsKey, now, UnplacedGrace))
         {
             var m = managed.Model;
@@ -96,7 +96,7 @@ internal sealed partial class ProcessRpcHandler
                 // was started in. Read after CurrentActivity, which refreshes the agent lookup.
                 agent = managed.DetectedAgent,
                 programTitle = managed.CurrentSurface().Title,
-                project = ProjectOfRow(managed, projects) is { } project ? new { key = project.Key, name = project.Name } : null,
+                project = ProjectOfRow(managed.LaunchCwd, projects) is { } project ? new { key = project.Key, name = project.Name, branch = project.Branch } : null,
             });
         }
         await client.WriteResponseAsync(request.Id,

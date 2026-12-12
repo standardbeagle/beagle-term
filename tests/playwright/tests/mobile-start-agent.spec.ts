@@ -87,7 +87,7 @@ test.describe('mobile Start agent', () => {
       const row = sheet.getByTestId('mobile-backlog-item').filter({ hasText: `e2e task ${token}` });
       await expect(row).toBeVisible();
       await expect(row).toHaveAttribute('data-state', 'queued');
-      await expect(row).toContainText('agy');
+      await expect(row).toContainText('Antigravity');
       await phone.screenshot({ path: testInfo.outputPath('mobile-start-agent.png'), fullPage: true });
 
       // The host's backlog holds it, in this project, as the phone asked: agy, at the back of the queue.
