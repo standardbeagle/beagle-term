@@ -24,7 +24,7 @@ import { shiftEnterMode } from '$lib/stores/terminal-preferences.svelte';
 import { pastedFiles } from './terminal-image-paste';
 import { claimDrop, droppedFiles } from './host-file-transfer';
 import { copyText, isSelectionCopyKey } from './terminal-copy';
-import { registerPathLinks } from '$lib/terminal/path-links';
+import { opensOnClick, registerPathLinks } from '$lib/terminal/path-links';
 import { registerXtermBottom } from './reveal-latest';
 import type { PathMatch } from './agent-path-links';
 
@@ -112,8 +112,10 @@ export interface PtyContextListener {
   onPath?: (path: PathMatch, event: MouseEvent) => void;
   /** A right click on a link: the owner shows the link menu there. */
   onLinkMenu?: (uri: string, at: { x: number; y: number }) => void;
+  /** A right click on a printed file path: the owner shows the path's menu there (link-actions.ts). */
+  onPathMenu?: (path: PathMatch, at: { x: number; y: number }) => void;
   /**
-   * The keyboard's way to a link (Ctrl+Shift+L, or the Menu key): canvas links cannot take focus,
+   * The keyboard's way to a link (Ctrl+Shift+L, the Menu key, or Shift+F10): canvas links cannot take focus,
    * so the owner is handed the visible screen's rows, wrapped lines joined, to list its links.
    */
   onLinksRequested?: (rows: string[], at: { x: number; y: number }) => void;
@@ -156,6 +158,7 @@ export function createPtyInstance(
   // The link under the pointer — a printed URL or an OSC 8 hyperlink — for a right click on it
   // (both report hover, not context menus).
   let hoveredLink: string | null = null;
+  let hoveredPath: PathMatch | null = null;
   const terminal = new Terminal({
     cursorBlink: true,
     cursorStyle: 'block',
@@ -178,7 +181,7 @@ export function createPtyInstance(
     // window is a bare WebView popup with none of the user's sign-ins and no choice of browser. They
     // go to the same owner callbacks as a printed URL, so one place decides where every link opens.
     linkHandler: {
-      activate: (event, uri) => { if (isWebUri(uri)) context?.onLink?.(uri, event); },
+      activate: (event, uri) => { if (isWebUri(uri) && opensOnClick(event)) context?.onLink?.(uri, event); },
       hover: (_event, uri) => { hoveredLink = isWebUri(uri) ? uri : null; },
       leave: () => { hoveredLink = null; },
       allowNonHttpProtocols: false
@@ -194,14 +197,16 @@ export function createPtyInstance(
 
   const onLink = context?.onLink;
   const webLinksAddon = onLink
-    ? new WebLinksAddon((event, uri) => onLink(uri, event), {
+    ? new WebLinksAddon((event, uri) => { if (opensOnClick(event)) onLink(uri, event); }, {
         hover: (_event, text) => { hoveredLink = text; },
         leave: () => { hoveredLink = null; }
       })
     : new WebLinksAddon();
   terminal.loadAddon(webLinksAddon);
   const onPath = context?.onPath;
-  const disposePathLinks = onPath ? registerPathLinks(terminal, onPath) : null;
+  const disposePathLinks = onPath
+    ? registerPathLinks(terminal, onPath, context?.onPathMenu ? (p) => { hoveredPath = p; } : undefined)
+    : null;
 
   const serializeAddon = new SerializeAddon();
   terminal.loadAddon(serializeAddon);
@@ -344,7 +349,8 @@ export function createPtyInstance(
     // taken from a program that could tell it apart.
     if (context?.onLinksRequested && event.type === 'keydown' && !event.altKey && !event.metaKey &&
         ((event.ctrlKey && event.shiftKey && event.key.toLowerCase() === 'l') ||
-         (event.key === 'ContextMenu' && !event.ctrlKey && !event.shiftKey))) {
+         (event.key === 'ContextMenu' && !event.ctrlKey && !event.shiftKey) ||
+         (event.key === 'F10' && event.shiftKey && !event.ctrlKey))) {
       event.preventDefault();
       const rect = container.getBoundingClientRect();
       context.onLinksRequested(visibleRows(terminal), { x: rect.left + 12, y: rect.top + 12 });
@@ -435,10 +441,16 @@ export function createPtyInstance(
   container.addEventListener('dragover', onDragOver);
   container.addEventListener('drop', onDrop);
   const onContextMenu = (event: MouseEvent) => {
-    if (!hoveredLink || !context?.onLinkMenu) return;
-    event.preventDefault();
-    event.stopPropagation();
-    context.onLinkMenu(hoveredLink, { x: event.clientX, y: event.clientY });
+    // A keyboard context menu (no pointer position) is the key handler's: it lists the screen's links.
+    if (hoveredLink && context?.onLinkMenu) {
+      event.preventDefault();
+      event.stopPropagation();
+      context.onLinkMenu(hoveredLink, { x: event.clientX, y: event.clientY });
+    } else if (hoveredPath && context?.onPathMenu) {
+      event.preventDefault();
+      event.stopPropagation();
+      context.onPathMenu(hoveredPath, { x: event.clientX, y: event.clientY });
+    }
   };
   container.addEventListener('contextmenu', onContextMenu, true);
   const disposeTestExposure = exposeTerminalForTests(terminal);
@@ -522,7 +534,7 @@ export function calculateDimensions(
 }
 
 /** The rows on screen now, a wrapped line joined to the row it continues (so a long address is whole). */
-function visibleRows(terminal: { rows: number; buffer: { active: { viewportY: number; getLine(i: number): { isWrapped: boolean; translateToString(trim?: boolean): string } | undefined } } }): string[] {
+export function visibleRows(terminal: { rows: number; buffer: { active: { viewportY: number; getLine(i: number): { isWrapped: boolean; translateToString(trim?: boolean): string } | undefined } } }): string[] {
   const buffer = terminal.buffer.active;
   const rows: string[] = [];
   for (let i = buffer.viewportY; i < buffer.viewportY + terminal.rows; i++) {

@@ -17,14 +17,17 @@ import { ZOOM_STORAGE_KEY } from '../term-zoom';
 import { WRAP_STORAGE_KEY } from '../term-wrap';
 import TerminalView from './TerminalView.svelte';
 
+const payloads: Array<{ method: string; payload: Record<string, unknown> }> = [];
+
 function fakeTransport(sent: string[]) {
   const subs = new Map<string, Set<(p: unknown) => void>>();
   const transport: MobileTransport = {
     name: 'dev',
     start: async () => ({ kind: 'ready' }),
     scopes: async () => ['observe', 'respond'],
-    request: async <T,>(method: string): Promise<RpcOutcome<T>> => {
+    request: async <T,>(method: string, payload?: unknown): Promise<RpcOutcome<T>> => {
       sent.push(method);
+      payloads.push({ method, payload: (payload ?? {}) as Record<string, unknown> });
       return { ok: true, value: (method === 'screen:watch' ? { watchId: 'w-1' } : {}) as T };
     },
     on: <T,>(type: string, h: (p: T) => void) => {
@@ -41,7 +44,10 @@ function fakeTransport(sent: string[]) {
 
 let mounted: Record<string, unknown> | null = null;
 
-beforeEach(() => localStorage.clear());
+beforeEach(() => {
+  localStorage.clear();
+  payloads.length = 0;
+});
 afterEach(() => {
   if (mounted) unmount(mounted);
   mounted = null;
@@ -178,5 +184,82 @@ describe('links on the phone terminal', () => {
     (host.querySelector('[data-testid="path-sheet-download"]') as HTMLButtonElement).click();
     await tick();
     expect(host.querySelector('[data-testid="mobile-files-off"]')).not.toBeNull();
+  });
+
+  it('the Links button lists the screen’s links, newest first; choosing one shows what the shared model offers', async () => {
+    const host = await render([], { cols: 80, rows: 3, lines: ['see https://example.com/docs', 'at src/app.ts:42', ''] });
+    button(host, 'watch-links').click();
+    await tick();
+    const items = [...host.querySelectorAll('[data-testid="links-sheet-item"]')].map((b) => b.textContent?.trim());
+    expect(items).toEqual(['Filesrc/app.ts:42', 'Linkhttps://example.com/docs']);
+
+    (host.querySelectorAll('[data-testid="links-sheet-item"]')[1] as HTMLButtonElement).click();
+    await tick();
+    expect(host.querySelector('[data-testid="link-sheet"]')).not.toBeNull();
+    const actions = [...host.querySelectorAll('[data-testid="link-sheet"] .action')].map((b) => b.textContent?.trim());
+    expect(actions).toEqual(['Open in browser', 'Copy link']);
+  });
+
+  it('pressing and holding an address opens its sheet instead of the browser’s menu', async () => {
+    const host = await render([], { cols: 80, rows: 2, lines: ['see https://example.com/docs', ''] });
+    const url = host.querySelector('[data-testid="watch-link"]') as HTMLAnchorElement;
+    const held = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+    url.dispatchEvent(held);
+    await tick();
+    expect(held.defaultPrevented).toBe(true);
+    expect(host.querySelector('[data-testid="path-sheet-path"]')?.textContent).toBe('https://example.com/docs');
+  });
+});
+
+describe('the phone terminal’s key bar', () => {
+  const typed = () => payloads.filter((p) => p.method === 'screen:input').map((p) => atob(String(p.payload.data)));
+
+  it('always shows Enter, keeps the rest behind ⋯ when they do not fit, and sends what each key means', async () => {
+    const sent: string[] = [];
+    const host = await render(sent);
+    const keys = host.querySelector('[data-testid="terminal-keys"]') as HTMLElement;
+    const row = () => Array.from(keys.querySelectorAll('button')).map((b) => b.dataset.key);
+    // Unmeasured (no layout here): just ⋯ and Enter — Enter is never the one left out.
+    expect(row().at(-1)).toBe('enter');
+    expect(row()).toContain('more');
+
+    button(host, 'terminal-keys-toggle').click();
+    await tick();
+    const more = host.querySelector('[data-testid="terminal-keys-more"]') as HTMLElement;
+    expect(more).not.toBeNull();
+    expect(button(host, 'terminal-keys-toggle').getAttribute('aria-expanded')).toBe('true');
+    (more.querySelector('[data-key="esc"]') as HTMLButtonElement).click();
+    await vi.waitFor(() => expect(typed()).toEqual(['\x1b']));
+    // Keys are disabled while a send is in flight: Enter once the first has landed.
+    await vi.waitFor(async () => {
+      await tick();
+      expect((keys.querySelector('[data-key="enter"]') as HTMLButtonElement).disabled).toBe(false);
+    });
+    (keys.querySelector('[data-key="enter"]') as HTMLButtonElement).click();
+    await vi.waitFor(() => expect(typed()).toEqual(['\x1b', '\r']));
+    // A press is counted on the device (Enter is pinned, so it is not).
+    expect(JSON.parse(localStorage.getItem('beagle.mobile.keyUsage') ?? '{}')).toEqual({ esc: 1 });
+  });
+
+  it('Ctrl then a letter typed in the compose box sends the control code, not the letter', async () => {
+    const sent: string[] = [];
+    const host = await render(sent);
+    button(host, 'terminal-keys-toggle').click();
+    await tick();
+    const ctrl = host.querySelector('[data-testid="terminal-keys-more"] [data-key="ctrl"]') as HTMLButtonElement;
+    ctrl.click();
+    await tick();
+    expect(ctrl.getAttribute('aria-pressed')).toBe('true');
+    const compose = host.querySelector('[data-testid="terminal-compose"]') as HTMLTextAreaElement;
+    const e = new InputEvent('beforeinput', { data: 'd', inputType: 'insertText', cancelable: true, bubbles: true });
+    compose.dispatchEvent(e);
+    expect(e.defaultPrevented).toBe(true);
+    await vi.waitFor(() => expect(typed()).toEqual(['\x04']));
+    await tick();
+    expect(ctrl.getAttribute('aria-pressed')).toBe('false');
+    // Disarmed: the next letter is just typed.
+    const plain = new InputEvent('beforeinput', { data: 'd', inputType: 'insertText', cancelable: true, bubbles: true });
+    compose.dispatchEvent(plain);
+    expect(plain.defaultPrevented).toBe(false);
   });
 });

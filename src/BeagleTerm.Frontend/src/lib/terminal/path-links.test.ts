@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { pathsOnRow, type BufferLike } from './path-links';
+import { opensOnClick, pathsOnRow, registerPathLinks, type BufferLike } from './path-links';
 
 /** A row of single-width cells; `wide` marks indexes that are a wide character followed by its empty half. */
 function row(text: string, opts: { wrapped?: boolean; cols?: number; wide?: number[] } = {}) {
@@ -45,5 +45,31 @@ describe('pathsOnRow', () => {
 
   it('ignores URLs and prose', () => {
     expect(pathsOnRow(buffer([row('https://a.io/b/c.ts and/or 1.2.3', { cols: 40 })]), 0)).toEqual([]);
+  });
+});
+
+describe('a link opens on a click, never on a right click', () => {
+  it('opensOnClick: the left and middle buttons open, the right one is the menu\'s', () => {
+    expect(opensOnClick({ button: 0 })).toBe(true);
+    expect(opensOnClick({ button: 1 })).toBe(true);
+    expect(opensOnClick({ button: 2 })).toBe(false);
+  });
+
+  it('a right click on a printed path does not open it; a left click does', () => {
+    const rows = [row('open /etc/hosts.conf now')];
+    let provider: { provideLinks(y: number, cb: (links: { activate(e: MouseEvent, t: string): void }[] | undefined) => void): void } | null = null;
+    const terminal = {
+      buffer: { active: buffer(rows) },
+      registerLinkProvider: (p: typeof provider) => { provider = p; return { dispose() {} }; }
+    };
+    const opened: string[] = [];
+    registerPathLinks(terminal as never, (m) => opened.push(m.path));
+    let links: { activate(e: MouseEvent, t: string): void }[] = [];
+    provider!.provideLinks(1, (l) => { links = l ?? []; });
+    expect(links).toHaveLength(1);
+    links[0].activate({ button: 2 } as MouseEvent, '/etc/hosts.conf');
+    expect(opened).toEqual([]);
+    links[0].activate({ button: 0 } as MouseEvent, '/etc/hosts.conf');
+    expect(opened).toEqual(['/etc/hosts.conf']);
   });
 });

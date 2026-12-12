@@ -1,0 +1,162 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
+using BeagleTerm.Pty.Transport;
+using BeagleTerm.Tests.Integration;
+using BeagleTerm.Tests.Helpers;
+using Xunit;
+
+namespace BeagleTerm.Tests.Sessions;
+
+/// <summary>
+/// Console prompts end to end through a real daemon: <c>sm.exec { prompts: true }</c> → <c>sm.promptOpened</c> →
+/// <c>sm.promptAnswer</c> → the command's output, and the secret nowhere a client or a reload can read it.
+/// </summary>
+[Trait("Category", "Integration")]
+[Collection("IntegrationServer")]
+public sealed class ConsolePromptDaemonTests : IAsyncLifetime
+{
+    private const string Secret = "ghp_FAKE-TOKEN-0123456789";
+
+    private InProcessSessionServer _server = null!;
+    private ISessionBridge _bridge = null!;
+    private string _smId = null!;
+    private readonly ConcurrentQueue<(string Method, JsonElement Params)> _seen = new();
+    private readonly ConcurrentDictionary<string, TaskCompletionSource<JsonElement>> _waits = new();
+
+    public async Task InitializeAsync()
+    {
+        (_server, _bridge) = await InProcessSessionServer.CreateAsync();
+        _bridge.NotificationReceived += OnNotification;
+        var connected = await _bridge.SendRequestAsync("sm.connect",
+            new { connectionKind = "local", sessionKey = "prompt-" + Guid.NewGuid().ToString("N") });
+        Assert.False(connected.IsError, connected.Error?.Message);
+        _smId = connected.Result!.Value.GetProperty("sessionManagerId").GetString()!;
+    }
+
+    public async Task DisposeAsync()
+    {
+        _bridge.NotificationReceived -= OnNotification;
+        await _server.DisposeAsync();
+    }
+
+    private void OnNotification(object? sender, WorkspaceNotificationEventArgs e)
+    {
+        if (e.Params is not { } p) return;
+        var copy = p.Clone();
+        _seen.Enqueue((e.Method, copy));
+        if (copy.TryGetProperty("executionId", out var ex) && ex.GetString() is { } id)
+            Wait(e.Method, id).TrySetResult(copy);
+    }
+
+    private TaskCompletionSource<JsonElement> Wait(string method, string executionId) =>
+        _waits.GetOrAdd(method + "/" + executionId, _ => new(TaskCreationOptions.RunContinuationsAsynchronously));
+
+    private async Task<string> Exec(string command, bool prompts = true)
+    {
+        var resp = await _bridge.SendRequestAsync("sm.exec", new { command, sessionId = _smId, bashMode = false, prompts });
+        Assert.False(resp.IsError, resp.Error?.Message);
+        return resp.Result!.Value.GetProperty("executionId").GetString()!;
+    }
+
+    private string Everything => string.Join("\n", _seen.Select(s => s.Method + " " + s.Params.GetRawText()));
+
+    /// <summary>The user's script, against no network: the token reaches the command, and nothing records it.</summary>
+    [Fact]
+    public async Task SecureReadHost_IsAnswered_AndTheSecretNeverLeavesTheCommand()
+    {
+        var execId = await Exec(
+            // The command must not name the secret (its text is history); it proves receipt by a hash.
+            "$t = Read-Host -AsSecureString \"token\"; $p = [Net.NetworkCredential]::new('', $t).Password; " +
+            "\"len=$($p.Length) sha=$([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($p))))\"");
+
+        var opened = await Wait("sm.promptOpened", execId).Task.WaitAsync(TestTimeouts.Hang);
+        var prompt = opened.GetProperty("prompt");
+        var field = prompt.GetProperty("fields")[0];
+        Assert.True(field.GetProperty("secure").GetBoolean());
+        Assert.Equal("token", field.GetProperty("label").GetString());
+
+        // A prompt open on the daemon is listed for a window that reloaded.
+        var listed = await _bridge.SendRequestAsync("sm.prompts", new { sessionId = _smId });
+        Assert.Single(listed.Result!.Value.GetProperty("prompts").EnumerateArray());
+
+        var answered = await _bridge.SendRequestAsync("sm.promptAnswer", new
+        {
+            sessionId = _smId,
+            promptId = prompt.GetProperty("promptId").GetString(),
+            values = new Dictionary<string, string> { [field.GetProperty("name").GetString()!] = Secret },
+        });
+        Assert.False(answered.IsError, answered.Error?.Message);
+
+        var complete = await Wait("sm.complete", execId).Task.WaitAsync(TestTimeouts.Hang);
+        Assert.Equal(0, complete.GetProperty("exitCode").GetInt32());
+        var sha = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(Secret)));
+        Assert.Contains($"len={Secret.Length} sha={sha}", Everything);
+        var closed = await Wait("sm.promptClosed", execId).Task.WaitAsync(TestTimeouts.Hang);
+        Assert.Equal("token: [hidden input]", closed.GetProperty("display").GetString());
+
+        // Nothing a client received carries it; nor does the timeline a reload or a recovered transcript is rebuilt from.
+        Assert.DoesNotContain(Secret, Everything);
+        var history = await _bridge.SendRequestAsync("sm.getHistory", new { sessionId = _smId });
+        var text = history.Result!.Value.GetRawText();
+        Assert.Contains("[hidden input]", text);
+        Assert.DoesNotContain(Secret, text);
+        await _server.Server.FlushTranscriptsForTestsAsync();
+        Assert.DoesNotContain(Secret, _server.Server.ReadAllTranscriptsForTests());
+    }
+
+    [Fact]
+    public async Task CancelAtThePrompt_StopsTheCommand_AsCancelledByUser()
+    {
+        var execId = await Exec("$x = Read-Host 'name'; 'after'");
+        var opened = await Wait("sm.promptOpened", execId).Task.WaitAsync(TestTimeouts.Hang);
+        var cancel = await _bridge.SendRequestAsync("sm.promptAnswer", new
+        {
+            sessionId = _smId,
+            promptId = opened.GetProperty("prompt").GetProperty("promptId").GetString(),
+            cancel = true,
+        });
+        Assert.False(cancel.IsError, cancel.Error?.Message);
+
+        var complete = await Wait("sm.complete", execId).Task.WaitAsync(TestTimeouts.Hang);
+        Assert.True(complete.GetProperty("cancelled").GetBoolean());
+        var error = await Wait("sm.error", execId).Task.WaitAsync(TestTimeouts.Hang);
+        Assert.Contains("Cancelled by user", error.GetProperty("error").GetString());
+        Assert.DoesNotContain("\"after\"", Everything);
+    }
+
+    [Fact]
+    public async Task NobodyAnswering_StopsTheCommandAfterTheBudget()
+    {
+        _server.Server.ConsolePrompts.AnswerBudget = TimeSpan.FromMilliseconds(300);
+        try
+        {
+            var execId = await Exec("Read-Host 'name'");
+            var complete = await Wait("sm.complete", execId).Task.WaitAsync(TestTimeouts.Hang);
+            Assert.True(complete.GetProperty("cancelled").GetBoolean());
+            var error = await Wait("sm.error", execId).Task.WaitAsync(TestTimeouts.Hang);
+            Assert.Contains("Nobody answered the prompt", error.GetProperty("error").GetString());
+        }
+        finally
+        {
+            _server.Server.ConsolePrompts.AnswerBudget = BeagleTerm.SessionServer.ConsolePromptBroker.DefaultAnswerBudget;
+        }
+    }
+
+    /// <summary>A caller that cannot draw a prompt (no <c>prompts</c> flag: MCP, beaglectl, an older window) fails at once.</summary>
+    [Fact]
+    public async Task ACallerThatCannotAnswer_FailsAtOnce()
+    {
+        var execId = await Exec("$x = Read-Host 'name'; 'after'", prompts: false);
+        await Wait("sm.complete", execId).Task.WaitAsync(TestTimeouts.Hang);
+        Assert.Contains("not run from a BeagleTerm console block", Everything);
+        Assert.DoesNotContain(_seen, s => s.Method == "sm.promptOpened");
+    }
+
+    [Fact]
+    public async Task AnAnswerToAPromptThatIsGone_IsRefused()
+    {
+        var resp = await _bridge.SendRequestAsync("sm.promptAnswer", new { sessionId = _smId, promptId = "nope", cancel = true });
+        Assert.True(resp.IsError);
+        Assert.Equal("prompt-gone", resp.Error!.Data!.Value.GetProperty("reason").GetString());
+    }
+}

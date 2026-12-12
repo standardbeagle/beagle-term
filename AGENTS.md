@@ -319,6 +319,18 @@ is its own instance too (`dev`, defaulted by `start-backend.ps1`/`.sh`); only th
 share an instance: a different E2E test fails on each run, because the tests are sometimes driving
 a daemon spawned by another build instead of the tree under test.
 
+**`backend-e2e` also unlocks the secrets vault with a test passphrase.** On Windows the vault key is
+wrapped by DPAPI, and DPAPI refuses the key-authenticated SSH logon the E2E boxes run the backend under
+("Access is denied" from a one-line `ProtectedData.Protect`). So no vault opened there, and every
+secrets spec could only skip. `start-backend.ps1 -IsolatedRuntime` (and `playwright.config.ts` for a
+CI-started backend) sets `BEAGLE_E2E_VAULT_PASSPHRASE` to a fixed test value. The daemon honours it
+only when the instance is `e2e` (`SecretKeyProtectors.ForInstance`): it then wraps that instance's vault
+key with the passphrase (`PassphraseKeyProtector`, `vault.key.passphrase` in the e2e vault directory),
+logs `TEST UNLOCK` once without the value, and Settings says so. On `default`, `dev` or any other
+instance the variable is logged as ignored, and the OS protects the vault as always. Like
+`BEAGLE_AUTO_REPLACE_SERVER`, never set it for a real user. The `secrets-backup` spec still skips, with
+the reason, when a daemon has no vault, which is what a backend without the switch looks like.
+
 **Instance isolation is both halves or neither — locally AND on every remote host.**
 `BeagleTermPaths` scopes the database AND the socket namespace off one instance name, because
 isolating either alone leaves a hole: separate databases but a shared daemon means one instance can
@@ -1278,6 +1290,33 @@ next command anyway and "busy" would leave it unroutable. The PS version is read
 construction; `GetEnvironmentInfo` never touches the runspace again (`sm.connect`'s reattach reply
 asked for it against a busy runspace on every reload that landed mid-command). Pinned by
 `RunspaceBusyTests` (Integration category, `tman test`).
+
+**A command that asks is answered in its block, by the window that ran it, and by nobody else.** The
+session runspace runs under `BeagleHost` (`PowerShell/Prompts`), not PowerShell's `DefaultHost`, whose
+null UI made `Read-Host`, `Get-Credential`, `-Confirm`, `PromptForChoice` and a missing mandatory
+parameter fail with "the host program or the command type does not support user interaction". Each
+command's turn installs its answerer (`PowerShellHost.ExecuteAsync(prompts:)`, under the turn's own
+token, removed when the turn ends), so a prompt happens inside the command's turn on the exec gate
+and a later pipeline (a completion, a read) can never be answered by it. The daemon's
+`ConsolePromptBroker` is that answerer for an `sm.exec` that said `prompts: true` (the GUI always
+does): `sm.promptOpened` → the block draws it (`ConsolePrompt.svelte`) → `sm.promptAnswer`, which is
+UNORDERED (the command holds its manager's chain while it waits — ordered, the answer would wait for
+itself) and accepted only from the manager's owner. Esc/Ctrl+C and silence for the person's budget
+(`BEAGLE_CONSOLE_PROMPT_TIMEOUT`, 10 min) stop the command through the cancel path with a reason
+(`SmExecutionRecord.CancelReason`). Everything else — `ps.execute` (MCP `powershell_exec`,
+`beaglectl exec`), an older GUI, a runspace host — has no answerer and fails AT ONCE with
+`BeagleHostUserInterface.NoAnswererMessage`: never leave an automated caller waiting on a question
+nobody can see. A masked field's value exists only on its way to the host's `SecureString`: the
+timeline, the transcript, `sm.promptClosed` and the page all say `[hidden input]`. A prompt left 15s
+also becomes a host notice ("answer it on the desktop"), which is how a paired phone hears of it;
+the phone cannot answer it. The host's `Write*` are no-ops (the streams carry output) and it has no
+RawUI, exactly as before.
+
+**A Windows script's `curl.exe` runs curl on Linux/macOS** (`NativeExeAliases`, a not-found lookup
+action installed last): only for an allowlisted bare name that resolves to a native program —
+`find.exe`/`sort.exe`/`timeout.exe` are different programs under the same bare name, and must stay
+"not found". For curl, an exact `NUL` after `-o`/`--output` is `/dev/null`. PTY routing does the same
+rewrite (`CommandAliasResolver.ExeAliasLine`).
 
 **WebSocket sends.** `WebSocketTransport` serializes per-client through a **bounded outbound
 `Channel<string>` drained by one writer task** — the only caller of `SendAsync`. `Send()`

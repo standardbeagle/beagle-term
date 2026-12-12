@@ -31,8 +31,31 @@ internal sealed class SecretMessageHandler : IMessageHandler
     /// <remarks><c>envName</c> stays for a page from before aliases; the daemon reads it as one alias.</remarks>
     private static readonly string[] Fields = ["name", "value", "aliases", "envName", "description", "delivery", "scopes"];
 
+    /// <summary>
+    /// The recovery key, backups, the hook and restore (SPEC §4.4, §4.5): frontend type → daemon method,
+    /// whether it changes the vault (the broker then re-lends), and the fields it takes. The recovery key
+    /// crosses this layer in two of them (out once in <c>secret:recoveryCreate</c>'s reply, in with a
+    /// restore); like a value in <c>secret:put</c>, no payload here is ever logged.
+    /// </summary>
+    private static readonly Dictionary<string, (string Method, bool Mutates, string[] Fields)> BackupRoutes = new()
+    {
+        ["secret:backupStatus"] = ("secret.backup.status", false, []),
+        ["secret:backupConfigure"] = ("secret.backup.configure", false, ["folder"]),
+        ["secret:backupNow"] = ("secret.backup.now", false, []),
+        ["secret:backupHookSet"] = ("secret.backup.hook.set", false, ["command", "secrets", "timeoutSeconds"]),
+        ["secret:backupHookClear"] = ("secret.backup.hook.clear", false, []),
+        ["secret:backupHookTest"] = ("secret.backup.hook.test", false, []),
+        ["secret:backupHookLog"] = ("secret.backup.hook.log", false, []),
+        ["secret:recoveryCreate"] = ("secret.recovery.create", false, []),
+        ["secret:recoveryConfirm"] = ("secret.recovery.confirm", false, ["pendingId", "lastGroup"]),
+        ["secret:recoveryCancel"] = ("secret.recovery.cancel", false, ["pendingId"]),
+        ["secret:restoreInspect"] = ("secret.restore.inspect", false, ["path", "recoveryKey"]),
+        ["secret:restore"] = ("secret.restore", true, ["path", "recoveryKey", "onConflict", "choices"]),
+    };
+
     /// <summary>Daemon error reasons whose message is written for the user (SecretRpcHandler); others are not shown.</summary>
-    private static readonly HashSet<string> UserFacingReasons = ["bad-request", "not-found", "no-vault"];
+    private static readonly HashSet<string> UserFacingReasons = ["bad-request", "not-found", "no-vault", "not-here", "bad-backup",
+        "bad-recovery-key", "wrong-recovery-key", "no-recovery-key", "conflicts", "save-failed"];
 
     private readonly MessageSender _sender;
     private readonly Func<CancellationToken, Task<ISessionBridge>> _vault;
@@ -51,7 +74,9 @@ internal sealed class SecretMessageHandler : IMessageHandler
     public void Register(Action<string, Func<JsonElement, Task>> register)
     {
         foreach (var (type, route) in Routes)
-            register(type, payload => RelayAsync(type, route.Method, route.Mutates, payload));
+            register(type, payload => RelayAsync(type, route.Method, route.Mutates, Fields, payload));
+        foreach (var (type, route) in BackupRoutes)
+            register(type, payload => RelayAsync(type, route.Method, route.Mutates, route.Fields, payload));
         register("secret:usage", UsageAsync);
         register("secret:resolveHost", payload => { ResolveHost(payload); return Task.CompletedTask; });
         // The consent dialog (SPEC §6.2): its answer, and a mounting page asking for open questions.
@@ -121,7 +146,7 @@ internal sealed class SecretMessageHandler : IMessageHandler
         _sender.Reply("secret:usage", ids, new Dictionary<string, object?> { ["usage"] = usage.ToList() });
     }
 
-    private async Task RelayAsync(string type, string method, bool mutates, JsonElement payload)
+    private async Task RelayAsync(string type, string method, bool mutates, string[] fields, JsonElement payload)
     {
         await HandlerYield.OffReadThread();
         var ids = RequestIds.From(payload);
@@ -129,7 +154,7 @@ internal sealed class SecretMessageHandler : IMessageHandler
         {
             var args = new Dictionary<string, object?>();
             if (payload.ValueKind == JsonValueKind.Object)
-                foreach (var field in Fields)
+                foreach (var field in fields)
                     if (payload.TryGetProperty(field, out var v) && v.ValueKind != JsonValueKind.Null)
                         args[field] = v;
 

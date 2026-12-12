@@ -216,6 +216,9 @@ internal static class DispatchOrdering
         Add(Unordered, "ps.resolveEditor", "ps.getHistory");
         // Asks a remote host which disconnected PowerShell sessions it holds: no manager, no stream.
         Add(Unordered, "sm.remoteSessions");
+        // A console prompt's answer, and the list of open ones: the command that asked holds its manager's chain while
+        // it waits, so an answer queued on that chain would wait for itself (ConsolePromptBroker).
+        Add(Unordered, SmRpcHandler.PromptAnswerMethod, SmRpcHandler.PromptsMethod);
 
         // PTY processes (ProcessRpcHandler).
         Add(SpawnInto, "process.spawn", "process.list", "process.createReadonly");
@@ -373,6 +376,12 @@ internal static class DispatchOrdering
         // secret.store on a host without a vault waits minutes for the user's answer in the window;
         // the window's take/answer must never queue behind it.
         Add(Unordered, "secret.store", "secret.takeStore", "secret.answerStore");
+        // The recovery key changes the vault's own files: in the vault's chain. Backups serialise themselves
+        // and may wait on a slow cloud folder; a restore on a host without a vault waits minutes for the
+        // window, and on the vault's host takes the vault's lock: none of them may hold up a put.
+        Add((_, _) => "secret-vault", "secret.recovery.create", "secret.recovery.confirm", "secret.recovery.cancel");
+        Add(Unordered, "secret.backup.status", "secret.backup.configure", "secret.backup.now", "secret.backup.hook.set",
+            "secret.backup.hook.clear", "secret.backup.hook.test", "secret.backup.hook.log", "secret.restore.inspect", "secret.restore");
         // webdevice.ask waits up to two minutes for the user; the answer must never queue behind it.
         Add(Unordered, WebDeviceRpcHandler.Ask, WebDeviceRpcHandler.Pending, WebDeviceRpcHandler.Answer);
         // webhost.call waits on the web host's reply, which arrives as that host's webhost.reply: never behind it.

@@ -125,6 +125,27 @@ internal sealed class HostNotices
         return true;
     }
 
+    internal const string PromptKeyPrefix = "beagleterm.server.prompt.";
+
+    /// <summary>
+    /// A console command has been waiting on a prompt (<see cref="ConsolePromptBroker.NoticeAfter"/>): said where every
+    /// device sees what waits on the user — a paired phone included — with where to answer it. The prompt is drawn and
+    /// answered only in the console block: a secret typed into a notice would cross every device the post reaches.
+    /// Names what is asked, never an answer.
+    /// </summary>
+    public void PromptWaiting(string promptId, string question)
+    {
+        var what = string.IsNullOrWhiteSpace(question) ? "for input" : $"“{Trim(question, 120)}”";
+        Write(PromptKeyPrefix + promptId, "info", "blocked", "PowerShell is waiting for input",
+            $"A command in a PowerShell console on {_hostName} is asking {what}. Answer it on the desktop, in the command's block.",
+            []);
+    }
+
+    /// <summary>The prompt was answered, cancelled or ended: its notice is taken back.</summary>
+    public void PromptClosed(string promptId) => Withdraw(PromptKeyPrefix + promptId);
+
+    private static string Trim(string s, int max) => s.Length <= max ? s : s[..(max - 1)] + "…";
+
     /// <summary>A button on one of these notices was pressed. True when it was this daemon's own notice.</summary>
     public bool OnPressed(Post post)
     {

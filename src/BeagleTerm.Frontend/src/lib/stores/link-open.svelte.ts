@@ -9,6 +9,11 @@
  * | Ctrl/⌘+click · Ctrl/⌘+Enter                | the system browser                         |
  * | right click · Menu key · Shift+F10         | a menu: both, plus "Copy link address"     |
  * | Ctrl+Shift+L or Menu key in a terminal     | a list of the screen's links, then the menu |
+ * | the ⋯ links button (touch-first displays)  | the same list                               |
+ *
+ * A file path a terminal printed gets the same menu with its own actions (`link-actions.ts`, the
+ * model the phone's link sheet shares): open in the viewer or editor, save to this computer, copy,
+ * insert at the prompt, reveal in the file tree. The terminal performs them (`PathMenuContext`).
  *
  * Where a page opens is still decided in one place (`browser-open.ts`): a plain gesture names no
  * target, so the setting applies; a modifier or a menu choice names one. Forwarding a host's
@@ -22,6 +27,7 @@
 
 import { flushSync } from 'svelte';
 import { openPage, type OpenTarget, type UrlRequestedPayload } from './browser-open';
+import type { LinkActionId, LinkSurface, MenuLink } from '$lib/utils/link-actions';
 
 /** What a link knows of where it came from: lets a host's localhost address be forwarded first. */
 export type LinkOrigin = Omit<UrlRequestedPayload, 'url' | 'target'>;
@@ -36,17 +42,36 @@ export interface LinkMenuState {
   returnFocus: HTMLElement | null;
 }
 
-/** Several links to choose from first (a terminal screen, reached from the keyboard). */
+/** What the terminal a path is on can do with it, and how: the menu offers, the terminal performs. */
+export interface PathMenuContext {
+  surface: LinkSurface;
+  perform: (action: LinkActionId, link: Extract<MenuLink, { kind: 'path' }>) => void | Promise<void>;
+}
+
+/** A file path's menu. */
+export interface PathMenuState {
+  kind: 'path';
+  link: Extract<MenuLink, { kind: 'path' }>;
+  context: PathMenuContext;
+  x: number;
+  y: number;
+  returnFocus: HTMLElement | null;
+}
+
+/** Several links to choose from first (a terminal screen, reached from the keyboard or the links button). */
 export interface LinkPickerState {
   kind: 'picker';
+  /** The web addresses among them, for a caller that lists addresses only. */
   urls: string[];
+  links: MenuLink[];
+  paths?: PathMenuContext;
   origin: LinkOrigin;
   x: number;
   y: number;
   returnFocus: HTMLElement | null;
 }
 
-export type LinkMenu = LinkMenuState | LinkPickerState;
+export type LinkMenu = LinkMenuState | PathMenuState | LinkPickerState;
 
 export function isWebLink(href: string | null | undefined): href is string {
   if (!href) return false;
@@ -79,14 +104,30 @@ export const linkMenu = {
     menu = { kind: 'link', url, origin, x: at.x, y: at.y, returnFocus };
     flushSync();
   },
-  /** A list of links; one link goes straight to its menu, none says so rather than doing nothing. */
-  pick(urls: string[], origin: LinkOrigin, at: { x: number; y: number }, returnFocus: HTMLElement | null = activeElement()) {
-    if (urls.length === 1) {
-      this.show(urls[0], origin, at, returnFocus);
+  /** A file path's menu; the terminal it is on performs what is chosen. */
+  showPath(link: Extract<MenuLink, { kind: 'path' }>, context: PathMenuContext, at: { x: number; y: number },
+    returnFocus: HTMLElement | null = activeElement()) {
+    menu = { kind: 'path', link, context, x: at.x, y: at.y, returnFocus };
+    flushSync();
+  },
+  /** A list of links (addresses, or links of either kind); one goes straight to its menu. */
+  pick(links: readonly (string | MenuLink)[], origin: LinkOrigin, at: { x: number; y: number },
+    returnFocus: HTMLElement | null = activeElement(), paths?: PathMenuContext) {
+    const all: MenuLink[] = links
+      .map((l): MenuLink => (typeof l === 'string' ? { kind: 'url', url: l } : l))
+      .filter((l) => l.kind === 'url' || !!paths);
+    if (all.length === 1) {
+      this.open(all[0], origin, at, returnFocus, paths);
       return;
     }
-    menu = { kind: 'picker', urls, origin, x: at.x, y: at.y, returnFocus };
+    const urls = all.flatMap((l) => (l.kind === 'url' ? [l.url] : []));
+    menu = { kind: 'picker', urls, links: all, ...(paths ? { paths } : {}), origin, x: at.x, y: at.y, returnFocus };
     flushSync();
+  },
+  /** One link's menu, whichever kind. */
+  open(link: MenuLink, origin: LinkOrigin, at: { x: number; y: number }, returnFocus: HTMLElement | null = activeElement(), paths?: PathMenuContext) {
+    if (link.kind === 'url') this.show(link.url, origin, at, returnFocus);
+    else if (paths) this.showPath(link, paths, at, returnFocus);
   },
   close(restoreFocus = true) {
     const previous = menu;

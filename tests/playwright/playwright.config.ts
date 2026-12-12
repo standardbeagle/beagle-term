@@ -75,6 +75,9 @@ const isolatedRuntimeEnvironment = {
   // asks a question nobody answers.
   BEAGLE_AUTO_REPLACE_SERVER: '1',
   BEAGLE_COPILOT_ONESHOT_MAX_SECONDS: '20',
+  // The vault's E2E test unlock (start-backend.ps1, SecretKeyProtectors.ForInstance): honoured only on
+  // the `e2e` instance; a CI daemon under another instance name ignores it and uses the OS.
+  BEAGLE_E2E_VAULT_PASSPHRASE: 'beagle-e2e-test-vault-not-a-secret',
 };
 
 // The fake tman backend-e2e runs with (start-backend.ps1 -FakeTman): the daemon asks it about

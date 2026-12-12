@@ -16,7 +16,7 @@
    */
   import { runStyle, type PreviewDefaults } from '$lib/utils/preview-style';
   import type { ScreenState } from '../screen-model';
-  import { layoutScreen, segmentsByRow, type ScreenLink, type Segment } from '../screen-layout';
+  import { layoutScreen, pathLabel, segmentsByRow, type ScreenLink, type Segment } from '../screen-layout';
   import { loadWrap, saveWrap, wrapsNow, WRAP_DEFAULT_FONT_PX } from '../term-wrap';
   import {
     canGrow,
@@ -39,9 +39,11 @@
     screen: ScreenState;
     /** A file path on screen was tapped. */
     onpath?: (link: PathLink) => void;
+    /** A link was pressed and held (its menu), or the Links button was pressed (`links`: the screen's, newest first). */
+    onlinks?: (links: ScreenLink[], link?: ScreenLink) => void;
   }
 
-  let { screen, onpath }: Props = $props();
+  let { screen, onpath, onlinks }: Props = $props();
 
   let width = $state(360);
   /** The size this device chose (null: fit the width, or the wrap view's default), remembered across views and reloads. */
@@ -73,6 +75,29 @@
 
   function segCss(seg: Segment): string {
     return seg.run ? runStyle(seg.run, defaults) : '';
+  }
+
+  /** Every link on screen, the newest (lowest) first, each once: the Links button's list. */
+  const screenLinks = $derived.by(() => {
+    const seen = new Set<string>();
+    const out: ScreenLink[] = [];
+    for (let i = lines.length - 1; i >= 0; i--) {
+      for (const seg of lines[i].segments) {
+        if (!seg.link) continue;
+        const key = seg.link.kind === 'url' ? `u:${seg.link.url}` : `p:${pathLabel(seg.link)}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push(seg.link);
+      }
+    }
+    return out;
+  });
+
+  /** A press and hold on a link (a phone's context menu) shows its menu rather than the browser's. */
+  function holdLink(e: Event, link: ScreenLink): void {
+    if (!onlinks) return;
+    e.preventDefault();
+    onlinks(screenLinks, link);
   }
 
   function tapPath(e: MouseEvent, link: PathLink): void {
@@ -135,8 +160,8 @@
 </script>
 
 {#snippet piece(seg: Segment)}{#if seg.link?.kind === 'url'}<a class="link" href={seg.link.url} target="_blank" rel="noopener noreferrer"
-  use:css={segCss(seg)} data-testid="watch-link" data-href={seg.link.url}>{seg.text}</a>{:else if seg.link?.kind === 'path'}{@const link = seg.link}<a
-  class="link path" href="#path" role="button" use:css={segCss(seg)} onclick={(e) => tapPath(e, link)} data-testid="watch-path"
+  use:css={segCss(seg)} data-testid="watch-link" data-href={seg.link.url} oncontextmenu={(e) => holdLink(e, seg.link!)}>{seg.text}</a>{:else if seg.link?.kind === 'path'}{@const link = seg.link}<a
+  class="link path" href="#path" role="button" use:css={segCss(seg)} onclick={(e) => tapPath(e, link)} oncontextmenu={(e) => holdLink(e, link)} data-testid="watch-path"
   data-path={link.path} data-line={link.line}>{seg.text}</a>{:else}<span use:css={segCss(seg)} class:cursor-cell={seg.cursor}>{seg.text}</span>{/if}{/snippet}
 
 <div class="watch" bind:clientWidth={width} data-testid="watch-screen" data-cols={screen.cols} data-rows={screen.rows}
@@ -144,6 +169,10 @@
   <div class="tools" role="toolbar" aria-label="Text size">
     <span class="geom">{screen.cols}×{screen.rows}{#if screen.alt} · full screen{/if}</span>
     <div class="sizes">
+      {#if onlinks}
+        <button type="button" class="zoom links" onclick={() => onlinks?.(screenLinks)} data-testid="watch-links"
+          aria-label="Links on this screen" title="Links on this screen">Links</button>
+      {/if}
       <button type="button" class="zoom wrap-toggle" aria-pressed={wrapChosen} disabled={screen.alt} onclick={toggleWrap}
         aria-label={wrapChosen ? 'Wrapping lines; show the exact grid' : 'Showing the exact grid; wrap lines'}
         title={screen.alt ? 'A full-screen program is always shown as its grid' : undefined}

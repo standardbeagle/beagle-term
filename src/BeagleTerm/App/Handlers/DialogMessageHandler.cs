@@ -15,10 +15,12 @@ internal sealed class DialogMessageHandler : IMessageHandler
     internal const string FailedMessage = "The file picker could not be opened";
 
     private readonly MessageSender _sender;
-    private readonly Func<bool, Task<string[]>>? _pick;
+    private readonly Func<bool, string?, Task<string[]>>? _pick;
 
-    /// <param name="pick">Shows the picker (<c>true</c> = folders) and returns the chosen paths, empty on cancel.</param>
-    public DialogMessageHandler(MessageSender sender, Func<bool, Task<string[]>>? pick)
+    /// <param name="pick">
+    /// Shows the picker (<c>true</c> = folders) with an optional title, and returns the chosen paths, empty on cancel.
+    /// </param>
+    public DialogMessageHandler(MessageSender sender, Func<bool, string?, Task<string[]>>? pick)
     {
         _sender = sender;
         _pick = pick;
@@ -38,7 +40,10 @@ internal sealed class DialogMessageHandler : IMessageHandler
         var folders = payload.TryGetProperty("kind", out var kind) && kind.GetString() == "folders";
         try
         {
-            var paths = await _pick(folders);
+            // A caller's own title ("Choose the backup folder"); a short one, never markup.
+            var title = payload.TryGetProperty("title", out var t) && t.ValueKind == JsonValueKind.String
+                && t.GetString() is { Length: > 0 and <= 120 } s ? s : null;
+            var paths = await _pick(folders, title);
             _sender.Reply("dialog:pick", ids, new Dictionary<string, object?> { ["paths"] = paths });
         }
         catch (Exception ex)

@@ -231,6 +231,9 @@ public sealed partial class SessionServer : IAsyncDisposable
     private ProgramQuestion.ProgramQuestionService? _pqService;
     private ProgramQuestion.ProgramQuestionListener? _pqListener;
     private readonly SmRpcHandler _smHandler;
+
+    /// <summary>The console prompts of this daemon's commands (tests shorten its budgets).</summary>
+    internal ConsolePromptBroker ConsolePrompts => _smHandler.Prompts;
     // The daemon's one ready-built PowerShell host (SpareHostPool). Only Program enables it.
     private SpareHostPool<SpareHost>? _spareHosts;
     private readonly SmRuntimeRpcHandler _smRuntimeHandler;
@@ -367,6 +370,26 @@ public sealed partial class SessionServer : IAsyncDisposable
     }
 
     /// <summary>
+    /// A failed backup or after-backup command is an Inbox notice (one per kind, replaced while it keeps
+    /// failing, resolved by the next success) as well as a warning in Settings › Secrets.
+    /// </summary>
+    private void WireBackupAlerts(Secrets.SecretBackupService backup)
+    {
+        const string category = "secrets-backup";
+        var store = _noticeHandler.Store;
+        backup.Alert = (key, title, body) => store.Add(new Posts.Post("", Posts.AnswerDelivery.UnfiledKey, Posts.AnswerDelivery.UnfiledName,
+            "action", "warning", category, key, title, body, null, [], new Posts.PostFrom(null, "BeagleTerm", null),
+            default, default, null, null));
+        backup.ClearAlert = key =>
+        {
+            var open = store.List(Posts.AnswerDelivery.UnfiledKey)
+                .Where(p => p.Category == category && p.Key == key && p.From.ProcessId is null && p.Resolved is null)
+                .Select(p => p.Id).ToList();
+            if (open.Count > 0) store.Resolve(open, "fixed");
+        };
+    }
+
+    /// <summary>
     /// <see cref="InboxFollow"/> over this daemon's notices, fed by the user's typing, surface answers and the
     /// windows' looks. A typed key reaches it only when the terminal has something open, and on the thread
     /// pool: a notice's write to <c>notices.db</c> must never sit on the input path.
@@ -448,6 +471,17 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// </summary>
     /// <summary>A test daemon's private state root (its ledger, data, transcripts), or null for a production one.</summary>
     internal string? IsolatedStateRootForTests => _isolatedStateRoot;
+
+    /// <summary>Test seam: every transcript write so far has landed (or <c>""</c> without a store).</summary>
+    internal async Task FlushTranscriptsForTestsAsync()
+    {
+        if (_transcripts is { } t) await t.FlushAsync().ConfigureAwait(false);
+    }
+
+    /// <summary>Test seam: the text of every transcript file this daemon wrote, live and archived.</summary>
+    internal string ReadAllTranscriptsForTests() => _transcripts is { } t && Directory.Exists(t.Root)
+        ? string.Join("\n", Directory.EnumerateFiles(t.Root, "*", SearchOption.AllDirectories).Select(File.ReadAllText))
+        : "";
 
     /// <summary>Test seam: leave the isolated state root on dispose, for a test that reads what the dispose wrote.</summary>
     internal bool KeepStateRootOnDisposeForTests { get; set; }
@@ -629,8 +663,14 @@ public sealed partial class SessionServer : IAsyncDisposable
         // an in-process test daemon (nonzero seed) must never open the real one, and has nothing to lend.
         if (port == 0)
         {
-            var (vault, problem) = Secrets.SecretRpcHandler.TryOpen(BeagleTermPaths.SecretsDirectory, BeagleTerm.Secrets.SecretKeyProtectors.ForPlatform(m => ServerLog.Log(m)));
-            _secretHandler = new Secrets.SecretRpcHandler(vault, Secrets.SecretLeaseCache.Process, vaultProblem: problem, clients: _clients);
+            var (vault, problem) = Secrets.SecretRpcHandler.TryOpen(BeagleTermPaths.SecretsDirectory, BeagleTerm.Secrets.SecretKeyProtectors.ForInstance(BeagleTermPaths.InstanceName, Environment.GetEnvironmentVariable, m => ServerLog.Log(m)));
+            // Its backups (SPEC §4.4): to the folder the user chose, with a failure posted to the Inbox, never silent.
+            var backup = vault is null ? null : new Secrets.SecretBackupService(vault, BeagleTermPaths.SecretsDirectory,
+                BeagleTermPaths.InstanceName, Environment.MachineName, Secrets.SecretLeaseCache.Process,
+                Secrets.SecretBackupHook.DefaultLogPath());
+            if (backup is not null) WireBackupAlerts(backup);
+            _secretHandler = new Secrets.SecretRpcHandler(vault, Secrets.SecretLeaseCache.Process, vaultProblem: problem, clients: _clients,
+                backup: backup);
             // psremote:// sessions: a credential may come from the vault, and a WinRM session id is
             // remembered so a restart reattaches the same remote session.
             _smHandler.RemoteSecret = _secretHandler.CredentialValue;
@@ -822,6 +862,9 @@ public sealed partial class SessionServer : IAsyncDisposable
             && (terminal.Draft.UserInputSeq > 0 || terminal.CurrentActivity(DateTime.UtcNow)?.State == ActivityClassifier.NeedsInput);
         // The host's own notices are posts the daemon writes; the window renders them from the post feed.
         _hostNotices = new Posts.HostNotices(_noticeHandler.Store) { ShutdownChoice = ChooseShutdownAsync };
+        // A console prompt nobody answered at once is said where a phone sees it, with where to answer it.
+        _smHandler.Prompts.Waiting = (id, question) => _hostNotices.PromptWaiting(id, question);
+        _smHandler.Prompts.Closed = id => _hostNotices.PromptClosed(id);
         var pressedBefore = _noticeHandler.Pressed;
         _noticeHandler.Pressed = post => _hostNotices.OnPressed(post) || (pressedBefore?.Invoke(post) ?? false);
         _shutdown = new Shutdown.ShutdownPlanner(new Shutdown.DaemonShutdownHost(_processHandler, _messageHandler, _events,

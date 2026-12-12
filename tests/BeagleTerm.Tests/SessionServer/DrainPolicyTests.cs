@@ -45,6 +45,7 @@ public sealed class DrainPolicyTests
         ["ps.resolveLaunch"] = "a read: how a command would launch",
         ["sm.exec"] = "the next command of a session that exists: work inside it continues while draining",
         ["process.createReadonly"] = "a view of a stream the caller pipes in; nothing runs here, and refusing it would break the caller's own pipeline",
+        ["secret.recovery.create"] = "generates a recovery key to show once; no process, nothing stored until it is confirmed",
     };
 
     [Fact]

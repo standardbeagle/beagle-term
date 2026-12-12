@@ -7,6 +7,7 @@
   import PipelineXray from './object-grid/PipelineXray.svelte';
   import ObjectResult from './object-grid/ObjectResult.svelte';
   import InlinePtyTerminal from './InlinePtyTerminal.svelte';
+  import ConsolePrompt from './ConsolePrompt.svelte';
   import PaneInterruptionMarker from './PaneInterruptionMarker.svelte';
   import SlotStartAgain from './SlotStartAgain.svelte';
   import type { SpawnedLaunch } from '$lib/stores/launch';
@@ -426,6 +427,8 @@
               >{copyLabel}</button>
             {/if}
           </div>
+        {:else if group.type === 'prompt'}
+          <ConsolePrompt promptId={group.promptId} />
         {:else if group.type === 'pty'}
           <InlinePtyTerminal
             command={group.command}

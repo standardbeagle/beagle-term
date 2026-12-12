@@ -50,6 +50,8 @@ public sealed class FileTransferGateTests
     [InlineData("transfer:upload")]
     [InlineData("transfer:uploadTree")]
     [InlineData("terminal:pasteImage")]
+    // Saving onto THIS computer is the window's: a phone saves through its own browser.
+    [InlineData("files:saveLocal")]
     public void EveryOtherFileType_IsOnNoList(string type)
     {
         Assert.NotNull(DeviceGate.Refuse(Everything, type, P(new { path = "/etc/shadow" })));

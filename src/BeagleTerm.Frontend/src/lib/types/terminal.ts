@@ -337,7 +337,13 @@ export type TerminalOutput =
       continueOf?: string;
       /** The repository `cwd` is in, as the daemon read it at the spawn (its reply's `repo`). In memory only. */
       repo?: RepoIdentity }
-  | { type: 'ai-response'; content: string; done: boolean };
+  | { type: 'ai-response'; content: string; done: boolean }
+  /**
+   * A question the running command asked (`sm:prompt-opened`: Read-Host, Get-Credential, -Confirm). Names the prompt
+   * only: what it asks and how it ended live in `consolePrompts`, and no answer is ever kept here. A reload rebuilds the
+   * block from the transcript, which records the closed prompt as text (`token: [hidden input]`).
+   */
+  | { type: 'prompt'; promptId: string };
 
 // Extended TerminalOutput with widget support (used by the dock's background lists)
 export type RichTerminalOutput =

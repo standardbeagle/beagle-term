@@ -9,6 +9,9 @@
   import { closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete';
   import { searchKeymap, highlightSelectionMatches, gotoLine, openSearchPanel } from '@codemirror/search';
   import { tryRequest } from '$lib/stores/rpc';
+  import { bufferFileName, saveToComputer } from '$lib/utils/save-local';
+  import { notificationStore } from '$lib/stores/notifications.svelte';
+  import ContextMenu, { type ContextMenuItem } from './ContextMenu.svelte';
   import { themeStore } from '$lib/theme/theme.svelte';
   import { editorThemeFor } from '$lib/theme/codemirror-theme';
   import { EditorBuffer } from './editor-buffer.svelte';
@@ -436,6 +439,32 @@
     onBufferChange?.(buffer.content!, buffer.dirty);
   }
 
+  /*
+   * "Save to computer": a copy in this computer's Downloads folder (files:saveLocal). With unsaved edits there are two
+   * different things to save, and the menu names which: the buffer as it is on screen, or the file as it is on disk.
+   * With none they are the same, and the button saves at once.
+   */
+  let saveLocalMenu = $state<{ x: number; y: number } | null>(null);
+  async function saveLocal(which: 'buffer' | 'disk') {
+    saveLocalMenu = null;
+    const where = which === 'buffer'
+      ? await saveToComputer({ text: editorView?.state.doc.toString() ?? buffer.content ?? '', name: bufferFileName(filePath) }, sessionId)
+      : await saveToComputer({ path: filePath }, sessionId);
+    if (where) {
+      notificationStore.showToast(which === 'buffer' ? 'Saved your edits to this computer' : 'Saved the file on disk to this computer',
+        where, 'success');
+    }
+  }
+  function saveLocalClicked(event: MouseEvent) {
+    if (!hasChanges) { void saveLocal('disk'); return; }
+    const r = (event.currentTarget as HTMLElement).getBoundingClientRect();
+    saveLocalMenu = { x: r.left, y: r.bottom };
+  }
+  const saveLocalItems: ContextMenuItem[] = [
+    { label: 'Your edits (as on screen, unsaved)', testId: 'editor-save-local-buffer', action: () => { void saveLocal('buffer'); } },
+    { label: 'The file on disk (without your edits)', testId: 'editor-save-local-disk', action: () => { void saveLocal('disk'); } }
+  ];
+
   async function saveFile() {
     if (!editorView || isSaving || isLoading || readOnly || conflict) return;
     if (!sessionId) {
@@ -657,6 +686,21 @@
           Save
         {/if}
       </button>
+      <button
+        type="button"
+        class="editor-btn"
+        data-testid="editor-save-local"
+        onclick={saveLocalClicked}
+        disabled={isLoading}
+        aria-haspopup={hasChanges ? 'menu' : undefined}
+        title={hasChanges ? 'Save a copy to this computer: your edits, or the file on disk' : "Save a copy of this file to this computer's Downloads folder"}
+      >
+        Save to computer{hasChanges ? ' ▾' : ''}
+      </button>
+      {#if saveLocalMenu}
+        <ContextMenu items={saveLocalItems} x={saveLocalMenu.x} y={saveLocalMenu.y} label="Save to this computer"
+          onClose={() => (saveLocalMenu = null)} />
+      {/if}
       <button
         type="button"
         class="editor-btn close-btn"

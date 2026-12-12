@@ -141,6 +141,9 @@ internal static class ServerLog
     /// <c>RemoteHostLayout.ServerLogPath</c> names to host scripts. Pure, so it can be pinned without
     /// touching the static state.
     /// </summary>
+    /// <summary>The directory the daemon's log is in (per instance), or null when logging is off.</summary>
+    internal static string? LogDirectory => LogPath is null ? null : Path.GetDirectoryName(LogPath);
+
     internal static string ResolveLogPath(string? overridePath, string? instanceName, string homeDirectory)
         => BeagleTermPaths.ServerLogPathFor(overridePath, instanceName, homeDirectory, PathSettings.Current);
 

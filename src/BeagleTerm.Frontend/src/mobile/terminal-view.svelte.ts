@@ -47,6 +47,8 @@ interface WatchReply {
 }
 
 interface SendReply {
+  /** Typed into a terminal the computer's window holds, under this session's earlier "Type anyway". */
+  typedWhileHeld?: boolean | null;
   status?: string | null;
   reason?: string | null;
   submitted?: boolean | null;
@@ -128,7 +130,7 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
   async function keys(bytes: string, force?: string): Promise<boolean> {
     lastSend = async (f) => void (await keys(bytes, f));
     setStatus({ kind: 'sending', text: 'Sending…' });
-    const outcome = await transport.request(inputType(), {
+    const outcome = await transport.request<SendReply>(inputType(), {
       processId: target.processId,
       data: keysToBase64(bytes),
       ...routing(),
@@ -138,8 +140,17 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
       refused(codeOf(outcome.error), outcome.error.message, payloadOf(outcome.error));
       return false;
     }
-    setStatus({ kind: 'sent', text: 'Sent.' });
+    setStatus({ kind: 'sent', text: sentText(outcome.value) });
     return true;
+  }
+
+  /**
+   * "Sent.", saying so when it went into a terminal the computer's window has open: the web host remembers the
+   * session's "Type anyway" for that terminal (asked once per terminal per sign-in, not per entry), and the window
+   * still shows every key.
+   */
+  function sentText(r: SendReply | null | undefined): string {
+    return r?.typedWhileHeld ? 'Sent. Your computer’s window has it open too, and shows what you type.' : 'Sent.';
   }
 
   async function compose(text: string, force?: string): Promise<boolean> {
@@ -172,7 +183,7 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
       return true;
     }
     if (r.status === 'delivered') {
-      setStatus({ kind: 'sent', text: 'Sent.' });
+      setStatus({ kind: 'sent', text: sentText(r) });
       return true;
     }
     if (r.status === 'queued') {

@@ -23,6 +23,7 @@
   import PluginsPanel from '$lib/components/PluginsPanel.svelte';
   import NotificationToast from '$lib/components/NotificationToast.svelte';
   import LinkMenu from '$lib/components/LinkMenu.svelte';
+  import { fileTreeReveal } from '$lib/stores/file-tree-reveal.svelte';
   import { installLinkHandling } from '$lib/stores/link-open.svelte';
   import DockSidebar from '$lib/components/DockSidebar.svelte';
   import ProcessDragGhost from '$lib/components/ProcessDragGhost.svelte';
@@ -133,6 +134,10 @@
   let showPlugins = $state(false);
   let showFileTree = $state(false);
   let showPorts = $state(false);
+  // "Reveal in file tree" (a terminal link's menu) shows the tree; the tree then opens its way to the file.
+  $effect(() => {
+    if (fileTreeReveal.current) showFileTree = true;
+  });
 
   // The Modules panel is app-level chrome but its contents are one session's: the active
   // desktop's foreground process, the same session the file tree and ports drawer follow.
