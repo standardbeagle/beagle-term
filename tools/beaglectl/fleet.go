@@ -62,6 +62,8 @@ const (
 	fleetWaitSlice    = 25 * time.Second
 	fleetDefaultWait  = 30 * time.Minute
 	fleetDefaultHold  = 30 * time.Minute
+	// fleetReleaseGrace is how long a release keeps asking a window that does not answer.
+	fleetReleaseGrace = time.Minute
 )
 
 // fleetConn is the one call fleet makes; the tests fake it.
@@ -111,6 +113,54 @@ type fleetCLI struct {
 	now       func() time.Time
 	runChild  func(argv []string, env []string) int
 	heartbeat time.Duration
+	// sleep waits between attempts at a window that did not answer; nil means time.Sleep.
+	sleep func(time.Duration)
+}
+
+// windowBlipReasons are refusals that say nothing about the lease, only that the window it lives with
+// was out of reach for a moment: its computer slept, its connection to this host dropped, or it was busy
+// past the relay budget. A wait that hits one keeps waiting (until --wait runs out) instead of failing
+// the lease and leaving its place in the queue to expire.
+var windowBlipReasons = map[string]bool{"no-window": true, "timeout": true, "window-gone": true, "unreachable": true}
+
+// windowBlip reports whether err is a refusal from windowBlipReasons.
+func windowBlip(err error) bool {
+	var rpcErr *RPCError
+	return errors.As(err, &rpcErr) && windowBlipReasons[rpcErr.Reason()]
+}
+
+func (f *fleetCLI) pause(d time.Duration) {
+	if f.sleep != nil {
+		f.sleep(d)
+		return
+	}
+	time.Sleep(d)
+}
+
+// callThroughBlips calls method until it answers, it is refused for a reason that is not a window blip,
+// or deadline passes. Only for calls that are safe to repeat (renew, release): a repeated fleet.lease
+// could queue twice.
+func (f *fleetCLI) callThroughBlips(method string, params map[string]any, deadline time.Time, what string) (json.RawMessage, error) {
+	backoff := 2 * time.Second
+	said := ""
+	for {
+		raw, err := f.c.Call(method, params)
+		if err == nil || !windowBlip(err) {
+			return raw, err
+		}
+		left := deadline.Sub(f.now())
+		if left <= 0 {
+			return nil, err
+		}
+		var rpcErr *RPCError
+		errors.As(err, &rpcErr)
+		if rpcErr.Reason() != said {
+			fmt.Fprintf(f.errOut, "beaglectl: fleet: %s: %s; trying again until %s\n", what, rpcErr.Message, deadline.Format("15:04:05"))
+			said = rpcErr.Reason()
+		}
+		f.pause(min(backoff, left))
+		backoff = min(backoff*2, 30*time.Second)
+	}
 }
 
 func cmdFleet(args []string) {
@@ -129,9 +179,44 @@ func cmdFleet(args []string) {
 	if err != nil {
 		fatal(err.Error())
 	}
-	defer c.Close()
-	f := &fleetCLI{c: c, out: os.Stdout, errOut: os.Stderr, now: time.Now, runChild: runFleetChild, heartbeat: fleetHeartbeat}
+	rc := &redialConn{c: c, dial: ConnectDaemon}
+	defer rc.Close()
+	f := &fleetCLI{c: rc, out: os.Stdout, errOut: os.Stderr, now: time.Now, runChild: runFleetChild, heartbeat: fleetHeartbeat}
 	os.Exit(f.run(args))
+}
+
+// redialConn is the daemon connection of a fleet command that may outlive it: a lease held for an hour
+// renews every 30s over one socket, and when that socket broke (the daemon restarted, the relay dropped)
+// every renew and the final release failed, so the lease expired under the running command or stayed
+// held after it. A call that fails on the connection itself (not a refusal) dials again and is asked once
+// more, except fleet.lease, whose request may already have queued: repeating it could queue twice.
+type redialConn struct {
+	mu   sync.Mutex
+	c    *Client
+	dial func() (*Client, error)
+}
+
+func (r *redialConn) Call(method string, params any) (json.RawMessage, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	raw, err := r.c.Call(method, params)
+	var rpcErr *RPCError
+	if err == nil || errors.As(err, &rpcErr) || method == "fleet.lease" {
+		return raw, err
+	}
+	fresh, derr := r.dial()
+	if derr != nil {
+		return nil, fmt.Errorf("%w (and dialling the daemon again failed: %v)", err, derr)
+	}
+	r.c.Close()
+	r.c = fresh
+	return r.c.Call(method, params)
+}
+
+func (r *redialConn) Close() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.c.Close()
 }
 
 // runFleetChild runs argv attached to this terminal. Ctrl+C reaches the child (same process group);
@@ -274,7 +359,8 @@ func (f *fleetCLI) lease(args []string) int {
 			lastPos = l.Position
 		}
 		slice := min(left, fleetWaitSlice)
-		raw, err = f.c.Call("fleet.renew", map[string]any{"leaseId": l.ID, "ttlMs": fleetHeartbeatTTL.Milliseconds(), "waitMs": slice.Milliseconds()})
+		raw, err = f.callThroughBlips("fleet.renew", map[string]any{"leaseId": l.ID, "ttlMs": fleetHeartbeatTTL.Milliseconds(), "waitMs": slice.Milliseconds()},
+			deadline, "waiting for "+target)
 		if err != nil {
 			return f.failRPC("waiting for "+target, err)
 		}
@@ -365,7 +451,8 @@ func (f *fleetCLI) keepAlive(l fleetLease) fleetLease {
 }
 
 func (f *fleetCLI) releaseQuietly(id string) {
-	if _, err := f.c.Call("fleet.release", map[string]any{"leaseId": id}); err != nil {
+	// A window blip at the end must not strand the machine for the lease's TTL: keep asking briefly.
+	if _, err := f.callThroughBlips("fleet.release", map[string]any{"leaseId": id}, f.now().Add(fleetReleaseGrace), "releasing lease "+id); err != nil {
 		var rpcErr *RPCError
 		if errors.As(err, &rpcErr) && rpcErr.Reason() == "not-found" {
 			return
