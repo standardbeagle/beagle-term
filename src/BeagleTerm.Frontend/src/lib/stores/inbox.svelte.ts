@@ -172,7 +172,9 @@ export function describeTerminal(id: string): DescribedTerminal | undefined {
     commandLine: named.commandLine ?? null,
     agent: cell?.agent ?? null,
     title: cell?.title ?? null,
-    project: cell?.project ? { name: cell.project.name } : null,
+    // The activity record's project, else where the daemon last placed it: a plain shell keeps no activity record.
+    project: cell?.project ? { name: cell.project.name }
+      : processActivity.placeOf(id)?.project ? { name: processActivity.placeOf(id)!.project!.name } : null,
     status: cell?.status ?? null,
     programStatus: programStatusLine(cell?.programStatus),
     evidence: cell?.evidence ?? null,

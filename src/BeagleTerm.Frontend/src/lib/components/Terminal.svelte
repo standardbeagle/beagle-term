@@ -572,7 +572,12 @@ import type { Execution } from '$lib/types';
       const where = outcome.localPath ? ` -> ${outcome.localPath}` : '';
       desktopStore.addSystemInfo(
         command,
-        `${verb} complete: ${name} (${formatBytes(outcome.entry.bytesTransferred)})${where}`,
+        `${verb} complete: ${name}${outcome.entry.folder ? '/' : ''} (${
+          outcome.entry.folder && typeof outcome.filesTransferred === 'number'
+            ? `${outcome.filesTransferred} file${outcome.filesTransferred === 1 ? '' : 's'}, ` : ''
+        }${formatBytes(outcome.entry.bytesTransferred)})${where}${
+          outcome.entry.skippedCount ? ` — ${outcome.entry.skippedCount} entr${outcome.entry.skippedCount === 1 ? 'y' : 'ies'} not copied (see the transfer panel)` : ''
+        }`,
         target
       );
     });

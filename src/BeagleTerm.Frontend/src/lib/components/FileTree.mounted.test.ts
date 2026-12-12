@@ -177,3 +177,32 @@ describe('FileTreeNode expand failures', () => {
     }
   });
 });
+
+describe('FileTreeNode folder menu', () => {
+  const dir: FileTreeEntry = { name: 'src', path: `${ROOT}/src`, kind: 'dir', size: 0, mtime: '' };
+
+  it('right-clicking a folder offers Download folder, which asks for that folder from that session', async () => {
+    mountInto(FileTreeNode, { sessionManagerId: SM, entry: dir, level: 0 });
+    await settle();
+    host!.querySelector('.row')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }));
+    await settle();
+
+    const item = document.querySelector('[data-testid="filetree-download-folder"]') as HTMLButtonElement | null;
+    expect(item?.textContent).toContain('Download folder');
+    item!.click();
+    await settle();
+
+    expect(sends('transfer:downloadTree')).toEqual([
+      expect.objectContaining({ path: `${ROOT}/src`, sessionManagerId: SM })
+    ]);
+    expect(document.querySelector('[data-testid="filetree-download-folder"]')).toBeNull();
+  });
+
+  it('a file has no folder menu', async () => {
+    mountInto(FileTreeNode, { sessionManagerId: SM, entry: fileA, level: 0 });
+    await settle();
+    host!.querySelector('.row')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    await settle();
+    expect(document.querySelector('[data-testid="filetree-download-folder"]')).toBeNull();
+  });
+});

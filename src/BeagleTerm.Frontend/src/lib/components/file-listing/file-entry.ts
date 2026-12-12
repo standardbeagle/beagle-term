@@ -178,6 +178,20 @@ export function isFileKind(kind: string): boolean {
 }
 
 /**
+ * Whether a listing row is a directory, by every producer's own sign: pwsh's `directoryInfo`,
+ * ps-bash's `IsDirectory`, or a `d` permission / Mode string. One rule for the listing views and the
+ * row actions, so a folder can never be drawn as one and acted on as a file.
+ */
+export function isDirectoryObject(obj: ObjectData): boolean {
+  const p = obj.properties ?? {};
+  const perms = str(p.Permissions) || str(p.UnixMode) || '';
+  const mode = column(obj, 'Mode') || str(p.Mode);
+  return obj.kind === 'directoryInfo'
+    || p.IsDirectory === true || str(p.IsDirectory) === 'True'
+    || perms.startsWith('d') || mode.startsWith('d');
+}
+
+/**
  * Converts one host row. `now` is passed in so a whole listing is dated against one instant
  * (and tests are deterministic).
  */
@@ -190,9 +204,7 @@ export function toFileEntry(obj: ObjectData, now: number): FileEntry {
   // Windows `darhsl` Mode is attributes, not permissions, and is read for flags only.
   const perms = str(p.Permissions) || str(p.UnixMode) || '';
   const mode = column(obj, 'Mode') || str(p.Mode);
-  const isDir = obj.kind === 'directoryInfo'
-    || p.IsDirectory === true || str(p.IsDirectory) === 'True'
-    || perms.startsWith('d') || mode.startsWith('d');
+  const isDir = isDirectoryObject(obj);
   const linkType = str(p.LinkType);
   const isLink = perms.startsWith('l') || mode[5] === 'l' || (linkType !== '' && linkType !== 'null');
   const isExec = !isDir && /^-..x|^-.....x|^-........x/.test(perms);

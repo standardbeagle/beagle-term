@@ -14,6 +14,12 @@ export type ProcessModelState = 'running' | 'backgrounded' | 'exited' | 'detache
 
 export type HistoryEntryKind = 'output' | 'object' | 'error' | 'snapshot' | 'system';
 
+/** Where a shell is, as the daemon says it on `sm:complete` / `sm:connected` (`place`): a listing row's project and folder. */
+export interface PlaceDelivery {
+  project?: { key?: string | null; name?: string | null; branch?: string | null } | null;
+  folder?: string | null;
+}
+
 export interface SessionManagerModel {
   id: string;
   connectionKind: ConnectionKind;
@@ -59,6 +65,8 @@ export interface SessionManagerModel {
   repo?: RepoIdentity;
   /** The session command sequence {@link repo} was delivered under. */
   repoSeq?: number;
+  /** Where `cwd` is as a project · branch, else a folder (the daemon's rule, `place`); absent from an older daemon. */
+  place?: PlaceDelivery;
 }
 
 export interface ProcessModel {

@@ -566,6 +566,20 @@ public sealed class BridgeSessionContext : ISessionContext
         return await uploader.UploadTreeAsync(localPaths, remoteDir, progress, ct);
     }
 
+    /// <summary>
+    /// The bridge does the moving, as for uploads: each bridge implements
+    /// <see cref="Pty.Transport.ITreeDownloader"/> in the way its host is reachable.
+    /// </summary>
+    public async Task<Pty.Transport.TreeDownloadResult> DownloadTreeAsync(
+        string remotePath, Pty.Transport.TreeDownloadTarget target,
+        IProgress<Pty.Transport.TreeDownloadProgress>? progress, CancellationToken ct = default)
+    {
+        var bridge = await GetBridgeAsync(ct);
+        if (bridge is not Pty.Transport.ITreeDownloader downloader)
+            throw new Pty.Transport.TreeDownloadException(Pty.Transport.TreeDownloadFailure.Unsupported);
+        return await downloader.DownloadTreeAsync(remotePath, target, progress, ct);
+    }
+
     public async Task<(string Stdout, string Stderr, int ExitCode)> RunProcessAsync(
         string command, string arguments, string? workingDirectory = null,
         CancellationToken ct = default)

@@ -551,6 +551,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _smHandler = new SmRpcHandler(_managerRegistry, _transcripts, _clients)
         {
             AdoptCommandTerminal = _processHandler.AdoptCommandTerminal,
+            PlaceOfCwd = _processHandler.PlaceOfCwd,
         };
         _processHandler.Repos = _smHandler.Repos;
         _surfaceHandler.ResolveRepo = cwd => _smHandler.Repos.Get(cwd);
@@ -660,6 +661,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _smHandler = new SmRpcHandler(_managerRegistry, _transcripts, _clients)
         {
             AdoptCommandTerminal = _processHandler.AdoptCommandTerminal,
+            PlaceOfCwd = _processHandler.PlaceOfCwd,
         };
         _processHandler.Repos = _smHandler.Repos;
         _surfaceHandler.ResolveRepo = cwd => _smHandler.Repos.Get(cwd);
