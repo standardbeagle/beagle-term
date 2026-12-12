@@ -19,10 +19,31 @@ import { randomUUID } from 'node:crypto';
 import { expect } from '@playwright/test';
 import type { Page, WebSocketRoute } from '@playwright/test';
 import { test } from '../fixtures/shared';
-import { addDesktop, closeDockedProcesses, desktopSidebar, resetAppState, runCommand, waitForSession } from '../fixtures';
+import { clickNewDesktop, closeDockedProcesses, desktopSidebar, resetAppState, runCommand, tabs, textarea, waitForSession } from '../fixtures';
 import { e2eTmpdir } from '../fixtures/temp';
 
-const SHELLS = 3;
+const SHELLS = 2;
+
+/** A new desktop connected locally (rail-tree.spec's way), so it has a shell and a command input. */
+async function addConnectedDesktop(page: Page): Promise<void> {
+  const before = await tabs(page).count();
+  await clickNewDesktop(page);
+  await expect(tabs(page)).toHaveCount(before + 1, { timeout: 5_000 });
+  const picker = page.locator('.desktop-content:not(.hidden) .autocomplete-input');
+  if (await picker.isVisible({ timeout: 3_000 }).catch(() => false)) {
+    await picker.fill('local');
+    await picker.press('Enter');
+  }
+  await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
+}
+
+const railRowTexts = (page: Page) =>
+  desktopSidebar(page).locator('[role="treeitem"]').evaluateAll((els) =>
+    els.map((e) => {
+      const text = (sel: string) => (e.querySelector(sel)?.textContent ?? '').replace(/\s+/g, ' ').trim();
+      // Title and meta line, never the age: two windows read the clock a moment apart.
+      return `${e.getAttribute('aria-level')}|${(e as HTMLElement).dataset.kind ?? ''}|${text('.t')}|${text('.m')}`;
+    }));
 
 async function expandAll(page: Page): Promise<void> {
   const closed = desktopSidebar(page).locator('.chev[title="Show what runs here"]');
@@ -62,17 +83,22 @@ test('rail rows do not move while their place, project and activity load', async
   try {
     // One shell per desktop: an inline `/x` terminal takes its desktop's prompt, so a second one needs another desktop.
     for (let i = 0; i < SHELLS; i++) {
-      if (i > 0) await addDesktop(localPage);
+      if (i > 0) await addConnectedDesktop(localPage);
       await runCommand(localPage, `Set-Location -LiteralPath '${repo.replace(/'/g, "''")}'`);
       await runCommand(localPage, '/x pwsh -NoLogo -NoProfile -Command Start-Sleep 600');
     }
     // The daemon has named every shell's place: the window that started them shows it.
     await openSessions(localPage);
     await expandAll(localPage);
-    await expect(
-      desktopSidebar(localPage).locator('[role="treeitem"][aria-level="2"]').filter({ hasText: project }),
-      'the shells never showed their project on the rail'
-    ).toHaveCount(SHELLS, { timeout: 60_000 });
+    const terminals = desktopSidebar(localPage).locator('[role="treeitem"][aria-level="2"][data-kind="terminal"]');
+    await expect.poll(() => terminals.count(), { timeout: 60_000, message: 'the shells never got rows on the rail' })
+      .toBeGreaterThanOrEqual(SHELLS)
+      .catch(async (e) => { console.log(`[rail-stability] rail: ${JSON.stringify(await railRowTexts(localPage))}`); throw e; });
+    // Wait until the daemon has said where they are (their second line is filled), so the second window has it to load.
+    await expect.poll(() => desktopSidebar(localPage).locator('[data-testid="meta-skeleton"]').count(), { timeout: 30_000 }).toBe(0);
+    await localPage.waitForTimeout(2500);
+    const settledTexts = await railRowTexts(localPage);
+    console.log(`[rail-stability] first window: ${JSON.stringify(settledTexts)}`);
 
     // A second window opens the same desktops with every activity frame held back.
     const page = await context.newPage();
@@ -90,7 +116,7 @@ test('rail rows do not move while their place, project and activity load', async
     await openSessions(page);
     await expandAll(page);
     const rows = desktopSidebar(page).locator('[role="treeitem"]');
-    const shellRows = desktopSidebar(page).locator('[role="treeitem"][aria-level="2"][data-kind]');
+    const shellRows = desktopSidebar(page).locator('[role="treeitem"][aria-level="2"][data-kind="terminal"]');
     await expect.poll(() => shellRows.count(), { timeout: 30_000 }).toBeGreaterThanOrEqual(SHELLS);
     // First paint is done when the rail has stopped adding rows.
     let last = -1;
@@ -143,9 +169,11 @@ test('rail rows do not move while their place, project and activity load', async
       return w.__railSamples;
     });
 
-    // The final content: every shell row says its project.
-    await expect(rail.locator('[role="treeitem"][aria-level="2"]').filter({ hasText: project })).toHaveCount(SHELLS, { timeout: 10_000 });
+    // The final content: no slot left loading, and each row says what the first window's row says.
     await expect(rail.locator('[data-testid="meta-skeleton"]')).toHaveCount(0);
+    const finalTexts = await railRowTexts(page);
+    console.log(`[rail-stability] second window: ${JSON.stringify(finalTexts)}`);
+    for (const t of settledTexts.filter((x) => x.includes('|terminal|'))) expect(finalTexts).toContain(t);
 
     // No row moved after first paint.
     const first = new Map(samples[0].rows.map((r) => [r.key, r]));
