@@ -6,42 +6,48 @@ head:
     content: BeagleTerm vs tmux and Zellij - tmux alternative for Windows
 ---
 
-BeagleTerm is a tmux alternative for Windows 11 x64 and Linux x64. All three tools keep your sessions running when you close the window. With tmux or Zellij, you install a multiplexer on each host and keep your existing terminal. BeagleTerm is a desktop terminal with the session server built in, and it deploys that server to Linux x64 WSL and SSH hosts for you.
+BeagleTerm is a tmux alternative for Windows 11 x64 and Linux x64. All three keep programs running when you close the window, as long as the session server or multiplexer stays up. With tmux or Zellij, you install a multiplexer on each host and keep your existing terminal. BeagleTerm is a desktop terminal with the session server built in, and it deploys that server to Linux x64 WSL and SSH hosts for you.
 
 :::note[Choose tmux or Zellij instead if...]
 - Your remote hosts are macOS or ARM Linux. BeagleTerm remote hosts must be Linux x64.
 - Your daily machine is a Mac. BeagleTerm on macOS is an untested preview with no archive in the current beta.
-- You want to keep your existing terminal emulator, dotfiles, or `mosh` workflow across roaming networks.
-- You want a long-established multiplexer (tmux) or one with a browser client (Zellij), without adopting a new desktop app.
+- You want to keep your existing terminal emulator, or use `mosh` when you switch networks.
+- You want a long-established multiplexer (tmux), or one that runs natively on Windows and on every host with a browser client (Zellij), without adopting a new desktop app.
 :::
 
-**Last verified:** `2026-11-06` (`tmux` 3.8 and `Zellij` 0.45 from each project's documentation) and `2026-12-12` (tmux and Zellij host platforms, Zellij's Windows support, added in 0.44, and its browser client, from release notes). Re-checked quarterly. <!-- NEEDS SOURCE: upstream documentation and release-note URLs for tmux 3.8 and Zellij 0.44/0.45 (Windows support, browser client, session resurrection); reconcile Zellij 0.44 vs 0.45 version across sources -->
+**Last verified** (re-checked quarterly):
+
+- **Checked `2026-12-12`:** tmux 3.8a, released 2026-12-09 ([release notes](https://github.com/tmux/tmux/releases/tag/3.8a), [README platform list](https://github.com/tmux/tmux/blob/3.8a/README)); Zellij 0.46.1, released 2026-11-24 ([release notes](https://github.com/zellij-org/zellij/releases/tag/v0.46.1), [FAQ](https://zellij.dev/documentation/faq), [session resurrection](https://zellij.dev/documentation/session-resurrection.html)). Zellij's native Windows support came in [0.44.0](https://github.com/zellij-org/zellij/releases/tag/v0.44.0) (2026-03-23), its browser client in [0.43.0](https://github.com/zellij-org/zellij/releases/tag/v0.43.0) (2025-08-05), and its inbox in [0.46.0](https://github.com/zellij-org/zellij/releases/tag/v0.46.0) (2026-11-11).
+- **Checked `2026-11-06`:** the remaining tmux and Zellij cells, from each project's documentation.
 
 ## Side-by-side comparison
 
-BeagleTerm's limits are in the same table. For local Windows sessions, start with **Native Windows local sessions**. For SSH work, compare **Remote host platforms** and **Host setup**.
+BeagleTerm's limits sit in the same table as its strengths. For local Windows sessions, start with **Native Windows local sessions**. For SSH work, compare **Remote host platforms** and **Host setup**.
 
-| Area | BeagleTerm | tmux (3.8) | Zellij (0.45) |
+| Area | BeagleTerm | tmux (3.8a) | Zellij (0.46.1) |
 | --- | --- | --- | --- |
-| What it is | Desktop terminal with a built-in session server | Terminal multiplexer that runs on the host; you attach from any terminal, locally or over SSH | Terminal multiplexer on the host with session resurrection and a browser client |
-| Client platforms | Windows 11 x64 (self-updating installer, portable zip); Linux x64 (archive, needs .NET 10 runtime and WebKitGTK 4.1, no self-update); macOS is an untested preview with no archive in the current beta | Any terminal emulator, locally or over SSH | Any terminal emulator, locally or over SSH; native Windows support added in 0.44; browser client (`2026-12-12`) <!-- VERIFY: release that introduced the Zellij browser client --> |
-| Remote host platforms | Linux x64 only (ARM64 detected, no payload; no macOS hosts) | Runs on macOS and ARM hosts as well as Linux x64 (`2026-12-12`) | Linux, macOS, and ARM hosts (`2026-12-12`) |
+| What it is | Desktop terminal with a built-in session server | Terminal multiplexer that runs on the host; you attach from any terminal, locally or over SSH | Terminal multiplexer on the host with session resurrection, a browser client, and an inbox of panes that need you |
+| Client platforms | Windows 11 x64 (self-updating installer, portable zip); Linux x64 (archive, needs .NET 10 runtime and WebKitGTK 4.1, no self-update); macOS is an untested preview with no archive in the current beta | Any terminal emulator, locally or over SSH | Any terminal emulator, locally or over SSH; browser client since 0.43 (`2026-12-12`) |
+| Remote host platforms | Linux x64 only (ARM64 detected, no payload; no macOS hosts) | Runs on macOS and ARM hosts as well as Linux x64 (`2026-12-12`) | Linux, macOS, ARM, and native Windows hosts (`2026-12-12`) |
 | Host setup | `/wsl` and `/workspace user@host` upload the session server to `~/.beagle-term`; you install neither .NET nor a multiplexer yourself | You install and update tmux on each host | You install and update Zellij on each host |
-| Closing the window | Running processes, layout, history, and screen state (including Sixel and iTerm2 inline images while on screen) survive | Running processes and screen state survive on the host | Running processes and screen state survive on the host |
-| Server or daemon restart | Processes stop; history, transcripts, and layout stay on disk (see [What survives](#what-survives)). On Linux, a live server upgrade keeps terminals running; a Windows app update restarts the local daemon | Not documented in the sources checked <!-- VERIFY: tmux behaviour when its server exits; no source in the compare research --> | Session resurrection re-runs commands rather than keeping the live process (`2026-11-06`) |
-| Native Windows local sessions | Built-in local session server on Windows 11 x64 | Not documented in the sources checked <!-- VERIFY: tmux native Windows support; no source in the compare research --> | Native Windows support added in 0.44 (`2026-12-12`) |
+| Closing the window | In local, `/wsl`, and `/workspace` sessions, running processes, layout, history, and screen state (including Sixel and iTerm2 inline images while on screen) survive; raw `/ssh` and `/docker` tabs do not persist | Running processes and screen state survive on the host | Running processes and screen state survive on the host |
+| Server or daemon restart | Processes stop; history, transcripts, and layout stay on disk (see [What survives](#what-survives)). On Linux, a live server upgrade keeps terminals running; a Windows app update restarts the local daemon | Not documented in the sources checked <!-- VERIFY: tmux behaviour when its server exits; no source in the compare research --> | Session resurrection rebuilds the layout and re-runs each pane's command behind a "Press ENTER to run" prompt; the live process is not kept (`2026-12-12`) |
+| Native Windows local sessions | Built-in local session server on Windows 11 x64 | Windows is not in tmux's platform list (OpenBSD, FreeBSD, NetBSD, Linux, macOS, Solaris) (`2026-12-12`) | Native since 0.44; without a newer `conpty.dll`, nested sessions, Sixel images, and color queries do not work in panes (`2026-12-12`) |
 | Ports and file transfer | SSH workspaces detect listening TCP ports and offer to forward them (forwarding stops when the window closes); drag-and-drop upload (`/upload` capped at 50 MiB, no SFTP browser, no directory download, no mounted share) | Not documented in the sources checked; pair with SSH `-L`, `scp`, or `sftp` | Not documented in the sources checked; pair with SSH `-L`, `scp`, or `sftp` |
 | Network roaming | Reconnects to the daemon after drops; not `mosh` (no UDP roaming or input prediction) | Pair with `mosh` | Pair with `mosh` |
-| Coding-agent visibility | Five terminal states (`disconnected`, `needs-input`, `stalled`, `working`, `ready`), permission-prompt detection, one Inbox, optional Tailscale phone client, and `beaglectl mcp` | Not documented in the sources checked | Not documented in the sources checked |
+| Coding-agent visibility | Five terminal states (`disconnected`, `needs-input`, `stalled`, `working`, `ready`), permission-prompt detection, one Inbox, optional Tailscale phone client, and `beaglectl mcp` | Not documented in the sources checked | An inbox of panes that need you across sessions (since 0.46), with status reported by Claude Code, Codex CLI, GitHub Copilot CLI, and others (`2026-12-12`) |
 | Maturity and signing | Beta; Apache-2.0; Windows installer not Authenticode-signed yet (SmartScreen warns); not yet on winget | Signing and package managers not documented in the sources checked <!-- VERIFY: tmux signing and package-manager availability; no source in the compare research --> | Not documented in the sources checked <!-- VERIFY: Zellij release status and package-manager availability; no source in the compare research --> |
 
 ## What survives
 
 BeagleTerm follows the tmux model: a session server owns every terminal, agent chat, desktop layout, and command history, and the window attaches and detaches.
 
-- **Close the window or close a tab (`Ctrl+W`):** the process keeps running. Reopen BeagleTerm, or pick the tab from the sidebar's **Detached** list, and the session server repaints the current screen instead of replaying the whole output history.
+- **Close the window or close a tab (`Ctrl+W`):** the process keeps running. Reopen BeagleTerm, or pick the tab from the sidebar's **Closed here** list, and the session server repaints the current screen instead of replaying the whole output history.
 - **Upgrade the session server on Linux:** the old server hands live terminals to the new one, so programs in them keep running. Agent chats (`/claude`, `/pilot`, `/acp`) and PowerShell consoles restart, and their transcripts stay.
-- **Restart the daemon, or apply an app update on Windows (which restarts the local daemon):** that daemon's running processes end. History, transcripts, and layout stay on disk. Transcripts are never deleted by age or size; the live file is capped at 8 MB and older lines move to `.archive`. Agent chats reopen read-only. **Resume** continues the conversation where the provider supports it (Claude Code, GitHub Copilot, and ACP agents that advertise `loadSession`); otherwise **Start over** opens a new one. Zellij's session resurrection also loses the live process across a restart; it re-runs commands instead.
+- **Restart the session server:** its running processes end. History, transcripts, and layout stay on disk. On Windows, an app update restarts the local session server.
+- **Reopen an agent chat after a restart:** the transcript opens read-only. Choose **Resume** where the provider supports it (Claude Code, GitHub Copilot, or an ACP agent that advertises `loadSession`), or **Start over** for a new conversation.
+- **Transcripts:** never deleted by age or size. When the live file reaches 8 MB, older lines move to `.archive`.
+- **Zellij, for comparison:** session resurrection re-runs commands after a restart rather than keeping the live process (`2026-12-12`).
 
 See [Session persistence](../../guide/features/persistence/) for the full breakdown.
 
@@ -61,17 +67,17 @@ Raw `/ssh user@host` and `/docker` tabs deploy no session server and have no per
 You can still run real tmux on hosts that already use it:
 
 - `/ssh user@host` opens a raw SSH terminal where you attach to tmux as usual.
-- Inside a normal BeagleTerm terminal, bare `tmux`, `tmux attach`, an attached `tmux new-session`, and `tmux -L` or `tmux -S` pass through to a real `tmux` binary when one is installed. Sessions started that way are real tmux sessions, not BeagleTerm tiles.
+- Inside a normal BeagleTerm terminal, bare `tmux`, `tmux attach`, an attached `tmux new-session`, and `tmux -L` or `tmux -S` skip BeagleTerm's built-in tmux shim (below) and pass through to a real `tmux` binary when one is installed. Sessions started that way are real tmux sessions, not BeagleTerm tiles.
 
 ## Built-in tmux commands for agent teams
 
 Tools such as Claude Code agent teams expect a tmux pane to spawn teammates into. Inside a packaged BeagleTerm terminal, `TMUX` and `TMUX_PANE` are already set and a `tmux-shim/` directory sits first on `PATH`, backed by `beaglectl tmux`.
 
-Supported commands open panes as visible BeagleTerm tiles (up to 12 tiled panes per desktop; extra panes become taskbar tabs) and tmux windows as BeagleTerm desktops. To turn the shim off for one terminal or command, set `BEAGLE_FAKE_TMUX=off`. Every release payload includes it, the WSL and SSH ones too.
+Supported commands open panes as visible BeagleTerm tiles (up to 12 tiled panes per desktop; extra panes become taskbar tabs) and tmux windows as BeagleTerm desktops. To turn the shim off for one terminal or command, set `BEAGLE_FAKE_TMUX=off`. Every release payload includes the shim, the WSL and SSH payloads too.
 
-- `split-window`, `new-window`, `new-session -d`, `rename-window`, `list-windows`
-- `select-layout`, `select-pane`, `resize-pane`, `swap-pane`, `break-pane`, `join-pane` / `move-pane`
-- `send-keys`, `capture-pane`, `list-panes`, `respawn-pane`, `kill-pane`, `display-message`, `show-options`, `has-session`, `wait-for`
+- **Sessions and windows:** `new-session -d`, `has-session`, `new-window`, `rename-window`, `list-windows`
+- **Panes and layout:** `split-window`, `select-layout`, `select-pane`, `resize-pane`, `swap-pane`, `break-pane`, `join-pane` / `move-pane`, `list-panes`, `respawn-pane`, `kill-pane`
+- **Input and state:** `send-keys`, `capture-pane`, `display-message`, `show-options`, `wait-for`
 
 Limits of the built-in tmux shim:
 
