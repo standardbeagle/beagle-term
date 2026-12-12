@@ -65,6 +65,20 @@ internal static class CrashExplainer
                 "Update BeagleTerm to the newest build, or start the newer build you used last.");
         }
 
+        // Before IsWebView2Missing: the runtime may be installed and still refuse to start this window's web view.
+        if (cause is WebViewDidNotStartException)
+        {
+            return new CrashExplanation(
+                "BeagleTerm's window could not start its web view",
+                "The window opened, but Microsoft Edge WebView2 never loaded its page. This happens when another "
+                + "program is holding BeagleTerm's web view folder with different settings, or when the WebView2 "
+                + "Runtime is damaged.",
+                "Close other copies of BeagleTerm and start it again. If it keeps happening, reinstall the "
+                + "WebView2 Runtime (the Evergreen installer). The log names the folder BeagleTerm used.",
+                WebView2Url,
+                "Download the WebView2 Runtime");
+        }
+
         if (IsWebView2Missing(cause))
         {
             return new CrashExplanation(

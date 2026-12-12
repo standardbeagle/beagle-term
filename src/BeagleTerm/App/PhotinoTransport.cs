@@ -33,6 +33,9 @@ public sealed class PhotinoTransport : IMessageTransport, IDisposable
     private readonly SerialMessagePump _inbound;
     private readonly SerialMessagePump _outbound;
 
+    /// <summary>Nothing reaches <c>SendWebMessage</c> before the page has spoken (<see cref="WebViewStartGate"/>).</summary>
+    internal WebViewStartGate StartGate { get; } = new();
+
     public event Action<string>? MessageReceived;
 
     /// <summary>Sent after the outbound queue dropped messages; the page reloads on it (messages.ts).</summary>
@@ -67,7 +70,11 @@ public sealed class PhotinoTransport : IMessageTransport, IDisposable
         _window.RegisterWebMessageReceivedHandler(OnMessageReceived);
     }
 
-    private void OnMessageReceived(object? sender, string message) => _inbound.Post(message);
+    private void OnMessageReceived(object? sender, string message)
+    {
+        StartGate.PageSpoke();
+        _inbound.Post(message);
+    }
 
     private void DeliverInbound(IReadOnlyList<string> batch)
     {
@@ -82,6 +89,9 @@ public sealed class PhotinoTransport : IMessageTransport, IDisposable
     {
         // SendWebMessage marshals itself, but inside this Invoke it runs inline (Photino skips the
         // marshal on the UI thread), so the whole batch costs one round trip.
+        // Not before the page has spoken: a web view that failed to start is null natively, and a send
+        // to it is an access violation (WebViewStartGate). The pump's queue holds the messages meanwhile.
+        if (!StartGate.WaitForPage()) return;
         _window.Invoke(() =>
         {
             foreach (var message in batch)
@@ -106,6 +116,8 @@ public sealed class PhotinoTransport : IMessageTransport, IDisposable
 
     public Task StopAsync()
     {
+        // First: a pump blocked on the gate would otherwise hold its own dispose.
+        StartGate.Dispose();
         _inbound.Dispose();
         _outbound.Dispose();
         return Task.CompletedTask;
