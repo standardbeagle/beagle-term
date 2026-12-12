@@ -2,7 +2,7 @@
 // and for readers on GitHub: most files have no frontmatter at all, and those that do use Docusaurus keys.
 
 /** Globs under docs/ that stay repo-only: design records, marketing drafts, the folder's README. */
-export const REPO_ONLY = ['design/**', 'marketing/**', 'README.md'];
+export const REPO_ONLY = ['design/**', 'marketing/**', 'content/**', 'README.md'];
 
 /** Lines of a Markdown file outside fenced code blocks, with their fence state already applied. */
 function* proseLines(source) {

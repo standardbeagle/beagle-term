@@ -96,7 +96,10 @@ export default defineConfig({
           label: 'User guide',
           items: [
             { label: 'Overview', link: '/guide/' },
-            { label: 'Start here', items: ['guide/install', 'guide/first-session'] },
+            {
+              label: 'Start here',
+              items: ['download', 'guide/install', 'guide/first-session', 'guide/first-agent', 'guide/inbox'],
+            },
             {
               label: 'Core features',
               items: [
@@ -112,27 +115,40 @@ export default defineConfig({
                 'guide/features/phone-access',
               ],
             },
-            {
-              label: 'Compare',
-              collapsed: true,
-              items: [
-                'guide/compare/overview',
-                'guide/compare/terminals',
-                'guide/compare/multiplexers',
-                'guide/compare/shells',
-                'guide/compare/agent-clis',
-              ],
-            },
+            { label: 'Agents', collapsed: true, items: ['guide/agents/plugin'] },
             {
               label: 'Reference',
               collapsed: true,
               items: [
+                'guide/reference/beaglectl',
+                'guide/reference/mcp-tools',
                 'guide/reference/auto-update',
                 'guide/reference/environment',
                 'guide/reference/problem-report',
                 'guide/reference/limitations',
               ],
             },
+            { label: 'Help', items: ['guide/troubleshooting', 'guide/faq', 'privacy'] },
+          ],
+        },
+        {
+          label: 'Use cases',
+          collapsed: true,
+          items: [{ label: 'All use cases', link: '/use/' }, 'use/tmux-for-windows'],
+        },
+        {
+          label: 'Compare',
+          collapsed: true,
+          items: [
+            { label: 'Overview', link: '/compare/' },
+            'compare/tmux-zellij',
+            'compare/warp',
+            'compare/herdr',
+            'compare/rex',
+            'compare/agent-clis',
+            'compare/terminals',
+            'compare/multiplexers',
+            'compare/shells',
           ],
         },
         {

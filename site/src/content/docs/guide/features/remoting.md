@@ -15,7 +15,7 @@ After this page you can open a WSL distro or SSH host, know what BeagleTerm inst
 | `/docker container [cmd]` | A raw terminal in a container with no session server. |
 | `/doctor host` | Connection diagnostics. |
 
-Only `/wsl` and `/workspace` give you persistence, port forwarding, the file tree, and git panels. The raw kinds are plain terminals.
+Only `/wsl` and `/workspace` give you persistence, the file tree, and git panels, and only `/workspace` adds automatic port forwarding (WSL already shares `localhost` with Windows). The raw kinds are plain terminals.
 
 ## What gets deployed
 

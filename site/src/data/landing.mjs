@@ -5,24 +5,24 @@
 
 export const landing = {
   // <title> and meta description: unique to this page.
-  title: 'BeagleTerm: a desktop terminal whose sessions outlive the window',
-  // At most ~155 characters, so search results show all of it.
+  title: 'Persistent terminal for AI agents and shells | BeagleTerm',
+  // At most ~160 characters, so search results show all of it.
   description:
-    'BeagleTerm is an open-source desktop terminal that keeps shells, builds and coding-agent chats running on a session server, locally, in WSL or over SSH.',
+    'A terminal for AI agents: close the window and your shells, builds and coding agents keep running on Windows, in WSL and over SSH. One Inbox for what needs you.',
   // Describes the social card itself (public/og/beagle-term.png).
   ogImageAlt: 'BeagleTerm by Standard Beagle: terminal sessions that outlive the window. Windows, WSL, SSH, agent chats.',
 
   hero: {
-    eyebrow: 'BeagleTerm · open-source desktop terminal',
-    heading: 'Close the window. Your work keeps running.',
+    eyebrow: 'BeagleTerm · open-source terminal for AI agents',
+    heading: 'The terminal where your shells and coding agents keep running after you close it.',
     pitch:
-      'BeagleTerm runs every shell, build and agent chat on a session server, not in the window. Reopen it and everything is where you left it, on this machine, in WSL, or on an SSH host.',
+      'A session server on each machine (your PC, a WSL distro or a Linux x64 SSH host) keeps every shell, build and coding agent running there. When an agent is waiting on you, it shows up in one Inbox on your desktop or, with the optional web host, on your phone.',
     primary: { label: 'Install BeagleTerm', href: '/guide/install/' },
     secondary: { label: 'Read the guide', href: '/guide/' },
     platforms: 'Windows 11 x64 · Linux x64 · macOS preview · Apache-2.0',
     // One line on how it differs, with the comparison as its proof.
     differs: 'Like tmux, but for the whole window: tabs, layout, rich output and agent chats persist, and BeagleTerm installs its session server on WSL and SSH hosts for you.',
-    compare: { label: 'How it compares', href: '/guide/compare/overview/' },
+    compare: { label: 'How it compares', href: '/compare/' },
   },
 
   demo: {
@@ -30,56 +30,56 @@ export const landing = {
     caption: 'An illustration: the dock shows a build still running while an agent waits for your answer. A recorded walkthrough is on its way; until then, [the user guide](/guide/) shows each feature step by step.',
     // Set `src` (an .mp4/.webm under public/, or a URL) when the demo-video harness publishes one.
     src: undefined,
-    title: 'BeagleTerm demo: sessions that survive closing the window',
+    title: 'BeagleTerm demo: shells, builds and coding agents surviving a closed window',
   },
 
   features: {
-    heading: 'BeagleTerm features',
+    heading: 'A terminal for AI agents, where work outlives the window',
     items: [
       {
         title: 'Persistent sessions',
-        body: 'A session server owns every terminal, agent chat, desktop layout and command history. Closing a tab detaches it; the work keeps running.',
+        body: 'A session server owns every terminal, agent chat, desktop layout and command history. Closing a tab detaches it; reattaching paints the current screen, including htop, vim and any Sixel image still showing. A session-server restart or host reboot ends running processes.',
         href: '/guide/features/persistence/',
       },
       {
-        title: 'A dock for background work',
-        body: 'Long-running terminals show their activity state, progress and a live miniature of their screen, and flag you when they need input.',
-        href: '/guide/features/background-and-dock/',
+        title: 'Agents ask, you answer',
+        body: 'With the bundled agent plugin and `beaglectl mcp`, coding agents ask for decisions as option cards in one Inbox and show tables, plans or diffs beside their terminal.',
+        href: '/guide/features/agents-in-beagleterm/',
       },
       {
-        title: 'Built-in coding agents',
-        body: '`/claude`, `/pilot` (GitHub Copilot) and `/acp` agents run as chats the session server owns, so they survive a reload.',
-        href: '/guide/features/coding-agents/',
+        title: 'Answer from your phone',
+        body: 'The optional `beagle-web` host shows the same Inbox on your phone over your Tailscale tailnet. Pair with a one-time QR code, set per-device permissions, and revoke a device immediately.',
+        href: '/guide/features/phone-access/',
       },
       {
-        title: 'WSL and SSH remoting',
-        body: '`/wsl` and `/workspace user@host` open sessions served by a daemon on that machine. BeagleTerm deploys it for you and redeploys it when the app changes.',
+        title: 'WSL and SSH hosts, deployed for you',
+        body: '`/wsl` and `/workspace user@host` deploy the session server to a Linux x64 host on first connect and redeploy when the app changes. If the host has no .NET 10 runtime, BeagleTerm uploads a self-contained payload, so you install nothing there.',
         href: '/guide/features/remoting/',
       },
       {
-        title: 'Drop files onto a host',
-        body: 'Drop files and folders on a directory listing or the terminal, and they go to the host over the connection it already has.',
-        href: '/guide/features/file-transfer/',
+        title: 'Coding agents you bring',
+        body: 'Start Claude Code with `/claude`, GitHub Copilot with `/pilot`, or an ACP agent such as Gemini CLI or opencode with `/acp`. Codex and other agent CLIs run at a shell prompt, and their state is tracked. BeagleTerm has no model of its own; bring your CLI and account.',
+        href: '/guide/features/coding-agents/',
+      },
+      {
+        title: 'A dock for background work',
+        body: 'Backgrounded terminals show their activity state, progress and a live miniature, and raise attention when an agent needs input. `beaglectl op start` runs jobs with the window closed.',
+        href: '/guide/features/background-and-dock/',
       },
       {
         title: 'Automatic port forwarding',
-        body: 'On an SSH workspace, a new listening port is noticed and offered for forwarding: Forward, Always, Ignore or Never.',
+        body: 'On an SSH workspace, the session server detects new listening TCP ports and offers each one in the Ports drawer: Forward, Always, Ignore or Never.',
         href: '/guide/features/port-forwarding/',
       },
       {
-        title: 'Live output',
-        body: 'Commands that return objects render as interactive tables, git panels and progress cards instead of text.',
+        title: 'Drop files onto a host',
+        body: 'Drop files or folders on a directory listing or the terminal to upload over the connection it already holds, or use `/upload` and `/sync up`. There is no mounted file share.',
+        href: '/guide/features/file-transfer/',
+      },
+      {
+        title: 'PowerShell objects as grids',
+        body: 'Commands that return objects render as grids you can sort, filter and group inline, with selected rows bound to `$sel`. Each line is tried as bash first through PsBash, then PowerShell.',
         href: '/guide/features/live-output/',
-      },
-      {
-        title: 'Bash and PowerShell, one prompt',
-        body: 'Type bash or PowerShell on Windows, WSL or an SSH host. A mixed pipeline such as `ls -la | Select-Object -First 5` still renders as a table.',
-        href: '/guide/features/bash/',
-      },
-      {
-        title: 'Agents use the window',
-        body: 'An agent asks you questions as option cards, posts "needs you" to the Inbox and your phone, and shows results as tables and charts.',
-        href: '/guide/features/agents-in-beagleterm/',
       },
     ],
   },
