@@ -29,6 +29,8 @@
 
 <section class="consent" role="dialog" aria-modal="false" aria-labelledby="telemetry-consent-title" data-testid="telemetry-consent">
   <h2 id="telemetry-consent-title">Help improve BeagleTerm?</h2>
+  <!-- The text scrolls; the question's answers never leave the screen, however short the window. -->
+  <div class="body">
   <p class="lead">
     If you allow it, BeagleTerm sends a small summary once a day: counts and ranges, never what you type or see.
     It is off until you say yes.
@@ -52,6 +54,7 @@
       Nothing is sent yet: the collection service is not running, and your answer is kept for when it is.
     {/if}
   </p>
+  </div>
 
   <div class="actions">
     <button type="button" disabled={busy} onclick={() => answer(false)} data-testid="telemetry-decline">No thanks</button>
@@ -67,14 +70,16 @@
     z-index: 1900;
     width: min(440px, calc(100vw - 32px));
     max-height: calc(100vh - 80px);
-    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
     padding: 16px 18px;
     background-color: var(--surface-raised);
     border: 1px solid var(--border);
     border-radius: 8px;
     box-shadow: 0 8px 32px var(--scrim-overlay);
   }
-  h2 { margin: 0 0 6px; font-size: 1.05em; font-weight: 600; }
+  h2 { margin: 0 0 6px; font-size: 1.05em; font-weight: 600; flex: none; }
+  .body { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
   .lead { margin: 0 0 10px; }
   .small { margin: 10px 0; font-size: 0.85em; color: var(--text-muted); }
   .preview {
@@ -88,7 +93,7 @@
     white-space: pre;
   }
   .note { margin: 6px 0 0; }
-  .actions { display: flex; justify-content: flex-end; gap: 8px; }
+  .actions { flex: none; display: flex; justify-content: flex-end; gap: 8px; padding-top: 10px; border-top: 1px solid var(--border); }
   button {
     font: inherit;
     padding: 6px 14px;
@@ -98,7 +103,7 @@
     color: inherit;
     cursor: pointer;
   }
-  button.primary { background: var(--accent, #0b6bcb); color: #fff; border-color: transparent; }
-  button.link { border: none; background: none; padding: 0; color: var(--accent, #0b6bcb); text-decoration: underline; }
+  button.primary { background: var(--accent); color: #fff; border-color: transparent; }
+  button.link { border: none; background: none; padding: 0; color: var(--accent); text-decoration: underline; }
   button:disabled { opacity: 0.6; cursor: default; }
 </style>

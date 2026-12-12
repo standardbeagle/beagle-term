@@ -55,6 +55,9 @@ test('the first-run card appears once, previews the exact payload, and No thanks
   expect(payload.day).toMatch(/^\d{4}-\d{2}-\d{2}$/);
   expect(Object.keys(payload.app).sort()).toEqual(['arch', 'channel', 'install', 'os', 'osVersion', 'version']);
   for (const key of Object.keys(payload)) expect(['schema', 'installId', 'day', 'app', 'features', 'perf', 'errors']).toContain(key);
+  // However short the window, the answers stay on screen: the text scrolls, the buttons do not.
+  await expect(card.getByTestId('telemetry-allow')).toBeInViewport();
+  await expect(card.getByTestId('telemetry-decline')).toBeInViewport();
   await page.screenshot({ path: testInfo.outputPath('telemetry-card-preview.png') });
 
   await card.getByTestId('telemetry-decline').click();
@@ -77,4 +80,25 @@ test('the first-run card appears once, previews the exact payload, and No thanks
   await expect(row).toHaveAttribute('aria-checked', 'false');
   await page.screenshot({ path: testInfo.outputPath('telemetry-settings.png') });
   await page.getByRole('button', { name: 'Close settings' }).click();
+});
+
+test('Send feedback opens from Settings, shows the message it would send, and Cancel sends nothing', async ({ localPage: page }, testInfo) => {
+  await page.locator('.settings-btn').click();
+  await page.getByRole('navigation', { name: 'Settings categories' }).getByRole('button', { name: /General/ }).click();
+  await page.getByTestId('settings-send-feedback').click();
+  const dialog = page.getByTestId('feedback-dialog');
+  await expect(dialog).toBeVisible({ timeout: 10_000 });
+
+  await dialog.getByTestId('feedback-text').fill('The tab bar could show the host name.');
+  await dialog.getByTestId('feedback-diagnostics').check();
+  // The preview is the reviewed message: the user's words and the diagnostics, nothing else.
+  await expect.poll(async () => (await dialog.getByTestId('feedback-preview').textContent()) ?? '', { timeout: 10_000 })
+    .toContain('The tab bar could show the host name.');
+  const message = JSON.parse((await dialog.getByTestId('feedback-preview').textContent()) ?? '');
+  expect(Object.keys(message.diagnostics.app).sort()).toEqual(['arch', 'channel', 'install', 'os', 'osVersion', 'version']);
+  expect(message.installId).toBeUndefined();
+  await page.screenshot({ path: testInfo.outputPath('feedback-dialog.png') });
+
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(dialog).toHaveCount(0);
 });
