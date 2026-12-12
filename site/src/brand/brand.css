@@ -23,13 +23,4 @@
   --brand-text: #e9f2ec;
   --brand-muted: #a3b2aa;
   --brand-glow: rgba(57, 255, 20, 0.16);
-
-  --sl-color-accent-low: var(--brand-accent-low);
-  --sl-color-accent: var(--brand-accent);
-  --sl-color-accent-high: var(--brand-accent-high);
-}
-:root[data-theme='light'] {
-  --sl-color-accent-low: var(--brand-accent-low-light);
-  --sl-color-accent: var(--brand-accent-light);
-  --sl-color-accent-high: var(--brand-accent-high-light);
 }

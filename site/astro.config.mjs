@@ -39,6 +39,8 @@ export default defineConfig({
   site,
   base,
   trailingSlash: 'ignore',
+  // Starlight turns on prefetch-all, which ships a script to every page; the landing page is meant to have none.
+  prefetch: false,
   // Astro does not prefix a redirect's destination with `base`.
   redirects: Object.fromEntries(Object.entries(redirects).map(([from, to]) => [from, `${base}${to}`])),
   markdown: {
@@ -75,6 +77,7 @@ export default defineConfig({
       editLink: { baseUrl: `${brand.repoUrl}/edit/main/site/` },
       lastUpdated: false,
       head: [
+        { tag: 'link', attrs: { rel: 'apple-touch-icon', href: `${base}/apple-touch-icon.png` } },
         { tag: 'meta', attrs: { property: 'og:image', content: `${site}${base}/og/beagle-term.png` } },
         { tag: 'meta', attrs: { property: 'og:image:width', content: '1200' } },
         { tag: 'meta', attrs: { property: 'og:image:height', content: '630' } },
@@ -160,7 +163,11 @@ export default defineConfig({
     }),
     brandAssets({
       root: new URL('./', import.meta.url),
-      files: { '/favicon.svg': brand.assets.favicon, '/og/standard-beagle-logo.png': brand.assets.logoPng },
+      files: {
+        '/favicon.svg': brand.assets.favicon,
+        '/apple-touch-icon.png': brand.assets.appleTouch,
+        '/og/standard-beagle-logo.png': brand.assets.logoPng,
+      },
     }),
     legacySitemap,
   ],

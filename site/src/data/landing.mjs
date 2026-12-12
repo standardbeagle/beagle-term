@@ -6,34 +6,50 @@
 export const landing = {
   // <title> and meta description: unique to this page.
   title: 'BeagleTerm: a desktop terminal whose sessions outlive the window',
+  // At most ~155 characters, so search results show all of it.
   description:
-    'BeagleTerm keeps your shells, running commands and coding-agent chats alive on a session server. Close the window, reopen it, pick up where you left off, locally, on WSL or over SSH.',
+    'BeagleTerm is an open-source desktop terminal that keeps shells, builds and coding-agent chats running on a session server, locally, in WSL or over SSH.',
+  // Describes the social card itself (public/og/beagle-term.png).
+  ogImageAlt: 'BeagleTerm by Standard Beagle: terminal sessions that outlive the window. Windows, WSL, SSH, agent chats.',
 
   hero: {
-    eyebrow: 'Open-source desktop terminal',
+    eyebrow: 'BeagleTerm · open-source desktop terminal',
     heading: 'Close the window. Your work keeps running.',
     pitch:
       'BeagleTerm runs every shell, build and agent chat on a session server, not in the window. Reopen it and everything is where you left it, on this machine, in WSL, or on an SSH host.',
     primary: { label: 'Install BeagleTerm', href: '/guide/install/' },
     secondary: { label: 'Read the guide', href: '/guide/' },
     platforms: 'Windows 11 x64 · Linux x64 · macOS preview · Apache-2.0',
+    // One line on how it differs, with the comparison as its proof.
+    differs: 'Like tmux, but for the whole window: tabs, layout, rich output and agent chats persist, and remote hosts need no setup.',
+    compare: { label: 'How it compares', href: '/guide/compare/overview/' },
   },
 
   demo: {
-    heading: 'See it work',
-    caption: 'A walkthrough video is on its way. Until then, the guide shows each feature step by step.',
+    heading: 'See BeagleTerm at work',
+    caption: 'A walkthrough video is on its way. Until then, [the guide](/guide/) shows each feature step by step.',
     // Set `src` (an .mp4/.webm under public/, or a URL) when the demo-video harness publishes one.
     src: undefined,
     title: 'BeagleTerm demo: sessions that survive closing the window',
   },
 
   features: {
-    heading: 'What you get',
+    heading: 'BeagleTerm features',
     items: [
       {
         title: 'Persistent sessions',
         body: 'A session server owns every terminal, agent chat, desktop layout and command history. Closing a tab detaches it; the work keeps running.',
         href: '/guide/features/persistence/',
+      },
+      {
+        title: 'A dock for background work',
+        body: 'Long-running terminals show their activity state, progress and a live miniature of their screen, and flag you when they need input.',
+        href: '/guide/features/background-and-dock/',
+      },
+      {
+        title: 'Built-in coding agents',
+        body: '`/claude`, `/pilot` (GitHub Copilot) and `/acp` agents run as chats the session server owns, so they survive a reload.',
+        href: '/guide/features/coding-agents/',
       },
       {
         title: 'WSL and SSH remoting',
@@ -56,19 +72,9 @@ export const landing = {
         href: '/guide/features/live-output/',
       },
       {
-        title: 'Cross-platform bash',
-        body: 'Each line is tried as bash first and falls back to PowerShell, so `ls -la | Select-Object -First 5` keeps its rich table.',
+        title: 'Bash and PowerShell, one prompt',
+        body: 'Type bash or PowerShell on Windows, WSL or an SSH host. A mixed pipeline such as `ls -la | Select-Object -First 5` still renders as a table.',
         href: '/guide/features/bash/',
-      },
-      {
-        title: 'A dock for background work',
-        body: 'Long-running terminals show their activity state, progress and a live miniature of their screen, and flag you when they need input.',
-        href: '/guide/features/background-and-dock/',
-      },
-      {
-        title: 'Built-in coding agents',
-        body: '`/claude`, `/pilot` (GitHub Copilot) and `/acp` agents run as chats the session server owns, so they survive a reload.',
-        href: '/guide/features/coding-agents/',
       },
       {
         title: 'Agents use the window',
@@ -79,12 +85,12 @@ export const landing = {
   },
 
   more: {
-    heading: 'Go further',
+    heading: 'Install, docs and source',
     links: [
+      { title: 'Install BeagleTerm', body: 'Choose the installer or archive for your platform.', href: '/guide/install/', primary: true },
       { title: 'User guide', body: 'Install, your first session, every feature, and how BeagleTerm compares.', href: '/guide/' },
       { title: 'Developer docs', body: 'Architecture, protocols, the plugin and message APIs, and the session server.', href: '/docs/' },
-      { title: 'Source on GitHub', body: 'Code, issues and contributing.', href: 'repo' },
-      { title: 'Releases', body: 'Installers and archives for every release, with notes.', href: 'releases' },
+      { title: 'Source and releases', body: 'Code, issues, and every release with its notes.', href: 'repo' },
     ],
   },
 };

@@ -29,5 +29,7 @@ export const brand = {
     lockupLight: '../assets/icon/sb-lockup-light.svg',
     /** Raster mark for JSON-LD's Organization.logo, which must be a bitmap. Served as /og/standard-beagle-logo.png. */
     logoPng: '../assets/icon/beagle-term-512.png',
+    /** iOS home-screen icon (180 px), the one the phone web app uses. Served as /apple-touch-icon.png. */
+    appleTouch: '../src/BeagleTerm.Frontend/public/m/apple-touch-icon.png',
   },
 };

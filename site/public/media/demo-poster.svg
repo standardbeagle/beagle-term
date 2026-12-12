@@ -19,14 +19,17 @@
   <!-- title bar + tabs -->
   <rect x="40" y="36" width="1200" height="52" rx="14" fill="#1b1f25"/>
   <rect x="40" y="74" width="1200" height="14" fill="#1b1f25"/>
-  <circle cx="72" cy="62" r="7" fill="#3a3f47"/><circle cx="96" cy="62" r="7" fill="#3a3f47"/><circle cx="120" cy="62" r="7" fill="#3a3f47"/>
+  <!-- window controls (minimise, maximise, close) -->
+  <g stroke="#6b7480" stroke-width="2" fill="none">
+    <path d="M1124 63h14"/><rect x="1160" y="56" width="13" height="13"/><path d="M1196 56l13 13M1209 56l-13 13"/>
+  </g>
   <g font-family="DejaVu Sans, Liberation Sans, sans-serif" font-size="17">
-    <rect x="152" y="46" width="160" height="34" rx="8" fill="#262b33" stroke="#39ff14" stroke-opacity="0.6"/>
-    <text x="172" y="69" fill="#e8eaed">Desktop 1</text>
-    <rect x="322" y="46" width="180" height="34" rx="8" fill="#1f242b"/>
-    <text x="342" y="69" fill="#a9b0ba">wsl: Ubuntu</text>
-    <rect x="512" y="46" width="180" height="34" rx="8" fill="#1f242b"/>
-    <text x="532" y="69" fill="#a9b0ba">ssh: build-host</text>
+    <rect x="60" y="46" width="160" height="34" rx="8" fill="#262b33" stroke="#39ff14" stroke-opacity="0.6"/>
+    <text x="80" y="69" fill="#e8eaed">Desktop 1</text>
+    <rect x="230" y="46" width="180" height="34" rx="8" fill="#1f242b"/>
+    <text x="250" y="69" fill="#a9b0ba">wsl: Ubuntu</text>
+    <rect x="420" y="46" width="180" height="34" rx="8" fill="#1f242b"/>
+    <text x="440" y="69" fill="#a9b0ba">ssh: build-host</text>
   </g>
   <!-- terminal pane -->
   <g font-family="DejaVu Sans Mono, Liberation Mono, monospace" font-size="20">

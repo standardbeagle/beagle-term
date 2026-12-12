@@ -1,1 +1,13 @@
+/* Starlight's accent, mapped from the brand variables (src/brand/brand.css). */
+:root {
+  --sl-color-accent-low: var(--brand-accent-low);
+  --sl-color-accent: var(--brand-accent);
+  --sl-color-accent-high: var(--brand-accent-high);
+}
+:root[data-theme='light'] {
+  --sl-color-accent-low: var(--brand-accent-low-light);
+  --sl-color-accent: var(--brand-accent-light);
+  --sl-color-accent-high: var(--brand-accent-high-light);
+}
+
 .compare-note { font-size: var(--sl-text-sm); color: var(--sl-color-gray-3); }
