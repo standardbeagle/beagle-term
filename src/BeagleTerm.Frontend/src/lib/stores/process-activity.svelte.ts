@@ -13,6 +13,7 @@ import { tryRequest } from './rpc';
 import { readUserVars, sameUserVars } from '$lib/terminal/user-vars';
 import { readBadges, sameBadges, type ActivityBadge } from '$lib/terminal/activity-badges';
 import { readProgramStatus, sameProgramStatus, type ProgramStatusRecord } from '$lib/terminal/program-status';
+import type { PlaceDelivery } from '$lib/types/session-models';
 
 export type DaemonActivity = 'needs-input' | 'working' | 'idle' | 'unknown';
 
@@ -472,6 +473,15 @@ function createProcessActivityStore() {
     /** What the daemon calls this terminal (its resolved name), or undefined from a daemon too old to say. Reactive. */
     nameOf(processId: string | undefined | null): TerminalNameFacts | undefined {
       return processId ? names.get(processId) : undefined;
+    },
+    /**
+     * A PowerShell tab's place, from its session's `sm:complete` / connect reply (`place`), under the tab's process id —
+     * the id its row reads by. A shell is no daemon process, so no activity push or listing ever names it. Absent
+     * (an older daemon) leaves what is held.
+     */
+    notePlaceOf(processId: string | undefined | null, place: PlaceDelivery | null | undefined): void {
+      if (!processId || !place || typeof place !== 'object') return;
+      notePlace(processId, { processId, project: place.project ?? null, folder: place.folder ?? null } as ActivityPayload);
     },
     /** Where the daemon says this terminal works (project · branch, else a folder), or undefined. Reactive. */
     placeOf(processId: string | undefined | null): TerminalPlace | undefined {

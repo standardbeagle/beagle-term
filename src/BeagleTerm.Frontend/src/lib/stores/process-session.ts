@@ -22,6 +22,7 @@ import { correlationOf, tryRequest } from '$lib/stores/rpc';
 import { remoteConnectionKey, processConnectionKey } from '$lib/stores/connection.svelte';
 import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 import { environmentStore } from '$lib/stores/environment.svelte';
+import { processActivity } from '$lib/stores/process-activity.svelte';
 import { notificationStore } from '$lib/stores/notifications.svelte';
 import { interruptions } from '$lib/stores/interruptions.svelte';
 import { restoreStatus } from '$lib/stores/restore-status.svelte';
@@ -187,6 +188,8 @@ export function createProcessSessions(deps: ProcessSessionDeps) {
     // reads per-session info by. Seeded only when the connect carried one: without it the
     // repository stays unknown rather than borrowed from elsewhere.
     const manager = proc.sessionManagerId ? sessionManagerStore.getSessionManager(proc.sessionManagerId) : undefined;
+    // Where the shell is (the daemon's place for its runspace location), under the tab's own id: its rail row reads it.
+    processActivity.notePlaceOf(processId, manager?.place);
     if (manager?.repo && manager.cwd) {
       environmentStore.setCwd(sessionId, manager.cwd, { repo: manager.repo, repoSeq: manager.repoSeq });
       flushSync();
