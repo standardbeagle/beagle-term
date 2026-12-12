@@ -16,10 +16,10 @@
 
 import { test, expect, devices, type Page, type Browser, type Locator } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { closeAllSessions, textarea, isWindows, desktopSidebar, runCommand } from '../fixtures';
+import { closeAllSessions, textarea, isWindows, desktopSidebar, runCommand, addDesktop, tabs, selectSessionsLens } from '../fixtures';
 import { e2eTmpdir } from '../fixtures/temp';
 
 const active = '.desktop-content:not(.hidden)';
@@ -92,14 +92,21 @@ test.describe('project messages read once', () => {
         m.on(t, (p) => w.__postFrames.push(`${t} ${JSON.stringify(p).slice(0, 300)}`));
     });
 
-    // ---- the poster: a tile in the project, posting two notices to it with its own identity -------
+    // ---- the poster: a tile in the project that posts two notices with its own identity --------------
     // The cd puts the console in the project; the tile moves its own process into it too ([Environment] — pwsh's
     // Set-Location alone does not move the process's working directory, which is what the session server reads), so
     // the project has a live terminal and a summary. The notices name the project by its path.
+    //
+    // It posts only once NO window is looking at it: the daemon reads a terminal's notices when a window has shown
+    // that terminal for a dwell (InboxFollow, "attention clears when the user looks"), so a poster in front would
+    // read its own notices before any project view could count them. It waits on a flag file instead.
     await runCommand(page, `cd ${psQuote(repo.replace(/\\/g, '/'))}`);
+    const flag = join(dir, 'post-now');
     const script = [
       `Set-Location ${psQuote(repo)}`,
       `[Environment]::CurrentDirectory = ${psQuote(repo)}`,
+      `Write-Output 'waiting-${token}'`,
+      `while (-not (Test-Path ${psQuote(flag)})) { Start-Sleep -Milliseconds 200 }`,
       `& ${psQuote(bc)} notice post --project ${psQuote(repo)} --title ${psQuote(first)} --body 'one'`,
       `& ${psQuote(bc)} notice post --project ${psQuote(repo)} --title ${psQuote(second)} --body 'two'`,
       `Write-Output 'posted-${token}'`
@@ -108,11 +115,19 @@ test.describe('project messages read once', () => {
     await textarea(page).fill(`/tile pwsh -NoLogo -NoProfile -NoExit -EncodedCommand ${Buffer.from(script, 'utf16le').toString('base64')}`);
     await textarea(page).press('Enter');
     await expect.poll(() => processTabs(page).count(), { timeout: 30_000 }).toBeGreaterThan(before);
-    await expect.poll(() => screens(page), { timeout: 60_000, message: 'the tile never posted' }).toContain(`posted-${token}`);
+    await expect.poll(() => screens(page), { timeout: 60_000, message: 'the tile never started' }).toContain(`waiting-${token}`);
 
+    // Both windows look at a second desktop, away from the poster.
+    await addDesktop(page);
     const windowB = await (await browser.newContext({ baseURL })).newPage();
     await windowB.goto('/');
     await expect(windowB.locator(`${active} .command-input textarea`)).toBeAttached({ timeout: 30_000 });
+    await selectSessionsLens(windowB);
+    const lastTab = tabs(windowB).last();
+    await expect(tabs(windowB)).toHaveCount(2, { timeout: 15_000 });
+    await lastTab.click();
+    await expect(lastTab).toHaveClass(/active/, { timeout: 5_000 });
+    writeFileSync(flag, 'go');
     const phone = await openPhone(browser, baseURL);
     const shoot = async (p: Page, name: string) => {
       const path = testInfo.outputPath(`${name}.png`);
@@ -174,14 +189,7 @@ test.describe('project messages read once', () => {
       }).catch((e) => [`(could not read: ${e})`]);
       const rows = await page.locator('[data-testid="projects-lens"] [data-prow]').evaluateAll((els) => els.map((e) => `${e.getAttribute('data-kind')}: ${e.getAttribute('data-prow')}`)).catch(() => []);
       const frames = await page.evaluate(() => (window as unknown as { __postFrames?: string[] }).__postFrames ?? []).catch(() => []);
-      const listed = await page.evaluate(async () => {
-        const rpc = (await import('/src/lib/stores/rpc.ts' as string)) as { tryRequest(m: string, p: Record<string, unknown>): Promise<{ ok: boolean; value?: unknown; error?: { message: string } }> };
-        const sm = (await import('/src/lib/stores/session-manager.svelte.ts' as string)) as { sessionManagerStore: { sessionManagers?: Array<{ id: string }> } };
-        const ids = (sm.sessionManagerStore.sessionManagers ?? []).map((x) => x.id);
-        const r = await rpc.tryRequest('post:list', { sessionManagerId: ids[0] });
-        return `managers ${ids.join(',')}; post:list ${JSON.stringify(r.ok ? r.value : r.error?.message).slice(0, 3000)}`;
-      }).catch((e) => `(post:list failed: ${e})`);
-      console.log(`[project-shared-read] frames:\n${frames.join('\n')}\n${listed}`);
+      console.log(`[project-shared-read] frames:\n${frames.join('\n')}`);
       console.log(`[project-shared-read] notices:\n${held.join('\n')}\nrail rows:\n${rows.join('\n')}\ntile:\n${(await screens(page).catch(() => '')).slice(-1500)}`);
       await shoot(page, 'window-a-failure');
       await shoot(windowB, 'window-b-failure');
