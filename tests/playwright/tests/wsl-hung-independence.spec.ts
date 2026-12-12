@@ -144,7 +144,7 @@ test.describe('a hung WSL costs only WSL', () => {
 
     await expect(textarea(page)).toHaveAttribute('placeholder', /WSL isn't responding — wsl\.exe didn't answer in \d+(\.\d+)?s/,
       { timeout: WSL_VERDICT_BUDGET_MS });
-    await expect(page.getByTestId('connect-retry')).toBeVisible();
+    await expect(page.locator('.desktop-content:not(.hidden) [data-testid="connect-retry"]')).toBeVisible();
     // The local session on the first desktop is untouched by it.
     await tabs(page).first().click();
     await runCommand(page, 'Write-Output "still-$(6*7)"');
