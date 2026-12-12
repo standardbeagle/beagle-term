@@ -954,6 +954,33 @@ function Test-WslDocker {
     }
 }
 
+# What makes a spec need the Docker fixtures: the SSH auth-matrix hosts (beagle-test-ssh*, the
+# checkSshFixture / checkNoDotnetFixture probes) or the Docker PTY container (checkDockerFixture,
+# docker://). Without them such a spec skips, and its batch still reads green.
+$fixturePattern = 'checkSshFixture|checkDockerFixture|checkNoDotnetFixture|beagle-test-ssh|docker://'
+function Get-FixtureSpecs([string[]]$Specs) {
+    @($Specs | Where-Object {
+        $text = Get-Content (Join-Path $playwrightDir $_) -Raw -ErrorAction SilentlyContinue
+        $text -and $text -match $fixturePattern
+    })
+}
+
+# Fixtures are REQUIRED by default: a run whose specs need them (a full run always does) stops with
+# exit 2 when Docker or the fixtures are not up, rather than finishing green with those specs skipped.
+# BEAGLE_E2E_REQUIRE_FIXTURES=0 is the opt-out for a local run on a machine without Docker in WSL;
+# =1 requires them even for a subset that does not need them.
+function Get-FixturesRequired([string[]]$Specs) {
+    switch ($env:BEAGLE_E2E_REQUIRE_FIXTURES) {
+        '0' { return [pscustomobject]@{ Required = $false; Why = 'BEAGLE_E2E_REQUIRE_FIXTURES=0' } }
+        '1' { return [pscustomobject]@{ Required = $true; Why = 'BEAGLE_E2E_REQUIRE_FIXTURES=1' } }
+    }
+    $need = @(Get-FixtureSpecs $Specs)
+    if ($need.Count -eq 0) { return [pscustomobject]@{ Required = $false; Why = 'no spec in this run needs them' } }
+    $names = @($need | Select-Object -First 3 | ForEach-Object { Split-Path $_ -Leaf })
+    $more = if ($need.Count -gt 3) { " and $($need.Count - 3) more" } else { '' }
+    [pscustomobject]@{ Required = $true; Why = "$($need.Count) spec(s) need them: $($names -join ', ')$more" }
+}
+
 function Initialize-Fixtures {
     # ONCE per run, here, instead of once per playwright process in global-setup. Setup
     # rebuilds and restarts the SSH containers and redeploys the workspace server into each,
@@ -964,20 +991,26 @@ function Initialize-Fixtures {
     # them still ends "finished" with the SSH and Docker-PTY specs skipped, and for three days of
     # 2026-12 every run on both Windows E2E boxes did exactly that: WSL's Docker had stopped
     # answering, the one yellow line saying so scrolled away, and the journal said nothing.
-    # BEAGLE_E2E_REQUIRE_FIXTURES=1 makes a missing Docker stop the run instead (exit 2).
+    # Required by default (Get-FixturesRequired): a missing Docker stops the run instead (exit 2).
+    $req = Get-FixturesRequired $specs
+    $optOut = 'BEAGLE_E2E_REQUIRE_FIXTURES=0 runs without them (their specs skip)'
     if ($env:BEAGLE_SKIP_FIXTURE_SETUP -eq 'true') {
+        # Set up by someone else: fine when they are answering, a stop when they are required and not.
         Write-Host '[e2e] fixture setup skipped (BEAGLE_SKIP_FIXTURE_SETUP=true)' -ForegroundColor Yellow
         $script:fixtureState = 'skipped: BEAGLE_SKIP_FIXTURE_SETUP=true'
+        if ($req.Required -and -not ((Test-WslDocker) -and (Test-FixturesUp))) {
+            Stop-Run "fixtures are required ($($req.Why)) but BEAGLE_SKIP_FIXTURE_SETUP=true and they are not up. Run ``tman fixtures``, or $optOut"
+        }
         return $false
     }
     $env:BEAGLE_SKIP_FIXTURE_SETUP = 'true'   # for every playwright process this run starts
 
     if (-not (Test-WslDocker)) {
         $script:fixtureState = "unavailable: Docker did not answer in the default WSL distro within $($script:dockerProbeSeconds)s"
-        if ($env:BEAGLE_E2E_REQUIRE_FIXTURES -eq '1') {
-            Stop-Run "$($script:fixtureState) (BEAGLE_E2E_REQUIRE_FIXTURES=1). Restart WSL's Docker on this box (wsl.exe docker info must answer)"
+        if ($req.Required) {
+            Stop-Run "fixtures are required ($($req.Why)), and $($script:fixtureState). ``wsl.exe docker info`` must answer from this (non-elevated) session: start Docker in the default distro, or $optOut"
         }
-        Write-Host '[e2e] Docker is not available in the default WSL distro: the SSH and Docker-PTY specs will skip' -ForegroundColor Yellow
+        Write-Host "[e2e] Docker is not available in the default WSL distro: the SSH and Docker-PTY specs will skip (fixtures not required: $($req.Why))" -ForegroundColor Yellow
         return $false
     }
     $script:fixtureState = 'up'
