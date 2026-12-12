@@ -122,12 +122,13 @@ test.describe('shared attention', () => {
       const out1 = join(dir, 'answer-1.txt');
       await typeIn(page, asker, `& $bc surface ask ${q1} 'Ship the migration ${token}?' --title 'Review ${token}' `
         + `--wait 180 | Set-Content ${psQuote(out1)}`);
-      await expect(card(page, q1), 'the question was not drawn in window A').toBeVisible({ timeout: 45_000 });
+      // The card belongs to the asker's pane, which need not be the tile in front: it is drawn, maybe out of view.
+      await expect(card(page, q1), 'the question was not drawn in window A').toHaveCount(1, { timeout: 45_000 });
       await expect(card(windowB, q1), 'the question never reached window B').toHaveCount(1, { timeout: 30_000 });
       await expect(phoneRow(phone, 'needs', q1), 'the question never reached the phone').toBeVisible({ timeout: 30_000 });
       await shoot(windowB, 'q1-asked-window-b');
 
-      await card(page, q1).getByRole('button', { name: 'Approve' }).click();
+      await card(page, q1).getByRole('button', { name: 'Approve' }).dispatchEvent('click');
       await expect(card(windowB, q1), 'answered in A, still shown in B').toHaveCount(0, { timeout: CLEARS_WITHIN });
       await expect(phoneRow(phone, 'needs', q1), 'answered in A, still under Needs you on the phone')
         .toHaveCount(0, { timeout: CLEARS_WITHIN });
@@ -140,7 +141,7 @@ test.describe('shared attention', () => {
       const out2 = join(dir, 'answer-2.txt');
       await typeIn(page, asker, `& $bc surface ask ${q2} 'Rotate the keys ${token}?' --title 'Keys ${token}' `
         + `--wait 180 | Set-Content ${psQuote(out2)}`);
-      await expect(card(page, q2)).toBeVisible({ timeout: 45_000 });
+      await expect(card(page, q2)).toHaveCount(1, { timeout: 45_000 });
       await expect(card(windowB, q2)).toHaveCount(1, { timeout: 30_000 });
       const asking = phoneRow(phone, 'needs', q2);
       await expect(asking).toBeVisible({ timeout: 30_000 });
@@ -265,8 +266,8 @@ test.describe('shared attention', () => {
       expect(await page.content()).not.toContain(secret);
       expect(await phone.content()).not.toContain(secret);
       expect(await phone.content()).not.toContain('typed-on-the-phone');
-      // Nor in the history a reload rebuilds the console from.
-      await page.reload();
+      // Nor in the history a reload rebuilds the console from (without ?auto-session, which would start another).
+      await page.goto('/');
       await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
       await expect(page.locator(active)).toContainText(`len=${secret.length}`, { timeout: 30_000 });
       expect(await page.content()).not.toContain(secret);

@@ -282,7 +282,10 @@ internal sealed class ConsolePromptBroker
 
             var outcome = Outcome.Stopped;
             ConsolePromptAnswer? answer = null;
-            var noticed = 0;
+            // Both under lock(open): a notice that fires as the prompt ends is either posted before the ending reads
+            // `noticed` (and withdrawn by it) or not posted at all, never posted after the withdraw.
+            var noticed = false;
+            var over = false;
             try
             {
                 await reporter.Notify(JsonRpcProtocol.SerializeNotification("sm.promptOpened", new
@@ -295,10 +298,13 @@ internal sealed class ConsolePromptBroker
                 using var notice = broker.Waiting is { } waiting
                     ? broker._time.CreateTimer(_ =>
                     {
-                        if (open.Answer.Task.IsCompleted) return;
-                        Volatile.Write(ref noticed, 1);
-                        try { waiting(open.PromptId, Question(request)); }
-                        catch (Exception ex) { ServerLog.Log($"prompt {open.PromptId}: notice failed: {ex.GetType().Name}"); }
+                        lock (open)
+                        {
+                            if (over || open.Answer.Task.IsCompleted) return;
+                            noticed = true;
+                            try { waiting(open.PromptId, Question(request)); }
+                            catch (Exception ex) { ServerLog.Log($"prompt {open.PromptId}: notice failed: {ex.GetType().Name}"); }
+                        }
                     }, null, broker.NoticeAfter, Timeout.InfiniteTimeSpan)
                     : null;
                 using var timeout = new CancellationTokenSource(budget, broker._time);
@@ -323,7 +329,13 @@ internal sealed class ConsolePromptBroker
                 // Remembered before it leaves the open set, so no answer in between hears "unknown".
                 broker.RememberEnded(open.PromptId, new Ending(outcome, on, broker._time.GetUtcNow().UtcDateTime));
                 broker._open.TryRemove(open.PromptId, out _);
-                if (Volatile.Read(ref noticed) == 1)
+                bool wasNoticed;
+                lock (open)
+                {
+                    over = true;
+                    wasNoticed = noticed;
+                }
+                if (wasNoticed)
                 {
                     try { broker.Closed?.Invoke(open.PromptId, outcome, on); }
                     catch (Exception ex) { ServerLog.Log($"prompt {open.PromptId}: notice withdraw failed: {ex.GetType().Name}"); }

@@ -222,10 +222,13 @@ public sealed class ConsolePromptBrokerTests
         var closed = new ConcurrentQueue<(string Id, ConsolePromptBroker.Outcome Outcome, string? On)>();
         broker.Closed = (id, outcome, on) => closed.Enqueue((id, outcome, on));
         broker.NoticeAfter = TimeSpan.Zero;
-        broker.Waiting = (_, _) => { };
+        var noticed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        broker.Waiting = (_, _) => noticed.TrySetResult();
         var request = new ConsolePromptRequest(ConsolePromptKind.Fields, null, null, [new ConsolePromptField("name", "name")]);
         var asking = broker.For("sm-1", "ex-1", sink.Reporter).AskAsync(request, CancellationToken.None);
         var open = await OpenedPrompt(broker, sink);
+        // The notice is up (its timer runs on the pool): only a noticed prompt is withdrawn through Closed.
+        await noticed.Task.WaitAsync(TestTimeouts.Hang);
 
         // Two clients answer at once: exactly one is taken.
         var answers = await Task.WhenAll(
