@@ -40,6 +40,7 @@ internal sealed class UpdateHandler : IMessageHandler, IDisposable
         progress = s.Progress,
         error = s.Error,
         lastCheckedAt = s.LastCheckedAt,
+        manualUpgradeCommand = s.ManualUpgradeCommand,
     });
 
     public void Dispose() => _subs.Dispose();

@@ -6,9 +6,24 @@ sidebar_position: 1
 
 # Installation
 
-BeagleTerm can be installed on Windows from a Velopack `Setup.exe` release, on Linux and macOS (a preview) from a
-release archive (`BeagleTerm-<rid>.tar.gz`), or built from source. There are no MSI, DMG or AppImage
-packages. The user guide's Install page has the steps for each platform.
+BeagleTerm installs with one line on every platform, from a release, or builds from source. The user
+guide's Install page (`site/guide/src/content/docs/install.md`) is the canonical one for users; this page
+adds what a contributor needs.
+
+```powershell
+irm https://raw.githubusercontent.com/standardbeagle/beagle-term/main/scripts/install.ps1 | iex   # Windows
+```
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/standardbeagle/beagle-term/main/scripts/install.sh | sh   # Linux, macOS
+```
+
+`scripts/install.ps1` runs the Velopack `Setup.exe` silently and puts `beaglectl` on the user `PATH`;
+`scripts/install.sh` unpacks the release archive (`BeagleTerm-<rid>.tar.gz`) into `~/.local/opt/BeagleTerm`
+with launchers, a menu entry and a `PATH` line. Both pick the newest release (prereleases included),
+verify `SHA256SUMS`, ask nothing and upgrade on a re-run. `scripts/tests/install.test.sh` tests
+`install.sh` offline; the installer smoke workflow runs both on clean hosted machines. There are no
+MSI, DMG or AppImage packages.
 
 ## Install from a release (Windows)
 
@@ -34,8 +49,8 @@ first install. A release install and a `tman install-win` install are separate i
 | Role | Supported | Notes |
 | --- | --- | --- |
 | Desktop app (client) | Windows 11 x64 | Velopack `Setup.exe` (v1.2.0-beta.1 is a beta) or `tman install-win`. |
-| Desktop app (client) | Linux x64 | Release archive (`scripts/release-unix.sh`), needs the .NET 10 runtime. No self-update. |
-| Desktop app (client) | macOS arm64/x64, **preview** | Release archive, unsigned and not notarized, not yet tested on a Mac. Needs the .NET 10 runtime. No self-update. |
+| Desktop app (client) | Linux x64 | Release archive (`scripts/release-unix.sh`), self-contained (`BEAGLE_SELF_CONTAINED`, from the release after v1.2.0-beta.1). No self-update: re-run `install.sh`. |
+| Desktop app (client) | macOS arm64/x64, **preview** | Release archive, self-contained, unsigned and not notarized, not yet tested on a Mac. No self-update: re-run `install.sh`. |
 | Remote host (WSL or SSH) | Linux x64 | The session server payload is built for `linux-x64` only. An ARM64 host is detected but has no payload to deploy. |
 
 ## Prerequisites

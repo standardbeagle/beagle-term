@@ -24,6 +24,8 @@ FILES=(
     docs/getting-started/installation.md
     site/guide/src/content/docs/install.md
     scripts/install-beaglectl.sh
+    scripts/install.sh
+    scripts/install.ps1
 )
 
 if [ "${1:-}" = --bump ]; then

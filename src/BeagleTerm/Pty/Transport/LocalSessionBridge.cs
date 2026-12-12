@@ -571,11 +571,17 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader
         // (ServerImage): a daemon run from the install directory pins it, and an install could then never swap
         // it with the daemon running, which is what a live upgrade needs.
         var dll = Path.Combine(baseDir, "BeagleTerm.SessionServer.dll");
+        var apphost = Path.Combine(baseDir, "BeagleTerm.SessionServer");
+
+        // A self-contained Linux/macOS package (the release archives) carries the runtime and the machine may
+        // have no `dotnet` at all: start the server through its apphost, which runs on the runtime beside it.
+        if (!OperatingSystem.IsWindows() && File.Exists(apphost) && IsSelfContained(baseDir))
+            return apphost;
+
         if (File.Exists(dll))
             return ServerImage.DaemonPathFor(baseDir, m => DiagnosticLog.Log($"[LocalSessionBridge] {m}"));
 
         // Self-contained apphost (Linux)
-        var apphost = Path.Combine(baseDir, "BeagleTerm.SessionServer");
         if (File.Exists(apphost))
             return apphost;
 
@@ -585,6 +591,20 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader
             return exePath;
 
         return null;
+    }
+
+    /// <summary>
+    /// Whether this app runs on a runtime that ships inside <paramref name="baseDir"/> (a self-contained publish)
+    /// rather than an installed shared framework: the core library was loaded from the app's own directory.
+    /// </summary>
+    internal static bool IsSelfContained(string baseDir)
+    {
+        var coreLib = typeof(object).Assembly.Location;
+        if (string.IsNullOrEmpty(coreLib)) return false;
+        var coreDir = Path.GetDirectoryName(Path.GetFullPath(coreLib));
+        return coreDir is not null && string.Equals(
+            coreDir.TrimEnd(Path.DirectorySeparatorChar), Path.GetFullPath(baseDir).TrimEnd(Path.DirectorySeparatorChar),
+            OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
     }
 
     /// <summary>
