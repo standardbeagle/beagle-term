@@ -114,7 +114,8 @@ write_payload_hash() {
 }
 
 # BEAGLE_VERSION also stamps the .NET assemblies, as publish-windows.ps1's -Version does: the app,
-# the local session server and the web host report it as their version.
+# the local session server, the web host and both remote session-server payloads report it as their
+# version (the payloads said 1.0.0 in v1.2.0-beta.1: `--version` and every remote daemon's health).
 VERSION_ARGS=()
 if [ -n "${BEAGLE_VERSION:-}" ]; then VERSION_ARGS=("-p:Version=$BEAGLE_VERSION"); fi
 
@@ -271,7 +272,7 @@ for server_rid in "${SERVER_RIDS[@]}"; do
         -r "$server_rid" \
         -p:SelfContained=true \
         -o "$server_outdir" \
-        --no-restore
+        --no-restore ${VERSION_ARGS[@]+"${VERSION_ARGS[@]}"}
 
     server_fd_outdir="$PUBLISH_DIR/session-server/$server_rid-fd"
     echo "==> Publishing session-server (framework-dependent) $server_rid -> $server_fd_outdir"
@@ -282,7 +283,7 @@ for server_rid in "${SERVER_RIDS[@]}"; do
         -p:OutputPath="bin/$CONFIGURATION/net10.0/$server_rid-fd/" \
         -p:IntermediateOutputPath="obj/$CONFIGURATION/net10.0/$server_rid-fd/" \
         -o "$server_fd_outdir" \
-        --no-restore
+        --no-restore ${VERSION_ARGS[@]+"${VERSION_ARGS[@]}"}
 
     # Native SQLite asset guard: the db capability is dead without the platform's native
     # e_sqlite3 sitting next to the managed provider. A stripped/absent asset must fail the

@@ -118,7 +118,7 @@ func init() {
 		{name: "top", run: cmdTop},
 		{name: "interview", run: cmdInterview},
 		{name: "capabilities", run: cmdCapabilities},
-		{name: "version", run: func([]string) { fmt.Println(version) }},
+		{name: "version", aliases: []string{"--version"}, run: func([]string) { fmt.Println(version) }},
 		{name: "help", aliases: []string{"--help", "-h"}, run: func([]string) { printUsage() }},
 	}
 }
