@@ -16,9 +16,9 @@ import (
 // the same tables the CLI uses (windowVerbs, browserVerbs), so the help cannot drift from what runs.
 
 const uiDescription = "Drive the BeagleTerm window from any host: editors, viewers, widget panels, agent chats, " +
-	"overlays, dock, browser panels, window screenshot. Use it instead of cat-ing a file or pasting a diff (editor, viewer), " +
-	"or printing a localhost URL (browser open: a remote port is forwarded). Call {domain:\"help\"} first for each domain's cmds and args. " +
-	"Paths are files on this host (relative = cwd). close cmds act on the user's window."
+	"overlays, dock, browser panels, screenshot. Use instead of cat-ing a file or pasting a diff (editor), or printing a " +
+	"localhost URL (browser open forwards the port). Call {domain:\"help\"} first for cmds and args. " +
+	"Paths are on this host (relative = cwd). close cmds act on the user's window."
 
 var uiDomains = append(append([]string{}, windowDomains...), "browser")
 
