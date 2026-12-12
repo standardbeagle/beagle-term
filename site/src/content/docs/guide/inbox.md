@@ -6,9 +6,9 @@ head:
     content: Claude Code notifications when it needs input | BeagleTerm
 ---
 
-When Claude Code or another coding agent needs input or finishes a turn, the item waits in the Inbox. Press `Ctrl+Alt+J` to jump to the next item that needs you.
+When Claude Code or another coding agent needs input or finishes a turn, the item waits in the Inbox in the left sidebar. Press `Ctrl+Alt+J` to jump to the next item that needs you.
 
-Its activity ring changes too. Its desktop tab lights up if another tab is active, and an OS notification fires if the window lacks focus. Terminals and agents on local, WSL, and SSH hosts all report from the same set of five states.
+The agent's activity ring changes too. Its desktop tab lights up when you are on another tab or the window lacks focus, and in the second case an OS notification fires as well. Terminals and agents on local, WSL, and SSH hosts all report one of the same five states.
 
 ## The five states and their order
 
@@ -31,9 +31,14 @@ When more than one state applies to an agent chat, docked terminal, or recognise
 The same session-server state drives four places:
 
 - **The dock.** Backgrounded cards show their state ring, status line, progress bar when reported, and a marker button when the process has an open question or interview.
-- **Desktop tabs and OS notifications.** Any process needing you lights its desktop tab when another tab is active or the window lacks focus. While the window lacks focus, BeagleTerm also raises an OS notification (and on Windows flashes the taskbar button). The optional attention chime (**Sound when something needs you** in Settings, off by default) plays whenever a tab lights.
+- **Desktop tabs and OS notifications.** A process that needs you lights its desktop tab when another tab is active or the window lacks focus. If the window lacks focus, you also get an OS notification, and on Windows the taskbar button flashes. To hear a chime whenever a tab lights, turn on **Sound when something needs you** in Settings (off by default).
 - **The Questions bar.** While any question, interview, permission prompt, host request, or terminal waiting at a prompt is open on any host, a pill at the top of the window shows how many are open and the first one's title. Click it to open the Questions dialog (oldest first, with previous/next controls).
-- **The Inbox.** The Inbox in the left sidebar groups live work into **Needs you** (questions, permission prompts, consent requests, host issues), **To review** (finished turns, unread notices), and **Working**. A chat permission prompt is listed with **Open**, which takes you to the chat panel to answer it. Press `Ctrl+Alt+J` to jump to the next item that needs you. When nothing needs you and nothing ended unseen, it shows **Inbox zero**.
+- **The Inbox.** The Inbox in the left sidebar groups live work into three sections:
+  - **Needs you:** questions, permission prompts, consent requests, and host issues. A chat permission prompt is listed with **Open**, which takes you to the chat panel to answer it.
+  - **To review:** finished turns and unread notices.
+  - **Working:** work in flight.
+
+  When nothing needs you and nothing ended unseen, it shows **Inbox zero**.
 
 <!-- SCREENSHOT: inbox-question-card.png | Left rail showing Inbox with Needs you cards and a PostCard open in the right-hand notice column, 1440x900, one agent question with recommended option and one working terminal -->
 
@@ -43,7 +48,7 @@ The same session-server state drives four places:
 
 An agent running with the [agent plugin](../agents/plugin/) can post directly to the window instead of printing questions into scrollback:
 
-- **Notices and option cards.** An agent posts a status update, a finished report, or a single decision with options. The card opens in the notice column beside your terminals (or inside the Questions dialog), marks the agent's recommended choice, and sends your selection straight back to the owning terminal regardless of which tab has focus.
+- **Notices and option cards.** An agent posts a status update, a finished report, or a single decision with options. The card opens in the notice column beside your terminals (or inside the Questions dialog) and marks the agent's recommended choice. Your selection goes back to the owning terminal, whichever tab has focus.
 - **Interviews.** When an agent needs several decisions before starting, it opens a thread with one card per decision (choices, yes/no, sliders, rankings, side-by-side mockups, or a sketch) and finishes with a summary you confirm or correct.
 - **Dismissing is not answering.** Pressing `Esc`, closing the Questions dialog, or leaving a card open means "not now". Nothing is sent and the agent keeps waiting.
 
@@ -60,7 +65,11 @@ You can keep more than one desktop window open and pair a phone through [Phone a
 | Console prompts (`Read-Host`, choices, `-Confirm`) | After 15 seconds the prompt also appears as a host notice. The first answer from any window closes it everywhere. A paired phone can answer only if you gave it the **Full terminal** permission. |
 | Terminal waiting on input or finished turn | Clears across every window as soon as input is sent or the agent starts working again. |
 
-A client that misses an update reloads the host's list instead of leaving a stale card open. Clicking an item already answered elsewhere updates the card to show where it settled (`desktop` or `web`) rather than sending a duplicate answer. If an agent re-posts a question with new wording while you are reading it, the server rejects the stale answer and reloads the new text first.
+Stale cards correct themselves:
+
+- A client that misses an update reloads the host's list.
+- Clicking an item already answered elsewhere shows where it settled (`desktop` or `web`) and sends nothing.
+- If an agent re-posts a question with new wording while you are reading it, the server rejects your answer to the old text and shows the new text first.
 
 When a phone has received a Web Push notification for a waiting item, the web host sends a clear push as soon as that item settles on any client. On iOS and macOS Safari, where WebKit requires every push to show a notification, the service worker replaces the waiting notification with an "Answered elsewhere" notice under the same tag.
 

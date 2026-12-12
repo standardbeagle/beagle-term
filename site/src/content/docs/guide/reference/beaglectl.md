@@ -6,7 +6,12 @@ head:
     content: beaglectl commands - reference and exit codes | BeagleTerm
 ---
 
-`beaglectl` is the command-line client for BeagleTerm's session server and desktop window. Commands that talk to the session server, such as listing and reading terminals or running operations, work with the window closed and reach WSL and SSH hosts with [`--host`](#targeting-another-host---host). Commands that act on the desktop window need it open. Run `beaglectl <verb> --help` or `beaglectl <verb> help` for subcommand details. Flag and variable names call the session server the daemon; they are the same thing.
+`beaglectl` is the command-line client for BeagleTerm's session server and desktop window.
+
+- **Window closed:** commands that talk to the session server, such as listing and reading terminals or running operations, still work, and reach WSL and SSH hosts with [`--host`](#targeting-another-host---host).
+- **Window open:** commands that act on the desktop window, such as opening an editor or browser panel, need it.
+
+Run `beaglectl <verb> --help` or `beaglectl <verb> help` for subcommand details. Flag and variable names call the session server the daemon; they are the same thing.
 
 Three read-only commands to start with:
 
@@ -51,7 +56,7 @@ How `beaglectl` locates endpoints:
 - **Window control socket:** reads `BEAGLE_CONTROL_SOCKET` and `BEAGLE_CONTROL_KEY` (exported into BeagleTerm terminals), else the `control.json` file in the state directory (`beaglectl paths` prints it), for commands that talk directly to the GUI window (`exec`, `var`, `list`, `status`, `widget <id>`, `report`, `send`, and `term split` without `--template`).
 - **Program Question / Edit endpoint:** reads `PROGRAM_QUESTION_SOCKET` and `PROGRAM_QUESTION_TOKEN` for `ask` and `edit`.
 
-Global flags accepted by JSON-output commands:
+Flags accepted by commands that print JSON:
 
 | Flag | Effect |
 | --- | --- |
@@ -69,10 +74,18 @@ See [Environment variables](../environment/) for the full list of variables.
 
 ## Targeting another host (`--host`)
 
-Daemon commands (`op`, `term`, `desktop`, `activity`, `msg`, `events`, `shutdown`, `tag`, `top`, `check`, `notice`, `surface`, `interview`, `widget publish|remove|list`, `docs`, `project`, `secret list|has`, `backlog`, `templates`, `capabilities`, `http`, and window-routed verbs) accept `--host`. Exceptions:
+These commands accept `--host`:
+
+- **Terminals and desktops:** `term`, `desktop`, `activity`, `tag`, `top`.
+- **Operations and projects:** `op`, `check`, `project`, `backlog`, `templates`.
+- **Messages and displays:** `msg`, `notice`, `surface`, `interview`, `widget publish|remove|list`, `docs`, `http`.
+- **Server:** `events`, `shutdown`, `capabilities`, `secret list|has`.
+- **Window commands:** most of those under [Desktops, dock, and window overlays](#desktops-dock-and-window-overlays).
+
+Exceptions:
 
 - `fleet` and `provenance` do not take `--host`: both dial this terminal's own daemon (`provenance` names the host to search as its first argument).
-- `secret` takes `--host` for `list` and `has` only.
+- `secret run`, `set`, `import`, `restore`, `backup-status`, and `backup-hook` refuse `--host`; they work on this host only.
 - `term split` without `--template` acts on the running window.
 - `activity status` writes an escape sequence to the terminal and connects to no daemon.
 
@@ -151,7 +164,7 @@ Run and track commands in the session server that outlive the calling process an
 | Command | Effect |
 | --- | --- |
 | `beaglectl check list` | List build, test, and lint results the session server recognised. |
-| `beaglectl check get` | Read one result: counts, `file:line` diagnostics, and failed tests. |
+| `beaglectl check get <check-id>` | Read one result: counts, `file:line` diagnostics, and failed tests. |
 | `beaglectl check report` | Report a run the session server could not see. |
 
 Run `beaglectl check --help` for flags.
@@ -231,7 +244,7 @@ Verbs: `open`, `list`, `navigate`, `close`, `present` (`modal|tile|dock|front`),
 
 ### `http`
 
-`beaglectl http [--send [--json [--open]]] [--desktop D] [--env NAME] [--host URI] [--] <curl args> | curl <line...> | wget <line...>` opens the HTTP request panel pre-filled from `curl`- or `wget`-style arguments without sending. `--send` runs the request from this host; `--send --json` prints the response and opens nothing unless `--open` is given.
+`beaglectl http [--send [--json [--open]]] [--desktop D] [--env NAME] [--host URI] [--] <curl args>` (or `beaglectl http curl <pasted command>` and `beaglectl http wget <pasted command>`) opens the HTTP request panel pre-filled from `curl`- or `wget`-style arguments without sending. `--send` runs the request from this host; `--send --json` prints the response and opens nothing unless `--open` is given.
 
 ## Activity, hooks, and resume
 
@@ -310,7 +323,7 @@ Send messages between processes, to a mailbox or typed into a terminal, on this 
 
 ### `mcp`
 
-`beaglectl mcp` starts the Model Context Protocol server on `stdin`/`stdout`. See [MCP tools](../mcp-tools/) for every tool it exposes.
+`beaglectl mcp` starts the Model Context Protocol server on `stdin`/`stdout`. Your agent's MCP client launches it; run by hand, it waits silently for protocol input. See [MCP tools](../mcp-tools/) for every tool it exposes.
 
 ### `plugin`
 
@@ -323,7 +336,7 @@ Send messages between processes, to a mailbox or typed into a terminal, on this 
 
 ### `agents`
 
-`beaglectl agents setup --agent <claude|codex|opencode|gemini|copilot|all>[,...] [--scope user|project|local] [--dir <path>] [--dry-run]` registers `beaglectl mcp` and the bundled skills with the selected agent CLIs while preserving existing configuration and saving backups. `--scope local` applies to `claude` only. Without `--agent`, it prints which agent CLIs are on `PATH` and writes nothing. See [Agent plugin and MCP server](../../agents/plugin/) for each CLI's config file.
+`beaglectl agents setup --agent <claude|codex|opencode|gemini|copilot|all>[,...] [--scope user|project|local] [--dir <path>] [--dry-run]` registers `beaglectl mcp` and the bundled skills with the selected agent CLIs while preserving existing configuration and saving backups. `--scope local` applies to `claude` only. Run without `--agent`, it prints which agent CLIs are on `PATH`, writes nothing, and exits `1`. See [Agent plugin and MCP server](../../agents/plugin/) for each CLI's config file.
 
 ### `skill`
 
@@ -462,7 +475,7 @@ The table lists `beaglectl`'s own exit codes. `ask` and `edit` use different cod
 | Code | Meaning | Commands |
 | --- | --- | --- |
 | `0` | Success, target condition reached, or secret held. | All commands (`secret has` exits `0` when held). |
-| `1` | General error, invalid usage, refusal, secret not held (`secret has`), conflicting secret aliases (`secret run`), or failed delivery (`msg deliver`). | Most commands; `ask` and `edit` use their own codes (below). |
+| `1` | General error, invalid usage (`activity status` exits `2` instead), refusal, secret not held (`secret has`), conflicting secret aliases (`secret run`), or failed delivery (`msg deliver`). | Most commands; `ask` and `edit` use their own codes (below). |
 | `2` | Dismissed by the user (`surface ask`, `interview`, `docs review`), missing named secret (`secret run`), unset variable (`secret set`/`import`/`restore`), failing backups (`secret backup-status`), or invalid arguments (`activity status`). | `surface`, `interview`, `docs`, `secret`, `activity status`. |
 | `3` | Secret already stored (without `--replace`), undecided restore conflicts, or changes requested (`docs review`). | `secret set`, `secret import`, `secret restore`, `docs review`. |
 | `4` | User declined or did not answer the window approval prompt. | `secret set`, `secret import`, `secret restore`. |

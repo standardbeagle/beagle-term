@@ -6,7 +6,7 @@ head:
     content: "BeagleTerm limitations and known gaps: what it does not do"
 ---
 
-BeagleTerm is in beta. This page lists what it does not do today. Read it before you depend on BeagleTerm for daily work.
+BeagleTerm is in beta. This page lists BeagleTerm's limitations: what it does not do today. Read it before you depend on BeagleTerm for daily work.
 
 ## Platforms
 
@@ -21,7 +21,7 @@ BeagleTerm is in beta. This page lists what it does not do today. Read it before
 Additional connection limits:
 
 - Raw `/ssh` and `/docker` connections run without a session server. Persistence, automatic port forwarding, the file tree, and git panels do not apply to them. See [Remoting](../../features/remoting/).
-- SSH authentication is tested with keys, passwords, and passphrase-protected keys. Keyboard-interactive authentication has not been verified, and SSH agent forwarding is not supported (`ForwardAgent` is ignored; see below).
+- SSH authentication is tested with keys, passwords, and passphrase-protected keys. Keyboard-interactive authentication has not been verified, and SSH agent forwarding is not supported.
 - SSH config directives not implemented by the SSH library (`HostKeyAlias`, `ForwardAgent`) are ignored.
 
 ## Files and ports
@@ -45,10 +45,10 @@ Additional connection limits:
 
 - **Grid row actions:** object-grid row actions stay bound to the session that produced the grid and refuse to run if that session is gone. See [Live output](../../features/live-output/).
 - **Unrendered widget kinds:** several planned widget kinds (`sqlResult`, `noSqlResult`, `graphqlResult`, `apiEndpoint`, `dockerContainer`, `logStream`, `markdown`, and `metrics`) have no built-in renderer yet.
-- **No built-in model:** BeagleTerm hosts coding-agent CLIs you install and authenticate yourself; it has no built-in model or agent. Dedicated chat panels cover `/claude`, `/pilot`, and `/acp`. Codex CLI and Gemini CLI run as terminal programs with prompt detection (Gemini can also run through `/acp`). See [Coding agents](../../features/coding-agents/).
+- **No built-in model:** BeagleTerm hosts coding-agent CLIs you install and authenticate yourself. Dedicated chat panels cover `/claude`, `/pilot`, and `/acp`. Codex CLI and Gemini CLI run as terminal programs with prompt detection (Gemini can also run through `/acp`). See [Coding agents](../../features/coding-agents/).
 - **Agent detection on macOS:** on a macOS client's local sessions, bare agent detection falls back to self-reports (hooks or OSC 7501) rather than reading the host process list.
 - **Dock cards:** terminal dock cards do not show the `stalled` state.
-- **Bash layer coverage:** Cross-platform bash runs through PsBash, whose coverage depends on the build. `[[ ]]`, `shopt`, and functions in rc files are not supported, `~/.psbashrc` is read instead of `.bashrc`, and `uname` inside PsBash reports a Windows-like value on every host. Run `/x bash` when you need the host's real shell. See [Cross-platform bash](../../features/bash/).
+- **Bash layer coverage:** cross-platform bash runs through PsBash, whose coverage depends on the build. It does not support `[[ ]]`, `shopt`, or functions in rc files. It reads `~/.psbashrc` instead of `.bashrc`, and its `uname` reports a Windows-like value on every host. Run `/x bash` when you need the host's real shell. See [Cross-platform bash](../../features/bash/).
 
 ## Terminal emulator
 
@@ -56,19 +56,19 @@ BeagleTerm runs two terminal emulators: `xterm.js` draws the window, and a serve
 
 - **Inline images (Sixel and iTerm2):** `DCS q` and `OSC 1337;File=...;inline=1` are supported and survive reattach while wholly on screen. Images that have scrolled into scrollback, images placed under a different cell size, or images present before a column resize are not re-emitted on reattach. Payloads over 4 MiB display but are not retained; retention is capped at 64 images or 8 MiB (oldest dropped first).
 - **Other DCS sequences:** `DECRQSS`, `XTGETTCAP`, and tmux passthrough are skipped with no reply.
-- **OSC 52 clipboard:** Clipboard writes are discarded, and clipboard queries always reply empty (deliberate, to prevent remote programs from reading your clipboard).
-- **OSC 133 shell integration:** Prompt start (`A`) and exit status (`D`) are recorded and survive resize reflow; `B` and `C` are ignored.
-- **OSC 10/11/12 and OSC 4 colour queries:** Colour queries return fixed replies (white/black/white) when the program did not set a colour itself. `OSC 4` queries for unchanged palette entries receive no reply.
-- **Kitty keyboard protocol:** Flags are tracked across reattach, but the frontend `xterm.js` renderer does not encode keys in the Kitty protocol, so programs still receive legacy key bytes.
-- **OSC 99 notifications:** Multi-chunk `d=0` payloads are not joined, so a body chunk replaces the title.
+- **OSC 52 clipboard:** clipboard writes are discarded, and clipboard queries always reply empty (deliberate, to prevent remote programs from reading your clipboard).
+- **OSC 133 shell integration:** prompt start (`A`) and exit status (`D`) are recorded and survive resize reflow; `B` and `C` are ignored.
+- **OSC 10/11/12 and OSC 4 colour queries:** colour queries return fixed replies (white/black/white) when the program did not set a colour itself. `OSC 4` queries for unchanged palette entries receive no reply.
+- **Kitty keyboard protocol:** flags are tracked across reattach, but the frontend `xterm.js` renderer does not encode keys in the Kitty protocol, so programs still receive legacy key bytes.
+- **OSC 99 notifications:** multi-chunk `d=0` payloads are not joined, so a body chunk replaces the title.
 
 ## Distribution
 
-- **No delta updates:** Each Windows update downloads a full package of about 190 MB.
+- **No delta updates:** each Windows update downloads a full package of about 190 MB.
 - **No Authenticode signature yet:** Windows SmartScreen warns on first install. The update feed itself is signed with ECDSA P-256 / SHA-256, and every release publishes `SHA256SUMS`. See [Auto-update](../auto-update/) and [Troubleshooting](../../troubleshooting/).
-- **No Apple Developer ID signature or notarization:** macOS preview builds are unsigned and unnotarized, so Gatekeeper blocks an archive downloaded in a browser until you clear its quarantine flag.
+- **No Apple Developer ID signature or notarization:** macOS preview builds are unsigned and unnotarized. The current beta ships no macOS archive. When a release does, download it with `curl`, because Gatekeeper blocks a browser download until you clear its quarantine flag. See [macOS preview install](../../install/#macos-preview).
 - **No self-update outside Windows:** Linux and macOS installs upgrade by replacing the unpacked directory. See [Install](../../install/).
-- **Not on winget yet:** Winget manifests are produced only for stable releases.
+- **Not on winget yet:** winget manifests are produced only for stable releases, and there is no stable release yet.
 
 ## Last reviewed
 
