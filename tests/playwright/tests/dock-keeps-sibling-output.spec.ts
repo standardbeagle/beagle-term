@@ -43,7 +43,7 @@ test('a block run before a dock still shows its output after docking, scrolling 
   const before = (await gitBlock.innerText()).trim();
   expect(before).toContain('git version');
 
-  await textarea(page).fill('/x pwsh');
+  await textarea(page).fill('/x pwsh -NoProfile');
   await textarea(page).press('Enter');
   const terminals = page.locator('.desktop-content:not(.hidden) .inline-pty .xterm');
   await expect(terminals).toHaveCount(2, { timeout: 20_000 });
