@@ -1,57 +1,23 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
   <!--
-    BeagleTerm application icon — full-detail variant (48px and up).
+    BeagleTerm application icon: tiny variant, the 16 and 20 px entries (tray, title bar,
+    browser tab, the small taskbar icon).
 
-    Concept: a terminal tile with a beagle's ears hanging behind it. The ears carry the
-    identity: a dark rounded square with a prompt is every terminal ever shipped and would be
-    invisible in a taskbar full of them. Long floppy ears are the one beagle feature that
-    survives being reduced to a silhouette.
-
-    The ears deliberately hang BELOW the tile's bottom edge. An earlier version kept them
-    inside the canvas beside the tile, where they read as a brown ring around a square rather
-    than as ears — the droop past the bottom corners is what makes the shape legible.
-
-    Palette is the app's own dark theme, not invented for the icon:
-      #1e1e1e / #33333a  tile     (theme bg-primary)
-      #569cd6            prompt   (theme accent)
-      #d4d4d4            cursor   (theme text-primary)
-    Ear browns are the only addition, kept warm so they separate from the blue at small sizes.
-
-    A simplified sibling (beagle-term-small.svg) draws the 16/24/32 entries.
+    The beagle of beagle-term-small.svg, redrawn on the 16 px grid: one unit here is 16, and
+    every point sits on a pixel centre, so the back, the belly and the legs are each one
+    crisp pixel with one dark pixel row between back and belly. What keeps it a beagle and not
+    a table at this size: the neck rises from the back to a head with a dropped ear (the
+    vertical stroke inside it), a muzzle that steps forward and down, a tail that rises from
+    the rump and curls forward at the tip, a straight front leg and a hind leg that angles.
+    The glow is cut to a faint 1 px fringe: any wider fills the body. The tile has a faint
+    green rim so it reads as a screen, not a black square, on a light taskbar.
   -->
   <defs>
-    <linearGradient id="tileFill" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#33333a"/>
-      <stop offset="1" stop-color="#161617"/>
-    </linearGradient>
-    <linearGradient id="earFill" x1="0.1" y1="0" x2="0.9" y2="1">
-      <stop offset="0" stop-color="#c98b48"/>
-      <stop offset="0.5" stop-color="#9a5c2c"/>
-      <stop offset="1" stop-color="#5d3315"/>
-    </linearGradient>
-    <linearGradient id="promptFill" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#7ab6e8"/>
-      <stop offset="1" stop-color="#4a8ec4"/>
-    </linearGradient>
+    <filter id="t" x="-10%" y="-10%" width="120%" height="120%"><feGaussianBlur stdDeviation="10"/></filter>
   </defs>
-
-  <!-- Ears sit behind the tile; only the outer sweep and the lobe below each bottom corner
-       show. Drawn once and mirrored so the pair can never drift apart. -->
-  <g>
-    <path d="M 84 50 C 52 50, 30 90, 28 142 C 26 188, 42 226, 70 228 C 92 229, 100 206, 94 180 C 86 132, 82 86, 84 50 Z" fill="url(#earFill)"/>
-    <g transform="translate(256,0) scale(-1,1)"><path d="M 84 50 C 52 50, 30 90, 28 142 C 26 188, 42 226, 70 228 C 92 229, 100 206, 94 180 C 86 132, 82 86, 84 50 Z" fill="url(#earFill)"/></g>
+  <rect x="6" y="6" width="244" height="244" rx="51" fill="#020a04" stroke="#0e3216" stroke-width="12"/>
+  <g fill="none" stroke-linecap="square" stroke-linejoin="miter">
+    <g stroke="#4ade80" stroke-width="22" opacity="0.25" filter="url(#t)"><path d="M56 120L152 120 168 88 168 56 200 56 216 72 232 72 232 88 216 104 200 104 200 216 184 216 184 152 104 152 88 184 88 216 56 216 56 136Z"/><path d="M56 120L40 104 40 72 51.2 48M184 72L184 104"/></g>
+    <g stroke="#6ee79a" stroke-width="16"><path d="M56 120L152 120 168 88 168 56 200 56 216 72 232 72 232 88 216 104 200 104 200 216 184 216 184 152 104 152 88 184 88 216 56 216 56 136Z"/><path d="M56 120L40 104 40 72 51.2 48M184 72L184 104"/></g>
   </g>
-
-  <!-- Terminal tile. The dark outer stroke is a separation halo, not decoration: without
-       it the tile and the ears merge into a single brown mass once downscaled. -->
-  <rect x="52" y="34" width="152" height="150" rx="32"
-        fill="url(#tileFill)" stroke="#0d0d0f" stroke-width="9"/>
-  <rect x="52" y="34" width="152" height="150" rx="32"
-        fill="none" stroke="#569cd6" stroke-width="3" stroke-opacity="0.4"/>
-
-  <!-- Prompt: chevron + cursor, oversized relative to the tile so it still resolves at 48px. -->
-  <path d="M 92 88 L 128 122 L 92 156"
-        fill="none" stroke="url(#promptFill)" stroke-width="19"
-        stroke-linecap="round" stroke-linejoin="round"/>
-  <rect x="138" y="140" width="48" height="16" rx="8" fill="#d4d4d4"/>
 </svg>

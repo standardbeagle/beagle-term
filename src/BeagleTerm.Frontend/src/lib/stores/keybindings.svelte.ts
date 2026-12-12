@@ -52,6 +52,7 @@ export type KeybindingAction =
   | 'desktop:overview'
   | 'goto:open'
   | 'goto:blocked'
+  | 'questions:open'
   | 'shelf:jump'
   | 'pane:split'
   | 'desktop:kill-all'
@@ -220,6 +221,7 @@ const GLOBAL_BINDINGS: KeyBinding<KeybindingAction>[] = [
   { keys: 'Ctrl+Alt+P', action: 'desktop:overview', description: 'Desktop overview', context: 'global', tier: 3 },
   { keys: 'Ctrl+Alt+G', action: 'goto:open', description: 'Go to any terminal (filter by state, search)', context: 'global', tier: 3 },
   { keys: 'Ctrl+Alt+J', action: 'goto:blocked', description: 'Go to the next thing that needs you', context: 'global', tier: 3 },
+  { keys: 'Ctrl+Alt+Q', action: 'questions:open', description: 'Questions: open the ones waiting on you, or put the keyboard in the notice column', context: 'global', tier: 3 },
   { keys: 'Ctrl+Alt+L', action: 'shelf:jump', description: 'Jump to what is still running out of view (the live shelf)', context: 'global', tier: 3 },
   { keys: 'Ctrl+Alt+S', action: 'pane:split', description: 'Split: show the next terminal beside this one (again to close)', context: 'global', tier: 3 },
   { keys: 'Ctrl+Alt+K', action: 'desktop:kill-all', description: 'Kill all processes', context: 'global', tier: 3 },

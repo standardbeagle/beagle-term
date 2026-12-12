@@ -52,6 +52,25 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
     internal RepoIdentityCache Repos { get; set; } = new();
 
     /// <summary>
+    /// Where a directory is, by the terminals' rule (<see cref="ProcessRpcHandler.PlaceOfCwd"/>): a PowerShell tab's
+    /// runspace location (<c>Set-Location</c>) named as a project · branch, else a folder. Rides on <c>sm.complete</c>
+    /// and every connect reply as <c>place</c>, so the tab's own row shows where it works. Null until wired.
+    /// </summary>
+    internal Func<string?, TerminalPlace>? PlaceOfCwd { get; set; }
+
+    /// <summary>The wire <c>place</c> for <paramref name="cwd"/>, or null when unwired or unreadable. Never throws.</summary>
+    private object? PlaceWire(string? cwd)
+    {
+        if (PlaceOfCwd is not { } placeOf) return null;
+        try { return TerminalPlaceFacts.Wire(placeOf(cwd)); }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"shell place read failed: {ex.GetType().Name}");
+            return null;
+        }
+    }
+
+    /// <summary>
     /// How long a batched row may wait for company (<see cref="ObjectRowBatch"/>'s <c>maxDelay</c>). Null: its
     /// <see cref="ObjectRowBatch.MaxDelay"/>. A test that counts frames sets <see cref="Timeout.InfiniteTimeSpan"/>, so
     /// the count is the size cap's and the ordering flushes', not how many 16 ms ticks the machine took to make the rows.
@@ -247,6 +266,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 cwd = existing.Cwd,
                 repo = RepoOf(existing, out var existingRepoSeq),
                 repoSeq = existingRepoSeq,
+                place = PlaceWire(existing.Cwd),
                 env = new { user = envInfo.User, hostname = envInfo.Hostname, home = envInfo.Home, platform = envInfo.Platform },
                 shell = envInfo.PsVersion,
                 reattached = true,
@@ -469,6 +489,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             cwd = sm.Cwd,
             repo = RepoOf(sm, out var repoSeq),
             repoSeq,
+            place = PlaceWire(sm.Cwd),
             env = new { user = info.User, hostname = info.Hostname, home = info.Home, platform = info.Platform },
             shell = info.PsVersion,
             warning,
@@ -958,6 +979,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             cwd = sm.Cwd,
             repo = RepoOf(sm, out var repoSeq),
             repoSeq,
+            place = PlaceWire(sm.Cwd),
             env = new { user = envInfo.User, hostname = envInfo.Hostname, home = envInfo.Home, platform = envInfo.Platform },
             shell = envInfo.PsVersion,
             reattached = true,
@@ -1009,6 +1031,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             var cwd = sm.Cwd;
             var repoSeq = sm.NextRepoSeq();
             var repo = ReadRepo(cwd, refreshRepo);
+            // Where that is as a project (the terminals' rule), read with it: the tab's row names it.
+            var place = PlaceWire(cwd);
             // Appended and SENT (started — the client's write queue is FIFO) under the record's
             // report lock, so no output the pipeline reports concurrently can follow them; awaited
             // outside it.
@@ -1041,6 +1065,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                         // sequence, so a client drops a delivery older than the one it holds.
                         repo,
                         repoSeq,
+                        // Additive: project {key, name, branch} else folder, as a terminal's listing row says it.
+                        place,
                         // Additive: an older client reads exitCode -1 as it always has.
                         cancelled,
                         abandoned

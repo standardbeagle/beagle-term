@@ -6,6 +6,7 @@ import { notificationStore } from '$lib/stores/notifications.svelte';
 import type { ConnectionKind, SessionManagerState, SessionManagerModel } from '$lib/types/session-models';
 import type { DesktopProcess } from '$lib/types/desktop';
 import type { RepoIdentity } from '$lib/types';
+import type { PlaceDelivery } from '$lib/types/session-models';
 import { learnConnectionKey, managerConnectionKey } from '$lib/utils/connection';
 import type { EndingProcess } from '$lib/stores/desktop-shared';
 import { recordDiagnostic } from '$lib/utils/client-diagnostics';
@@ -42,6 +43,8 @@ interface SmConnectedPayload {
   repo?: RepoIdentity;
   /** The session's command sequence `repo` rides on. */
   repoSeq?: number;
+  /** Where `cwd` is as a project · branch, else a folder (the daemon's rule); absent from an older daemon. */
+  place?: PlaceDelivery;
 }
 
 interface SmStateChangedPayload {
@@ -245,7 +248,8 @@ function createSessionManagerStore() {
         daemonInstanceId: payload.daemonInstanceId,
         ...(opts.profileId ? { profileId: opts.profileId } : {}),
         ...(payload.repo ? { repo: payload.repo } : {}),
-        ...(typeof payload.repoSeq === 'number' ? { repoSeq: payload.repoSeq } : {})
+        ...(typeof payload.repoSeq === 'number' ? { repoSeq: payload.repoSeq } : {}),
+        ...(payload.place ? { place: payload.place } : {})
       };
 
       clearConnecting(payload.correlationId, payload.sessionManagerId);

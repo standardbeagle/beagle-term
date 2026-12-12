@@ -114,3 +114,21 @@ jobs:
         run: |
           if command -v pwsh >/dev/null; then pwsh -NoProfile -File scripts/perf-budgets.ps1 -Annotate
           else echo "pwsh not on this runner; overruns are in test-results/perf-budgets.jsonl"; fi
+
+  # The one-line installers (scripts/install.sh, install-beaglectl.sh) against a fake curl, and the install
+  # links in the docs, offline. Seconds; no network, no build.
+  installers:
+    needs: changes
+    if: needs.changes.outputs.relevant == 'true'
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64", "buildhost3"]') }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: POSIX sh syntax
+        run: for s in scripts/install.sh scripts/install-beaglectl.sh; do if command -v dash >/dev/null; then dash -n "$s"; else sh -n "$s"; fi; done
+      - name: install.sh
+        run: bash scripts/tests/install.test.sh
+      - name: install-beaglectl.sh
+        run: bash scripts/tests/install-beaglectl.test.sh
+      - name: Install links in the docs
+        run: bash scripts/check-install-links.sh

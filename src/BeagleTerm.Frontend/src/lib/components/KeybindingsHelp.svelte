@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { PANEL_BINDINGS } from '$lib/utils/panel-keys';
   import { onMount } from 'svelte';
   import { keybindingsStore, type KeyBinding } from '$lib/stores/keybindings.svelte';
   import { prefixKey } from '$lib/stores/prefix-key.svelte';
@@ -28,6 +29,11 @@
     { title: 'Rail', badge: 'Ctrl+Shift+B to enter', bindings: keybindingsStore.getRailBindings() },
     { title: 'Dock', badge: 'Ctrl+Shift+F to enter', bindings: keybindingsStore.getDockBindings() },
     { title: 'Git panel', badge: 'when focused', bindings: keybindingsStore.getGitBindings() },
+    {
+      title: 'Questions and notices',
+      badge: 'Ctrl+Alt+Q to enter',
+      bindings: PANEL_BINDINGS.map((b) => ({ ...b, action: b.keys, context: 'global' as const }))
+    },
   ];
 
   // svelte-ignore state_referenced_locally

@@ -50,6 +50,13 @@ internal static class OscSignals
     internal sealed record UserVar(string Name, string Value) : Signal;
     /// <summary>An OSC 7501 report or feature-detection query, parsed to the spec (<see cref="ProgramStatusProtocol"/>).</summary>
     internal sealed record ProgramStatus(ProgramStatusProtocol.Parsed Parsed) : Signal;
+    /// <summary>
+    /// Where the shell says it is: <c>OSC 7;file://host/path</c> (bash/zsh/fish integrations) or ConEmu's
+    /// <c>OSC 9;9;"path"</c> (Windows Terminal's PowerShell prompt, oh-my-posh, starship). <paramref name="Host"/> is
+    /// the URL's host for OSC 7 (empty when none), null for OSC 9;9, which names none. The path is unchecked: the
+    /// reader decides whether it is a directory of this computer (<see cref="ProcessCwd.AcceptReport"/>).
+    /// </summary>
+    internal sealed record CwdReport(string Path, string? Host) : Signal;
     /// <summary><c>OSC 133;A</c>: a new shell prompt begins.</summary>
     internal sealed record PromptStart : Signal
     {
@@ -94,6 +101,9 @@ internal static class OscSignals
                 var bytes = Encoding.UTF8.GetByteCount(payload) + 4;
                 return ProgramStatusProtocol.Parse(rest, bytes) is { } parsed ? new ProgramStatus(parsed) : null;
             }
+
+            case "7":
+                return ParseOsc7(rest);
 
             case "133":
                 return rest == "A" || rest.StartsWith("A;", StringComparison.Ordinal) ? PromptStart.Instance : null;
@@ -239,6 +249,8 @@ internal static class OscSignals
             return new Progress(state, pct);
         }
 
+        if (rest.StartsWith("9;", StringComparison.Ordinal)) return ParseOsc99Cwd(rest[2..]);
+
         // Every other numbered 9;N[;...] is a ConEmu command, not text: 9;9;"path" is the working
         // directory a prompt reports (oh-my-posh, starship, Windows Terminal's shell integration),
         // sent on EVERY prompt, and was raised as a notification each time. 9;1..9;12 are ConEmu's
@@ -248,6 +260,40 @@ internal static class OscSignals
 
         var text = Clean(rest, MaxTextChars);
         return text.Length == 0 ? null : new Notify("", text);
+    }
+
+    /// <summary>The longest working directory a shell report is taken with (Windows' long-path limit).</summary>
+    internal const int MaxCwdChars = 32767;
+
+    /// <summary><c>OSC 7;file://host/path</c>: the path percent-decoded; a Windows drive path loses the URL's leading slash.</summary>
+    private static Signal? ParseOsc7(string rest)
+    {
+        if (!rest.StartsWith("file://", StringComparison.OrdinalIgnoreCase)) return null;
+        var afterScheme = rest[7..];
+        var slash = afterScheme.IndexOf('/');
+        if (slash < 0) return null;
+        var host = afterScheme[..slash];
+        string path;
+        try { path = Uri.UnescapeDataString(afterScheme[slash..]); }
+        catch (Exception) { return null; }
+        // file:///C:/Users/x — the drive is the path's first segment.
+        if (path.Length >= 3 && path[0] == '/' && char.IsAsciiLetter(path[1]) && path[2] == ':') path = path[1..];
+        return CwdOf(path, host);
+    }
+
+    /// <summary><c>OSC 9;9;"C:\path"</c> (quotes optional): ConEmu's working-directory report.</summary>
+    private static Signal? ParseOsc99Cwd(string arg)
+    {
+        var path = arg.Trim();
+        if (path.Length >= 2 && path[0] == '"' && path[^1] == '"') path = path[1..^1];
+        return CwdOf(path, null);
+    }
+
+    private static Signal? CwdOf(string path, string? host)
+    {
+        if (path.Length == 0 || path.Length > MaxCwdChars) return null;
+        foreach (var ch in path) if (char.IsControl(ch)) return null;
+        return new CwdReport(path, host);
     }
 
     /// <summary>
