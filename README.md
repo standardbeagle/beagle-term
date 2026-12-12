@@ -1,14 +1,21 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/icon/sb-lockup.svg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/icon/sb-lockup-light.svg">
+    <img alt="Standard Beagle" src="assets/icon/sb-lockup-light.svg" width="440">
+  </picture>
+</p>
+
 # BeagleTerm
 
 A Windows desktop terminal whose sessions live on a server process, not in the window. Close the window and your shells, running commands, and agent chats are still there when you open it again. The same applies to WSL and SSH hosts, where BeagleTerm deploys its own session server for you.
 
-![BeagleTerm icon](assets/icon/beagle-term.svg)
 
 ## What you get
 
 - **Persistent sessions.** A session server owns every terminal, agent chat, desktop layout, and command history. The window is a client that attaches and detaches. Closing a tab detaches it; the work keeps running and the tab returns from the Detached list.
 - **Remoting to WSL and SSH hosts.** `/wsl` and `/workspace user@host` open sessions served by a daemon on that machine. BeagleTerm uploads the daemon the first time and redeploys it when the app changes. Remote hosts must be Linux x64.
-- **Dropping files and folders onto a host.** Drop them on a directory listing or the terminal, or use `/upload` and `/sync up`. There is no mounted file share, and directories cannot be downloaded yet.
+- **Dropping files and folders onto a host.** Drop them on a directory listing or the terminal, or use `/upload` and `/sync up`; bring a whole folder back with `/sync down` or a listing's **Download**. There is no mounted file share.
 - **Automatic port forwarding for SSH workspaces.** The daemon notices a new listening TCP port, and the Ports drawer offers Forward, Always, Ignore, or Never.
 - **Live output.** Commands that return objects render as interactive tables, git panels, and progress cards instead of text.
 - **Cross-platform bash.** Each command line is tried as bash first (through PsBash) and falls back to PowerShell. `ls -la | Select-Object -First 5` keeps its rich table.

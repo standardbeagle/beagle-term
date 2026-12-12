@@ -190,12 +190,20 @@ describe('NodeRow identity', () => {
     expect(row().querySelector('[data-testid="meta-skeleton"]')).toBeNull();
   });
 
-  it('reserves nothing for a PowerShell tab: no listing describes it, so a slot would only be given back', async () => {
+  it('a PowerShell tab keeps the line until its session connects, whose reply carries the shell\'s place', async () => {
     const shell = { ...claude, name: 'PowerShell', type: 'powershell', command: undefined, startRepo: undefined, startCwd: undefined };
-    render({ process: shell, processType: 'powershell', node: { ...node, title: 'PowerShell', detail: 'pwsh', tile: false } });
+    const n = { ...node, title: 'PowerShell', detail: 'pwsh', tile: false };
+    render({ process: shell, processType: 'powershell', node: n });
+    await settle();
+    expect(row().querySelector('[data-testid="meta-skeleton"]')).not.toBeNull();
+    unmount(mounted!);
+    host!.remove();
+    // Connected: whatever the reply said is all that is coming; nothing is held for it.
+    render({ process: { ...shell, sessionId: 's1' }, processType: 'powershell', node: n });
     await settle();
     expect(row().querySelector('[data-testid="meta-skeleton"]')).toBeNull();
   });
+
 
   it('reserves nothing for a terminal started after the listings answered (no place is coming at load)', async () => {
     h.pending = false;

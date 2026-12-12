@@ -1,3 +1,4 @@
+using System.Text;
 using Tmds.Ssh;
 
 namespace BeagleTerm.Pty.Transport;
@@ -15,8 +16,13 @@ internal sealed class SshProcessStream : Stream
     private readonly Action? _onEndOfStream;
     private int _eofSignaled;
 
-    public SshProcessStream(RemoteProcess process, Action? onEndOfStream = null)
+    private readonly StringBuilder? _stderr;
+    private const int MaxCapturedStderr = 8 * 1024;
+
+    /// <param name="captureStderr">Keeps the first 8 KB of stderr here (for the log), instead of discarding it.</param>
+    public SshProcessStream(RemoteProcess process, Action? onEndOfStream = null, StringBuilder? captureStderr = null)
     {
+        _stderr = captureStderr;
         _process = process ?? throw new ArgumentNullException(nameof(process));
         // Invoked exactly once when stdout reaches EOF. At that point no read is in flight,
         // so the owner can safely call GetExitCodeAsync — which conflicts with concurrent
@@ -51,7 +57,9 @@ internal sealed class SshProcessStream : Stream
             if (!isStderr)
                 return bytesRead;
 
-            // Stderr data received — discard and retry for stdout
+            // Stderr data received — keep a bounded head if asked, then retry for stdout
+            if (_stderr is not null && _stderr.Length < MaxCapturedStderr)
+                _stderr.Append(Encoding.UTF8.GetString(_stderrSink, 0, Math.Min(bytesRead, MaxCapturedStderr - _stderr.Length)));
         }
     }
 

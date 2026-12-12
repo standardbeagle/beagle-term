@@ -87,7 +87,7 @@ Local dry run: `pwsh scripts/release-windows.ps1 -Version 0.0.1-test -PrivateKey
 
 ## Not done yet
 
-Delta packages (full ~190 MB each time), Authenticode signing (SmartScreen warns on first install), macOS/Linux self-update
-(they ship as archives), Apple Developer ID signing and notarization (Gatekeeper blocks a browser-downloaded archive until
-its quarantine is cleared), a macOS `.app` bundle,
+Delta packages (full ~190 MB each time), Authenticode signing and Apple Developer ID signing with notarization (both wired
+into the release workflow and waiting only for their secrets: [release/signing.md](release/signing.md)), macOS/Linux
+self-update (they ship as archives; re-running `install.sh` upgrades), a macOS `.app` bundle,
 and a persistent in-app channel/auto-download preference.

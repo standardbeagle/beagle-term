@@ -13,6 +13,8 @@ import { tryRequest } from './rpc';
 import { readUserVars, sameUserVars } from '$lib/terminal/user-vars';
 import { readBadges, sameBadges, type ActivityBadge } from '$lib/terminal/activity-badges';
 import { readProgramStatus, sameProgramStatus, type ProgramStatusRecord } from '$lib/terminal/program-status';
+import type { PlaceDelivery } from '$lib/types/session-models';
+import { terminalPlaces, type TerminalPlace } from './terminal-places.svelte';
 
 export type DaemonActivity = 'needs-input' | 'working' | 'idle' | 'unknown';
 
@@ -81,15 +83,7 @@ export interface TerminalNameFacts {
   commandLine?: string;
 }
 
-/**
- * Where a terminal works, as the daemon read it from where it IS (its foreground program's directory): the project and
- * the branch its checkout is on, else a short folder label. Kept for every terminal the daemon has described — a plain
- * shell the activity record forgets is still in a project.
- */
-export interface TerminalPlace {
-  project: { key: string; name: string; branch: string | null } | null;
-  folder: string | null;
-}
+export type { TerminalPlace } from './terminal-places.svelte';
 
 export interface ActivityOutcome {
   /** When the turn ended, epoch ms (daemon clock). */
@@ -238,31 +232,10 @@ function createProcessActivityStore() {
   /** Each terminal's name as its daemon resolved it; replaced only when it changes, so a read wakes on a rename. */
   const names = new SvelteMap<string, TerminalNameFacts>();
 
-  const places = new SvelteMap<string, TerminalPlace>();
-
-  /**
-   * A listing says project, branch and folder; a push says the project alone, and keeps a branch it did not mention.
-   * A listing row settles the place even when it names none (the wire omits nulls, so "in no project, no folder" is
-   * a row with neither key): a row waiting for its place must learn there is none, not wait on.
-   */
-  function notePlace(id: string, payload: ActivityPayload, listed = false) {
-    const listing = listed || 'folder' in payload;
-    const raw = payload.project;
-    const name = typeof raw?.name === 'string' ? raw.name.trim() : '';
-    const was = places.get(id);
-    if (!name && !listing) return;   // a push with no project says nothing new about where it is
-    const key = typeof raw?.key === 'string' ? raw.key : '';
-    const branch = raw && 'branch' in raw ? (typeof raw.branch === 'string' && raw.branch ? raw.branch : null)
-      : !listing && was?.project && was.project.key === key ? was.project.branch : null;
-    const folder = typeof payload.folder === 'string' && payload.folder ? payload.folder : listing ? null : was?.folder ?? null;
-    const next: TerminalPlace = { project: name ? { key, name, branch } : null, folder: name ? null : folder };
-    if (was && was.project?.key === next.project?.key && was.project?.name === next.project?.name
-      && was.project?.branch === next.project?.branch && was.folder === next.folder) return;
-    places.set(id, next);
-  }
-
   function noteName(id: string, payload: ActivityPayload, listed = false) {
-    notePlace(id, payload, listed);
+    // Where it is is kept apart from the activity record: a plain shell the record forgets is still in a project.
+    // A listing row settles it even when it names none (terminal-places `listed`).
+    terminalPlaces.note(id, payload as PlaceDelivery, listed);
     const name = typeof payload.name === 'string' ? payload.name.trim() : '';
     // An older daemon sends its spawn name as `name` with no source: that is not a resolved name.
     if (!name || typeof payload.nameSource !== 'string' || !payload.nameSource) return;
@@ -455,7 +428,7 @@ function createProcessActivityStore() {
     }
     forget(id);
     names.delete(id);
-    places.delete(id);
+    terminalPlaces.forget(id);
     if (!(id in byProcess)) dropCells(id);
     if (!(id in notifications)) return;
     const { [id]: _gone, ...rest } = notifications;
@@ -484,9 +457,17 @@ function createProcessActivityStore() {
     nameOf(processId: string | undefined | null): TerminalNameFacts | undefined {
       return processId ? names.get(processId) : undefined;
     },
+    /**
+     * A PowerShell tab's place, from its session's `sm:complete` / connect reply (`place`), under the tab's process id —
+     * the id its row reads by. A shell is no daemon process, so no activity push or listing ever names it. Absent
+     * (an older daemon) leaves what is held.
+     */
+    notePlaceOf(processId: string | undefined | null, place: PlaceDelivery | null | undefined): void {
+      terminalPlaces.noteShell(processId, place);
+    },
     /** Where the daemon says this terminal works (project · branch, else a folder), or undefined. Reactive. */
     placeOf(processId: string | undefined | null): TerminalPlace | undefined {
-      return processId ? places.get(processId) : undefined;
+      return terminalPlaces.of(processId);
     },
     /** A listing that may name terminals' places is still to come (one in flight, or none answered yet). Reactive. */
     placesPending(): boolean {
@@ -538,7 +519,7 @@ function createProcessActivityStore() {
       statusCells.clear();
       telemetryCells.clear();
       names.clear();
-      places.clear();
+      terminalPlaces.clear();
       touched.clear();
       seeding.clear();
       listingsInFlight = 0;

@@ -12,12 +12,19 @@ name: Release
 #   beaglectl beaglectl-{linux,darwin}-{amd64,arm64}, beaglectl-windows-amd64.exe, install-beaglectl.sh,
 #             and the app's one-line installers install.sh (Linux, macOS) and install.ps1 (Windows)
 #
-# The build jobs hold no secrets. Only the `windows` job does, and it is the one that publishes: it
-# waits for every other build, so a release is all of these assets or none of them.
+# The build jobs hold no secrets, except the macOS job on a tag (the Apple signing secrets, through the
+# `release` environment). The `windows` job holds the rest and is the one that publishes: it waits for every
+# other build, so a release is all of these assets or none of them.
+#
+# Code signing (docs/release/signing.md) switches on by adding secrets, nothing else: Azure Trusted Signing
+# (AZURE_*) signs every Windows executable and the Setup.exe; an Apple Developer ID (APPLE_*) signs and
+# notarizes the macOS archives. Without them the release builds unsigned and every job says so in a warning.
 #
 # Secrets (environment `release`, which requires a reviewer's approval before the job starts):
 #   BEAGLE_UPDATE_SIGNING_KEY  PKCS#8 base64 from scripts/new-update-key.ps1 (private key)
 #   RELEASES_REPO_TOKEN        fine-grained PAT, contents:write on standardbeagle/beagle-term-releases
+#   optional: AZURE_* and APPLE_* (signing), WINGET_TOKEN, SCOOP_BUCKET_TOKEN, HOMEBREW_TAP_TOKEN
+#   (docs/release/signing.md, docs/release/package-managers.md)
 #
 # Dry run: Actions > Release > Run workflow (or `gh workflow run release.yml --ref <branch>`). A
 # dispatch builds and verifies every Linux, macOS and beaglectl asset, then installs them on clean
@@ -159,7 +166,16 @@ jobs:
           - rid: osx-x64
             os: macos-15-intel
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    # A tag signs and notarizes with the Apple secrets of the `release` environment (which waits for a
+    # reviewer); a dry run enters no environment, holds no secrets and builds an ad-hoc signed archive.
+    environment: ${{ needs.version.outputs.publish == 'true' && 'release' || '' }}
+    timeout-minutes: 90
+    env:
+      APPLE_CERT_P12: ${{ secrets.APPLE_CERT_P12 }}
+      APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
@@ -239,6 +255,13 @@ jobs:
       RELEASES_REPO: standardbeagle/beagle-term-releases
       BEAGLE_UPDATE_SIGNING_KEY: ${{ secrets.BEAGLE_UPDATE_SIGNING_KEY }}
       GH_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
+      # Authenticode through Azure Trusted Signing (scripts/azure-signing.ps1); all unset = an unsigned build that says so.
+      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+      AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+      AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+      AZURE_SIGNING_PROFILE: ${{ secrets.AZURE_SIGNING_PROFILE }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -288,6 +311,16 @@ jobs:
         with:
           name: release-unix
           path: releases
+
+      # The standalone Windows beaglectl was built on Linux; sign it here, before the checksums.
+      - name: Sign beaglectl-windows-amd64.exe
+        shell: pwsh
+        run: |
+          $signing = & scripts/azure-signing.ps1
+          if (-not $signing) { '::warning title=Windows signing::beaglectl-windows-amd64.exe is unsigned (no Azure Trusted Signing secrets)'; exit 0 }
+          & $signing.Sign 'releases/beaglectl-windows-amd64.exe'
+          $sig = Get-AuthenticodeSignature releases/beaglectl-windows-amd64.exe
+          if ($sig.Status -ne 'Valid') { throw "beaglectl-windows-amd64.exe signature: $($sig.Status)" }
 
       - name: SHA256SUMS over every asset
         shell: pwsh

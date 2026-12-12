@@ -48,9 +48,9 @@
   import { settleHeight } from '$lib/actions/settle-height';
 
   /**
-   * How long a live terminal's row keeps a line for the place the daemon has not named yet, while a host's listing
-   * is still to come (processActivity.placesPending). The listing comes with the host's connect; past this, a row it
-   * never named gives the line back (animated). A terminal started after the listings reserves nothing.
+   * How long a row keeps a line for the place the daemon has not named yet, while that place is still on its way (a
+   * host's listing for a PTY, the session's connect for a PowerShell tab). Past this, a row nothing named gives the
+   * line back (animated).
    */
   const PLACE_WAIT_MS = 5000;
 
@@ -218,14 +218,18 @@
   const where = $derived(notRunning && process ? processCwdDisplay(process, chat) : null);
 
   const awaitsPlace = $derived.by(() => {
-    if (!placeGrace || notRunning || whoLine || !processActivity.placesPending()) return false;
-    // A PTY the daemon lists (an inline terminal, a terminal tile) — never a PowerShell tab, which no listing
-    // describes, so its slot would only ever be given back.
-    if (node.kind === 'terminal') { if (!node.pty) return false; }
-    else if (node.kind === 'process') { if (!node.tile) return false; }
-    else return false;
+    if (!placeGrace || notRunning || whoLine) return false;
+    // Only where a place is still on its way: a PTY the daemon lists (an inline terminal, a terminal tile) while a
+    // host's listing is still to come; a PowerShell tab until its session connects, whose reply carries the shell's
+    // place (terminal-places noteShell). Nothing for a terminal started after either: no place is coming then.
+    if (node.kind === 'terminal') { if (!node.pty || !processActivity.placesPending()) return false; }
+    else if (node.kind === 'process') {
+      if (node.tile) { if (!processActivity.placesPending()) return false; }
+      else if (processType !== 'powershell' || !process || process.sessionId) return false;
+    } else return false;
     return !!node.activityId && processActivity.placeOf(node.activityId) === undefined;
   });
+
 
   const phrases = $derived.by<MetaPhrase[]>(() => {
     const out: MetaPhrase[] = [];

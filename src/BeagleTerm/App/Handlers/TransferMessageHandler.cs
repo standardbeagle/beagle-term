@@ -24,6 +24,29 @@ internal sealed class TransferMessageHandler : IMessageHandler
     private readonly SessionContextManager _sessionContextManager;
     private readonly Func<string?, ISessionContext> _contextResolver;
     private readonly ConcurrentDictionary<string, CancellationTokenSource> _activeTransfers = new();
+    private readonly Func<string> _downloadsDir;
+
+    /// <summary>
+    /// Folders this handler itself downloaded, by transfer id — the only folders
+    /// <c>transfer:openFolder</c> will open. The frontend names a transfer, never a path, so it can
+    /// never make this process launch Explorer on a location of its choosing. Bounded: the oldest go first.
+    /// </summary>
+    private readonly ConcurrentDictionary<string, string> _downloadedFolders = new();
+    private readonly ConcurrentQueue<string> _downloadedOrder = new();
+    internal const int MaxRememberedFolders = 64;
+
+    /// <summary>The bounds a folder download is held to (tests narrow them).</summary>
+    internal Pty.Transport.TreeDownloadLimits TreeLimits { get; init; } = Pty.Transport.TreeDownloadLimits.Default;
+
+    /// <summary>Free space on the download disk; null asks the disk (tests pretend it is full).</summary>
+    internal Func<long>? FreeSpaceProbe { get; init; }
+
+    /// <summary>Opens a folder in the system file manager (tests record instead).</summary>
+    internal Action<string> OpenFolder { get; init; } = OpenInFileManager;
+
+    /// <summary>The user's Downloads folder: where a downloaded folder lands unless the request names another.</summary>
+    private static string UserDownloadsDir() => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
 
     public TransferMessageHandler(
         MessageSender sender,
@@ -32,6 +55,7 @@ internal sealed class TransferMessageHandler : IMessageHandler
         _sender = sender;
         _sessionContextManager = sessionContextManager;
         _contextResolver = GetContext;
+        _downloadsDir = UserDownloadsDir;
     }
 
     /// <summary>
@@ -39,11 +63,13 @@ internal sealed class TransferMessageHandler : IMessageHandler
     /// </summary>
     internal TransferMessageHandler(
         MessageSender sender,
-        Func<string?, ISessionContext> contextResolver)
+        Func<string?, ISessionContext> contextResolver,
+        string? downloadsDir = null)
     {
         _sender = sender;
         _sessionContextManager = null!;
         _contextResolver = contextResolver;
+        _downloadsDir = downloadsDir is null ? UserDownloadsDir : () => downloadsDir;
     }
 
     public void Register(Action<string, Func<JsonElement, Task>> register)
@@ -51,6 +77,8 @@ internal sealed class TransferMessageHandler : IMessageHandler
         register("transfer:download", HandleDownload);
         register("transfer:upload", HandleUpload);
         register("transfer:uploadTree", HandleUploadTree);
+        register("transfer:downloadTree", HandleDownloadTree);
+        register("transfer:openFolder", p => { HandleOpenFolder(p); return Task.CompletedTask; });
         register("transfer:cancel", p => { HandleCancel(p); return Task.CompletedTask; });
     }
 
@@ -203,6 +231,211 @@ internal sealed class TransferMessageHandler : IMessageHandler
             cts.Dispose();
         }
     }
+
+    /// <summary>
+    /// Downloads a whole folder from the session's host into <c>Downloads\&lt;name&gt;</c> (or the
+    /// folder the request names), recursively by definition.
+    ///
+    /// <para>
+    /// The mirror of <see cref="HandleUploadTree"/>: the bytes move by whatever the session's
+    /// transport does best — <see cref="Pty.Transport.ITreeDownloader"/> — through
+    /// <see cref="ISessionContext"/>, so nothing here knows which transport it is. What IS decided
+    /// here is the same for all of them (<see cref="Pty.Transport.TreeDownloadStaging"/>): the tree
+    /// lands in a hidden staging folder beside the destination and is renamed to the first free
+    /// name (<c>name</c>, <c>name (2)</c>…) only once all of it arrived. A failed or cancelled
+    /// download deletes the staging folder; an existing folder is never merged into or overwritten.
+    /// </para>
+    /// <para>
+    /// Cancellation: <c>transfer:cancel</c> (the tray's Cancel) and <c>rpc:cancel</c> (an aborted
+    /// request) both reach the transfer's token.
+    /// </para>
+    /// </summary>
+    private async Task HandleDownloadTree(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var path = payload.TryGetProperty("path", out var pathEl) ? pathEl.GetString() : null;
+        var localDir = payload.TryGetProperty("localDir", out var ldEl) ? ldEl.GetString() : null;
+        var sessionKey = ids.RoutingSessionId;
+        var transferId = Guid.NewGuid().ToString("N");
+
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            SendError(transferId, ids, "path is required", null, "download");
+            return;
+        }
+        var trimmed = TrimRemoteSeparators(path);
+        var name = GetRemoteFileName(trimmed);
+        if (name == "~") name = "home"; // `~` itself: the local folder needs a real name
+        var retry = RetryDescriptor("transfer:downloadTree", new Dictionary<string, object?>
+        {
+            ["path"] = path, ["localDir"] = localDir, ["sessionManagerId"] = sessionKey
+        });
+        if (PathContainsTraversal(path) || (localDir is not null && PathContainsTraversal(localDir)))
+        {
+            SendError(transferId, ids, "path contains invalid traversal sequence", name, "download");
+            return;
+        }
+        if (!IsRootedRemotePath(path))
+        {
+            SendError(transferId, ids, "path must be absolute", name, "download");
+            return;
+        }
+        if (name.Length == 0 || (name.Length == 2 && name[1] == ':'))
+        {
+            SendError(transferId, ids, ErrorSanitizer.ForClient(
+                new Pty.Transport.TreeDownloadException(Pty.Transport.TreeDownloadFailure.FileSystemRoot)),
+                name.Length == 0 ? null : name, "download");
+            return;
+        }
+
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(GuiRequestCancellation.Token);
+        _activeTransfers[transferId] = cts;
+        try
+        {
+            var context = _contextResolver(sessionKey);
+            // Dictionary: `fileName`/`filename` differ only by case (see HandleUploadTree).
+            _sender.ReplyAs("transfer:started", ids, new Dictionary<string, object?>
+            {
+                ["transferId"] = transferId, ["operation"] = "download", ["direction"] = "download",
+                ["fileName"] = name, ["filename"] = name, ["totalBytes"] = null, ["files"] = null,
+                ["folder"] = true, ["host"] = context.Host, ["retry"] = retry
+            });
+
+            var sw = Stopwatch.StartNew();
+            var parent = string.IsNullOrWhiteSpace(localDir) ? _downloadsDir() : localDir;
+            using var staging = Pty.Transport.TreeDownloadStaging.Begin(parent, name);
+            var target = new Pty.Transport.TreeDownloadTarget(staging.StagingDir, TreeLimits, FreeSpaceProbe);
+
+            // Synchronous and throttled: Progress<T> posts to the pool, so a late tick could land
+            // after transfer:complete; and a tree of small files would otherwise send one per file.
+            long lastSentAt = -1;
+            var progress = new SyncProgress<Pty.Transport.TreeDownloadProgress>(p =>
+            {
+                var now = sw.ElapsedMilliseconds;
+                if (lastSentAt >= 0 && now - lastSentAt < 100) return;
+                lastSentAt = now;
+                _sender.Send("transfer:progress", new Dictionary<string, object?>
+                {
+                    ["transferId"] = transferId, ["bytesTransferred"] = p.BytesTransferred,
+                    ["totalBytes"] = p.TotalBytes, ["files"] = p.FilesTransferred,
+                    ["fileName"] = name, ["filename"] = name, ["currentItem"] = p.CurrentItem
+                });
+            });
+
+            var result = await context.DownloadTreeAsync(path, target, progress, cts.Token);
+            // A cancel that lands after the last byte still wins: nothing is placed.
+            cts.Token.ThrowIfCancellationRequested();
+            var finalPath = staging.Commit();
+            sw.Stop();
+            RememberFolder(transferId, finalPath);
+
+            var links = result.Skipped.Where(s => s.Reason == "symlink").Select(s => s.Path).ToList();
+            if (result.Skipped.Count > 0)
+            {
+                DiagnosticLog.Log($"[TransferMessageHandler] HandleDownloadTree '{name}': {result.Skipped.Count} " +
+                    "entries not written: " + string.Join(", ", result.Skipped.Take(10).Select(s => $"{s.Path} ({s.Reason})")));
+            }
+            _sender.Send("transfer:complete", new Dictionary<string, object?>
+            {
+                ["transferId"] = transferId, ["filesTransferred"] = result.FilesTransferred,
+                ["totalSize"] = result.TotalBytes, ["bytesTransferred"] = result.TotalBytes,
+                ["duration"] = sw.ElapsedMilliseconds, ["localPath"] = finalPath, ["folder"] = true,
+                ["method"] = result.Method, ["linksPreserved"] = result.LinksPreserved,
+                // Entries that were not written, and why (symlinks on SSH, unrepresentable names,
+                // devices): the download succeeded without them, so they ride the summary, not an error.
+                ["skippedLinks"] = links.Count, ["skippedLinkPaths"] = links.Take(100).ToList(),
+                ["skippedCount"] = result.Skipped.Count,
+                ["skipped"] = result.Skipped.Take(100).Select(s => new Dictionary<string, object?>
+                    { ["path"] = s.Path, ["reason"] = s.Reason }).ToList(),
+                ["correlationId"] = ids.CorrelationId
+            });
+        }
+        catch (OperationCanceledException)
+        {
+            SendError(transferId, ids, "Transfer cancelled", name, "download", retry);
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[TransferMessageHandler] HandleDownloadTree failed: {ex}");
+            SendError(transferId, ids, ErrorSanitizer.ForClient(ex), name, "download", retry);
+        }
+        finally
+        {
+            _activeTransfers.TryRemove(transferId, out _);
+        }
+    }
+
+    /// <summary>
+    /// Opens a folder this handler downloaded (by transfer id) in the system file manager. A transfer
+    /// it does not know, or a folder since removed, is refused — never a path from the frontend.
+    /// </summary>
+    private void HandleOpenFolder(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var transferId = payload.TryGetProperty("transferId", out var tidEl) ? tidEl.GetString() : null;
+        if (string.IsNullOrEmpty(transferId) || !_downloadedFolders.TryGetValue(transferId, out var folder))
+        {
+            _sender.ReplyError("transfer:openFolder", ids, "That download is not known here");
+            return;
+        }
+        if (!Directory.Exists(folder))
+        {
+            _sender.ReplyError("transfer:openFolder", ids, "The downloaded folder is no longer there");
+            return;
+        }
+        try
+        {
+            OpenFolder(folder);
+            _sender.Reply("transfer:openFolder", ids, new Dictionary<string, object?> { ["transferId"] = transferId });
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[TransferMessageHandler] open folder failed: {ex}");
+            _sender.ReplyError("transfer:openFolder", ids, "The folder could not be opened");
+        }
+    }
+
+    private void RememberFolder(string transferId, string folder)
+    {
+        _downloadedFolders[transferId] = folder;
+        _downloadedOrder.Enqueue(transferId);
+        while (_downloadedOrder.Count > MaxRememberedFolders && _downloadedOrder.TryDequeue(out var old))
+            _downloadedFolders.TryRemove(old, out _);
+    }
+
+    private static void OpenInFileManager(string folder)
+    {
+        var psi = new ProcessStartInfo { UseShellExecute = false };
+        if (OperatingSystem.IsWindows()) psi.FileName = "explorer.exe";
+        else if (OperatingSystem.IsMacOS()) psi.FileName = "open";
+        else psi.FileName = "xdg-open";
+        psi.ArgumentList.Add(folder);
+        Process.Start(psi)?.Dispose();
+    }
+
+    /// <summary>An <see cref="IProgress{T}"/> that reports on the caller's thread, in order.</summary>
+    private sealed class SyncProgress<T>(Action<T> report) : IProgress<T>
+    {
+        public void Report(T value) => report(value);
+    }
+
+    /// <summary>A path's trailing separators removed, keeping a bare root (<c>/</c>, <c>C:\</c>) as it is.</summary>
+    internal static string TrimRemoteSeparators(string path)
+    {
+        var end = path.Length;
+        while (end > 1 && (path[end - 1] == '/' || path[end - 1] == '\\') && !(end == 3 && path[1] == ':')) end--;
+        return path[..end];
+    }
+
+    /// <summary>
+    /// Absolute on the host: <c>/…</c> and <c>~</c>/<c>~/…</c> on a Unix host, <c>C:\…</c> or a UNC
+    /// path for a local Windows session. A relative path is resolved against the session's working
+    /// directory by the frontend, which knows it; resolved here it would follow the daemon's cwd.
+    /// </summary>
+    internal static bool IsRootedRemotePath(string path)
+        => path.StartsWith('/') || path == "~" || path.StartsWith("~/", StringComparison.Ordinal)
+           || path.StartsWith(@"\\", StringComparison.Ordinal)
+           || (path.Length >= 3 && char.IsAsciiLetter(path[0]) && path[1] == ':' && path[2] is '\\' or '/');
 
     private async Task HandleDownload(JsonElement payload)
     {

@@ -109,6 +109,26 @@ if [ "$goos" = linux ]; then
 else
     [ -x "$HOME/Applications/BeagleTerm.app/Contents/MacOS/BeagleTerm" ] || fail "install.sh wrote no ~/Applications/BeagleTerm.app"
     if xattr -p com.apple.quarantine "$APP/BeagleTerm" >/dev/null 2>&1; then fail "quarantine still set after install.sh"; fi
+    # A Developer ID build (docs/release/signing.md) must be signed through and through, and accepted by
+    # Gatekeeper; an ad-hoc one (no secrets) is recorded as such and not judged.
+    if codesign -dv "$APP/BeagleTerm" 2>&1 | grep -q 'Authority=Developer ID Application'; then
+        step "1c. Developer ID signature and notarization"
+        bad=0
+        while IFS= read -r -d '' f; do
+            if file -b "$f" | grep -q 'Mach-O'; then
+                codesign --verify --deep --strict "$f" 2>/dev/null || { echo "  not validly signed: ${f#"$APP"/}"; bad=1; }
+                codesign -dv "$f" 2>&1 | grep -q 'Authority=Developer ID Application' || { echo "  not Developer ID signed: ${f#"$APP"/}"; bad=1; }
+            fi
+        done < <(find "$APP" -type f -print0)
+        [ "$bad" = 0 ] || fail "a signed build has unsigned or invalid Mach-O files"
+        spctl --assess --type execute -vv "$APP/BeagleTerm" 2>&1 | tee "$OUT/spctl.txt"
+        grep -q 'source=Notarized Developer ID' "$OUT/spctl.txt" || fail "Gatekeeper does not see BeagleTerm as notarized"
+        # stapler works on bundles, disk images and installer packages only; the archive is a directory of
+        # binaries, so its ticket is checked online by spctl above instead.
+        echo "Developer ID signed and notarized"
+    else
+        echo "macOS signature: ad-hoc (an unsigned build; see docs/release/signing.md)"
+    fi
 fi
 if [ -f "$APP/libcoreclr.so" ] || [ -f "$APP/libcoreclr.dylib" ]; then
     echo "self-contained archive: no .NET needed"
