@@ -10,7 +10,8 @@ public sealed record UpdateState(
     long SizeBytes = 0,
     int Progress = 0,
     string? Error = null,
-    DateTimeOffset? LastCheckedAt = null);
+    DateTimeOffset? LastCheckedAt = null,
+    string? ManualUpgradeCommand = null);
 
 /// <summary>
 /// Owns the update lifecycle: check on a schedule, download on request, apply on request. The
@@ -42,7 +43,8 @@ internal sealed class UpdateService : IDisposable
         _engine = engine;
         _stopDaemon = stopDaemon;
         _time = time ?? TimeProvider.System;
-        _state = new UpdateState(enabled && engine.IsInstalled ? UpdatePhase.Idle : UpdatePhase.Disabled, engine.CurrentVersion);
+        _state = new UpdateState(enabled && engine.IsInstalled ? UpdatePhase.Idle : UpdatePhase.Disabled, engine.CurrentVersion,
+            ManualUpgradeCommand: engine.ManualUpgradeCommand);
     }
 
     public UpdateState State => _state;
@@ -91,7 +93,7 @@ internal sealed class UpdateService : IDisposable
     public async Task DownloadAsync()
     {
         var offer = _offer;
-        if (offer is null || _state.Phase != UpdatePhase.Available) return;
+        if (offer is null || _state.Phase != UpdatePhase.Available || _engine.ManualUpgradeCommand is not null) return;
         if (!await _gate.WaitAsync(0).ConfigureAwait(false)) return;
         try
         {

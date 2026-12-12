@@ -90,7 +90,7 @@ test('PTY detached output replays into scrollback after a page reload', async ({
     // Open a server-side PTY (it outlives the page). No skip-on-failure: if the terminal does
     // not appear that is a FAILURE, not an environment quirk. A local pwsh PTY is available
     // wherever this app runs at all.
-    await textarea(page).fill('/x pwsh');
+    await textarea(page).fill('/x pwsh -NoProfile');
     await textarea(page).press('Enter');
     await expect(
       xtermContainer(page),

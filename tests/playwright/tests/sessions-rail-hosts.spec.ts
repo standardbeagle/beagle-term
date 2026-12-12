@@ -63,6 +63,10 @@ test('a terminal started in a repository on this computer shows its project, and
     await expandAll(page);
     const row = desktopSidebar(page).locator('[role="treeitem"][aria-level="2"]').filter({ hasText: project });
     await expect(row.first(), 'the Sessions rail never showed the terminal\'s project').toBeVisible({ timeout: 60_000 });
+    // Both rows: the tab's own PowerShell (its runspace location, from sm:complete's place) and the silent `/x pwsh`
+    // it started (announced by the daemon for its place, though it never prints).
+    await expect.poll(() => row.count(), { message: 'the tab and its terminal should both show the project', timeout: 60_000 })
+      .toBeGreaterThanOrEqual(2);
     await expect(row.first().locator('.connection-badge')).toHaveCount(0);
     const system = await page.evaluate(async () => {
       const m = (await import('/src/lib/stores/host-identity.svelte.ts' as string)) as { computerNameOf(k: string): string | undefined };

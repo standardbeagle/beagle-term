@@ -79,4 +79,29 @@ public class LocalSessionBridgeStartInfoTests
         // directory, which on Windows is its server image rather than the window's install (ServerImage).
         Assert.Equal(Path.GetDirectoryName(Path.GetFullPath("/opt/beagle/BeagleTerm.SessionServer")), psi.Environment["PSHOME"]);
     }
+
+    /// <summary>
+    /// A self-contained Linux/macOS package (the release archives) carries the runtime, and the machine may
+    /// have no <c>dotnet</c>: the daemon must then be started through its apphost. The test host runs on the
+    /// shared framework, so its own directory is not a self-contained app, while the framework's directory is
+    /// exactly where a self-contained app's core library would be.
+    /// </summary>
+    [Fact]
+    public void IsSelfContained_IsTrueOnlyWhereTheCoreLibraryWasLoadedFrom()
+    {
+        var coreDir = Path.GetDirectoryName(typeof(object).Assembly.Location)!;
+
+        Assert.True(LocalSessionBridge.IsSelfContained(coreDir));
+        Assert.True(LocalSessionBridge.IsSelfContained(coreDir + Path.DirectorySeparatorChar));
+        Assert.False(LocalSessionBridge.IsSelfContained(AppContext.BaseDirectory));
+    }
+
+    [Fact]
+    public void BuildServerStartInfo_RunsAnApphostDirectly_WithoutDotnet()
+    {
+        var psi = LocalSessionBridge.BuildServerStartInfo("/opt/beagle/BeagleTerm.SessionServer");
+
+        Assert.Equal("/opt/beagle/BeagleTerm.SessionServer", psi.FileName);
+        Assert.Equal("--local", psi.ArgumentList[0]);
+    }
 }

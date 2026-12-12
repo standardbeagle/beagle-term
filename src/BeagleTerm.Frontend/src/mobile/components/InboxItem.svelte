@@ -24,6 +24,7 @@
   import { ago, dismissible, postHeadline, type InboxRow } from '../inbox-model';
   import type { MobileInboxStore } from '../mobile-inbox.svelte';
   import { swipeToDismiss } from '../swipe-dismiss';
+  import { swipePanel, type SwipeDirection } from '$lib/utils/swipe-gesture';
   import { quickAnswersFromLines } from '../screen-model';
   import { quickReplies } from '../quick-replies.svelte';
   import { cardAccessibleName, cardIdentity, chosenName, type CardIdentity } from '$lib/utils/card-identity';
@@ -39,9 +40,19 @@
     row: InboxRow;
     /** A tapped notification points here: brought into view and marked. */
     focused?: boolean;
+    /** The current panel of the Needs you round (needs-round.svelte.ts). */
+    current?: boolean;
+    /** It was skipped this round: still waiting, after the others. */
+    skipped?: boolean;
+    /** Skip: the round's next row, this one to the back. Given in Needs you only. */
+    onskip?: () => void;
+    /** A swipe on a Needs you panel: left / right page, up skips a question or dismisses a notice. */
+    onswipe?: (direction: SwipeDirection) => void;
+    /** Focus went into the row: it becomes the current panel. */
+    onfocusin?: () => void;
   }
 
-  let { store, row, focused = false }: Props = $props();
+  let { store, row, focused = false, current = false, skipped = false, onskip, onswipe, onfocusin }: Props = $props();
 
   let article = $state<HTMLElement | null>(null);
   $effect(() => {
@@ -182,6 +193,11 @@
   bind:this={article}
   class="item"
   data-focused={focused || undefined}
+  data-current={current || undefined}
+  data-skipped={skipped || undefined}
+  aria-current={current ? 'true' : undefined}
+  onfocusin={onfocusin}
+  onpointerdown={onfocusin}
   data-testid="mobile-row"
   data-row-key={row.key}
   data-kind={row.kind}
@@ -190,7 +206,8 @@
   data-dismissible={canDismiss || undefined}
   aria-busy={busy}
   aria-label={cardAccessibleName(identity, stateWord, tell)}
-  use:swipeToDismiss={{ enabled: canDismiss && !busy, onDismiss: () => store.swipeClear(row) }}
+  use:swipeToDismiss={{ enabled: !onswipe && canDismiss && !busy, onDismiss: () => store.swipeClear(row) }}
+  use:swipePanel={{ enabled: !!onswipe && !busy, onSwipe: (d) => onswipe?.(d) }}
 >
   {#if canDismiss}
     <button type="button" class="dismiss" disabled={busy} onclick={dismiss} aria-label={dismissLabel} title={dismissLabel}
@@ -200,7 +217,7 @@
 
   {#if consent}
     <div class="meta-id"><CardHeader {identity} disambiguator={tell} trailing={when} /></div>
-    <h3 class="headline">{consent.title ?? 'Allow another client to use this terminal?'}</h3>
+    <h3 class="headline" data-swipe-handle={onswipe ? '' : undefined}>{consent.title ?? 'Allow another client to use this terminal?'}</h3>
     {#if consent.markdown}
       <RichBody class="body" markdown={consent.markdown} maxDiagrams={0} />
     {/if}
@@ -217,7 +234,7 @@
     {/if}
   {:else if post}
     <div class="meta-id"><CardHeader {identity} disambiguator={tell} trailing={when} /></div>
-    <h3 class="headline">{postHeadline(post)}</h3>
+    <h3 class="headline" data-swipe-handle={onswipe ? '' : undefined}>{postHeadline(post)}</h3>
 
     {#if row.section === 'needs'}
       {#if markdown && markdown.trim() !== postHeadline(post)}
@@ -255,7 +272,7 @@
 
       {#if (question && question.options.length && !actions.length) || canWrite}
         <div class="actions">
-          <button type="button" class="act" data-style="primary" disabled={busy || (!picked.length && !text.trim())}
+          <button type="button" class="act" data-style="primary" data-testid="mobile-send" disabled={busy || (!picked.length && !text.trim())}
             onclick={() => void send(post)}>Send</button>
         </div>
       {/if}
@@ -265,7 +282,7 @@
           {#each noticeActs as a (a.id)}
             <button type="button" class="act" disabled={busy} onclick={() => void store.press(post, a.id)}>{a.label}</button>
           {/each}
-          <button type="button" class="act" data-style="primary" disabled={busy} onclick={() => void store.markRead(post)}>Got it</button>
+          <button type="button" class="act" data-style="primary" data-testid="mobile-got-it" disabled={busy} onclick={() => void store.markRead(post)}>Got it</button>
         </div>
       {/if}
 
@@ -277,7 +294,7 @@
     {/if}
   {:else if activity}
     <div class="meta-id"><CardHeader {identity} disambiguator={tell} trailing={when} /></div>
-    <h3 class="headline">{terminalWord}</h3>
+    <h3 class="headline" data-swipe-handle={onswipe ? '' : undefined}>{terminalWord}</h3>
     {#if task}<p class="task" data-testid="mobile-card-task">{task}</p>{/if}
     {#if row.kind === 'outcome' && activity.outcome?.said}
       <p class="said">{activity.outcome.said}</p>
@@ -305,12 +322,61 @@
     </div>
   {/if}
 
+  {#if onskip}
+    <div class="round">
+      {#if skipped}<span class="again">Skipped earlier</span>{/if}
+      <button type="button" class="skip" data-testid="mobile-skip" disabled={busy} onclick={onskip} aria-keyshortcuts="S"
+        title="Skip: answer it after the others. Nothing is sent; it stays waiting.">Skip</button>
+    </div>
+  {/if}
+
   {#if status?.error}
     <p class="error" role="alert">{status.error}</p>
   {/if}
 </article>
 
 <style>
+  .item[data-current] {
+    border-color: var(--accent, var(--intent-info));
+  }
+
+  /* A panel's title is its grip: a drag that starts there is the swipe's in every direction (up skips or
+     dismisses), so the page cannot take it as a scroll. Anywhere else on the card a vertical drag scrolls. */
+  .item :global([data-swipe-handle]) {
+    touch-action: none;
+  }
+
+  .item :global(button:focus-visible),
+  .item :global(textarea:focus-visible) {
+    outline: 2px solid var(--accent, var(--intent-info));
+    outline-offset: 2px;
+  }
+
+  .round {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    justify-content: flex-end;
+  }
+
+  .again {
+    color: var(--text-muted);
+    font-size: 13px;
+  }
+
+  /* Secondary: a quiet text button, never the answer's fill. */
+  .skip {
+    min-height: 44px;
+    padding: 0 14px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: transparent;
+    color: var(--text-primary);
+    font: inherit;
+    font-size: 15px;
+    touch-action: manipulation;
+  }
+
   .item[data-focused] {
     border-color: var(--accent, var(--intent-info));
     box-shadow: 0 0 0 2px var(--accent, var(--intent-info));
