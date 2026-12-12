@@ -19,7 +19,7 @@ import { randomUUID } from 'node:crypto';
 import { expect } from '@playwright/test';
 import type { Page, WebSocketRoute } from '@playwright/test';
 import { test } from '../fixtures/shared';
-import { closeDockedProcesses, desktopSidebar, resetAppState, runCommand, waitForSession } from '../fixtures';
+import { addDesktop, closeDockedProcesses, desktopSidebar, resetAppState, runCommand, waitForSession } from '../fixtures';
 import { e2eTmpdir } from '../fixtures/temp';
 
 const SHELLS = 3;
@@ -60,8 +60,12 @@ test('rail rows do not move while their place, project and activity load', async
 
   const context = await browser.newContext({ reducedMotion: 'no-preference' });
   try {
-    await runCommand(localPage, `Set-Location -LiteralPath '${repo.replace(/'/g, "''")}'`);
-    for (let i = 0; i < SHELLS; i++) await runCommand(localPage, '/x pwsh -NoLogo -NoProfile -Command Start-Sleep 600');
+    // One shell per desktop: an inline `/x` terminal takes its desktop's prompt, so a second one needs another desktop.
+    for (let i = 0; i < SHELLS; i++) {
+      if (i > 0) await addDesktop(localPage);
+      await runCommand(localPage, `Set-Location -LiteralPath '${repo.replace(/'/g, "''")}'`);
+      await runCommand(localPage, '/x pwsh -NoLogo -NoProfile -Command Start-Sleep 600');
+    }
     // The daemon has named every shell's place: the window that started them shows it.
     await openSessions(localPage);
     await expandAll(localPage);
@@ -174,5 +178,6 @@ test('rail rows do not move while their place, project and activity load', async
   } finally {
     await context.close();
     await closeDockedProcesses(localPage);
+    await resetAppState(localPage);
   }
 });
