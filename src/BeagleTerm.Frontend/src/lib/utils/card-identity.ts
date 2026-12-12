@@ -16,6 +16,7 @@
 import { agentFace, chosenName as dockChosenName, programOf } from './dock-identity';
 import { monogram } from './monogram';
 import { terminalDescriptor } from './terminal-descriptor';
+import { sameComputer } from './host-name';
 
 /** What the daemon (and the window's desktop listing) says about one terminal. */
 export interface CardFacts {
@@ -232,8 +233,10 @@ export function cardAccessibleName(identity: CardIdentity, state: string, disamb
  * phone is linked to, the window's own). Then once, as a chip with the alias; never the system's hostname beside it.
  */
 export function hostWorthShowing(hostKeys: Iterable<string | null | undefined>, here = 'local'): (hostKey: string | null | undefined) => boolean {
-  const seen = new Set<string>();
-  for (const k of hostKeys) seen.add(k || here);
-  const mixed = seen.size > 1;
-  return (hostKey) => mixed && (hostKey || here) !== here;
+  // One computer reached under two keys (an alias and an address, this computer's daemon and a login back to it) is
+  // one host: two keys of it are not a mixed list, and neither is "elsewhere".
+  const computers: string[] = [];
+  for (const k of hostKeys) if (!computers.some((c) => sameComputer(c, k || here))) computers.push(k || here);
+  const mixed = computers.length > 1;
+  return (hostKey) => mixed && !sameComputer(hostKey || here, here);
 }

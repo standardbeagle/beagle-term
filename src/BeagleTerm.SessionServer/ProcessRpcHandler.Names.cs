@@ -27,12 +27,43 @@ internal sealed partial class ProcessRpcHandler
     /// <summary>How long a terminal's project read is reused before it is read again (a project can be registered later).</summary>
     internal static readonly TimeSpan PlaceReuse = TimeSpan.FromSeconds(60);
 
+    /// <summary>How long a terminal's live directory is reused before <c>/proc</c> is asked again: an activity push re-reads it.</summary>
+    internal static readonly TimeSpan CwdReuse = TimeSpan.FromSeconds(2);
+
     private sealed class PlaceBox
     {
         public string? ProjectKey;
         public string? Project;
         public string? Folder;
         public long ReadAt;
+        /// <summary>The directory the place was read for: a terminal that moved is read again at once.</summary>
+        public string? Cwd;
+        public string? LiveCwd;
+        public long LiveReadAt = long.MinValue;
+    }
+
+    /// <summary>
+    /// Where a terminal is: its foreground program's directory where the host can say (<see cref="ManagedProcess.LiveCwd"/>,
+    /// read at most every <see cref="CwdReuse"/>), else where it was started, else what its pane last said. The one
+    /// answer the listing, the push and the name read a project from.
+    /// </summary>
+    internal string? CurrentCwdOf(ManagedProcess managed)
+    {
+        var box = _places.GetValue(managed, _ => new PlaceBox { ReadAt = long.MinValue });
+        var now = Environment.TickCount64;
+        string? live;
+        lock (box)
+        {
+            if (box.LiveReadAt == long.MinValue || now - box.LiveReadAt >= (long)CwdReuse.TotalMilliseconds)
+            {
+                box.LiveCwd = managed.LiveCwd();
+                box.LiveReadAt = now;
+            }
+            live = box.LiveCwd;
+        }
+        if (live is { Length: > 0 }) return live;
+        if (managed.LaunchCwd is { Length: > 0 } launch) return launch;
+        return _panes.TryGet(managed.Model.Id, out var pane) && pane.Cwd is { Length: > 0 } paneCwd ? paneCwd : null;
     }
 
     private readonly ConditionalWeakTable<ManagedProcess, PlaceBox> _places = new();
@@ -83,28 +114,39 @@ internal sealed partial class ProcessRpcHandler
             box.ProjectKey = place.ProjectKey;
             box.Project = place.Project;
             box.Folder = place.Folder;
+            box.Cwd = CurrentCwdOfLocked(box, managed);
             box.ReadAt = Environment.TickCount64;
         }
         return place;
     }
 
     /// <summary>
-    /// The project the terminal was started in, as the name read it (key and name), or null: what a push carries so a
+    /// The project the terminal is in, as the name read it (key and name), or null: what a push carries so a
     /// window learns it without waiting for a listing (a terminal started after the window's listing is in none).
     /// </summary>
     internal (string Key, string Name)? ProjectOf(ManagedProcess managed) =>
         PlaceOf(managed) is { ProjectKey: { } key, Project: { } name } ? (key, name) : null;
 
-    /// <summary>The project the terminal was started in, else its folder label; read once a minute at most.</summary>
+    /// <summary>The cwd <see cref="CurrentCwdOf"/> last answered, under the box's lock (a listing just read it).</summary>
+    private string? CurrentCwdOfLocked(PlaceBox box, ManagedProcess managed) =>
+        box.LiveCwd is { Length: > 0 } live ? live
+            : managed.LaunchCwd is { Length: > 0 } launch ? launch
+            : _panes.TryGet(managed.Model.Id, out var pane) ? pane.Cwd : null;
+
+    /// <summary>
+    /// The project the terminal is in now (<see cref="CurrentCwdOf"/>: a repository, a worktree's main repository, or a
+    /// folder), else its folder label: read again as soon as the terminal is somewhere else, else once a minute.
+    /// </summary>
     private (string? ProjectKey, string? Project, string? Folder) PlaceOf(ManagedProcess managed)
     {
+        var cwd = CurrentCwdOf(managed);
         var box = _places.GetValue(managed, _ => new PlaceBox { ReadAt = long.MinValue });
         var now = Environment.TickCount64;
         lock (box)
         {
-            if (box.ReadAt != long.MinValue && now - box.ReadAt < (long)PlaceReuse.TotalMilliseconds) return (box.ProjectKey, box.Project, box.Folder);
-            var cwd = managed.LaunchCwd is { Length: > 0 } launch ? launch
-                : _panes.TryGet(managed.Model.Id, out var pane) ? pane.Cwd : null;
+            if (box.ReadAt != long.MinValue && string.Equals(box.Cwd, cwd, StringComparison.Ordinal)
+                && now - box.ReadAt < (long)PlaceReuse.TotalMilliseconds) return (box.ProjectKey, box.Project, box.Folder);
+            box.Cwd = cwd;
             (string Key, string Name)? project = null;
             if (ProjectOfCwd is not null && cwd is { Length: > 0 })
             {

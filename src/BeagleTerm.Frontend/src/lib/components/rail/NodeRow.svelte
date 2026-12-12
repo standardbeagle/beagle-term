@@ -125,6 +125,18 @@
   // Inbox card and phone card show — and its project and branch move to the line under it.
   const daemonNamed = $derived(who && process ? daemonTerminalName(process) : undefined);
   const title = $derived(daemonNamed ?? (who ? who.lead : placeName ?? node.title));
+  // Where a terminal that is not an agent works: project · branch, else its folder — what tells one shell from
+  // another, read by the daemon from where the terminal is now. An agent's who-line says the same for it.
+  const placeLine = $derived.by(() => {
+    if (who || !(node.kind === 'terminal' || node.kind === 'process')) return null;
+    const place = processActivity.placeOf(node.activityId);
+    if (!place) return null;
+    if (place.project) {
+      const parts = [place.project.name === title ? null : place.project.name, place.project.branch].filter(Boolean);
+      return parts.length ? parts.join(' · ') : null;
+    }
+    return place.folder && place.folder !== title ? place.folder : null;
+  });
   const whoLine = $derived(
     !who ? ''
       : daemonNamed ? [who.lead, who.branch, who.task !== daemonNamed ? who.task : null].filter(Boolean).join(' · ')
@@ -191,6 +203,10 @@
 
   const phrases = $derived.by<MetaPhrase[]>(() => {
     const out: MetaPhrase[] = [];
+    // Where it works first (project · branch, or its folder), then its state: the row's own line says what it is about,
+    // and its host only when that is another computer than its desktop's (rail-nodes).
+    if (who && whoLine && !failure.length) out.push({ key: 'who', text: whoLine, title: whoLine, elide: true });
+    if (placeLine) out.push({ key: 'place', text: placeLine, title: placeLine, elide: true });
     const word = inBackground ? IN_BACKGROUND_WORD : stalled ? STALLED_WORD : STATUS_WORD[node.status];
     if (word) out.push({ key: 'state', text: word, tone: LEAF_TONE[node.status] });
     const why = lostReason(node);
@@ -200,7 +216,7 @@
     // for a terminal that is not running the directory is shown nowhere else in the rail.
     if (where) out.push({ key: 'cwd', text: where.text, title: where.raw, elide: true });
     if (who) {
-      if (whoLine) out.push({ key: 'who', text: whoLine, title: whoLine, elide: true });
+      if (whoLine && failure.length) out.push({ key: 'who', text: whoLine, title: whoLine, elide: true });
     } else if (placeName) out.push({ key: 'detail', text: node.title, title: node.title, elide: true });
     else if (node.detail) out.push({ key: 'detail', text: node.detail, title: node.detail, elide: true });
     if (crumb) out.push({ key: 'crumb', text: crumb, title: crumb });
@@ -209,7 +225,7 @@
   // A quiet row with nothing to add is one line; a host tag or a failure earns the second.
   // An ended row always says so: "ended" is the whole difference from a quiet one.
   const isEnded = $derived(node.status === 'exited' || node.status === 'lost');
-  const twoLines = $derived(isEnded || orb !== null || failure.length > 0 || !!node.hostLabel || !!crumb || !!whoLine || !!placeName);
+  const twoLines = $derived(isEnded || orb !== null || failure.length > 0 || !!node.hostLabel || !!crumb || !!whoLine || !!placeName || !!placeLine);
 </script>
 
 <!-- svelte-ignore a11y_click_events_have_key_events (the tree owns the keys) -->

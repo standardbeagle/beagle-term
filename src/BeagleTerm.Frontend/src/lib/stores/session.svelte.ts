@@ -1,6 +1,7 @@
 import { on } from '$lib/stores/messages';
 import { tryRequest, RpcError } from '$lib/stores/rpc';
 import { flushSync } from 'svelte';
+import { hostAliases } from '$lib/stores/host-aliases.svelte';
 import { desktopStore } from '$lib/stores/desktop.svelte';
 import { notificationStore } from '$lib/stores/notifications.svelte';
 import type {
@@ -59,6 +60,8 @@ function connectFailureMessage(name: string | undefined, error: RpcError): strin
 
 function createSessionStore() {
   let profiles = $state<ConnectionProfile[]>([]);
+  // The names profiles give their hosts feed the one host-name rule (host-name.ts).
+  hostAliases.source(() => profiles);
   let recentConnections = $state<ConnectionHistoryEntry[]>([]);
   let unsubscribes: (() => void)[] = [];
 

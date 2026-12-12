@@ -30,7 +30,7 @@
   import { keybindingsStore, type RailAction } from '$lib/stores/keybindings.svelte';
   import { desktopRowKey, hostNoteRowKey, moreRowKey, railClock, railGraph, railStore } from '$lib/stores/rail.svelte';
   import { managerConnectionKey } from '$lib/utils/connection';
-  import { hostTitleOf } from '$lib/utils/host-name';
+  import { hostComputerOf, hostTitleOf, isThisComputer, labelIsSystemName, parseSshKey } from '$lib/utils/host-name';
   import { collapseHome, isCaseInsensitivePlatform } from '$lib/utils/path-display';
   import { desktopConnectionIndicator } from '$lib/utils/desktop-aggregate';
   import { nodeProcessId, visibleChildren, type RailNode } from '$lib/utils/rail-nodes';
@@ -484,8 +484,13 @@
       const profile = proc.connectionProfileId
         ? sessionStore.profiles.find((p) => p.id === proc.connectionProfileId)
         : undefined;
+      // The tag says the host only when the row does not already: a desktop named after its host, this computer, or a
+      // host known only by its system name (no alias) shows its status dot, the name in the tooltip.
+      const same = (a: string | null | undefined) => !!a && a.trim().toLowerCase() === desktop.name.trim().toLowerCase();
+      const quiet = !!key && (isThisComputer(key) || same(label) || same(hostComputerOf(key, sm?.hostLabel))
+        || (!!parseSshKey(key) && labelIsSystemName(key, sm?.hostLabel)));
       return {
-        host: { label: label || kind, title: label ? `${kind} ${tip}` : kind, color: profile?.color },
+        host: { label: label || kind, title: label ? `${kind} ${tip}` : kind, color: profile?.color, quiet },
         color: profile?.color,
         key
       };

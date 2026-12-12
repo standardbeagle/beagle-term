@@ -16,6 +16,7 @@
   import { stopControlFor, stopControlLabel } from '$lib/utils/execution-stop';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { hostLabelOf, hostTitleOf } from '$lib/utils/host-name';
+  import { hostWorthShowing } from '$lib/utils/card-identity';
   import { managerConnectionKey } from '$lib/utils/connection';
   import { collapseHome, isCaseInsensitivePlatform } from '$lib/utils/path-display';
   import { titleWorthShowing } from '$lib/utils/terminal-context';
@@ -118,6 +119,16 @@
    * session's own platform rules) and the program's title when it says more than the command does.
    * All read off the execution, so a dock, a remount or a desktop switch shows the same thing.
    */
+  /** The hosts the window's sessions are on: what a header's host chip is weighed against. */
+  function otherHostKeys(): string[] {
+    const keys: string[] = [];
+    for (const m of sessionManagerStore.sessionManagers?.values?.() ?? []) {
+      const k = managerConnectionKey(m);
+      if (k) keys.push(k);
+    }
+    return keys;
+  }
+
   const ptyContext = $derived.by(() => {
     const found = execution.outputs.find(o => o.type === 'pty');
     const pty = found?.type === 'pty' ? found : undefined;
@@ -129,10 +140,12 @@
     const cwd = rawCwd
       ? collapseHome(rawCwd, sm?.env?.home, isCaseInsensitivePlatform(sm?.env?.platform)) || rawCwd
       : undefined;
-    // The host by THE host-name rule: the computer's name (`basehub`), never the address
-    // the connection was made with; the address is in the tooltip.
+    // The host by THE host-name rule: its alias (`buildhost2`), else the computer's name, never the address the
+    // connection was made with; the address and the system's name are in the tooltip.
     const key = sm ? managerConnectionKey(sm) : undefined;
-    const where = key ? hostLabelOf(key, sm?.hostLabel) : undefined;
+    // Named only when it tells the user something (docs/design/terminal-names.md, Decision 3): not on this computer,
+    // and not when every session the window holds is on this one host — then the alias, never the system's name.
+    const where = key && hostWorthShowing([key, ...otherHostKeys()], 'local')(key) ? hostLabelOf(key, sm?.hostLabel) : undefined;
     const whereTitle = key ? hostTitleOf(key, sm?.hostLabel) : undefined;
     const title = titleWorthShowing(execution.renderState?.title, execution.command);
     if (!where && !cwd && !title) return null;

@@ -25,8 +25,10 @@ vi.mock('./PaneInterruptionMarker.svelte', () => ({ default: () => {} }));
 vi.mock('./ObjectTable.svelte', () => ({ default: () => {} }));
 vi.mock('./OutputBlock.svelte', () => ({ default: () => {} }));
 vi.mock('./SlotStartAgain.svelte', () => ({ default: () => {} }));
-const sm = vi.hoisted(() => ({ current: undefined as unknown }));
-vi.mock('$lib/stores/session-manager.svelte', () => ({ sessionManagerStore: { getSessionManager: () => sm.current } }));
+const sm = vi.hoisted(() => ({ current: undefined as unknown, all: new Map<string, unknown>() }));
+vi.mock('$lib/stores/session-manager.svelte', () => ({
+  sessionManagerStore: { getSessionManager: () => sm.current, get sessionManagers() { return sm.all; } }
+}));
 import { mount, unmount, tick, createRawSnippet } from 'svelte';
 import ExecutionBlock from './ExecutionBlock.svelte';
 import { hostIdentity } from '$lib/stores/host-identity.svelte';
@@ -56,6 +58,7 @@ const q = (sel: string) => host?.querySelector(sel) as HTMLElement | null;
 
 afterEach(() => {
   sm.current = undefined;
+  sm.all = new Map();
   hostIdentity.reset();
   if (mounted) unmount(mounted);
   host?.remove();
@@ -141,11 +144,32 @@ describe('terminal block header', () => {
       connectionKey: 'beagle@100.64.0.12:22', hostLabel: '100.64.0.12', cwd: '', env: {}, shellPath: '', state: 'connected'
     };
     hostIdentity.learn('beagle@100.64.0.12:22', 'basehub');
+    // The window also holds a session on this computer: the remote host is worth naming.
+    sm.all = new Map([['sm-0', { id: 'sm-0', connectionKind: 'local', connectionKey: 'local' }], ['sm-1', sm.current]]);
     render({});
     await tick();
     const chip = q('[data-testid="pty-host"]');
     expect(chip?.textContent).toBe('basehub');
     expect(chip?.getAttribute('title')).toBe('Running on basehub · beagle@100.64.0.12:22');
+  });
+
+  it('names no host when it is the only host the window holds, or this computer', async () => {
+    sm.current = {
+      id: 'sm-1', connectionKind: 'ssh', connectionUri: 'workspace://beagle@buildhost2:22',
+      connectionKey: 'beagle@buildhost2:22', hostLabel: 'buildhost2', cwd: '', env: {}, shellPath: '', state: 'connected'
+    };
+    sm.all = new Map([['sm-1', sm.current]]);
+    render({});
+    await tick();
+    expect(q('[data-testid="pty-host"]')).toBeNull();
+  });
+
+  it('names no host for this computer even beside a remote one', async () => {
+    sm.current = { id: 'sm-0', connectionKind: 'local', connectionUri: null, connectionKey: 'local', cwd: '', env: {}, shellPath: '', state: 'connected' };
+    sm.all = new Map([['sm-0', sm.current], ['sm-1', { id: 'sm-1', connectionKind: 'ssh', connectionKey: 'beagle@buildhost2:22' }]]);
+    render({});
+    await tick();
+    expect(q('[data-testid="pty-host"]')).toBeNull();
   });
 });
 

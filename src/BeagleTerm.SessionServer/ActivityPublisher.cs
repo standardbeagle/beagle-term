@@ -301,7 +301,7 @@ internal sealed class ActivityPublisher : IDisposable
                     name = name.Name,
                     nameSource = name.Source,
                     commandLine = name.CommandLine,
-                    // The project it was started in (the same read the name used): a terminal started after a window's
+                    // The project it is in now (the same read the name used, from where it is): a terminal started after a window's
                     // listing is in no listing, so without this its card never learns its project.
                     project = _processes.ProjectOf(process) is { } started ? new { key = started.Key, name = started.Name } : null,
                     // When the current turn began ("time on task"); null when it is not working.
