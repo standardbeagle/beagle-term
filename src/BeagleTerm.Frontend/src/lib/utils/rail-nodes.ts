@@ -14,7 +14,7 @@
  *   - an interruption overrides the status of the node it is about (by session id, else by owner
  *     process) — there is no casualty node.
  */
-import { hostLabelOf } from './host-name';
+import { hostLabelOf, sameComputer } from './host-name';
 import type { DaemonActivity } from '$lib/stores/process-activity.svelte';
 import type { InterruptionReason } from '$lib/stores/interruptions.svelte';
 import type {
@@ -214,6 +214,23 @@ export function leafStatus(f: {
  * its key is returned as THAT object, so a keyed `{#each}` does not re-render it for a sibling's
  * change. `prev` is replaced by the caller with the returned cache.
  */
+/**
+ * The computer a desktop is on: the one most of its processes run on (keys of one computer counted together), the
+ * first process's on a tie; this computer for an empty desktop.
+ */
+export function desktopHomeHost(hostKeys: readonly (string | null | undefined)[]): string {
+  const counts: Array<{ key: string; n: number }> = [];
+  for (const raw of hostKeys) {
+    const key = raw || 'local';
+    const at = counts.find((c) => sameComputer(c.key, key));
+    if (at) at.n++;
+    else counts.push({ key, n: 1 });
+  }
+  let best: { key: string; n: number } | undefined;
+  for (const c of counts) if (!best || c.n > best.n) best = c;
+  return best?.key ?? 'local';
+}
+
 export function buildDesktopNodes(
   input: DesktopNodeInput,
   prev: ReadonlyMap<string, RailNode> = new Map()
@@ -226,11 +243,12 @@ export function buildDesktopNodes(
   const interruptions = input.interruptions?.items ?? [];
   const processes = structure.processes;
   const processIds = new Set(processes.map((p) => p.id));
-  const hostKeys = new Set(processes.map((p) => p.hostKey));
-  // §4.1: each child carries its host only when the desktop spans more than one.
-  const multiHost = hostKeys.size > 1;
+  // §4.1: a child carries its host only when it is not on the desktop's own computer — the one most of its processes
+  // run on, which its row already names. A desktop on one computer (under any number of keys for it) shows none, and
+  // a desktop that also holds a terminal on another computer names that one row's host, never every row's.
+  const home = desktopHomeHost(processes.map((p) => p.hostKey));
   const labelOf = (key: string, label: string | null): string | null =>
-    multiHost ? hostLabelOf(key, label) : null;
+    sameComputer(key, home) ? null : hostLabelOf(key, label);
   const hostLabelByKey = new Map(processes.map((p) => [p.hostKey, p.hostLabel]));
 
   const turnsByWorkKey = new Map<string, TurnFacts>();

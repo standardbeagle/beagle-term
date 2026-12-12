@@ -83,7 +83,21 @@ public enum ConnectionFailureReason
     /// a tab's rebind after its daemon went away, a retry — is refused rather than quietly
     /// bringing the connection back; Reconnect lifts it.
     /// </summary>
-    DetachedByUser
+    DetachedByUser,
+    /// <summary>WSL is not installed or not enabled on this computer.</summary>
+    WslNotInstalled,
+    /// <summary><c>wsl.exe</c> did not answer: the WSL service is hung (see <see cref="BeagleTerm.Utilities.WslHealth"/>).</summary>
+    WslNotResponding,
+    /// <summary><c>wsl.exe</c> answered with a WSL error code.</summary>
+    WslServiceError,
+    /// <summary>The WSL distribution the tab names is not installed.</summary>
+    WslDistroMissing,
+    /// <summary>The host answered the TCP connect with a refusal: nothing listens on that port.</summary>
+    ConnectionRefused,
+    /// <summary>The host name did not resolve.</summary>
+    HostNotFound,
+    /// <summary>The host's key is not one this computer trusts — it changed, or was never accepted.</summary>
+    HostKeyNotTrusted,
 }
 
 /// <summary>
@@ -230,6 +244,28 @@ public sealed class ConnectionFailedException : Exception
     }
 
     /// <summary>
+    /// A connect that ran into an unusable WSL: the message is <see cref="BeagleTerm.Utilities.WslHealthReport.UserMessage"/>
+    /// — composed from the state, a validated code and the distro the client named — so it is as safe to forward as
+    /// every other message of this type. Null for a usable report.
+    /// </summary>
+    public static ConnectionFailedException? ForWsl(BeagleTerm.Utilities.WslHealthReport report, string? stage = null,
+        string? host = null, Exception? inner = null)
+    {
+        if (report.IsUsable || report.UserMessage is not { } sentence) return null;
+        var reason = report.State switch
+        {
+            BeagleTerm.Utilities.WslHealthState.NotInstalled => ConnectionFailureReason.WslNotInstalled,
+            BeagleTerm.Utilities.WslHealthState.NotResponding => ConnectionFailureReason.WslNotResponding,
+            BeagleTerm.Utilities.WslHealthState.DistroMissing => ConnectionFailureReason.WslDistroMissing,
+            BeagleTerm.Utilities.WslHealthState.NoDistros => ConnectionFailureReason.WslDistroMissing,
+            _ => ConnectionFailureReason.WslServiceError,
+        };
+        // The host is not repeated: every surface already shows which host the message is about.
+        return new ConnectionFailedException(sentence, reason,
+            detail: $"WSL {report.Wire} ({host ?? "default"}) after {report.Elapsed.TotalSeconds:0.0}s: {report.Detail}", inner, stage);
+    }
+
+    /// <summary>
     /// The user-facing message for a reason. Fixed phrases only: the stage and host are the two
     /// pieces of context the client itself supplied (it asked to connect to that host), nothing
     /// from the transport's internals is interpolated.
@@ -241,7 +277,7 @@ public sealed class ConnectionFailedException : Exception
             ConnectionFailureReason.Timeout => "the connection timed out",
             ConnectionFailureReason.Cancelled => "the connection was cancelled",
             ConnectionFailureReason.AuthFailed => "authentication failed",
-            ConnectionFailureReason.HostUnreachable => "the host could not be reached",
+            ConnectionFailureReason.HostUnreachable => "the host could not be reached (no answer: it is down, or the network or VPN that reaches it is)",
             ConnectionFailureReason.BootstrapFailed => "the session server could not be set up on the host",
             ConnectionFailureReason.ProbeFailed => "the host could not be inspected",
             ConnectionFailureReason.UploadFailed => "the session server could not be uploaded to the host",
@@ -253,6 +289,13 @@ public sealed class ConnectionFailedException : Exception
             ConnectionFailureReason.DaemonNotRunning => "no session server is running on the host",
             ConnectionFailureReason.ServerDataNewer => "the host has session data from a newer BeagleTerm; update this app",
             ConnectionFailureReason.DetachedByUser => "you disconnected this host; reconnect it to use it again",
+            ConnectionFailureReason.WslNotInstalled => "WSL is not installed on this computer",
+            ConnectionFailureReason.WslNotResponding => "WSL isn't responding (wsl.exe did not answer); restart the WSL service or reboot",
+            ConnectionFailureReason.WslServiceError => "WSL reported a service error; run 'wsl --status' to see it",
+            ConnectionFailureReason.WslDistroMissing => "that WSL distribution is not installed",
+            ConnectionFailureReason.ConnectionRefused => "the host refused the connection (nothing is listening on that port — check the port, or that sshd is running)",
+            ConnectionFailureReason.HostNotFound => "the host name could not be resolved (check the name, DNS, or the VPN that reaches it)",
+            ConnectionFailureReason.HostKeyNotTrusted => "the host's key is not trusted — it changed or was never accepted; verify it, then update known_hosts",
             _ => "the connection failed",
         };
 

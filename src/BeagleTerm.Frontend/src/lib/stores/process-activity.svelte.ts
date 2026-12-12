@@ -81,6 +81,16 @@ export interface TerminalNameFacts {
   commandLine?: string;
 }
 
+/**
+ * Where a terminal works, as the daemon read it from where it IS (its foreground program's directory): the project and
+ * the branch its checkout is on, else a short folder label. Kept for every terminal the daemon has described — a plain
+ * shell the activity record forgets is still in a project.
+ */
+export interface TerminalPlace {
+  project: { key: string; name: string; branch: string | null } | null;
+  folder: string | null;
+}
+
 export interface ActivityOutcome {
   /** When the turn ended, epoch ms (daemon clock). */
   at: number;
@@ -128,7 +138,8 @@ interface ActivityPayload {
   userVars?: unknown;
   badges?: unknown;
   programStatus?: unknown;
-  project?: { key?: string | null; name?: string | null } | null;
+  project?: { key?: string | null; name?: string | null; branch?: string | null } | null;
+  folder?: string | null;
   name?: string | null;
   nameSource?: string | null;
   commandLine?: string | null;
@@ -227,7 +238,27 @@ function createProcessActivityStore() {
   /** Each terminal's name as its daemon resolved it; replaced only when it changes, so a read wakes on a rename. */
   const names = new SvelteMap<string, TerminalNameFacts>();
 
+  const places = new SvelteMap<string, TerminalPlace>();
+
+  /** A listing says project, branch and folder; a push says the project alone, and keeps a branch it did not mention. */
+  function notePlace(id: string, payload: ActivityPayload) {
+    const listing = 'folder' in payload;
+    const raw = payload.project;
+    const name = typeof raw?.name === 'string' ? raw.name.trim() : '';
+    const was = places.get(id);
+    if (!name && !listing) return;   // a push with no project says nothing new about where it is
+    const key = typeof raw?.key === 'string' ? raw.key : '';
+    const branch = raw && 'branch' in raw ? (typeof raw.branch === 'string' && raw.branch ? raw.branch : null)
+      : was?.project && was.project.key === key ? was.project.branch : null;
+    const folder = typeof payload.folder === 'string' && payload.folder ? payload.folder : listing ? null : was?.folder ?? null;
+    const next: TerminalPlace = { project: name ? { key, name, branch } : null, folder: name ? null : folder };
+    if (was && was.project?.key === next.project?.key && was.project?.name === next.project?.name
+      && was.project?.branch === next.project?.branch && was.folder === next.folder) return;
+    places.set(id, next);
+  }
+
   function noteName(id: string, payload: ActivityPayload) {
+    notePlace(id, payload);
     const name = typeof payload.name === 'string' ? payload.name.trim() : '';
     // An older daemon sends its spawn name as `name` with no source: that is not a resolved name.
     if (!name || typeof payload.nameSource !== 'string' || !payload.nameSource) return;
@@ -413,6 +444,7 @@ function createProcessActivityStore() {
     }
     forget(id);
     names.delete(id);
+    places.delete(id);
     if (!(id in byProcess)) dropCells(id);
     if (!(id in notifications)) return;
     const { [id]: _gone, ...rest } = notifications;
@@ -440,6 +472,10 @@ function createProcessActivityStore() {
     /** What the daemon calls this terminal (its resolved name), or undefined from a daemon too old to say. Reactive. */
     nameOf(processId: string | undefined | null): TerminalNameFacts | undefined {
       return processId ? names.get(processId) : undefined;
+    },
+    /** Where the daemon says this terminal works (project · branch, else a folder), or undefined. Reactive. */
+    placeOf(processId: string | undefined | null): TerminalPlace | undefined {
+      return processId ? places.get(processId) : undefined;
     },
     /** The user typed into it: whatever it was waiting for has been answered. */
     answered: forget,
@@ -487,6 +523,7 @@ function createProcessActivityStore() {
       statusCells.clear();
       telemetryCells.clear();
       names.clear();
+      places.clear();
       touched.clear();
       seeding.clear();
       clock = 0;

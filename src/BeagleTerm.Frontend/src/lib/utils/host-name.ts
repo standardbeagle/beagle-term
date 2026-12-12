@@ -8,6 +8,7 @@
  */
 import { hostRename, hostNames } from '$lib/stores/host-names.svelte';
 import { computerNameOf, knownComputers } from '$lib/stores/host-identity.svelte';
+import { hostAliases } from '$lib/stores/host-aliases.svelte';
 
 /** The local daemon's connection key (mirrors `LOCAL_CONNECTION_KEY`, which lives behind rpc). */
 const LOCAL_CONNECTION_KEY = 'local';
@@ -20,7 +21,9 @@ const LOCAL_CONNECTION_KEY = 'local';
  *    host when it is an SSH-config alias (a bare name like `buildhost2`, never an address or a dotted name), else the
  *    alias of ANY other key the same computer is known under — so this computer's own daemon, reached locally, reads
  *    as the alias the user knows it by elsewhere, and one machine is never `buildhost2` on one card and its
- *    `uname -n` on the next. The computer's own name moves to the tooltip ({@link hostTitleOf}).
+ *    `uname -n` on the next. A connection made at an address takes the name its connection profile gives it
+ *    (`hostAliases`: the profile's SSH-config host, else its name, when a bare name), and then a backend label that
+ *    is a bare name. The computer's own name moves to the tooltip ({@link hostTitleOf}).
  * 2. The COMPUTER's name, as the backend decided it (`computerName`, remembered per key by
  *    `hostIdentity`): what the host's own daemon says it is called — `basehub`, never
  *    `100.64.0.12` — this computer's name for `local`, and `basebox (WSL Ubuntu)` for a distro,
@@ -40,7 +43,7 @@ export function hostLabelOf(hostKey: string | null | undefined, label?: string |
   const renamed = hostRename(key);
   if (renamed) return renamed;
   const computer = computerNameOf(key);
-  const alias = aliasOf(key, computer);
+  const alias = aliasOf(key, computer) ?? labelAlias(key, label);
   if (alias) return computer ? disambiguated(key, computer, alias) : alias;
   if (computer) return disambiguated(key, computer);
   if (key === LOCAL_CONNECTION_KEY) return 'This PC';
@@ -71,17 +74,62 @@ function aliasHost(key: string): string | null {
 }
 
 /**
+ * The backend's label for an SSH key reached at an address or a DNS name, when the label is a NAME (an SSH-config
+ * alias, a profile's name): the user's word for the computer, which outranks the computer's `uname -n` as an alias
+ * does. Never for a WSL distro or a container, whose label is not a name for the computer.
+ */
+function labelAlias(key: string, label: string | null | undefined): string | null {
+  const ssh = parseSshKey(key);
+  if (!ssh || aliasHost(key) || !label) return null;
+  const l = label.trim();
+  return l && !isAddress(l) && !l.includes('.') && /^[A-Za-z0-9][\w-]*$/.test(l) && l.toLowerCase() !== ssh.host.toLowerCase() ? l : null;
+}
+
+/**
+ * Whether two host keys reach the same computer: the same key, or keys the backend named the same computer
+ * (a tailnet address and an alias, this computer's own daemon and an SSH login to it). What decides whether a
+ * host chip tells the user anything: a row on its group's computer, or on the one the user is at, says nothing.
+ */
+export function sameComputer(a: string | null | undefined, b: string | null | undefined): boolean {
+  const x = a || LOCAL_CONNECTION_KEY;
+  const y = b || LOCAL_CONNECTION_KEY;
+  if (x === y) return true;
+  const cx = computerNameOf(x);
+  const cy = computerNameOf(y);
+  return !!cx && !!cy && cx.toLowerCase() === cy.toLowerCase();
+}
+
+/** Whether a host key is the computer this window runs on (its own daemon, or a login back to it). */
+export function isThisComputer(hostKey: string | null | undefined): boolean {
+  return sameComputer(hostKey, LOCAL_CONNECTION_KEY);
+}
+
+/** The computer's own name, when the label shown for it is something else (an alias): what a tooltip adds. */
+export function systemNameBehind(hostKey: string | null | undefined, label?: string | null): string | null {
+  const key = hostKey || LOCAL_CONNECTION_KEY;
+  const computer = computerNameOf(key);
+  return computer && computer !== hostLabelOf(key, label) ? computer : null;
+}
+
+/** Whether the label {@link hostLabelOf} gives is only the computer's own name (no alias or rename is known). */
+export function labelIsSystemName(hostKey: string | null | undefined, label?: string | null): boolean {
+  const key = hostKey || LOCAL_CONNECTION_KEY;
+  const computer = computerNameOf(key);
+  return !!computer && hostLabelOf(key, label).toLowerCase().startsWith(computer.toLowerCase());
+}
+
+/**
  * The alias the user knows this computer by: this key's own, else that of another key the same computer
  * (`computerName`) is known under (the first in order, so every key of it agrees). Null when it is reached by none.
  */
 function aliasOf(key: string, computer: string | undefined): string | null {
-  const own = aliasHost(key);
+  const own = aliasHost(key) ?? hostAliases.of(key);
   if (own) return own;
   if (!computer) return null;
   const folded = computer.toLowerCase();
   const twins = knownComputers()
     .filter(([k, n]) => k !== key && n.toLowerCase() === folded)
-    .map(([k]) => aliasHost(k))
+    .map(([k]) => aliasHost(k) ?? hostAliases.of(k))
     .filter((a): a is string => !!a)
     .sort();
   return twins[0] ?? null;

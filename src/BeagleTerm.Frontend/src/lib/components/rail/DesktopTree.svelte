@@ -30,7 +30,7 @@
   import { keybindingsStore, type RailAction } from '$lib/stores/keybindings.svelte';
   import { desktopRowKey, hostNoteRowKey, moreRowKey, railClock, railGraph, railStore } from '$lib/stores/rail.svelte';
   import { managerConnectionKey } from '$lib/utils/connection';
-  import { hostTitleOf } from '$lib/utils/host-name';
+  import { hostComputerOf, hostTitleOf, isThisComputer, labelIsSystemName, parseSshKey } from '$lib/utils/host-name';
   import { collapseHome, isCaseInsensitivePlatform } from '$lib/utils/path-display';
   import { desktopConnectionIndicator } from '$lib/utils/desktop-aggregate';
   import { nodeProcessId, visibleChildren, type RailNode } from '$lib/utils/rail-nodes';
@@ -38,6 +38,7 @@
   import type { Desktop } from '$lib/types/desktop';
   import DesktopRow, { type DesktopRowHost } from './DesktopRow.svelte';
   import { liveUpgradeStore } from '$lib/stores/live-upgrade.svelte';
+  import { connectionStore, formatFailureReason } from '$lib/stores/connection.svelte';
   import NodeRow from './NodeRow.svelte';
   import HostNoteRow from './HostNoteRow.svelte';
   import {
@@ -464,6 +465,12 @@
 
   // --- Desktop row facts (unchanged from the card list) -------------------------------------------
 
+  /** The badge's tooltip, with what is wrong when its host failed ("WSL isn't responding — …"). */
+  function withFailure(title: string, key: string | undefined): string {
+    const cs = key ? connectionStore.getConnectionState(key) : undefined;
+    return cs?.state === 'failed' ? `${title} · ${formatFailureReason(cs)}` : title;
+  }
+
   /** Where a desktop runs: its first remote session manager's host, else the kind (never empty). */
   function connectionInfo(desktop: Desktop): { host?: Omit<DesktopRowHost, 'state'>; color?: string; key?: string } {
     for (const proc of desktop.processes) {
@@ -477,8 +484,13 @@
       const profile = proc.connectionProfileId
         ? sessionStore.profiles.find((p) => p.id === proc.connectionProfileId)
         : undefined;
+      // The tag says the host only when the row does not already: a desktop named after its host, this computer, or a
+      // host known only by its system name (no alias) shows its status dot, the name in the tooltip.
+      const same = (a: string | null | undefined) => !!a && a.trim().toLowerCase() === desktop.name.trim().toLowerCase();
+      const quiet = !!key && (isThisComputer(key) || same(label) || same(hostComputerOf(key, sm?.hostLabel))
+        || (!!parseSshKey(key) && labelIsSystemName(key, sm?.hostLabel)));
       return {
-        host: { label: label || kind, title: label ? `${kind} ${tip}` : kind, color: profile?.color },
+        host: { label: label || kind, title: label ? `${kind} ${tip}` : kind, color: profile?.color, quiet },
         color: profile?.color,
         key
       };
@@ -710,7 +722,7 @@
       canClose={desktopStore.desktops.length > 1}
       connectionIndicator={connection}
       host={hasRemote && connInfo.host
-        ? { ...connInfo.host, state: connection, upgrade: liveUpgradeStore.statusOf(connInfo.key) }
+        ? { ...connInfo.host, title: withFailure(connInfo.host.title, connInfo.key), state: connection, upgrade: liveUpgradeStore.statusOf(connInfo.key) }
         : undefined}
       localUpgrade={hasRemote ? null : liveUpgradeStore.statusOf('local')}
       profileColor={connInfo.color}

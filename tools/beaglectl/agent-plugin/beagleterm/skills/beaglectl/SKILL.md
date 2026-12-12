@@ -1,9 +1,32 @@
 ---
 name: beaglectl
-description: Drive BeagleTerm terminals from the command line - list what every terminal is doing, read a screen, type into one, wait for a state, run a command that outlives you. Use when you need to start, watch or answer another terminal or agent in BeagleTerm.
+description: The map of BeagleTerm for an agent running in one of its terminals - which window feature to reach for instead of printing text (questions, notices, panels, browser, editor, mailbox, secrets, panes), plus beaglectl basics to list, read, type into and wait on terminals and run commands that outlive you. Use when you are about to show the user something, report back, summarize results, ask whether to proceed, wait for something, open a page or file, hand work to another agent, or drive another terminal in BeagleTerm.
 ---
 
 # beaglectl
+
+You are running inside BeagleTerm: the window beside your terminal can show far more than text,
+and the user often is not looking at your terminal. Before you print something for the user, pick
+the surface that fits. Terminal prose scrolls away, cannot be answered in place, and never reaches
+the Inbox or the user's phone.
+
+| You are about to... | Use (MCP / CLI) | Skill |
+|---|---|---|
+| ask whether to proceed, or choose between options | `notice_post` with `question.options`, recommended first / `beaglectl notice post --option` | beagleterm-notices |
+| ask about several decisions, or before writing a plan | `interview_ask`, one card per decision | beagleterm-interview |
+| say you finished, are blocked, or need the user | `notice_post` (kind `update` or `action`) | beagleterm-notices |
+| summarize results, report back, show a plan or diff summary | `notice_post` body or `html`; `surface_ask` to get it approved | beagleterm-notices, beagleterm-surfaces |
+| show a table, chart, test results or progress over time | `surface_post` / `surface_update`, `note_pin`, `widget_publish` | beagleterm-surfaces |
+| show a dev server, a web page, a preview or an OAuth sign-in | `beaglectl open`, `ui {domain:"browser"}` | beagleterm-browser |
+| show the user a file, a diff or git state | `ui {domain:"editor"}`, `beaglectl edit --git HEAD f` | beagleterm-window |
+| run a build, test or server that takes a while | `run_command`, then `events_watch` / `operation_wait` | beagleterm-operations |
+| ask or tell another agent something | `message_send`, `message_read` (never type into its prompt) | beagleterm-messaging |
+| use an API key or token | `secret_list`, `run_command` with `secrets` | beagleterm-secrets |
+| spawn a helper agent | `tmux split-window`, `terminal_split` with a template | beagleterm-agent-teams |
+| queue work for later | `backlog_add` | beagleterm-backlog |
+
+Keep normal terminal output for your own working notes. Anything the user must read, answer or act
+on goes to the window too.
 
 beaglectl talks to the BeagleTerm session server, so it works with the window closed and on any host
 you can reach. Every command takes `--host wsl://[Distro]` or `--host ssh://[user@]host[:port]` (or BEAGLE_HOST).
@@ -13,11 +36,8 @@ Output is JSON unless a command says otherwise; the exit status carries the outc
 
     beaglectl capabilities --json   # versions, verbs, features; whether the session server and window are reachable
 
-Prints `{"version", "verbs", "mcpTools", "daemon": {"reachable", "version", "instanceId", "instance", "pid",
-"methods", "features", "error"}, "window": {"reachable"}, "features": {"term.watch": true, "msg.send.whenReady": true,
-"open.panel.json": true, "browser.navigate": true, "term.readonly": true, "events.watch": true}}`. The session server answers from its own
-dispatch table, so a feature is true only where it works; exit 0 even when `daemon.reachable` is false. MCP:
-`beagleterm_capabilities`.
+It says whether the session server and the window are reachable and which features work there
+(exit 0 even when the daemon is not reachable). MCP: `beagleterm_capabilities`.
 
 ## Find a terminal
 
@@ -75,17 +95,11 @@ panes; and custom events (`beaglectl events emit`). See the beagleterm-operation
 ## Tell the user what must not scroll away
 
     beaglectl notice post --key build --title "Build: green" --body "All tests passed."
-    beaglectl notice post --kind action --title "Sign in to the registry" --action done=Done
     beaglectl notice post --title "Which database?" --option pg=Postgres --option sqlite=SQLite --recommend pg
 
-Status updates, finished reports, direct answers, questions and anything the user must act on go to
-the project's notice queue in the window (MCP: notice_post, notice_wait, notice_list). When an update
-needs a decision, post the decision as the question: `--option` for one (recommended first), an
-interview (`beaglectl interview ask`, one card per decision) for several - never a "Decide" list in a
-body. The same
-`--key` updates a notice in place; `--html report.html` posts a full page; `--option` makes it a
-question the user answers in place, read back with `beaglectl notice wait <id>`. See the
-beagleterm-notices skill.
+The same `--key` updates a notice in place; `beaglectl notice wait <id>` reads the answer. Several
+decisions go to `beaglectl interview ask`, one card each - never a "Decide" list in a body. See
+beagleterm-notices and beagleterm-interview.
 
 ## Queue work for another agent
 
@@ -104,43 +118,21 @@ bar show it: `beaglectl activity report --state needs-input|working|idle` (uses 
 
 ## Come back after a restart
 
-A program can tell its terminal how to start it again when the session server restarts (OSC 7577):
-`beaglectl resume set [--cwd DIR] -- PROGRAM ARGS...` (each word is one argument; the program is a
-bare name or an absolute path) and `beaglectl resume clear`. After a restart the terminal's marker
-offers Resume with exactly that command. Claude Code needs nothing: the plugin's SessionStart hook
-(`beaglectl resume claude-hook`) records `claude <its flags> --resume <session id>`. Both do nothing
-outside a terminal that offers resume.
+`beaglectl resume set [--cwd DIR] -- PROGRAM ARGS...` tells your terminal how to start you again
+after a session server restart (`beaglectl resume clear` forgets it). Claude Code needs nothing: the
+plugin's SessionStart hook records its own `--resume`.
 
 ## As MCP tools
 
     claude mcp add beagleterm -- beaglectl mcp
 
-exposes the same verbs as tools (terminal_list, terminal_read, terminal_send, terminal_key,
-terminal_wait, terminal_kill, run_command, operation_*, process_list, message_send,
-message_read, message_ack, events_watch, events_emit, notice_post, notice_wait, notice_list, backlog_add, backlog_list, shutdown_status, provenance_of, beagleterm_capabilities) plus PowerShell objects as JSON, and one `ui` tool for the window's
-editors, viewers, panels, chats, dock and browser panels (`ui {domain: "help"}` lists its verbs).
+exposes the same verbs as tools (terminal_*, run_command, operation_*, message_*, events_*,
+notice_*, interview_*, surface_*, backlog_*, ...) plus one `ui` tool for the window's editors,
+viewers, panels, chats, dock and browser panels (`ui {domain: "help"}` lists its verbs).
 
 ## More
 
-Inside BeagleTerm, also:
-
-- `beaglectl open <url>` opens a page from any host (a remote localhost is forwarded) where the
-  user's "Open web pages in" setting says: their system browser by default, or a BeagleTerm browser
-  panel. `--system` / `--panel` pick one explicitly; `--panel` prints the panel's id and the URL it
-  really loaded as JSON; `beaglectl browser …` drives a panel.
-- `beaglectl editor open <file> --line N` opens a file of this host in an editor in the window, from
-  any host; `editor read|write|save`, `viewer`, `panel` (git views), `chat`, `overlay` and `dock`
-  drive the rest of what the window shows beside you.
-- `tmux` in a BeagleTerm terminal is BeagleTerm: `TMUX` is set and new panes open as tiles, so
-  agent teams spawn teammates into visible panes.
-- `beaglectl exec '<PowerShell>'` returns the window session's objects as JSON.
-- `beaglectl secret run OPENAI_API_KEY -- <cmd>` runs a command with a key the user stored in
-  Settings > Secrets; `beaglectl secret list` says what this host holds. Never ask for a key.
-- `beaglectl fleet lease e2e-windows -- <cmd>` waits for a shared machine, holds it while the command runs
-  and releases it after; `beaglectl fleet status` shows who has which.
-- `beaglectl agents setup --agent claude|codex|opencode|gemini|copilot` registers all of this
-  (skills and the MCP server) with an agent CLI; `beaglectl plugin install` does it for Claude Code.
-
-The beagleterm plugin splits this into focused skills: beagleterm-terminals,
-beagleterm-desktops, beagleterm-agent-teams, beagleterm-messaging, beagleterm-notices, beagleterm-backlog, beagleterm-browser, beagleterm-operations, beagleterm-secrets, beagleterm-fleet,
-beagleterm-widgets and beagleterm-window.
+- `beaglectl exec '<PowerShell>'` returns the window session's objects as JSON (beagleterm-widgets).
+- `beaglectl fleet lease e2e-windows -- <cmd>` takes turns on a shared machine (beagleterm-fleet).
+- `beaglectl agents setup --agent claude|codex|opencode|gemini|copilot` registers the skills and the
+  MCP server with an agent CLI; `beaglectl plugin install` does it for Claude Code.

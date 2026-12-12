@@ -21,7 +21,15 @@
   let inputRef = $state<HTMLInputElement>();
   /** Set when the list request failed or went silent; shown in place of the list with a Retry. */
   let listError = $state<string | null>(null);
+  /** Why no WSL distro is listed when WSL is unusable ("WSL isn't responding — …"); null when it is fine. */
+  let wslNotice = $state<string | null>(null);
   let listAbort: AbortController | null = null;
+  let wslRetry: ReturnType<typeof setTimeout> | null = null;
+  /**
+   * The backend answers without WSL when WSL is slow to answer (`wslPending`), so a hung WSL never holds up the
+   * SSH hosts. Its probe goes on; asking again once it has had its budget picks the distros (or the reason) up.
+   */
+  const WSL_RECHECK_MS = 6000;
 
   /**
    * One correlated `connections:list` request. It used to be a bare send plus a listener on the
@@ -32,7 +40,11 @@
     listAbort?.abort();
     const abort = (listAbort = new AbortController());
     listError = null;
-    const outcome = await tryRequest<{ connections: Connection[] }>('connections:list', {}, {
+    const outcome = await tryRequest<{
+      connections: Connection[];
+      wslPending?: boolean;
+      wsl?: { state: string; message?: string | null };
+    }>('connections:list', {}, {
       signal: abort.signal
     });
     if (abort.signal.aborted) return;
@@ -40,6 +52,10 @@
     if (!outcome.ok) {
       listError = 'Could not load connections.';
       return;
+    }
+    wslNotice = outcome.value.wsl?.message ?? null;
+    if (outcome.value.wslPending && wslRetry === null) {
+      wslRetry = setTimeout(() => void loadConnections(), WSL_RECHECK_MS);
     }
     // Deduplicate by URI to handle SSH configs with multiple patterns for the same host
     const seen = new Set<string>();
@@ -55,6 +71,7 @@
     return () => {
       listAbort?.abort();
       listAbort = null;
+      if (wslRetry !== null) clearTimeout(wslRetry);
     };
   });
 
@@ -126,6 +143,9 @@
       {:else if filter.trim()}
         <div class="autocomplete-hint">Press Enter to run: {filter}</div>
       {/if}
+      {#if wslNotice}
+        <div class="autocomplete-wsl-notice" data-testid="wsl-notice">{wslNotice}</div>
+      {/if}
       {#if listError}
         <div class="autocomplete-error" role="alert">
           {listError}
@@ -162,6 +182,9 @@
       {#if filteredItems.length === 0 && filter.trim()}
         <div class="autocomplete-hint">Press Enter to run: {filter}</div>
       {/if}
+      {#if wslNotice}
+        <div class="autocomplete-wsl-notice" data-testid="wsl-notice">{wslNotice}</div>
+      {/if}
       {#if listError}
         <div class="autocomplete-error" role="alert">
           {listError}
@@ -174,6 +197,12 @@
 {/if}
 
 <style>
+  .autocomplete-wsl-notice {
+    padding: 6px 10px;
+    font-size: 0.85em;
+    color: var(--warning, #d97706);
+  }
+
   .empty-desktop {
     display: flex;
     flex-direction: column;

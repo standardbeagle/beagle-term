@@ -79,12 +79,7 @@ internal sealed class DaemonShutdownHost(
     }
 
     /// <summary>Where the terminal's own process is now (a shell that cd'd is where it went), where /proc says.</summary>
-    private static string? LiveCwd(int? pid)
-    {
-        if (pid is not > 0 || !OperatingSystem.IsLinux()) return null;
-        try { return new DirectoryInfo($"/proc/{pid}/cwd").ResolveLinkTarget(returnFinalTarget: false)?.FullName; }
-        catch (Exception) { return null; }
-    }
+    private static string? LiveCwd(int? pid) => ManagedProcess.ProcCwd(pid);
 
     /// <summary>The host's home as <c>~</c>: what a person reads a path as.</summary>
     internal static string? Tilde(string? path, string? home = null)

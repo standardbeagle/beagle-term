@@ -25,7 +25,8 @@ func noticeMCPTools() []mcpTool {
 		{
 			Name: "notice_post",
 			Description: "Post a notice to this project's notice queue in the BeagleTerm window, where the user sees " +
-				"it per project whatever terminal they are looking at. " + noticeUseWhen +
+				"it per project whatever terminal they are looking at, in the Inbox and on their phone - use it instead of ending a turn " +
+				"with \"done\", \"blocked\" or a question in your terminal. " + noticeUseWhen +
 				"kind: update (default; progress, results), answer (a direct reply to the user), action (the user " +
 				"must do something — add actions for it). A post with the same key replaces your earlier notice in " +
 				"place instead of stacking: give a status that changes a stable key. body is markdown (64 KB); for a " +
@@ -36,7 +37,7 @@ func noticeMCPTools() []mcpTool {
 				"goes through the terminal's Program Question Protocol where it offers one, and its id is then the round's " +
 				"q_… (notice_wait takes it the same way). A kind-action notice with no question and no actions takes a free-text " +
 				"reply (to notice_wait and your mailbox), and only that reply resolves it - the fallback, not a shape to " +
-				"choose. Returns {notice, replaced, hint?} (hint: the daemon's note when the post asks without options) and, when you " +
+				"choose. Returns {notice, replaced, hint?} (hint: the daemon's note when the post asks something the user cannot answer in place) and, when you " +
 				"waited, the answer: {choices, labels, text} for a question, {actionId} for a pressed action.",
 			InputSchema: schema(map[string]map[string]any{
 				"title":     str("One line the queue shows (up to 200 characters)."),

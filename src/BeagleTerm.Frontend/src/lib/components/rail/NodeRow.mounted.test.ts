@@ -10,10 +10,10 @@ vi.mock('svelte', async () => {
   return vi.importActual<typeof import('svelte')>(resolve(dirname(packagePath), pkg.module));
 });
 
-const h = vi.hoisted(() => ({ activity: new Map<string, Record<string, unknown>>() }));
+const h = vi.hoisted(() => ({ activity: new Map<string, Record<string, unknown>>(), places: new Map<string, unknown>() }));
 
 vi.mock('$lib/stores/process-activity.svelte', () => ({
-  processActivity: { get: (id: string) => h.activity.get(id), notification: () => undefined, telemetryCell: () => undefined, nameOf: () => undefined }
+  processActivity: { get: (id: string) => h.activity.get(id), notification: () => undefined, telemetryCell: () => undefined, nameOf: () => undefined, placeOf: (id: string) => h.places?.get(id) }
 }));
 vi.mock('$lib/stores/interruptions.svelte', () => ({ interruptions: { forOwner: () => undefined, setLostSessionSettler: () => {} } }));
 
@@ -66,7 +66,7 @@ const tip = () => document.querySelector('[data-testid="dock-hover"]') as HTMLEl
 const enter = (el: Element) => el.dispatchEvent(new PointerEvent('pointerenter', { pointerType: 'mouse' }));
 const leave = (el: Element) => el.dispatchEvent(new PointerEvent('pointerleave', { pointerType: 'mouse' }));
 
-beforeEach(() => h.activity.clear());
+beforeEach(() => { h.activity.clear(); h.places.clear(); });
 
 afterEach(() => {
   vi.useRealTimers();
@@ -142,6 +142,15 @@ describe('NodeRow identity', () => {
     await new Promise((r) => setTimeout(r, 600));
     await settle();
     expect(tip()).toBeNull();
+  });
+
+  it('says where a row that is not an agent works: project · branch, from where the daemon says it is', async () => {
+    const shell = { ...claude, name: 'build-watch', command: 'npm', startRepo: undefined, startCwd: undefined };
+    const n = { ...node, title: 'build-watch', detail: 'npm' } as Record<string, unknown>;
+    h.places.set(String(n.activityId), { project: { key: 'k', name: 'acme-web', branch: 'main' }, folder: null });
+    render({ process: shell, node: n });
+    await settle();
+    expect(row().textContent).toContain('acme-web · main');
   });
 
   it('shows the dock details card on a rest, and closes it for a press or a menu', async () => {

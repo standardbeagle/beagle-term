@@ -1,9 +1,19 @@
 ---
 name: beagleterm-browser
-description: Open web pages and files from any BeagleTerm host in the user's own browser or in a browser panel inside the BeagleTerm window, with a remote localhost port forwarded automatically, then drive that panel (snapshot, click, type, eval, console, network) or watch its console, errors, network and navigations as they happen. Use when you started a dev server on a WSL/SSH host and want the user to see it, need a login or OAuth page opened, or want to test a page in the window's browser panel.
+description: Show the user a web page from any BeagleTerm host - a dev server, a preview build, docs, a report page, a login or OAuth flow - in their own browser or in a browser panel inside the BeagleTerm window, with a remote localhost port forwarded automatically, then drive that panel (snapshot, click, type, eval, console, network) or watch its console, errors, network and navigations as they happen. Use when you started a dev server or preview and want the user to see it, are about to print "open http://localhost:5173" or ask the user to copy a URL, need a sign-in page opened, or want to test or debug a page in the window's browser panel.
 ---
 
 # Pages, the user's browser and browser panels
+
+## Instead of printing
+
+Before: "The dev server is up - open http://localhost:5173 in your browser." From a WSL or SSH host
+that address does not even work on the user's machine.
+
+After: `beaglectl open http://localhost:5173` (or `--panel` to put it beside your terminal and drive
+it, MCP `ui {domain: "browser", cmd: "open", args: {url: "http://localhost:5173"}}`). The port is
+forwarded and the page opens where the user reads. Then watch its console instead of asking the user
+what it shows.
 
 ## Open a page where the user is
 

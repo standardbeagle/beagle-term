@@ -590,19 +590,32 @@ internal sealed class LayoutHandler : IMessageHandler
         if (!p.TryGetProperty("hosts", out var hosts) || hosts.ValueKind != JsonValueKind.Array)
             return (desktops, unreachable, anyAttached);
         var seen = new HashSet<string>(StringComparer.Ordinal);
+        var asked = new List<string>();
         foreach (var h in hosts.EnumerateArray().Take(MaxHosts))
         {
             var host = h.ValueKind == JsonValueKind.String ? h.GetString() : null;
             if (string.IsNullOrWhiteSpace(host) || host.Length > 512 || !seen.Add(host)) continue;
-            try
+            asked.Add(host);
+        }
+
+        // Every host at once. Each listing has its own budget (DaemonDesktopBackend's list budget), and they used
+        // to run one after another, so a host that could not answer — a hung WSL, an SSH host behind a dead VPN —
+        // held up every host listed after it, and the window's restore with them.
+        var listings = await Task.WhenAll(asked.Select(async host =>
+        {
+            try { return (host, snapshot: (LayoutSnapshot?)await _layout.GetLayoutAsync(host).ConfigureAwait(false), error: (DesktopHostException?)null); }
+            catch (DesktopHostException ex) { return (host, snapshot: (LayoutSnapshot?)null, error: ex); }
+        })).ConfigureAwait(false);
+        foreach (var (host, snapshot, error) in listings)
+        {
+            if (snapshot is not null)
             {
-                var snapshot = await _layout.GetLayoutAsync(host).ConfigureAwait(false);
                 desktops.AddRange(LayoutWire.ToRestoredPayloadFor(snapshot, host));
                 anyAttached |= snapshot.Desktops.Any(d => d.DetachedAt is null);
             }
-            catch (DesktopHostException ex)
+            else
             {
-                unreachable.Add(new { host, reason = ex.Unsupported ? "unsupported" : "unreachable" });
+                unreachable.Add(new { host, reason = error!.Unsupported ? "unsupported" : "unreachable" });
             }
         }
         return (desktops, unreachable, anyAttached);

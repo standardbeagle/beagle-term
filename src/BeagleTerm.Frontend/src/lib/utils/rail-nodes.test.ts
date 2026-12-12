@@ -1,8 +1,9 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, afterEach } from 'vitest';
 import { STALL_AFTER_MS } from './activity-state';
 import {
   aggregateNodes,
   buildDesktopNodes,
+  desktopHomeHost,
   closedSummaryPhrases,
   closeSummaryOf,
   closeToastText,
@@ -27,8 +28,11 @@ import {
   type RailNode,
   type TurnFacts
 } from './rail-nodes';
+import { hostIdentity } from '$lib/stores/host-identity.svelte';
 import type { HostCell, ProcessCell, StructureCell, TaskCellEntry } from '$lib/stores/rail-cells';
 import type { DaemonActivity } from '$lib/stores/process-activity.svelte';
+
+afterEach(() => hostIdentity.reset());
 
 function proc(id: string, over: Partial<ProcessCell> = {}): ProcessCell {
   return {
@@ -214,13 +218,38 @@ describe('buildDesktopNodes', () => {
     expect(by['process:sh']).toBe('needs');
   });
 
-  it('marks a host that is down on every node on it, and labels hosts only when the desktop spans more than one', () => {
+  it('marks a host that is down on every node on it, and labels only the rows off the desktop\'s own host', () => {
     const one = buildDesktopNodes(input({ structure: structure(proc('a', { hostKey: 'wsl:U', hostLabel: 'Ubuntu' })) },
       { a: 'working' }, { 'wsl:U': { state: 'reconnecting', attempt: 1, maxAttempts: 5, olderServer: false, failureReason: null, error: null, stageMessage: null } }));
     expect(one.nodes[0]).toMatchObject({ status: 'disconnected', hostLabel: null });
 
     const two = buildDesktopNodes(input({ structure: structure(proc('a'), proc('b', { hostKey: 'wsl:U', hostLabel: 'Ubuntu' })) }));
-    expect(two.nodes.map((n) => n.hostLabel)).toEqual(['This PC', 'Ubuntu']);
+    expect(two.nodes.map((n) => n.hostLabel)).toEqual([null, 'Ubuntu']);
+  });
+
+  it('names no host on the rows of the desktop\'s own host, and names the one row that runs elsewhere', () => {
+    // The Sessions rail printed the system name on every row of a desktop once one terminal on it was on another host.
+    hostIdentity.learn('dev@buildhost2:22', 'basehub');
+    hostIdentity.learn('dev@basebox:22', 'basebox');
+    const r = buildDesktopNodes(input({ structure: structure(
+      proc('a', { hostKey: 'dev@buildhost2:22', hostLabel: 'buildhost2' }),
+      proc('b', { hostKey: 'dev@buildhost2:22', hostLabel: 'buildhost2' }),
+      proc('c', { hostKey: 'dev@basebox:22', hostLabel: 'basebox' }),
+      proc('d', { hostKey: 'dev@buildhost2:22', hostLabel: 'buildhost2' })
+    ) }));
+    expect(r.nodes.map((n) => n.hostLabel)).toEqual([null, null, 'basebox', null]);
+    expect(r.nodes.some((n) => n.hostLabel === 'basehub')).toBe(false);
+  });
+
+  it('counts two keys of one computer as one host: no row is named', () => {
+    hostIdentity.learn('dev@buildhost3:22', 'buildhost3');
+    hostIdentity.learn('dev@100.64.0.13:22', 'buildhost3');
+    const r = buildDesktopNodes(input({ structure: structure(
+      proc('a', { hostKey: 'dev@buildhost3:22', hostLabel: 'buildhost3' }),
+      proc('b', { hostKey: 'dev@100.64.0.13:22', hostLabel: '100.64.0.13' })
+    ) }));
+    expect(r.nodes.map((n) => n.hostLabel)).toEqual([null, null]);
+    expect(desktopHomeHost(['dev@100.64.0.13:22', 'dev@buildhost3:22', 'local'])).toBe('dev@100.64.0.13:22');
   });
 
   it("carries a shell's last failed command until the next one starts", () => {

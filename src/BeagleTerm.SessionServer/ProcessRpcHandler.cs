@@ -789,7 +789,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         var outcome = OutcomeOf?.Invoke(m.Id);
         string? paneId = null, paneCwd = null;
         if (_panes.TryGet(m.Id, out var pane)) { paneId = PaneRegistry.PaneId(pane.Number); paneCwd = pane.Cwd; }
-        var cwd = managed.LaunchCwd is { Length: > 0 } launch ? launch : paneCwd;
+        // Where it is now, not only where it started: a shell that cd'd into a repository is in that repository.
+        var cwd = CurrentCwdOf(managed) ?? paneCwd;
         var project = projects is null ? null : ProjectOfRow(cwd, projects);
         var surface = managed.CurrentSurface();
         // The listing has read the project for this folder already: the name uses that read, never a second one.

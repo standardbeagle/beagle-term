@@ -238,7 +238,7 @@ public sealed class PostTests : IDisposable
     }
 
     [Fact]
-    public async Task An_action_that_asks_without_options_is_told_the_better_shapes_and_only_it_is()
+    public async Task A_post_that_asks_without_options_is_told_the_better_shapes_and_others_are_not()
     {
         var rig = NewRig();
         var repo = Repo("app");
@@ -261,6 +261,15 @@ public sealed class PostTests : IDisposable
             cwd = repo, kind = "action", title = "Sign in", actions = new[] { new { id = "done", label = "Done", effect = "event" } },
         })).TryGetProperty("hint", out _));
         Assert.False(Result(await CallAsync(rig, rig.Agent, "notice.post", new { cwd = repo, title = "Gate green" })).TryGetProperty("hint", out _));
+
+        // An update that ends in a question asks something the user cannot answer in place: point at question.options.
+        var asked = Result(await CallAsync(rig, rig.Agent, "notice.post", new { cwd = repo, title = "Gate green", summary = "Should I merge it? " }));
+        Assert.Contains("question.options", asked.GetProperty("hint").GetString()!);
+        Assert.Contains("question.options", Result(await CallAsync(rig, rig.Agent, "notice.post", new { cwd = repo, title = "Merge the fix?" }))
+            .GetProperty("hint").GetString()!);
+        // An answer restates the user's question in its title: no hint.
+        Assert.False(Result(await CallAsync(rig, rig.Agent, "notice.post", new { cwd = repo, kind = "answer", title = "Why did the deploy fail?" }))
+            .TryGetProperty("hint", out _));
     }
 
     [Fact]

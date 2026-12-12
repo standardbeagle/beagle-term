@@ -48,3 +48,5 @@ The `beagleterm` plugin gives a coding agent the skills and the MCP server (`bea
 - **From the command line, on any host, offline:** `beaglectl plugin install` writes out the copy `beaglectl` carries (so it always matches that `beaglectl`) and registers it with Claude Code. `beaglectl agents setup --agent codex` (or `opencode`, `gemini`, `copilot`, `all`) registers the MCP server and skills with those CLIs instead; add `--dry-run` to preview. Both keep your existing config and save a backup first.
 
 The plugin talks to the session server through `beaglectl`, so it does something only on a machine where BeagleTerm's session server runs.
+
+[Agents in BeagleTerm](../agents-in-beagleterm/) shows what an agent with the plugin puts in front of you: questions, notices, panels, the browser and the editor.

@@ -19,6 +19,9 @@ Inside a BeagleTerm terminal you are in a tmux pane as far as any program can te
 So Claude Code agent teams and other tmux-aware tools spawn their teammates into visible BeagleTerm
 panes with no setup. Use ordinary tmux commands.
 
+Instead of running a helper agent in a hidden background shell, split a pane for it: the user can
+watch it, answer it and stop it, and you talk to it through its mailbox (beagleterm-messaging).
+
 To start a known specialist as a teammate, use an agent template instead of spelling out its
 command line and role: `beaglectl templates` lists them, and
 `beaglectl term split --template reviewer "Review src/x.rs only."` opens it in a pane beside yours

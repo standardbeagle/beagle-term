@@ -84,6 +84,39 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// </summary>
     public string? LaunchCwd { get; set; }
 
+    /// <summary>The terminal's foreground process group, for <see cref="LiveCwd"/>: null for a pipe, or where none can be had.</summary>
+    private PtyScreenOwners? _foreground;
+
+    /// <summary>
+    /// Where the terminal is NOW, as <c>/proc</c> says (Linux): the directory of the program in its foreground — the
+    /// Claude a shell started after a <c>cd</c>, else the shell itself — else of its own process (a pipe: <c>/claude</c>).
+    /// Null off Linux, for a process with no pid, or one that has gone. <see cref="LaunchCwd"/> is where it STARTED,
+    /// which a shell that changed directory has long left; reading only that is how a terminal in a repository showed
+    /// no project.
+    /// </summary>
+    internal string? LiveCwd()
+    {
+        if (!OperatingSystem.IsLinux()) return null;
+        int? front = null;
+        try { front = _foreground?.Current()?.Pid; }
+        catch (Exception) { front = null; }
+        return ProcCwd(front) ?? ProcCwd(Model.Pid);
+    }
+
+    /// <summary><c>/proc/&lt;pid&gt;/cwd</c>'s target, or null.</summary>
+    internal static string? ProcCwd(int? pid)
+    {
+        if (pid is not > 0 || !OperatingSystem.IsLinux()) return null;
+        try
+        {
+            var target = new DirectoryInfo($"/proc/{pid.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)}/cwd")
+                .ResolveLinkTarget(returnFinalTarget: false)?.FullName;
+            // A directory removed under the process reads "<path> (deleted)": no project lives there.
+            return target is { Length: > 0 } && !target.EndsWith(" (deleted)", StringComparison.Ordinal) ? target : null;
+        }
+        catch (Exception) { return null; }
+    }
+
     /// <summary>
     /// Its spawn said it must not run twice (<c>process.spawn {once}</c>, <c>beaglectl op start --once</c>): a stop or
     /// replace that cuts it off does not start it again by itself (<see cref="Shutdown.ShutdownLedger"/>).
@@ -670,7 +703,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             _pump.ResetObserver = OnFullReset;
             // Nested alternate screens stack only for genuine nesting, which needs to know who is
             // drawing (Terminal.AltScreenStack.cs); null where that cannot be known.
-            _pump.ScreenOwners = PtyScreenOwners.For(connection);
+            _pump.ScreenOwners = _foreground = PtyScreenOwners.For(connection);
         }
         else
         {

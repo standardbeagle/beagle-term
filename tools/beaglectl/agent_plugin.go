@@ -82,8 +82,15 @@ type pluginFile struct {
 func agentPluginFiles() ([]pluginFile, error) {
 	var files []pluginFile
 	err := fs.WalkDir(agentPluginFS, agentPluginRoot, func(p string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
+		if err != nil {
 			return err
+		}
+		if d.IsDir() {
+			// The plugin's eval suite (claude plugin eval) is for developing the skills, not for agents to load.
+			if p == agentPluginRoot+"/"+pluginName+"/evals" {
+				return fs.SkipDir
+			}
+			return nil
 		}
 		data, err := agentPluginFS.ReadFile(p)
 		if err != nil {

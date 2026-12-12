@@ -438,7 +438,7 @@ func checkMCPTools() []mcpTool {
 			Name: "checks_get",
 			Description: "Build/test/lint results BeagleTerm recognised in its terminals: state, counts, diagnostics " +
 				"(file, line, col, severity, code, message) and failed tests by name. With id: one run in full. " +
-				"Without: the latest run per tool in the repository holding repo (a directory), or every repository.",
+				"Without: the latest run per tool in the repository holding repo (a directory), or every repository. Use it instead of scraping a build or test log.",
 			InputSchema: schema(map[string]map[string]any{
 				"id":      str("A check id from an earlier checks_get."),
 				"repo":    str("A directory in the repository to look at (absolute)."),

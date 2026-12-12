@@ -247,63 +247,35 @@ internal sealed class ConnectionDoctor
 
         void Report(DiagnosticResult r) { results.Add(r); progress.Report(r); }
 
-        // 1. WSL installed
-        try
+        // 1-2. WSL itself, and the distro — asked of WslHealth, the one owner of that question (forced: the user
+        // asked to diagnose, so a cached answer is not good enough). Its sentences are composed from the state and
+        // a validated code, never from what wsl.exe printed, and they say what to do.
+        var health = await WslHealth.CheckDistroAsync(config.Distro, force: true, ct: ct);
+        var took = $" ({health.Elapsed.TotalSeconds:0.0}s)";
+        switch (health.State)
         {
-            var status = await WslCli.RunCapturedAsync(["--status"], CommandTimeout, ct);
-            if (status.ExitCode == 0)
-            {
-                Report(new DiagnosticResult("wsl-installed", DiagnosticStatus.Ok,
-                    "WSL is installed"));
-            }
-            else
-            {
-                Report(new DiagnosticResult("wsl-installed", DiagnosticStatus.Error,
-                    "WSL not installed or not functioning"));
+            case WslHealthState.NotInstalled:
+            case WslHealthState.NotResponding:
+            case WslHealthState.ServiceError:
+                Report(new DiagnosticResult("wsl-installed", DiagnosticStatus.Error, health.UserMessage + took));
                 return results;
-            }
+            default:
+                Report(new DiagnosticResult("wsl-installed", DiagnosticStatus.Ok,
+                    $"WSL is installed and answering{took}"));
+                break;
         }
-        catch (Exception ex)
+
+        if (health.State is WslHealthState.DistroMissing or WslHealthState.NoDistros)
         {
-            Report(new DiagnosticResult("wsl-installed", DiagnosticStatus.Error,
-                $"Cannot run wsl.exe: {ex.Message}"));
+            var others = health.Distros.Count > 0
+                ? " Installed: " + string.Join(", ", health.Distros.Select(WslHealth.SafeDistro).Take(20)) + "."
+                : "";
+            Report(new DiagnosticResult("distro", DiagnosticStatus.Error, health.UserMessage + others));
             return results;
         }
-
-        // 2. Distro exists
-        if (config.Distro is not null)
-        {
-            try
-            {
-                // Through WslCli, which reads raw bytes and detects UTF-16LE vs UTF-8. The generic
-                // process runner decodes with the default encoding, which corrupts every non-ASCII
-                // distro name before this code ever sees it.
-                var distros = await WslCli.ListDistrosAsync(ct);
-
-                if (distros.Any(d => d.Equals(config.Distro, StringComparison.OrdinalIgnoreCase)))
-                {
-                    Report(new DiagnosticResult("distro", DiagnosticStatus.Ok,
-                        $"Distro '{config.Distro}' found"));
-                }
-                else
-                {
-                    Report(new DiagnosticResult("distro", DiagnosticStatus.Error,
-                        $"Distro '{config.Distro}' not found. Available: {string.Join(", ", distros)}"));
-                    return results;
-                }
-            }
-            catch (Exception ex)
-            {
-                Report(new DiagnosticResult("distro", DiagnosticStatus.Error,
-                    $"Failed to list WSL distros: {ex.Message}"));
-                return results;
-            }
-        }
-        else
-        {
-            Report(new DiagnosticResult("distro", DiagnosticStatus.Ok,
-                "Using default WSL distro"));
-        }
+        Report(new DiagnosticResult("distro", DiagnosticStatus.Ok, config.Distro is null
+            ? "Using the default WSL distro"
+            : $"Distro '{WslHealth.SafeDistro(config.Distro)}' found"));
 
         HostShell shell = (script, token) => RunWslCmdAsync(config.Distro, script, token);
 
