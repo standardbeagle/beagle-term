@@ -133,6 +133,7 @@ test.describe('agent detail view', () => {
         await expect.poll(() => xtermRows(page), { timeout: 15_000, message: 'the terminal did not refit to the taller window' })
           .toBeGreaterThan(rowsBefore + 3);
         await expect.poll(gap, { timeout: 10_000 }).toBeLessThanOrEqual(2);
+        const rowsTall = await xtermRows(page);
         await shoot('after-stretched-tall');
 
         // ---- 3. answering the question takes it out --------------------------------------------------
@@ -150,9 +151,17 @@ test.describe('agent detail view', () => {
         await expect(carousel(page)).toHaveAttribute('data-collapsed', '');
         await expect(carousel(page).getByTestId('agent-carousel-strip-text')).toHaveText('2 notices');
         await expect.poll(gap, { timeout: 10_000 }).toBeLessThanOrEqual(2);
+        // The terminal takes the height the carousel gave back.
+        await expect.poll(() => xtermRows(page), { timeout: 15_000, message: 'the terminal did not grow into the collapsed carousel' })
+          .toBeGreaterThan(rowsTall);
         await shoot('after-collapsed');
 
+        // A reload of `/?auto-session` opens a fresh shell in front; the agent is restored beside it. Bring it
+        // forward from the rail, as the user would.
         await page.reload();
+        const agentRow = page.locator('.children[data-active] [data-testid="process-row"]').filter({ hasText: 'claude-task' }).first();
+        await expect(agentRow, 'the agent was not restored after the reload').toBeVisible({ timeout: 60_000 });
+        if (!(await carousel(page).isVisible())) await agentRow.click();
         await expect(carousel(page), 'the carousel did not come back after the reload').toBeVisible({ timeout: 60_000 });
         await expect(carousel(page)).toHaveAttribute('data-collapsed', '', { timeout: 15_000 });
         await carousel(page).getByTestId('agent-carousel-expand').click();
