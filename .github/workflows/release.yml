@@ -313,6 +313,24 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
+      # The self-hosted Windows runner has no GitHub CLI, so the publish below failed on the first
+      # tagged release with "The term 'gh' is not recognized". Fetch a pinned release and check
+      # its SHA-256 before putting it on PATH; bump both together.
+      - name: Install GitHub CLI
+        shell: pwsh
+        run: |
+          if (Get-Command gh -ErrorAction SilentlyContinue) { gh --version; exit 0 }
+          $ver = '2.107.0'
+          $sha = 'c3614688f33174151507c695fecdcf6cb66455106a6c6bcd765d6b1ef71c2135'
+          $zip = Join-Path $env:RUNNER_TEMP "gh_${ver}_windows_amd64.zip"
+          Invoke-WebRequest "https://github.com/cli/cli/releases/download/v$ver/gh_${ver}_windows_amd64.zip" -OutFile $zip
+          $got = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($got -ne $sha) { throw "gh $ver checksum mismatch: $got" }
+          $dir = Join-Path $env:RUNNER_TEMP "gh-$ver"
+          Expand-Archive $zip -DestinationPath $dir -Force
+          Join-Path $dir 'bin' | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          & (Join-Path $dir 'bin\gh.exe') --version
+
       # .github/release-notes.md (install table, macOS marked preview) goes above the generated notes.
       - name: Publish release
         shell: pwsh
