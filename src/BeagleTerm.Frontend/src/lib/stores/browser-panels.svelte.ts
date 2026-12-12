@@ -1,3 +1,4 @@
+import { telemetryStore } from './telemetry.svelte';
 import { flushSync } from 'svelte';
 import { on, send } from '$lib/stores/messages';
 import { tryRequest } from '$lib/stores/rpc';
@@ -260,6 +261,7 @@ function createBrowserPanelStore() {
    * beside what is in front. Throws when the address cannot be proxied (and adds nothing).
    */
   async function open(desktopId: string, url: string): Promise<BrowserPanel> {
+    telemetryStore.note('panel.browser');
     if (!layout) throw new Error('Browser panels are not ready yet');
     const reply = await lookup(url);
     const panel = newPage(newPanelId(), reply);

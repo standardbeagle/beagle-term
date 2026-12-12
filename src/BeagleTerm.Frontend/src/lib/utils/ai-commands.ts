@@ -91,6 +91,7 @@ const BUILTIN_SLASH_COMMANDS: { name: string; usage?: string; description: strin
 	{ name: '/sync', usage: 'up [dir]', description: 'Upload a local folder to the remote CWD (no path: choose folders)' },
 	{ name: '/doctor', description: 'Run connection diagnostics' },
 	{ name: '/report', description: 'Report a problem (local, nothing is sent)' },
+	{ name: '/feedback', description: 'Send feedback (you review it first; GitHub issue or BeagleTerm)' },
 	{ name: '/help', description: 'Show this help' },
 ];
 

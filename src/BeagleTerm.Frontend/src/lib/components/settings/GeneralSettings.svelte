@@ -2,6 +2,7 @@
   import { playAttentionChime } from '$lib/utils/attention-sound';
   import { settingsStore, type InputPosition } from '$lib/stores/settings.svelte';
   import { reportDialog } from '$lib/stores/report-dialog.svelte';
+  import { feedbackDialog } from '$lib/stores/feedback-dialog.svelte';
   import { browserOpenPagesIn, OPEN_TARGET_CHOICES, type OpenTarget } from '$lib/stores/browser-preferences.svelte';
   import SettingGroup from './kit/SettingGroup.svelte';
   import SettingRow from './kit/SettingRow.svelte';
@@ -92,6 +93,15 @@
     {#snippet control({ describedBy })}
       <button type="button" class="sk-btn" aria-describedby={describedBy}
         onclick={() => { onClose(); reportDialog.show(); }}>Report a problem…</button>
+    {/snippet}
+  </SettingRow>
+  <SettingRow
+    label="Feedback"
+    description="Tell us what works and what does not. You read the whole message first, and choose a GitHub issue or BeagleTerm's feedback service."
+  >
+    {#snippet control({ describedBy })}
+      <button type="button" class="sk-btn" aria-describedby={describedBy}
+        onclick={() => { onClose(); feedbackDialog.show(); }} data-testid="settings-send-feedback">Send feedback…</button>
     {/snippet}
   </SettingRow>
 </SettingGroup>

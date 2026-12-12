@@ -84,6 +84,7 @@ internal sealed class SmConnectHandler : IMessageHandler
         var ids = RequestIds.From(payload);
         var scope = ReplyScope.On(_sender, "sm:error", ids, resultType: "sm:connected");
         var correlationId = ids.CorrelationId;
+        var connectWatch = System.Diagnostics.Stopwatch.StartNew();
 
         // Determine the transport config. A connect that names a saved profile is served by the
         // PROFILE, not by its URI: the URI is a lossy summary (no auth policy, no identity files,
@@ -398,6 +399,11 @@ internal sealed class SmConnectHandler : IMessageHandler
         // The request's ids (correlation id among them) so the frontend can match the answer.
         scope.Result(merged);
 
+        // Usage statistics: which kind of session, and how long the connect took, as ranges (a no-op without consent).
+        var sessionKind = SessionKindOf(connectedConfig.Kind);
+        Telemetry.AppTelemetry.Count("session." + sessionKind);
+        Telemetry.AppTelemetry.Time("connect." + sessionKind, connectWatch.Elapsed);
+
         // Capability plane: on connect success the GUI negotiates the host's advertised
         // set so feature UI can enable/disable per session (tmux-style, survives reconnect).
         // NegotiateCapabilitiesAsync rethrows OperationCanceledException so the reconnect
@@ -413,6 +419,15 @@ internal sealed class SmConnectHandler : IMessageHandler
             DiagnosticLog.Log($"[SmHandler] capability negotiation cancelled for {connectedSmId}");
         }
     }
+
+    /// <summary>The statistics word for a transport kind: local, wsl, ssh (SSH workspaces included) or other.</summary>
+    internal static string SessionKindOf(string? kind) => kind switch
+    {
+        LocalTransportConfig.LocalKind => "local",
+        "wsl" => "wsl",
+        "workspace" or "ssh" => "ssh",
+        _ => "other",
+    };
 
     /// <summary>
     /// The host name the daemon reported in an <c>sm.connect</c> reply: <c>hostName</c>, else an

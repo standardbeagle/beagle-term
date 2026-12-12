@@ -5,6 +5,7 @@
  * OverlayStack and its children read overlay state from context instead of props.
  */
 
+import { telemetryStore } from './telemetry.svelte';
 import { getContext, setContext, tick } from 'svelte';
 import {
   AGENT_CHAT_KINDS, agentChatLabel, createDesktopOverlayState,
@@ -473,6 +474,7 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
    * a new terminal does.
    */
   function linkNewChat(desktopId: string | undefined, overlay: DesktopOverlayState, slot: AgentChatSlot): void {
+    telemetryStore.note(`agent.${slot.kind}`);
     if (!desktopId) return;
     const index = Math.max(0, overlay.chatsOf(slot.kind).findIndex((s) => s.id === slot.id));
     const processId = desktopStore.addAgentProcess(desktopId, {
@@ -707,6 +709,7 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
   ): void {
     noteFocusReturn(overlay, 'editor', overlay.editingFilePath !== null, opts.returnFocus);
     centerFocus.noteOpen(desktopIdFor(overlay), 'editor', opts.focus !== false);
+    telemetryStore.note('panel.editor');
     // From a viewer's folder view: the viewer gives way to the editor and comes back when it closes.
     if (opts.fromViewer && overlay.viewerFilePath !== null) {
       // the viewer's focus return is KEPT: the viewer comes back when the editor closes
@@ -784,6 +787,7 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
   ): void {
     noteFocusReturn(overlay, 'viewer', overlay.viewerFilePath !== null, opts.returnFocus);
     centerFocus.noteOpen(desktopIdFor(overlay), 'viewer', opts.focus !== false);
+    telemetryStore.note('panel.viewer');
     const desktopId = desktopIdFor(overlay);
     const desktop = desktopStore.desktops.find((d) => d.id === desktopId);
     const ownerProcessId = opts.ownerProcessId !== undefined
@@ -845,6 +849,7 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
   ): void {
     noteFocusReturn(overlay, 'database', overlay.database !== null, opts.returnFocus);
     centerFocus.noteOpen(desktopIdFor(overlay), 'database');
+    telemetryStore.note('panel.database');
     const desktopId = desktopIdFor(overlay) ?? null;
     const desktop = desktopStore.desktops.find((d) => d.id === desktopId);
     const foreground = desktop?.processes.find((p) => p.id === desktop.foregroundProcessId);

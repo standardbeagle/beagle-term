@@ -1,3 +1,4 @@
+import { telemetryStore } from './telemetry.svelte';
 import { flushSync } from 'svelte';
 import { send } from '$lib/stores/messages';
 import type { WidgetKind } from '$lib/types';
@@ -203,6 +204,7 @@ function createWidgetPanelStore() {
     data: Record<string, unknown>,
     ownerProcessId: string | null = null
   ): WidgetPanel {
+    telemetryStore.note('panel.widget');
     const existing = panelsFor(desktopId).find(
       (p) => p.kind === kind && sameGitTarget(p.target, target)
     );
@@ -448,6 +450,7 @@ function createWidgetPanelStore() {
     args: PanelArgs | null = null,
     ownerProcessId: string | null = null
   ): WidgetPanel {
+    telemetryStore.note('panel.widget');
     const existing = panelsFor(desktopId).find((p) => p.kind === kind && sameGitTarget(p.target, target));
     if (existing) {
       if (existing.connected && JSON.stringify(args) !== JSON.stringify(existing.args)) {

@@ -59,6 +59,8 @@ internal sealed class WebHost : IAsyncDisposable
     {
         ControlSocket = false,
         AppUpdates = false,
+        // The window's process is the one that counts and sends usage statistics.
+        Telemetry = false,
         RemoteWindow = true,
         RemoteHosts = true,
         Gate = Gate,

@@ -82,6 +82,10 @@
   import ReportProblem from '$lib/components/ReportProblem.svelte';
   import ClipboardPrompt from '$lib/components/ClipboardPrompt.svelte';
   import { reportDialog } from '$lib/stores/report-dialog.svelte';
+  import { feedbackDialog } from '$lib/stores/feedback-dialog.svelte';
+  import { telemetryStore } from '$lib/stores/telemetry.svelte';
+  import FeedbackDialog from '$lib/components/FeedbackDialog.svelte';
+  import TelemetryConsentCard from '$lib/components/TelemetryConsentCard.svelte';
   import { settingsDialog } from '$lib/stores/settings-dialog.svelte';
   // Contributes the terminal's settings so they are listed before the first (lazy) terminal opens.
   import '$lib/stores/terminal-preferences.svelte';
@@ -869,7 +873,8 @@
           renameProcess: desktopStore.renameProcess,
           splitWith: desktopStore.splitWith,
           closeSplit: desktopStore.closeSplit,
-          openReport: () => reportDialog.show()
+          openReport: () => reportDialog.show(),
+          openFeedback: (text) => feedbackDialog.show(text)
         });
         if (why) console.warn('[window:command]', why);
         flushSync();
@@ -882,7 +887,9 @@
       startDesktopSync(),
       // What a CLI or agent on any host asks of the window's editor, viewer, panels, chats and
       // dock (`window:call`, window-call-wiring.ts).
-      startWindowCalls(overlayManager)
+      startWindowCalls(overlayManager),
+      // Usage statistics: the backend's answer, and the first-run card while it says "ask".
+      telemetryStore.start()
     ];
 
     // Jobs are listed per manager as each connects (BackgroundJobList); the `job:list` replies
@@ -1299,6 +1306,12 @@
   {/if}
   {#if reportDialog.open}
     <ReportProblem onClose={() => reportDialog.hide()} />
+  {/if}
+  {#if feedbackDialog.open}
+    <FeedbackDialog initialText={feedbackDialog.initialText} onClose={() => feedbackDialog.hide()} />
+  {/if}
+  {#if telemetryStore.askNow}
+    <TelemetryConsentCard />
   {/if}
   <ClipboardPrompt />
 </div>

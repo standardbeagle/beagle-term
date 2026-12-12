@@ -74,6 +74,14 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the development workflow and the user
 - `site/devdocs/` (Docusaurus): the developer docs, rendered from `docs/` and deployed to GitHub Pages by
   `.github/workflows/deploy-docs.yml`. `cd site/devdocs && npm install && npm start`.
 
+## Privacy
+
+Usage statistics are off until you say yes. On first run
+you are asked once, and shown the exact payload first. They are counts and ranges only, with no commands,
+output, paths, host names or prompts. `DO_NOT_TRACK=1` or `BEAGLE_TELEMETRY=off` turns them off for good.
+[docs/privacy/telemetry.md](docs/privacy/telemetry.md) lists every field, and the collector's source is in
+[services/telemetry-collector](services/telemetry-collector).
+
 ## Security
 
 Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
