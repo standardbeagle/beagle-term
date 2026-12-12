@@ -41,8 +41,17 @@
     return round.order.map((k) => byKey.get(k)!).filter(Boolean);
   });
 
-  /** A question (answered, skipped) or a notice (dismissed, read)? Questions never take Esc or a swipe up as an answer. */
-  const isQuestion = (r: InboxRow): boolean => r.kind !== 'post' || asks(r.post);
+  /**
+   * A question (answered, skipped) or a notice (dismissed, read)? Questions never take Esc or a swipe up as an answer.
+   * The daemon's rule (`InboxRule.IsQuestion`): a post that asks, or a call to act with no buttons that takes a reply;
+   * a call to act WITH buttons is a notice, though a reply box is offered on it too.
+   */
+  const isQuestion = (r: InboxRow): boolean => {
+    if (r.kind !== 'post') return true;
+    const p = r.post;
+    if (p.question || p.surface || p.round) return true;
+    return asks(p) && p.actions.length === 0;
+  };
 
   let sectionEl = $state<HTMLElement | null>(null);
   let announcement = $state('');

@@ -53,7 +53,7 @@ function postLine(token: string, name: string, question: boolean): string {
   const common = ['notice', 'post', '--kind', 'action', '--key', `${token}-${name}`, '--title', `${name} ${token}`, '--summary', `${name} ${token}`];
   const shape = question
     ? ['--option', 'a=Alpha', '--option', 'b=Bravo', '--recommend', 'b']
-    : ['--action', 'ok=Okay:event'];
+    : ['--action', 'ok=Okay:event']; // a call to act with a button: a notice, not a question (InboxRule.IsQuestion)
   return `& ${psQuote(bc)} ${[...common, ...shape].map(psQuote).join(' ')} | Out-Null; Start-Sleep -Milliseconds 300`;
 }
 
@@ -197,7 +197,9 @@ test.describe('question panels: the next one opens, and Skip', () => {
     await expect(queue(page)).toBeHidden();
     await expect(page.getByTestId('questions-pill')).toContainText('1 question');
 
-    // Back by keyboard, the key list, and the last answer: All caught up.
+    // Back by keyboard (closing gave the keyboard back to where it was, a terminal: leave it first), the key list,
+    // and the last answer: All caught up.
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
     await page.keyboard.press('Control+Alt+q');
     await onScreen(page, `K2 ${t}`);
     await page.keyboard.press('?');
@@ -266,7 +268,7 @@ test.describe('question panels on the phone', () => {
       await expect(q, 'Esc answered or removed the question').toBeVisible();
       await expect(q.getByTestId('mobile-answered')).toHaveCount(0);
 
-      await update.getByRole('button', { name: 'Okay' }).focus({ timeout: 10_000 });
+      await update.getByTestId('mobile-dismiss').focus({ timeout: 10_000 });
       await phone.keyboard.press('Escape');
       await expect(update, 'Esc did not dismiss the update').toHaveCount(0, { timeout: 15_000 });
 
@@ -300,12 +302,12 @@ test.describe('question panels on the phone', () => {
 
       // Make S1 current, then swipe left: the next panel; right: back.
       await rowFor(phone, `S1 ${t}`).locator('h3.headline').click();
-      await expect(rowFor(phone, `S1 ${t}`)).toHaveAttribute('data-current', '');
+      await expect(rowFor(phone, `S1 ${t}`)).toHaveAttribute('data-current');
       const before = await pos.innerText();
       let g = await grip(currentRow(phone));
       await drag(phone, g, { x: g.x - width * 0.45, y: g.y + 4 });
       await expect(pos).not.toHaveText(before);
-      await expect(rowFor(phone, `S1 ${t}`)).not.toHaveAttribute('data-current', '');
+      await expect(rowFor(phone, `S1 ${t}`)).not.toHaveAttribute('data-current');
       g = await grip(currentRow(phone));
       await drag(phone, g, { x: g.x + width * 0.45, y: g.y + 4 });
       await expect(pos).toHaveText(before);
@@ -323,7 +325,7 @@ test.describe('question panels on the phone', () => {
       await phone.evaluate(() => document.querySelector('main')?.scrollTo(0, 0));
       g = await grip(s1);
       await drag(phone, g, { x: g.x, y: g.y - 140 }, 80, 4);
-      await expect(s1).toHaveAttribute('data-skipped', '', { timeout: 5_000 });
+      await expect(s1).toHaveAttribute('data-skipped', /.*/, { timeout: 5_000 });
       await expect(s1.getByTestId('mobile-answered')).toHaveCount(0);
       await expect(needs(phone).getByTestId('mobile-needs-skipped')).toHaveText('1 skipped');
 
