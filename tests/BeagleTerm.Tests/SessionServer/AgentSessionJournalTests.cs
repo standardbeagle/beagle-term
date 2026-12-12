@@ -6,7 +6,7 @@ using BeagleTerm.Tests.Helpers;
 namespace BeagleTerm.Tests.Sessions;
 
 /// <summary>
-/// The tmux contract for agent chats (ACP / Claude / Copilot), at the level where it is decided.
+/// The tmux contract for agent chats (ACP / Claude), at the level where it is decided.
 ///
 /// <para>
 /// Every one of these three surfaces used to KILL the sessions a disconnecting client owned,

@@ -26,10 +26,11 @@ Layout state also covers agent chats, git panels, and open editors. An editor's 
 A daemon restart ends its processes. What remains is the record:
 
 - Console history, agent chat transcripts, and `/claude` output are written to disk on the host that owns the session.
-- On restore, a chat reopens read-only with its conversation replayed and a Resume button. Resume continues the provider's conversation where the provider supports it (Claude Code, Copilot, and ACP agents that advertise `loadSession`) and starts fresh otherwise.
+- On restore, a chat reopens read-only with its conversation replayed and a Resume button. Resume continues the provider's conversation where the provider supports it (Claude Code, and ACP agents that advertise `loadSession`) and starts fresh otherwise.
 - A session that cannot be verified is never deleted. It shows as an interruption with a Restart button.
+- A GitHub Copilot chat from a BeagleTerm version that ran the Copilot SDK (`/pilot`) reopens read-only over its transcript, with **Start an ACP chat** to continue in `/acp copilot`.
 
-Transcripts are kept 7 days by default and each file is capped at 8 MB. See [Environment variables](../../reference/environment/).
+Transcripts are never deleted by age or size. Past 8 MB a file's older lines move to an archive beside it. See [Environment variables](../../reference/environment/).
 
 ## What does not persist
 

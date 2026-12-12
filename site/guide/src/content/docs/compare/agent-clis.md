@@ -1,6 +1,6 @@
 ---
 title: BeagleTerm and coding-agent CLIs
-description: BeagleTerm hosts Claude Code, Copilot, and ACP agents. It does not replace them.
+description: BeagleTerm hosts Claude Code and ACP agents such as GitHub Copilot CLI. It does not replace them.
 ---
 
 Claude Code, Codex CLI, and Gemini CLI are agents. BeagleTerm is the place they run. As of 2026-11-06 the sources list these versions.
@@ -13,7 +13,7 @@ Claude Code, Codex CLI, and Gemini CLI are agents. BeagleTerm is the place they 
 
 ## What BeagleTerm adds around them
 
-- **Chat windows** for Claude Code (`/claude`), GitHub Copilot (`/pilot`), and ACP agents such as opencode, gemini, and goose (`/acp`).
+- **Chat windows** for Claude Code (`/claude`) and ACP agents (`/acp copilot` for GitHub Copilot CLI, `/acp agy` for Antigravity, `/acp opencode`, `/acp codex` for Codex, `/acp cursor` for Cursor CLI, or any other ACP agent).
 - **Survival.** The chat is owned by the session server. Reloading the window does not stop the agent, and a daemon restart leaves a transcript you can resume.
 - **Attention.** A permission prompt in any of the three CLIs, even in a docked terminal, becomes `needs-input` in the dock.
 - **Remote execution.** `/claude` in an SSH tab runs the CLI on that host, next to the code.

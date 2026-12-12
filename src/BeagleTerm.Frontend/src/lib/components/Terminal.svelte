@@ -60,8 +60,7 @@
   import { droppedFiles, isClaimedDrop } from '$lib/utils/host-file-transfer';
   import { appendToInput, attachFilesText } from '$lib/stores/file-attach';
   import { pickLocalPaths, type PickKind } from '$lib/utils/pick-local-paths';
-  import { parseAiCommand, classifyUnknownSlashCommand, slashHelpText } from '$lib/utils/ai-commands';
-  import { runAiCommand } from '$lib/terminal/ai-command';
+  import { classifyUnknownSlashCommand, slashHelpText } from '$lib/utils/ai-commands';
   import { parseCommandLine, stripShellPrefix } from '$lib/utils/command-line';
   import { launchArgv, type SpawnedLaunch } from '$lib/stores/launch';
   import { parseTileCommand, type TileArgv } from '$lib/utils/desktop-pty-tile';
@@ -84,14 +83,14 @@ import type { Execution } from '$lib/types';
   let doctorHost = $state<string | null>(null);
 
   // PTY command types for different modes
-  type PtyCommandType = 'shell' | 'claude' | 'pilot' | 'acp' | 'edit';
+  type PtyCommandType = 'shell' | 'claude' | 'acp' | 'edit';
 
   interface ParsedPtyCommand {
     type: PtyCommandType;
     command?: string;
     args: string[];
     label?: string; // Display label for the PTY header
-    initialPrompt?: string; // For /claude and /pilot commands
+    initialPrompt?: string; // For /claude (and Ctrl+H's /acp chat)
     host?: string; // Remote host URI for /ssh, /docker, /wsl
   }
 
@@ -131,22 +130,10 @@ import type { Execution } from '$lib/types';
       };
     }
 
-    // /pilot command - Copilot chat (via GitHub Copilot SDK)
-    if (trimmed === '/pilot' || trimmed.match(/^\/pilot\s/)) {
-      const initialPrompt = trimmed.startsWith('/pilot ') ? trimmed.slice(7).trim() : '';
-      return {
-        type: 'pilot',
-        command: 'copilot',
-        args: [],
-        initialPrompt: initialPrompt || undefined,
-        label: 'Copilot'
-      };
-    }
-
     // /acp command - Agent Client Protocol agent.
     // Everything after /acp is the CLI to attach the ACP pipe to: `/acp opencode` runs
     // opencode. The backend supplies that CLI's ACP activation flags from AcpAgentRegistry
-    // (opencode -> `acp`, gemini -> `--experimental-acp`) and honours any the user types
+    // (copilot -> `--acp --stdio`, agy -> `acp`, opencode -> `acp`, codex -> `codex-acp`, cursor -> `agent acp`) and honours any the user types
     // verbatim. Bare `/acp` falls back to BEAGLE_ACP_COMMAND, then the default agent (opencode).
     if (trimmed === '/acp' || trimmed.match(/^\/acp\s/)) {
       const agentSpec = trimmed.startsWith('/acp ') ? trimmed.slice(5).trim() : '';
@@ -662,39 +649,6 @@ import type { Execution } from '$lib/types';
   }
 
   /**
-   * Execute an AI command by creating a Copilot session, sending the prompt,
-   * and streaming the response into an inline execution block.
-   */
-  function executeAiCommand(command: string, aiCmd: import('$lib/utils/ai-commands').AiCommand, text: string): void {
-    if (!text) {
-      desktopStore.addSystemInfo(command, `Usage: /${aiCmd.name} <text>`);
-      return;
-    }
-
-    const executionId = desktopStore.createAiExecution(command);
-    if (!executionId) return;
-
-    // Combine system prompt and user message into a single initial prompt
-    // since the copilot:create API doesn't accept a custom system prompt.
-    const fullPrompt = aiCmd.buildSystemPrompt() + '\n\n' + aiCmd.buildUserMessage(text);
-
-    // The run owns the matching, the deadline and the close (lib/terminal/ai-command.ts); this
-    // only paints it. The block's Stop control ends it through the registered stopper.
-    let unregisterStop = () => {};
-    const run = runAiCommand({
-      prompt: fullPrompt,
-      sessionManagerId: getActiveContext().sessionManagerId,
-      onUpdate: (content, done) => {
-        desktopStore.updateAiExecution(executionId, content, done);
-        // From bus callbacks: paint now (flush-sync rule — mutate first, then flush).
-        flushSync();
-        if (done) unregisterStop();
-      }
-    });
-    unregisterStop = desktopStore.registerLocalStop(executionId, () => run.stop());
-  }
-
-  /**
    * How a command the backend routed to a PTY (`sm:exec:routed`) is opened: as an inline terminal
    * on the tab it was typed into. The routing itself is the backend's (single-source-of-truth
    * rule), decided inside the `sm:exec` request — it used to be a separate `pty:resolveCommand`
@@ -823,8 +777,8 @@ import type { Execution } from '$lib/types';
       return true;
     }
 
-    // Claude, Copilot, ACP, and editor use the overlay PTY dispatch
-    if (parsed.type === 'claude' || parsed.type === 'pilot' || parsed.type === 'acp' || parsed.type === 'edit') {
+    // Claude, ACP, and editor use the overlay PTY dispatch
+    if (parsed.type === 'claude' || parsed.type === 'acp' || parsed.type === 'edit') {
       launchPty(parsed);
       return true;
     }
@@ -856,10 +810,9 @@ import type { Execution } from '$lib/types';
   /**
    * Main command handler. Dispatches through a clear pipeline:
    * 1. PTY slash commands (/x, /claude, /edit, /ssh, /docker)
-   * 2. AI commands (/summarize, /explain, etc.)
-   * 3. Session management (/sessions, /attach, /detach, /kill, /rename, /bg, /fg, /wsl, /workspace, etc.)
-   * 4. Unknown slash commands (/foo) — report a clear error, don't leak to PowerShell
-   * 5. Everything else goes to the caller's `sm:exec`, which asks the backend to route it
+   * 2. Session management (/sessions, /attach, /detach, /kill, /rename, /bg, /fg, /wsl, /workspace, etc.)
+   * 3. Unknown slash commands (/foo) — report a clear error, don't leak to PowerShell
+   * 4. Everything else goes to the caller's `sm:exec`, which asks the backend to route it
    *    (`routePty`, with {@link ptyRouteFor} spawning a command that needs a terminal)
    *
    * `target` is the tab the command was typed into, captured by the caller at the keypress.
@@ -869,12 +822,6 @@ import type { Execution } from '$lib/types';
     target: ExecutionTarget | null = desktopStore.captureExecutionTarget()
   ): Promise<boolean> {
     if (handlePtySlashCommand(command)) return true;
-
-    const aiParsed = parseAiCommand(command);
-    if (aiParsed) {
-      executeAiCommand(command, aiParsed.command, aiParsed.text);
-      return true;
-    }
 
     if (executeSessionCommand(command)) return true;
 
@@ -1777,7 +1724,7 @@ import type { Execution } from '$lib/types';
   function handleKeyDown(event: KeyboardEvent) {
     // Every mounted desktop's Terminal shares this window-level keydown listener (desktops are
     // CSS-hidden, not unmounted). Only the active desktop's terminal must react — otherwise
-    // Ctrl+H/Ctrl+L/Ctrl+C fire once per open desktop (e.g. 3 desktops → 3 Copilot sessions).
+    // Ctrl+H/Ctrl+L/Ctrl+C fire once per open desktop (e.g. 3 desktops → 3 agent chats).
     if (desktopId && desktopId !== desktopStore.activeDesktopId) return;
 
     // Alt+Arrow walks the live panes: from inside one (a terminal included — terminal-focus.ts
@@ -1818,14 +1765,14 @@ import type { Execution } from '$lib/types';
       desktopStore.clear();
     }
 
-    // Ctrl+H - Quick Copilot help with current command input as context
+    // Ctrl+H - Quick agent help (an /acp chat, default agent) with current command input as context
     if (event.ctrlKey && event.key === 'h') {
       event.preventDefault();
       const currentInput = desktopStore.inputBuffer;
       const prompt = currentInput.trim()
         ? `Help me with this PowerShell command: ${currentInput}`
         : undefined;
-      launchPty({ type: 'pilot', command: 'copilot', args: [], initialPrompt: prompt, label: 'Copilot Help' });
+      launchPty({ type: 'acp', args: [], initialPrompt: prompt, label: 'Agent Help' });
     }
   }
 

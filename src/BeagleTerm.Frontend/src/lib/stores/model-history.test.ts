@@ -30,7 +30,7 @@ function getsFor(key: string): string[] {
     .map(([, p]) => p.correlationId as string);
 }
 
-const KEY = 'model.history::copilot';
+const KEY = 'model.history::acp:opencode';
 const flush = () => vi.advanceTimersByTimeAsync(0);
 
 beforeEach(() => {
@@ -46,8 +46,8 @@ afterEach(() => {
 
 describe('modelHistoryStore load', () => {
   it('loads a provider once and serves the stored history', async () => {
-    expect(modelHistoryStore.get('copilot')).toEqual([]);
-    modelHistoryStore.get('copilot');
+    expect(modelHistoryStore.get('acp:opencode')).toEqual([]);
+    modelHistoryStore.get('acp:opencode');
     const ids = getsFor(KEY);
     expect(ids).toHaveLength(1);
 
@@ -58,17 +58,17 @@ describe('modelHistoryStore load', () => {
     });
     await flush();
 
-    expect(modelHistoryStore.get('copilot').map((e) => e.id)).toEqual(['gpt-5']);
+    expect(modelHistoryStore.get('acp:opencode').map((e) => e.id)).toEqual(['gpt-5']);
     expect(getsFor(KEY)).toHaveLength(1);
   });
 
   it('asks again on the next use after a reply was lost, instead of staying "requested" forever', async () => {
-    modelHistoryStore.get('copilot');
+    modelHistoryStore.get('acp:opencode');
     expect(getsFor(KEY)).toHaveLength(1);
 
     // No reply at all: the silence deadline settles the request.
     await vi.advanceTimersByTimeAsync(DEFAULT_RPC_TIMEOUT_MS + 1);
-    expect(modelHistoryStore.get('copilot')).toEqual([]);
+    expect(modelHistoryStore.get('acp:opencode')).toEqual([]);
 
     const ids = getsFor(KEY);
     expect(ids).toHaveLength(2);
@@ -78,36 +78,36 @@ describe('modelHistoryStore load', () => {
       correlationId: ids[1]
     });
     await flush();
-    expect(modelHistoryStore.get('copilot').map((e) => e.id)).toEqual(['claude']);
+    expect(modelHistoryStore.get('acp:opencode').map((e) => e.id)).toEqual(['claude']);
   });
 
   it('asks again after an error reply', async () => {
-    modelHistoryStore.get('copilot');
+    modelHistoryStore.get('acp:opencode');
     emit('ui:pref:error', { error: 'boom', correlationId: getsFor(KEY)[0] });
     await flush();
 
-    modelHistoryStore.get('copilot');
+    modelHistoryStore.get('acp:opencode');
     expect(getsFor(KEY)).toHaveLength(2);
   });
 
   it('does not re-request while a load is still in flight', () => {
-    modelHistoryStore.get('copilot');
-    modelHistoryStore.get('copilot');
-    modelHistoryStore.get('copilot');
+    modelHistoryStore.get('acp:opencode');
+    modelHistoryStore.get('acp:opencode');
+    modelHistoryStore.get('acp:opencode');
     expect(getsFor(KEY)).toHaveLength(1);
   });
 
   it('treats a corrupt stored value as no history, and does not retry it', async () => {
-    modelHistoryStore.get('copilot');
+    modelHistoryStore.get('acp:opencode');
     emit('ui:pref:value', { key: KEY, value: '{not json', correlationId: getsFor(KEY)[0] });
     await flush();
 
-    expect(modelHistoryStore.get('copilot')).toEqual([]);
+    expect(modelHistoryStore.get('acp:opencode')).toEqual([]);
     expect(getsFor(KEY)).toHaveLength(1);
   });
 
   it('drops a reply that lands after cleanup', async () => {
-    modelHistoryStore.get('copilot');
+    modelHistoryStore.get('acp:opencode');
     const [id] = getsFor(KEY);
     modelHistoryStore.cleanup();
 
@@ -120,7 +120,7 @@ describe('modelHistoryStore load', () => {
 
     mockSend.mockClear();
     // A fresh read is issued (the store was reset), and the late reply did not land.
-    expect(modelHistoryStore.get('copilot')).toEqual([]);
+    expect(modelHistoryStore.get('acp:opencode')).toEqual([]);
     expect(getsFor(KEY)).toHaveLength(1);
   });
 });

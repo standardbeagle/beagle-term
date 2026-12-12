@@ -85,7 +85,7 @@ export interface Interruption {
    * The daemon this is about, when the reporter knows it — `SessionServer.InstanceId`, a fresh
    * GUID per daemon process. It is what makes a second notice for the SAME daemon recognisable
    * as a repeat rather than a second death, and it is the same id `sm:processes` /
-   * `copilot:sessions` carry as `daemonInstanceId` for the restart-vs-exit question.
+   * `acp:sessions` carry as `daemonInstanceId` for the restart-vs-exit question.
    */
   daemonInstanceId?: string;
   /**

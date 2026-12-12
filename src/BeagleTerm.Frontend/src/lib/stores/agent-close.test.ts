@@ -45,7 +45,7 @@ describe('closeAgentSession', () => {
   it('keeps the record and says so when the close did not happen', async () => {
     outcome = { ok: false, error: { message: 'Could not close the agent session on its host.' } };
 
-    expect(await closeAgentSession('copilot:close', 's1')).toBe(false);
+    expect(await closeAgentSession('acp:close', 's1')).toBe(false);
 
     // The record is the only thing that can bring a still-running agent back on screen.
     expect(sent).toHaveLength(0);

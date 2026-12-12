@@ -1,6 +1,6 @@
 ---
 title: Coding agents
-description: Claude Code, GitHub Copilot, and ACP agents run as chats owned by the session server.
+description: Claude Code and ACP agents (GitHub Copilot CLI, Antigravity, opencode, Codex, Cursor) run as chats owned by the session server.
 ---
 
 After this page you can start each kind of agent chat, and you know what survives a reload.
@@ -10,12 +10,23 @@ After this page you can start each kind of agent chat, and you know what survive
 | Command | Agent |
 | --- | --- |
 | `/claude [prompt]` | Claude Code CLI, driven over its streaming JSON protocol. |
-| `/pilot [prompt]` | GitHub Copilot through the Copilot SDK. |
-| `/acp [agent]` | Any Agent Client Protocol agent: opencode, gemini (`--experimental-acp`), goose. Bare `/acp` uses `BEAGLE_ACP_COMMAND`, else opencode. |
+| `/acp [agent]` | An Agent Client Protocol agent. Bare `/acp` runs opencode (or `BEAGLE_ACP_COMMAND` when set). |
 
-The agent CLI must be installed on the machine that runs the session. In a remote tab, `/claude` runs the CLI on that host. The daemon's `PATH` is not your interactive `PATH`, so a CLI installed only through `~/.bashrc` may not be found.
+`/acp` knows five agents by name and adds the flags that put each into ACP mode:
 
-All three share one chat window with permission prompts, and the same activity ring and attention behaviour as terminals.
+| Agent | Runs |
+| --- | --- |
+| `/acp copilot` | GitHub Copilot CLI: `copilot --acp --stdio` |
+| `/acp agy` | Google Antigravity CLI: `agy acp` |
+| `/acp opencode` | opencode: `opencode acp` (the default) |
+| `/acp codex` | Codex, through the official adapter: `codex-acp` |
+| `/acp cursor` | Cursor CLI: `agent acp` |
+
+Anything else after `/acp` runs as written, so any ACP agent works: `/acp my-agent`, or `/acp my-agent --serve` with its own flags. Gemini CLI is end-of-life (Antigravity replaced it); use `/acp agy`.
+
+The agent CLI must be installed on the machine that runs the session. In a remote tab, `/claude` and `/acp` run the CLI on that host. If a named agent is missing there, the chat says how to install it and sign in (for Copilot CLI: `npm install -g @github/copilot`, or `winget install GitHub.Copilot` / `brew install --cask copilot-cli`, then run `copilot` and `/login`). The daemon's `PATH` is not your interactive `PATH`, so a CLI installed only through `~/.bashrc` may not be found.
+
+Both share one chat window with permission prompts, and the same activity ring and attention behaviour as terminals.
 
 ## What the daemon owns
 

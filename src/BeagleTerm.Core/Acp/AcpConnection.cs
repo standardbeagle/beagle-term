@@ -93,7 +93,7 @@ internal sealed class AcpConnection : IDisposable
     /// </summary>
     public static AcpConnection Launch(
         string command, string[] args, string? cwd, Action<string>? logger = null,
-        Action<int>? onExited = null)
+        Action<int>? onExited = null, IReadOnlyDictionary<string, string>? environment = null)
     {
         // Resolve against the user's shell PATH, not just the daemon's. A CLI installed by a
         // script that appends to ~/.bashrc is invisible to this process otherwise — see
@@ -120,6 +120,10 @@ internal sealed class AcpConnection : IDisposable
         // Allow spawning agents (e.g. claude-code-acp) from inside Claude Code.
         startInfo.Environment["CLAUDECODE"] = "";
         startInfo.Environment["CLAUDE_CODE_ENTRYPOINT"] = "";
+
+        // What the registry records for this agent (AcpAgentDefinition.Environment), over the inherited environment.
+        foreach (var (name, value) in environment ?? new Dictionary<string, string>())
+            startInfo.Environment[name] = value;
 
         var process = new Process { StartInfo = startInfo, EnableRaisingEvents = true };
 

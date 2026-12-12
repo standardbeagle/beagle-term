@@ -89,7 +89,7 @@ public class AcpRpcHandlerTests : IAsyncLifetime
     }
 
     // Abort and permissionResponse intentionally do NOT reject missing params
-    // (unlike copilot.abort) — they degrade to a no-op { ok = true }. Pin that
+    // — they degrade to a no-op { ok = true }. Pin that
     // contract so a future change to add validation is a conscious decision.
 
     [Fact]

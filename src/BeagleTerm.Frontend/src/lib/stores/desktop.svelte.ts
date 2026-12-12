@@ -2465,8 +2465,6 @@ function createDesktopStore() {
     markBackgrounded: exec.markBackgrounded,
     addSystemInfo: exec.addSystemInfo,
     addSystemError: exec.addSystemError,
-    createAiExecution: exec.createAiExecution,
-    updateAiExecution: exec.updateAiExecution,
     updateExecutionRenderState: exec.updateExecutionRenderState,
     getExecutionRenderState: exec.getExecutionRenderState,
     createXtermSnapshot: exec.createXtermSnapshot,

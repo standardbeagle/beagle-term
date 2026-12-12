@@ -21,7 +21,7 @@ import { agentProcesses } from './agent-processes.svelte';
 import type { IframeRequestPayload } from '$lib/types';
 import type { EditorFileIdentity } from '$lib/utils/editor-file';
 
-export type PtyCommandType = 'shell' | 'claude' | 'pilot' | 'acp' | 'edit';
+export type PtyCommandType = 'shell' | 'claude' | 'acp' | 'edit';
 
 /** Cached state for the file viewer overlay, keyed by filePath. */
 export interface ViewerCache {
@@ -171,8 +171,8 @@ export interface DesktopOverlayState {
    *
    * The closing teardown discards nothing, for all three providers: the stored transcript and
    * the desktop record of the chat being replaced survive the restart, and the reopened chat
-   * retires them (by `restartOf`) once its own agent exists — `acp:created` / `copilot:created`,
-   * or the CLI's init for /claude. A replacement that never starts (agent binary missing, bridge
+   * retires them (by `restartOf`) once its own agent exists — `acp:created`, or the CLI's init
+   * for /claude. A replacement that never starts (agent binary missing, bridge
    * down) therefore costs nothing; closing it is what finally discards the old conversation.
    */
   restartChat(kind: AgentChatKind, slotId: string, init: AiChatInit): Promise<void>;
@@ -188,6 +188,11 @@ export interface DesktopOverlayState {
   releaseChats(): void;
 }
 
+/**
+ * `copilot` is LEGACY and read-only: a Copilot SDK chat recorded before BeagleTerm dropped the SDK,
+ * reopened over the transcript its host kept (LegacyCopilotChat). Nothing opens a new one — Copilot
+ * CLI runs as the ACP agent `copilot` (`/acp copilot`).
+ */
 export type AgentChatKind = 'acp' | 'copilot' | 'claude';
 export const AGENT_CHAT_KINDS: readonly AgentChatKind[] = ['acp', 'copilot', 'claude'];
 
@@ -218,13 +223,13 @@ export const AGENT_CHAT_KIND_NAME: Record<AgentChatKind, string> = {
 
 /**
  * A chat's short label: its position among its kind's chats plus its prompt, or failing that the
- * agent command (/acp) or model (/copilot), or the kind. It names the chat's agent process (its
+ * agent command (/acp), or the kind. It names the chat's agent process (its
  * tab and dock card) and the live shelf's stub, so a chat is called the same thing everywhere.
  */
 export function agentChatLabel(slot: AgentChatSlot, index: number): string {
   const init: Record<string, unknown> = slot.session.init ?? {};
   const prompt = typeof init.initialPrompt === 'string' ? init.initialPrompt.trim() : '';
-  const named = slot.kind === 'acp' ? init.command : slot.kind === 'copilot' ? init.model : undefined;
+  const named = slot.kind === 'acp' ? init.command : undefined;
   const base = prompt
     ? (prompt.length > 24 ? prompt.slice(0, 24) + '…' : prompt)
     : typeof named === 'string' && named ? named : AGENT_CHAT_KIND_NAME[slot.kind];

@@ -2,7 +2,7 @@
  * What a chat can do about where it sits, now that it is a desktop process (an `agent` process,
  * agent-processes.svelte.ts). Handed to the shared chat shell (AiChat) by the OverlayStack slot that
  * mounts it (ChatPaneSlot) rather than threaded as props through each provider (ClaudeChat,
- * CopilotChat, AcpChat), which have nothing to add to it. Each control is the one a terminal
+ * AcpChat, LegacyCopilotChat), which have nothing to add to it. Each control is the one a terminal
  * process has — the split toggle, Dock, and leaving for the process beside it — reached from the
  * chat's own header and keyboard.
  */

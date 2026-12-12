@@ -20,7 +20,7 @@ paths:
 
 本律唯管**此頁之資源** — observer、timer、訂閱。組件毀即清。
 
-**伺上之會話非此類。** PTY 會話、`/acp` 之 agent、Copilot 之談 — 皆居會話伺。越 GUI 而存。
+**伺上之會話非此類。** PTY 會話、`/acp` 之 agent、`/claude` 之談 — 皆居會話伺。越 GUI 而存。
 組件之毀有二因。不可混：
 
 - **用戶閉之**（按 X、桌被刪）→ `session.close()` 置 `closing` 為真。

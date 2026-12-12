@@ -133,8 +133,8 @@ What does **not** move, and why — each of these takes the existing fallback pa
 - **A pipes process the daemon spawned itself** (`process.spawn {usePty: false}` — `/claude` —
   with no PTY host, or a host without the `stdio` feature). It is recorded in the ledger and
   restarts with `--resume`, as before. One the **PTY host** runs moves (below).
-- **ACP and Copilot agents.** The Copilot SDK client is in-process; an ACP agent's JSON-RPC
-  session state lives in the handler. Both are ledger records and resume as today. An ACP agent
+- **ACP agents.** An ACP agent's JSON-RPC session state lives in the handler. It is a ledger
+  record and resumes as today. (The Copilot SDK chat is removed; the Copilot CLI is an ACP agent.) An ACP agent
   could ride the host's stdio sessions like a pipes process (§10.2); what it would take is in §8.
 - **Read-only (fed) terminals** have no child; their feeder reconnects and feeds again.
 - **Client connections.** Each client reconnects (§7). Protocol state per connection (pending
@@ -223,7 +223,7 @@ over (`LiveUpgradeReadiness`: available, the reason when not, the moving process
 
 - the preview's `total` / `working` / `needsInput` / `terminals` are what is CUT OFF (pipes
   processes such as `/claude`, a command's terminal), with `moving` keeping running and `commands`
-  (running PowerShell commands), `chats` (ACP, Copilot) and `shells` (runspaces rebuilt) beside them;
+  (running PowerShell commands), `chats` (ACP) and `shells` (runspaces rebuilt) beside them;
 - the plan (`ShutdownPlanView.Live`) waits only for what is cut off, does not drain — a new
   terminal moves with the others, so nothing is held — and proceeds at once when nothing is cut;
 - each terminal that moves is mailed `LiveNoteText` ("keeps running ... carry on"), never the
@@ -413,7 +413,7 @@ adopter resolves to the same process.
   with code -1 and `exitCodeKnown: false`. A later refinement keeps the donor alive as a tiny
   reaper for its children (it is still their parent) and relays their statuses, or moves to
   exec-in-place with a lifeboat (§3).
-- **Runspaces, ACP and Copilot agents, and pipes processes outside the PTY host restart** (§4),
+- **Runspaces, ACP agents, and pipes processes outside the PTY host restart** (§4),
   through the ledger, as before. On Linux the host is off by default (`BEAGLE_PTY_HOST=on` turns
   it on), so there a `/claude` chat moves only with the host on.
 - **An ACP agent over the host's stdio session** is tractable but not done. The child and its bytes
@@ -423,8 +423,7 @@ adopter resolves to the same process.
   and the journal entry's subscribers. Carrying it means a serializable ACP client state (pending
   ids, which method each was, the agent session id, capabilities), an adopter that rebuilds the
   client around an attached connection and re-registers each pending request so the agent's late
-  answer completes on the successor, and a permission request re-posted to the window. The Copilot
-  SDK client cannot be carried: it is in-process and owns its own child.
+  answer completes on the successor, and a permission request re-posted to the window.
 - **A daemon crash still ends host-held pipes processes**, as it ends host terminals (§10.4): an
   adopter needs the crashed daemon's records (process id, manager, tokens) and its line-protocol
   state, which only a handover writes.

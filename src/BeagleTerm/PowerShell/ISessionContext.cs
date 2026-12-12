@@ -97,7 +97,7 @@ public interface ISessionContext : IDisposable
     ISessionEnvironmentVariables EnvironmentVariables { get; }
 
     /// <summary>
-    /// The agent chats (Copilot, ACP) the session's host runs for it (see <see cref="Files"/> for
+    /// The agent chats (ACP) the session's host runs for it (see <see cref="Files"/> for
     /// why a sub-context). The default says the context cannot host agents — the honest answer for
     /// a test stub; every bridge-backed context can.
     /// </summary>
