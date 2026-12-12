@@ -5,15 +5,17 @@
 interface Props {
   src?: string;
   poster: string;
+  /** A taller crop of the poster for narrow screens, so its text stays legible on a phone. */
+  posterNarrow?: string;
   /** What the poster shows, for the placeholder image's alt text. */
   posterAlt?: string;
   title: string;
   caption?: string;
 }
-const { src, poster, posterAlt, title, caption } = Astro.props;
+const { src, poster, posterNarrow, posterAlt, title, caption } = Astro.props;
 const type = src?.endsWith('.webm') ? 'video/webm' : 'video/mp4';
 ---
-<figure class="demo">
+<figure class:list={['demo', { 'demo-placeholder': !src }]}>
   <div class="demo-frame">
     {
       src ? (
@@ -22,11 +24,14 @@ const type = src?.endsWith('.webm') ? 'video/webm' : 'video/mp4';
         </video>
       ) : (
         <>
-          <img src={poster} width="1280" height="720" alt={posterAlt ?? title} loading="lazy" decoding="async" />
-          <span class="demo-badge">Demo video coming soon</span>
+          <span class="demo-badge">Illustration · video coming soon</span>
+          <picture>
+            {posterNarrow && <source media="(max-width: 760px)" srcset={posterNarrow} width="720" height="720" />}
+            <img src={poster} width="1280" height="720" alt={posterAlt ?? title} loading="lazy" decoding="async" />
+          </picture>
         </>
       )
     }
   </div>
-  {caption && <figcaption>{caption}</figcaption>}
+  {caption && <figcaption set:html={caption} />}
 </figure>

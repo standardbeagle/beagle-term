@@ -283,7 +283,7 @@ test.describe('/x PTY from local session', () => {
     await runCommand(page, 'Write-Output "before-pty-session"');
     await expect.soft(page.locator('.output-block').first(), 'output before the PTY').toContainText('before-pty-session', SOFT);
 
-    await textarea(page).fill('/x pwsh');
+    await textarea(page).fill('/x pwsh -NoProfile');
     await textarea(page).press('Enter');
     await expect(xtermContainer(page)).toBeVisible({ timeout: 20_000 });
     await expect.soft(ptyHeader(page), 'PTY header').toBeVisible({ timeout: 20_000 });

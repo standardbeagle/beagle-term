@@ -2,24 +2,81 @@
 title: Install BeagleTerm
 sidebar:
   label: Install
-description: Install BeagleTerm on Windows 11 with the self-updating installer or portable zip, or unpack the Linux x64 archive. Add beaglectl, then verify a first session.
+description: "Install BeagleTerm with one line on Windows 11, Linux x64 or macOS, or by hand from a release. It needs no admin rights, and you can add beaglectl on its own."
 head:
   - tag: title
-    content: Install BeagleTerm on Windows 11 or Linux x64 - setup steps
+    content: Install BeagleTerm on Windows, Linux or macOS - setup steps
 ---
 
-Install BeagleTerm on [Windows 11](#windows) with the self-updating installer or portable zip, or unpack the [Linux x64](#linux) release archive. The [macOS preview](#macos-preview) is unsigned and untested, with no archive in the current beta. You can also [install `beaglectl` on its own](#beaglectl-on-its-own) to drive sessions from a machine without the app.
+Install BeagleTerm with [one line](#install-with-one-line) on Windows 11, Linux x64 or the macOS preview, or [by hand from a release](#install-from-a-release-by-hand). You can also [install `beaglectl` on its own](#beaglectl-on-its-own) to drive sessions from a machine without the app.
+
+## Install with one line
+
+No admin rights, nothing to install first, and running the same line again upgrades.
+
+**Windows 11 x64**, in PowerShell (Windows PowerShell 5.1 or PowerShell 7):
+
+```powershell
+irm https://raw.githubusercontent.com/standardbeagle/beagle-term/main/scripts/install.ps1 | iex
+```
+
+**Linux x64 and macOS** (Apple silicon or Intel), in a terminal:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/standardbeagle/beagle-term/main/scripts/install.sh | sh
+```
+
+Both installers pick the newest release (a beta included), download it with the release's `SHA256SUMS`, refuse it if the checksum does not match, install it for your user, put `beaglectl` on your `PATH`, and start BeagleTerm. They ask nothing.
+
+| | Windows (`install.ps1`) | Linux and macOS (`install.sh`) |
+| --- | --- | --- |
+| App | `%LOCALAPPDATA%\BeagleTerm`, through the Velopack `Setup.exe` (silent) | `~/.local/opt/BeagleTerm` |
+| Launch | Start Menu, or `BeagleTerm` | App menu (`.desktop` entry; `~/Applications/BeagleTerm.app` on macOS), or `beagleterm` |
+| `beaglectl` | `%LOCALAPPDATA%\BeagleTerm\current` is added to your user `PATH` | `~/.local/bin/beaglectl`; `~/.local/bin` is added to `PATH` in your shell's startup file if it is not there |
+| Updates | The app updates itself from the signed feed | Run the line again; the app tells you when a newer release exists |
+
+On **Linux** the window needs WebKitGTK 4.1. Most desktops have it; the installer tells you when it is missing, and it is one command to add (`sudo apt install libwebkit2gtk-4.1-0 libnotify4` on Ubuntu and Debian, `sudo dnf install webkit2gtk4.1 libnotify` on Fedora). The installer never runs `sudo` itself.
+
+On **macOS** the build is a preview: not yet signed with an Apple Developer ID or notarized. `install.sh` clears the quarantine flag on what it installs, which is what lets an unsigned app start; there is nothing for you to do. The current beta, v1.2.0-beta.1, has no macOS archive, so on a Mac the line works from the first release that carries one.
+
+From the next release the Linux and macOS archives are self-contained: they carry the .NET runtime and need nothing installed. The current beta's Linux archive is not, and for it `install.sh` installs the .NET 10 runtime into `~/.dotnet` with Microsoft's `dotnet-install.sh` (no `sudo`) and points the `beagleterm` launcher at it.
+
+### Installer options
+
+`install.sh` takes options after `sh -s --`, for example `curl -fsSL <url> | sh -s -- --version v1.2.0`:
+
+| Option | Effect |
+| --- | --- |
+| `--version <tag>` | Install this release instead of the newest. |
+| `--prefix <dir>` | Install into `<dir>/BeagleTerm` instead of `~/.local/opt/BeagleTerm`. |
+| `--bin-dir <dir>` | Put the launchers here instead of `~/.local/bin`. |
+| `--no-modify-path` | Never edit a shell startup file. |
+| `--no-launch` | Do not start BeagleTerm at the end. |
+| `--dry-run` | Print what would be done and change nothing. |
+| `--uninstall` | Remove the app, its launchers and its menu entry. Your desktops, history and settings are kept. |
+
+`install.ps1` reads the same settings from environment variables, because `irm | iex` cannot pass parameters: `$env:BEAGLETERM_VERSION = 'v1.2.0'`, `$env:BEAGLETERM_NO_LAUNCH = '1'`, `$env:BEAGLETERM_NO_PATH = '1'`, `$env:BEAGLETERM_DRY_RUN = '1'`. Saved to a file, it also takes `-Version`, `-NoLaunch`, `-NoPath` and `-DryRun`. To uninstall on Windows, use **Settings > Apps > Installed apps > BeagleTerm > Uninstall**.
+
+Each release also carries both installers as assets (`install.sh`, `install.ps1`), covered by its `SHA256SUMS`, if you would rather pin one than run the copy on `main`.
 
 ## Requirements
 
 | Role | Supported | Notes |
 | --- | --- | --- |
 | Windows client | Windows 11 x64 | Per-user installer or portable zip; both self-update. WebView2 is included with Windows 11. |
-| Linux client | Linux x64 | Release archive. Requires the .NET 10 runtime, WebKitGTK 4.1 (`libwebkit2gtk-4.1-0`) and `libnotify4`. No self-update yet. |
-| macOS client (preview) | Apple silicon or Intel | Unsigned, not notarized, and not yet tested on a Mac. Requires the .NET 10 runtime. No archive in the current beta. |
+| Linux client | Linux x64 | Needs WebKitGTK 4.1 (`libwebkit2gtk-4.1-0`) and `libnotify4`. The current beta's archive also needs the .NET 10 runtime, which the one-line installer adds for you. No self-update yet; run the installer again to upgrade. |
+| macOS client (preview) | Apple silicon or Intel | Unsigned, not notarized, and not yet tested on a Mac. No archive in the current beta. |
 | Remote hosts (`/wsl` or `/workspace`) | Linux x64 | Nothing required on the host. If a .NET 10 runtime is installed, BeagleTerm uploads the smaller framework-dependent payload. |
 
-## Windows
+## Install from a release by hand
+
+Releases are published to [standardbeagle/beagle-term-releases](https://github.com/standardbeagle/beagle-term-releases/releases). The current release is the beta [v1.2.0-beta.1](https://github.com/standardbeagle/beagle-term-releases/releases/tag/v1.2.0-beta.1); there is no stable release yet.
+
+:::note[Links name the beta for now]
+GitHub's `releases/latest` skips prereleases, so the links on this page point at the current beta directly. The one-line installers look the newest release up themselves.
+:::
+
+### Windows
 
 Releases are published to [standardbeagle/beagle-term-releases](https://github.com/standardbeagle/beagle-term-releases/releases). The current release is the beta [v1.2.0-beta.1](https://github.com/standardbeagle/beagle-term-releases/releases/tag/v1.2.0-beta.1); there is no stable release yet.
 
@@ -40,9 +97,7 @@ The installer has no Authenticode signature yet, so Windows SmartScreen warns on
 
 <!-- SCREENSHOT: smartscreen-more-info.png | Windows SmartScreen prompt showing "More info" expanded and "Run anyway" visible for BeagleTerm-beta-win-Setup.exe, default dialog size -->
 
-**winget (not listed yet).** Winget manifests are built only for stable tags, so `StandardBeagle.BeagleTerm` is not in winget while every release is a beta. Once listed, `winget install StandardBeagle.BeagleTerm` will install the same per-user build as `BeagleTerm-win-Setup.exe`.
-
-## Linux
+### Linux
 
 1. Install WebKitGTK 4.1 and `libnotify`.
 
@@ -80,7 +135,7 @@ The installer has no Authenticode signature yet, so Windows SmartScreen warns on
 
 There is no self-update on Linux yet. To upgrade, quit BeagleTerm, remove `~/.local/opt/BeagleTerm`, and unpack the new archive in its place (unpacking over it leaves removed files behind). Desktops, history, and settings live outside the install folder and are kept.
 
-## macOS (preview)
+### macOS (preview)
 
 :::caution[Preview]
 macOS builds are a preview. They are not signed with an Apple Developer ID or notarized, and they have not yet been tested on a Mac. Report what you find.
@@ -110,7 +165,11 @@ If you downloaded the archive in a browser, macOS quarantines it and Gatekeeper 
 xattr -dr com.apple.quarantine ~/.local/opt/BeagleTerm
 ```
 
-There is no `.app` bundle, DMG, or self-update on macOS yet. Upgrade the same way as on Linux: quit BeagleTerm, delete `~/.local/opt/BeagleTerm`, unpack the newer archive, and clear quarantine again if a browser downloaded it.
+Unpacked by hand, the app has no `.app` bundle (the one-line installer makes one in `~/Applications`), and there is no DMG or self-update on macOS yet. To upgrade by hand, do as on Linux: quit BeagleTerm, delete `~/.local/opt/BeagleTerm`, unpack the newer archive, and clear quarantine again if a browser downloaded it.
+
+## Package managers
+
+`winget install StandardBeagle.BeagleTerm`, `scoop install beagleterm` (from the `standardbeagle` bucket) and `brew install standardbeagle/tap/beagleterm` work once the first stable release is listed there. Until then, use the one-line installers.
 
 ## beaglectl on its own
 

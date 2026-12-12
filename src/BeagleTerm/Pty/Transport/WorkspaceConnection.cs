@@ -1,3 +1,4 @@
+using System.Text;
 using BeagleTerm.Utilities;
 using System.Text.Json;
 using BeagleTerm.Terminal;
@@ -35,7 +36,7 @@ public sealed class WorkspaceNotificationEventArgs : EventArgs
 /// if needed, and provides a JSON-RPC channel over an SSH exec bridge.
 /// Auth is resolved natively by Tmds.Ssh via ~/.ssh/config (including ProxyJump/Include).
 /// </summary>
-public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
+public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader, ITreeDownloader
 {
     /// <summary>
     /// An SSH host cannot see the local disk, so the tree travels as one gzip tar streamed into
@@ -114,6 +115,86 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
             throw new ConnectionFailedException(ConnectionFailureReason.Timeout,
                 detail: $"tree upload to {Host} made no progress for {deadline.Silence.TotalSeconds:0}s",
                 inner: ex, stage: "upload", host: Host);
+        }
+    }
+
+    /// <summary>
+    /// An SSH host cannot see this disk, so the folder travels as one gzip tar on the connection the
+    /// session already holds: a measure script first (existence, entries, bytes — checked against the
+    /// bounds and the free space here before a byte moves), then <c>tar czf - .</c> streamed straight
+    /// into <see cref="SafeTarExtractor"/>, which writes the staging directory and trusts no entry.
+    /// Symbolic links are never created on this side; they are reported in the result.
+    /// </summary>
+    /// <remarks>
+    /// Under a <see cref="SilenceDeadline"/> like the upload: every entry and every block that arrives
+    /// restarts it, so a large folder that keeps moving is never cut off, while a host that stops
+    /// sending fails after <see cref="TreeUploadSilenceTimeout"/>. Cancelling disposes the channel,
+    /// which is what stops the remote tar.
+    /// </remarks>
+    public async Task<TreeDownloadResult> DownloadTreeAsync(
+        string remotePath, TreeDownloadTarget target,
+        IProgress<TreeDownloadProgress>? progress, CancellationToken ct)
+    {
+        var client = _client ?? throw new InvalidOperationException(NotConnectedMessage);
+        using var deadline = new SilenceDeadline(TreeUploadSilenceTimeout, ct);
+        try
+        {
+            TreeDownloadEstimate estimate;
+            using (var measure = await client.ExecuteAsync(SshTreeDownloadCommand.BuildMeasure(remotePath), deadline.Token))
+            {
+                var (stdout, _) = await measure.ReadToEndAsStringAsync(readStdout: true, readStderr: true, deadline.Token);
+                estimate = TreeMeasureScript.Parse(stdout);
+            }
+            target.Admit(estimate);
+            progress?.Report(new TreeDownloadProgress(0, estimate.Bytes, 0, null));
+            deadline.Touch();
+
+            var process = await client.ExecuteAsync(SshTreeDownloadCommand.Build(remotePath), deadline.Token);
+            using (process)
+            using (deadline.Token.Register(static p => ((RemoteProcess)p!).Dispose(), process))
+            {
+                var stderr = new StringBuilder();
+                var stream = new SshProcessStream(process, captureStderr: stderr);
+                var result = await SafeTarExtractor.ExtractAsync(stream, target, estimate.Bytes, progress,
+                    deadline.Token, onActivity: deadline.Touch);
+                // The archive's end-of-archive blocks are in; tar pads its last record and gzip adds a
+                // trailer. Read to EOF (bounded: anything more is not tar's padding), then the exit
+                // status, which proves the host's tar finished rather than the channel being cut.
+                deadline.Rearm(TimeSpan.FromSeconds(30));
+                var tail = new byte[64 * 1024];
+                long trailing = 0;
+                int n;
+                while ((n = await stream.ReadAsync(tail, deadline.Token)) > 0)
+                {
+                    trailing += n;
+                    if (trailing > 1024 * 1024) throw new TreeDownloadException(TreeDownloadFailure.Damaged);
+                }
+                var exitCode = await process.GetExitCodeAsync(deadline.Token);
+                if (exitCode == 1 && stderr.ToString().Contains("changed as we read", StringComparison.Ordinal))
+                {
+                    // GNU tar: "some files differ" (a file changed as it was read). The archive is whole.
+                    Log($"{Host}: tree download: tar exited 1: {stderr.ToString().Trim()}");
+                }
+                else if (exitCode != 0)
+                {
+                    Log($"{Host}: tree download: tar exited {exitCode}: {stderr.ToString().Trim()}");
+                    throw new TreeDownloadException(TreeDownloadFailure.ReadFailed);
+                }
+                return result;
+            }
+        }
+        catch (Exception ex) when (deadline.Expired)
+        {
+            Log($"{Host}: tree download made no progress for {deadline.Silence.TotalSeconds:0}s; channel closed");
+            throw new ConnectionFailedException(ConnectionFailureReason.Timeout,
+                detail: $"folder download from {Host} made no progress for {deadline.Silence.TotalSeconds:0}s",
+                inner: ex, stage: "download", host: Host);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException and not TreeDownloadException
+                                       and not ConnectionFailedException and not InvalidOperationException)
+        {
+            Log($"{Host}: tree download failed: {ex.GetType().Name}: {ex.Message}");
+            throw new TreeDownloadException(TreeDownloadFailure.HostFailed, inner: ex);
         }
     }
 

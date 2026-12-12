@@ -14,14 +14,16 @@ const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 const href = (path: string) =>
   path === 'repo' ? brand.repoUrl : path === 'releases' ? brand.releasesUrl : `${base}${path}`;
 const abs = (path: string) => new URL(href(path), Astro.site).href;
-/** `code` spans in the copy, escaped; the copy is our own, but escape anyway. */
+/** `code` spans and [links](/path/) in the copy, escaped; the copy is our own, but escape anyway. */
 const inline = (text: string) =>
   text
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
-    .replace(/`([^`]+)`/g, '<code>$1</code>');
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, label, path) => `<a href="${href(path)}">${label}</a>`);
 
+const { hero, demo, features, more } = landing;
 const pageUrl = new URL(`${base}/`, Astro.site).href;
 const orgId = `${brand.org.url}/#organization`;
 const jsonLd = [
@@ -44,16 +46,25 @@ const jsonLd = [
     image: abs('/og/beagle-term.png'),
     applicationCategory: 'DeveloperApplication',
     applicationSubCategory: 'Terminal emulator',
-    operatingSystem: 'Windows 11, Linux, macOS',
+    operatingSystem: 'Windows 11, Linux, macOS (preview)',
+    featureList: features.items.map((f) => f.title),
     downloadUrl: brand.releasesUrl,
     installUrl: abs('/guide/install/'),
     softwareHelp: { '@type': 'CreativeWork', url: abs('/guide/') },
     license: 'https://www.apache.org/licenses/LICENSE-2.0',
     isAccessibleForFree: true,
     offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
-    codeRepository: brand.repoUrl,
     author: { '@id': orgId },
     publisher: { '@id': orgId },
+  },
+  {
+    '@context': 'https://schema.org',
+    '@type': 'SoftwareSourceCode',
+    name: `${brand.name} source`,
+    codeRepository: brand.repoUrl,
+    license: 'https://www.apache.org/licenses/LICENSE-2.0',
+    targetProduct: { '@id': `${pageUrl}#software` },
+    author: { '@id': orgId },
   },
   {
     '@context': 'https://schema.org',
@@ -64,9 +75,8 @@ const jsonLd = [
     ],
   },
 ];
-const { hero, demo, features, more } = landing;
 ---
-<Landing title={landing.title} description={landing.description} jsonLd={jsonLd}>
+<Landing title={landing.title} description={landing.description} ogImageAlt={landing.ogImageAlt} jsonLd={jsonLd}>
   <header class="site-header">
     <nav class="wrap nav" aria-label="Main">
       <a class="brand" href={`${base}/`} aria-label={`${brand.name} home`}>
@@ -74,9 +84,10 @@ const { hero, demo, features, more } = landing;
         <span>{brand.name}</span>
       </a>
       <ul class="nav-links">
-        <li><a href={href('/guide/')}>Guide</a></li>
-        <li><a href={href('/docs/')}>Developer docs</a></li>
+        <li><a href={href('/guide/')}>User guide</a></li>
+        <li><a href={href('/docs/')}>Dev docs</a></li>
         <li><a href={brand.repoUrl} rel="noopener">GitHub</a></li>
+        <li><a class="btn btn-primary btn-sm" href={href(hero.primary.href)}>Install</a></li>
       </ul>
     </nav>
   </header>
@@ -84,9 +95,14 @@ const { hero, demo, features, more } = landing;
   <main id="main">
     <section class="hero wrap" aria-labelledby="hero-heading">
       <div class="hero-copy">
-        <p class="eyebrow">{hero.eyebrow}</p>
-        <h1 id="hero-heading">{hero.heading}</h1>
+        <h1 id="hero-heading">
+          <span class="eyebrow">{hero.eyebrow}<span class="sr-only">: </span></span>
+          {hero.heading}
+        </h1>
         <p class="pitch">{hero.pitch}</p>
+        <p class="differs">
+          {hero.differs} <a href={href(hero.compare.href)}>{hero.compare.label}</a>
+        </p>
         <div class="cta-row">
           <a class="btn btn-primary" href={href(hero.primary.href)}>{hero.primary.label}</a>
           <a class="btn btn-ghost" href={href(hero.secondary.href)}>{hero.secondary.label}</a>
@@ -94,7 +110,12 @@ const { hero, demo, features, more } = landing;
         <p class="platforms">{hero.platforms}</p>
       </div>
       <div class="hero-mark" aria-hidden="true">
-        <img src={markUrl} width="240" height="240" alt="" fetchpriority="high" />
+        <picture>
+          {/* Hidden under 760px (CSS), so phones get a 1-pixel stand-in instead of downloading the mark; on
+              wider screens it is the largest thing in the first view, so it is fetched eagerly. */}
+          <source media="(max-width: 760px)" srcset="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==" />
+          <img src={markUrl} width="240" height="240" alt="" fetchpriority="high" />
+        </picture>
       </div>
     </section>
 
@@ -103,9 +124,10 @@ const { hero, demo, features, more } = landing;
       <DemoVideo
         src={demo.src}
         poster={`${base}/media/demo-poster.svg`}
+        posterNarrow={`${base}/media/demo-poster-narrow.svg`}
         posterAlt="Illustration of the BeagleTerm window: desktop tabs for local, WSL and SSH, a process table, an agent asking a question as option cards, and the dock"
         title={demo.title}
-        caption={demo.caption}
+        caption={inline(demo.caption)}
       />
     </section>
 
@@ -131,7 +153,7 @@ const { hero, demo, features, more } = landing;
         {
           more.links.map((l) => (
             <li>
-              <a class="more-link" href={href(l.href)}>
+              <a class:list={['more-link', { 'more-primary': l.primary }]} href={href(l.href)}>
                 <span class="more-title">{l.title}</span>
                 <span class="more-body">{l.body}</span>
               </a>

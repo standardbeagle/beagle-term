@@ -3,6 +3,8 @@
   import { fileTreeStore, type FileTreeEntry } from '$lib/stores/filetree.svelte';
   import { fileTreeReveal, isAncestorOrSelf, revealKey } from '$lib/stores/file-tree-reveal.svelte';
   import Self from './FileTreeNode.svelte';
+  import ContextMenu, { type ContextMenuItem } from './ContextMenu.svelte';
+  import { transferStore } from '$lib/stores/transfer.svelte';
 
   interface Props {
     sessionManagerId: string;
@@ -98,6 +100,28 @@
     if (isDir && !expanded && isAncestorOrSelf(entry.path, request.path)) void toggle();
   });
 
+  // A folder's context menu (right-click, Shift+F10 or the Menu key on a focused row).
+  let menu = $state<{ x: number; y: number } | null>(null);
+  const menuItems = $derived<ContextMenuItem[]>([
+    { label: 'Download folder', title: `Download ${entry.path} to this computer`, testId: 'filetree-download-folder',
+      action: downloadFolder }
+  ]);
+
+  function openMenu(e: MouseEvent) {
+    if (!isDir) return;
+    e.preventDefault();
+    const rect = rowEl?.getBoundingClientRect();
+    // A keyboard-raised contextmenu has no pointer position: open it at the row.
+    menu = e.clientX || e.clientY ? { x: e.clientX, y: e.clientY } : { x: rect?.left ?? 0, y: rect?.bottom ?? 0 };
+  }
+
+  function downloadFolder() {
+    menu = null;
+    // The whole folder, from the host this tree shows, into the user's Downloads (the backend names it).
+    // Its progress, failure (with Retry) and "Open folder" are the transfer tray's, like every transfer.
+    void transferStore.run('transfer:downloadTree', { path: entry.path, sessionManagerId });
+  }
+
   onMount(() => {
     return () => {
       destroyed = true;
@@ -115,7 +139,7 @@
 
 <div class="node" style="padding-left: {level * 14}px">
   <button class="row" class:dir={isDir} class:revealed onclick={toggle} disabled={!isDir && !revealed} type="button"
-    bind:this={rowEl} data-path={entry.path} data-testid="filetree-row">
+    bind:this={rowEl} data-path={entry.path} data-testid="filetree-row" oncontextmenu={openMenu}>
     {#if isDir}
       <span class="twisty" class:open={expanded}>▶</span>
     {:else}
@@ -126,6 +150,10 @@
     {#if loading}<span class="hint">…</span>{/if}
   </button>
 </div>
+
+{#if menu}
+  <ContextMenu items={menuItems} x={menu.x} y={menu.y} label="Folder actions" onClose={() => (menu = null)} />
+{/if}
 
 {#if isDir && expanded}
   {#if error}

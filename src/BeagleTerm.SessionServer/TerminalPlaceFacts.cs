@@ -10,6 +10,16 @@ namespace BeagleTerm.SessionServer;
 internal static class TerminalPlaceFacts
 {
     /// <summary>
+    /// The place as every client reads it — on a listing row, an activity push, and a shell's <c>sm.complete</c> /
+    /// <c>sm.connect</c>: <c>project {key, name, branch}</c> or null, and a folder label when there is no project.
+    /// </summary>
+    internal static object Wire(TerminalPlace place) => new
+    {
+        project = place.Project is { } name && place.ProjectKey is { } key ? new { key, name, branch = place.Branch } : null,
+        folder = place.Project is null ? place.Folder : null,
+    };
+
+    /// <summary>
     /// The branch a repository identity is on: its branch, <c>detached</c> for a detached HEAD, else null (no
     /// repository, or a read that failed).
     /// </summary>
@@ -66,3 +76,6 @@ internal static class TerminalPlaceFacts
 
     private static string[] Segments(string p) => p.Split('/', '\\').Where(s => s.Length > 0).ToArray();
 }
+
+/// <summary>Where a terminal or shell works: its project (key, name) and branch, else a folder label.</summary>
+internal sealed record TerminalPlace(string? ProjectKey, string? Project, string? Branch, string? Folder);

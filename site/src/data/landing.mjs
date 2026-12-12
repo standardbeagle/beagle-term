@@ -1,28 +1,33 @@
 // The landing page's words, kept apart from its layout (src/pages/index.astro) so the copy can be rewritten
-// without touching structure or SEO plumbing. Every feature is a real, shipped one, linked to its guide page.
-// `href` values are paths under the site's base and are resolved by the page ('repo' and 'releases' resolve
-// to the GitHub URLs in src/brand/brand.mjs).
+// without touching structure or SEO plumbing. PLACEHOLDER COPY: drawn from README.md and the guide, to be
+// replaced by the docs content pass. Every feature must stay a real, shipped one, linked to its guide page.
+// `href` values are paths under the site's base and are resolved by the page.
 
 export const landing = {
   // <title> and meta description: unique to this page.
   title: 'Persistent terminal for AI agents and shells | BeagleTerm',
+  // At most ~160 characters, so search results show all of it.
   description:
     'A terminal for AI agents: close the window and your shells, builds and coding agents keep running on Windows, in WSL and over SSH. One Inbox for what needs you.',
+  // Describes the social card itself (public/og/beagle-term.png).
+  ogImageAlt: 'BeagleTerm by Standard Beagle: terminal sessions that outlive the window. Windows, WSL, SSH, agent chats.',
 
   hero: {
-    eyebrow: 'Open-source terminal for AI agents',
+    eyebrow: 'BeagleTerm · open-source terminal for AI agents',
     heading: 'The terminal where your shells and coding agents keep running after you close it.',
     pitch:
       'A session server on each machine (your PC, a WSL distro or a Linux x64 SSH host) keeps every shell, build and coding agent running there. When an agent is waiting on you, it shows up in one Inbox on your desktop or, with the optional web host, on your phone.',
-    primary: { label: 'Download the beta', href: '/download/' },
-    secondary: { label: 'Compare with tmux, Warp and others', href: '/compare/' },
-    platforms: 'Windows 11 x64 · Linux x64 · macOS preview (build from source) · Apache-2.0',
+    primary: { label: 'Install BeagleTerm', href: '/guide/install/' },
+    secondary: { label: 'Read the guide', href: '/guide/' },
+    platforms: 'Windows 11 x64 · Linux x64 · macOS preview · Apache-2.0',
+    // One line on how it differs, with the comparison as its proof.
+    differs: 'Like tmux, but for the whole window: tabs, layout, rich output and agent chats persist, and BeagleTerm installs its session server on WSL and SSH hosts for you.',
+    compare: { label: 'How it compares', href: '/compare/' },
   },
 
   demo: {
-    heading: 'See it survive a closed window',
-    caption:
-      'Clips coming soon: a build surviving a closed window, an agent asking in the Inbox, and an SSH host opened with one command. The agents in the clips will be scripted stand-ins, not live model sessions.',
+    heading: 'See BeagleTerm at work',
+    caption: 'An illustration: the dock shows a build still running while an agent waits for your answer. A recorded walkthrough is on its way; until then, [the user guide](/guide/) shows each feature step by step.',
     // Set `src` (an .mp4/.webm under public/, or a URL) when the demo-video harness publishes one.
     src: undefined,
     title: 'BeagleTerm demo: shells, builds and coding agents surviving a closed window',
@@ -80,28 +85,13 @@ export const landing = {
   },
 
   more: {
-    heading: 'Status, comparisons and docs',
+    heading: 'Install, docs and source',
     links: [
-      {
-        title: 'Limitations and status',
-        body: 'Beta on Windows 11 x64 and Linux x64. macOS is an untested preview, remote hosts must be Linux x64, and the Windows installer is not Authenticode-signed yet.',
-        href: '/guide/reference/limitations/',
-      },
-      {
-        title: 'Compare with tmux, Warp and others',
-        body: 'See how BeagleTerm compares with tmux, Zellij, Warp, Windows Terminal and agent CLIs, and where another tool fits better.',
-        href: '/compare/',
-      },
-      {
-        title: 'User guide',
-        body: 'Install steps, your first session, remoting, coding agents and reference pages.',
-        href: '/guide/',
-      },
-      {
-        title: 'Developer docs',
-        body: 'Session server architecture, protocols, the plugin and message APIs, and building from source.',
-        href: '/docs/',
-      },
+      { title: 'Install BeagleTerm', body: 'Choose the installer or archive for your platform.', href: '/guide/install/', primary: true },
+      { title: 'User guide', body: 'Install, your first session, every feature, and how BeagleTerm compares.', href: '/guide/' },
+      { title: 'Developer docs', body: 'Architecture, protocols, the plugin and message APIs, and the session server.', href: '/docs/' },
+      { title: 'Source on GitHub', body: 'Code, issues and contributing.', href: 'repo' },
+      { title: 'Releases', body: 'Every release with its notes and downloads.', href: 'releases' },
     ],
   },
 };

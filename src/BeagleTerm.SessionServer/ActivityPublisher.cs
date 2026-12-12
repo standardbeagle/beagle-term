@@ -56,7 +56,7 @@ internal sealed class ActivityPublisher : IDisposable
     private static readonly ManagedProcess.Surface EmptySurface = new(null, null, null);
     // Heard: the clients that have been told this state; a client in the audience that is not in it (a
     // new window, a new owner) is told on the next tick, and a change resets it to the audience.
-    private readonly Dictionary<string, (string State, bool InBackground, ManagedProcess.Surface Surface, ActivityClassifier.BackgroundWork? Background, TurnOutcome? Outcome, string? Agent, bool Ended, TerminalNaming.Result Name, string? Holder, HashSet<string> Heard)> _sent = new();
+    private readonly Dictionary<string, (string State, bool InBackground, ManagedProcess.Surface Surface, ActivityClassifier.BackgroundWork? Background, TurnOutcome? Outcome, string? Agent, bool Ended, TerminalNaming.Result Name, string? Holder, TerminalPlace Place, HashSet<string> Heard)> _sent = new();
 
     /// <summary>
     /// A turn shorter than this is not news. The classifier reports working on ANY output, including the echo of
@@ -265,11 +265,17 @@ internal sealed class ActivityPublisher : IDisposable
                 var name = _processes.TerminalNameOf(process);
                 // Who holds it (ProcessHolding): a window refused it ("held in another window") is told when that ends.
                 var holder = process.LiveHolderId;
+                // Where it works (project · branch, else folder), from the same read as the name. Part of the record: a
+                // shell that cd's into another repository is news, and a silent one is announced for it at all.
+                var place = _processes.PlaceWireOf(process);
                 var same = had && previous.State == verdict.State && previous.InBackground == verdict.InBackground && previous.Surface == surface
                     && previous.Background == verdict.Background && previous.Outcome == outcome && previous.Agent == agent
-                    && previous.Ended == ended && previous.Name == name && previous.Holder == holder;
-                // A read-only terminal is announced before it draws anything: the window marks it read-only.
-                if (!had && verdict.State == ActivityClassifier.Unknown && surface == EmptySurface && agent is null && !process.IsReadOnly) continue;
+                    && previous.Ended == ended && previous.Name == name && previous.Holder == holder && previous.Place == place;
+                // A read-only terminal is announced before it draws anything: the window marks it read-only. A terminal
+                // that has said nothing is still announced once it is somewhere: a shell started after a window's listing
+                // (`/x pwsh` running a silent command) was never pushed, so the window never learned its name or project.
+                if (!had && verdict.State == ActivityClassifier.Unknown && surface == EmptySurface && agent is null && !process.IsReadOnly
+                    && place.Project is null && place.Folder is null) continue;
                 List<ServerClient> targets;
                 if (same)
                 {
@@ -281,7 +287,7 @@ internal sealed class ActivityPublisher : IDisposable
                 else
                 {
                     targets = audience;
-                    _sent[id] = (verdict.State, verdict.InBackground, surface, verdict.Background, outcome, agent, ended, name, holder, audience.Select(c => c.Id).ToHashSet());
+                    _sent[id] = (verdict.State, verdict.InBackground, surface, verdict.Background, outcome, agent, ended, name, holder, place, audience.Select(c => c.Id).ToHashSet());
                 }
                 if (targets.Count == 0) continue;
                 // One frame per way a recipient sees the holder: the rest of it is the same for all.
@@ -307,9 +313,12 @@ internal sealed class ActivityPublisher : IDisposable
                     name = name.Name,
                     nameSource = name.Source,
                     commandLine = name.CommandLine,
-                    // The project it is in now (the same read the name used, from where it is): a terminal started after a window's
-                    // listing is in no listing, so without this its card never learns its project.
-                    project = _processes.ProjectOf(process) is { } started ? new { key = started.Key, name = started.Name } : null,
+                    // Where it is now (the same read the name used, from where it is): project {key, name, branch}, else a
+                    // folder label — the listing's shape. A terminal started after a window's listing is in no listing, so
+                    // without this its card never learns its project.
+                    project = place.Project is { } projectName && place.ProjectKey is { } projectKey
+                        ? new { key = projectKey, name = projectName, branch = place.Branch } : null,
+                    folder = place.Project is null ? place.Folder : null,
                     // When the current turn began ("time on task"); null when it is not working.
                     turnStartedAt = TurnStartedAt(id) is { } began
                         ? new DateTimeOffset(DateTime.SpecifyKind(began, DateTimeKind.Utc)).ToUnixTimeMilliseconds() : (long?)null,
