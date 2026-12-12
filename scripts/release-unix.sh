@@ -11,9 +11,12 @@
 # The asset names carry no version so `releases/latest/download/BeagleTerm-<rid>.tar.gz` is a
 # stable link; the version is inside the app and on the release.
 #
-# The app is framework-dependent, as on Windows: the machine running it needs the .NET 10 runtime
-# with `dotnet` on PATH (LocalSessionBridge starts the local daemon with `dotnet exec`). There is no
-# self-update on Linux or macOS yet; a new version is a new archive.
+# The app is self-contained: the archive carries the .NET runtime (and ASP.NET Core for the optional
+# beagle-web add-on), so the machine needs no .NET at all, and LocalSessionBridge starts the local daemon
+# through its apphost rather than `dotnet exec`. BEAGLE_SELF_CONTAINED=0 builds the framework-dependent
+# archive instead (needs the .NET 10 runtime with `dotnet` on PATH), for comparison. Windows stays
+# framework-dependent (Velopack). There is no self-update on Linux or macOS yet; a new version is a new
+# archive (install.sh re-run upgrades in place).
 set -euo pipefail
 
 if [ $# -ne 2 ]; then
@@ -36,7 +39,7 @@ OUT="$REPO_ROOT/releases"
 
 # Remote hosts are Linux x64 only (WorkspaceConnection.MapArchToRid), so every package embeds the
 # linux-x64 payloads and nothing else, as the Windows package does.
-BEAGLE_VERSION="$VERSION" BEAGLE_RIDS="$RID" BEAGLE_SERVER_RIDS="linux-x64" \
+BEAGLE_SELF_CONTAINED="${BEAGLE_SELF_CONTAINED:-1}" BEAGLE_VERSION="$VERSION" BEAGLE_RIDS="$RID" BEAGLE_SERVER_RIDS="linux-x64" \
     "$REPO_ROOT/scripts/build.sh" Release
 
 APP="$REPO_ROOT/publish/$RID"
