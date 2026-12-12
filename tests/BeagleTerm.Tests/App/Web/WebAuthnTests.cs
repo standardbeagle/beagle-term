@@ -331,7 +331,14 @@ public sealed class WebApprovalsApiTests : IAsyncLifetime
     private sealed class FakeRelay : IConsentRelay
     {
         public readonly List<(string Owner, string Id, bool Allow, string Device)> Answers = [];
+        public readonly List<(string PromptId, IReadOnlyDictionary<string, string>? Values, string Device)> PromptAnswers = [];
         public string? Refuse { get; set; }
+        public Task<ConsentRelayResult> AnswerPromptAsync(string promptId, IReadOnlyDictionary<string, string>? values,
+            IReadOnlyList<int>? choices, string deviceId, CancellationToken ct)
+        {
+            lock (PromptAnswers) PromptAnswers.Add((promptId, values, deviceId));
+            return Task.FromResult(Refuse is null ? new ConsentRelayResult(true) : new ConsentRelayResult(false, Refuse));
+        }
         public Task<ConsentRelayResult> AnswerAsync(string ownerProcessId, string consentId, bool allow, string deviceId, CancellationToken ct)
         {
             lock (Answers) Answers.Add((ownerProcessId, consentId, allow, deviceId));
@@ -375,7 +382,7 @@ public sealed class WebApprovalsApiTests : IAsyncLifetime
 
     private static string Error(JsonElement body) => body.GetProperty("error").GetString()!;
 
-    private async Task<(string DeviceId, string Cookie)> PairAsync(bool approve)
+    private async Task<(string DeviceId, string Cookie)> PairAsync(bool approve, bool terminal = false)
     {
         using var device = new TestDevice();
         var code = _host!.Auth.Pairing.CreateCode()!.Value.Code;
@@ -383,7 +390,9 @@ public sealed class WebApprovalsApiTests : IAsyncLifetime
         await _host.Auth.Pairing.WhenSettled().WaitAsync(TestTimeouts.Hang);
         var (_, state) = await SendAsync(HttpMethod.Post, "/api/pair/status", new { pairingId = pair.GetProperty("pairingId").GetString() });
         var id = state.GetProperty("deviceId").GetString()!;
-        if (approve) Assert.True(_store.SetWebDeviceScopes(id, [DeviceGate.Observe, DeviceGate.Respond, DeviceGate.Approve]));
+        if (approve || terminal)
+            Assert.True(_store.SetWebDeviceScopes(id, [DeviceGate.Observe, DeviceGate.Respond,
+                .. approve ? [DeviceGate.Approve] : Array.Empty<string>(), .. terminal ? [DeviceGate.Terminal] : Array.Empty<string>()]));
         var (_, challenge) = await SendAsync(HttpMethod.Post, "/api/session/challenge", new { deviceId = id });
         var nonce = challenge.GetProperty("nonce").GetString()!;
         var request = new HttpRequestMessage(HttpMethod.Post, "/api/session")
@@ -648,4 +657,67 @@ public sealed class WebApprovalsApiTests : IAsyncLifetime
             Assert.Equal(ticked ? ["observe", "respond", "approve"] : ["observe", "respond"], scopes);
         }
     }
+
+    // ---- console prompts whose answer is a secret -----------------------------------------------------------------
+
+    private const string PromptId = "0123456789abcdef0123456789abcdef";
+    private const string PromptSecret = "hunter2-PROMPT-SECRET";
+
+    private async Task<(HttpStatusCode Status, JsonElement Body)> AnswerPromptAsync(TestAuthenticator authenticator, string cookie,
+        string promptId = PromptId, string? answerFor = null)
+    {
+        var (s, challenge) = await SendAsync(HttpMethod.Post, "/api/prompt/challenge", new { promptId }, cookie);
+        Assert.Equal(HttpStatusCode.OK, s);
+        var assertion = authenticator.Get(challenge.GetProperty("challenge").GetString()!, Origin, challenge.GetProperty("rpId").GetString()!);
+        return await SendAsync(HttpMethod.Post, "/api/prompt/answer",
+            With(new { promptId = answerFor ?? promptId, values = new Dictionary<string, string> { ["token"] = PromptSecret } }, assertion), cookie);
+    }
+
+    [Fact]
+    public async Task ASecretPromptAnswer_WithFullTerminalAndAFreshAssertion_IsRelayedOnce_AndNeverEchoed()
+    {
+        using var phone = new TestAuthenticator();
+        var (id, cookie) = await PairAsync(approve: false, terminal: true);
+        await RegisterAsync(phone, cookie);
+
+        var (s, body) = await AnswerPromptAsync(phone, cookie);
+        Assert.Equal(HttpStatusCode.OK, s);
+        Assert.True(body.GetProperty("delivered").GetBoolean());
+        Assert.DoesNotContain(PromptSecret, body.GetRawText());
+        var relayed = Assert.Single(_relay.PromptAnswers);
+        Assert.Equal(PromptId, relayed.PromptId);
+        Assert.Equal(id, relayed.Device);
+        Assert.Equal(PromptSecret, relayed.Values!["token"]);
+        Assert.Empty(_relay.Answers);
+    }
+
+    [Fact]
+    public async Task ASecretPromptAnswer_IsRefused_WithoutFullTerminal_OrForAnotherPrompt_OrOnceItWasAnswered()
+    {
+        using var phone = new TestAuthenticator();
+        var (_, plain) = await PairAsync(approve: true);
+        await RegisterAsync(phone, plain);
+        // The approve scope is consent's; answering a shell's prompt is typing into it.
+        var (s, e) = await SendAsync(HttpMethod.Post, "/api/prompt/challenge", new { promptId = PromptId }, plain);
+        Assert.Equal(HttpStatusCode.Forbidden, s);
+        Assert.Equal("forbidden", Error(e));
+
+        using var typer = new TestAuthenticator();
+        var (_, cookie) = await PairAsync(approve: false, terminal: true);
+        await RegisterAsync(typer, cookie);
+        var (r, remote) = await SendAsync(HttpMethod.Post, "/api/prompt/challenge", new { promptId = PromptId, sessionManagerId = "host:me@box:22" }, cookie);
+        Assert.Equal(HttpStatusCode.Forbidden, r);
+        Assert.Equal("remote-host", Error(remote));
+
+        var (o, other) = await AnswerPromptAsync(typer, cookie, answerFor: "fedcba9876543210fedcba9876543210");
+        Assert.Equal(HttpStatusCode.Unauthorized, o);
+        Assert.Equal("bad-challenge", Error(other));
+        Assert.Empty(_relay.PromptAnswers);
+
+        _relay.Refuse = "answered";
+        var (a, answered) = await AnswerPromptAsync(typer, cookie);
+        Assert.Equal(HttpStatusCode.Conflict, a);
+        Assert.Equal("answered", Error(answered));
+    }
 }
+

@@ -97,6 +97,8 @@ internal sealed class WebApi
             case "/api/webauthn/forget":
             case "/api/consent/challenge":
             case "/api/consent/answer":
+            case "/api/prompt/challenge":
+            case "/api/prompt/answer":
                 await ApprovalsAsync(context, path, root, origin!);
                 break;
             case "/api/session/end":
@@ -256,6 +258,10 @@ internal sealed class WebApi
             "/api/webauthn/forget" => ApprovalResult.Ok(approvals.Forget(session)),
             "/api/consent/challenge" => approvals.ConsentChallenge(session, o, Str(root, "ownerProcessId"), Str(root, "id"),
                 Str(root, "decision"), Str(root, "sessionManagerId")),
+            "/api/prompt/challenge" => approvals.PromptChallenge(session, o, Str(root, "promptId"), Str(root, "sessionManagerId")),
+            "/api/prompt/answer" => await approvals.PromptAnswerAsync(session, o, Str(root, "promptId"), Str(root, "sessionManagerId"),
+                root, Str(root, "credentialId"), Str(root, "clientDataJSON"), Str(root, "authenticatorData"), Str(root, "signature"),
+                context.RequestAborted),
             _ => await approvals.AnswerAsync(session, o, Str(root, "ownerProcessId"), Str(root, "id"), Str(root, "decision"),
                 Str(root, "sessionManagerId"), Str(root, "credentialId"), Str(root, "clientDataJSON"), Str(root, "authenticatorData"),
                 Str(root, "signature"), context.RequestAborted),

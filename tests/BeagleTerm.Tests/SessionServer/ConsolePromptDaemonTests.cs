@@ -159,4 +159,143 @@ public sealed class ConsolePromptDaemonTests : IAsyncLifetime
         Assert.True(resp.IsError);
         Assert.Equal("prompt-gone", resp.Error!.Data!.Value.GetProperty("reason").GetString());
     }
+
+    // ---- answered from the phone (the web host's remote window) -----------------------------------------------
+
+    /// <summary>The web host as the daemon sees it: a remote window, declared on each request it relays.</summary>
+    private static Dictionary<string, object?> AsPhone(Dictionary<string, object?> args)
+    {
+        args["window"] = true;
+        args["remote"] = true;
+        args["device"] = true;
+        return args;
+    }
+
+    [Fact]
+    public async Task APlainPrompt_AnsweredOnThePhone_ContinuesTheCommand_AndTheDesktopHearsItClosedOnTheWeb()
+    {
+        var phone = await _server.ConnectAnotherAsync();
+        var execId = await Exec("$n = Read-Host 'name'; \"hello-$($n.ToUpperInvariant())\"");
+        var opened = await Wait("sm.promptOpened", execId).Task.WaitAsync(TestTimeouts.Hang);
+        var promptId = opened.GetProperty("prompt").GetProperty("promptId").GetString()!;
+
+        // The phone reads what is asked by the id its host notice names.
+        var got = await phone.SendRequestAsync("sm.promptGet", AsPhone(new() { ["promptId"] = promptId }));
+        Assert.False(got.IsError, got.Error?.Message);
+        Assert.False(got.Result!.Value.GetProperty("prompt").GetProperty("sensitive").GetBoolean());
+
+        var answered = await phone.SendRequestAsync("sm.promptAnswer", AsPhone(new()
+        {
+            ["promptId"] = promptId,
+            ["values"] = new Dictionary<string, string> { ["name"] = "ada" },
+        }));
+        Assert.False(answered.IsError, answered.Error?.Message);
+
+        var complete = await Wait("sm.complete", execId).Task.WaitAsync(TestTimeouts.Hang);
+        Assert.Equal(0, complete.GetProperty("exitCode").GetInt32());
+        Assert.Contains("hello-ADA", Everything);
+        var closed = await Wait("sm.promptClosed", execId).Task.WaitAsync(TestTimeouts.Hang);
+        Assert.Equal("answered", closed.GetProperty("outcome").GetString());
+        Assert.Equal("web", closed.GetProperty("on").GetString());
+
+        // The desktop's answer, a moment late, is told where it went — not an error about a missing prompt.
+        var late = await _bridge.SendRequestAsync("sm.promptAnswer", new
+        {
+            sessionId = _smId,
+            promptId,
+            values = new Dictionary<string, string> { ["name"] = "late" },
+        });
+        Assert.True(late.IsError);
+        Assert.Equal("answered", late.Error!.Data!.Value.GetProperty("reason").GetString());
+        Assert.Equal("web", late.Error.Data.Value.GetProperty("on").GetString());
+        Assert.Contains("on the web client", late.Error.Message);
+        var after = await phone.SendRequestAsync("sm.promptGet", AsPhone(new() { ["promptId"] = promptId }));
+        Assert.Equal("answered", after.Result!.Value.GetProperty("ended").GetProperty("outcome").GetString());
+    }
+
+    [Fact]
+    public async Task APromptAnsweredOnTheDesktop_RefusesThePhonesAnswer_SayingWhere()
+    {
+        var phone = await _server.ConnectAnotherAsync();
+        var execId = await Exec("$c = $Host.UI.PromptForChoice('Deploy', 'Go ahead?', @('&Yes', '&No'), 1); \"picked-$c\"");
+        var opened = await Wait("sm.promptOpened", execId).Task.WaitAsync(TestTimeouts.Hang);
+        var promptId = opened.GetProperty("prompt").GetProperty("promptId").GetString()!;
+
+        var desk = await _bridge.SendRequestAsync("sm.promptAnswer", new { sessionId = _smId, promptId, choices = new[] { 0 } });
+        Assert.False(desk.IsError, desk.Error?.Message);
+        var refused = await phone.SendRequestAsync("sm.promptAnswer", AsPhone(new() { ["promptId"] = promptId, ["choices"] = new[] { 1 } }));
+        Assert.True(refused.IsError);
+        Assert.Equal("answered", refused.Error!.Data!.Value.GetProperty("reason").GetString());
+        Assert.Equal("desktop", refused.Error.Data.Value.GetProperty("on").GetString());
+
+        await Wait("sm.complete", execId).Task.WaitAsync(TestTimeouts.Hang);
+        Assert.Contains("picked-0", Everything);
+    }
+
+    /// <summary>
+    /// A secret typed on the phone: refused on the socket unless the web host vouches for a fresh WebAuthn assertion
+    /// (approvedBy); with it the command gets the value, and nothing a client, the history or the transcript holds has it.
+    /// </summary>
+    [Fact]
+    public async Task ASecretPrompt_FromThePhone_NeedsAVerifiedDevice_AndTheSecretIsKeptNowhere()
+    {
+        var phone = await _server.ConnectAnotherAsync();
+        var phoneSaw = new ConcurrentQueue<string>();
+        phone.NotificationReceived += (_, e) => phoneSaw.Enqueue(e.Method + " " + e.Params?.GetRawText());
+        var execId = await Exec(
+            "$t = Read-Host -AsSecureString 'token'; $p = [Net.NetworkCredential]::new('', $t).Password; " +
+            "\"len=$($p.Length) sha=$([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($p))))\"");
+        var opened = await Wait("sm.promptOpened", execId).Task.WaitAsync(TestTimeouts.Hang);
+        var promptId = opened.GetProperty("prompt").GetProperty("promptId").GetString()!;
+        var field = opened.GetProperty("prompt").GetProperty("fields")[0].GetProperty("name").GetString()!;
+
+        var got = await phone.SendRequestAsync("sm.promptGet", AsPhone(new() { ["promptId"] = promptId }));
+        Assert.True(got.Result!.Value.GetProperty("prompt").GetProperty("sensitive").GetBoolean());
+
+        var unverified = await phone.SendRequestAsync("sm.promptAnswer", AsPhone(new()
+        {
+            ["promptId"] = promptId,
+            ["values"] = new Dictionary<string, string> { [field] = Secret },
+        }));
+        Assert.True(unverified.IsError);
+        Assert.Equal("verification-required", unverified.Error!.Data!.Value.GetProperty("reason").GetString());
+        Assert.DoesNotContain(Secret, unverified.Error.Message);
+
+        var verified = await phone.SendRequestAsync("sm.promptAnswer", AsPhone(new()
+        {
+            ["promptId"] = promptId,
+            ["values"] = new Dictionary<string, string> { [field] = Secret },
+            ["approvedBy"] = new Dictionary<string, object?> { ["deviceId"] = "d_phone01", ["method"] = "webauthn" },
+        }));
+        Assert.False(verified.IsError, verified.Error?.Message);
+
+        var complete = await Wait("sm.complete", execId).Task.WaitAsync(TestTimeouts.Hang);
+        Assert.Equal(0, complete.GetProperty("exitCode").GetInt32());
+        var sha = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(Secret)));
+        Assert.Contains($"len={Secret.Length} sha={sha}", Everything);
+        var closed = await Wait("sm.promptClosed", execId).Task.WaitAsync(TestTimeouts.Hang);
+        Assert.Equal("web", closed.GetProperty("on").GetString());
+
+        Assert.DoesNotContain(Secret, Everything);
+        Assert.DoesNotContain(phoneSaw, n => n.Contains(Secret, StringComparison.Ordinal));
+        var history = await _bridge.SendRequestAsync("sm.getHistory", new { sessionId = _smId });
+        Assert.DoesNotContain(Secret, history.Result!.Value.GetRawText());
+        await _server.Server.FlushTranscriptsForTestsAsync();
+        Assert.DoesNotContain(Secret, _server.Server.ReadAllTranscriptsForTests());
+        Assert.DoesNotContain(Secret, BeagleTerm.SessionServer.ServerLog.ReadAllForTests());
+    }
+
+    [Fact]
+    public async Task AClientThatIsNoWindow_CannotAnswerAnotherClientsPrompt()
+    {
+        var stranger = await _server.ConnectAnotherAsync();
+        var execId = await Exec("$x = Read-Host 'name'; 'after'");
+        var opened = await Wait("sm.promptOpened", execId).Task.WaitAsync(TestTimeouts.Hang);
+        var promptId = opened.GetProperty("prompt").GetProperty("promptId").GetString()!;
+        var refused = await stranger.SendRequestAsync("sm.promptAnswer", new { promptId, cancel = true });
+        Assert.True(refused.IsError);
+        Assert.Equal("not-owner", refused.Error!.Data!.Value.GetProperty("reason").GetString());
+        await _bridge.SendRequestAsync("sm.promptAnswer", new { sessionId = _smId, promptId, cancel = true });
+        await Wait("sm.complete", execId).Task.WaitAsync(TestTimeouts.Hang);
+    }
 }

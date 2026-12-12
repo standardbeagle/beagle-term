@@ -77,8 +77,16 @@ internal static partial class DeviceGate
     /// <summary>Respond: keys and the compose box, into an AGENT's terminal (the session server refuses a shell).</summary>
     private static readonly string[] AgentInput = ["screen:input", "msg:send"];
 
-    /// <summary>Full terminal (the <see cref="Terminal"/> scope): keys into plain shells too.</summary>
-    private static readonly string[] AnyTerminalInput = ["screen:inputAny"];
+    /// <summary>
+    /// Full terminal (the <see cref="Terminal"/> scope): keys into plain shells too, and answering a console command's
+    /// prompt (<c>Read-Host</c>, <c>PromptForChoice</c>, <c>-Confirm</c>) — typing into that shell by another road. A
+    /// prompt whose answer is a secret is refused on this road by the session server; it is answered only through
+    /// <c>/api/prompt/*</c>, with a fresh WebAuthn assertion (<see cref="Auth.WebApprovals"/>).
+    /// </summary>
+    private static readonly string[] AnyTerminalInput = ["screen:inputAny", "prompt:answer"];
+
+    /// <summary>Observe: what a console prompt asks (never an answer), for the card its host notice is drawn as.</summary>
+    private static readonly string[] PromptReads = ["prompt:get"];
 
     /// <summary>
     /// Full terminal: "New terminal here" — the user's shell started in a project's checkout (the daemon picks the
@@ -146,7 +154,7 @@ internal static partial class DeviceGate
             "notice:list", "notice:get", "post:list", "post:get", "project:list",
             // The project view's data (each host's project.summary), for the mobile project screen.
             "project:summary",
-        }.Concat(RemoteHostReads).Concat(TerminalViewReads).Concat(BacklogReads).ToFrozenSet(StringComparer.Ordinal),
+        }.Concat(RemoteHostReads).Concat(TerminalViewReads).Concat(BacklogReads).Concat(PromptReads).ToFrozenSet(StringComparer.Ordinal),
         [Respond] = new[]
         {
             "surface:action", "surface:dismiss",

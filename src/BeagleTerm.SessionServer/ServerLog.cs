@@ -71,6 +71,23 @@ internal static class ServerLog
     private static readonly DiskSpaceGuard? DiskGuard;
     private static bool _hardCapNoted;
 
+    /// <summary>Test seam: everything this process has written to its log file so far ("" without one).</summary>
+    internal static string ReadAllForTests()
+    {
+        if (LogPath is null) return "";
+        lock (Lock)
+        {
+            try { _writer?.Flush(); } catch (IOException) { } catch (ObjectDisposedException) { }
+        }
+        try
+        {
+            using var stream = new FileStream(LogPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var reader = new StreamReader(stream);
+            return reader.ReadToEnd();
+        }
+        catch (IOException) { return ""; }
+    }
+
     static ServerLog()
     {
         try

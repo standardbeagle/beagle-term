@@ -172,4 +172,101 @@ test.describe('shared attention', () => {
       await closeAllSessions().catch(() => {});
     }
   });
+
+  /**
+   * A PowerShell console command's prompt is one more item of the same model: answerable from the phone once its
+   * host notice is up (ConsolePromptBroker.NoticeAfter, 15s), and closed everywhere by the first answer.
+   *
+   *   4. A Read-Host answered on the phone: the desktop block closes, the command continues with the value.
+   *   5. A PromptForChoice answered on the phone with one tap.
+   *   6. A Read-Host -AsSecureString: the phone shows a masked field and, on a page that cannot verify the user (the dev
+   *      server has no WebAuthn), refuses to send it; answered on the desktop, the phone's card clears at once. The
+   *      phone's own verified road (/api/prompt/answer) is covered by WebApprovalsApiTests and ConsolePromptDaemonTests,
+   *      with a software authenticator — a loopback page cannot hold a passkey.
+   */
+  test('a console prompt is answered on the phone, and the first answer clears it everywhere', async ({ page, browser, baseURL }, testInfo) => {
+    const token = randomUUID().slice(0, 8);
+    const secret = `s3cret-${randomUUID()}`;
+    await closeAllSessions();
+    await page.goto('/?auto-session');
+    await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
+    const context = await browser.newContext({ ...iphone, baseURL });
+    const phone = await context.newPage();
+    // Full terminal: answering a shell's prompt is typing into it.
+    await phone.goto('/m/?scopes=terminal');
+    await expect(phone.getByTestId('mobile-link')).toHaveAttribute('data-link', 'connected', { timeout: 30_000 });
+
+    const blocks = page.locator(`${active} .exec-slot:not(.parked) .execution-block`);
+    const submit = async (script: string) => {
+      const before = await blocks.count();
+      await textarea(page).fill(script);
+      await textarea(page).press('Enter');
+      await expect(blocks).toHaveCount(before + 1, { timeout: 15_000 });
+      return blocks.nth(before);
+    };
+    const phoneCard = phone.getByTestId('mobile-section-needs').getByTestId('mobile-console-prompt');
+    const shoot = async (p: Page, name: string) => {
+      const path = testInfo.outputPath(`${name}.png`);
+      await p.screenshot({ path, fullPage: true }).catch(() => {});
+      await testInfo.attach(name, { path, contentType: 'image/png' }).catch(() => {});
+    };
+
+    try {
+      // ---- 4. a plain Read-Host, answered on the phone ---------------------------------------------
+      const plain = await submit(`$n = Read-Host 'name-${token}'; 'hel' + "lo-$($n.ToUpperInvariant())"`);
+      await expect(plain.getByTestId('console-prompt')).toBeVisible({ timeout: 30_000 });
+      await expect(phoneCard, 'the prompt never reached the phone').toHaveCount(1, { timeout: 45_000 });
+      await expect(phoneCard).toContainText(`name-${token}`);
+      await shoot(phone, 'prompt-on-phone');
+      await phoneCard.getByTestId('mobile-console-prompt-field').fill('ada');
+      await phoneCard.getByTestId('mobile-console-prompt-send').tap();
+      await expect(plain.getByTestId('console-prompt-input'), 'answered on the phone, still asking on the desktop')
+        .toHaveCount(0, { timeout: CLEARS_WITHIN });
+      await expect(plain).toContainText('hello-ADA', { timeout: 15_000 });
+      await expect(phoneCard, 'answered on the phone, still on the phone').toHaveCount(0, { timeout: 5_000 });
+
+      // ---- 5. a choice, one tap on the phone ---------------------------------------------------------
+      const choice = await submit(`$c = $Host.UI.PromptForChoice('Deploy-${token}', 'Go ahead?', @('&Yes', '&No'), 1); 'pic' + "ked-$c"`);
+      await expect(choice.getByTestId('console-prompt')).toBeVisible({ timeout: 30_000 });
+      await expect(phoneCard).toHaveCount(1, { timeout: 45_000 });
+      await phoneCard.getByTestId('mobile-console-prompt-choice').filter({ hasText: /^Yes$/ }).tap();
+      await expect(choice).toContainText('picked-0', { timeout: 15_000 });
+      await expect(phoneCard).toHaveCount(0, { timeout: 5_000 });
+
+      // ---- 6. a secret: masked on the phone, never sent without verification; the desktop's answer clears it --
+      const secure = await submit(
+        `$t = Read-Host -AsSecureString 'token-${token}'; $p = [Net.NetworkCredential]::new('', $t).Password; 'le' + "n=$($p.Length)"`);
+      const secureInput = secure.getByTestId('console-prompt-secure');
+      await expect(secureInput).toBeVisible({ timeout: 30_000 });
+      await expect(phoneCard).toHaveCount(1, { timeout: 45_000 });
+      const masked = phoneCard.getByTestId('mobile-console-prompt-secret');
+      await expect(masked).toHaveAttribute('type', 'password');
+      await masked.fill('typed-on-the-phone');
+      await phoneCard.getByTestId('mobile-console-prompt-send').tap();
+      await expect(phone.getByTestId('mobile-section-needs').locator('[role="alert"]')).toContainText(/on your computer/, { timeout: 5_000 });
+      await expect(masked, 'a refused secret stays in the field').toHaveValue('');
+
+      await secureInput.fill(secret);
+      await secureInput.press('Enter');
+      await expect(phoneCard, 'answered on the desktop, still on the phone').toHaveCount(0, { timeout: CLEARS_WITHIN });
+      await expect(secure).toContainText(`len=${secret.length}`, { timeout: 15_000 });
+      await expect(secure.getByTestId('console-prompt-display')).toContainText('[hidden input]');
+      expect(await page.content()).not.toContain(secret);
+      expect(await phone.content()).not.toContain(secret);
+      expect(await phone.content()).not.toContain('typed-on-the-phone');
+      // Nor in the history a reload rebuilds the console from.
+      await page.reload();
+      await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
+      await expect(page.locator(active)).toContainText(`len=${secret.length}`, { timeout: 30_000 });
+      expect(await page.content()).not.toContain(secret);
+    } catch (error) {
+      console.log(`[shared attention] phone:\n${(await phone.locator('main').innerText().catch(() => '')).slice(-2000)}`);
+      await shoot(page, 'prompt-failure-desktop');
+      await shoot(phone, 'prompt-failure-phone');
+      throw error;
+    } finally {
+      await context.close().catch(() => {});
+      await closeAllSessions().catch(() => {});
+    }
+  });
 });

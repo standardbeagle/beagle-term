@@ -235,6 +235,7 @@ refused whatever the device's scopes.
 | `process:unplaced` | terminals no desktop shows (the dock's list; a read) |
 | `connections:list` | host state |
 | `process:preview` | the redacted prompt lines of a terminal |
+| `prompt:get` `{ promptId, sessionManagerId? }` | what a PowerShell console prompt asks (message, fields, choices, `sensitive`), for the card its host notice is drawn as; never an answer, never a masked field's default |
 | `process:look` | "the user is looking at these terminals" (settles turn outcomes; reads, never acts) |
 | `process:listActivity` `{ needsInput? }` | every live terminal's activity now (§3.4); display fields only, no pid or command line |
 | `surface:list`, `surface:listArchive`, `surface:getArchived` | agents' surfaces |
@@ -259,6 +260,7 @@ refused whatever the device's scopes.
 | Type | Rule |
 | --- | --- |
 | `screen:inputAny` `{ processId, data, force? }` | keys into any terminal the device may type into, plain shells included (§3.6) |
+| `prompt:answer` `{ promptId, values? \| choices? \| cancel?, sessionManagerId? }` | answer a PowerShell console command's prompt (`Read-Host`, `PromptForChoice`, `-Confirm`) — typing into that shell by another road. The session server refuses (`verification-required`) an answer that is a secret (a masked field, `Get-Credential`): that one goes through `/api/prompt/answer` with a fresh WebAuthn assertion. First answer wins; a later one is refused `answered` with `on` (`desktop` / `web`) |
 | `process:spawnInProject` `{ project, sessionManagerId? }` | "New terminal here": the user's shell started in a project's folder on its host (§3.6). A new shell is as much power as typing into any shell, so it is this scope's and no other's |
 
 **agents** ("Start agents") — start an agent in a project:

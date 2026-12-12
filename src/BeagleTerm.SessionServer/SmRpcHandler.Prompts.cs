@@ -11,6 +11,7 @@ internal sealed partial class SmRpcHandler
 {
     internal const string PromptAnswerMethod = "sm.promptAnswer";
     internal const string PromptsMethod = "sm.prompts";
+    internal const string PromptGetMethod = "sm.promptGet";
 
     /// <summary>The open prompts of every console command on this daemon.</summary>
     internal ConsolePromptBroker Prompts { get; } = new();
@@ -19,6 +20,7 @@ internal sealed partial class SmRpcHandler
     {
         Register(PromptAnswerMethod, RpcWork.Plumbing, HandleSmPromptAnswer);
         Register(PromptsMethod, RpcWork.Plumbing, HandleSmPrompts);
+        Register(PromptGetMethod, RpcWork.Plumbing, HandleSmPromptGet);
     }
 
     /// <summary>
@@ -46,36 +48,55 @@ internal sealed partial class SmRpcHandler
             }));
 
     /// <summary>
-    /// <c>sm.promptAnswer { sessionId, promptId, values?: { name: value }, choices?: [int], cancel?: true }</c> →
-    /// <c>{ answered: true }</c>. Refused (<c>data.reason</c>): <c>prompt-gone</c> — not open any more (answered elsewhere,
-    /// cancelled, timed out); <c>not-owner</c> — the caller is not the client the manager's commands run for;
-    /// <c>invalid</c> — the answer does not fit what was asked. The reply never carries a value.
+    /// <c>sm.promptAnswer { sessionId?, promptId, values?: { name: value }, choices?: [int], cancel?: true }</c> →
+    /// <c>{ answered: true }</c>. Who may answer:
+    /// <list type="bullet">
+    /// <item>the client the manager's commands run for (the window's bridge), and any window of this computer;</item>
+    /// <item>a remote window (the paired phone, through the web host, whose gate holds it to the device's typing
+    /// scope) — and for a prompt whose answer carries a secret (<see cref="ConsolePromptBroker.Sensitive"/>) only with
+    /// <c>approvedBy {deviceId, method: "webauthn"}</c>, which the web host adds after verifying a fresh assertion
+    /// bound to this prompt. A cancel carries no value and needs no verification.</item>
+    /// </list>
+    /// The first answer wins, from whichever client. Refused (<c>data.reason</c>): <c>answered</c> — another client
+    /// answered first (<c>data.on</c> says which: <c>desktop</c> / <c>web</c>); <c>prompt-gone</c> — not open any
+    /// more (cancelled, timed out, stopped, or unknown); <c>not-owner</c>; <c>verification-required</c>;
+    /// <c>invalid</c>. The reply never carries a value, and neither does any log line.
     /// </summary>
     private async Task HandleSmPromptAnswer(ServerClient client, JsonRpcRequest request, CancellationToken cancellationToken)
     {
+        client.TryDeclareWindow(request);
         var sessionId = request.GetStringParam("sessionId");
         var promptId = request.GetStringParam("promptId");
-        if (string.IsNullOrEmpty(sessionId) || string.IsNullOrEmpty(promptId))
+        if (string.IsNullOrEmpty(promptId))
         {
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
-                "sessionId and promptId are required", new { reason = "invalid" }, cancellationToken);
+                "promptId is required", new { reason = "invalid" }, cancellationToken);
             return;
         }
-        if (!Prompts.TryGet(promptId, out var open) || open.SessionId != sessionId)
+        if (!Prompts.TryGet(promptId, out var open) || (!string.IsNullOrEmpty(sessionId) && open.SessionId != sessionId))
         {
-            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
-                "That prompt is no longer waiting for an answer", new { reason = "prompt-gone" }, cancellationToken);
+            await RefuseEndedAsync(client, request, promptId, cancellationToken);
             return;
         }
-        if (!_registry.TryGet(sessionId, out var sm) || !sm.IsOwnedBy(client.Id))
+        var owner = _registry.TryGet(open.SessionId, out var sm) && sm.IsOwnedBy(client.Id);
+        if (!owner && !client.IsWindow)
         {
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidRequest,
                 "Only the window running this command can answer its prompt", new { reason = "not-owner" }, cancellationToken);
             return;
         }
+        var cancel = request.GetParam("cancel")?.ValueKind == JsonValueKind.True;
+        if (!client.IsLocalWindow && !owner && !cancel && ConsolePromptBroker.Sensitive(open.Request)
+            && VerifiedPromptDevice(request) is null)
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidRequest,
+                "Verify on the phone to answer this, or answer it on the computer", new { reason = "verification-required" },
+                cancellationToken);
+            return;
+        }
 
         ConsolePromptAnswer? answer = null;
-        if (request.GetParam("cancel")?.ValueKind != JsonValueKind.True)
+        if (!cancel)
         {
             var values = new Dictionary<string, string>(StringComparer.Ordinal);
             if (request.GetParam("values") is { ValueKind: JsonValueKind.Object } v)
@@ -115,13 +136,84 @@ internal sealed partial class SmRpcHandler
             answer = new ConsolePromptAnswer(values, choices);
         }
 
-        if (!Prompts.TryAnswer(promptId, answer))
+        if (!Prompts.TryAnswer(promptId, answer, ClientKinds.Of(client)))
         {
-            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
-                "That prompt is no longer waiting for an answer", new { reason = "prompt-gone" }, cancellationToken);
+            await RefuseEndedAsync(client, request, promptId, cancellationToken);
             return;
         }
         await client.ReplyAsync(request, new { answered = true, promptId }, cancellationToken);
+    }
+
+    /// <summary>
+    /// The refusal an answer to a prompt that is not open gets: where it was answered when it was (<c>answered</c>,
+    /// with <c>on</c>), else <c>prompt-gone</c>. The answer that lost a race lands here too, and hears who won.
+    /// </summary>
+    private async Task RefuseEndedAsync(ServerClient client, JsonRpcRequest request, string promptId, CancellationToken ct)
+    {
+        // The answer that won may still be closing the prompt: the ending is recorded as it leaves the open set.
+        var ended = Prompts.Ended(promptId);
+        if (ended is null && Prompts.TryGet(promptId, out var still) && still.Answer.Task.IsCompleted)
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                $"Already answered {ClientKinds.Where(still.AnsweredOn)}", new { reason = "answered", on = still.AnsweredOn }, ct);
+            return;
+        }
+        if (ended is { Outcome: ConsolePromptBroker.Outcome.Answered or ConsolePromptBroker.Outcome.Cancelled } e)
+        {
+            var did = e.Outcome == ConsolePromptBroker.Outcome.Answered ? "answered" : "cancelled";
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                $"Already {did} {ClientKinds.Where(e.On)}", new { reason = "answered", on = e.On }, ct);
+            return;
+        }
+        await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+            "That prompt is no longer waiting for an answer", new { reason = "prompt-gone" }, ct);
+    }
+
+    /// <summary>
+    /// The paired device a remote window's answer names as verified (<c>approvedBy: {deviceId, method: "webauthn"}</c>,
+    /// which the web host adds only after checking a fresh assertion bound to the prompt), or null.
+    /// </summary>
+    private static string? VerifiedPromptDevice(JsonRpcRequest request)
+    {
+        if (request.GetParam("approvedBy") is not { ValueKind: JsonValueKind.Object } by) return null;
+        var method = by.TryGetProperty("method", out var m) && m.ValueKind == JsonValueKind.String ? m.GetString() : null;
+        var device = by.TryGetProperty("deviceId", out var d) && d.ValueKind == JsonValueKind.String ? d.GetString() : null;
+        return method == "webauthn" && device is { Length: > 2 and <= 64 } && device.StartsWith("d_", StringComparison.Ordinal)
+               && device.All(c => char.IsAsciiLetterOrDigit(c) || c == '_')
+            ? device : null;
+    }
+
+    /// <summary>
+    /// <c>sm.promptGet { promptId }</c> → <c>{ prompt }</c> (the <c>sm.promptOpened</c> shape: what is asked, never an
+    /// answer, a masked field's default never) for any window — the phone draws the prompt its host notice names — or
+    /// <c>{ prompt: null, ended: { outcome, on } }</c> once it has closed.
+    /// </summary>
+    private async Task HandleSmPromptGet(ServerClient client, JsonRpcRequest request, CancellationToken cancellationToken)
+    {
+        if (request.IsNotification) return;
+        client.TryDeclareWindow(request);
+        var promptId = request.GetStringParam("promptId");
+        if (string.IsNullOrEmpty(promptId))
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "promptId is required", cancellationToken);
+            return;
+        }
+        if (Prompts.TryGet(promptId, out var open)
+            && (client.IsWindow || (_registry.TryGet(open.SessionId, out var sm) && sm.IsOwnedBy(client.Id))))
+        {
+            await client.ReplyAsync(request, new { prompt = ConsolePromptBroker.Wire(open) }, cancellationToken);
+            return;
+        }
+        var ended = Prompts.Ended(promptId);
+        await client.ReplyAsync(request, new
+        {
+            prompt = (object?)null,
+            ended = ended is null ? null : new
+            {
+                outcome = ConsolePromptBroker.OutcomeWord(ended.Outcome),
+                on = ended.On,
+            },
+        }, cancellationToken);
     }
 
     /// <summary>

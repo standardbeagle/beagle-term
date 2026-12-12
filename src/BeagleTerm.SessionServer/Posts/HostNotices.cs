@@ -129,20 +129,45 @@ internal sealed class HostNotices
 
     /// <summary>
     /// A console command has been waiting on a prompt (<see cref="ConsolePromptBroker.NoticeAfter"/>): said where every
-    /// device sees what waits on the user — a paired phone included — with where to answer it. The prompt is drawn and
-    /// answered only in the console block: a secret typed into a notice would cross every device the post reaches.
-    /// Names what is asked, never an answer.
+    /// device sees what waits on the user — a paired phone included. This post is the prompt's record in the shared
+    /// model: its key names the prompt (<see cref="PromptKeyPrefix"/> + id), the phone reads what is asked from the
+    /// daemon by that id (<c>sm.promptGet</c>) and answers it there (<c>sm.promptAnswer</c>), and whichever client
+    /// answers first takes it out of every queue (<see cref="PromptClosed"/>). The post names what is asked, never an
+    /// answer: an answer goes to the daemon's prompt, never into a post, so a secret is never stored or pushed.
     /// </summary>
     public void PromptWaiting(string promptId, string question)
     {
         var what = string.IsNullOrWhiteSpace(question) ? "for input" : $"“{Trim(question, 120)}”";
         Write(PromptKeyPrefix + promptId, "info", "blocked", "PowerShell is waiting for input",
-            $"A command in a PowerShell console on {_hostName} is asking {what}. Answer it on the desktop, in the command's block.",
+            $"A command in a PowerShell console on {_hostName} is asking {what}. Answer it here, or in the command's block on the desktop.",
             []);
     }
 
-    /// <summary>The prompt was answered, cancelled or ended: its notice is taken back.</summary>
-    public void PromptClosed(string promptId) => Withdraw(PromptKeyPrefix + promptId);
+    /// <summary>The prompt id a prompt notice's key names, or null for any other post.</summary>
+    internal static string? PromptIdOf(Post post) =>
+        IsOurs(post) && post.Key is { } key && key.StartsWith(PromptKeyPrefix, StringComparison.Ordinal)
+            ? key[PromptKeyPrefix.Length..] : null;
+
+    /// <summary>
+    /// The prompt ended: its notice is taken back. Answered or cancelled by the user, it is first resolved as
+    /// <c>answered</c> on the client they used (<paramref name="on"/>), so every client's record says where.
+    /// </summary>
+    public void PromptClosed(string promptId, ConsolePromptBroker.Outcome outcome = ConsolePromptBroker.Outcome.Stopped,
+        string? on = null)
+    {
+        var key = PromptKeyPrefix + promptId;
+        if (outcome is ConsolePromptBroker.Outcome.Answered or ConsolePromptBroker.Outcome.Cancelled)
+        {
+            try
+            {
+                using var _ = PostStore.ActAs(on);
+                var ids = _store.List(Post.HostProjectKey, filter: p => IsOurs(p) && p.Key == key && p.InQueue).Select(p => p.Id).ToList();
+                if (ids.Count > 0) _store.Resolve(ids, "answered");
+            }
+            catch (Exception ex) { ServerLog.Log($"host notice {key} was not resolved: {ex.GetType().Name}"); }
+        }
+        Withdraw(key);
+    }
 
     private static string Trim(string s, int max) => s.Length <= max ? s : s[..(max - 1)] + "…";
 

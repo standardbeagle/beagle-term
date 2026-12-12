@@ -106,6 +106,113 @@ internal sealed class ScreenHandler : IMessageHandler, IDisposable
         register("screen:input", p => HandleInputAsync("screen:input", p, fullTerminal: false));
         register("screen:inputAny", p => HandleInputAsync("screen:inputAny", p, fullTerminal: true));
         register("msg:send", HandleSendAsync);
+        register("prompt:get", HandlePromptGetAsync);
+        register("prompt:answer", HandlePromptAnswerAsync);
+    }
+
+    /// <summary>The fields one console prompt asks at most (<c>Get-Credential</c> is two; a mandatory-parameter prompt a few).</summary>
+    private const int MaxPromptFields = 32;
+    private const int MaxPromptChoices = 64;
+
+    /// <summary>
+    /// <c>prompt:get {promptId}</c> → <c>sm.promptGet</c>: what a console prompt asks (its message, fields, choices,
+    /// whether its answer is a secret), for the phone to draw beside the host notice that names it. Never an answer.
+    /// </summary>
+    private async Task HandlePromptGetAsync(JsonElement payload)
+    {
+        var (sessionManagerId, scope) = Begin("prompt:get", payload);
+        if (Id(payload, "promptId") is not { } promptId)
+        {
+            scope.Error("Missing 'promptId'", "bad-request");
+            return;
+        }
+        var reply = await _pipeline.SendAsync(sessionManagerId, "sm.promptGet",
+            Window.Into(new Dictionary<string, object?> { ["promptId"] = promptId }), scope);
+        if (Refused(reply, scope, "sm.promptGet")) return;
+        if (!reply.TryGetResult(out var result))
+        {
+            scope.Error(BridgeRefusals.NoResult("sm.promptGet"));
+            return;
+        }
+        scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["promptId"] = promptId,
+            ["sessionManagerId"] = sessionManagerId,
+            ["prompt"] = result.TryGetProperty("prompt", out var p) && p.ValueKind == JsonValueKind.Object ? p.Clone() : null,
+            ["ended"] = result.TryGetProperty("ended", out var e) && e.ValueKind == JsonValueKind.Object ? e.Clone() : null,
+        });
+    }
+
+    /// <summary>
+    /// <c>prompt:answer {promptId, values? | choices? | cancel?}</c> (the Full terminal scope: answering a shell's
+    /// prompt is typing into it) → <c>sm.promptAnswer</c> as the remote window. The daemon takes a plain answer or a
+    /// cancel; an answer that is a secret (a masked field, a credential) it refuses here (<c>verification-required</c>)
+    /// — that one comes through <c>/api/prompt/answer</c>, with a fresh WebAuthn assertion. Values are relayed as sent
+    /// and never logged; the reply carries none. A lost race is refused with where the prompt was answered
+    /// (<c>answered</c>, <c>on</c>).
+    /// </summary>
+    private async Task HandlePromptAnswerAsync(JsonElement payload)
+    {
+        var (sessionManagerId, scope) = Begin("prompt:answer", payload);
+        if (Id(payload, "promptId") is not { } promptId)
+        {
+            scope.Error("Missing 'promptId'", "bad-request");
+            return;
+        }
+        var args = Window.Into(new Dictionary<string, object?> { ["promptId"] = promptId, ["device"] = true });
+        if (payload.TryGetProperty("cancel", out var c) && c.ValueKind == JsonValueKind.True) args["cancel"] = true;
+        else if (PromptValues(payload) is not { } answer)
+        {
+            scope.Error("The answer is not one the prompt can take", "invalid");
+            return;
+        }
+        else
+        {
+            if (answer.Values is { } v) args["values"] = v;
+            if (answer.Choices is { } ch) args["choices"] = ch;
+        }
+        var reply = await _pipeline.SendAsync(sessionManagerId, "sm.promptAnswer", args, scope);
+        if (reply.Answered) return;
+        if (reply.IsRefused)
+        {
+            var refusal = reply.Refusal!;
+            var data = new Dictionary<string, object?>(StringComparer.Ordinal) { ["promptId"] = promptId };
+            if (BridgeRefusals.DataString(refusal, "on") is { } on) data["on"] = on;
+            scope.Error(refusal.Message ?? "sm.promptAnswer failed", BridgeRefusals.DataString(refusal, "reason"), data);
+            return;
+        }
+        scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal) { ["promptId"] = promptId, ["answered"] = true });
+    }
+
+    /// <summary>
+    /// A console prompt answer's parts, as a device sent them: string values by field name, or choice indexes. Null when
+    /// either is malformed or over its bound (the daemon checks the answer against what was asked).
+    /// </summary>
+    internal static (Dictionary<string, string>? Values, List<int>? Choices)? PromptValues(JsonElement payload)
+    {
+        Dictionary<string, string>? values = null;
+        List<int>? choices = null;
+        if (payload.TryGetProperty("values", out var v) && v.ValueKind != JsonValueKind.Null)
+        {
+            if (v.ValueKind != JsonValueKind.Object) return null;
+            values = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var p in v.EnumerateObject())
+            {
+                if (values.Count >= MaxPromptFields || p.Name.Length is 0 or > MaxIdChars || p.Value.ValueKind != JsonValueKind.String) return null;
+                values[p.Name] = p.Value.GetString()!;
+            }
+        }
+        if (payload.TryGetProperty("choices", out var c) && c.ValueKind != JsonValueKind.Null)
+        {
+            if (c.ValueKind != JsonValueKind.Array || c.GetArrayLength() > MaxPromptChoices) return null;
+            choices = [];
+            foreach (var e in c.EnumerateArray())
+            {
+                if (!e.TryGetInt32(out var i)) return null;
+                choices.Add(i);
+            }
+        }
+        return values is null && choices is null ? null : (values, choices);
     }
 
     private (string? SessionManagerId, ReplyScope Scope) Begin(string method, JsonElement payload)

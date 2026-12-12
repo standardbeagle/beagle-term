@@ -585,7 +585,7 @@ internal sealed class PostStore
             {
                 var n = _posts[i];
                 if (n.Resolved is not null || !ids.Contains(n.Id)) continue;
-                _posts[i] = n with { Resolved = new PostResolved(reason, now), ReadAt = n.ReadAt ?? now };
+                _posts[i] = n with { Resolved = new PostResolved(reason, now, ActingOn), ReadAt = n.ReadAt ?? now };
                 changed.Add(_posts[i]);
             }
         }

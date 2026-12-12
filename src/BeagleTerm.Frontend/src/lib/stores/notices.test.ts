@@ -212,7 +212,7 @@ describe('a notice in a narrow place: headline and TL;DR, never the body', () =>
 
     mockTryRequest.mockResolvedValueOnce({ ok: true, value: { post: wire('q', { kind: 'action', question, state: 'answered', answer: { choices: ['pg'], via: 'event', at: 'x' } }) } });
     expect(await notices.answer(notices.find('local', 'q')!, { choices: ['pg'], text: '  ' })).toBeNull();
-    expect(mockTryRequest).toHaveBeenLastCalledWith('post:answer', { sessionManagerId: 'sm1', id: 'q', choices: ['pg'] });
+    expect(mockTryRequest).toHaveBeenLastCalledWith('post:answer', { sessionManagerId: 'sm1', id: 'q', choices: ['pg'], seen: expect.any(String) });
     expect(notices.find('local', 'q')!.state).toBe('answered');
     const closedHere = () => notices.closed.map((p) => p.id).filter((id) => id === 'q' || id === 'r').sort();
     expect(closedHere()).toEqual(['q']);

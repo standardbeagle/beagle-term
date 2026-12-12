@@ -32,6 +32,7 @@ this change makes every one of them answer the same five questions:
 | The session server's other questions (overuse, auto-continue) | their services, as `beagle-*` surfaces | `surface.*` | the local window only |
 | A terminal waiting on input, an agent idle and waiting for its next prompt, a turn that ended | the activity classifier (`process.activity`, the `resolveActivityState` vocabulary) and the kept turn outcome (`InboxRule`) | `process:activity` to every window client (`ActivityPublisher`), not only the terminal's holder | nothing is "answered": typing, a prompt from any client, or the agent starting work ends it |
 | Agent permission prompts in the ACP / Copilot / Claude chats (`pendingInputRequest`) | the agent journal (`AgentSessionJournal`) | the chat's own stream, replayed on attach | the client attached to the chat |
+| PowerShell console prompt (`Read-Host`, `-AsSecureString`, `Get-Credential`, `PromptForChoice`, `-Confirm`) | `ConsolePromptBroker` (the open prompt), and its host notice in `PostStore` once it has waited 15s | `sm.promptOpened` / `sm.promptClosed` to the console's window; the notice on the post feed to everyone | the console's window; any window; the phone with Full terminal, and for a secret only with a fresh WebAuthn assertion (`/api/prompt`) |
 | SSH credential prompt (`CredentialPrompter`) | the GUI backend, deliberately (see below) | the window that started the connect | that window |
 
 Client-side views over those owners:
@@ -141,6 +142,53 @@ notification under the same tag with a silent "Answered elsewhere" one (`renotif
 Everywhere else it only closes it. The page already closes every notification when the inbox becomes visible
 (`push-client.clearShown`).
 
+## Console prompts
+
+A command in a console block that asks the user something blocks its pipeline on `ConsolePromptBroker`. The window
+that ran it draws the prompt inline in the block (`ConsolePrompt.svelte`). A prompt still open after 15 seconds is
+also posted as a host notice (`HostNotices.PromptWaiting`). That notice is the prompt's record in the shared model:
+
+- **Found** by every client on the post feed. Its key is `beagleterm.server.prompt.<promptId>`. The notice holds
+  what is asked and never an answer.
+- **Read** by id. `prompt:get` → `sm.promptGet` returns the prompt's shape: message, fields, choices, and
+  `sensitive`. A masked field's default is never sent. The phone draws it as a form (`ConsolePromptCard`) in its
+  inbox row and above its terminals. Console sessions have no PTY screen, so the phone's terminal view has nothing
+  to draw them in; the Terminals tab lists them on top instead.
+- **Answered** by `prompt:answer` → `sm.promptAnswer`. The first answer wins (`TryAnswer` is compare-and-set under
+  the prompt's lock). A later one is refused `answered` with `on` (`desktop` / `web`). The broker remembers the last
+  256 endings for this. The winner's client is reported on `sm.promptClosed {on}`.
+- **Cleared** when the prompt closes, however it closes. An answer or cancel first resolves the notice as `answered`
+  on that client, then withdraws it. `post.removed` takes the card off every phone, and the Web Push clear closes
+  its notification. `sm.promptClosed` closes the desktop block.
+
+Who may answer:
+
+| Prompt | Desktop window | Phone (web host, remote window) |
+|---|---|---|
+| Plain `Read-Host`, a choice, `-Confirm`, a cancel | yes | the device's Full terminal scope (`prompt:answer` is on that scope only). Answering a shell's prompt is typing into it. |
+| A masked field (`-AsSecureString`), `Get-Credential` | yes | Full terminal **and** a fresh WebAuthn assertion. The daemon refuses a remote window's secret without `approvedBy` (`verification-required`). |
+
+The step-up for a secret is the web client's existing WebAuthn passkey, the one consent cards already use
+(`WebApprovals`). `/api/prompt/challenge` issues a challenge bound to the device and the prompt:
+`nonce ‖ SHA-256("beagleterm-prompt-v1\n" device "\n" promptId)`. It is single use and lasts 60s.
+`/api/prompt/answer` checks the assertion (UV required, counter advanced). It then relays the values to this
+computer's daemon as the remote window, with `approvedBy {deviceId, method: "webauthn"}`. Registering a passkey is
+the same one-time step as for consent. Answering needs Full terminal, not `approve`.
+
+A remote host's secret prompt (WSL/SSH) is refused from the phone (`remote-host`), as a remote host's consent is.
+Its plain prompts are answerable.
+
+The secret goes phone → web host → daemon → the host's `SecureString`:
+
+- Phone: it is in the form's state until the tap and is cleared on send. It goes only into the `/api/prompt/answer`
+  body, never down the socket. The page refuses to send it on a client that cannot verify (the dev server).
+- Web host: the body is parsed, handed to the relay and dropped. Nothing from a body is logged; the log line names
+  the device and the prompt id.
+- Daemon: the transcript, the console timeline, `sm.promptClosed` and the reload history all say `[hidden input]`.
+  The log names the prompt and its outcome.
+- Posts and Web Push never carry an answer: the notice is written before anyone answers and is only resolved or
+  withdrawn after.
+
 ## Security
 
 Nothing in this change widens who may answer.
@@ -189,3 +237,27 @@ Nothing in this change widens who may answer.
   against one backend. A question is answered in window A and clears in window B and on the phone. A question is
   answered on the phone and clears in both windows. A consent prompt is allowed in window B and clears from window A
   and the phone.
+- Console prompts:
+  - `ConsolePromptBrokerTests`: two simultaneous answers, one wins, and the ending names its client. Which prompts
+    carry a secret.
+  - `ConsolePromptDaemonTests`: a real daemon with a second client declared as the phone.
+    - A plain `Read-Host` answered on the phone continues the command. The desktop hears `on: web`, and its late
+      answer is told "on the web client".
+    - A choice answered on the desktop refuses the phone's answer `on: desktop`.
+    - A secret from the phone is refused without `approvedBy`. With it the command gets the value, and the value is
+      absent from every notification either client got, from `sm.getHistory`, the transcripts and the server log.
+    - A client that is no window cannot answer.
+  - `HostNoticesTests`: the notice names the prompt and is resolved `answered` on the client that answered.
+  - `ScreenHandlerTests`: the relay marks it a device's, never forwards a device's own `approvedBy`, and passes `on`.
+  - `WebAuthTests`: `prompt:get` is observe's and `prompt:answer` is Full terminal's.
+  - `WebApprovalsApiTests`: a software authenticator answers a secret prompt over `/api/prompt`, which is relayed
+    once and never echoed. Refused without Full terminal, for a remote host, for another prompt's assertion, and
+    with `answered` after a lost race.
+  - vitest `mobile/console-prompt.test.ts`: a secret goes only through Face ID and never down the socket. A lost race
+    reads as where it was answered.
+  - Playwright `shared-attention.spec.ts`, second test:
+    - A `Read-Host` answered on the phone closes the desktop block, and the command prints the value.
+    - A choice is answered with one tap.
+    - A secret prompt shows a masked field on the phone, which refuses to send it without verification. Answered on
+      the desktop, the phone's card clears within 1.5s. The secret is in neither page nor in the reloaded console.
+

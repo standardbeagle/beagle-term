@@ -26,6 +26,7 @@ import type { RpcOutcome } from '$lib/stores/rpc';
 import type { LinkStatus, MobileTransport } from './transport';
 import { hostIdentity } from '$lib/stores/host-identity.svelte';
 import type { Approvals } from './approvals';
+import { parsePrompt, promptIdOf, promptRefusalWords, type ConsolePromptEnded, type ConsolePromptWire, type PromptAnswer } from './console-prompt';
 import { keysToBase64, refusalText } from './screen-model';
 import { buildTerminalGroups, parseProject, parseProjects, type HostGroup, type HostProject } from './terminals-model';
 import { summaryOf, SUMMARY_TIMEOUT_MS, type MobileSummary } from './project-summary-model';
@@ -65,6 +66,8 @@ export interface PendingClear {
 export interface RowStatus {
   busy: boolean;
   error: string | null;
+  /** Someone answered it first, on another client: where, in words (no error). */
+  settled?: string | null;
 }
 
 interface HostRecord {
@@ -166,7 +169,7 @@ export interface MobileInboxOptions {
   /** Whether anyone can see the page: previews are not polled for nobody. */
   visible?: () => boolean;
   /** Answers consent cards with WebAuthn (the web host only); without it a consent card says to answer at the computer. */
-  approvals?: Pick<Approvals, 'answer'> | null;
+  approvals?: (Pick<Approvals, 'answer'> & Partial<Pick<Approvals, 'answerPrompt'>>) | null;
 }
 
 export function createMobileInbox(transport: MobileTransport, options: MobileInboxOptions = {}) {
@@ -854,6 +857,81 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
         const { [key]: _gone, ...rest } = consents;
         consents = rest;
       }
+      flushSync();
+      return error;
+    },
+    /**
+     * The console prompts waiting on the user, from every host: each is the host notice its daemon posted (the shared
+     * record), drawn as a form (`ConsolePromptCard`) in the inbox and above the terminals.
+     */
+    get consolePrompts(): Post[] {
+      return Object.values(posts)
+        .filter((p) => p.state === 'open' && !p.dismissedAt && promptIdOf(p) !== null)
+        .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    },
+    /** The device's scopes (Full terminal answers a shell's prompt). */
+    deviceScopes(): Promise<readonly string[]> {
+      return transport.scopes();
+    },
+    /** What a prompt notice's prompt asks, or how it ended. */
+    async promptGet(p: Post): Promise<{ prompt: ConsolePromptWire | null; ended: ConsolePromptEnded | null; error: string | null }> {
+      const promptId = promptIdOf(p);
+      if (!promptId) return { prompt: null, ended: null, error: 'Not a prompt.' };
+      const r = await transport.request<{ prompt?: unknown; ended?: unknown }>('prompt:get', {
+        ...(p.sessionManagerId ? { sessionManagerId: p.sessionManagerId } : {}),
+        promptId
+      });
+      if (!r.ok) return { prompt: null, ended: null, error: r.error.message };
+      const e = r.value.ended && typeof r.value.ended === 'object' ? (r.value.ended as Record<string, unknown>) : null;
+      return {
+        prompt: parsePrompt(r.value.prompt),
+        ended: e ? { outcome: String(e.outcome ?? ''), on: e.on === 'desktop' || e.on === 'web' ? e.on : null } : null,
+        error: null
+      };
+    },
+    /**
+     * Answers a console prompt (or cancels it). A secret goes through Face ID / a fingerprint (`approvals.answerPrompt`),
+     * anything else over the socket. Must be called straight from the tap. Resolves to a refusal in words, or null when
+     * the computer took it; a prompt someone else answered first resolves to `{ settled }` with where.
+     */
+    async answerPrompt(p: Post, prompt: ConsolePromptWire, answer: PromptAnswer | 'cancel'): Promise<string | null> {
+      const key = `post:${p.id}`;
+      if (rowStatus[key]?.busy) return null;
+      setRow(key, { busy: true, error: null });
+      flushSync();
+      const via = p.sessionManagerId?.startsWith(ROUTE_PREFIX) ? p.sessionManagerId : null;
+      let error: string | null = null;
+      let code: string | null = null;
+      if (answer !== 'cancel' && prompt.sensitive) {
+        if (!options.approvals?.answerPrompt) error = 'Type this secret on your computer: this page cannot verify you.';
+        else {
+          try {
+            error = await options.approvals.answerPrompt({ promptId: prompt.promptId, via }, answer);
+          } catch {
+            error = 'Your computer did not take the answer. Try again.';
+          }
+          if (error === 'Already answered elsewhere.') code = 'answered';
+        }
+      } else {
+        const r = await transport.request('prompt:answer', {
+          ...(p.sessionManagerId ? { sessionManagerId: p.sessionManagerId } : {}),
+          promptId: prompt.promptId,
+          ...(answer === 'cancel' ? { cancel: true } : answer)
+        });
+        if (!r.ok) {
+          const payload = r.error.payload && typeof r.error.payload === 'object' ? (r.error.payload as Record<string, unknown>) : null;
+          code = typeof payload?.code === 'string' ? payload.code : null;
+          error = code === 'answered' ? r.error.message : promptRefusalWords(code, r.error.message);
+        }
+      }
+      if (stoppedStore) return error;
+      if (code === 'answered' || code === 'prompt-gone' || code === 'gone') {
+        // First answer wins: it was settled elsewhere. Its notice leaves with the daemon's post:removed; say where.
+        setRow(key, { busy: false, error: null, settled: error ?? 'This prompt is no longer waiting.' });
+        flushSync();
+        return null;
+      }
+      setRow(key, error ? { busy: false, error } : null);
       flushSync();
       return error;
     },
