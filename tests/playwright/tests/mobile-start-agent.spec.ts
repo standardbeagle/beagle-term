@@ -70,6 +70,7 @@ test.describe('mobile Start agent', () => {
 
       await phone.getByTestId('mobile-refresh').tap();
       await phone.getByTestId('mobile-tab-terminals').tap();
+      await phone.getByTestId('mobile-terminals-by-project').tap();
       const group = phone.getByTestId('mobile-project').filter({ hasText: projectName }).first();
       await expect(group, 'the project never reached the Terminals tab').toBeVisible({ timeout: 45_000 });
       await group.getByTestId('mobile-project-open').tap();
@@ -126,6 +127,7 @@ test.describe('mobile Start agent', () => {
       await expect(page.locator(`${ACTIVE} .xterm`).filter({ hasText: `idle-${token}` }).first()).toBeVisible({ timeout: 30_000 });
       await phone.getByTestId('mobile-refresh').tap();
       await phone.getByTestId('mobile-tab-terminals').tap();
+      await phone.getByTestId('mobile-terminals-by-project').tap();
       const group = phone.getByTestId('mobile-project').filter({ hasText: projectName }).first();
       await expect(group).toBeVisible({ timeout: 45_000 });
       await group.getByTestId('mobile-project-open').tap();
