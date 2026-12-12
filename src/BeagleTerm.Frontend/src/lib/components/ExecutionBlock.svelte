@@ -521,7 +521,10 @@
     margin-bottom: var(--spacing-sm);
   }
 
-  .execution-block.fullscreen {
+  /* `:has(...)` too: the spacing rule above outranks a plain `.fullscreen`, and a bottom margin on a box placed
+     with inset 0 is a strip of the page left under the terminal (8px under every full-size terminal with a header). */
+  .execution-block.fullscreen,
+  .execution-block.fullscreen:has(.command-header.has-content) {
     position: absolute;
     inset: 0;
     z-index: 5;

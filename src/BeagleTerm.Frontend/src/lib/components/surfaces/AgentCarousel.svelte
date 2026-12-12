@@ -64,12 +64,29 @@
   let hovered = $state(false);
   let direction = $state<1 | -1>(1);
 
+  // The carousel keeps the height of its tallest card while the cards stay the same: every change of its height
+  // resizes the terminal under it, and a resize is a redraw of the agent's whole screen (SIGWINCH). So moving
+  // between cards never resizes the terminal; a card leaving, or a collapse, lets it shrink back.
+  let tallest = $state(0);
+  let slideHeight = $state(0);
+  /** Plain: the keys shown last time, to notice one leaving. */
+  let shownKeys = new Set<string>();
+  $effect(() => {
+    if (slideHeight > tallest) tallest = slideHeight;
+  });
+  $effect(() => {
+    if (collapsed) tallest = 0;
+  });
+
   $effect(() => {
     const list = items;
     const interacting = focusWithin || hovered;
     const prior = current;
     const next = nextCurrent(list, prior, known, interacting);
     for (const i of list) known.add(i.key);
+    const keys = new Set(list.map((i) => i.key));
+    if ([...shownKeys].some((k) => !keys.has(k))) tallest = 0;
+    shownKeys = keys;
     if (next !== prior) {
       direction = 1;
       current = next;
@@ -176,9 +193,10 @@
       {#if shown}
         {@const interview = interviewOf(shown)}
         <!-- svelte-ignore a11y_no_static_element_interactions -->
-        <div class="viewport" onpointerdown={onPointerDown} onpointerup={onPointerUp} onpointercancel={() => (swipe = null)}>
+        <div class="viewport" onpointerdown={onPointerDown} onpointerup={onPointerUp} onpointercancel={() => (swipe = null)}
+          style:min-height={tallest > 0 ? `min(${tallest + 4}px, calc(33vh - 28px))` : null}>
           {#key shown.key}
-            <div class="slide" class:back={direction < 0} role="group" aria-roledescription="slide"
+            <div class="slide" bind:clientHeight={slideHeight} class:back={direction < 0} role="group" aria-roledescription="slide"
               aria-label={`${index + 1} of ${items.length}: ${labelOf(shown)}`}
               data-testid="agent-carousel-slide" data-kind={shown.kind} data-key={shown.key} data-needs={shown.needsYou ? '' : undefined}>
               {#if interview}

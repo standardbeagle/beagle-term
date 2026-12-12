@@ -121,6 +121,14 @@ test.describe('agent detail view', () => {
 
         await expect.poll(() => xtermRows(page), { timeout: 15_000 }).toBeGreaterThan(5);
         const rowsBefore = await xtermRows(page);
+        // Moving between cards does not resize the terminal (a resize redraws the agent's whole screen): the
+        // carousel keeps its tallest card's height.
+        await carousel(page).getByTestId('agent-carousel-next').click();
+        await carousel(page).getByTestId('agent-carousel-next').click();
+        await page.waitForTimeout(800);
+        expect(await xtermRows(page), 'switching cards resized the terminal').toBe(rowsBefore);
+        await carousel(page).getByTestId('agent-carousel-next').click();
+        await expect(count(page)).toHaveText('1 / 3');
         await page.setViewportSize({ width: 1400, height: 1020 });
         await expect.poll(() => xtermRows(page), { timeout: 15_000, message: 'the terminal did not refit to the taller window' })
           .toBeGreaterThan(rowsBefore + 3);
