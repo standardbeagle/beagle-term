@@ -83,6 +83,15 @@ test.describe('project messages read once', () => {
     await page.goto('/?auto-session');
     await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
 
+    // Every post frame window A hears, for the failure report.
+    await page.evaluate(async () => {
+      const m = (await import('/src/lib/stores/messages.ts' as string)) as { on(t: string, h: (p: unknown) => void): () => void };
+      const w = window as unknown as { __postFrames: string[] };
+      w.__postFrames = [];
+      for (const t of ['post:changed', 'post:removed', 'notice:changed'])
+        m.on(t, (p) => w.__postFrames.push(`${t} ${JSON.stringify(p).slice(0, 300)}`));
+    });
+
     // ---- the poster: a tile in the project, posting two notices to it with its own identity -------
     // The cd puts the console in the project; the tile moves its own process into it too ([Environment] — pwsh's
     // Set-Location alone does not move the process's working directory, which is what the session server reads), so
@@ -164,6 +173,15 @@ test.describe('project messages read once', () => {
         return m.notices.all.map((n) => `${n.windowKey} | ${n.title} | ${n.readAt ?? 'unread'}`);
       }).catch((e) => [`(could not read: ${e})`]);
       const rows = await page.locator('[data-testid="projects-lens"] [data-prow]').evaluateAll((els) => els.map((e) => `${e.getAttribute('data-kind')}: ${e.getAttribute('data-prow')}`)).catch(() => []);
+      const frames = await page.evaluate(() => (window as unknown as { __postFrames?: string[] }).__postFrames ?? []).catch(() => []);
+      const listed = await page.evaluate(async () => {
+        const rpc = (await import('/src/lib/stores/rpc.ts' as string)) as { tryRequest(m: string, p: Record<string, unknown>): Promise<{ ok: boolean; value?: unknown; error?: { message: string } }> };
+        const sm = (await import('/src/lib/stores/session-manager.svelte.ts' as string)) as { sessionManagerStore: { sessionManagers?: Array<{ id: string }> } };
+        const ids = (sm.sessionManagerStore.sessionManagers ?? []).map((x) => x.id);
+        const r = await rpc.tryRequest('post:list', { sessionManagerId: ids[0] });
+        return `managers ${ids.join(',')}; post:list ${JSON.stringify(r.ok ? r.value : r.error?.message).slice(0, 3000)}`;
+      }).catch((e) => `(post:list failed: ${e})`);
+      console.log(`[project-shared-read] frames:\n${frames.join('\n')}\n${listed}`);
       console.log(`[project-shared-read] notices:\n${held.join('\n')}\nrail rows:\n${rows.join('\n')}\ntile:\n${(await screens(page).catch(() => '')).slice(-1500)}`);
       await shoot(page, 'window-a-failure');
       await shoot(windowB, 'window-b-failure');
