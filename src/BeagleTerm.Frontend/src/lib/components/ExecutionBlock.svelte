@@ -91,16 +91,24 @@
      * edge, as a full-screen block fills the terminal area, with no Fullscreen toggle of its own.
      */
     fillsPane?: boolean;
+    /**
+     * The agent detail view (Terminal.svelte): the block is its pane's agent terminal, drawn to every edge of
+     * what the pane's carousel leaves. Unlike `fillsPane` it keeps Fullscreen, which still covers the whole view.
+     */
+    stretched?: boolean;
+    /** Switches an agent terminal between stretched and the standard block size; absent for any other block. */
+    onToggleStretch?: () => void;
   }
 
   let {
     execution, isFullscreen, refreshToken = 0,
     onToggleFullscreen, onPtyFocus, onPtyBlur,
-    onPtySessionCreated, onPtySessionExited, liveSessionId, onStop, onDock, placementControls, closeControl, endedControls, onHeaderDrag, fillsPane = false, hiddenAttention = 0
+    onPtySessionCreated, onPtySessionExited, liveSessionId, onStop, onDock, placementControls, closeControl, endedControls, onHeaderDrag, fillsPane = false, hiddenAttention = 0,
+    stretched = false, onToggleStretch
   }: Props = $props();
 
-  // Drawn full size: the user's Fullscreen, or a pane the block fills.
-  const filled = $derived(isFullscreen || fillsPane);
+  // Drawn full size: the user's Fullscreen, a pane the block fills, or an agent terminal stretched to its pane.
+  const filled = $derived(isFullscreen || fillsPane || stretched);
 
   let collapsed = $state(false);
 
@@ -216,6 +224,7 @@
   class="execution-block"
   class:fullscreen={filled}
   class:fills-pane={fillsPane}
+  class:stretched={stretched && !isFullscreen}
   class:recovered={!!execution.recovered}
   data-execution-id={execution.id}
   data-session-manager-id={execution.sessionManagerId || undefined}
@@ -392,6 +401,13 @@
           <button type="button" class="ctrl-btn attention-btn" data-testid="hidden-attention" onclick={onToggleFullscreen}
             title="Leave full screen to see them">
             {hiddenAttention === 1 ? '1 terminal needs you' : `${hiddenAttention} terminals need you`}
+          </button>
+        {/if}
+        {#if onToggleStretch && !isFullscreen}
+          <button type="button" class="ctrl-btn" data-action="stretch" data-stretched={stretched ? '' : undefined}
+            onclick={onToggleStretch}
+            title={stretched ? 'Show this agent at the standard block size, with the transcript around it' : 'Stretch this agent to fill the pane'}>
+            {stretched ? 'Inline' : 'Stretch'}
           </button>
         {/if}
         {#if isFullscreen}
