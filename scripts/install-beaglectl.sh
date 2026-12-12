@@ -1,31 +1,47 @@
 #!/bin/sh
 # Install the standalone beaglectl for this machine from a BeagleTerm release.
 #
-#   curl -fsSL https://github.com/standardbeagle/beagle-term-releases/releases/latest/download/install-beaglectl.sh | sh
+#   curl -fsSL https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.1/install-beaglectl.sh | sh
 #
 # Downloads beaglectl-<os>-<arch> from the release, checks it against the release's SHA256SUMS, and
 # installs it as beaglectl in BEAGLECTL_INSTALL_DIR (default ~/.local/bin). Nothing else is touched:
 # no shell profile, no sudo. Linux and macOS, x86_64 and arm64; on Windows download
 # beaglectl-windows-amd64.exe from the release instead.
 #
-#   BEAGLECTL_VERSION=v1.2.0      a specific release tag (default: the latest release)
+#   BEAGLECTL_VERSION=v1.2.0      a specific release tag (default: the newest release, a beta
+#                                 included)
 #   BEAGLECTL_INSTALL_DIR=<dir>   where to put it
 #   BEAGLECTL_BASE_URL=<url>      where the assets are (default: the public releases repository;
-#                                 any curl URL, file:// included)
+#                                 any curl URL, file:// included). Set, it is used as is and no
+#                                 version is looked up.
+#   BEAGLECTL_API_URL=<url>       the release list the default version is read from (for tests)
 set -eu
 
 repo="https://github.com/standardbeagle/beagle-term-releases/releases"
-version="${BEAGLECTL_VERSION:-latest}"
-if [ -n "${BEAGLECTL_BASE_URL:-}" ]; then
-    base="$BEAGLECTL_BASE_URL"
-elif [ "$version" = latest ]; then
-    base="$repo/latest/download"
-else
-    base="$repo/download/$version"
-fi
+# The newest release, prerelease included. GitHub's releases/latest skips prereleases, so it answers
+# 404 while every release is a beta.
+# TODO(first stable release): decide whether the default stays "newest of any kind" or becomes
+# releases/latest (stable only), and say which in site/guide/src/content/docs/install.md.
+api="${BEAGLECTL_API_URL:-https://api.github.com/repos/standardbeagle/beagle-term-releases/releases?per_page=1}"
+version="${BEAGLECTL_VERSION:-}"
 dest="${BEAGLECTL_INSTALL_DIR:-$HOME/.local/bin}"
 
 fail() { echo "install-beaglectl: $*" >&2; exit 1; }
+command -v curl >/dev/null 2>&1 || fail "curl is required"
+
+if [ -n "${BEAGLECTL_BASE_URL:-}" ]; then
+    base="$BEAGLECTL_BASE_URL"
+else
+    if [ -z "$version" ] || [ "$version" = latest ]; then
+        # The first "tag_name" in the list is the newest release's. No jq; compact or pretty JSON alike.
+        version="$(curl -fsSL -H 'Accept: application/vnd.github+json' "$api" 2>/dev/null \
+            | grep -o '"tag_name"[[:space:]]*:[[:space:]]*"[^"]*"' | head -n 1 \
+            | sed 's/.*"\([^"]*\)"$/\1/')" || version=""
+        [ -n "$version" ] || fail "could not find the newest release at $api (offline, or GitHub's rate limit?). Set BEAGLECTL_VERSION to a release tag, e.g. BEAGLECTL_VERSION=v1.2.0-beta.1; the tags are listed at $repo"
+        echo "Newest release: $version"
+    fi
+    base="$repo/download/$version"
+fi
 
 case "$(uname -s)" in
     Linux) os=linux ;;
@@ -39,7 +55,6 @@ case "$(uname -m)" in
 esac
 asset="beaglectl-$os-$arch"
 
-command -v curl >/dev/null 2>&1 || fail "curl is required"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT INT TERM
 

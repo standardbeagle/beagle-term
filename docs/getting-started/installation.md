@@ -13,10 +13,18 @@ packages. The user guide's Install page has the steps for each platform.
 ## Install from a release (Windows)
 
 A tag-driven pipeline (`.github/workflows/release.yml`, `scripts/release-windows.ps1`) publishes
-signed Velopack releases, including `BeagleTerm-win-Setup.exe`, to
-[standardbeagle/beagle-term-releases](https://github.com/standardbeagle/beagle-term-releases).
-**As of 2026-11-07 no release has been published**, so there is nothing to download yet; build
-from source until one appears. Once there is one, `Setup.exe` installs per user into
+signed Velopack releases to
+[standardbeagle/beagle-term-releases](https://github.com/standardbeagle/beagle-term-releases/releases).
+The current release is the beta
+[v1.2.0-beta.1](https://github.com/standardbeagle/beagle-term-releases/releases/tag/v1.2.0-beta.1);
+there is no stable release yet. A beta's Windows assets carry the channel in their names:
+[`BeagleTerm-beta-win-Setup.exe`](https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.1/BeagleTerm-beta-win-Setup.exe)
+and
+[`BeagleTerm-beta-win-Portable.zip`](https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.1/BeagleTerm-beta-win-Portable.zip)
+(a stable release's are `BeagleTerm-win-Setup.exe` and `BeagleTerm-win-Portable.zip`). GitHub's
+`releases/latest/download/` link skips prereleases and answers 404 while every release is a beta,
+so these links name the beta; they move to `releases/latest/download/` at the first stable release
+(`scripts/check-install-links.sh --bump <tag>` rewrites every one). `Setup.exe` installs per user into
 `%LOCALAPPDATA%\BeagleTerm` without admin rights and the app updates itself. See
 [Auto-update](/auto-update). The installer is not Authenticode-signed, so SmartScreen warns on
 first install. A release install and a `tman install-win` install are separate installations.
@@ -25,7 +33,7 @@ first install. A release install and a `tman install-win` install are separate i
 
 | Role | Supported | Notes |
 | --- | --- | --- |
-| Desktop app (client) | Windows 11 x64 | Velopack `Setup.exe` (none published yet) or `tman install-win`. |
+| Desktop app (client) | Windows 11 x64 | Velopack `Setup.exe` (v1.2.0-beta.1 is a beta) or `tman install-win`. |
 | Desktop app (client) | Linux x64 | Release archive (`scripts/release-unix.sh`), needs the .NET 10 runtime. No self-update. |
 | Desktop app (client) | macOS arm64/x64, **preview** | Release archive, unsigned and not notarized, not yet tested on a Mac. Needs the .NET 10 runtime. No self-update. |
 | Remote host (WSL or SSH) | Linux x64 | The session server payload is built for `linux-x64` only. An ARM64 host is detected but has no payload to deploy. |
