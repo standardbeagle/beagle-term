@@ -18,11 +18,22 @@ runs inside `/acp` through its own ACP mode:
   allowed; add the link before this plan is merged.
 - **opencode**, which the user also runs, uses `opencode acp`. It is already the default agent in
   `AcpAgentRegistry` (`AcpAgentRegistry.cs:28-29`).
+- **Codex** runs through the `codex-acp` adapter. It is maintained under the ACP project, not by OpenAI:
+  github.com/agentclientprotocol/codex-acp, moved from zed-industries/codex-acp, which is now archived
+  (read 2026-12-12). It is launched as `codex-acp`, or `npx -y @agentclientprotocol/codex-acp`. It bundles
+  a compatible Codex and accepts `CODEX_PATH`. Its README lists images, client MCP servers, sandbox modes
+  as session options, and slash commands including `/compact`, `/review` and `/goal`.
+- **Cursor CLI** has a native `agent acp` subcommand, announced on the Cursor forum on 2026-03-04. Zed's
+  agent page lists agent, plan and ask modes, MCP, `allow-once` / `allow-always` / `reject-once`, the
+  auth method `cursor_login` (also `agent login` and `CURSOR_API_KEY`), and the blocking extension
+  methods `cursor/ask_question` and `cursor/create_plan`. Cursor's own ACP docs page redirected when
+  fetched, so these details are taken from search snippets and Zed. They are verified per agent at
+  registry time (§3).
 - **Gemini CLI** is end-of-life ("agy has replaced it"). It is not a target.
 
 **The north star is PTY parity:** "as fully featured as running the pty versions of everything". A "PTY
-version" is the same CLI (`claude`, `copilot`, `agy`, `opencode`) running in a BeagleTerm terminal, which
-is how the user works today.
+version" is the same CLI (`claude`, `copilot`, `agy`, `opencode`, `codex`, or Cursor's `agent`) running in a
+BeagleTerm terminal, which is how the user works today.
 
 **Priorities:**
 - **P0** is the user's two pain points: updating in the middle of work, and project/git state. It also
@@ -113,14 +124,14 @@ It also survives live upgrades, has a daemon place and attention state, appears 
 
 **Marks:** ✅ at parity · ◐ partial · ❌ missing · ? not verified in the code.
 
-### 4.1 `/acp` versus copilot, agy and opencode in a PTY
+### 4.1 `/acp` versus copilot, agy, opencode, codex and cursor in a PTY
 
 | Row | PTY | `/acp` | Gap (code) | Fix | Pri |
 |---|---|---|---|---|---|
-| Choosing the agent | type `copilot`, `agy` or `opencode` | ◐ | You must type the CLI: `/acp copilot` (`Terminal.svelte:145-158`). Bare `/acp` runs `BEAGLE_ACP_COMMAND`, else opencode. The registry knows only opencode, gemini and goose (`AcpAgentRegistry.cs:28-34`) | Add registry entries for copilot and agy (ACP flags, install probe, login command), verified per agent. This is a Phase-1 item whether or not the cull PR adds them. Drop gemini. `/acp <agent>` starts that agent directly. Bare `/acp` decides in this order: `BEAGLE_ACP_COMMAND` if set; otherwise a picker with the agent last used in this project on this host preselected, so Enter starts it, with type-to-filter; with one agent installed it starts that agent. Agents not installed are greyed, with an install hint. The daemon stores "last agent per host and project" | **P0** (picker and last-used); P1 (install state) |
+| Choosing the agent | type `copilot`, `agy`, `opencode`, `codex` or `agent` | ◐ | You must type the CLI: `/acp copilot` (`Terminal.svelte:145-158`). Bare `/acp` runs `BEAGLE_ACP_COMMAND`, else opencode. The registry knows only opencode, gemini and goose (`AcpAgentRegistry.cs:28-34`) | Add registry entries for copilot, agy, codex (`codex-acp`, a separate binary from `codex`) and cursor (`agent acp`), each with its ACP flags, install probe and login command, verified per agent. This is a Phase-1 item whether or not the cull PR adds them. Drop gemini. `/acp <agent>` starts that agent directly. Bare `/acp` decides in this order: `BEAGLE_ACP_COMMAND` if set; otherwise a picker with the agent last used in this project on this host preselected, so Enter starts it, with type-to-filter; with one agent installed it starts that agent. Agents not installed are greyed, with an install hint. The daemon stores "last agent per host and project" | **P0** (picker and last-used); P1 (install state) |
 | Launch flags, extra directories | any flags | ✅ | `/acp <cli> args…` passes the arguments through (`Terminal.svelte:151-156`) | — | — |
 | Slash commands | all | ◐ | Only what the agent advertises through `available_commands_update` (`AcpChat.svelte:854`) | A terminal for the rest (§4.5) | P2 |
-| Model / mode switching (opencode build/plan, Copilot plan/autopilot, agy approval modes) | ✅ | ◐ | Only `configOptions` through `session/set_config_option` (`AcpService.cs:566`). `modes` is not parsed (`:381`); `session/set_mode` and `set_model` are not implemented | Parse `modes`, implement both, and show them in the existing pickers | P1 |
+| Model / mode switching (opencode build/plan, Copilot plan/autopilot, agy approval modes, codex sandbox modes, cursor agent/plan/ask) | ✅ | ◐ | Only `configOptions` through `session/set_config_option` (`AcpService.cs:566`). `modes` is not parsed (`:381`); `session/set_mode` and `set_model` are not implemented | Parse `modes`, implement both, and show them in the existing pickers | P1 |
 | Permission prompts | ✅ | ✅ | The agent's own options, including allow-always when offered (`AcpChat.svelte:934-967`) | — | — |
 | Interrupt | ✅ | ✅ | `session/cancel` (`AcpService.cs:523-539`) | — | — |
 | Typing mid-turn | ✅ | ❌ | GUI and daemon both refuse | The daemon queue (§6.1). Steer is not in scope; see §5 P2 | **P0** |
@@ -129,7 +140,7 @@ It also survives live upgrades, has a daemon place and attention state, appears 
 | Fork, rewind / checkpoints | per CLI | ❌ | Not in ACP v1 as BeagleTerm speaks it | A terminal (§4.5) | P2 |
 | File @-mentions | ✅ | ❌ | Text-only prompt `[{type:"text"}]` (`AcpService.cs:481-485`) | An `@` picker scoped to the host and cwd, sent as `resource_link` or path text | P1 |
 | Images | ✅ | ❌ | `promptCapabilities` is never read | Read it at initialize; paste or drop image blocks where the agent accepts them | P1 |
-| Plan / todo display | ✅ | ✅ | ACP `plan` updates render with done/total (`AcpActivity.svelte:143-160`) | — | — |
+| Plan / todo display | ✅ | ◐ | ACP `plan` updates render with done/total (`AcpActivity.svelte:143-160`). Cursor's `cursor/create_plan` and `cursor/ask_question` are extension methods that block until the client answers, and BeagleTerm does not implement them | Implement both, mapping onto the plan list and the question card. A blocked extension request must never leave the turn hanging silently: reply "unsupported" until it is implemented | P1 |
 | Thinking | ✅ | ? | `agent_thought_chunk` is a handled update (`AcpChat.svelte:236-241`); its rendering is not verified | Verify; show it collapsed | P2 |
 | Tool calls and command output | live in the terminal | ◐ | Tool rows with status and output (`AcpActivity.svelte:162-241`). No client `terminal` capability (`AcpService.cs:307-311`) | Spike: do copilot, agy or opencode request client `terminal/*`? Implement it only for agents that do | P2 (spike) |
 | Diffs | the CLI's own | ❌ | A `diff` result shows only its path (`AcpActivity.svelte:76-80`) | Render `oldText`/`newText` inline, with "open in editor". The agent's own permission flow remains the review; BeagleTerm adds no write gate | P1 |
@@ -137,9 +148,9 @@ It also survives live upgrades, has a daemon place and attention state, appears 
 | Usage, cost | footer | ◐ | `usage_update` gives context, cost and tokens (`acp-usage.ts:11-25`) when the agent sends it | Show "not reported" rather than zero | P2 |
 | Agent's own MCP configuration | ✅ | ? | The agent loads its own configuration, as its CLI does; verify per agent | Record the result in the registry | P1 (verify) |
 | BeagleTerm's tools (notices, questions, surfaces) | via `beaglectl mcp` or the plugin | ❌ | `mcpServers = []` (`AcpService.cs:338,343,355`). The agent has no `BEAGLE_PROCESS_TOKEN`, so even a `beaglectl` it found would carry no identity | Pass `beaglectl mcp` in `mcpServers`, with `BEAGLE_PROCESS_TOKEN` in that entry's `env`. Skip it when the agent's own configuration already registers beagleterm | **P1, first** |
-| Environment and identity | full `PtyEnvironment` | ❌ | A bare `ProcessStartInfo` that inherits the daemon's environment, with only `CLAUDECODE` and `CLAUDE_CODE_ENTRYPOINT` cleared (`AcpConnection.cs:103-123`) | Build the agent's environment with `BuildProcessEnvironment(autoSecrets:false)`, as `/claude` does, and issue a process token. `CLAUDE_CODE_PLUGIN_DIRS` helps only Claude-compatible agents; for Copilot, agy and opencode, MCP (row above) is the channel | **P1, first** |
+| Environment and identity | full `PtyEnvironment` | ❌ | A bare `ProcessStartInfo` that inherits the daemon's environment, with only `CLAUDECODE` and `CLAUDE_CODE_ENTRYPOINT` cleared (`AcpConnection.cs:103-123`) | Build the agent's environment with `BuildProcessEnvironment(autoSecrets:false)`, as `/claude` does, and issue a process token. `CLAUDE_CODE_PLUGIN_DIRS` helps only Claude-compatible agents; for Copilot, agy, opencode, codex and cursor, MCP (row above) is the channel | **P1, first** |
 | Attention, `process_list`, messaging, `terminal_wait` | ✅ | ◐ | The chat shell has StateRing and attention. The agent is not a daemon process record, so the rail's process views, `process_list`, `events_watch` and mailboxes cannot see it | Register the ACP child as a daemon process record (id, token, place, activity). Whether that is a `ManagedProcess` or a lighter record is left to the implementer: `ManagedProcess`'s byte ring and turn heuristics do not fit JSON-RPC | P1 |
-| Sign-in (agy, Copilot, opencode) | interactive | ◐ | `authMethods` are parsed and `authenticate` is sent (`AcpService.cs:313-316,690-696`). A method that needs a terminal shows only its description | **P0:** recognise the auth-required error and `authMethods`, and show a card naming what to run. **P1:** a terminal beside the chat runs the agent's login command from the registry, and the chat retries `session/new` when it exits, keeping the typed prompt | **P0** / P1 |
+| Sign-in (agy, Copilot, opencode, codex, cursor) | interactive | ◐ | `authMethods` are parsed and `authenticate` is sent (`AcpService.cs:313-316,690-696`). A method that needs a terminal shows only its description | **P0:** recognise the auth-required error and `authMethods`, and show a card naming what to run. **P1:** a terminal beside the chat runs the agent's login command from the registry, and the chat retries `session/new` when it exits, keeping the typed prompt | **P0** / P1 |
 | Survives upgrades | moves | ❌ | Never moves (`live-upgrade.md` §4, §8) | P0: classify and defer (§6.2). A live move is a P2 spike (D11) | **P0** / P2 |
 | Project/branch/git place | ✅ | ❌ | No place push | §6.3 | **P0** |
 | Errors and stderr | visible | ? | Not verified how agent stderr reaches the chat | Show the agent's last stderr lines when it exits or fails | P2 |
@@ -179,7 +190,7 @@ It also survives live upgrades, has a daemon place and attention state, appears 
 1. **Typing mid-turn and surviving upgrades** (P0). Missing on both adapters.
 2. **Project, branch and git state** (P0). Missing on both.
 3. **Choosing the agent in `/acp`, and knowing when it needs a sign-in** (P0). With the shortcuts gone,
-   bare `/acp` must start Copilot, agy or opencode as fast as typing their names. A logged-out agent must
+   bare `/acp` must start Copilot, agy, opencode, Codex or Cursor as fast as typing their names. A logged-out agent must
    say so rather than fail.
 4. **ACP agents run outside BeagleTerm** (P1, first). They have no `beaglectl mcp`, no token and no
    environment, so an `/acp` agent cannot post a notice or ask a question in the window.
@@ -221,9 +232,188 @@ A header action, capability-gated per agent:
   resume its ACP session id, recorded in the registry. "Back to chat" is offered only where the reverse
   is proven too.
 
+### 4.6 Conversation shape: conversation in front, work summarized between turns
+
+The user, verbatim: "the tool calls should collapse more and responses should be much closer to back and
+forth text responses, with visual work summaries between the interaction, show current work progress vs.
+estimates and summaries of highlights of the work to date."
+
+This applies to both adapters through the shared `AiChat` shell. The daemon reduces and decides; the GUI
+and `/m/` only render. Where the two adapters differ, they differ at ONE point, a mapper from each wire to
+a common turn-event shape. Nothing after the mapper branches on adapter.
+
+#### Today
+
+- **ACP is half way there, in the frontend.**
+  - `AcpActivity.svelte` folds a turn's finished tool calls into one "done bar" with kind icons, a count,
+    a failed count and the wall-clock span (`AcpActivity.svelte:95-118`, `:278-300`).
+  - The bar re-collapses when a new turn starts (`:113-117`).
+  - Its batch markers sit in the transcript (`AcpChat.svelte:122-136`; the shell's `toolBatch` snippet,
+    `AiChat.svelte:75`, `:708-709`).
+  - It is reduced in the frontend from raw `acp.update` events, so any other client (`/m/`, `beaglectl`)
+    would have to rebuild it.
+  - **What the daemon has.** It types ACP tool events by title, `rawInput` and status
+    (`AcpService.cs:813-825`). It does not type `kind`, `locations` or diff content, but the raw update is
+    raised before typing (`SessionUpdateReceived`, `:788`), so they are available.
+- **`/claude` has none of it.** It shows a single transient "active tool" line (`ClaudeChat.svelte:830-835`).
+  - The daemon reads `/claude` turn state (`ClaudeTurnTail`, `AgentTurnState`), but not individual tools.
+  - Nothing parses TodoWrite or the Task* tools.
+- **Plan progress.** ACP renders `plan` with done/total (`AcpActivity.svelte:143-160`). No estimates exist
+  anywhere: `AgentStatsStrip` shows time, turns, tokens and cost (`agent-stats.svelte.ts:277-341`).
+
+#### What others ship
+
+Sources were read on 2026-12-12 unless a date is given.
+
+- **Claude Code Desktop** (code.claude.com/docs, desktop).
+  - Normal view: "tool calls collapsed into summaries, with full text responses". Verbose shows every
+    call. Ctrl+O cycles between them.
+  - A Changes card with `+N −M` opens per-file diffs.
+  - Recap, a model-written "while you were away" line, from about April 2026 per the what's-new digests
+    (unverified date).
+- **Cursor** (cursor.com/changelog, 3.4, 2026-05-13). A "Compact chat responses" setting: Compact, Balanced
+  or Detailed tool traces.
+- **Codex** (github.com/openai/codex releases).
+  - `/diff` beside the chat (rust-v0.174.0, 2026-12-04).
+  - Worktree-wide diff (0.175.0, 2026-12-09).
+- **T3 Code** (github.com/pingdotgg/t3code).
+  - Work-log groups collapsed by default (PR #1345).
+  - The header reads "N tool calls" and shows the latest entry. A settled turn folds behind "Worked for
+    30s", or "You stopped after Xs" (PR #3022).
+  - Q&A cards are kept out of the folds (PR #4506).
+- **Not found:** none of these products shows progress against a time estimate.
+
+#### Behaviour
+
+1. **One fold per turn (P0, daemon-reduced).**
+   - A turn's tool calls fold into ONE line, with typed counts and a small bar for the edit share: "Edited
+     4 files · ran 3 commands (1 failed) · read 12 files · 41s".
+   - **During the turn**, the line counts up live and shows the latest call, as T3 does.
+   - **After the turn**, it settles to the counts. Clicking it expands the rows in order.
+   - **Never folded:**
+     - a failed tool (the line turns red and the failure row stays under it);
+     - a permission prompt;
+     - an agent question (`AskUserQuestion`, `cursor/ask_question`);
+     - the running call.
+   - **Edge cases:**
+     - A text-only turn has no fold at all.
+     - A Claude Task subagent's calls fold under its parent row, and they count in the totals.
+   - **What the daemon emits.** It owns the reduction and emits `chat.turn` events: `running`, then a final
+     `completed` / `stopped` / `failed`. Each carries the counts, the latest call, and the fold membership
+     of every message. The GUI and `/m/` render the same event, and neither reduces raw events.
+   - `AcpActivity`'s frontend reduction is deleted, not kept beside the new one (single source of truth).
+2. **Back-and-forth order (P0).**
+   - A settled turn reads: your message, the work fold, the agent's answer, the work card. This order is
+     chronological, as in Claude Desktop and T3. D17 asks whether to lift the answer above the fold.
+   - **Interim prose** goes inside the fold only when it is short narration: under 300 characters and not
+     a question. Longer interim prose stays in front. Hiding a finding because of where it falls in the
+     turn is the failure to avoid. The daemon marks which messages are inside the fold.
+   - Thinking stays folded (§4.1).
+   - A stopped turn says so: "You stopped after 2m 10s", with what it had done until then.
+3. **A work card after each turn that did work (P1, daemon).**
+   - The `completed` / `stopped` / `failed` `chat.turn` event carries the card:
+     - `files: [{path, added, removed, net|edits}]`;
+     - `commands: [{cmd, exit, ms}]`;
+     - `tests: [{cmd, exit}]`;
+     - `plan: {done, total, steps: [{id, doneAt}]}`;
+     - `elapsed`, `waitingMs` (time spent in `needs-input`);
+     - `endState`, `agent`, `model`, and `cost?`.
+   - **Storage.** Cards are persisted in their own TranscriptStore kind (`turns`, keyed by chat id). They
+     never go into the pipes ring, whose bytes are Claude's line protocol.
+   - **Replay.** They are replayed on attach. A chat that predates the feature, or a recovered one, gets
+     its cards rebuilt by the same reducer from its acp transcript or pipes ring. A chat that cannot be
+     rebuilt shows raw rows.
+   - **Files, net and not churn.**
+     - At turn start in a git repo, the daemon records a baseline without touching the tree
+       (`git stash create`, or `HEAD` when clean).
+     - At turn end, `git diff --numstat <baseline>` gives net ± for the files the agent's own tool events
+       named.
+     - Other files that changed in the tree during the turn are listed apart as "also changed in the
+       tree". They are never attributed, because another chat or the user may share the worktree.
+     - Outside git, counts come from the edit events and are labelled "edits". A Claude Write over an
+       existing file has no old content, so it shows "±?", never the whole file as added.
+     - This is new work. `GitWorktreeOps` (`:91-117`) gives dirty, ahead and behind, but no per-file
+       counts.
+   - **Diff on click.** The turn's net diff (baseline to turn end), kept as the two tree refs. If the file
+     has changed since, the card says so.
+   - **Commands.** Commands come from execute-kind tools, with their exit status and duration.
+   - **Tests.** A test is a command that matches a built-in runner list (`dotnet test`, `pnpm test`,
+     `go test`, `pytest`, `cargo test`, `tman gate`, …). Only its exit status is shown. Test counts are
+     never shown, because nothing parses them. A per-project runner setting is added only when a miss is
+     reported.
+   - **Visual encoding.**
+     - Files are rows with a ± proportion bar.
+     - Commands carry pass/fail badges.
+     - The plan is a step bar.
+     - The card uses the surfaces card vocabulary, so it renders on `/m/` once `/m/` renders surface cards.
+       If it does not yet, that is listed as work.
+     - Colours come from `activity-state.ts`.
+   - **The normalized event.** The mapper output is
+     `{kind: edit|read|execute|search|fetch|think|other, paths?, diff?, exit?, startedAt, endedAt, status}`:
+     - from ACP `tool_call` (`kind`, `locations`, diff content, read from the raw update);
+     - from Claude `tool_use` / `tool_result` (Edit/MultiEdit → edit, Bash → execute, Read/Grep/Glob → read,
+       Task → a parent row).
+4. **Progress, then estimates (progress P1, estimates P2).**
+   - **P1.** A step bar from the agent's plan, plus elapsed time:
+     - ACP `plan`;
+     - Claude TodoWrite and the Task* tools (the daemon has to start parsing these);
+     - Cursor `cursor/create_plan` once implemented.
+   - With no plan, it shows only elapsed time and the counts.
+   - **P2: an estimate, from one source only.** This agent's own history in this project:
+     - per-step durations recorded from step transitions, with time spent in `needs-input` left out;
+     - shown as a range, for example "3/5 steps · 4m · typical total 7–10m (from 23 steps)";
+     - an overrun state when elapsed time passes the range;
+     - before 10 steps are recorded, it says "no estimate yet: 3 of 10 steps recorded".
+   - **Suppressed** for a turn whose plan total changed mid-turn.
+   - **Never**:
+     - from another agent or project;
+     - without its sample;
+     - from a model call.
+   - Overrunning the range stays `working`, never `stalled`: stalled is measured from the last output.
+5. **Highlights of the work to date (P1 derived; recap opt-in).**
+   - A running summary per chat, reduced from the turn cards by the daemon and persisted with them.
+   - **Where it shows (P1).** A strip pinned at the top of the chat, collapsed to one line by default
+     (D13), and on `/m/`. The rail hover card and the agent detail carousel (#253) are P2.
+   - **Contents:**
+     - files changed most (net);
+     - plan steps done;
+     - commits and PRs, from confirmed outcomes (a new `HEAD` after `git commit`, a PR URL in `gh`'s
+       output), never from the command alone;
+     - test commands that went from failing to passing ("`pnpm test` failed in turn 3, passed in
+       turn 5");
+     - **and regressions**: a test command that went from passing to failing, or a failed command never
+       followed by a success. A summary of only the good news is not honest.
+   - Time and cost stay in `AgentStatsStrip` and are not repeated here.
+   - **Agent-written highlights** come only from what the agent already posts through `beaglectl mcp`
+     (notices, `activity_report`; D7), attributed to the agent.
+   - An opt-in "ask for a recap" button sends a visible prompt. Its reply is labelled a recap, never mixed
+     with the derived facts (D14).
+
+#### Where this lives
+
+| Piece | Owner |
+|---|---|
+| the per-adapter mapper to the turn event (the one adapter seam) | daemon, at ingestion |
+| fold membership, live counts, card, baseline and net ±, plan steps, estimate with its sample, highlights | daemon; persisted (`turns`); replayed on attach; sent to every window, `/m/` and `beaglectl` |
+| fold line, card and strip rendering, the density setting (P2) | `AiChat.svelte`, the shared shell |
+
+#### Exit
+
+- **P0:**
+  - A `/claude` turn and an `/acp codex` turn that each make 20 tool calls read as: your message, one fold
+    line, the answer.
+  - A failure or prompt stays visible.
+  - `/m/` shows the same fold.
+- **P1:**
+  - The same turns end with a card with net ± that opens the turn's diff.
+  - The highlights strip lists a regression as plainly as a win.
+- **P2:** every estimate shows a range and its sample count, and none appears before 10 steps.
+
 ## 5. Priorities
 
 **P0 (phase 1)**
+- conversation shape: one daemon-reduced fold per turn and a back-and-forth transcript, for both adapters
+  (§4.6, 1–2);
 - the daemon queue (§6.1);
 - upgrade classification, defer, ready-on-return and honest resume (§6.2);
 - place and git summary for both adapters (§6.3; D6 decided);
@@ -233,6 +423,8 @@ A header action, capability-gated per agent:
 
 **P1**
 - ACP environment, token and `beaglectl mcp` (first);
+- per-turn work cards with net ±, plan progress, and derived highlights including regressions (§4.6, 3–5);
+- Cursor's `cursor/create_plan` and `cursor/ask_question`;
 - ACP process record (attention, `process_list`, messaging);
 - ACP modes;
 - terminal fallback: `/claude` same-session, ACP plain terminal;
@@ -246,6 +438,7 @@ A header action, capability-gated per agent:
 - picker install state.
 
 **P2**
+- history-based estimates (§4.6, 4), the density setting, highlights on the rail and carousel;
 - worktree task at chat start;
 - session history picker;
 - fork;
@@ -381,7 +574,8 @@ timeout).
 ## 7. Phased plan
 
 **Phase 1 (P0): stop blocking the user**
-- Items: §6.1, §6.2 A–E, §6.3, the `/acp` agent picker with registry entries for copilot and agy, sign-in
+- Items: §6.1, §6.2 A–E, §6.3, tool calls folded into one line and back-and-forth transcripts for both
+  adapters (§4.6, 1–2), the `/acp` agent picker with registry entries for copilot, agy, codex and cursor, sign-in
   detection, and starting the `/claude` PTY-host soak.
 - Exit:
   - A prompt typed mid-turn runs after the turn and survives a reload and an upgrade, for `/acp` and
@@ -391,6 +585,8 @@ timeout).
   - Every chat shows project · branch · git state.
   - Bare `/acp` in a project starts its last agent with one Enter.
   - A logged-out agent says what to run.
+  - A turn with 20 tool calls reads as one fold line and the answer, on the GUI and `/m/`. A failure or a
+    prompt stays visible.
 
 **Phase 2 (P1): an ACP agent is a BeagleTerm citizen**
 - Items: ACP environment, token and `beaglectl mcp`; the ACP process record; ACP modes; the terminal
@@ -402,10 +598,13 @@ timeout).
   - A WSL `/claude` keeps its turn across an upgrade.
 
 **Phase 3 (P1): what it did, and what you can send**
-- Items: diffs and one tool timeline (`/claude` first); `@` and images; `/claude` "Always allow"; phone
+- Items: diffs and one tool timeline (`/claude` first); daemon turn cards, plan progress against estimates,
+  and derived highlights (§4.6, 3, 5; progress bar from 4); Cursor's extension methods; `@` and images; `/claude` "Always allow"; phone
   read-only chats; picker install state.
-- Exit: an edit shows as a diff in both adapters, a screenshot can be pasted into both, and a chat can be
-  read from the phone.
+- Exit:
+  - An edit shows as a diff in both adapters, and a screenshot can be pasted into both.
+  - A chat can be read from the phone, with its turn cards and highlights.
+  - Every turn that did work ends with a card whose ± is net against the turn's baseline.
 
 **Phase 4 (P2): depth and spikes**
 - Items: everything in §5 P2.
@@ -422,17 +621,22 @@ timeout).
 | D4 | `/pilot` transport | **Withdrawn**: the SDK is removed and Copilot runs through `/acp` (user's direction) |
 | D5 | PTY host off Windows | Pipes processes (`/claude`) after a soak, then on by default |
 | D6 | Git on places | Yes: visible repos, time budget, off switch |
+| D7 | ACP agents get BeagleTerm's environment, token and `beaglectl mcp` | Yes, the same as `/claude` and terminals, without `auto` secrets |
+| D8 | Fallback for what a chat cannot do | `/claude` hands over to a terminal and back. ACP gets a plain terminal beside the chat, and a per-agent handover once tested |
+| D9 | Sign-in when an agent is logged out | Detect it and say what to run (P0), then a login terminal beside the chat (P1) |
+| D10 | How bare `/acp` picks an agent | `BEAGLE_ACP_COMMAND` if set, else a picker with this project's last agent preselected. `/acp <name>` skips the picker |
 
-**Open (raised by the parity work; first option recommended)**
+**Open (first option recommended)**
 
 | # | Decision | Options |
 |---|---|---|
-| D7 | ACP agents get BeagleTerm's environment, token and `beaglectl mcp` | Yes, like `/claude`, without `auto` secrets · MCP server only (no identity) · neither |
-| D8 | Fallback for what a chat cannot do | `/claude` same-session handover and back, and a plain terminal beside ACP chats; ACP handover per agent once proven · plain terminal for both · none |
-| D9 | Sign-in when an agent is logged out | Detect it and say what to run (P0), then a terminal beside the chat runs the login and the chat retries (P1) · say what to run only · nothing |
-| D10 | How bare `/acp` picks an agent | `BEAGLE_ACP_COMMAND` if set, else a picker with this project's last agent preselected (Enter starts it, type to filter) · always start the last agent with no picker · always show the picker with nothing preselected |
 | D11 | Moving ACP agents across upgrades | Decide after the `/claude` soak and an ACP spike (moving stdio is easy; restoring in-flight JSON-RPC and permissions is not) · commit now · never; resume only |
 | D12 | Auto-continue after the user cuts a working chat | On, only after a verified load, with a setting · off by default · always ask |
+| D13 | Where the highlights live | A strip pinned at the top of the chat, collapsed to one line, and on the phone (rail and carousel later) · in the sidebar only · only on demand |
+| D14 | May highlights ever use a model call | No by default: derived only, plus what the agent posts itself; an opt-in "ask for a recap" button sends a visible prompt · never · yes, automatically per N turns |
+| D15 | Time estimates | P2, only from this agent's history in this project, as a range with its sample, after 10 steps (before that: elapsed, steps and "no estimate yet") · never show estimates · ask the agent to estimate |
+| D16 | Default fold density | Compact: one line per turn, with failures, prompts and the live latest call always shown; a Compact/Balanced/Detailed setting at P2 · Balanced: the last call of each run visible · Detailed, as today |
+| D17 | Where a turn's answer sits | After the work fold, in the order it happened (Claude Desktop, T3) · lifted above the fold so the answer comes first |
 
 ## 9. Competitors as they ship today (dated sources)
 
@@ -448,6 +652,17 @@ timeout).
 | Mobile | Y | partial | Y | N | — | SSH | Y |
 
 Legend: Y = yes · partial = partial or unverified · N = no · — = no evidence · n/a = not an agent chat.
+
+**Conversation shape (§4.6)**
+
+| | Claude Code Desktop | Cursor | Codex | T3 Code |
+|---|---|---|---|---|
+| Tool calls collapse by default | Y: Normal view, Ctrl+O | Y: Compact / Balanced / Detailed (3.4, 2026-05-13) | partial | Y: "N tool calls" groups (PR #1345, #3022) |
+| Settled turn folds | — | — | — | Y: "Worked for 30s" |
+| Per-turn change card with ± | Y: Changes card | — | `/diff` (0.174.0, 2026-12-04) | — |
+| Questions kept out of folds | — | — | — | Y (PR #4506) |
+| Progress against an estimate | N | N | N | N |
+| Summary of work to date | Recap, written by a model | — | activity summaries (July 2026) | — |
 
 **Steer versus queue in Copilot CLI**
 - In the TUI, Enter steers and Ctrl+Q queues (1.0.120, 2026-12-03).
@@ -562,3 +777,51 @@ originality 1.
 - **"Never" for an ACP live move (neon).** Kept as a decision after a spike (D11), because three members
   want it eventually.
 - **ACP live move to phase 3 (glm).** Gated on the soak instead.
+
+### Round 3: a scoped critique of §4.6 and D13–D16 (same members)
+
+| Member | Accuracy | User fit | Architecture | Honesty | Effort/impact | Originality | Overall |
+|---|---|---|---|---|---|---|---|
+| glm | 8 | 9 | 9 | 9 | 8 | 7 | 8.0 |
+| opus | 8 | 7 | 8 | 8 | 7 | 7 | 7.5 |
+| astra | 6 | 8 | 8 | 6 | 7 | 7 | 7.0 |
+| neon | 6 | 7 | 7 | 8 | 6 | 6 | 6.7 |
+| fable | 6 | 7 | 7 | 7 | 7 | 6 | 6.7 |
+
+Median 7.0. The draft was then revised, and the section above is the revision.
+
+**Raised by three or more members, all fixed:**
+- The fold unit contradicted itself: per run of calls in one place, per turn in another. It is now one fold
+  per turn.
+- The order put the answer before the work it reports. The order is now chronological, and D17 asks the
+  user.
+- A P0 fold built only from a P1 turn-end card. The daemon now emits live `chat.turn` events at P0.
+- ± counted churn, not change, with no baseline. Counts are now net against a turn-start baseline. Files
+  the agent did not name are listed apart. A Claude Write shows "±?".
+- "Tests went from failing to passing" with no per-test identity. This now uses exit status only.
+- The estimate could not be computed from the card. Step transitions are now recorded with `needs-input`
+  time left out, shown as a range, at P2.
+- Turn cards stored in the pipes ring would corrupt its replay. They now have their own `turns` kind.
+
+**Raised by one or two members, adopted:**
+- interim prose that is a finding stays in front;
+- stopped and failed turns get a card;
+- subagent nesting;
+- rebuilding cards for older chats;
+- regressions in the highlights;
+- no duplicate of the stats strip;
+- commits and PRs from confirmed outcomes;
+- one adapter mapper;
+- Claude's Task* tools as a plan source;
+- the frontend reduction deleted;
+- visual bars;
+- the highlights strip collapsed by default;
+- rail and carousel placement moved to P2.
+
+**Cuts:**
+- the agent-published estimate slot (no agent publishes one);
+- the per-project test-runner registry (a built-in list for now).
+
+**Verified while revising:**
+- The daemon types ACP tools by title, `rawInput` and status only (`AcpService.cs:813-825`).
+- Nothing parses TodoWrite. Both are now stated as new work.
