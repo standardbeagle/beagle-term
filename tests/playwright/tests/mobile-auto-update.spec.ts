@@ -283,7 +283,8 @@ test.describe('mobile auto-update', () => {
       await expect(phone.getByTestId('terminal-view').getByTestId('watch-screen')).toContainText('Do you want to proceed?', { timeout: 30_000 });
       expect(host.dialogs(), 'the update prompted').toEqual([]);
     } catch (error) {
-      console.log(`[mobile auto-update] phone:\n${(await phone.locator('body').innerText().catch(() => '')).slice(-2000)}`);
+      console.log(`[mobile auto-update] terminal view:\n${(await phone.getByTestId('terminal-view').innerText().catch(() => '(none)')).slice(0, 2000)}`);
+      console.log(`[mobile auto-update] phone:\n${(await phone.locator('body').innerText().catch(() => '')).slice(0, 2000)}`);
       throw error;
     } finally {
       await host.context.close();
