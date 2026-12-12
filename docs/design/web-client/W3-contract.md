@@ -372,7 +372,7 @@ On every (re)connect a device asks for the state it shows; each of these also (r
 | --- | --- |
 | `post:list {}` | every open post (notices and agent questions), then `post:changed` / `post:removed` (§3.5) |
 | `surface:list {}` | every pinned surface (agent questions, plans, notes), then `surface:changed` / `surface:removed` |
-| `process:listActivity {}` (`{ needsInput: true }` for only what waits on the user) | `{ processes: [{ processId, sessionManagerId, name, state, phase, startedAt, lastOutputAt, evidence, background, tags, readonly, ended, badges, programStatus, agent, title, status, outcome, project }], daemonInstanceId }` |
+| `process:listActivity {}` (`{ needsInput: true }` for only what waits on the user) | `{ processes: [{ processId, sessionManagerId, name, state, phase, startedAt, lastOutputAt, evidence, background, tags, readonly, ended, badges, programStatus, agent, title, status, outcome, project, folder, pane }], daemonInstanceId }` |
 | `project:list {}` | the host's projects, then `project:changed` / `project:removed` |
 
 The web host also makes itself a (remote) window on the daemon and subscribes to surfaces, posts and projects as
@@ -383,8 +383,12 @@ for that tick.
 
 A listing row describes its terminal as fully as a push does: `agent` (null for a plain shell), `title`, and `outcome
 { at, said, kind }` — the agent's ended turn nobody has read yet (`kind` is `asked` or `finished`), null otherwise. It
-also carries `project { key, name }`, the project the terminal was started in (its launch folder, resolved by the
-daemon's project registry; null when the folder belongs to none). A listing used to omit `agent`, `title` and
+also carries `project { key, name, branch }`, the project the terminal was started in (its launch folder, resolved by the
+daemon's project registry; null when the folder belongs to none) and the branch that checkout is on (`detached` for a
+detached HEAD, null outside a repository); `folder`, for a terminal in no project, a short label of its launch folder
+(its last two segments, or relative to the home directory: `scratch/notes`, `~/notes`, `~`), never a full path; and
+`pane` (`%3`) when it is a tmux pane. A phone card leads with these (DESIGN.md, "Mobile UI › Cards"); the daemon
+decides them so no client reads a path to make its own. A listing used to omit `agent`, `title` and
 `outcome` — only pushes carried them, and only on a change — so a phone that had just connected could not tell an idle
 agent from an idle shell and listed only the terminals that were working or waiting.
 

@@ -75,7 +75,7 @@
     {#snippet panel(id, shown)}
       {#if id === 'terminals'}
         {#each live.cards as card (card.processId)}
-          <TerminalCard {card} now={store.now} preview={store.preview(card.processId)}
+          <TerminalCard {card} now={store.now} look={store.look(card.processId)} preview={store.preview(card.processId)}
             onopen={(pid) => { onclose(); store.open(pid); }} />
         {:else}
           <p class="muted">Nothing is running in this project.</p>

@@ -107,6 +107,21 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     /// </summary>
     internal Func<string?, (string Key, string Name)?>? ProjectOfCwd { get; set; }
 
+    /// <summary>
+    /// The branch a directory's checkout is on (<see cref="TerminalPlaceFacts.BranchOf"/>), or null; once wired. A listed
+    /// row's project carries it, so two terminals in one repository on different branches are told apart.
+    /// </summary>
+    internal Func<string?, string?>? BranchOfCwd { get; set; }
+
+    /// <summary>The home directory a terminal's folder label is relative to (<see cref="TerminalPlaceFacts.FolderLabel"/>).</summary>
+    internal string? HomeDirectory { get; set; } = SafeHome();
+
+    private static string? SafeHome()
+    {
+        try { return Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) is { Length: > 0 } h ? h : null; }
+        catch (Exception) { return null; }
+    }
+
     private void NudgeActivity() => ActivityNudge?.Invoke();
 
     /// <summary>
@@ -750,7 +765,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         var now = DateTime.UtcNow;
         var rows = new List<object>();
         // One project read per start directory per listing: many terminals share a checkout.
-        var projects = new Dictionary<string, (string Key, string Name)?>(StringComparer.Ordinal);
+        var projects = new Dictionary<string, (string Key, string Name, string? Branch)?>(StringComparer.Ordinal);
         foreach (var managed in LiveProcesses())
         {
             var verdict = managed.CurrentActivity(now);
@@ -763,11 +778,14 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
 
     /// <summary>One process's activity row: the shape of process.listActivity and process.waitActivity.</summary>
     private object ActivityRow(ManagedProcess managed, ActivityClassifier.Verdict? verdict,
-        Dictionary<string, (string Key, string Name)?>? projects = null)
+        Dictionary<string, (string Key, string Name, string? Branch)?>? projects = null)
     {
         var m = managed.Model;
         var outcome = OutcomeOf?.Invoke(m.Id);
-        var project = projects is null ? null : ProjectOfRow(managed, projects);
+        string? paneId = null, paneCwd = null;
+        if (_panes.TryGet(m.Id, out var pane)) { paneId = PaneRegistry.PaneId(pane.Number); paneCwd = pane.Cwd; }
+        var cwd = managed.LaunchCwd is { Length: > 0 } launch ? launch : paneCwd;
+        var project = projects is null ? null : ProjectOfRow(cwd, projects);
         var surface = managed.CurrentSurface();
         return new
         {
@@ -809,17 +827,25 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                 said = outcome.Said,
                 kind = outcome.Kind,
             },
-            // The project it was started in (listing only): a key and a display name, never a path.
-            project = project is { } p ? new { key = p.Key, name = p.Name } : null,
+            // The project it was started in (listing only): a key, a display name and the branch its checkout is on —
+            // never a path. A terminal in no project says its folder instead, as a short label (the last two segments,
+            // or relative to home), so a card always leads with WHERE it works (docs/design/web-client/DESIGN.md).
+            project = project is { } p ? new { key = p.Key, name = p.Name, branch = p.Branch } : null,
+            folder = projects is not null && project is null ? TerminalPlaceFacts.FolderLabel(cwd, HomeDirectory) : null,
+            // Its tmux pane (%3) when it is one: what tells two panes of one agent in one project apart.
+            pane = paneId,
         };
     }
 
-    private (string Key, string Name)? ProjectOfRow(ManagedProcess managed, Dictionary<string, (string Key, string Name)?> cache)
+    private (string Key, string Name, string? Branch)? ProjectOfRow(string? cwd, Dictionary<string, (string Key, string Name, string? Branch)?> cache)
     {
-        if (ProjectOfCwd is null || managed.LaunchCwd is not { Length: > 0 } cwd) return null;
+        if (ProjectOfCwd is null || cwd is not { Length: > 0 }) return null;
         if (cache.TryGetValue(cwd, out var known)) return known;
-        (string Key, string Name)? project;
-        try { project = ProjectOfCwd(cwd); }
+        (string Key, string Name, string? Branch)? project;
+        try
+        {
+            project = ProjectOfCwd(cwd) is { } p ? (p.Key, p.Name, BranchOfCwd?.Invoke(cwd)) : null;
+        }
         catch (Exception ex)
         {
             ServerLog.Log($"process.listActivity: project read failed ({ex.GetType().Name})");

@@ -251,9 +251,9 @@ describe('clearing rows', () => {
 
   it('a listed terminal names its project; a push keeps what the listing said', () => {
     const listed = parseActivity({ processId: 'p-1', state: 'idle', project: { key: 'repo:/w/demo', name: 'demo' } }, NOW);
-    expect(listed?.project).toEqual({ key: 'repo:/w/demo', name: 'demo' });
+    expect(listed?.project).toEqual({ key: 'repo:/w/demo', name: 'demo', branch: null });
     const pushed = parseActivity({ processId: 'p-1', state: 'working' }, NOW, listed!);
-    expect(pushed?.project).toEqual({ key: 'repo:/w/demo', name: 'demo' });
+    expect(pushed?.project).toEqual({ key: 'repo:/w/demo', name: 'demo', branch: null });
     expect(parseActivity({ processId: 'p-2', state: 'idle', project: { name: 'no key' } }, NOW)?.project).toBeNull();
   });
 });

@@ -1,37 +1,42 @@
 <script lang="ts">
   /**
-   * One terminal on a phone: a single tap target (the whole card, ≥72px) that opens it, a state pill in the shared
-   * activity vocabulary (`activity-state.ts`, with `StateRing` around the card), and what it is — its name, agent,
-   * project and host — with one short line of what it last said and how long it has been in that state.
+   * One terminal on a phone: a single tap target (the whole card, ≥72px) that opens it. It leads with WHO it is
+   * (`CardHeader`: the project and branch, the agent or "Shell", then host, desktop and the user's name for it), then
+   * its state as a pill in the shared activity vocabulary (`activity-state.ts`, with `StateRing` around the card) and
+   * when it last did something, then what it is working on (its program's title) or last said.
    *
-   * The pill is text on a tinted fill with a solid dot: the words carry the state, so it reads in sunlight and in dark
-   * mode alike, never by colour alone.
+   * The accessible name is "project, agent, state" (`cardAccessibleName`), plus what tells it apart from a card that
+   * reads the same. The pill is text on a tinted fill with a solid dot: the words carry the state, never colour alone.
    */
   import StateRing from '$lib/components/StateRing.svelte';
+  import { cleanTitle } from '$lib/utils/dock-identity';
+  import { cardAccessibleName, cardIdentity, type CardIdentity } from '$lib/utils/card-identity';
   import { hostLabelOf } from '$lib/utils/host-name';
-  import { ago, LOCAL_HOST } from '../inbox-model';
+  import { ago } from '../inbox-model';
+  import { cardFactsOf, type CardLook } from '../card-facts';
   import type { TerminalCard } from '../terminals-model';
+  import CardHeader from './CardHeader.svelte';
 
   interface Props {
     card: TerminalCard;
     now: number;
+    /** Who it is, as the store worked it out across every card (with a disambiguator when one is needed). */
+    look?: CardLook;
     /** The redacted prompt lines of a terminal that waits, when the store has them. */
     preview?: string[];
-    /** The desktop that shows it, when one does. */
-    place?: string | null;
-    /** Shown on the card when its group does not already say it. */
-    showProject?: boolean;
-    showHost?: boolean;
     focused?: boolean;
     onopen: (processId: string) => void;
   }
 
-  let { card, now, preview, place = null, showProject = false, showHost = false, focused = false, onopen }: Props = $props();
+  let { card, now, look, preview, focused = false, onopen }: Props = $props();
 
   const a = $derived(card.activity);
-  const agentWord = $derived(a.agent ? a.agent[0].toUpperCase() + a.agent.slice(1) : 'Shell');
+  const identity = $derived<CardIdentity>(look?.identity ?? cardIdentity(cardFactsOf(a, undefined, hostLabelOf(a.hostKey))));
+  const tell = $derived(look?.disambiguator ?? null);
   const when = $derived(ago(card.since, now).replace(/ ago$/, ''));
-  const action = $derived(card.state === 'needs-input' ? (a.agent ? 'Open and answer' : 'Open') : 'Open');
+  const lastActive = $derived(a.lastOutputAt !== null && a.lastOutputAt > card.since ? ago(a.lastOutputAt, now) : null);
+  /** What it is working on: the title its program set (Claude Code's is the session's task), when it says more. */
+  const task = $derived(cleanTitle(a.title ?? undefined, a.agent ?? (a.program ?? '').split(/\s+/)[0] ?? ''));
 </script>
 
 <button
@@ -42,23 +47,18 @@
   data-state={card.state}
   data-focused={focused || undefined}
   onclick={() => onopen(card.processId)}
-  aria-label="{action}: {card.name}, {card.label}"
+  aria-label={cardAccessibleName(identity, card.label, tell)}
 >
   <StateRing state={card.state} announce={false} />
+  <CardHeader {identity} disambiguator={tell} />
   <span class="top">
     <span class="pill" data-state={card.state} data-testid="mobile-terminal-state"><span class="dot" aria-hidden="true"></span>{card.label}</span>
-    <span class="when" title="Time in this state">{when}</span>
+    <span class="when" title="Time in this state">{when}{#if lastActive} · active {lastActive}{/if}</span>
   </span>
-  <span class="name">{card.name}</span>
-  <span class="meta">
-    <span class="agent">{agentWord}</span>
-    {#if showProject && a.project}<span class="sep">·</span><span class="project">{a.project.name}</span>{/if}
-    {#if place}<span class="sep">·</span><span class="place">{place}</span>{/if}
-    {#if showHost && a.hostKey !== LOCAL_HOST}<span class="sep">·</span><span class="host">{hostLabelOf(a.hostKey)}</span>{/if}
-  </span>
+  {#if task}<span class="task" data-testid="mobile-card-task">{task}</span>{/if}
   {#if card.state === 'needs-input' && preview?.length}
     <pre class="preview" data-testid="mobile-preview">{preview.join('\n')}</pre>
-  {:else if card.line}
+  {:else if card.line && card.line !== task}
     <span class="line">{card.line}</span>
   {/if}
 </button>
@@ -153,39 +153,18 @@
   }
 
   .when {
-    margin-left: auto;
     font-size: 13px;
     color: var(--text-muted);
     flex: none;
   }
 
-  .name {
-    font-size: 17px;
-    font-weight: 650;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .meta {
-    display: flex;
-    gap: 6px;
-    min-width: 0;
+  .task {
     font-size: 14px;
-    color: var(--text-muted);
-    overflow: hidden;
-    white-space: nowrap;
-  }
-
-  .meta > span {
+    font-weight: 600;
+    color: var(--text-primary);
     overflow: hidden;
     text-overflow: ellipsis;
-  }
-
-  .agent {
-    color: var(--text-primary);
-    font-weight: 600;
-    flex: none;
+    white-space: nowrap;
   }
 
   .line {
