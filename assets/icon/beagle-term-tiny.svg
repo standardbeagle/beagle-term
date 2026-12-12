@@ -5,17 +5,19 @@
 
     The beagle of beagle-term-small.svg, redrawn on the 16 px grid: one unit here is 16, and
     every point sits on a pixel centre, so the back, the belly and the legs are each one
-    crisp pixel with one dark pixel row between back and belly. The head is a step up from the
-    back with a square muzzle, the tail rises from the rump, the front leg is straight and the
-    hind leg angles back, which is what keeps it a dog and not a table at this size.
-    The glow is cut to a faint 1 px fringe: any wider fills the body.
+    crisp pixel with one dark pixel row between back and belly. What keeps it a beagle and not
+    a table at this size: the neck rises from the back to a head with a dropped ear (the
+    vertical stroke inside it), a muzzle that steps forward and down, a tail that rises from
+    the rump and curls forward at the tip, a straight front leg and a hind leg that angles.
+    The glow is cut to a faint 1 px fringe: any wider fills the body. The tile has a faint
+    green rim so it reads as a screen, not a black square, on a light taskbar.
   -->
   <defs>
     <filter id="t" x="-10%" y="-10%" width="120%" height="120%"><feGaussianBlur stdDeviation="10"/></filter>
   </defs>
-  <rect width="256" height="256" rx="54" fill="#020a04"/>
+  <rect x="6" y="6" width="244" height="244" rx="51" fill="#020a04" stroke="#0e3216" stroke-width="12"/>
   <g fill="none" stroke-linecap="square" stroke-linejoin="miter">
-    <g stroke="#39ff14" stroke-width="22" opacity="0.35" filter="url(#t)"><path d="M72 120L168 120 184 88 184 56 216 56 232 72 232 88 200 88 200 216 184 216 184 152 104 152 80 216 56 216 56 136Z"/><path d="M64 112L41.6 86.4 40 48"/></g>
-    <g stroke="#7dff66" stroke-width="16"><path d="M72 120L168 120 184 88 184 56 216 56 232 72 232 88 200 88 200 216 184 216 184 152 104 152 80 216 56 216 56 136Z"/><path d="M64 112L41.6 86.4 40 48"/></g>
+    <g stroke="#39ff14" stroke-width="22" opacity="0.35" filter="url(#t)"><path d="M56 120L152 120 168 88 168 56 200 56 216 72 232 72 232 88 216 104 200 104 200 216 184 216 184 152 104 152 88 184 88 216 56 216 56 136Z"/><path d="M56 120L40 104 40 72 51.2 48M184 72L184 104"/></g>
+    <g stroke="#7dff66" stroke-width="16"><path d="M56 120L152 120 168 88 168 56 200 56 216 72 232 72 232 88 216 104 200 104 200 216 184 216 184 152 104 152 88 184 88 216 56 216 56 136Z"/><path d="M56 120L40 104 40 72 51.2 48M184 72L184 104"/></g>
   </g>
 </svg>

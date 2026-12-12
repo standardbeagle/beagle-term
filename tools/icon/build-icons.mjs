@@ -8,8 +8,8 @@
  *
  * Sources (hand-maintained; each carries its design notes in a comment):
  *   assets/icon/beagle-term.svg           full mark on the tube-black tile, 128 px and up
- *   assets/icon/beagle-term-mid.svg       simplified beagle, heavier beam, 40-64 px
- *   assets/icon/beagle-term-small.svg     the beagle alone, 24-32 px
+ *   assets/icon/beagle-term-mid.svg       simplified beagle, heavier beam, 64 px
+ *   assets/icon/beagle-term-small.svg     the beagle alone, 24-48 px
  *   assets/icon/beagle-term-tiny.svg      the beagle on the 16 px pixel grid, 16-20 px
  *   assets/icon/beagle-term-maskable.svg  full bleed, mark in the safe zone: web app + iOS icons
  *   assets/icon/sb-mark.svg               the mark on transparent (websites, other projects)
@@ -73,7 +73,7 @@ const SRC = {
 };
 
 /** Which drawing serves a square app-icon size. */
-const variantFor = (size) => (size <= 20 ? 'tiny' : size <= 32 ? 'small' : size <= 64 ? 'mid' : 'full');
+const variantFor = (size) => (size <= 20 ? 'tiny' : size <= 48 ? 'small' : size <= 64 ? 'mid' : 'full');
 
 /** Every .ico entry. 20 and 40 are the 125% DPI small and large icons Windows asks for. */
 const ICO_SIZES = [16, 20, 24, 32, 40, 48, 64, 128, 256];

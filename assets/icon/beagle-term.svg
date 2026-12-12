@@ -28,11 +28,12 @@
     One stroke weight throughout, round caps and joins.
 
     Siblings, each drawn for the sizes where this one stops reading:
-      beagle-term-mid.svg    40-64 px: the same mark with a simplified beagle (tail as one
+      beagle-term-mid.svg    64 px: the same mark with a simplified beagle (tail as one
                              stroke, small wiggles dropped), a heavier beam, a tighter glow
-      beagle-term-small.svg  16-32 px: the beagle alone, traced from the same silhouette.
-                             Below 40 px the letters and the dog cannot both be resolved, and
+      beagle-term-small.svg  24-48 px: the beagle alone, traced from the same silhouette.
+                             Below 64 px the letters and the dog cannot both be resolved, and
                              the beagle is the part that says BeagleTerm.
+      beagle-term-tiny.svg   16-20 px: that beagle redrawn on the 16 px pixel grid.
 
     The tile is part of the icon on purpose: green glow on a white taskbar or a light browser
     tab has no contrast, and the dark tile makes it read the same on every surface.
