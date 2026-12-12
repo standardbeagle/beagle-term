@@ -156,11 +156,11 @@ test.describe('agent detail view', () => {
           .toBeGreaterThan(rowsTall);
         await shoot('after-collapsed');
 
-        // A reload of `/?auto-session` opens a fresh shell in front; the agent is restored beside it. Bring it
-        // forward from the rail, as the user would.
-        await page.reload();
+        // Reload the page. Not `/?auto-session`, which opens one more shell and puts it in front: a plain load
+        // restores the desktop as the daemon recorded it, the agent in front.
+        await page.goto('/');
         const agentRow = page.locator('.children[data-active] [data-testid="process-row"]').filter({ hasText: 'claude-task' }).first();
-        await expect(agentRow, 'the agent was not restored after the reload').toBeVisible({ timeout: 60_000 });
+        await expect(carousel(page).or(agentRow).first(), 'the agent was not restored after the reload').toBeVisible({ timeout: 60_000 });
         if (!(await carousel(page).isVisible())) await agentRow.click();
         await expect(carousel(page), 'the carousel did not come back after the reload').toBeVisible({ timeout: 60_000 });
         await expect(carousel(page)).toHaveAttribute('data-collapsed', '', { timeout: 15_000 });
