@@ -45,6 +45,14 @@
   import { daemonProjectName, processCwdDisplay, processHoverRows, processIdentity, processRingState, processRowName } from '$lib/stores/process-identity';
   import { createHoverCard } from '$lib/utils/hover-card.svelte';
   import DockHoverCard from '../DockHoverCard.svelte';
+  import { settleHeight } from '$lib/actions/settle-height';
+
+  /**
+   * How long a row keeps a line for the place the daemon has not named yet, while that place is still on its way (a
+   * host's listing for a PTY, the session's connect for a PowerShell tab). Past this, a row nothing named gives the
+   * line back (animated).
+   */
+  const PLACE_WAIT_MS = 5000;
 
   interface Props {
     node: RailNode;
@@ -137,6 +145,14 @@
     }
     return place.folder && place.folder !== title ? place.folder : null;
   });
+  // A live terminal the daemon will describe: until its listing names where it works, the row keeps the line that
+  // place will fill, so the row is two lines from its first paint instead of growing when the place lands — every
+  // shell row growing on its own, a moment apart, was the rail's stutter.
+  let placeGrace = $state(true);
+  $effect(() => {
+    const t = setTimeout(() => { placeGrace = false; }, PLACE_WAIT_MS);
+    return () => clearTimeout(t);
+  });
   const whoLine = $derived(
     !who ? ''
       : daemonNamed ? [who.lead, who.branch, who.task !== daemonNamed ? who.task : null].filter(Boolean).join(' · ')
@@ -201,8 +217,23 @@
     || node.status === 'disconnected' || node.status === 'unverified');
   const where = $derived(notRunning && process ? processCwdDisplay(process, chat) : null);
 
+  const awaitsPlace = $derived.by(() => {
+    if (!placeGrace || notRunning || whoLine) return false;
+    // Only where a place is still on its way: a PTY the daemon lists (an inline terminal, a terminal tile) while a
+    // host's listing is still to come; a PowerShell tab until its session connects, whose reply carries the shell's
+    // place (terminal-places noteShell). Nothing for a terminal started after either: no place is coming then.
+    if (node.kind === 'terminal') { if (!node.pty || !processActivity.placesPending()) return false; }
+    else if (node.kind === 'process') {
+      if (node.tile) { if (!processActivity.placesPending()) return false; }
+      else if (processType !== 'powershell' || !process || process.sessionId) return false;
+    } else return false;
+    return !!node.activityId && processActivity.placeOf(node.activityId) === undefined;
+  });
+
+
   const phrases = $derived.by<MetaPhrase[]>(() => {
     const out: MetaPhrase[] = [];
+    if (awaitsPlace) out.push({ key: 'place', text: '', skeleton: true });
     // Where it works first (project · branch, or its folder), then its state: the row's own line says what it is about,
     // and its host only when that is another computer than its desktop's (rail-nodes).
     if (who && whoLine && !failure.length) out.push({ key: 'who', text: whoLine, title: whoLine, elide: true });
@@ -225,7 +256,7 @@
   // A quiet row with nothing to add is one line; a host tag or a failure earns the second.
   // An ended row always says so: "ended" is the whole difference from a quiet one.
   const isEnded = $derived(node.status === 'exited' || node.status === 'lost');
-  const twoLines = $derived(isEnded || orb !== null || failure.length > 0 || !!node.hostLabel || !!crumb || !!whoLine || !!placeName || !!placeLine);
+  const twoLines = $derived(isEnded || orb !== null || failure.length > 0 || !!node.hostLabel || !!crumb || !!whoLine || !!placeName || !!placeLine || awaitsPlace);
 </script>
 
 <!-- svelte-ignore a11y_click_events_have_key_events (the tree owns the keys) -->
@@ -280,7 +311,10 @@
       <span class="glyph"><RailIcon name={glyph} /></span>
     {/if}
   </span>
-  <span class="tx">
+  <!-- The text column settles to its new height once, after the details landing together have landed
+       (settle-height.ts), instead of stepping the rows below it once per detail. -->
+  <span class="tx" use:settleHeight>
+    <span class="txi">
     <span class="l1">
       {#if renaming}
         <!-- The one focusable descendant, and only while editing: the tree's keys stand aside for
@@ -307,6 +341,7 @@
     {#if twoLines}
       <MetaLine phrases={orb === null && !isEnded ? phrases.filter((p) => p.key !== 'state') : phrases} lead={node.hostLabel ? hostLead : undefined} />
     {/if}
+    </span>
   </span>
   {#if actions && !renaming}
     <span class="row-actions">{@render actions()}</span>
@@ -398,8 +433,10 @@
     outline: none;
   }
 
-  .node.two {
-    min-height: 40px;
+  /* A two-line row's height is its text column's (below), so a row that gains its second line late grows inside
+     the settling box rather than past it. */
+  .node.two .txi {
+    min-height: 32px;
   }
 
   .node:hover {
@@ -463,6 +500,11 @@
 
   .tx {
     flex: 1;
+    min-width: 0;
+    display: block;
+  }
+
+  .txi {
     min-width: 0;
     display: flex;
     flex-direction: column;

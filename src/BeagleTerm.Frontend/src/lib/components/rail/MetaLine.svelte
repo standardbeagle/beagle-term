@@ -12,6 +12,11 @@
      * first phrase on its line). State words, ages and host tags never set this: they are never cut.
      */
     elide?: boolean;
+    /**
+     * A slot whose text has not arrived yet (a row's place, before the daemon's listing names it): drawn as a
+     * fixed-size bar so the line is already there and the text fills it instead of adding a line.
+     */
+    skeleton?: boolean;
   }
 </script>
 
@@ -41,12 +46,16 @@
     <span class="sgw">
       {#if lead}<span class="sg keep">{@render lead()}</span>{/if}
       {#each phrases as p, i (p.key)}
-        <span
-          class="sg {p.tone ?? ''}"
-          class:d={i > 0 || !!lead}
-          class:elide={p.elide}
-          title={p.title}
-        >{p.text}</span>
+        {#if p.skeleton}
+          <span class="sg skel" class:d={i > 0 || !!lead} aria-hidden="true" data-testid="meta-skeleton"><span class="bar"></span></span>
+        {:else}
+          <span
+            class="sg {p.tone ?? ''}"
+            class:d={i > 0 || !!lead}
+            class:elide={p.elide}
+            title={p.title}
+          >{p.text}</span>
+        {/if}
       {/each}
     </span>
   </span>
@@ -97,6 +106,32 @@
     width: 12px;
     text-align: center;
     color: var(--text-subtle);
+  }
+
+  /* A slot still loading: one line's height, a quiet bar where its words will be. */
+  .sg.skel {
+    display: inline-flex;
+    align-items: center;
+    height: 1.5em;
+  }
+
+  .sg.skel .bar {
+    display: block;
+    width: 7.5em;
+    max-width: 100%;
+    height: 0.7em;
+    border-radius: 3px;
+    background: color-mix(in srgb, var(--text-subtle) 22%, transparent);
+    animation: meta-skel-pulse 1.2s ease-in-out infinite alternate;
+  }
+
+  @keyframes meta-skel-pulse {
+    from { opacity: 0.55; }
+    to { opacity: 1; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .sg.skel .bar { animation: none; }
   }
 
   .sg.needs { color: var(--tx-needs); font-weight: 600; }

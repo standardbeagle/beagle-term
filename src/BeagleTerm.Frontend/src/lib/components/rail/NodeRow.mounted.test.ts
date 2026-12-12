@@ -10,10 +10,10 @@ vi.mock('svelte', async () => {
   return vi.importActual<typeof import('svelte')>(resolve(dirname(packagePath), pkg.module));
 });
 
-const h = vi.hoisted(() => ({ activity: new Map<string, Record<string, unknown>>(), places: new Map<string, unknown>() }));
+const h = vi.hoisted(() => ({ activity: new Map<string, Record<string, unknown>>(), places: new Map<string, unknown>(), pending: true }));
 
 vi.mock('$lib/stores/process-activity.svelte', () => ({
-  processActivity: { get: (id: string) => h.activity.get(id), notification: () => undefined, telemetryCell: () => undefined, nameOf: () => undefined, placeOf: (id: string) => h.places?.get(id) }
+  processActivity: { get: (id: string) => h.activity.get(id), notification: () => undefined, telemetryCell: () => undefined, nameOf: () => undefined, placeOf: (id: string) => h.places?.get(id), placesPending: () => h.pending }
 }));
 vi.mock('$lib/stores/interruptions.svelte', () => ({ interruptions: { forOwner: () => undefined, setLostSessionSettler: () => {} } }));
 
@@ -66,7 +66,7 @@ const tip = () => document.querySelector('[data-testid="dock-hover"]') as HTMLEl
 const enter = (el: Element) => el.dispatchEvent(new PointerEvent('pointerenter', { pointerType: 'mouse' }));
 const leave = (el: Element) => el.dispatchEvent(new PointerEvent('pointerleave', { pointerType: 'mouse' }));
 
-beforeEach(() => { h.activity.clear(); h.places.clear(); });
+beforeEach(() => { h.activity.clear(); h.places.clear(); h.pending = true; });
 
 afterEach(() => {
   vi.useRealTimers();
@@ -151,6 +151,66 @@ describe('NodeRow identity', () => {
     render({ process: shell, node: n });
     await settle();
     expect(row().textContent).toContain('acme-web · main');
+  });
+
+  it('keeps the line its place will fill from the first paint, so the place landing adds no line', async () => {
+    const shell = { ...claude, name: 'build-watch', command: 'npm', startRepo: undefined, startCwd: undefined };
+    const n = { ...node, title: 'build-watch', detail: 'npm' } as Record<string, unknown>;
+    render({ process: shell, node: n });
+    await settle();
+    // Not named yet: two lines already, the place a skeleton slot.
+    expect(row().classList.contains('two')).toBe(true);
+    expect(row().querySelector('[data-testid="meta-skeleton"]')).not.toBeNull();
+    unmount(mounted!);
+    host!.remove();
+    h.places.set(String(n.activityId), { project: { key: 'k', name: 'acme-web', branch: 'main' }, folder: null });
+    render({ process: shell, node: n });
+    await settle();
+    // Named: the same two lines, the slot filled.
+    expect(row().classList.contains('two')).toBe(true);
+    expect(row().querySelector('[data-testid="meta-skeleton"]')).toBeNull();
+    expect(row().textContent).toContain('acme-web · main');
+  });
+
+  it('gives the line back when no place comes, and never reserves one for a terminal that is not running', async () => {
+    vi.useFakeTimers();
+    const shell = { ...claude, name: 'build-watch', command: 'npm', startRepo: undefined, startCwd: undefined };
+    const n = { ...node, title: 'build-watch', detail: 'npm' } as Record<string, unknown>;
+    render({ process: shell, node: n });
+    await settle();
+    expect(row().querySelector('[data-testid="meta-skeleton"]')).not.toBeNull();
+    vi.advanceTimersByTime(5000);
+    await settle();
+    expect(row().querySelector('[data-testid="meta-skeleton"]')).toBeNull();
+    unmount(mounted!);
+    host!.remove();
+    vi.useRealTimers();
+    render({ process: shell, node: { ...n, status: 'exited' } });
+    await settle();
+    expect(row().querySelector('[data-testid="meta-skeleton"]')).toBeNull();
+  });
+
+  it('a PowerShell tab keeps the line until its session connects, whose reply carries the shell\'s place', async () => {
+    const shell = { ...claude, name: 'PowerShell', type: 'powershell', command: undefined, startRepo: undefined, startCwd: undefined };
+    const n = { ...node, title: 'PowerShell', detail: 'pwsh', tile: false };
+    render({ process: shell, processType: 'powershell', node: n });
+    await settle();
+    expect(row().querySelector('[data-testid="meta-skeleton"]')).not.toBeNull();
+    unmount(mounted!);
+    host!.remove();
+    // Connected: whatever the reply said is all that is coming; nothing is held for it.
+    render({ process: { ...shell, sessionId: 's1' }, processType: 'powershell', node: n });
+    await settle();
+    expect(row().querySelector('[data-testid="meta-skeleton"]')).toBeNull();
+  });
+
+
+  it('reserves nothing for a terminal started after the listings answered (no place is coming at load)', async () => {
+    h.pending = false;
+    const shell = { ...claude, name: 'build-watch', command: 'npm', startRepo: undefined, startCwd: undefined };
+    render({ process: shell, node: { ...node, title: 'build-watch', detail: 'npm' } });
+    await settle();
+    expect(row().querySelector('[data-testid="meta-skeleton"]')).toBeNull();
   });
 
   it('shows the dock details card on a rest, and closes it for a press or a menu', async () => {
