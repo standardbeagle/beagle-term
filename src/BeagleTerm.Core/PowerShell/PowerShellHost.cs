@@ -14,6 +14,8 @@ namespace BeagleTerm.PowerShell;
 public sealed class PowerShellHost : IDisposable
 {
     private readonly Runspace _runspace;
+    // The host the local runspace runs under; its UI's prompts are answered per command (ExecuteAsync's prompts).
+    private readonly Prompts.BeagleHost _beagleHost = new();
     // The session's secrets inside the shell (SPEC §5.4); null without a ps-bash that has ShellSecrets.
     private SessionSecrets? _secrets;
     private readonly PowerShellExecutionEngine _executionEngine;
@@ -189,7 +191,9 @@ public sealed class PowerShellHost : IDisposable
 
         try
         {
-            _runspace = RunspaceFactory.CreateRunspace(iss);
+            // A host with a user interface, so commands that ask (Read-Host, Get-Credential, -Confirm) are
+            // answered by whoever ran them instead of failing outright (BeagleHost).
+            _runspace = RunspaceFactory.CreateRunspace(_beagleHost, iss);
             _runspace.Open();
         }
         catch
@@ -320,6 +324,12 @@ public sealed class PowerShellHost : IDisposable
         var shellSecretsType = InstallHostTerminalLookup();
         InstallSessionSecrets(shellSecretsType, sessionEnvironment is not null);
 
+        // Last, so it answers only a name every other lookup left unresolved: a Windows script's curl.exe on a
+        // Linux or macOS host runs curl (NativeExeAliases).
+        NativeExeAliases.Install(_runspace, sessionEnvironment is not null
+            ? sessionEnvironment.ResolveExecutable
+            : NativeExeAliases.FindOnProcessPath);
+
         StageLogger?.Invoke(
             $"PowerShellHost '{Name}' constructed in {sw.ElapsedMilliseconds}ms " +
             $"(iss={issMs} psbashExtract={extractMs} " +
@@ -412,13 +422,21 @@ public sealed class PowerShellHost : IDisposable
         Action<ObjectData> onObject,
         Action<string> onError,
         CancellationToken cancellationToken = default,
-        Action<Xray.XrayReport>? onXray = null)
+        Action<Xray.XrayReport>? onXray = null,
+        Prompts.IConsolePromptHandler? prompts = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         // What the host holds now: a lease that arrived, rotated or expired since the last command.
         _secrets?.Sync();
-        return _executionEngine.ExecuteAsync(command, onOutput, onObject, onError, cancellationToken, onXray: onXray);
+        // Prompts belong to the command's own turn: installed with the turn's token, so a cancel ends an open prompt,
+        // and removed when it ends, so a later pipeline (a completion, a read) can never be answered by this caller.
+        // A remote runspace's prompts go to ITS host on the other machine, not to this one.
+        return _executionEngine.ExecuteAsync(command, onOutput, onObject, onError, cancellationToken, onXray: onXray,
+            beginTurn: _remoteRunspace ? null : token => _beagleHost.Prompts.Begin(prompts, token));
     }
+
+    /// <summary>This runspace's host user interface: what answers a running command's prompts.</summary>
+    public Prompts.BeagleHostUserInterface PromptUI => _beagleHost.Prompts;
 
     /// <summary>
     /// The live objects behind recent result rows, by row id: what a grid selection becomes as <c>$sel</c>, and

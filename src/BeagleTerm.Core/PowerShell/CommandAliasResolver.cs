@@ -378,6 +378,8 @@ public static class CommandAliasResolver
                 && found[0].BaseObject is System.Management.Automation.CommandInfo info
                 && ExpandCommand(info, userArgs, runspace) is { } expanded)
                 return BashWordExpansion.ExpandLine(expanded, ctx);
+            if (ExeAliasLine(token, userArgs, runspace) is { } exeAlias)
+                return BashWordExpansion.ExpandLine(exeAlias, ctx);
         }
         return BashWordExpansion.ExpandLine(trimmed, ctx);
     }
@@ -418,8 +420,9 @@ public static class CommandAliasResolver
             return new PtyRoutingDecision(false, null);
 
         var found = FindCommand(token, runspace);
-        // Not found by Get-Command — route to PTY: the shell has its own PATH. Nothing to expand.
-        if (found.Count == 0) return new PtyRoutingDecision(true, null);
+        // Not found by Get-Command — route to PTY: the shell has its own PATH. Nothing to expand, unless it is a
+        // Windows script's `curl.exe` on a host whose curl has no .exe (NativeExeAliases): the terminal runs curl.
+        if (found.Count == 0) return new PtyRoutingDecision(true, ExeAliasLine(token, userArgs, runspace));
         if (found[0].BaseObject is not System.Management.Automation.CommandInfo info)
             return new PtyRoutingDecision(false, null);
 
@@ -682,6 +685,25 @@ public static class CommandAliasResolver
             ? result[0].BaseObject as System.Management.Automation.CommandInfo
             : null;
     }
+
+    /// <summary>
+    /// <paramref name="token"/>'s line as the program it stands for, when it is a <c>&lt;name&gt;.exe</c> this
+    /// (non-Windows) host has no file for and the bare name is a native program here (<see cref="NativeExeAliases"/>):
+    /// <c>curl.exe -o NUL …</c> → <c>curl -o /dev/null …</c>. Null when it is not one: the line is unchanged.
+    /// </summary>
+    private static string? ExeAliasLine(string token, string userArgs,
+        System.Management.Automation.Runspaces.Runspace runspace)
+    {
+        if (NativeExeAliases.BareNameFor(token, OperatingSystem.IsWindows()) is not { } bare) return null;
+        var found = FindCommand(bare, runspace);
+        if (found.Count == 0 || found[0].BaseObject is not System.Management.Automation.ApplicationInfo) return null;
+        var args = bare == "curl" ? CurlNulOutput.Replace(userArgs, "/dev/null") : userArgs;
+        return args.Length > 0 ? bare + " " + args : bare;
+    }
+
+    /// <summary>An exact <c>NUL</c> argument after curl's <c>-o</c> / <c>--output</c>: see <see cref="NativeExeAliases.MapArguments"/>.</summary>
+    private static readonly System.Text.RegularExpressions.Regex CurlNulOutput = new(
+        @"(?<=(?:^|\s)(?:-o|--output)\s+)(?i:NUL)(?=\s|$)", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 
     /// <summary><c>Get-Command -Name <paramref name="name"/></c> on the runspace; empty when not found.</summary>
     private static System.Collections.ObjectModel.Collection<System.Management.Automation.PSObject> FindCommand(

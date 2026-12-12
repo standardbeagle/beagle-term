@@ -31,6 +31,7 @@ import { CONTINUED_NOTE } from '$lib/utils/replace-flow';
 import { tileArgv, tileLabel, type TileCommandSource } from '$lib/utils/desktop-pty-tile';
 import { coalesceText } from './text-coalesce';
 import { xrayEnabled } from './object-preferences.svelte';
+import { consolePrompts, type ConsolePromptOutcome, type ConsolePromptWire } from './console-prompts.svelte';
 import type { SmXrayPayload } from '$lib/types/xray';
 
 interface SmOutputPayload {
@@ -989,6 +990,35 @@ export function createExecutionActions(ctx: DesktopContext) {
     );
   }
 
+  /**
+   * Draws a command's open prompt in its block: the store learns the question, and the block a record naming it — once,
+   * however often the daemon or a reload's list reports it.
+   */
+  function showPrompt(processId: string, wire: ConsolePromptWire,
+      append: (items: TerminalOutput[]) => void = (items) => ctx.appendOutputToExecution(processId, wire.executionId, items)) {
+    const known = consolePrompts.get(wire.promptId);
+    consolePrompts.opened(wire);
+    if (known) return;
+    const exec = ctx.getProcessState(processId)?.executions.find((e) => e.id === wire.executionId);
+    if (!exec || exec.outputs.some((o) => o.type === 'prompt' && o.promptId === wire.promptId)) return;
+    append([{ type: 'prompt', promptId: wire.promptId }]);
+    flushSync();
+  }
+
+  /**
+   * After a reload bound a command still running on `sessionManagerId`, draws the prompts it is still waiting on
+   * (`sm:list-prompts`). Nothing open, or a daemon that predates prompts: nothing drawn.
+   */
+  async function restorePrompts(sessionManagerId: string): Promise<void> {
+    const outcome = await tryRequest<{ prompts?: ConsolePromptWire[] }>('sm:list-prompts', { sessionManagerId },
+      { resultTypes: ['sm:prompts'] });
+    if (!outcome.ok || !Array.isArray(outcome.value.prompts)) return;
+    for (const p of outcome.value.prompts) {
+      const processId = ctx.getExecutionProcess(p.executionId);
+      if (processId) showPrompt(processId, { ...p, sessionId: p.sessionId ?? sessionManagerId });
+    }
+  }
+
   /** Subscribe to terminal:* message events. Returns unsub functions. */
   function subscribeTerminalEvents(): (() => void)[] {
     const unsubs: (() => void)[] = [];
@@ -1366,6 +1396,34 @@ export function createExecutionActions(ctx: DesktopContext) {
     );
 
     /**
+     * `sm:prompt-opened` — the running command asked the user something (Read-Host, Get-Credential, -Confirm). The
+     * question goes into the store, and the block gets a record naming it, in order with the command's other output,
+     * where it is answered inline. Held like any frame that beats its exec:started.
+     */
+    unsubs.push(
+      on<{ sessionId: string; executionId: string; prompt: ConsolePromptWire }>('sm:prompt-opened', function onPromptOpened(payload) {
+        if (!payload?.executionId || !payload.prompt?.promptId) return;
+        if (stops.isDismissed(payload.executionId)) return;
+        const processId = ctx.getExecutionProcess(payload.executionId);
+        if (!processId) return void earlyEvents.hold(payload.executionId, () => onPromptOpened(payload));
+        // Behind the output the command wrote before it asked (Write-Host "…"; Read-Host): buffered, then flushed now,
+        // so the question is on screen at once and in its place.
+        showPrompt(processId, { ...payload.prompt, sessionId: payload.prompt.sessionId ?? payload.sessionId }, (items) => {
+          bufferOutput(processId, payload.executionId, items);
+          flushExecution(payload.executionId);
+        });
+      })
+    );
+
+    /** `sm:prompt-closed` — answered (here or elsewhere), cancelled, timed out, or the command stopped. */
+    unsubs.push(
+      on<{ promptId: string; outcome: ConsolePromptOutcome; display?: string }>('sm:prompt-closed', (payload) => {
+        if (!payload?.promptId) return;
+        consolePrompts.closed(payload.promptId, payload.outcome, payload.display);
+      })
+    );
+
+    /**
      * `sm:exec:complete` — a command the backend settled without running it in the session: `cls`
      * (`terminal:clear` first, then this for the cls block). Nothing listened, so the cls id stayed
      * pending and mapped. Settles whatever is left of it: the block (if a clear did not take it),
@@ -1542,6 +1600,7 @@ export function createExecutionActions(ctx: DesktopContext) {
      * binding a command still running across the reload. Replays the frames held for it.
      */
     releaseEarlyEvents: (executionId: string) => earlyEvents.release(executionId),
+    restorePrompts,
     /** Ends the live inline PTY a block holds (kill + forget its record) — see removeExecutions. */
     endInlinePty,
     /** A re-initialize: nothing this module holds per execution survives it. */

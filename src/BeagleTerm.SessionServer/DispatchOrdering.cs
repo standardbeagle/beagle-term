@@ -216,6 +216,9 @@ internal static class DispatchOrdering
         Add(Unordered, "ps.resolveEditor", "ps.getHistory");
         // Asks a remote host which disconnected PowerShell sessions it holds: no manager, no stream.
         Add(Unordered, "sm.remoteSessions");
+        // A console prompt's answer, and the list of open ones: the command that asked holds its manager's chain while
+        // it waits, so an answer queued on that chain would wait for itself (ConsolePromptBroker).
+        Add(Unordered, SmRpcHandler.PromptAnswerMethod, SmRpcHandler.PromptsMethod);
 
         // PTY processes (ProcessRpcHandler).
         Add(SpawnInto, "process.spawn", "process.list", "process.createReadonly");
