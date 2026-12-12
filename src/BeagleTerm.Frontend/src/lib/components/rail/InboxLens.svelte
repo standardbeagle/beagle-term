@@ -17,6 +17,8 @@
       case 'retry': return 'Retry';
       case 'restart': return 'Open';
       case 'open-notices': return 'Read';
+      case 'take-over': return 'Take over here';
+      case 'dismiss': return 'Dismiss';
     }
   }
 
@@ -330,9 +332,27 @@
                 {/if}
               </span>
             </div>
-            {#if entry.status || entry.act}
+            {#if entry.status || entry.act || entry.dismiss}
               <div class="foot">
                 {#if entry.status}<span class="status">{entry.status}{left !== null ? ` · ${left}s` : ''}</span>{/if}
+                {#if entry.dismiss}
+                  <button
+                    type="button"
+                    class="act quiet"
+                    tabindex={entry.key === stop ? 0 : -1}
+                    onclick={() => run(entry.dismiss ?? null, true)}
+                    data-testid="inbox-dismiss"
+                  >{actLabel(entry.dismiss)}</button>
+                {/if}
+                {#if entry.act && entry.open && entry.act.act !== entry.open.act}
+                  <button
+                    type="button"
+                    class="act quiet"
+                    tabindex={entry.key === stop ? 0 : -1}
+                    onclick={() => run(entry.open)}
+                    data-testid="inbox-open"
+                  >{actLabel(entry.open)}</button>
+                {/if}
                 {#if entry.act}
                   <button
                     type="button"
@@ -589,6 +609,16 @@
   .act:focus-visible {
     outline: 2px solid var(--focus-ring);
     outline-offset: 1px;
+  }
+
+  /* A card with several buttons keeps them together at the right: only the first is pushed. */
+  .act ~ .act {
+    margin-left: 0;
+  }
+
+  .act.quiet {
+    background: transparent;
+    color: var(--text-secondary);
   }
 
   .act.small {

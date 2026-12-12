@@ -1464,6 +1464,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
 
         // Best effort: a process mid-exit cannot go to Detached, and does not need to.
         ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Detached);
+        NudgeHolderChanged();
         return true;
     }
 
@@ -1477,7 +1478,18 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             return false;
 
         _pump.Release();
+        NudgeHolderChanged();
         return true;
+    }
+
+    /// <summary>
+    /// The holder changed: every window hears it on the next activity tick (<see cref="ProcessHolding"/>), soon rather
+    /// than at the next second, so a "held in another window" card in another window goes as the hold does.
+    /// </summary>
+    private void NudgeHolderChanged()
+    {
+        try { ActivityNudge?.Invoke(); }
+        catch (Exception ex) { ServerLog.Log($"Process {Model.Id} activity nudge failed: {ex.GetType().Name}"); }
     }
 
     /// <summary>
@@ -1568,6 +1580,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             catch { /* Process may have exited between state check and resize */ }
         }
 
+        NudgeHolderChanged();
         return true;
     }
 
