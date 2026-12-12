@@ -153,6 +153,43 @@ describe('NodeRow identity', () => {
     expect(row().textContent).toContain('acme-web · main');
   });
 
+  it('keeps the line its place will fill from the first paint, so the place landing adds no line', async () => {
+    const shell = { ...claude, name: 'build-watch', command: 'npm', startRepo: undefined, startCwd: undefined };
+    const n = { ...node, title: 'build-watch', detail: 'npm' } as Record<string, unknown>;
+    render({ process: shell, node: n });
+    await settle();
+    // Not named yet: two lines already, the place a skeleton slot.
+    expect(row().classList.contains('two')).toBe(true);
+    expect(row().querySelector('[data-testid="meta-skeleton"]')).not.toBeNull();
+    unmount(mounted!);
+    host!.remove();
+    h.places.set(String(n.activityId), { project: { key: 'k', name: 'acme-web', branch: 'main' }, folder: null });
+    render({ process: shell, node: n });
+    await settle();
+    // Named: the same two lines, the slot filled.
+    expect(row().classList.contains('two')).toBe(true);
+    expect(row().querySelector('[data-testid="meta-skeleton"]')).toBeNull();
+    expect(row().textContent).toContain('acme-web · main');
+  });
+
+  it('gives the line back when no place comes, and never reserves one for a terminal that is not running', async () => {
+    vi.useFakeTimers();
+    const shell = { ...claude, name: 'build-watch', command: 'npm', startRepo: undefined, startCwd: undefined };
+    const n = { ...node, title: 'build-watch', detail: 'npm' } as Record<string, unknown>;
+    render({ process: shell, node: n });
+    await settle();
+    expect(row().querySelector('[data-testid="meta-skeleton"]')).not.toBeNull();
+    vi.advanceTimersByTime(5000);
+    await settle();
+    expect(row().querySelector('[data-testid="meta-skeleton"]')).toBeNull();
+    unmount(mounted!);
+    host!.remove();
+    vi.useRealTimers();
+    render({ process: shell, node: { ...n, status: 'exited' } });
+    await settle();
+    expect(row().querySelector('[data-testid="meta-skeleton"]')).toBeNull();
+  });
+
   it('shows the dock details card on a rest, and closes it for a press or a menu', async () => {
     vi.useFakeTimers();
     h.activity.set('d2', { state: 'needs-input', agent: 'claude', evidence: 'Allow edit?' });

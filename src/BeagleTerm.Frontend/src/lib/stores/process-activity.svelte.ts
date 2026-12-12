@@ -240,16 +240,20 @@ function createProcessActivityStore() {
 
   const places = new SvelteMap<string, TerminalPlace>();
 
-  /** A listing says project, branch and folder; a push says the project alone, and keeps a branch it did not mention. */
-  function notePlace(id: string, payload: ActivityPayload) {
-    const listing = 'folder' in payload;
+  /**
+   * A listing says project, branch and folder; a push says the project alone, and keeps a branch it did not mention.
+   * A listing row settles the place even when it names none (the wire omits nulls, so "in no project, no folder" is
+   * a row with neither key): a row waiting for its place must learn there is none, not wait on.
+   */
+  function notePlace(id: string, payload: ActivityPayload, listed = false) {
+    const listing = listed || 'folder' in payload;
     const raw = payload.project;
     const name = typeof raw?.name === 'string' ? raw.name.trim() : '';
     const was = places.get(id);
     if (!name && !listing) return;   // a push with no project says nothing new about where it is
     const key = typeof raw?.key === 'string' ? raw.key : '';
     const branch = raw && 'branch' in raw ? (typeof raw.branch === 'string' && raw.branch ? raw.branch : null)
-      : was?.project && was.project.key === key ? was.project.branch : null;
+      : !listing && was?.project && was.project.key === key ? was.project.branch : null;
     const folder = typeof payload.folder === 'string' && payload.folder ? payload.folder : listing ? null : was?.folder ?? null;
     const next: TerminalPlace = { project: name ? { key, name, branch } : null, folder: name ? null : folder };
     if (was && was.project?.key === next.project?.key && was.project?.name === next.project?.name
@@ -257,8 +261,8 @@ function createProcessActivityStore() {
     places.set(id, next);
   }
 
-  function noteName(id: string, payload: ActivityPayload) {
-    notePlace(id, payload);
+  function noteName(id: string, payload: ActivityPayload, listed = false) {
+    notePlace(id, payload, listed);
     const name = typeof payload.name === 'string' ? payload.name.trim() : '';
     // An older daemon sends its spawn name as `name` with no source: that is not a resolved name.
     if (!name || typeof payload.nameSource !== 'string' || !payload.nameSource) return;
@@ -332,7 +336,7 @@ function createProcessActivityStore() {
         const id = row?.processId;
         // The name is always the listing's to give: a known terminal's push may have come from a daemon that
         // named it before the user renamed it from another client.
-        if (id && (touched.get(id) ?? 0) <= asked) noteName(id, row);
+        if (id && (touched.get(id) ?? 0) <= asked) noteName(id, row, true);
         if (!id || id in byProcess || (touched.get(id) ?? 0) > asked) continue;
         apply(row);
       }
