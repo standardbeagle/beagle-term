@@ -35,6 +35,23 @@ describe('processActivity', () => {
     expect(processActivity.get('p1')?.phase).toBeUndefined();
   });
 
+  it('keeps where a plain shell works, though its activity is forgotten, and a push keeps the listed branch', () => {
+    // A plain shell: the daemon cannot classify it, so its activity is forgotten — its place is not.
+    processActivity.apply({ processId: 'p1', state: 'unknown', name: 'pwsh', nameSource: 'command',
+      project: { key: 'k', name: 'acme-web', branch: 'main' }, folder: null });
+    expect(processActivity.get('p1')).toBeUndefined();
+    expect(processActivity.placeOf('p1')).toEqual({ project: { key: 'k', name: 'acme-web', branch: 'main' }, folder: null });
+    // A push names the project without a branch: the branch it was listed on stays.
+    processActivity.apply({ processId: 'p1', state: 'working', name: 'pwsh', nameSource: 'command', project: { key: 'k', name: 'acme-web' } });
+    expect(processActivity.placeOf('p1')?.project?.branch).toBe('main');
+    // It moved to another repository: the push says so.
+    processActivity.apply({ processId: 'p1', state: 'working', name: 'pwsh', nameSource: 'command', project: { key: 'k2', name: 'acme-api' } });
+    expect(processActivity.placeOf('p1')?.project).toEqual({ key: 'k2', name: 'acme-api', branch: null });
+    // A folder that is no project.
+    processActivity.apply({ processId: 'p2', state: 'idle', name: 'bash', nameSource: 'command', project: null, folder: 'scratch/notes' });
+    expect(processActivity.placeOf('p2')).toEqual({ project: null, folder: 'scratch/notes' });
+  });
+
   it('treats a state it does not know as no information, not as idle', () => {
     processActivity.apply({ processId: 'p1', state: 'needs-input' });
     processActivity.apply({ processId: 'p1', state: 'unknown' });
