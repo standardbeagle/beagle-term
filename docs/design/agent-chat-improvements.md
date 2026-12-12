@@ -1,510 +1,564 @@
-# Agent chats: input during a turn, surviving upgrades, and saying where they work
+# Agent chats: input mid-turn, surviving upgrades, showing the project, and matching the terminal
 
-Status: plan, not implemented. It is the synthesis of a five-member council, run on 2026-12-12 against
-`origin/main` b8c43236. The members were opus, astra, neon, fable and glm. Implementation starts from
-the phased plan in §6.
+Status: plan, not implemented. A five-member council (opus, astra, neon, fable, glm) wrote it on
+2026-12-12, working from `origin/main` b8c43236. It was revised the same day when the user changed
+direction (§0), and the revision went through a second scored critique round (§10). Implementation starts
+from the phased plan in §7.
 
-## 1. Scope and the two pain points
+## 0. Direction
 
-The user's request: "run a council on improving the needed features of /acp /pilot etc, I can't update
-in the middle of work and there isn't project/folder/git state etc".
+**Two commands only.** In the user's words: "/claude and /acp are the only adapters we support", and
+"remove the shortcuts other then /claude and /acp". There is no `/pilot`, `/copilot` or `/agy`.
 
-This plan covers every agent chat surface:
+**The Copilot SDK is being removed** in a separate PR (`refactor/cull-copilot-sdk`). Every other agent
+runs inside `/acp` through its own ACP mode:
+- **Copilot CLI** speaks ACP natively.
+- **Antigravity (`agy`)** has an official Google ACP agent. T3 Code runs it (pingdotgg/t3code PR #9348;
+  t3.codes/docs/providers-antigravity). Google staff are reported to have confirmed on X that this use is
+  allowed; add the link before this plan is merged.
+- **opencode**, which the user also runs, uses `opencode acp`. It is already the default agent in
+  `AcpAgentRegistry` (`AcpAgentRegistry.cs:28-29`).
+- **Gemini CLI** is end-of-life ("agy has replaced it"). It is not a target.
 
-| Surface | Path through the code | Agent process |
+**The north star is PTY parity:** "as fully featured as running the pty versions of everything". A "PTY
+version" is the same CLI (`claude`, `copilot`, `agy`, `opencode`) running in a BeagleTerm terminal, which
+is how the user works today.
+
+**Priorities:**
+- **P0** is the user's two pain points: updating in the middle of work, and project/git state. It also
+  includes choosing the agent inside `/acp`, because it replaces three commands.
+- **P1** is the largest parity gaps.
+- **P2** covers depth and spikes.
+
+## 1. Scope
+
+| Adapter | Path through the code | Agent process |
 |---|---|---|
-| `/acp <cmd>` | `AcpChat.svelte` → `AcpMessageHandler` (GUI) → `AcpRpcHandler` → `Core/Acp/AcpService.cs` | a plain child `Process` of the daemon (`AcpConnection.cs:103-124`) |
-| `/pilot` | `CopilotChat.svelte` → `AiChatMessageHandler` → `CopilotRpcHandler` (Copilot SDK 0.1.32) | the SDK's own CLI child; the daemon has no pid (`CopilotRpcHandler.cs:1196`) |
-| `/claude` | `ClaudeChat.svelte` → `process.spawn {usePty:false}` (`claude-pty.ts:35-41`) | a pipes `ManagedProcess` |
+| `/acp [agent] [args]` | `AcpChat.svelte` → `AcpMessageHandler` (GUI) → `AcpRpcHandler` → `Core/Acp/AcpService.cs` | a bare child `Process` of the daemon (`AcpConnection.cs:103-123`) |
+| `/claude [prompt]` | `ClaudeChat.svelte` → `process.spawn {usePty:false}`, running `claude --input-format stream-json --output-format stream-json --verbose --permission-prompt-tool stdio --print` (`claude-pty.ts:35-41`) | a pipes `ManagedProcess` |
 | shared shell | `AiChat.svelte` + `AiChatSession` (`stores/ai-chat.svelte.ts`), `agent-chat-lifecycle.ts` | — |
 
-There is no `/copilot` command; "copilot" is only the internal kind (`docs/features/ai-integration.md:24`).
-The comparison point is the agent the user mostly runs: `claude` / `agy` as CLIs in a PTY terminal.
+## 2. The pain points, as the code shows them
 
-### 1.1 "I can't update in the middle of work": the code supports both readings
+### 2.1 "I can't update in the middle of work"
 
-Every council member reached the same verdict. Both readings are real defects in the code. (b) is the
-literal meaning, given the user's standing rule that an upgrade which cuts nothing off is silent. (a) is
-the one the user would hit every day. The plan fixes both in phase 1, so the user's answer to decision
-D1 changes only the order inside that phase.
+The user confirmed this means both mid-turn input and upgrading, with upgrades first (D1).
 
-**(a) No input while the agent works.**
-- `AiChat.svelte:387` returns early from `sendMessage` while `session.isProcessing`.
-- The textarea is `disabled` (`:564-566`), and the placeholder reads "Waiting for response..." (`:568-572`).
-- The only exception is `CopilotChat.svelte:860,879`, which enables input while Copilot's `ask_user` waits
-  for an answer.
-- There is no queue, no "send now" and no steer. Changing course means Stop, wait for it, then resend.
-- The block is mostly in the GUI. The daemon's position differs by surface:
-  - **ACP refuses.** `AcpService.StartTurn` throws "The agent is still answering the previous prompt"
-    (`AcpService.cs:454-470`).
-  - **Copilot accepts.** `HandleSend` has no busy check and calls `SendAsync`, which queues inside the SDK
-    (`CopilotRpcHandler.cs:557-622`).
-  - **`/claude` accepts.** `ManagedProcess.WriteTurnStart` is "Never refused" (`ManagedProcess.cs:732`).
-    An overlapping start marks the turn count uncertain (`AgentTurnState.cs:118-122`).
-- Claude Code, Copilot CLI, Cursor, Zed and Warp all accept a message typed mid-turn (§8).
+**(a) You cannot type while the agent works.**
+- The GUI blocks it. `AiChat.svelte:387` returns early while `session.isProcessing`, and the textarea is
+  `disabled` (`:564-566`).
+- The ACP daemon path refuses a second prompt (`AcpService.cs:454-470`).
+- The `/claude` daemon path accepts it (`ManagedProcess.cs:732`). An overlapping start marks the turn
+  count uncertain (`AgentTurnState.cs:118-122`).
+- In a terminal, every one of these CLIs takes input at any time.
 
 **(b) An upgrade either asks or cuts the chat off.**
-- A live upgrade moves PTY terminals, so it moves claude/agy in a terminal (`docs/design/live-upgrade.md`).
-- It never moves an ACP or Copilot chat. They are recorded in the shutdown ledger and recovered from
-  transcripts (`SessionServer.LiveUpgrade.cs:516-518`; `live-upgrade.md` §4).
-- `/claude` moves only when the PTY host runs it. The host defaults to `IsWindows()`
-  (`PtyHost/PtyHostRouting.cs:39-45`), so every WSL/SSH `/claude` is cut and restarts with `--resume`.
-- **Any live chat, even an idle one, turns the silent upgrade into a question.** The rule:
-  `LiveUpgradePolicy.IsNoImpact(... chats) => ... && chats == 0` (`Core/Utilities/LiveUpgradePolicy.cs:43-44`).
-  `AcpRpcHandler.LiveChats` / `CopilotRpcHandler.LiveChats` include idle chats (`AcpRpcHandler.cs:149-167`,
-  `CopilotRpcHandler.cs:1297-1310`). This contradicts the user's standing preference whenever a chat is open.
-- **What the user gets back afterwards:**
-  - A recovered, read-only chat.
-  - Automatic resume only for a chat that was working or waiting when the stop was announced
-    (`ShutdownLedger.cs:340-369`). An idle chat waits for a Resume click, and after a crash every chat does.
-  - The turn in flight and any pending permission request are always lost.
-  - An ACP agent without `loadSession` "resumes" into a silent fresh `session/new`
-    (`AcpService.cs:319-357`), and a failed Copilot resume falls back to a new session the same way
-    (`CopilotRpcHandler.cs:209-231`). The user is not told.
+- A live upgrade moves PTY terminals, so a terminal agent keeps running (`docs/design/live-upgrade.md`).
+- An ACP chat never moves. It is recorded in the ledger and recovered from its transcript
+  (`SessionServer.LiveUpgrade.cs:516-518`).
+- A `/claude` chat moves only when the PTY host runs it. The host defaults to `IsWindows()`
+  (`PtyHost/PtyHostRouting.cs:39-45`).
+- Any live chat, even an idle one, makes the upgrade ask. `LiveUpgradePolicy.IsNoImpact` requires
+  `chats == 0` (`Core/Utilities/LiveUpgradePolicy.cs:43-44`).
+- After a restart:
+  - Idle chats come back read-only.
+  - Auto-resume applies only to working or waiting chats (`ShutdownLedger.cs:340-369`).
+  - The turn in flight and any pending permission are lost.
+  - An ACP agent without `loadSession` silently starts a fresh `session/new` (`AcpService.cs:319-357`).
 
-A GUI reload is already fine for all three. Ownership is not lifetime, so the agent keeps running,
-reattach replays the transcript, and `*.attached` reports `busy` and the pending permissions.
+### 2.2 "There isn't project/folder/git state"
 
-### 1.2 "There isn't project/folder/git state": confirmed, and worse for `/pilot`
+- **Terminals have a place.** Since #240/#243 the daemon computes one for each terminal: `ProcessCwd`,
+  then `PlaceWireOf`, then `process.activity {project, branch, folder}`. The rail, tile, dock and Inbox
+  show it.
+- **Chats show nothing.**
+  - The chat header has no project, branch or folder (`AiChat.svelte:636-644`).
+  - `NodeRow` skips agent rows for the place line (`:131`).
+  - The frontend guesses a chat's project from `agentCwd`/`launchCwd` (`process-identity.ts:54-56`), and a
+    fresh `/acp` chat has neither.
+- **No place has git status.** Nothing computes dirty or ahead/behind for a place, although
+  `GitWorktreeOps.Inspect` already parses all of it (`Capabilities/GitWorktreeOps.cs:91-117`).
+  `isLinkedWorktree` is not on the place wire.
+- **No working-directory choice at start.** Nothing lets the user pick the folder when a chat starts
+  (`overlay-manager.svelte.ts:546-570`).
 
-**Terminals.** Since #240/#243, terminals get a daemon-computed place.
-- The cwd comes from `ProcessCwd.Resolve`: the OSC 7 report, then the foreground program, then the
-  process itself.
-- `ProcessRpcHandler.PlaceWireOf` turns it into `TerminalPlace(ProjectKey, Project, Branch, Folder)`.
-- `ActivityPublisher` pushes that as `process.activity {project{key,name,branch}, folder}`
-  (`ActivityPublisher.cs:270-321`).
-- It is shown on the rail row (`NodeRow.svelte:130-140`), the tile header, the dock card and the Inbox.
+## 3. Principles
 
-**Chats get none of that.**
-- **Header.** It shows icon, title, model and status (`AiChat.svelte:636-644`). The cwd appears only in
-  the Terminal button's tooltip (`:672`).
-- **Rail.** `NodeRow` skips agent rows for the place line (`:131`). The frontend guesses an agent's
-  project from `agentCwd`/`launchCwd` via `project:identify` (`process-identity.ts:54-56`). A fresh
-  `/acp` chat has neither set, so it often has no project at all.
-- **`/pilot` has no working directory.** `copilot:create` carries no cwd (`CopilotChat.svelte:252-256`).
-  `BuildCreateConfig` sets no `WorkingDirectory` (`CopilotRpcHandler.cs:415-429`), nor does
-  `BuildResumeConfig` (`:431-439`), and the client options set only `CliPath` (`:1196`). The cwd reaches
-  the model only as the system-prompt text "Current working directory: {cwd}"
-  (`AiChatMessageHandler.cs:359-379`). The Copilot CLI child therefore runs, and edits files, wherever
-  the daemon runs, and the journal records `cwd: null` (`CopilotRpcHandler.cs:176`).
-  - This is a correctness bug, not a display one.
-  - It is cheap to fix: SDK 0.1.32 has `SessionConfig.WorkingDirectory`,
-    `ResumeSessionConfig.WorkingDirectory` and `CopilotClientOptions.Cwd` (checked in the package's XML
-    docs). Several members assumed an SDK upgrade would be needed; it is not.
-- **No git status anywhere a place is shown.** Nothing computes dirty or ahead/behind for a place; the
-  repo identity is read from files and never runs git (`RepoIdentityResolver.cs`). The numbers already
-  exist elsewhere in the daemon: `GitWorktreeOps.Inspect` computes dirty, untracked, unpushed, ahead and
-  behind (`Capabilities/GitWorktreeOps.cs:91-117`).
-- **No worktree marker.** `isLinkedWorktree` is on `RepoIdentity` but not on the place wire, and a linked
-  worktree folds into its main repo's project (`ProcessRpcHandler.Names.cs:189`).
-- **No choice of folder or worktree at chat start.** No slash command, `PtyRequestEvent` or
-  `beaglectl chat open` carries a cwd (`overlay-manager.svelte.ts:546-570`, `window-command-handlers.ts:448-461`).
-- **Worktree-per-task already exists.** The Tasks feature (`stores/tasks.svelte.ts`) runs "a branch
-  checked out in its own worktree, so two agents never write into the same files". The daemon decides
-  removal safety (`git.worktree.remove` refuses anything unsaved). Its worker is a terminal today.
-
-## 2. Principles the plan holds to
-
-- **The daemon owns every decision.** The queue, its draining, whether an upgrade has impact, a chat's
-  place and its git summary are all daemon state, published to every window. The GUI renders it and
-  sends intents. Several windows and the phone can hold one chat, and only the daemon sees them all.
-- **One shell, one behaviour.** Queueing, place, the upgrade notices and honest-resume labels go into
-  `AiChat.svelte` / `AiChatSession` and one daemon shape, never per provider. A provider declares only
-  what it can or cannot do.
+- **The daemon owns decisions.** That covers the queue, upgrade impact, a chat's place, git summary and
+  environment, and which agent to start. The GUI renders and sends intents.
+- **One shell, one behaviour.** An adapter declares capabilities. It never has its own copy of a shared
+  feature.
+- **Parity means the same agent, the same configuration and the same identity.** The chat sees what the
+  same CLI in a terminal sees. Anything a chat cannot render goes to a terminal (§4.5) and is never faked.
 - **Never claim more than the mechanism proves.**
-  - A queued prompt is not "steering".
-  - A resume that fell back to a fresh session says so.
-  - A turn is sent only after the daemon has seen the previous one end. The GUI's 5 s Stop settle does
-    not count.
-  - A prompt that may already have reached the agent is never replayed silently.
-- **Reuse before building.** Use the place pipeline, `GitWorktreeOps` status, the Tasks worktree flow,
-  the pipes handover and the ledger. Most of this plan is wiring.
-- **Shared infrastructure first.** The user lives in terminal agents. Wherever an item helps both, such
-  as the place git summary, worktree tasks or mobile answering, build it for both.
+  - A queued prompt is not a steer.
+  - A resume is eligible to be attempted until a load succeeds, not before.
+  - A possibly delivered prompt is never replayed silently.
+  - BeagleTerm never invents a permission grant the agent did not offer.
+- **Verify per agent.** Each agent's launch flags, login command, resume semantics and ACP capabilities
+  are recorded in `AcpAgentRegistry` after a probe. Nothing is assumed from another agent or from a
+  third-party integration.
 
-## 3. Pain point 1: the plan
+## 4. PTY parity
 
-### 3.1 Mid-turn input: a daemon-owned queue (P0)
+**The comparison column** is the same CLI in a BeagleTerm terminal. That CLI has everything it ships
+natively, plus the terminal environment built by `PtyEnvironment.Build` (`PtyEnvironment.cs:28-120`):
+- `beaglectl` on PATH and the daemon socket;
+- `CLAUDE_CODE_PLUGIN_DIRS` (`AgentPluginEnvironment.Apply`, `:117`), which is Claude-specific;
+- `BEAGLE_PROCESS_TOKEN`;
+- the session's environment overlay and its `auto` secrets.
 
-**Behaviour, the same in all three chats:**
-- **The composer is never disabled.** During a turn the placeholder reads "Queued: sends when the agent
-  finishes".
-- **What Enter does, in priority order:**
-  1. If the agent asked something (Copilot `ask_user`), the text answers it. This is the current
-     behaviour, and it never enters the queue.
-  2. Otherwise, while a turn runs, Enter **queues**.
-  3. When idle, Enter sends as today.
-- **Permission dialogs stay separate.** Typed text never answers a permission.
-- **The queue UI.** Queued prompts are chips above the composer, each with Edit, Remove and Send now.
-  The state ring carries a queued count. Reordering follows in phase 2.
-- **Ctrl+Enter / Send now is "Interrupt & send".** It runs the existing Stop for the provider: ACP
-  `session/cancel`, Copilot `AbortAsync`, Claude `interrupt`. The prompt goes as the next turn once the
-  daemon has seen that turn end.
-  - If the agent never confirms, the prompt stays queued and the queue pauses.
-  - It is never sent over a turn that may still be running.
-- **The queue drains** one prompt each time a turn ends normally.
-- **It pauses** on Stop, on an error turn, on a pending permission or question, and while the chat is
-  disconnected. "Resume queue" (or the next Enter) restarts it.
-- **Delivery uncertain.** A prompt the daemon wrote but never saw accepted, for example when the
-  daemon died in between, comes back marked "Delivery uncertain", with Resend and Discard. It is never
-  replayed automatically.
+It also survives live upgrades, has a daemon place and attention state, appears to `process_list`,
+`terminal_*` and messaging, and can be watched from the phone.
 
-**Where it lives: the daemon.**
-- There is one queue per chat, held beside the journal entry (`AgentSessionJournal` for ACP and
-  Copilot, the `ManagedProcess` for `/claude`). It is persisted as `queue` records in the chat's
-  `TranscriptStore` file, so it survives reload, takeover, upgrade and restart.
-- **One RPC shape for all three kinds**, `chat.queue {op: add|edit|remove|reorder|sendNow|resume}`,
-  addressed by chat id. It is not three families: `/claude` has no RPC handler of its own. Its ordering
-  key is the chat's existing conversation chain.
-- `acp.attached`, `copilot.attached` and the `/claude` attach carry the queue. Every change is published
-  so all windows agree.
-- **Per provider:**
-  - **ACP.** Drain when `TurnInFlight` clears. The "still answering" throw stays as an internal guard
-    that the UI can no longer reach.
-  - **Copilot.** Hold the prompt in the daemon and call `SendAsync` one turn at a time, rather than handing
-    it to the SDK's internal queue. That queue cannot be edited or listed, and it dies with the process.
-  - **`/claude`.** Call `WriteTurnStart` only once the previous turn has ended. That also ends the
-    "turn count uncertain" state for chats. The raw "never refused" `process.input` stays for `beaglectl`
-    callers.
-- **The GUI** removes the `isProcessing` guard and `inputEnabledDuringProcessing`, and renders queue state.
+**Marks:** ✅ at parity · ◐ partial · ❌ missing · ? not verified in the code.
 
-**Steer is not in v1.** True steering, meaning input the agent folds into the running turn, needs the
-agent to support it. Zed's docs say steering is "unavailable for external agents" because the client
-cannot see their turn boundaries, and all three of our chats are external agents. Copilot CLI 1.0.125
-(2026-12-11) accepts mid-turn follow-ups over ACP. Steer comes back as a per-agent capability once an
-agent advertises it (P2), never as a relabelled queue.
+### 4.1 `/acp` versus copilot, agy and opencode in a PTY
 
-**Where:** daemon queue and drain, GUI chips. **Effort:** M. **Priority:** P0.
-
-### 3.2 Upgrades: classify chats, defer instead of asking, come back ready (P0)
-
-**A. `LiveUpgradePolicy` stops counting chats and classifies them (daemon, S).**
-The daemon assigns each live chat to one of five classes and stamps them on the preview (`cuts`):
-
-| Class | Example | Upgrade |
-|---|---|---|
-| moves | `/claude` in the PTY host; ACP after §3.2 E | no impact |
-| idle-resumable | idle `/pilot` (journaled SDK id); idle `/claude` with a `session_id`; idle ACP whose agent advertised `loadSession` | no impact (needs B) |
-| idle-unresumable | idle ACP without `loadSession` | impact: "starts a fresh conversation; transcript kept" |
-| working | a turn in flight | defer (C) |
-| waiting | a pending permission or question | defer (C) |
-
-The impact rule changes in `LiveUpgradePolicy` only. `ShutdownPlanner.Preview` supplies the classes and
-the GUI keeps reading the stamp (`UpgradeImpact.FromPreview`).
-
-**B. An idle chat comes back ready, not read-only (daemon, M).**
-Silence is honest only if nothing changes for the user. After a planned upgrade, the new daemon presents
-every idle-resumable chat as `ready`. It loads lazily, on the first attach or the first prompt: ACP
-`session/load`, Copilot `ResumeSessionAsync`, `/claude` `--resume`. No continuation prompt is sent.
-This extends the ledger verdict in `ShutdownLedger.cs:340-369`, which today auto-resumes only working
-or waiting chats.
-
-**C. Defer instead of asking (daemon, M).**
-- When everything an upgrade would cut is a working or waiting chat, the daemon stages the upgrade and
-  runs it at the next moment when none is working or waiting.
-- The user sees only the host tag, "Upgrade pending: waiting for 1 chat", with an "Upgrade now" override.
-- The impact question returns only for an idle-unresumable chat, for an explicit Upgrade now, and after
-  a timeout (proposed 30 min without a quiet moment).
-- Impact is re-checked just before the handover, because a turn may have started since.
-- This is the daemon's own "Upgrade when safe"; no GUI timer decides when an agent is safe to interrupt.
-
-**D. Honest resume (daemon + GUI, S).**
-- Each resume records `contextRestored: true|false`.
-- When it fell back to a fresh session (ACP without `loadSession`, or a failed `ResumeSessionAsync`), the
-  chat shows a permanent divider: "The agent started a new session here; it does not remember the
-  conversation above."
-- Today that fallback is silent.
-
-**E. Move what can move (daemon):**
-- **`/claude` on every host (M, P1).** The pipes handover already carries the ring, the turn tracking
-  and the claude `session_id` (`HandoverManifest.Pipes`). What is missing is the PTY host off Windows.
-  Route pipes processes through it on Linux, WSL and SSH, behind `BEAGLE_PTY_HOST` and a soak period,
-  before changing the default (D5).
-- **ACP (L, P2).** Build the design in `live-upgrade.md` §8:
-  - the child rides the host's stdio session;
-  - the pending JSON-RPC ids, the agent session id and the capabilities are serialized;
-  - pending permissions are re-posted once;
-  - the queue goes with it.
-- **Copilot: cannot move while it uses the in-process SDK** ("owns its own child", `live-upgrade.md:426`).
-  See D4.
-
-**F. Merge the unmerged auto-continue work (daemon + GUI, S).**
-Rebase `feat/auto-continue-chats` and `feat/auto-continue-gui` onto C and D. That work covers the user
-who presses Upgrade now on a working chat, and a restart. Use the `agents.autoContinue` setting
-(`docs/design/web-client/DESIGN.md:161-178`), default on. The continuation prompt is sent only after a
-verified load, never after a fresh-session fallback. Crash recovery stays a click, because the ledger
-has no record of the chat's state.
-
-**Exit test:** with an idle `/pilot`, an idle `/claude` on WSL and an idle ACP agent that supports
-`loadSession`, an upgrade runs with only the host tag. Each chat answers its next prompt with its
-context, or shows the divider. An upgrade requested mid-turn waits for the turn, then runs silently.
-
-## 4. Pain point 2: the plan
-
-### 4.1 A chat has a place, on the same wire as a terminal (P0)
-
-**Computed by the daemon, reusing `PlaceOfCwd` / `PlaceWireOf` and their caches (2 s cwd, 60 s project):**
-
-| Surface | Source |
-|---|---|
-| `/claude` | it is a `ManagedProcess`, so its `process.activity` place already exists; stop skipping it |
-| `/acp` | `ProcessCwd.Platform.CwdOf(pid)` of the `AcpConnection` child, falling back to the journaled cwd |
-| `/pilot` | the journaled working directory from 4.2. It is static, since there is no pid, and labelled as the configured folder |
-
-- **Delivery.** It travels on `process.activity` under the chat's process id and on `acp.attached` /
-  `copilot.attached`. `terminal-places.svelte.ts` becomes the one place map, and the frontend's
-  `project:identify` guess for agents is deleted.
-- **Wire additions.** `isLinkedWorktree` and `detached`, both already on `RepoIdentity`. The worktree
-  stays folded into its main project for grouping, but is badged.
-- **Shown in the GUI:**
-  - **Chat header.** A place chip, "project · branch", or the folder outside a repo, with a worktree
-    badge, a detached marker and the git summary from 4.3. Hover shows the full path and host. Click
-    opens a menu: terminal here, git panel, open folder in the viewer.
-  - **Rail row, dock card, tile header and Inbox.** The same chip. `NodeRow` stops skipping agent rows
-    for the place line; agent rows keep their "who" line.
-
-**Effort:** M. **Priority:** P0.
-
-### 4.2 Fix the `/pilot` working directory (P0, S)
-
-- `copilot:create` carries a cwd resolved exactly as `/acp`'s is: `SessionCwd.ResolveAsync` from the
-  owning session's live cwd (`SessionCwd.cs`).
-- The daemon sets it on `SessionConfig.WorkingDirectory` and `ResumeSessionConfig.WorkingDirectory`
-  (both exist in SDK 0.1.32) and journals it in place of `null`.
-- The system-prompt line is derived from the same value.
-- A test proves that a tool call's cwd is the chosen folder. Until that test passes, the chip says
-  "folder unverified".
-
-### 4.3 Git summary on every place: dirty, ahead, behind (P1, M)
-
-- A per-root summary `{dirty, untracked, ahead, behind}` is computed by the daemon with the same parse
-  `GitWorktreeOps` already uses (`GitWorktreeOps.cs:91-117`).
-- It is cached by **worktree root**, not by place, so terminals and chats in one checkout share it.
-- It is computed only for roots with a visible place, and never on the 1 s activity tick.
-- **Refresh triggers:**
-  - a chat turn's end;
-  - `sm.complete` for a terminal;
-  - an ACP `fs/write_text_file`;
-  - an attach;
-  - a slow timer (about 30 s) for visible roots.
-- Each run has a time budget, so a huge repo or a slow SSH host shows "–" rather than stalling, and
-  unknown is never shown as clean. There is no automatic fetch: ahead/behind is against the local
-  upstream ref. Off-switch: a per-host setting (D6).
-- **Display:** `●3 ↑2 ↓1` on the chip, the rail row and the dock card, for terminals and chats alike.
-
-### 4.4 Choose the folder or a worktree when a chat starts (P1, M)
-
-- Add `--cwd <path>` to `/acp`, `/pilot` and `/claude`, a `cwd` on `PtyRequestEvent` and the chat-open
-  intent, and `beaglectl chat open --cwd`.
-- With no `--cwd`, the default stays the owning session's live cwd, so nothing changes for a user who
-  ignores the option.
-- On a fresh chat the place chip is editable until the first prompt. It offers the terminal's folder,
-  recent projects from the Projects store, "Choose folder…", and "New worktree task…".
-- **"New worktree task" reuses Tasks** rather than adding a second worktree system:
-  - it creates the task's worktree and branch through `git.worktree.add`;
-  - the chat becomes the task's worker, so the task's `workerKey` takes a chat kind beside `pty:`;
-  - finishing the task goes through the daemon's existing loss-aware removal.
-- A chat never removes a worktree when it closes.
-- Moving a live chat to another folder is not offered. ACP has no such method, and `/claude` keeps its
-  cwd for `--resume`; Claude's own `/cd` covers that case, and the place then follows the process.
-
-## 5. Other improvements
-
-| # | Problem (code) | Behaviour | Where | Effort | Pri |
+| Row | PTY | `/acp` | Gap (code) | Fix | Pri |
 |---|---|---|---|---|---|
-| 5.1 | `/pilot` model select applies only at create/restart; there is no set-model RPC, so a change on a live chat does nothing (`CopilotChat.svelte:160-164`) | Wire `CopilotSession.SetModelAsync` (present in SDK 0.1.32) behind a `copilot.setModel` | daemon | S | P0 |
-| 5.2 | ACP `diff` content shows only the path; `oldText`/`newText` are never rendered (`AcpActivity.svelte:76-80`); `fs/write_text_file` writes with no review (`AcpService.cs:842-852`) | Render inline diffs with "open in editor"; a per-chat "Review writes" option (default off) makes the daemon hold each write as an accept/reject card | daemon holds, GUI renders | M | P1 |
-| 5.3 | Copilot and Claude show one transient "active tool" line; ACP has rich rows (`AcpActivity.svelte`) | The daemon normalizes Claude stream-json `tool_use`/`tool_result` and Copilot tool events into the `AcpActivity` row model; one component for all three | daemon map, GUI | M | P1 |
-| 5.4 | No allow-always for Copilot (fixed Allow / Deny / "Deny and stop") or Claude (`PermissionDialog` Approve / Deny); `permissionMode:'approveAll'` is never passed (`OverlayStack.svelte:759-777`) | "Allow for this chat" per tool, remembered by the daemon and journaled; one shared permission card for all three | daemon decides, GUI card | M | P1 |
-| 5.5 | Mobile `/m/` cannot open a chat; its consent cards cover terminal access only | Read-only chat transcript, then answering chat permissions and `ask_user` with the existing WebAuthn consent flow — the multiplexer-plus-chat edge herdr and Rex lack | daemon replay + web | M | P1 |
-| 5.6 | No transcript search; the UI holds only 1,000 messages (`ai-chat.svelte.ts:248`) | Ctrl+F in a chat, searched by the daemon over the persisted transcript (archive included) and scrolled to | daemon search, GUI | S–M | P1 |
-| 5.7 | No session list; `acp:list` is used only for restore | A "Chats" list per host: live, detached and recovered chats with place, state and last activity; Attach, Resume or Start new. Copilot's own `ListSessionsAsync(filter: cwd/branch)` can feed history | daemon list, GUI | M | P1 |
-| 5.8 | No export or whole-transcript copy | "Export as Markdown" from the transcript file | daemon | S | P2 |
-| 5.9 | ACP does not parse `modes` from `session/new` and does not implement `session/set_mode` / `set_model`; only `set_config_option` (`AcpService.cs:381,566`) | Parse `modes`, implement both, and show them in the existing generic pickers when the agent has no config option for them | daemon + GUI | S | P2 |
-| 5.10 | The composer is text only; every ACP prompt is `[{type:"text"}]` (`AcpService.cs:481-485`) | `@` file picker scoped to the chat's host and cwd, sent as path text for every provider first; images and structured resources only where the provider takes them (Copilot `MessageOptions.Attachments` exists in SDK 0.1.32; ACP per `promptCapabilities`) | GUI picker, daemon builds | M | P2 |
-| 5.11 | Edit & resend is absent | Edit a queued prompt (free with 3.1); "Edit and resend" on the last prompt after Stop or an error | GUI | S | P2 |
-| 5.12 | ACP advertises only `fs`, no `terminal/*` (`AcpService.cs:307-311`) | Implement `terminal/*` by spawning a visible `ManagedProcess` tile beside the chat, so an agent's commands get a place, attention and upgrade survival | daemon | M | P2 |
-| 5.13 | Copilot has no in-chat slash commands | Only if the transport offers a list (see D4); otherwise skip | daemon | S | P2 |
-| 5.14 | Terminal claude/agy get no structured view of what they changed | They get the place chip and git summary from 4.1/4.3 for free; a "changed files" card fed by the existing lifecycle hooks at turn end | daemon | M | P1 |
+| Choosing the agent | type `copilot`, `agy` or `opencode` | ◐ | You must type the CLI: `/acp copilot` (`Terminal.svelte:145-158`). Bare `/acp` runs `BEAGLE_ACP_COMMAND`, else opencode. The registry knows only opencode, gemini and goose (`AcpAgentRegistry.cs:28-34`) | Add registry entries for copilot and agy (ACP flags, install probe, login command), verified per agent. This is a Phase-1 item whether or not the cull PR adds them. Drop gemini. `/acp <agent>` starts that agent directly. Bare `/acp` decides in this order: `BEAGLE_ACP_COMMAND` if set; otherwise a picker with the agent last used in this project on this host preselected, so Enter starts it, with type-to-filter; with one agent installed it starts that agent. Agents not installed are greyed, with an install hint. The daemon stores "last agent per host and project" | **P0** (picker and last-used); P1 (install state) |
+| Launch flags, extra directories | any flags | ✅ | `/acp <cli> args…` passes the arguments through (`Terminal.svelte:151-156`) | — | — |
+| Slash commands | all | ◐ | Only what the agent advertises through `available_commands_update` (`AcpChat.svelte:854`) | A terminal for the rest (§4.5) | P2 |
+| Model / mode switching (opencode build/plan, Copilot plan/autopilot, agy approval modes) | ✅ | ◐ | Only `configOptions` through `session/set_config_option` (`AcpService.cs:566`). `modes` is not parsed (`:381`); `session/set_mode` and `set_model` are not implemented | Parse `modes`, implement both, and show them in the existing pickers | P1 |
+| Permission prompts | ✅ | ✅ | The agent's own options, including allow-always when offered (`AcpChat.svelte:934-967`) | — | — |
+| Interrupt | ✅ | ✅ | `session/cancel` (`AcpService.cs:523-539`) | — | — |
+| Typing mid-turn | ✅ | ❌ | GUI and daemon both refuse | The daemon queue (§6.1). Steer is not in scope; see §5 P2 | **P0** |
+| Resume after restart | `--resume` | ◐ | `session/load` only with `loadSession`, else a silent fresh session (`AcpService.cs:319-357`) | Honest resume (§6.2 D) | **P0** |
+| Session history (resume an older session) | picker | ❌ | `acp:list` is used only for restore | List the agent's sessions when the agent offers that, otherwise the chats this daemon recorded; start or resume from the picker | P2 |
+| Fork, rewind / checkpoints | per CLI | ❌ | Not in ACP v1 as BeagleTerm speaks it | A terminal (§4.5) | P2 |
+| File @-mentions | ✅ | ❌ | Text-only prompt `[{type:"text"}]` (`AcpService.cs:481-485`) | An `@` picker scoped to the host and cwd, sent as `resource_link` or path text | P1 |
+| Images | ✅ | ❌ | `promptCapabilities` is never read | Read it at initialize; paste or drop image blocks where the agent accepts them | P1 |
+| Plan / todo display | ✅ | ✅ | ACP `plan` updates render with done/total (`AcpActivity.svelte:143-160`) | — | — |
+| Thinking | ✅ | ? | `agent_thought_chunk` is a handled update (`AcpChat.svelte:236-241`); its rendering is not verified | Verify; show it collapsed | P2 |
+| Tool calls and command output | live in the terminal | ◐ | Tool rows with status and output (`AcpActivity.svelte:162-241`). No client `terminal` capability (`AcpService.cs:307-311`) | Spike: do copilot, agy or opencode request client `terminal/*`? Implement it only for agents that do | P2 (spike) |
+| Diffs | the CLI's own | ❌ | A `diff` result shows only its path (`AcpActivity.svelte:76-80`) | Render `oldText`/`newText` inline, with "open in editor". The agent's own permission flow remains the review; BeagleTerm adds no write gate | P1 |
+| Context management (`/compact`, `/clear`) | ✅ | ◐ | Only what the agent advertises as a command | Covered by the slash-command row | P2 |
+| Usage, cost | footer | ◐ | `usage_update` gives context, cost and tokens (`acp-usage.ts:11-25`) when the agent sends it | Show "not reported" rather than zero | P2 |
+| Agent's own MCP configuration | ✅ | ? | The agent loads its own configuration, as its CLI does; verify per agent | Record the result in the registry | P1 (verify) |
+| BeagleTerm's tools (notices, questions, surfaces) | via `beaglectl mcp` or the plugin | ❌ | `mcpServers = []` (`AcpService.cs:338,343,355`). The agent has no `BEAGLE_PROCESS_TOKEN`, so even a `beaglectl` it found would carry no identity | Pass `beaglectl mcp` in `mcpServers`, with `BEAGLE_PROCESS_TOKEN` in that entry's `env`. Skip it when the agent's own configuration already registers beagleterm | **P1, first** |
+| Environment and identity | full `PtyEnvironment` | ❌ | A bare `ProcessStartInfo` that inherits the daemon's environment, with only `CLAUDECODE` and `CLAUDE_CODE_ENTRYPOINT` cleared (`AcpConnection.cs:103-123`) | Build the agent's environment with `BuildProcessEnvironment(autoSecrets:false)`, as `/claude` does, and issue a process token. `CLAUDE_CODE_PLUGIN_DIRS` helps only Claude-compatible agents; for Copilot, agy and opencode, MCP (row above) is the channel | **P1, first** |
+| Attention, `process_list`, messaging, `terminal_wait` | ✅ | ◐ | The chat shell has StateRing and attention. The agent is not a daemon process record, so the rail's process views, `process_list`, `events_watch` and mailboxes cannot see it | Register the ACP child as a daemon process record (id, token, place, activity). Whether that is a `ManagedProcess` or a lighter record is left to the implementer: `ManagedProcess`'s byte ring and turn heuristics do not fit JSON-RPC | P1 |
+| Sign-in (agy, Copilot, opencode) | interactive | ◐ | `authMethods` are parsed and `authenticate` is sent (`AcpService.cs:313-316,690-696`). A method that needs a terminal shows only its description | **P0:** recognise the auth-required error and `authMethods`, and show a card naming what to run. **P1:** a terminal beside the chat runs the agent's login command from the registry, and the chat retries `session/new` when it exits, keeping the typed prompt | **P0** / P1 |
+| Survives upgrades | moves | ❌ | Never moves (`live-upgrade.md` §4, §8) | P0: classify and defer (§6.2). A live move is a P2 spike (D11) | **P0** / P2 |
+| Project/branch/git place | ✅ | ❌ | No place push | §6.3 | **P0** |
+| Errors and stderr | visible | ? | Not verified how agent stderr reaches the chat | Show the agent's last stderr lines when it exits or fails | P2 |
+| Phone `/m/` | read-only watch | ❌ | Chats are not rendered | Read-only chat at P1; answering permissions from the phone at P2 | P1 / P2 |
 
-### 5.15 What not to build
+### 4.2 `/claude` versus claude in a PTY
 
-- **Our own checkpoints, rewind or code restore.** The CLIs own conversation state and ship `/rewind`
-  themselves (Claude Code; Copilot CLI 1.0.122). A second system that disagrees with the agent's is
-  worse than none; Cursor's forum-reported restore bugs show the cost. A council proposal for
-  git-shadow-tree checkpoints was rejected by every other member.
-- **Fork.** The same reasoning; it is rare and agent-owned.
-- **A fake steer.** A relabelled queue would be a lie.
-- **A permission classifier of our own** ("auto mode"). That is the agent's trust decision.
-- **Silent upgrade for a working chat with auto-continue.** One proposal suggested it. The turn in
-  flight and the pending permission are lost, so it does cut something off. Defer instead (3.2 C).
-- **Leaving `/pilot`'s queue in the SDK.** It is opaque, cannot be edited, and is lost on upgrade.
-- **Automatic worktrees per chat.** They are opt-in only, through Tasks.
-- **Re-implementing CLI-native features in `/claude`** (`/diff` panel, `/usage`, `/cd`). A user who wants
-  them runs claude in a terminal, which already survives everything.
-- **A mobile chat composer** before mobile can answer prompts (5.5).
+| Row | PTY | `/claude` | Gap (code) | Fix | Pri |
+|---|---|---|---|---|---|
+| Launch flags, extra directories (`--model`, `--add-dir`, …) | ✅ | ❌ | Text after `/claude` is the prompt, and `args: []` (`Terminal.svelte:120-130`) | `/claude -- <flags> [prompt]`, or a launch-options row in the start chip; the daemon validates the flags against the stream-json set | P1 |
+| Slash commands | all | ◐ | The headless list from `initialize` (`ClaudeChat.svelte:334-336,707-715`). Interactive-only commands (`/login`, `/config`, the `/mcp` UI, `/rewind`) do not work under `--print` | "Open in terminal" (§4.5) | P1 |
+| Model / mode / plan mode | ✅ | ✅ | `set_model`, `apply_flag_settings`, `set_permission_mode` (`ClaudeChat.svelte:736-769`); six modes (`claude-messages.ts:544-551`) | — | — |
+| Permission "always" | ✅ | ◐ | `PermissionDialog` offers Approve/Deny only | "Always allow", using the permission suggestions the CLI sends with its request. These are the CLI's own rules, not BeagleTerm's | P1 |
+| Structured questions (AskUserQuestion) | ✅ | ✅ | `QuestionDialog` (`ClaudeChat.svelte:1526-1532`) | — | — |
+| Interrupt | ✅ | ✅ | `interrupt` control request | — | — |
+| Typing mid-turn | queues | ❌ | Blocked in the GUI | The daemon queue (§6.1) | **P0** |
+| Resume after restart | ✅ | ◐ | `--resume <id>` (`ClaudeChat.svelte:470-475`); a fallback to a fresh session is not labelled | Honest resume (§6.2 D) | **P0** |
+| Rewind / checkpoints | `/rewind`, Esc Esc | ❌ | Interactive only | "Open in terminal" (§4.5) | P1 |
+| Edit the previous prompt, prompt history | Esc Esc, ↑ | ❌ | Not offered | ↑ recalls the last prompts; "Edit and resend" after Stop or an error | P2 |
+| Fork | `--fork-session` | ❌ | Not offered | "Fork" spawns `--resume <id> --fork-session` as a new chat beside the original | P2 |
+| File @-mentions | ✅ | ❌ | String content only (`claude-pty.ts:70-73`) | An `@` picker sending path text | P1 |
+| Images | paste | ❌ | String content only | Image content blocks in the stream-json user message; paste and drop | P1 |
+| `!` shell commands | ✅ | ❌ | Not offered | "Run in terminal beside": BeagleTerm's terminal is the better shell | P2 |
+| Plan / todo, thinking, subagents | ✅ | ◐ | A single transient "active tool" line (`ClaudeChat.svelte:830-835`). TodoWrite, thinking and Task subagents are not rendered as such | Normalise `tool_use`/`tool_result` into the shared tool rows, with TodoWrite as the plan list and Task as nested rows | P1 |
+| Diffs | `/diff` | ❌ | No diff view | Inline diffs from Edit and MultiEdit `tool_use`. A Write overwrite needs the CLI's structured patch, where stream-json provides it; verify | P1 |
+| MCP, hooks, plugins, skills | ✅ | ✅ | A pipes spawn goes through `BuildProcessEnvironment` → `PtyEnvironment.Build` → `AgentPluginEnvironment.Apply` (`SessionManagerInstance.cs:1630`, `PtyEnvironment.cs:117`), with a process token. The CLI loads its own MCP configuration. Only `auto` secrets are withheld, on purpose (`SessionManagerInstance.cs`, `BuildProcessEnvironment`) | An E2E check that a plugin hook fires in a `/claude` chat | P2 |
+| Attention, `process_list`, messaging | ✅ | ✅ | A `ManagedProcess` with a token | — | — |
+| Context management (`/compact`, `/clear`) | ✅ | ? | Depends on the headless command list | Verify; otherwise use a terminal | P2 |
+| Usage, cost | ✅ | ✅ | Usage, `total_cost_usd`, context window and quotas (`ClaudeChat.svelte:909-974`) | — | — |
+| Sign-in | `/login` | ❌ | No handling | **P0:** recognise the auth failure and say what to run. **P1:** a terminal beside the chat runs Claude's login, and the chat restarts. The command is recorded once it is verified, not assumed | **P0** / P1 |
+| Survives upgrades | moves | ◐ | Moves only where the PTY host runs, which is the Windows local daemon | Pipes through the PTY host everywhere after a soak (D5, decided); start the soak in phase 1 | P1 |
+| Project/branch/git place | ✅ | ◐ | The daemon place exists, but `NodeRow` and the header skip it | §6.3 | **P0** |
+| Phone `/m/` | read-only watch | ❌ | Chats are not rendered | Same as ACP | P1 / P2 |
 
-### 5.16 Chats versus terminal agents
+### 4.3 The largest parity gaps, ranked
 
-Yes, invest in chats, but narrowly. The aim is that a chat can be trusted: it is never cut off, always
-shows where it works, and always accepts input. That is phases 1 and 2. Beyond that, prefer work that
-also serves the terminal agents the user lives in: the git summary on places, worktree tasks with a
-chat or terminal worker, mobile answering, and changed files. Chats should do what a terminal cannot,
-which is structured review, prompts answered from anywhere and one state model across hosts. They
-should not race the CLIs on features those ship every month.
+1. **Typing mid-turn and surviving upgrades** (P0). Missing on both adapters.
+2. **Project, branch and git state** (P0). Missing on both.
+3. **Choosing the agent in `/acp`, and knowing when it needs a sign-in** (P0). With the shortcuts gone,
+   bare `/acp` must start Copilot, agy or opencode as fast as typing their names. A logged-out agent must
+   say so rather than fail.
+4. **ACP agents run outside BeagleTerm** (P1, first). They have no `beaglectl mcp`, no token and no
+   environment, so an `/acp` agent cannot post a notice or ask a question in the window.
+5. **What the agent changed** (P1). Neither adapter shows diffs, and `/claude` shows no tool timeline.
+6. **What you can send** (P1). Neither adapter takes `@` or images, and `/claude` takes no flags.
+7. **What the chat cannot do** (P1). A terminal fallback covers `/rewind`, `/login`, `/config` and the rest.
 
-## 6. Phased plan
+### 4.4 What ACP cannot express, and what BeagleTerm has simply not built
 
-**Phase 1 (P0): stop blocking the user.**
-- Items:
-  - 3.1 queue v1: daemon queue, Enter queues, chips, Interrupt & send, pause rules, persisted.
-  - 3.2 A, B, C, D: classify, ready-on-return, defer, honest resume.
-  - 3.2 F: merge auto-continue.
-  - 4.1 chat place on the wire, header chip and rail.
-  - 4.2 the `/pilot` cwd fix.
-  - 5.1 the Copilot live model switch.
-- Exit criteria:
-  - A prompt typed mid-turn in each of the three chats runs after the turn and survives a GUI reload
-    and an upgrade, with an E2E spec per surface.
-  - With idle chats of all three kinds open, an upgrade shows only the host tag.
-  - An upgrade requested mid-turn runs by itself after the turn.
-  - Every chat shows project · branch within 2 s of opening, from the daemon wire.
-  - A `/pilot` started from `~/repo` runs its tools in `~/repo`.
+**Not in ACP v1 as BeagleTerm speaks it:**
+- fork;
+- rewind and checkpoints;
+- interactive commands the agent does not advertise;
+- the CLI's own TUI.
 
-**Phase 2 (P0/P1): chats know where they are and keep their turn.**
-- Items:
-  - 4.3 git summary for terminals and chats.
-  - 4.4 `--cwd`, the start chip and worktree tasks with a chat worker.
-  - 3.2 E: `/claude` through the PTY host on Linux, WSL and SSH, behind the switch, then by default.
-  - Queue reordering.
-  - 5.14 terminal-agent changed files.
-- Exit criteria:
-  - `●/↑/↓` shows on every place.
-  - A chat can be started in a new worktree task and finished without losing unsaved work.
-  - A `/claude` on WSL keeps a turn in flight across an upgrade.
+These go to a terminal (§4.5).
 
-**Phase 3 (P1): review and reach.**
-- Items: 5.2 diffs and write review; 5.3 one tool timeline; 5.4 allow for this chat; 5.5 mobile
-  read-only, then answering; 5.6 search; 5.7 Chats list; the D4 spike.
-- Exit criteria:
-  - An ACP edit can be reviewed before it lands.
-  - A chat permission can be answered from the phone.
-  - A chat can be found by searching a transcript older than 1,000 messages.
+**Missing from BeagleTerm's implementation, not from ACP:**
+- `session/set_mode` and `set_model`;
+- `promptCapabilities` (images and resources);
+- `mcpServers`;
+- the client `terminal` capability.
 
-**Phase 4 (P2): depth.**
-- Items: 3.2 E ACP live move; 5.8 export; 5.9 ACP modes; 5.10 `@` and images; 5.11 edit/resend;
-  5.12 ACP `terminal/*`; 5.13; per-agent steer.
-- Exit criterion: an ACP turn with a pending permission survives an upgrade, and the permission card
-  reappears answerable.
+These are built (§4.1).
 
-## 7. Decisions for the user
+### 4.5 The fallback: open the chat in a terminal
 
-Each decision has a recommendation; the plan assumes the recommended option until the user answers.
+A header action, capability-gated per agent:
 
-| # | Decision | Options (recommended first) |
+- **`/claude`, same session (P1).**
+  1. The daemon waits for the turn to settle, or the user confirms a Stop. It never cancels work silently.
+  2. It ends the pipes process and spawns `claude --resume <session_id>` in a terminal beside the chat,
+     in the same cwd.
+  3. When that terminal exits, "Back to chat" resumes the session over stream-json.
+  4. The two never run the same session at once.
+- **ACP agents, plain terminal (P1).** A terminal beside the chat runs the agent's CLI in the same cwd,
+  for login, configuration and anything else. The chat keeps running; nothing is handed over.
+- **ACP agents, same-session handover (P2, per agent).** Only where a probe proves the agent's CLI can
+  resume its ACP session id, recorded in the registry. "Back to chat" is offered only where the reverse
+  is proven too.
+
+## 5. Priorities
+
+**P0 (phase 1)**
+- the daemon queue (§6.1);
+- upgrade classification, defer, ready-on-return and honest resume (§6.2);
+- place and git summary for both adapters (§6.3; D6 decided);
+- `--cwd` and the editable start chip;
+- choosing the agent in `/acp`: registry entries, the picker, last-used;
+- sign-in detection.
+
+**P1**
+- ACP environment, token and `beaglectl mcp` (first);
+- ACP process record (attention, `process_list`, messaging);
+- ACP modes;
+- terminal fallback: `/claude` same-session, ACP plain terminal;
+- sign-in through a terminal;
+- `/claude` launch flags;
+- diffs and one tool timeline (`/claude` first: its data is already on the wire);
+- `@` and images;
+- `/claude` "Always allow";
+- `/claude` through the PTY host on WSL/SSH;
+- phone read-only chats;
+- picker install state.
+
+**P2**
+- worktree task at chat start;
+- session history picker;
+- fork;
+- prompt history and edit/resend;
+- thinking;
+- ACP `terminal/*` (only if an agent needs it);
+- ACP same-session handover per agent;
+- answering permissions from the phone;
+- stderr on failure;
+- steer as a per-agent pass-through, once probed (Copilot CLI 1.0.125 accepts mid-turn follow-ups over
+  ACP);
+- the ACP live-move spike (D11).
+
+**Cut from this plan (second round):**
+- Daemon-synthesised "Allow for this chat" for agents that offer no allow-always. It invents a grant.
+- A daemon-held "Review writes" gate. It duplicates the agent's permission flow, and many agents write
+  through their own tools.
+- Transcript search, export and a Chats list. A terminal has no equivalent, so they are not parity
+  items; they go to the general backlog.
+
+## 6. The P0 work
+
+### 6.1 Typing mid-turn: a daemon-owned queue (D2 decided)
+
+**Behaviour**
+- The composer is never disabled.
+- Enter queues while a turn runs. An answer to an agent's question still goes to the question.
+- **Ctrl+Enter is "Interrupt & send".** It cancels the turn. The prompt is sent only once the daemon sees
+  that turn end by cancellation; if no confirmation comes, it stays queued and the queue pauses.
+- Queued prompts appear as chips with Edit, Remove and Send now. The state ring shows a count.
+
+**Draining rules**
+- The queue drains one item only after a turn ends normally.
+- It pauses on:
+  - Stop;
+  - an error or failed turn;
+  - a pending permission or question;
+  - a disconnect;
+  - an agent exit;
+  - a resume that fell back to a fresh session. The user decides whether the queued work still makes
+    sense.
+- **A pending upgrade holds the queue at turn end** (§6.2 C). The upgrade runs, then the queue drains.
+  So a busy queue never starves an upgrade.
+
+**Storage**
+- Each item has a stable id and a state: `queued → dispatching → delivered | uncertain`.
+- They live in a small per-chat queue file beside the transcript (`TranscriptStore` directory, kind
+  `queue`). They are not appended to the transcript, which is append-only core data.
+- The daemon records `dispatching` before writing to the agent. An item found in `dispatching` after a
+  crash becomes "Delivery uncertain", with Resend and Discard, and is never replayed automatically.
+
+**Daemon ownership**
+- One RPC, `chat.queue {op}`, on the chat's conversation ordering chain. The queue rides on attach and is
+  published to every window.
+- **ACP** drains through `StartTurn`; the "still answering" guard stays as an internal check.
+- **`/claude`**: the daemon builds the stream-json user message itself and calls `WriteTurnStart` after
+  a confirmed turn end. Dispatch never depends on an attached `ClaudeChat.svelte`.
+
+**Testing**: one E2E spec per adapter against a fake ACP agent and a fake claude, plus a manual smoke
+test with the real copilot, agy and opencode.
+
+### 6.2 Upgrades: classify, defer, come back ready (D3 decided)
+
+**A. Classify each chat** (`LiveUpgradePolicy`, stamped on the preview). The first matching class applies:
+
+| # | Class | Upgrade |
 |---|---|---|
-| D1 | Which "update" did you mean? | Both, with upgrades first in phase 1 · only upgrades · only mid-turn input |
-| D2 | What Enter does while the agent works | Queue, with Ctrl+Enter for Interrupt & send (Claude Code, Cursor, Zed) · interrupt and send (Warp's default) · steer where supported (Copilot CLI) |
-| D3 | Upgrades while chats are open | Idle resumable: silent, back ready. Working: wait for the turn, with a 30-minute timeout. Unresumable: ask · always ask while any chat exists (today) · silent always, even when context is lost |
-| D4 | `/pilot`'s transport | Fix the cwd and model on the SDK now, and spike Copilot CLI over ACP in phase 3 (it gains the queue, the move and review) · stay on the SDK for good · drop `/pilot` in favour of `/acp copilot` |
-| D5 | The PTY host off Windows | Pipes processes (`/claude`) through it after a soak, then by default · the whole host by default · keep it Windows-only and accept a cut remote `/claude` |
-| D6 | May the daemon run git for dirty/ahead/behind on places? | Yes, for visible roots only, with a time budget and a per-host off switch · dirty count only · no |
+| 1 | moves (`/claude` in the PTY host; later ACP if D11) | silent, even mid-turn |
+| 2 | working or waiting, and does not move | defer (C) |
+| 3 | idle, with a recorded resume identity (`/claude` `session_id`; ACP agent session id with `loadSession` advertised) | silent, come back ready (B) |
+| 4 | idle, no resume identity (ACP without `loadSession`; `/claude` before its init message) | ask: "starts a fresh conversation; transcript kept" |
+| 5 | non-empty queue | the class of the chat, with the queue held (§6.1) |
 
-D4 risk: the Copilot CLI over ACP may not report what the SDK does (premium requests, quota,
-`ask_user`), so the spike's exit is parity on those. D5 risk: a PTY-host defect on Linux would take
-`/claude` chats with it, so keep `BEAGLE_PTY_HOST=off` as the escape hatch.
+**B. Ready, not read-only.**
+- A class-3 chat comes back `ready` and loads lazily, on its first attach or prompt, with no continuation
+  prompt.
+- Eligibility is not success. If the load fails, the chat says so (D) and its queue pauses.
+- This extends `ShutdownLedger.cs:340-369`.
 
-## 8. Competitors as they ship today (dated sources)
+**C. Defer instead of asking.**
+- When everything cut is class 2, the daemon runs the upgrade at the first moment none is working or
+  waiting, holding queues at turn end.
+- The host tag reads "Upgrade pending: waiting for 1 chat", with an "Upgrade now" override.
+- Impact is checked again just before handover.
+- After 30 minutes it asks. A waiting chat's question then says the pending permission will be lost and
+  the agent will have to ask again.
+
+**D. Honest resume.**
+- Every resume records `contextRestored: true|false`.
+- A permanent divider marks a chat that started fresh.
+
+**E. Auto-continue applies only to class 2 chats the user chose to cut** ("Upgrade now", or after the
+timeout).
+- After a verified load, the daemon sends the fixed continuation prompt. It never sends it after a fresh
+  fallback.
+- Idle chats never receive it.
+- Crash recovery stays a click.
+- Reuse the unmerged `feat/auto-continue-*` branches only where they meet these rules. Whether it is on by
+  default is D12.
+
+### 6.3 A place, with git state, for every chat (D6 decided)
+
+**What is shown is the agent's known workspace, the cwd it was started in.**
+- For ACP, that is the cwd the daemon sends in `session/new` and `session/load`, which it already holds.
+- For `/claude`, it is the process cwd, which follows Claude's own `/cd`.
+- A process cwd is not taken as proof of where tools ran.
+
+**Delivery**
+- On `process.activity` under the chat's process id, and on `acp.attached` and the `/claude` attach.
+- For ACP before the process record lands (P1), the daemon publishes the journaled session cwd under the
+  chat's id. So phase 1 needs no `ManagedProcess` change and no `CwdOf(pid)` guess.
+- The wire adds `isLinkedWorktree` and `detached`. The frontend's `project:identify` guess for agents is
+  deleted.
+
+**Git summary: `{dirty, untracked, ahead, behind}`**
+- It uses `GitWorktreeOps`' parse, cached per worktree root and computed only for visible roots.
+- It refreshes at turn end, on `sm.complete`, on attach and on a slow timer, never on the 1 s tick.
+- Each run has a time budget, there is a per-host off switch, and there is no fetch.
+- Unknown is shown as "–", never as clean.
+
+**Display**
+- One chip on the header, rail, dock, tile and Inbox: "project · branch ●3 ↑2 ↓1", or the folder outside
+  a repo.
+- Worktree and detached badges.
+- A menu with terminal here, git panel and open folder.
+
+**Choosing the cwd at start**
+- `/acp --cwd <path> [agent]`, `/claude --cwd <path>` and `beaglectl chat open --cwd`.
+- An editable chip before the first prompt.
+- The default stays the owning session's live cwd.
+- "New worktree task…" is P2 and reuses Tasks (`stores/tasks.svelte.ts`).
+
+## 7. Phased plan
+
+**Phase 1 (P0): stop blocking the user**
+- Items: §6.1, §6.2 A–E, §6.3, the `/acp` agent picker with registry entries for copilot and agy, sign-in
+  detection, and starting the `/claude` PTY-host soak.
+- Exit:
+  - A prompt typed mid-turn runs after the turn and survives a reload and an upgrade, for `/acp` and
+    `/claude`.
+  - An upgrade with idle class-3 chats shows only the host tag. A class-4 chat still asks.
+  - An upgrade requested mid-turn runs after the turn.
+  - Every chat shows project · branch · git state.
+  - Bare `/acp` in a project starts its last agent with one Enter.
+  - A logged-out agent says what to run.
+
+**Phase 2 (P1): an ACP agent is a BeagleTerm citizen**
+- Items: ACP environment, token and `beaglectl mcp`; the ACP process record; ACP modes; the terminal
+  fallback; sign-in through a terminal; `/claude` launch flags; `/claude` through the PTY host on WSL/SSH.
+- Exit:
+  - An `/acp agy` agent posts a notice and asks a question in the window.
+  - A logged-out Copilot signs in without leaving BeagleTerm.
+  - `/claude` hands off to a terminal for `/rewind` and comes back.
+  - A WSL `/claude` keeps its turn across an upgrade.
+
+**Phase 3 (P1): what it did, and what you can send**
+- Items: diffs and one tool timeline (`/claude` first); `@` and images; `/claude` "Always allow"; phone
+  read-only chats; picker install state.
+- Exit: an edit shows as a diff in both adapters, a screenshot can be pasted into both, and a chat can be
+  read from the phone.
+
+**Phase 4 (P2): depth and spikes**
+- Items: everything in §5 P2.
+
+## 8. Decisions
+
+**Answered by the user on 2026-12-12**
+
+| # | Decision | Answer |
+|---|---|---|
+| D1 | Which "update" | Both, upgrades first |
+| D2 | Enter mid-turn | Enter queues; Ctrl+Enter interrupts and sends |
+| D3 | Upgrades with chats open | Silent for idle resumable chats; wait for working ones; ask only when context would be lost |
+| D4 | `/pilot` transport | **Withdrawn**: the SDK is removed and Copilot runs through `/acp` (user's direction) |
+| D5 | PTY host off Windows | Pipes processes (`/claude`) after a soak, then on by default |
+| D6 | Git on places | Yes: visible repos, time budget, off switch |
+
+**Open (raised by the parity work; first option recommended)**
+
+| # | Decision | Options |
+|---|---|---|
+| D7 | ACP agents get BeagleTerm's environment, token and `beaglectl mcp` | Yes, like `/claude`, without `auto` secrets · MCP server only (no identity) · neither |
+| D8 | Fallback for what a chat cannot do | `/claude` same-session handover and back, and a plain terminal beside ACP chats; ACP handover per agent once proven · plain terminal for both · none |
+| D9 | Sign-in when an agent is logged out | Detect it and say what to run (P0), then a terminal beside the chat runs the login and the chat retries (P1) · say what to run only · nothing |
+| D10 | How bare `/acp` picks an agent | `BEAGLE_ACP_COMMAND` if set, else a picker with this project's last agent preselected (Enter starts it, type to filter) · always start the last agent with no picker · always show the picker with nothing preselected |
+| D11 | Moving ACP agents across upgrades | Decide after the `/claude` soak and an ACP spike (moving stdio is easy; restoring in-flight JSON-RPC and permissions is not) · commit now · never; resume only |
+| D12 | Auto-continue after the user cuts a working chat | On, only after a verified load, with a setting · off by default · always ask |
+
+## 9. Competitors as they ship today (dated sources)
 
 | Feature | Claude Code | Copilot CLI | Cursor | Zed agent panel | Warp | herdr | Rex |
 |---|---|---|---|---|---|---|---|
 | Queue mid-turn | Y | Y | Y | Y (default) | Y | n/a | n/a |
-| Send now / steer | partial | Y (Enter steers, Ctrl+Q queues) | Y (Ctrl+Enter) | Send Now; Steer for Zed's own agent only | Y (interrupt default) | n/a | n/a |
-| Rewind / checkpoints | Y | Y | partial (restore bugs) | N | — | n/a | n/a |
-| Branch / dirty in UI | partial | partial (PR + checks in footer) | partial | partial | — | N | N |
+| Send now / steer | partial | Y | Y | Send Now; Steer only for Zed's own agent | Y | n/a | n/a |
+| Rewind | Y | Y | partial | N | — | n/a | n/a |
 | Worktree per chat | Y | Y | Y | Y | — | N | — |
-| Session list / resume | Y | Y | Y | partial | — | partial | partial |
-| Survives restart / upgrade | Y | Y | — | — | queue lost | layout only | reported |
-| `@` mentions / images | Y / — | Y / Y | — | Y / Y | — | n/a | n/a |
-| Diff review | Y | Y | — | Y (per hunk) | — | N | N |
-| Model switch mid-session | Y | Y | — | Y | — | n/a | n/a |
-| Transcript search / export | Y / partial | Y / Y | Y / — | N / Y | — | N | — |
-| Mobile / remote | Y | partial | Y (web, iOS) | N | — | SSH | Y (iOS) |
+| Session resume | Y | Y | Y | partial | — | partial | partial |
+| `@` / images | Y / Y | Y / Y | — | Y / Y | — | n/a | n/a |
+| Diff review | Y | Y | — | Y | — | N | N |
+| Mobile | Y | partial | Y | N | — | SSH | Y |
 
-Y = confirmed, partial = partial or unverified detail, N = not found, — = no evidence either way,
-n/a = not an agent chat (herdr and Rex host agents rather than run them).
+Legend: Y = yes · partial = partial or unverified · N = no · — = no evidence · n/a = not an agent chat.
 
-Sources:
-- **Claude Code.** code.claude.com: interactive-mode "queue messages", checkpointing, what's-new weekly
-  digests, desktop changelog (read 2026-12-12). Desktop 1.6889.0 on 2026-05-08 stopped dropping queued
-  messages. Worktrees, `worktree.baseRef` (2026-05), `/fork` (2026-07), `/diff` (2026-09), auto mode
-  default (2026-08-14), mobile push (2026-04), transcript search (2026-03).
-- **GitHub Copilot CLI.** github/copilot-cli `changelog.md`, versions 1.0.115–1.0.125:
-  - 1.0.120 (2026-12-03): Enter steers, Ctrl+Q queues.
-  - 1.0.122 (2026-12-07): `/rewind`.
-  - 1.0.123 (2026-12-08): PR and checks in the footer.
-  - 1.0.124 (2026-12-09): images.
-  - 1.0.125 (2026-12-11): ACP clients can send follow-ups mid-turn; `sessions list --json`.
-- **Cursor.** cursor.com/docs/agent/overview (queue, Cmd/Ctrl+Enter sends now); 3.2 changelog
-  2026-04-24 (worktrees, `/multitask`); checkpoints docs and forum restore-bug threads.
-- **Zed.** zed.dev/docs/ai/agent-panel (read 2026-12-12): queued by default; edit, remove and Send Now;
-  Steer "unavailable for external agents"; per-thread worktrees; Review Changes.
-- **Warp.** docs.warp.dev prompt-queueing (read 2026-12-12): Queue, Send now, and interrupt-and-send as
-  the default; the queue is lost on restart. Changelog 2026-08-27: per-category cost.
-- **herdr.** github.com/herdrdev/herdr. Thoughtworks Radar, Assess, 2026-11-04.
-- **Rex (Superlogical).** GA 2026-12-03, per secondary sources (ai-tldr.dev, kunalganglani.com
-  2026-12-04). Sessions are reported to survive server updates.
+**Steer versus queue in Copilot CLI**
+- In the TUI, Enter steers and Ctrl+Q queues (1.0.120, 2026-12-03).
+- Over ACP, clients can send follow-ups mid-turn (1.0.125, 2026-12-11).
 
-## 9. How the council ran, and what was resolved
+**Sources**
+- **Claude Code:** code.claude.com docs and what's-new digests (2026), read 2026-12-12.
+- **Copilot CLI:** github/copilot-cli `changelog.md`, 1.0.115–1.0.125.
+- **Cursor:** docs/agent and the 3.2 changelog (2026-04-24).
+- **Zed:** zed.dev/docs/ai/agent-panel, read 2026-12-12. Steer is "unavailable for external agents".
+- **Warp:** docs.warp.dev prompt-queueing, read 2026-12-12.
+- **herdr:** github.com/herdrdev/herdr; Thoughtworks Radar, 2026-11-04.
+- **Rex** (Superlogical): GA 2026-12-03, from secondary sources.
+- **Antigravity ACP:** t3.codes/docs/providers-antigravity; pingdotgg/t3code PR #9348.
 
-1. **Fact pack.** It was built from the code, with file references for every claim, and given to all
-   five members.
-2. **Proposals.** Each member proposed independently.
-3. **Cross-critique.** Each member scored the other four on accuracy (×2), pain fit (×2), architecture
-   fit (×1.5), effort versus impact (×1.5), completeness and originality.
-4. **Synthesis.** A synthesis followed, checked against the code once more.
+## 10. Council record
 
-Weighted medians: fable 8.9, opus 8.2, astra 7.9, neon 7.4, glm 6.5.
+### Round 1
 
-**Consensus (all five)**
-- Both readings of "update" are real.
-- One daemon-owned queue, with Enter to queue and an explicit Interrupt & send.
-- No fake steer.
-- Chats get a daemon place, and the `/pilot` cwd is a bug.
-- No checkpoints or rewind of our own.
+Proposals, then a scored cross-critique. Weighted medians: fable 8.9, opus 8.2, astra 7.9, neon 7.4,
+glm 6.5.
 
-**Disagreements, and how they were resolved**
-- **Should idle chats allow a silent upgrade?**
-  - Astra said no: a restart of an idle provider can fail to restore it. The other four said yes.
-  - Resolved: yes, but only for chats whose resume is supported (3.2 A). They come back ready (3.2 B),
-    and any fallback is labelled (3.2 D). The cost of astra's concern is a visible divider, not a
-    silent loss. This remains user decision D3.
-- **What happens to a working chat at upgrade?**
-  - Glm proposed a silent upgrade with auto-continue. Four members rejected it: the turn in flight and
-    the pending permission are lost.
-  - Adopted: fable's and neon's defer-until-idle, with astra's re-check before the handover.
-- **Copilot's queue.**
-  - Glm proposed leaving it in the SDK. Rejected: it cannot be edited, is lost on upgrade, and gives one
-    provider its own behaviour.
-- **Copilot's future.**
-  - Fable and glm proposed moving `/pilot` to the Copilot CLI over ACP. Astra proposed a separately
-    hosted SDK owner.
-  - Resolved: spike ACP in phase 3 (D4). The separately hosted SDK was dropped as speculative.
-- **The PTY-host default.**
-  - Neon would flip it in phase 1. Resolved: phase 2, behind a soak (D5).
+**Consensus**
+- both readings of "update";
+- a daemon queue;
+- no fake steer;
+- a daemon place;
+- no checkpoints of our own.
 
-**Corrections from re-reading the code after the council**
-- Several members planned an SDK upgrade, or an "unverified" state, for the `/pilot` cwd, and treated
-  the Copilot live model switch as impossible. SDK 0.1.32 already has `SessionConfig.WorkingDirectory`,
-  `ResumeSessionConfig.WorkingDirectory`, `CopilotClientOptions.Cwd`, `CopilotSession.SetModelAsync`,
-  `MessageOptions.Attachments` and `ListSessionsAsync(SessionListFilter{Cwd, GitRoot, Branch})`. So 4.2
-  and 5.1 are small and ship in phase 1.
-- Members proposed a new worktree flow. Tasks (`stores/tasks.svelte.ts`) and `GitWorktreeOps` already
-  provide worktree creation, loss-aware removal and dirty/ahead/behind, so 4.3 and 4.4 reuse them.
+**Settled**
+- Idle chats upgrade silently only when they can resume. The user chose this (D3).
+- Working chats wait for their turn rather than being cut silently.
+- No SDK-held queue.
 
-**Cut as unsupported by the code**
-- Git-shadow-tree checkpoints.
-- Built-in cross-provider `/cd` and `/diff` commands.
-- "Rewind to here" via the CLI's fork.
-- Live-cwd tracking for Copilot: there is no pid.
-- Ahead/behind "from `git.status`": the numbers come from `GitWorktreeOps`.
+### Revision after the user's direction
+
+**Withdrawn**
+- the `/pilot` `WorkingDirectory` and `SetModelAsync` fixes;
+- the SDK trial;
+- `ListSessionsAsync` history;
+- every `copilot.*` item;
+- the shortcut commands;
+- Gemini CLI as a target.
+
+**Added**
+- the parity matrices;
+- the `/acp` agent picker;
+- the ACP environment and `mcpServers` gap;
+- the terminal fallback.
+
+**Corrected**
+- agy has an official ACP agent;
+- opencode is in the comparison set.
+
+### Round 2: one critique round on the revision, same members
+
+Weighted medians:
+
+| Member | Score |
+|---|---|
+| glm | 8.45 |
+| opus | 7.55 |
+| astra | 7.45 |
+| fable | 7.35 |
+| neon | 7.30 |
+| **median** | **7.45** |
+
+Rubric weights: accuracy 2, pain fit 2, parity fit 2, architecture fit 1.5, effort vs impact 1.5,
+originality 1.
+
+**Fixed because of it**
+- **Queue and upgrade ordering.** A pending upgrade holds the queue. The queue gets a state machine and
+  stable ids, and lives in its own file. `/claude` dispatch is daemon-built.
+- **Upgrade classes.** They now have a precedence ("moves" wins). Eligibility is no longer success. A
+  waiting chat at timeout says what it loses.
+- **Auto-continue** is limited to chats the user chose to cut (D12).
+- **ACP place** uses the session cwd the daemon holds, not `CwdOf(pid)`.
+- **The git summary** moved to P0. D6 is decided, and it is half of pain point 2.
+- **`--cwd`** moved to P0. The worktree task moved to P2.
+- **`CLAUDE_CODE_PLUGIN_DIRS`** is stated as Claude-only, so MCP is the channel for the other agents. The
+  MCP entry carries the token.
+- **Registry entries** for copilot and agy are phase-1 work, verified per agent, rather than assumed from
+  the cull PR. Login commands are recorded only after verification.
+- **Sign-in detection** moved to P0. ACP modes and the `/claude` terminal fallback moved to P1. Answering
+  permissions from the phone moved to P2.
+- **New parity rows:**
+  - launch flags;
+  - rewind;
+  - prompt history and edit;
+  - `!` shell;
+  - plan and todo;
+  - thinking;
+  - subagents;
+  - context management;
+  - attention and messaging;
+  - structured questions;
+  - errors and stderr;
+  - session history.
+- **Consistency fixes:**
+  - priority labels made consistent across sections;
+  - line ranges unified;
+  - Claude Code's images cell corrected;
+  - `/claude` resume corrected to ◐;
+  - the Copilot steer versions separated.
+- **Cut:**
+  - daemon-invented "Allow for this chat";
+  - the "Review writes" gate;
+  - search, export and the Chats list;
+  - ACP `terminal/*` and the live move, both demoted to spikes.
+
+**Not adopted**
+- **"Never" for an ACP live move (neon).** Kept as a decision after a spike (D11), because three members
+  want it eventually.
+- **ACP live move to phase 3 (glm).** Gated on the soak instead.
