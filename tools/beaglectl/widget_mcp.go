@@ -22,7 +22,7 @@ func widgetMCPTools() []mcpTool {
 			Description: "Publish a live table, list or chart into the BeagleTerm window under a name, above your terminal's " +
 				"output: e.g. a dev tool's incidents, proxies or processes. Publish the same name again whenever the data " +
 				"changes; it is replaced in place. It is yours (your terminal's); when you exit it stays, marked ended, " +
-				"until the user dismisses it. Remove it with widget_remove.",
+				"until the user dismisses it. Remove it with widget_remove. For a one-off result use surface_post instead.",
 			InputSchema: schema(map[string]map[string]any{
 				"name":     str("The widget's name, stable across publishes (letters, digits, - _ . :; up to 64), e.g. agnt.incidents."),
 				"document": {"type": "object", "description": widgetDocumentHelp},

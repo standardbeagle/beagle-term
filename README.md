@@ -14,6 +14,7 @@ A Windows desktop terminal whose sessions live on a server process, not in the w
 - **Cross-platform bash.** Each command line is tried as bash first (through PsBash) and falls back to PowerShell. `ls -la | Select-Object -First 5` keeps its rich table.
 - **A dock for background work.** Long-running terminals show their activity state, status line, progress, and a live miniature of their screen. `beaglectl op start` runs a command that outlives the GUI.
 - **Coding agents.** `/claude`, `/pilot` (GitHub Copilot), and `/acp` (opencode, gemini, goose) run as daemon-owned chats that survive a reload and show up in the dock when they need input.
+- **Agents use the window, not just text.** An agent in a BeagleTerm terminal asks you questions as option cards, posts "done" and "needs you" to the Inbox and your phone, shows results as tables and charts, and opens dev servers in a browser panel. See [Agents in BeagleTerm](site/guide/src/content/docs/features/agents-in-beagleterm.md).
 
 ## Status
 
