@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Threading.Channels;
 using BeagleTerm.App;
 using BeagleTerm.App.Handlers;
@@ -84,7 +85,17 @@ internal sealed class DeviceSocketHub : IMessageTransport, IDisposable
         public int Closed;
     }
 
-    public DeviceSocketHub(TimeProvider time) => _time = time;
+    public DeviceSocketHub(TimeProvider time)
+    {
+        _time = time;
+        Grants = new HeldTerminalGrants(time);
+    }
+
+    /// <summary>The device sessions' "Type anyway" grants (<see cref="HeldTerminalGrants"/>).</summary>
+    public HeldTerminalGrants Grants { get; }
+
+    /// <summary>A device's typing: what a "Type anyway" grant applies to.</summary>
+    private static readonly HashSet<string> TypingTypes = new(StringComparer.Ordinal) { "screen:input", "screen:inputAny", "msg:send" };
 
     public event Action<string>? MessageReceived;
 
@@ -226,7 +237,32 @@ internal sealed class DeviceSocketHub : IMessageTransport, IDisposable
             client.Outbound.Writer.TryWrite(JsonSerializer.Serialize(new { type = "error", payload = error }));
             return;
         }
+        if (TypingTypes.Contains(type!)) text = ApplyHeldGrant(client, text, ids);
         MessageReceived?.Invoke(text);
+    }
+
+    /// <summary>
+    /// A device's typing frame, with the web host's own word on "Type anyway": any <c>typeWhileHeld</c> the device
+    /// put there is removed; a frame that names a holder in <c>force</c> (the user tapped "Type anyway") records the
+    /// grant for this session and terminal; a frame that does not is marked <c>typeWhileHeld</c> when the session
+    /// already holds that grant, so the router repeats a held refusal naming the holder instead of asking again.
+    /// </summary>
+    private string ApplyHeldGrant(Client client, string text, RequestIds ids)
+    {
+        JsonObject? root;
+        try { root = JsonNode.Parse(text) as JsonObject; }
+        catch (JsonException) { return text; }
+        if (root?["payload"] is not JsonObject payload) return text;
+        payload.Remove(ScreenHandler.TypeWhileHeldField);
+        var processId = payload["processId"] is JsonValue p && p.TryGetValue<string>(out var pid) && pid.Length is > 0 and <= 128 ? pid : null;
+        if (processId is not null)
+        {
+            var route = ids.RoutingSessionId;
+            var forced = payload["force"] is JsonValue f && f.TryGetValue<string>(out var force) && force.Length > 0;
+            if (forced) Grants.Allow(client.Session, route, processId);
+            else if (Grants.IsAllowed(client.Session, route, processId)) payload[ScreenHandler.TypeWhileHeldField] = true;
+        }
+        return root.ToJsonString();
     }
 
     private async Task WriteLoopAsync(Client client, CancellationToken ct)
@@ -257,6 +293,7 @@ internal sealed class DeviceSocketHub : IMessageTransport, IDisposable
                 DiagnosticLog.Log($"[WebSockets] observer failed: {ex.GetType().Name}");
             }
         }
+        if (type == "process:exited") ForgetExitedGrants(message);
         if (DeviceGate.IsPrivateReply(type))
         {
             if (PrivateTarget(type, message) is { } asker && _clients.TryGetValue(asker, out var target)
@@ -274,6 +311,22 @@ internal sealed class DeviceSocketHub : IMessageTransport, IDisposable
         foreach (var client in _clients.Values)
             if (!client.Outbound.Writer.TryWrite(message))
                 Close(client, WebSocketCloseStatus.PolicyViolation, "too slow");
+    }
+
+    /// <summary>A terminal that ended takes its "Type anyway" grants with it.</summary>
+    private void ForgetExitedGrants(string message)
+    {
+        if (Grants.Count == 0) return;
+        try
+        {
+            using var doc = JsonDocument.Parse(message);
+            if (doc.RootElement.TryGetProperty("payload", out var p) && p.ValueKind == JsonValueKind.Object
+                && p.TryGetProperty("processId", out var id) && id.ValueKind == JsonValueKind.String && id.GetString() is { Length: > 0 } pid)
+                Grants.ForgetProcess(pid);
+        }
+        catch (JsonException)
+        {
+        }
     }
 
     /// <summary>
@@ -435,19 +488,27 @@ internal sealed class DeviceSocketHub : IMessageTransport, IDisposable
     public int Rescope(string deviceId, IReadOnlyList<string> scopes)
     {
         var n = 0;
+        var changed = false;
         foreach (var client in _clients.Values)
             if (client.Session.DeviceId == deviceId)
             {
                 if (!client.Session.Scopes.SequenceEqual(scopes, StringComparer.Ordinal))
+                {
                     client.Session = client.Session with { Scopes = scopes };
+                    changed = true;
+                }
                 n++;
             }
+        // A scope turned off (or on) is the user changing what this device may do: what it was allowed while held is
+        // asked again.
+        if (changed) Grants.ForgetDevice(deviceId);
         return n;
     }
 
     /// <summary>Closes every socket of a device: revoked (<see cref="ClosedRevoked"/>) or signed out.</summary>
     public int Cut(string deviceId, WebSocketCloseStatus status, string reason)
     {
+        Grants.ForgetDevice(deviceId);
         var n = 0;
         foreach (var client in _clients.Values)
             if (client.Session.DeviceId == deviceId)

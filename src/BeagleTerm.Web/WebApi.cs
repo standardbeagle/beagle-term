@@ -100,7 +100,11 @@ internal sealed class WebApi
                 await ApprovalsAsync(context, path, root, origin!);
                 break;
             case "/api/session/end":
-                _auth.Sessions.End(request.Cookies[DeviceSessions.CookieName]);
+                var ending = request.Cookies[DeviceSessions.CookieName];
+                _auth.Sessions.End(ending);
+                // Signing out ends what the session allowed: its "Type anyway" grants go with it.
+                if (!string.IsNullOrEmpty(ending) && ending.Length <= 128)
+                    _auth.Hub.Grants.ForgetSession(DeviceSessions.SessionIdOf(ending));
                 context.Response.Headers.Append("Set-Cookie", ClearedCookie);
                 context.Response.StatusCode = 204;
                 break;

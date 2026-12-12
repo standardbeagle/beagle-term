@@ -74,6 +74,11 @@ Paths are relative to the repository root.
   - **Wrapped by default** (2026-12-11, user request: "wrap the terminal lines by default"): the rows the desktop's emulator soft-wrapped are joined back into the line the program printed (the daemon names them: `wrapped` on the watch stream) and wrapped again at the phone's width at a readable size (`screen-layout.ts`). The PTY is never resized for it: the phone is one viewer of a terminal the desktop also shows, and resizing would reflow the desktop window. The cost: a program that positions its own output (a TUI's columns, Claude Code's box borders) loses that layout when wrapped, so the **Grid** toggle shows the exact cols×rows (fit to width, pinch zoom and pan), remembered per device, and the alternate screen (a full-screen program) is always the grid. A rule or box edge is clipped rather than wrapped into two.
   - **Links, as the desktop terminal has them:** a printed web address (`link-scan.ts`) and an OSC 8 hyperlink (the run's `href`, which the daemon sends only for http(s)) open in the phone's browser; a file path with `:line[:col]` (`agent-path-links.ts`, the desktop's detector) opens a sheet to copy it or add it to the message. Links are found on the joined line, so one the terminal wrapped is one link.
 - **Key bar:** Esc, Tab, sticky Ctrl, arrows, Enter, ^C, PgUp/PgDn, plus quick answers read from a visible numbered menu.
+  One row that never scrolls sideways (`key-bar.ts`): as many 44px keys as the width takes, most useful first
+  (Esc, Tab, ^C, ↑, ↓, Ctrl, then ←, →, PgUp, PgDn), re-ranked by how often THIS device presses each (counts in
+  localStorage, a clear lead needed to move, read once per view), the rest behind ⋯ in a second row. Enter is pinned
+  last and is never the key left out. Ctrl is one-shot: armed, the next bar key goes with Ctrl (`CSI 1;5 X` for the
+  arrows) or the next character typed in the compose box is sent as its control code.
 - **Compose box:** `msg:send` with typed + whenReady, i.e. `TypedMessageWhenReady` with confirmed submit. It shows queued, sent or not-submitted.
 - **Interaction model: a phone app, not a small desktop.**
   - **Layout:** a sticky bottom bar holds the main actions (Inbox, Terminals, Settings). Settings live in a drawer that slides in from the left. It opens from ☰ or from a swipe that starts just inside Android's back-gesture band, and never inside it (`edge-drawer.ts`). Details open in bottom sheets that close when dragged down (`BottomSheet.svelte`).
@@ -293,7 +298,15 @@ could not pair with it. User decision (2026-12-10): **the window pairs it remote
   clear an agent's input box just as surely. A draft that is never sent or cleared at the computer keeps the phone
   out of that terminal; that is deliberate — the phone says why, and the user clears it at the computer.
 - **Held terminals** keep W1's rule: only with the holder named. The phone offers "Type anyway", which resends with
-  `force: <holderClientId>`; the desktop window keeps the terminal and shows every key.
+  `force: <holderClientId>`; the desktop window keeps the terminal and shows every key. It is asked **once per
+  terminal per signed-in session**, not per entry: the web host's hub records the grant when a device's typing frame
+  names a holder (`HeldTerminalGrants`, keyed by the session's id — a digest of its cookie — the route and the process
+  id), and marks that session's later typing into that terminal `typeWhileHeld` (stripping any the device sent);
+  `ScreenHandler` repeats a send refused ONLY as `held` naming the holder it was given, and the reply says
+  `typedWhileHeld` so the phone can say the window shows what it types. The grant is the web host's, not the phone's,
+  so a reload keeps it and nothing on the phone can forge it; it ends with the session's expiry, sign-out, the
+  device's revocation, any change of its scopes, or the terminal's exit. Every other device rule is judged again by
+  the daemon on the resend.
 - **Compose** is `msg.send { typed, whenReady, device }`: `MessageRpcHandler` treats a window sender with no terminal
   behind it as a device, types the text raw (`Sender.AsUser`, no `[from …]` header) under the device guards
   (`DeviceMessageWhenReady`), and refuses mailbox mode.
@@ -303,7 +316,7 @@ could not pair with it. User decision (2026-12-10): **the window pairs it remote
 - **Rendering** is DOM rows (`WatchScreen.svelte`), styled through the CSSOM (the host's CSP forbids style
   attributes), fit to width with pinch zoom; quick answers come from the last numbered menu on screen (or a `[y/n]`
   on the cursor row) — `screen-model.ts`, pure and unit-tested.
-- **Deferred:** sticky Ctrl (the key bar has ^C only), the outcome of a queued compose after the reply (the screen
+- **Deferred:** the outcome of a queued compose after the reply (the screen
   shows it; no later push).
 - **Remote hosts** (#77's `host:<connection key>` routes) need nothing of their own: `ScreenHandler` routes through
   the shared registry like every read. Typing additionally requires the owning daemon to declare `input.device`

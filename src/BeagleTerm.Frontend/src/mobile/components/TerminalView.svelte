@@ -13,7 +13,8 @@
   import type { ActivityState } from '$lib/utils/activity-state';
   import type { MobileTransport } from '../transport';
   import { createTerminalView, type TerminalTarget } from '../terminal-view.svelte';
-  import { KEYS, type KeyName } from '../screen-model';
+  import { KEYS } from '../screen-model';
+  import { ctrlBarKey, ctrlChar, layoutKeyBar, loadKeyUsage, orderByUsage, recordKeyUse, type BarKey } from '../key-bar';
   import WatchScreen from './WatchScreen.svelte';
   import PathSheet from './PathSheet.svelte';
   import type { ScreenLink } from '../screen-layout';
@@ -82,7 +83,50 @@
     return null;
   });
 
-  const BAR: KeyName[] = ['esc', 'tab', 'up', 'down', 'left', 'right', 'ctrlC', 'pageUp', 'pageDown', 'enter'];
+  // The key bar: one row that fits the width (never scrolls), Enter pinned last, the rest by use on this device; what
+  // does not fit is behind ⋯. The order is read once per view so a key never moves under a finger.
+  const order = orderByUsage(loadKeyUsage());
+  let barWidth = $state(0);
+  const bar = $derived(layoutKeyBar(barWidth, order));
+  let moreOpen = $state(false);
+  /** Ctrl is a one-shot modifier: armed, the next key (on the bar, or typed in the compose box) goes with Ctrl. */
+  let ctrlArmed = $state(false);
+
+  const LABELS: Record<BarKey | 'more', string> = {
+    ...Object.fromEntries(Object.entries(KEYS).map(([k, v]) => [k, v.label])),
+    ctrl: 'Ctrl',
+    more: '⋯'
+  } as Record<BarKey | 'more', string>;
+  const NAMES: Partial<Record<BarKey | 'more', string>> = {
+    enter: 'Enter', esc: 'Escape', tab: 'Tab', ctrlC: 'Control C', up: 'Up', down: 'Down', left: 'Left', right: 'Right',
+    pageUp: 'Page up', pageDown: 'Page down', ctrl: 'Control (next key)', more: 'More keys'
+  };
+
+  function press(k: BarKey | 'more') {
+    if (k === 'more') {
+      moreOpen = !moreOpen;
+      return;
+    }
+    recordKeyUse(k);
+    if (k === 'ctrl') {
+      ctrlArmed = !ctrlArmed;
+      return;
+    }
+    const plain = KEYS[k].keys;
+    const bytes = ctrlArmed ? ctrlBarKey(k, plain) : plain;
+    ctrlArmed = false;
+    void view.keys(bytes);
+  }
+
+  /** With Ctrl armed, a character typed in the compose box is sent as its control code instead of typed. */
+  function onBeforeInput(e: InputEvent) {
+    if (!ctrlArmed || !e.data) return;
+    const code = ctrlChar(e.data.slice(-1));
+    if (code === null) return;
+    e.preventDefault();
+    ctrlArmed = false;
+    void view.keys(code);
+  }
 
   let text = $state('');
   async function send() {
@@ -148,10 +192,21 @@
       </div>
     {/if}
 
-    <div class="keys" role="toolbar" aria-label="Keys" data-testid="terminal-keys">
-      {#each BAR as k (k)}
-        <button type="button" class="key" disabled={sending} onclick={() => void view.keys(KEYS[k].keys)}
-          data-testid="terminal-key" data-key={k} aria-label={k}>{KEYS[k].label}</button>
+    {#if moreOpen && bar.overflow.length}
+      <div class="keys more-row" role="toolbar" aria-label="More keys" data-testid="terminal-keys-more">
+        {#each bar.overflow as k (k)}
+          <button type="button" class="key" disabled={sending && k !== 'ctrl'} onclick={() => press(k)}
+            data-testid="terminal-key" data-key={k} aria-label={NAMES[k]}
+            aria-pressed={k === 'ctrl' ? ctrlArmed : undefined}>{LABELS[k]}</button>
+        {/each}
+      </div>
+    {/if}
+    <div class="keys" role="toolbar" aria-label="Keys" data-testid="terminal-keys" bind:clientWidth={barWidth}>
+      {#each bar.row as k (k)}
+        <button type="button" class="key" class:enter={k === 'enter'} disabled={sending && k !== 'more' && k !== 'ctrl'}
+          onclick={() => press(k)} data-testid={k === 'more' ? 'terminal-keys-toggle' : 'terminal-key'} data-key={k}
+          aria-label={NAMES[k]} aria-pressed={k === 'ctrl' ? ctrlArmed : undefined}
+          aria-expanded={k === 'more' ? moreOpen : undefined}>{LABELS[k]}</button>
       {/each}
     </div>
 
@@ -161,7 +216,7 @@
 
     <form class="compose" onsubmit={(e) => { e.preventDefault(); void send(); }}>
       <textarea bind:value={text} rows="1" maxlength="4096" placeholder={target.agent ? 'Message the agent' : 'Type a command'}
-        enterkeyhint="send" onkeydown={onKeydown} onpaste={(e) => attachFrom(pastedFiles(e.clipboardData), e)}
+        enterkeyhint="send" onkeydown={onKeydown} onbeforeinput={onBeforeInput} onpaste={(e) => attachFrom(pastedFiles(e.clipboardData), e)}
         data-testid="terminal-compose" aria-label="Compose"></textarea>
       <MicButton value={text} onvalue={(v) => (text = v)} disabled={sending} />
       <button type="submit" class="send" disabled={sending || !text.trim()} data-testid="terminal-send">Send</button>
@@ -243,13 +298,51 @@
     flex: 1;
   }
 
-  .answers,
-  .keys {
+  .answers {
     display: flex;
     gap: 6px;
     overflow-x: auto;
     flex: none;
     -webkit-overflow-scrolling: touch;
+  }
+
+  /* One row that fits (key-bar.ts sizes it from this width): every key shares the width, none under 44px, no
+     sideways scroll. The gap is key-bar.ts's KEY_GAP_PX. */
+  .keys {
+    display: flex;
+    gap: 6px;
+    flex: none;
+    overflow: hidden;
+  }
+
+  .keys .key {
+    flex: 1 1 0;
+    padding: 0 4px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: clip;
+  }
+
+  .keys .key.enter {
+    flex-grow: 1.6;
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--text-on-accent);
+    font-weight: 600;
+  }
+
+  .keys .key[aria-pressed='true'],
+  .keys .key[aria-expanded='true'] {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+
+  .more-row {
+    flex-wrap: wrap;
+  }
+
+  .more-row .key {
+    flex: 1 0 calc((100% - 18px) / 4);
   }
 
   .answers {

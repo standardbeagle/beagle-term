@@ -260,7 +260,8 @@ export function refusalText(code: string | null | undefined, message?: string): 
     case 'not-an-agent':
       return 'This is a plain shell. Typing into shells needs “Full terminal” for this phone (Settings › Remote access on your computer).';
     case 'held':
-      return 'Your computer’s window has this terminal open.';
+      // Answered by "Type anyway", which this sign-in is asked once per terminal (the web host remembers it).
+      return 'Your computer’s window has this terminal open. Type here anyway? You will not be asked again for this terminal.';
     case 'user-held':
       return 'Your computer’s window has this terminal open.';
     case 'read-only':

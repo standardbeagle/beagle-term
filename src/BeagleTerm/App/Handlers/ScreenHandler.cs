@@ -25,6 +25,13 @@ namespace BeagleTerm.App.Handlers;
 /// </list>
 ///
 /// <para>
+/// <c>typeWhileHeld: true</c> is the WEB HOST's word, never a device's (the hub strips it from every frame and
+/// sets it only where the device's session already said "Type anyway" for this terminal — <c>HeldTerminalGrants</c>):
+/// a request that carries it and is refused because another window holds the terminal is sent once more naming that
+/// holder, exactly as "Type anyway" would. The holder keeps the terminal and shows every key; nothing else is lifted —
+/// the daemon still judges the secret prompt, the desktop draft and the agent rule on the resend.
+/// </para>
+/// <para>
 /// <c>device: true</c> only narrows: a window that relays a phone asks to be held to the device rules, which every
 /// remote window already is. Refusals pass on the daemon's fixed words and its <c>reason</c> as the code.
 /// </para>
@@ -53,6 +60,26 @@ internal sealed class ScreenHandler : IMessageHandler, IDisposable
 
     /// <summary>The daemon feature that says it applies the device input rules (<c>ProcessRpcHandler.DeviceInputFeature</c>).</summary>
     internal const string DeviceInputFeature = "input.device";
+
+    /// <summary>
+    /// The web host's mark on a device's typing request: this device session already allowed typing into this
+    /// terminal while another window holds it. Set only by the web host's hub (<c>HeldTerminalGrants</c>).
+    /// </summary>
+    internal const string TypeWhileHeldField = "typeWhileHeld";
+
+    /// <summary>The daemon's refusal reason for a terminal another client holds (<c>InputOutcome.Held</c>).</summary>
+    private const string HeldReason = "held";
+
+    private static bool TypeWhileHeld(JsonElement payload) =>
+        payload.TryGetProperty(TypeWhileHeldField, out var v) && v.ValueKind == JsonValueKind.True;
+
+    /// <summary>The holder a refusal names when it is "another window holds it", else null.</summary>
+    private static string? HeldBy(BridgeReply reply)
+    {
+        if (!reply.IsRefused) return null;
+        var reason = BridgeRefusals.DataString(reply.Refusal, "reason") ?? BridgeRefusals.DataString(reply.Refusal, "code");
+        return reason == HeldReason ? BridgeRefusals.HolderClientId(reply.Refusal) : null;
+    }
 
     /// <summary>How this backend declares itself a window to a session server (local, or the web host's remote).</summary>
     public WindowDeclaration Window { get; init; } = WindowDeclaration.Local;
@@ -155,8 +182,18 @@ internal sealed class ScreenHandler : IMessageHandler, IDisposable
 
         if (!await DaemonAppliesDeviceRulesAsync(sessionManagerId, scope)) return;
         var reply = await _pipeline.SendAsync(sessionManagerId, "process.input", args, scope);
+        var whileHeld = false;
+        if (!args.ContainsKey("force") && TypeWhileHeld(payload) && HeldBy(reply) is { } holder)
+        {
+            args["force"] = holder;
+            reply = await _pipeline.SendAsync(sessionManagerId, "process.input", args, scope);
+            whileHeld = true;
+        }
         if (Refused(reply, scope, "process.input", processId)) return;
-        scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal) { ["processId"] = processId, ["written"] = true });
+        scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["processId"] = processId, ["written"] = true, ["typedWhileHeld"] = whileHeld,
+        });
     }
 
     private async Task HandleSendAsync(JsonElement payload)
@@ -182,14 +219,20 @@ internal sealed class ScreenHandler : IMessageHandler, IDisposable
 
         if (!await DaemonAppliesDeviceRulesAsync(sessionManagerId, scope)) return;
         var reply = await _pipeline.SendAsync(sessionManagerId, "msg.send", args, scope);
+        var whileHeld = false;
+        if (!args.ContainsKey("force") && TypeWhileHeld(payload)
+            && (HeldBy(reply) ?? HeldDelivery(reply)) is { } holder)
+        {
+            args["force"] = holder;
+            reply = await _pipeline.SendAsync(sessionManagerId, "msg.send", args, scope);
+            whileHeld = true;
+        }
         if (Refused(reply, scope, "msg.send", processId)) return;
-        if (!reply.TryGetResult(out var result) || !result.TryGetProperty("results", out var results)
-            || results.ValueKind != JsonValueKind.Array || results.GetArrayLength() == 0)
+        if (FirstDelivery(reply) is not { } delivery || !reply.TryGetResult(out var result))
         {
             scope.Error(BridgeRefusals.NoResult("msg.send"));
             return;
         }
-        var delivery = results[0];
         // Only the outcome, in the daemon's own words: what became of it, and why not.
         var fields = new Dictionary<string, object?>(StringComparer.Ordinal)
         {
@@ -202,9 +245,19 @@ internal sealed class ScreenHandler : IMessageHandler, IDisposable
             ["queued"] = delivery.TryGetProperty("queued", out var q) && q.ValueKind == JsonValueKind.True,
             ["submitted"] = delivery.TryGetProperty("submitted", out var sub) && sub.ValueKind is JsonValueKind.True or JsonValueKind.False
                 ? sub.GetBoolean() : null,
+            ["typedWhileHeld"] = whileHeld,
         };
         scope.Result(fields);
     }
+
+    /// <summary>A <c>msg.send</c> reply's first delivery, or null.</summary>
+    private static JsonElement? FirstDelivery(BridgeReply reply) =>
+        reply.TryGetResult(out var result) && result.TryGetProperty("results", out var results)
+        && results.ValueKind == JsonValueKind.Array && results.GetArrayLength() > 0 ? results[0] : null;
+
+    /// <summary>The holder a <c>msg.send</c> delivery names when it was refused as held, else null.</summary>
+    private static string? HeldDelivery(BridgeReply reply) =>
+        FirstDelivery(reply) is { } d && Str(d, "reason") == HeldReason ? Str(d, "holderClientId") : null;
 
     /// <summary>
     /// Whether the daemon this request routes to applies the device input rules; when not, the request is answered
