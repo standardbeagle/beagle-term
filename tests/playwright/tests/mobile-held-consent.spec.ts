@@ -15,7 +15,7 @@ import path, { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { Browser, BrowserContext, Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
-import { runCommand, isWindows } from '../fixtures';
+import { closeAllSessions, runCommand, isWindows } from '../fixtures';
 import { e2eTmpdir } from '../fixtures/temp';
 
 const repo = path.resolve(__dirname, '../../..');
@@ -188,5 +188,8 @@ test('the phone is asked once per terminal to type while the desktop has it open
     throw error;
   } finally {
     await context.close().catch(() => {});
+    // The agent ran on the worker's shared desktop: end it, or the next spec's phone opens this answered terminal
+    // from its inbox instead of its own (the first mobile-keybar run failed exactly so, on "Loading the screen").
+    await closeAllSessions();
   }
 });
