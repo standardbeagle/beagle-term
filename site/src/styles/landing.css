@@ -134,7 +134,8 @@ h2 { font-size: clamp(1.6rem, 3vw, 2.1rem); letter-spacing: -0.01em; margin: 0 0
   .footer-row { flex-direction: column; align-items: flex-start; }
   /* A square crop of the poster (posterNarrow) keeps its text legible at phone width. */
   .demo-placeholder .demo-frame { aspect-ratio: 1 / 1; }
-  .demo-badge { font-size: 0.8rem; }
+  /* The square poster keeps its top band empty for the badge. */
+  .demo-badge { font-size: 0.8rem; top: 0.6rem; bottom: auto; right: 50%; transform: translateX(50%); }
 }
 @media (max-width: 400px) {
   /* The link keeps its name (aria-label); the logo alone stands for it on the narrowest phones. */
