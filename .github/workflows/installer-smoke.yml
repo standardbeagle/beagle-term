@@ -167,6 +167,10 @@ jobs:
   beaglectl-windows:
     if: github.repository == 'standardbeagle/beagle-term'
     runs-on: windows-latest
+    # A step with no shell: runs pwsh, and GitHub's own pwsh template loads the runner account's profile.
+    defaults:
+      run:
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -179,7 +183,7 @@ jobs:
           version: ${{ inputs.version }}
           files: beaglectl-windows-amd64.exe SHA256SUMS
       - name: beaglectl-windows-amd64.exe
-        shell: pwsh
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
         env:
           ASSETS: ${{ steps.assets.outputs.dir }}
           EXPECT: ${{ steps.assets.outputs.version }}
