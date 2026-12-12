@@ -50,7 +50,16 @@ export type ConnectionFailureReason =
   /** The host's session data is from a newer BeagleTerm — update this app; Replace cannot help. */
   | 'serverdatanewer'
   /** The user disconnected the host; connects are refused until they press Reconnect. */
-  | 'detachedbyuser';
+  | 'detachedbyuser'
+  /** WSL on this computer: not installed, hung, a service error code, or no such distro (WslHealth). */
+  | 'wslnotinstalled'
+  | 'wslnotresponding'
+  | 'wslserviceerror'
+  | 'wsldistromissing'
+  /** SSH: the port refused, the name did not resolve, the host key is not trusted. */
+  | 'connectionrefused'
+  | 'hostnotfound'
+  | 'hostkeynottrusted';
 
 export interface ConnectionState {
   state: ConnectionStateName;
@@ -760,6 +769,20 @@ export function formatFailureReason(state: ConnectionState): string {
       return err || 'This host has session data from a newer BeagleTerm — update this app to connect';
     case 'detachedbyuser':
       return err || 'You disconnected this host — reconnect it to use it again';
+    case 'wslnotinstalled':
+      return err || "WSL is not installed — install it with 'wsl --install', then restart Windows";
+    case 'wslnotresponding':
+      return err || "WSL isn't responding — restart the WSL service (Restart-Service LxssManager) or reboot";
+    case 'wslserviceerror':
+      return err || "WSL reported a service error — run 'wsl --status' to see it";
+    case 'wsldistromissing':
+      return err || 'That WSL distro is not installed';
+    case 'connectionrefused':
+      return err || 'The host refused the connection — check the port, or that sshd is running';
+    case 'hostnotfound':
+      return err || 'The host name could not be resolved — check the name, DNS or VPN';
+    case 'hostkeynottrusted':
+      return err || "The host's key is not trusted — verify it, then update known_hosts";
     case 'unknown':
     default:
       return err || 'Connection failed';

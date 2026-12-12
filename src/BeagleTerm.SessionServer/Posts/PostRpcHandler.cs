@@ -368,12 +368,24 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         "each). For several decisions, use interview_ask: one card per decision. Never list decisions in a body.";
 
     /// <summary>
-    /// The daemon's note to the poster when an <c>action</c> notice asks with neither a question nor buttons: the user
-    /// can answer it only in free text (<see cref="InboxRule.IsQuestion"/>), which is the worst shape for a decision.
-    /// Null for every other post.
+    /// The daemon's note to the poster when a post asks something in a shape the user cannot answer well: an
+    /// <c>action</c> notice with neither a question nor buttons can be answered only in free text
+    /// (<see cref="InboxRule.IsQuestion"/>), and an <c>update</c> whose title or summary ends in a question cannot be
+    /// answered at all. An <c>answer</c> is left alone: its title often restates the user's own question. Null otherwise.
     /// </summary>
-    internal static string? AskedWithoutOptionsHint(Post p) =>
-        p.Kind == "action" && !p.Asks && p.Actions.Count == 0 ? WithoutOptionsHint : null;
+    internal static string? AskedWithoutOptionsHint(Post p)
+    {
+        if (p.Asks || p.Actions.Count > 0) return null;
+        if (p.Kind == "action") return WithoutOptionsHint;
+        return p.Kind == "update" && (EndsInQuestion(p.Title) || EndsInQuestion(p.Summary)) ? QuestionAsUpdateHint : null;
+    }
+
+    /// <summary>What the poster is told when an update reads as a question: the user has nothing to answer it with.</summary>
+    internal const string QuestionAsUpdateHint =
+        "This update ends in a question, but an update cannot be answered in place. If you need the user's answer, post it " +
+        "with question.options (recommended first, a one-line consequence each), or interview_ask for several decisions.";
+
+    private static bool EndsInQuestion(string? text) => text?.TrimEnd().EndsWith('?') == true;
 
     /// <summary>The actions, validated; an empty list when there are none; null when any is invalid.</summary>
     internal static IReadOnlyList<PostAction>? ParseActions(JsonElement? raw)

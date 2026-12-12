@@ -98,6 +98,20 @@ type rpcRequest struct {
 	Params json.RawMessage `json:"params"`
 }
 
+// mcpInstructions is what every agent is told at connect, so it is paid on every connection: a compact
+// map from situation to tool, preferring the window's questions, notices and panels over terminal text.
+const mcpInstructions = "You run inside BeagleTerm; the user often is not watching your terminal. Pick the window surface, not terminal text: " +
+	"a decision -> notice_post with question.options (one; recommended first, a one-line why) or interview_ask (several, one card each), " +
+	"never a question buried in prose; finished, blocked or needs-you -> notice_post (shows in the Inbox, on the phone, as attention); " +
+	"a report, plan, table, test results, chart or progress -> surface_post / surface_update, note_pin, surface_ask to get it approved; " +
+	"a dev server, page or OAuth flow -> ui {domain:\"browser\"} (ports forwarded); a file or diff to look at -> ui {domain:\"editor\"} " +
+	"(ui {domain:\"help\"} lists editors, viewers, panels, chats, dock); long work -> run_command, then events_watch (pass back lastId as " +
+	"since_id) or operation_wait, checks_get for failures; another agent -> process_list, message_send (mailbox; never type into its " +
+	"prompt), message_read with wait_seconds; a credential -> secret_list, run_command secrets; helpers -> terminal_split or tmux panes. " +
+	"Title a question with the question itself (under ~80 characters), a one-sentence summary, a body of a few lines. " +
+	"Terminals: terminal_list ids; drive one with terminal_send / terminal_key, terminal_wait after_change=true, terminal_read. " +
+	"If a call is refused because another client holds a terminal, tell the user before retrying with force."
+
 func (s *mcpServer) handleLine(line []byte) {
 	var req rpcRequest
 	if err := json.Unmarshal(line, &req); err != nil {
@@ -119,20 +133,7 @@ func (s *mcpServer) handleLine(line []byte) {
 			"protocolVersion": version,
 			"capabilities":    map[string]any{"tools": map[string]any{}},
 			"serverInfo":      map[string]any{"name": "beagleterm", "version": version0()},
-			"instructions": "Terminals are identified by the processId that terminal_list returns. " +
-				"To run something and wait: run_command, then operation_wait. " +
-				"To drive an interactive program: terminal_send / terminal_key, then terminal_wait with " +
-				"after_change=true, then terminal_read. If a call is refused because another client holds the " +
-				"terminal, tell the user before retrying with force. " +
-				"To coordinate with another agent: process_list, then message_send (mailbox by default; typed only for a " +
-				"program that reads just its screen), and message_read with wait_seconds to wait for an answer. " +
-				"To wait for whatever happens next (a terminal exiting or needing input, a message, an operation finishing) " +
-				"instead of polling: events_watch, passing back its lastId as since_id. " +
-				"For the window's editors, viewers, panels, chats, dock and browser panels: ui {domain:\"help\"}. " +
-				"To tell the user something: when it needs a decision, ask it as a question - notice_post with " +
-				"question.options for one decision, interview_ask (one card per decision) for several, the recommended " +
-				"option first with a one-line why; a plain notice_post update only for news that needs nothing from them. " +
-				"Title the question itself (under ~80 characters), one-sentence summary, a body of a few lines.",
+			"instructions":    mcpInstructions,
 		})
 	case "ping":
 		s.writeResult(req.ID, map[string]any{})
@@ -344,7 +345,7 @@ func terminalMCPTools() []mcpTool {
 		{
 			Name: "terminal_send",
 			Description: "Type text into a terminal. No newline is added unless enter is true. Prefer this for answering prompts " +
-				"and sending commands to a program that is already running.",
+				"and sending commands to a program that is already running. To talk to another agent use message_send instead: typing lands in its prompt.",
 			InputSchema: schema(map[string]map[string]any{
 				"id": idProp["id"], "text": str("Text to type."), "enter": flag("Press Enter after the text."), "force": forceProp,
 			}, "id", "text"),
@@ -499,7 +500,8 @@ func terminalMCPTools() []mcpTool {
 		{
 			Name: "terminal_split",
 			Description: "Show a terminal beside the foreground one in the running BeagleTerm window, or close the split with off=true. Needs the window open. " +
-				"With template: start that agent template (templates_list) in a new pane beside your own terminal instead, task being its assignment; returns the new pane and processId.",
+				"With template: start that agent template (templates_list) in a new pane beside your own terminal instead, task being its assignment; returns the new pane and processId. " +
+				"Use it to spawn a helper agent the user can watch, rather than a hidden background process.",
 			InputSchema: map[string]any{"type": "object", "properties": map[string]any{
 				"id": idProp["id"], "off": map[string]any{"type": "boolean", "description": "Close the split instead."},
 				"template": str("An agent template's name: start it in a new pane beside yours (id and off are then ignored)."),
@@ -537,7 +539,8 @@ func terminalMCPTools() []mcpTool {
 			Name: "run_command",
 			Description: "Start a command in the daemon. It keeps running if this chat or the BeagleTerm window closes. Returns an operation id; " +
 				"with wait=true, blocks (up to timeout_seconds) and returns the result with the exit code and output tail. " +
-				"Give command, or template (an agent template from templates_list) plus task to start a specialist agent.",
+				"Give command, or template (an agent template from templates_list) plus task to start a specialist agent. " +
+				"Use it instead of a background shell for builds, tests and servers: it outlives you, its results reach the window's Checks panel, and events_watch tells you when it ends.",
 			InputSchema: map[string]any{"type": "object", "properties": map[string]any{
 				"host":            schema(nil)["properties"].(map[string]any)["host"],
 				"command":         map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Program and arguments, e.g. [\"make\",\"test\"]. Not a shell line."},

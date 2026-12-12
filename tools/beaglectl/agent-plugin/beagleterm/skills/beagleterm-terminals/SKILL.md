@@ -10,6 +10,10 @@ when the window closes, so these commands work with the window closed and from a
 can reach. Inside a BeagleTerm terminal `beaglectl` is already on PATH and `BEAGLE_PROCESS_ID`
 names the terminal you are in.
 
+To talk to another AGENT, send to its mailbox (beagleterm-messaging) rather than typing into it with
+`term send`; typing is for programs that read only their screen. To show the user a server's output,
+put it in its own read-only terminal (below) rather than pasting its log.
+
 ## Find one
 
     beaglectl term list                  # every live terminal: processId, command, state

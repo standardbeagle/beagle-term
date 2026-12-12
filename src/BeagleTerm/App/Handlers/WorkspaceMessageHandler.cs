@@ -649,29 +649,28 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
         }
     }
 
+    /// <summary>Whether this computer can have WSL at all (Windows); tests turn it on to drive a fake one.</summary>
+    internal static Func<bool> ListsWsl { get; set; } = OperatingSystem.IsWindows;
+
+    /// <summary>How long the connection list waits for WSL before answering without it.</summary>
+    internal static TimeSpan ConnectionsListWslWait { get; set; } = TimeSpan.FromSeconds(2);
+
     private async Task HandleConnectionsListAsync(JsonElement payload)
     {
         var ids = RequestIds.From(payload);
+        // Off the transport's read thread: the SSH config parse below is synchronous file work.
+        await Task.Yield();
         var connections = new List<object>
         {
             new { kind = "local", name = "Local PowerShell" }
         };
 
-        // List WSL distros (Windows only)
-        if (OperatingSystem.IsWindows())
-        {
-            try
-            {
-                // Through WslCli: it reads raw bytes and detects UTF-16LE vs UTF-8, where reading
-                // wsl.exe's output as UTF-8 silently replaces every non-ASCII character in a
-                // distro name with U+FFFD — and that name is what `wsl -d` has to be handed back.
-                foreach (var distro in await BeagleTerm.Utilities.WslCli.ListDistrosAsync())
-                {
-                    connections.Add(new { kind = "wsl", name = distro, uri = $"wsl://{distro}" });
-                }
-            }
-            catch { /* WSL not available */ }
-        }
+        // WSL is asked through WslHealth (bounded, shared, cached) and BESIDE the SSH listing, never in front of it:
+        // with the WSL service hung this request used to wait out wsl.exe before it answered at all, so the picker
+        // showed no SSH host either — a broken WSL looked like broken SSH. The reply waits a short while for WSL
+        // and otherwise goes without it, saying so (`wslPending`); the probe goes on, and the picker's next ask is
+        // answered from its result.
+        var wslTask = ListsWsl() ? BeagleTerm.Utilities.WslHealth.GetAsync() : null;
 
         // List SSH hosts from ~/.ssh/config
         try
@@ -691,9 +690,24 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
         }
         catch { /* SSH config unavailable */ }
 
+        var reply = new Dictionary<string, object?>();
+        if (wslTask is not null)
+        {
+            BeagleTerm.Utilities.WslHealthReport? wsl = null;
+            try { wsl = await wslTask.WaitAsync(ConnectionsListWslWait).ConfigureAwait(false); }
+            catch (TimeoutException) { reply["wslPending"] = true; }
+            if (wsl is not null)
+            {
+                // After local, before SSH: the order the picker has always shown.
+                connections.InsertRange(1, wsl.Distros.Select(d => (object)new { kind = "wsl", name = d, uri = $"wsl://{d}" }));
+                reply["wsl"] = new { state = wsl.Wire, message = wsl.UserMessage };
+            }
+        }
+        reply["connections"] = connections;
+
         // Echo the request's ids: the picker matches its answer on them, so an id-less broadcast
         // could hand one picker's reply to another (and rpc.ts never matches an id-less reply).
-        _sender.Reply("connections:list", ids, new Dictionary<string, object?> { ["connections"] = connections });
+        _sender.Reply("connections:list", ids, reply);
     }
 
     /// <summary>

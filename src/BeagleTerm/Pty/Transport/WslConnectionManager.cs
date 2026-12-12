@@ -37,6 +37,16 @@ internal sealed class WslConnectionManager
 
     protected override string LogPrefix => nameof(WslConnectionManager);
 
+    /// <summary>
+    /// A user's Retry asks WSL again rather than reading a cached "not responding": the service may have been
+    /// restarted a moment ago, which is exactly what the failure message told the user to do.
+    /// </summary>
+    public override bool TriggerReconnect(string connectionKey)
+    {
+        BeagleTerm.Utilities.WslHealth.Invalidate();
+        return base.TriggerReconnect(connectionKey);
+    }
+
     protected override string ReconnectFailedMessage => "WSL reconnect failed";
 
     protected override string BuildKey(WslTransportConfig config)

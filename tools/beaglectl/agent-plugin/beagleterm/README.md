@@ -22,9 +22,17 @@ To install it permanently, on this machine or any WSL/SSH host that has `beaglec
 
 Both are idempotent, leave your own entries alone, and save `<file>.beagle-bak-<time>` before
 changing a file. From a checkout: `claude plugin marketplace add <repo> && claude plugin install
-beagleterm@beagleterm`. With GitHub access to the (private) repository, in Claude Code:
+beagleterm@beagleterm`. From GitHub, in Claude Code:
 
     /plugin install beagleterm --marketplace standardbeagle/beagle-term
 
 The MCP server needs `beaglectl` on PATH. Outside BeagleTerm it fails to connect and the skills
 still load.
+
+## Evals
+
+`evals/` checks that the skills steer an agent to the window (a question, an interview, a panel, the
+browser, an operation) instead of terminal text. The MCP server is mocked, so nothing touches a real
+session server; `beaglectl` does not export the suite.
+
+    claude plugin eval tools/beaglectl/agent-plugin/beagleterm --runs 3

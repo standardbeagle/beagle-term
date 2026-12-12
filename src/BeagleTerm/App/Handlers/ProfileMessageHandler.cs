@@ -43,7 +43,9 @@ internal sealed class ProfileMessageHandler : IMessageHandler
         register("profile:delete", p => { HandleProfileDelete(p); return Task.CompletedTask; });
         register("profile:import-ssh", p => { HandleProfileImportSsh(p); return Task.CompletedTask; });
         register("profile:detect-wsl", HandleDetectWslAsync);
-        register("profile:detect-docker", p => { HandleDetectDocker(p); return Task.CompletedTask; });
+        // Off the transport's read thread: `docker ps` waits up to 5s, and with Docker Desktop's WSL backend down it
+        // does — every message behind it (keystrokes, heartbeats) waited too.
+        register("profile:detect-docker", p => Task.Run(() => HandleDetectDocker(p)));
         register("profile:connect", HandleProfileConnect);
 
         // desktop:* layout persistence moved to LayoutHandler / LayoutService
@@ -228,8 +230,15 @@ internal sealed class ProfileMessageHandler : IMessageHandler
         var ids = RequestIds.From(payload);
         try
         {
-            var distros = await ConnectionProfileService.DetectWslDistrosAsync();
-            _sender.ReplyAs("profile:wsl:result", ids, new Dictionary<string, object?> { ["distros"] = distros });
+            // WslHealth answers (bounded, shared, cached), and says WHY a list is empty: a hung or missing WSL used
+            // to come back as "no distros", indistinguishable from a working WSL with none installed.
+            var health = await BeagleTerm.Utilities.WslHealth.GetAsync(force: true);
+            _sender.ReplyAs("profile:wsl:result", ids, new Dictionary<string, object?>
+            {
+                ["distros"] = health.Distros,
+                ["wslState"] = health.Wire,
+                ["wslMessage"] = health.UserMessage,
+            });
         }
         catch (Exception ex)
         {

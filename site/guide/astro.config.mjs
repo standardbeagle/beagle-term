@@ -36,6 +36,7 @@ export default defineConfig({
             'features/bash',
             'features/background-and-dock',
             'features/coding-agents',
+            'features/agents-in-beagleterm',
             'features/phone-access',
           ],
         },

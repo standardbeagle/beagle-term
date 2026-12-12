@@ -410,7 +410,7 @@ func eventsMCPTools() []mcpTool {
 				"arrived; an operation finished; a desktop changed; a pane opened or closed; or a custom event. Long-polls: " +
 				"returns as soon as events arrive (a short batch), or empty with timedOut after wait_seconds. Pass the lastId " +
 				"it returns as since_id next time and nothing is missed between calls; gaps says when that was not possible. " +
-				"Events are facts, never terminal output - read a screen with terminal_read.",
+				"Events are facts, never terminal output - read a screen with terminal_read. Use it instead of sleep-and-poll loops.",
 			InputSchema: schema(map[string]map[string]any{
 				"selectors":    listProp("Any of: \"*\", \"process:<id>\", \"pane:%N\", \"sm:<id>\", \"desktop:<id>\". Default: everything."),
 				"types":        listProp("Any of the event types, or a prefix like \"process.*\". Default: every type."),

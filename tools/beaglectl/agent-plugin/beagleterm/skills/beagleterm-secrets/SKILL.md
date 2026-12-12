@@ -10,6 +10,11 @@ this computer, every remote host, or named hosts. Each allowed host's session se
 memory. You never need the value, and you must never ask the user to paste one into the chat or a
 command line: send them to Settings > Secrets instead.
 
+Instead of "please paste your OPENAI_API_KEY" or `export KEY=...` in a command line: `beaglectl
+secret has OPENAI_API_KEY`, then `beaglectl secret run OPENAI_API_KEY -- <cmd>` (MCP: `secret_list`,
+then `run_command` with `secrets`). If it is missing, post a kind-`action` notice asking the user to
+add it in Settings > Secrets (beagleterm-notices).
+
 ## See what this host has
 
     beaglectl secret list                 # NAME, ALIASES, DELIVERY, EXPIRES - never a value
