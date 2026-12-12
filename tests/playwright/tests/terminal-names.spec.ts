@@ -101,7 +101,8 @@ async function windowNames(page: Page, project: string): Promise<void> {
   // A desktop's terminals are listed under it once it is expanded (its chevron, on mousedown).
   const closed = desktopSidebar(page).locator('.chev[title="Show what runs here"]');
   for (let i = await closed.count(); i > 0; i--) await closed.first().dispatchEvent('mousedown');
-  const row = desktopSidebar(page).locator('[data-testid="process-row"], li').filter({ hasText: TOPIC });
+  // The terminal's tree item leads with the name; its command line is the detail under it.
+  const row = desktopSidebar(page).getByRole('treeitem', { name: new RegExp(`^${TOPIC}, terminal`) });
   await expect(row.first(), 'the Sessions rail never named the terminal').toBeVisible({ timeout: 30_000 });
 }
 
