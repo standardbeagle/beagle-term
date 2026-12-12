@@ -194,9 +194,9 @@
   <g font-family="ui-monospace, 'Cascadia Mono', Consolas, 'DejaVu Sans Mono', monospace">
     <g filter="url(#txt)" opacity="0.7">
       <text x="96" y="446" font-size="36" fill="#4ade80">&gt; terminal sessions that outlive the window_</text>
-      <text x="96" y="500" font-size="28" fill="#4ade80">Windows · WSL · SSH · agent chats</text>
+      <text x="96" y="500" font-size="28" fill="#4ade80">Windows-first · Linux · WSL · SSH · agent chats</text>
     </g>
     <text x="96" y="446" font-size="36" fill="#b8ffaa">&gt; terminal sessions that outlive the window_</text>
-    <text x="96" y="500" font-size="28" fill="#7cf08f">Windows · WSL · SSH · agent chats</text>
+    <text x="96" y="500" font-size="28" fill="#7cf08f">Windows-first · Linux · WSL · SSH · agent chats</text>
   </g>
 </svg>
