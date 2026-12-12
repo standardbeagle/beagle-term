@@ -55,6 +55,6 @@
   }
 
   .error {
-    color: var(--intent-error, var(--error));
+    color: var(--intent-error);
   }
 </style>
