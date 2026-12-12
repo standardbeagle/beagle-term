@@ -157,6 +157,9 @@ test.describe('shared attention', () => {
       const inA = await findQuestion(page, ask1);
       expect(inA, 'the question is not in window A\'s queue').not.toBeNull();
       await inA!.getByRole('button', { name: 'Approve' }).click();
+      // The queue moves on to any other waiting question (it closes only when none is left): close it, or it covers
+      // the asker's terminal.
+      if (await inA!.isVisible()) await inA!.getByTestId('question-queue-close').click().catch(() => {});
       const answeredAt = Date.now();
       await expect.poll(() => asks(windowB, ask1), { timeout: 20_000, message: 'answered in A, still asked in B' }).toBe(false);
       console.log(`[shared attention] window B cleared ${Date.now() - answeredAt}ms after the answer in A`);
