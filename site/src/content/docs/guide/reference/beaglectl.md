@@ -6,7 +6,7 @@ head:
     content: beaglectl commands - reference and exit codes | BeagleTerm
 ---
 
-`beaglectl` is the command-line client for BeagleTerm's session server and desktop window.
+`beaglectl` is the command-line client for BeagleTerm's session server and desktop window. This page lists the beaglectl commands by task.
 
 - **Window closed:** commands that talk to the session server, such as listing and reading terminals or running operations, still work, and reach WSL and SSH hosts with [`--host`](#targeting-another-host---host).
 - **Window open:** commands that act on the desktop window, such as opening an editor or browser panel, need it.
@@ -56,12 +56,12 @@ How `beaglectl` locates endpoints:
 - **Window control socket:** reads `BEAGLE_CONTROL_SOCKET` and `BEAGLE_CONTROL_KEY` (exported into BeagleTerm terminals), else the `control.json` file in the state directory (`beaglectl paths` prints it), for commands that talk directly to the GUI window (`exec`, `var`, `list`, `status`, `widget <id>`, `report`, `send`, and `term split` without `--template`).
 - **Program Question / Edit endpoint:** reads `PROGRAM_QUESTION_SOCKET` and `PROGRAM_QUESTION_TOKEN` for `ask` and `edit`.
 
-Flags accepted by commands that print JSON:
+Two shared flags, and the commands that accept them:
 
-| Flag | Effect |
-| --- | --- |
-| `--pretty` | Pretty-print JSON output. |
-| `--session <id>` | Target a specific GUI session ID. |
+| Flag | Accepted by | Effect |
+| --- | --- | --- |
+| `--pretty` | `term`, `op`, `check`, `templates`, `desktop`, `activity`, `browser`, `http`, the overlay commands (`editor`, `viewer`, `panel`, `chat`, `overlay`, `dock`, `window`, `screenshot`), and the window-control commands `exec`, `var`, `list`, `status`, `widget <id>`, and `send` | Pretty-print JSON output. |
+| `--session <id>` | `exec`, `var`, `status`, and `widget <id>` only | Target a specific GUI session ID. |
 
 Special invocation names and shorthands:
 
@@ -80,7 +80,7 @@ These commands accept `--host`:
 - **Operations and projects:** `op`, `check`, `project`, `backlog`, `templates`.
 - **Messages and displays:** `msg`, `notice`, `surface`, `interview`, `widget publish|remove|list`, `docs`, `http`.
 - **Server:** `events`, `shutdown`, `capabilities`, `secret list|has`.
-- **Window commands:** most of those under [Desktops, dock, and window overlays](#desktops-dock-and-window-overlays).
+- **Window commands:** `dock`, `editor`, `viewer`, `panel`, `chat`, `overlay`, `window`, `screenshot`, and `browser watch`, besides `desktop`, `docs`, and `http` above.
 
 Exceptions:
 
@@ -88,6 +88,8 @@ Exceptions:
 - `secret run`, `set`, `import`, `restore`, `backup-status`, and `backup-hook` refuse `--host`; they work on this host only.
 - `term split` without `--template` acts on the running window.
 - `activity status` writes an escape sequence to the terminal and connects to no daemon.
+- `open`, `edit`, and every `browser` verb except `watch` do not take `--host`. `open` and `browser` go through this host's session server; `edit` uses `PROGRAM_QUESTION_SOCKET`.
+- `mcp` takes no `--host`; its tools take a `host` argument instead.
 
 ```bash
 beaglectl term list --host wsl://Ubuntu
@@ -171,7 +173,7 @@ Run `beaglectl check --help` for flags.
 
 ## Desktops, dock, and window overlays
 
-Window commands route through the host's session server to the BeagleTerm window holding your terminal, so they work from WSL and SSH terminals too. Most accept `--desktop <id|name>`, `--timeout <s>`, and `--host`. `edit` is the exception: it uses `PROGRAM_QUESTION_SOCKET` directly.
+Window commands route through the host's session server to the BeagleTerm window holding your terminal, so they work from WSL and SSH terminals too. The overlay commands (`editor`, `viewer`, `panel`, `chat`, `overlay`, `dock`, `window`, `screenshot`) all accept `--timeout <s>` and `--host`, and their `open`, `list`, `dock move`, and `screenshot` verbs accept `--desktop <id|name>`. `edit` uses `PROGRAM_QUESTION_SOCKET` directly.
 
 ### `desktop`
 
@@ -263,7 +265,7 @@ Verbs: `open`, `list`, `navigate`, `close`, `present` (`modal|tile|dock|front`),
 | Command | Effect |
 | --- | --- |
 | `beaglectl hooks print <claude\|codex\|gemini>` | Print hook configuration so that CLI reports `working`, `needs-input`, and `idle` to BeagleTerm. |
-| `beaglectl hooks install <claude\|codex\|gemini> [--dry-run] [--project]` | Merge the hook configuration into that CLI's settings, keeping existing config and saving a backup. |
+| `beaglectl hooks install <claude\|codex\|gemini> [--dry-run] [--project]` | Merge the hook configuration into that CLI's settings, keeping existing config and saving a backup. `--project` installs into the current repository and works for `claude` and `gemini` only; `codex` has no per-project config and refuses it. |
 
 ### `resume`
 

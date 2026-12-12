@@ -6,9 +6,9 @@ head:
     content: Claude Code notifications when it needs input | BeagleTerm
 ---
 
-When Claude Code or another coding agent needs input or finishes a turn, the item waits in the Inbox in the left sidebar. Press `Ctrl+Alt+J` to jump to the next item that needs you.
+When Claude Code or another coding agent needs input or finishes a turn, BeagleTerm's agent notifications put the item in the Inbox in the left sidebar. Press `Ctrl+Alt+J` to jump to the next item that needs you.
 
-The agent's activity ring changes too. Its desktop tab lights up when you are on another tab or the window lacks focus, and in the second case an OS notification fires as well. Terminals and agents on local, WSL, and SSH hosts all report one of the same five states.
+The agent's activity ring changes too. Its desktop tab lights up when you are on another tab or the window lacks focus. When the window lacks focus, you also get an OS notification. Terminals and agents on local, WSL, and SSH hosts all report one of the same five states.
 
 ## The five states and their order
 
@@ -16,7 +16,7 @@ When more than one state applies to an agent chat, docked terminal, or recognise
 
 | Priority | State | Label | Meaning |
 | --- | --- | --- | --- |
-| 1 | `disconnected` | Disconnected | The connection or host is down. Nothing happens until it reconnects. |
+| 1 | `disconnected` | Disconnected | BeagleTerm has lost its connection to the host. Work on the host keeps running; the state updates when the connection returns. |
 | 2 | `needs-input` | Waiting for you | Blocked on a permission prompt, question, confirmation, or console prompt. |
 | 3 | `stalled` | No output for a while | Work is in flight, with no new output for more than 20 seconds. |
 | 4 | `working` | Working | A turn or command is in flight and producing output. |
@@ -50,7 +50,8 @@ An agent running with the [agent plugin](../agents/plugin/) can post directly to
 
 - **Notices and option cards.** An agent posts a status update, a finished report, or a single decision with options. The card opens in the notice column beside your terminals (or inside the Questions dialog) and marks the agent's recommended choice. Your selection goes back to the owning terminal, whichever tab has focus.
 - **Interviews.** When an agent needs several decisions before starting, it opens a thread with one card per decision (choices, yes/no, sliders, rankings, side-by-side mockups, or a sketch) and finishes with a summary you confirm or correct.
-- **Dismissing is not answering.** Pressing `Esc`, closing the Questions dialog, or leaving a card open means "not now". Nothing is sent and the agent keeps waiting.
+- **Hiding is not dismissing.** Pressing `Esc`, the close button, or clicking outside the Questions dialog hides it. Nothing is sent, the questions stay open, and the agent keeps waiting.
+- **Dismiss ends the request.** The **Dismiss** button on a card closes the request, and an agent waiting on it is told you dismissed it.
 
 See [Agents in BeagleTerm](../features/agents-in-beagleterm/) for the full list of cards, surfaces, and panels an agent can open. Without the plugin, a program can still post with `beaglectl notice post` or `beaglectl ask`, and BeagleTerm still tracks a recognised agent CLI's state from outside.
 
@@ -63,7 +64,7 @@ You can keep more than one desktop window open and pair a phone through [Phone a
 | Notices, option cards, interviews, and forms | First answer wins; the record notes whether it was answered on `desktop` or `web`. |
 | Consent prompts (allowing another client on a held terminal) | Settled once by a local window or a WebAuthn-verified phone; removed from every client. |
 | Console prompts (`Read-Host`, choices, `-Confirm`) | After 15 seconds the prompt also appears as a host notice. The first answer from any window closes it everywhere. A paired phone can answer only if you gave it the **Full terminal** permission. |
-| Terminal waiting on input or finished turn | Clears across every window as soon as input is sent or the agent starts working again. |
+| A terminal waiting on input, or a finished turn | Clears across every window as soon as input is sent or the agent starts working again. |
 
 Stale cards correct themselves:
 
@@ -71,7 +72,7 @@ Stale cards correct themselves:
 - Clicking an item already answered elsewhere shows where it settled (`desktop` or `web`) and sends nothing.
 - If an agent re-posts a question with new wording while you are reading it, the server rejects your answer to the old text and shows the new text first.
 
-When a phone has received a Web Push notification for a waiting item, the web host sends a clear push as soon as that item settles on any client. On iOS and macOS Safari, where WebKit requires every push to show a notification, the service worker replaces the waiting notification with an "Answered elsewhere" notice under the same tag.
+When a phone has received a Web Push notification for a waiting item, the web host sends a clear push as soon as that item settles on any client. Safari on Apple devices requires every push to show a notification, so there the waiting notification is replaced with a silent "Answered elsewhere" notice instead.
 
 ### Prompts you answer only where they were raised
 
@@ -101,4 +102,4 @@ beaglectl hooks install claude             # also supports codex and gemini
 beaglectl activity report --state needs-input
 ```
 
-`beaglectl hooks install` keeps your existing settings and saves a timestamped `.beagle-bak-*` copy before writing. Add `--project` for a per-repository install (`claude` and `gemini`). Programs can also emit in-band escape sequences such as `OSC 7501` or `OSC 1337;BeagleState=needs-input|working|idle` over any local, WSL, or SSH session (`idle` shows as `ready`). See [Telling BeagleTerm what your CLI is doing](../../docs/guides/ai-cli-hooks/) and [Background tasks and the dock](../features/background-and-dock/).
+`beaglectl hooks install` keeps your existing settings and saves a timestamped `.beagle-bak-*` copy before writing. Add `--project` to install into the current repository instead. It works for `claude` and `gemini` only; `codex` has no per-project config and refuses it. Programs can also emit in-band escape sequences such as `OSC 7501` or `OSC 1337;BeagleState=needs-input|working|idle` over any local, WSL, or SSH session (`idle` shows as `ready`). See [Telling BeagleTerm what your CLI is doing](../../docs/guides/ai-cli-hooks/) and [Background tasks and the dock](../features/background-and-dock/).
