@@ -161,6 +161,10 @@ jobs:
   beaglectl-windows:
     if: github.repository == 'standardbeagle/beagle-term'
     runs-on: windows-latest
+    # A step with no shell: runs pwsh, and GitHub's own pwsh template loads the runner account's profile.
+    defaults:
+      run:
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
@@ -177,7 +181,7 @@ jobs:
       # Windows PowerShell 5.1 and then again in PowerShell 7 (the second run is an upgrade over the first).
       # A dry run builds no Setup.exe, so it installs the newest published release's; a tag installs its own.
       - name: install.ps1 in Windows PowerShell 5.1
-        shell: powershell
+        shell: powershell -NoProfile -NonInteractive -Command ". '{0}'"
         env:
           ASSETS: ${{ steps.assets.outputs.dir }}
           BEAGLETERM_VERSION: ${{ inputs.tag }}
@@ -186,7 +190,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           Get-Content -Raw (Join-Path $env:ASSETS 'install.ps1') | Invoke-Expression
       - name: install.ps1 in PowerShell 7 (upgrade over the first)
-        shell: pwsh
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
         env:
           ASSETS: ${{ steps.assets.outputs.dir }}
           BEAGLETERM_VERSION: ${{ inputs.tag }}
@@ -212,7 +216,7 @@ jobs:
           if ($valid.Count -gt 0 -and $valid.Count -ne @($sigs).Count) { throw "a signed build has executables that are not validly signed" }
           if ($valid.Count -eq 0) { "::notice title=Authenticode::this build is unsigned" }
       - name: beaglectl-windows-amd64.exe
-        shell: pwsh
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
         env:
           ASSETS: ${{ steps.assets.outputs.dir }}
           EXPECT: ${{ steps.assets.outputs.version }}

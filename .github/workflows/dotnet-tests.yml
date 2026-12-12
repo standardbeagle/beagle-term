@@ -78,6 +78,10 @@ jobs:
     if: needs.changes.outputs.relevant == 'true'
     # A fork PR runs on GitHub-hosted Windows; everything else on the self-hosted Windows runner. See "Runners" in CONTRIBUTING.md.
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'windows-latest' || fromJSON('["self-hosted", "Windows", "X64"]') }}
+    # A step with no shell: runs pwsh, and GitHub's own pwsh template loads the runner account's profile.
+    defaults:
+      run:
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
     # A hang ceiling, not a speed limit: gate plus suite take ~10 minutes on an idle runner.
     timeout-minutes: 60
 
@@ -90,7 +94,7 @@ jobs:
       # startup. RUNNER_TEMP (C:\sb-runner\_work\_temp) is short and emptied after every job.
       - name: Short TEMP for Unix socket paths
         if: runner.os == 'Windows'
-        shell: pwsh
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
         run: |
           "TEMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
           "TMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
@@ -111,7 +115,7 @@ jobs:
           restore-keys: nuget-${{ runner.os }}-
 
       - name: Set PowerShell SDK home
-        shell: pwsh
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
         run: |
           "PSHOME=$((Split-Path (Get-Command pwsh).Source))" >> $env:GITHUB_ENV
 
@@ -123,7 +127,7 @@ jobs:
       # Samples the runner's load for the whole test step (scripts/test-resources.ps1), so a perf
       # budget overrun can be told apart from a busy runner. Never in the tests' way.
       - name: Start resource sampler
-        shell: pwsh
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
         run: |
           $id = "gh-${{ github.run_id }}-test"
           "BEAGLE_TEST_RUN_ID=$id" >> $env:GITHUB_ENV
@@ -162,7 +166,7 @@ jobs:
       # becomes a warning annotation on the run, never a red check.
       - name: Perf budget overruns
         if: always()
-        shell: pwsh
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
         run: |
           New-Item -ItemType File -Force "$env:RUNNER_TEMP/stop-sampler" | Out-Null
           pwsh -NoProfile -File scripts/perf-budgets.ps1 -Annotate
@@ -189,6 +193,10 @@ jobs:
   wsman-remoting:
     if: github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
+    # A step with no shell: runs pwsh, and GitHub's own pwsh template loads the runner account's profile.
+    defaults:
+      run:
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
     timeout-minutes: 30
 
     steps:
@@ -206,12 +214,12 @@ jobs:
           restore-keys: nuget-hosted-${{ runner.os }}-
 
       - name: Set PowerShell SDK home
-        shell: pwsh
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
         run: |
           "PSHOME=$((Split-Path (Get-Command pwsh).Source))" >> $env:GITHUB_ENV
 
       - name: Enable WinRM loopback (throwaway VM)
-        shell: powershell
+        shell: powershell -NoProfile -NonInteractive -Command ". '{0}'"
         run: ./scripts/ci/setup-wsman-loopback.ps1
 
       - name: Run WSMan remoting tests

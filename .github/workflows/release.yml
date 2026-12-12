@@ -250,6 +250,10 @@ jobs:
     if: ${{ !cancelled() && needs.assemble.result == 'success' && github.repository == 'standardbeagle/beagle-term' && github.event_name == 'push' && needs.version.outputs.publish == 'true' }}
     environment: release
     runs-on: [self-hosted, Windows, X64]
+    # A step with no shell: runs pwsh, and GitHub's own pwsh template loads the runner account's profile.
+    defaults:
+      run:
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
     timeout-minutes: 60
     env:
       RELEASES_REPO: standardbeagle/beagle-term-releases
@@ -273,7 +277,7 @@ jobs:
       # startup. RUNNER_TEMP (C:\sb-runner\_work\_temp) is short and emptied after every job.
       - name: Short TEMP for Unix socket paths
         if: runner.os == 'Windows'
-        shell: pwsh
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
         run: |
           "TEMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
           "TMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
@@ -303,7 +307,7 @@ jobs:
         run: pnpm --dir src/BeagleTerm.Frontend install --frozen-lockfile
 
       - name: Build, package, sign
-        shell: pwsh
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
         run: pwsh scripts/release-windows.ps1 -Version '${{ needs.version.outputs.version }}' -Channel '${{ needs.version.outputs.channel }}'
 
       # The Linux, macOS and beaglectl assets, beside the Windows ones.
@@ -314,7 +318,7 @@ jobs:
 
       # The standalone Windows beaglectl was built on Linux; sign it here, before the checksums.
       - name: Sign beaglectl-windows-amd64.exe
-        shell: pwsh
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
         run: |
           $signing = & scripts/azure-signing.ps1
           if (-not $signing) { '::warning title=Windows signing::beaglectl-windows-amd64.exe is unsigned (no Azure Trusted Signing secrets)'; exit 0 }
@@ -323,7 +327,7 @@ jobs:
           if ($sig.Status -ne 'Valid') { throw "beaglectl-windows-amd64.exe signature: $($sig.Status)" }
 
       - name: SHA256SUMS over every asset
-        shell: pwsh
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
         run: |
           $files = Get-ChildItem releases -File | Where-Object Name -ne 'SHA256SUMS' | Sort-Object Name
           # sha256sum's format, so `sha256sum -c SHA256SUMS` and install-beaglectl.sh read it.
@@ -335,7 +339,7 @@ jobs:
       # release asset and never submitted from here: docs/auto-update.md says how to submit them.
       - name: winget manifests
         if: needs.version.outputs.prerelease != 'true'
-        shell: pwsh
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
         run: pwsh scripts/winget-manifest.ps1 -Version '${{ needs.version.outputs.version }}' -Installer releases/BeagleTerm-win-Setup.exe -OutDir winget
 
       - name: Upload winget manifests
@@ -364,7 +368,7 @@ jobs:
       # tagged release with "The term 'gh' is not recognized". Fetch a pinned release and check
       # its SHA-256 before putting it on PATH; bump both together.
       - name: Install GitHub CLI
-        shell: pwsh
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
         run: |
           if (Get-Command gh -ErrorAction SilentlyContinue) { gh --version; exit 0 }
           $ver = '2.107.0'
@@ -380,7 +384,7 @@ jobs:
 
       # .github/release-notes.md (install table, macOS marked preview) goes above the generated notes.
       - name: Publish release
-        shell: pwsh
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
         run: |
           $files = Get-ChildItem releases -File | ForEach-Object FullName
           $pre = if ('${{ needs.version.outputs.prerelease }}' -eq 'true') { '--prerelease' } else { '' }
@@ -404,7 +408,7 @@ jobs:
 
       - name: Submit to winget
         if: needs.version.outputs.prerelease != 'true'
-        shell: pwsh
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
         env:
           WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
         run: |
