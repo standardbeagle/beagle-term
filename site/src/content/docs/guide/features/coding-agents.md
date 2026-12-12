@@ -1,52 +1,75 @@
 ---
 title: Coding agents
-description: Claude Code, GitHub Copilot, and ACP agents run as chats owned by the session server.
+description: Run Claude Code, GitHub Copilot and ACP agents as chats the session server owns. They survive a reload, raise attention when they need you, and can resume.
+head:
+  - tag: title
+    content: Coding agents - Claude Code, Copilot, ACP | BeagleTerm
 ---
 
-After this page you can start each kind of agent chat, and you know what survives a reload.
+BeagleTerm runs Claude Code, GitHub Copilot, and Agent Client Protocol (ACP) agents as chat panels owned by the session server, and tracks bare agent CLIs you start at a shell prompt. Chats survive window reloads, run on remote WSL or SSH hosts beside your code, and raise attention when they need input.
 
 ## Start a chat
 
-| Command | Agent |
-| --- | --- |
-| `/claude [prompt]` | Claude Code CLI, driven over its streaming JSON protocol. |
-| `/pilot [prompt]` | GitHub Copilot through the Copilot SDK. |
-| `/acp [agent]` | Any Agent Client Protocol agent: opencode, gemini (`--experimental-acp`), goose. Bare `/acp` uses `BEAGLE_ACP_COMMAND`, else opencode. |
+Type any of these slash commands in the command bar. Text after `/claude` or `/pilot` becomes the first prompt.
 
-The agent CLI must be installed on the machine that runs the session. In a remote tab, `/claude` runs the CLI on that host. The daemon's `PATH` is not your interactive `PATH`, so a CLI installed only through `~/.bashrc` may not be found.
+| Command | Agent | How BeagleTerm runs it |
+| --- | --- | --- |
+| `/claude [prompt]` | Claude Code | Runs the `claude` CLI over its streaming JSON protocol. |
+| `/pilot [prompt]` | GitHub Copilot | Connects through the GitHub Copilot SDK and `copilot` CLI. There is no `/copilot` command. |
+| `/acp [agent [args]]` | Any ACP agent | Launches an Agent Client Protocol CLI, adding activation flags for known agents (`opencode` → `opencode acp`, `gemini` → `--experimental-acp`, `goose` → `goose acp`) and passing any flags you type verbatim. Bare `/acp` uses `BEAGLE_ACP_COMMAND`, else `opencode`. |
 
-All three share one chat window with permission prompts, and the same activity ring and attention behaviour as terminals.
+The agent CLI must be installed on the machine that runs the session. In a WSL or SSH tab, `/claude` runs the CLI on that remote host, not on your desktop machine. The session server does not source your interactive `~/.bashrc`, so a CLI added to `PATH` only there may not be found; install it on the login `PATH` or point `/pilot` at a specific binary with `BEAGLE_COPILOT_PATH`.
 
-## What the daemon owns
+All three share one chat interface with permission prompts and the same activity ring and attention behaviour as terminals. BeagleTerm also provides one-shot inline text commands (`/summarize`, `/explain`, `/fix`, `/translate`, `/rewrite`, `/extract`) backed by a Copilot session. Type `/` in the input bar to list every registered slash command.
 
-The chat runs in the session server, not in the window. A reload or disconnect detaches it; the agent keeps running and its output is buffered and replayed on reattach. After a daemon restart the chat reopens read-only with its transcript and a Resume button. See [Persistence](../../features/persistence/).
+<!-- SCREENSHOT: coding-agent-chat.png | Claude Code chat panel open beside a terminal with a permission prompt visible and the dock card showing needs-input, 1440x900 -->
 
-A permission prompt on a docked terminal shows as `needs-input` in the dock, so you can answer it from another desktop.
+## What the session server owns
 
-## Hooks for other agent CLIs
+Each agent chat runs inside the session server, not inside the desktop window:
 
-A bare agent CLI started at a shell prompt is recognised too: the daemon looks for `claude`, `codex`, `gemini`, `opencode`, `copilot`, `kimi`, `goose`, `aider`, `amp`, `crush`, `cursor-agent` or `qwen` among the shell's child processes (by program name, also when a Node or Python launcher hosts it). A recognised agent shows working or idle from how recently it wrote; Claude, Codex and Gemini also show needs-input when an approval prompt is on screen. An agent that reports itself (hooks, OSC 7501) takes precedence. Detection reads the process list on Windows and Linux hosts; on macOS hosts it falls back to self-reports.
+- Reloading the window, closing it, or losing a VPN link detaches the chat without stopping the agent. Output buffers on the server and replays when you reattach.
+- Closing a chat with its close button — not closing or reloading the window — is what ends the agent.
+- A permission prompt in a docked chat or terminal raises `needs-input` on its dock card, lights the desktop tab, and appears in the [Inbox](../../inbox/), so you can answer it from another desktop.
 
-`beaglectl hooks print claude`, `codex`, or `gemini` prints a hook configuration that reports working, needs-input, and idle to the dock. `beaglectl hooks install claude`, `codex`, or `gemini` merges it into that CLI's settings, keeps what is already there, and saves a backup first; add `--dry-run` to preview. `beaglectl activity report --state <state>` sets a state by hand.
+See [Persistence](../persistence/) for what survives a disconnect versus a server restart.
 
-## Scripting the app
+## Agent CLIs at a shell prompt are recognised
 
-The app exposes a local JSON-RPC control socket (`BEAGLE_CONTROL_SOCKET`, with `BEAGLE_CONTROL_KEY`) that `beaglectl exec`, `beaglectl list`, and `beaglectl status` use.
+You do not have to use a chat slash command to get status tracking. When you start a bare agent CLI in any terminal, the session server looks for `claude`, `codex`, `gemini`, `opencode`, `copilot`, `kimi`, `goose`, `aider`, `amp`, `crush`, `cursor-agent`, `qwen`, or `agy` among the shell's child processes (including when hosted by a Node or Python launcher).
+
+- Every recognised agent reports `working` or `ready` from how recently it wrote.
+- Claude Code, Codex CLI, and Gemini CLI also report `needs-input` when an approval prompt or question dialog is on screen.
+- Self-reports from hooks or `OSC 7501` take precedence over screen detection.
+- Process-list detection runs on Windows and Linux hosts. On a macOS client's local sessions, detection falls back to self-reports.
+
+To make Claude Code, Codex CLI, or Gemini CLI report state directly through hooks:
+
+```bash
+beaglectl hooks print claude              # inspect the config (claude, codex, or gemini)
+beaglectl hooks install claude --dry-run  # preview merged settings
+beaglectl hooks install claude            # merge into settings and save a .beagle-bak-* backup
+beaglectl activity report --state working # set a terminal's state by hand
+```
+
+For the full escape-sequence and hook specification, see [Telling BeagleTerm what your CLI is doing](../../../docs/guides/ai-cli-hooks/).
+
+## Restart and Resume
+
+A session-server restart ends running agent processes, while keeping their transcripts on disk on the host that ran them. When you reopen the desktop:
+
+- The chat opens read-only with its recorded conversation replayed.
+- Selecting **Resume** continues the provider's conversation in a new process where the provider supports it: Claude Code (via `--resume`), GitHub Copilot, and ACP agents that advertise `loadSession`.
+- Providers without session resume show a restart option that starts a fresh conversation.
+
+## What BeagleTerm does not provide
+
+BeagleTerm hosts agents you bring. It does not ship an AI model, sell model access, or store provider API keys for agent chats. You install each agent CLI and sign in with that provider's own account (for example, signing in with `claude` or the `copilot` CLI directly). See [BeagleTerm and coding-agent CLIs](../../../compare/agent-clis/) for how BeagleTerm fits around each CLI.
 
 ## The agent plugin
 
-The `beagleterm` plugin gives a coding agent the skills and the MCP server (`beaglectl mcp`) it needs to drive BeagleTerm: list and read terminals, split panes, message other agents, post notices and questions to you, and run long operations.
+To let a coding agent read terminals, split panes, post question cards to your Inbox, open browser panels, or run background operations, use the `beagleterm` plugin and `beaglectl mcp` server. Inside a BeagleTerm terminal, Claude Code loads it with no install step. For installation in Claude Code elsewhere and in Codex, opencode, Gemini CLI, and Copilot CLI, see [Agent plugin and MCP server](../../agents/plugin/). To see what an agent with the plugin shows in the window, see [Agents in BeagleTerm](../agents-in-beagleterm/).
 
-- **Inside a BeagleTerm terminal** there is nothing to install. The session server names the plugin in each terminal's `CLAUDE_CODE_PLUGIN_DIRS`, so Claude Code loads it for that session only and writes no config. `BEAGLE_AGENT_PLUGIN=off` turns that off.
-- **In Claude Code anywhere else**, add this repository as a marketplace and install the plugin:
+## Scripting the app
 
-  ```
-  /plugin marketplace add standardbeagle/beagle-term
-  /plugin install beagleterm@beagleterm
-  ```
-
-- **From the command line, on any host, offline:** `beaglectl plugin install` writes out the copy `beaglectl` carries (so it always matches that `beaglectl`) and registers it with Claude Code. `beaglectl agents setup --agent codex` (or `opencode`, `gemini`, `copilot`, `all`) registers the MCP server and skills with those CLIs instead; add `--dry-run` to preview. Both keep your existing config and save a backup first.
-
-The plugin talks to the session server through `beaglectl`, so it does something only on a machine where BeagleTerm's session server runs.
-
-[Agents in BeagleTerm](../agents-in-beagleterm/) shows what an agent with the plugin puts in front of you: questions, notices, panels, the browser and the editor.
+BeagleTerm exposes a local JSON-RPC control socket (`BEAGLE_CONTROL_SOCKET` authenticated with `BEAGLE_CONTROL_KEY`, exported into terminals started by the app). `beaglectl exec`, `beaglectl list`, and `beaglectl status` use it to script the running window. See [Background tasks and the dock](../background-and-dock/) and [Environment variables](../../reference/environment/).

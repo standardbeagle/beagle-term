@@ -1,0 +1,58 @@
+---
+title: FAQ
+description: Get short answers about BeagleTerm: supported platforms, the beta, the Apache-2.0 license, what survives a restart, whether it has a model, and what it sends.
+head:
+  - tag: title
+    content: BeagleTerm FAQ - platforms, license, agents, privacy
+---
+
+BeagleTerm is a free, Apache-2.0 beta terminal for Windows 11 and Linux x64 (macOS preview) that keeps local, WSL, and Linux x64 SSH sessions running after you close the window. It brings no AI model of its own and includes no analytics in its own code.
+
+## Which platforms does BeagleTerm support?
+
+BeagleTerm ships as a desktop client for **Windows 11 x64** (self-updating installer and portable zip) and **Linux x64** (release archive requiring the .NET 10 runtime and WebKitGTK 4.1). **macOS** (Apple silicon and Intel) is an unsigned preview that has not been tested on a Mac yet and has no archive in the current beta.
+
+Remote hosts connected with `/wsl` or `/workspace` must be **Linux x64**. ARM64 remote hosts are not supported yet. See [Install](../install/) and [Limitations](../reference/limitations/).
+
+## Is there a stable release?
+
+Not yet. BeagleTerm is currently in beta on the [beagle-term-releases](https://github.com/standardbeagle/beagle-term-releases/releases) repository. Because GitHub's `releases/latest` URL skips prereleases, install links name the current beta release directly until the first stable tag ships. Winget manifests are also generated only for stable releases.
+
+## Is BeagleTerm open source?
+
+Yes. BeagleTerm is licensed under the **Apache License 2.0**. Its vendored terminal emulator (`third_party/XTerm.NET`) keeps its **MIT** license, and its patched `Photino.Native` library keeps its **Apache-2.0** license. No account or subscription is required to install or use BeagleTerm.
+
+## Does BeagleTerm replace tmux?
+
+For keeping local, WSL, and SSH sessions alive when you close the window, yes: BeagleTerm runs its own session server on each host and deploys it over WSL and SSH for you, with nothing to install manually on the remote machine.
+
+You can still use tmux alongside BeagleTerm. `/ssh user@host` opens a raw SSH terminal where you can attach to an existing tmux session as usual. Inside BeagleTerm terminals, `TMUX` and `TMUX_PANE` are also set and a built-in tmux compatibility layer answers commands such as `split-window`, `send-keys`, and `capture-pane` so tools like Claude Code agent teams open real BeagleTerm tiles. See [Persistence](../features/persistence/) and [Compare multiplexers](../../compare/multiplexers/).
+
+## Does BeagleTerm include an AI model?
+
+No. BeagleTerm has no built-in model and sells no model access. You bring the coding-agent CLIs you already use and their own accounts.
+
+BeagleTerm hosts them in daemon-owned chats (`/claude`, `/pilot` for GitHub Copilot, and `/acp` for opencode, Gemini, or goose) or recognises bare CLIs (`claude`, `codex`, `gemini`, `opencode`, `copilot`, `kimi`, `goose`, `aider`, `amp`, `crush`, `cursor-agent`, `qwen`) running at a shell prompt. It also ships an MCP server (`beaglectl mcp`) and an agent plugin so agents can read terminals, run background operations, and post questions to you. See [Coding agents](../features/coding-agents/) and [Compare agent CLIs](../../compare/agent-clis/).
+
+## What survives closing the window or a restart?
+
+- **Closing the window or detaching a tab (`Ctrl+W`):** Every running shell, build, and agent chat owned by the session server keeps running. Reopening BeagleTerm or reattaching from the **Detached** list repaints the live screen.
+- **Restarting the session server or rebooting the host:** Running processes stop, including during a Windows in-app update restart. Command history, desktop layout, and agent chat transcripts stay on disk on the host that ran them. Chats reopen read-only with a **Resume** button.
+- **Transcript retention:** Transcripts are not deleted by age or size. Once a live transcript file reaches 8 MB (`BEAGLE_TRANSCRIPT_FILE_BYTES`), older lines move into a `.archive` file.
+- **What does not persist:** Port forwards end when the window closes, `gitDag` and `gitBlame` panels do not persist across a restart, and raw `/ssh` or `/docker` terminals have no session server.
+
+See [Persistence](../features/persistence/).
+
+## Why does Windows SmartScreen warn on install?
+
+The Windows installers are not signed with an Authenticode certificate yet, so Windows SmartScreen warns the first time you run `Setup.exe`. Every release publishes `SHA256SUMS` so you can verify the download before running it, and the in-app update feed is signed with an ECDSA P-256 / SHA-256 key pinned in the app. See [Troubleshooting](../troubleshooting/#windows-smartscreen-warning) and [Auto-update](../reference/auto-update/).
+
+## Does BeagleTerm send telemetry?
+
+BeagleTerm's own code contains no analytics or telemetry SDK calls. The only automatic outbound request BeagleTerm's code makes is the Windows update check against `github.com/standardbeagle/beagle-term-releases`, which you can disable with `BEAGLE_UPDATE=off`. Problem reports are saved locally and never uploaded.
+
+One item remains open for verification: BeagleTerm hosts `Microsoft.PowerShell.SDK`, which pulls in `Microsoft.ApplicationInsights` transitively, and BeagleTerm does not currently set `POWERSHELL_TELEMETRY_OPTOUT`. See [Privacy and telemetry](../../privacy/) for the full breakdown.
+
+## Do I need the window open to run commands or agents?
+
+No. Because the session server owns your terminals, agent chats, and background operations, work keeps running with the window closed. You can start, list, wait on, and cancel background jobs with `beaglectl op`, drive terminals with `beaglectl term`, or expose those operations over `beaglectl mcp` without an open window. If you enable the optional `beagle-web` host over Tailscale, you can also read and answer waiting agents from your phone. See [Background tasks and the dock](../features/background-and-dock/) and [Phone access](../features/phone-access/).

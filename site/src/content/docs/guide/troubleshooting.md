@@ -1,0 +1,119 @@
+---
+title: Troubleshooting
+description: Fix common BeagleTerm problems: SmartScreen and Gatekeeper, dotnet not on PATH, agent CLIs not found, hosts that will not connect, and Replace now. Report it.
+head:
+  - tag: title
+    content: Troubleshooting BeagleTerm - fix common install problems
+---
+
+Most BeagleTerm setup failures come from unsigned installers, a missing `.NET 10` runtime on `PATH`, an agent CLI missing on the host running the session, or a stale remote deploy lock. Match the exact message below to fix it, or run `/doctor` on remote hosts.
+
+## Windows SmartScreen warning
+
+Windows SmartScreen warns on first launch because Windows installers are not Authenticode-signed yet. The update feed is signed with ECDSA P-256 / SHA-256, and every release includes `SHA256SUMS`.
+
+1. Check the installer against `SHA256SUMS` from [standardbeagle/beagle-term-releases](https://github.com/standardbeagle/beagle-term-releases/releases) with `Get-FileHash`.
+2. In SmartScreen, click **More info**, then **Run anyway**.
+
+<!-- SCREENSHOT: smartscreen-more-info.png | Windows SmartScreen dialog with More info expanded and the Run anyway button visible, Windows 11 default size, after launching BeagleTerm-beta-win-Setup.exe -->
+
+See [Install](../install/) and [Auto-update](../reference/auto-update/).
+
+## macOS Gatekeeper quarantine
+
+macOS preview builds are neither signed with an Apple Developer ID nor notarized. Browser downloads carry `com.apple.quarantine`, and macOS 15 and later remove the Control-click bypass.
+
+- Download with `curl` instead of a browser (see [Install](../install/#install-on-macos-preview)), because `curl` does not quarantine files.
+- If a browser downloaded the archive, clear quarantine once after unpacking:
+
+```bash
+xattr -dr com.apple.quarantine ~/.local/opt/BeagleTerm
+```
+
+The current beta ships no macOS archive yet; build from source or wait for a release listing `BeagleTerm-osx-arm64.tar.gz`.
+
+## `dotnet` is not on `PATH` (Linux and macOS)
+
+Linux and macOS archives start the local session server with `dotnet`. If `dotnet` is absent from the `PATH` of the shell that starts BeagleTerm, local sessions fail with:
+
+- `Local SessionServer bridge is not available`
+- `Session bridge not available: ...`
+- `Failed to start 'dotnet'`
+- `Local session server binary not found. Run: dotnet build src/BeagleTerm.SessionServer` (source checkouts)
+
+Fix:
+
+1. Install the .NET 10 runtime (`dotnet-runtime-10.0` or Microsoft's script):
+
+```bash
+curl -fsSL https://dot.net/v1/dotnet-install.sh | bash -s -- --runtime dotnet --channel 10.0
+export DOTNET_ROOT="$HOME/.dotnet" PATH="$HOME/.dotnet:$PATH"
+```
+
+2. Add that `export` line to your shell profile, confirm `dotnet --version` works in the shell that starts BeagleTerm, and relaunch.
+
+Other Linux runtime errors:
+
+- **Window fails to open:** install WebKitGTK 4.1 (`sudo apt install libwebkit2gtk-4.1-0 libnotify4` on Ubuntu 24.04/Debian 13; `sudo dnf install webkit2gtk4.1 libnotify` on Fedora).
+- **Phone web host fails:** `The web host add-on needs the ASP.NET Core runtime (Microsoft.AspNetCore.App 10), which is not installed.` Install the ASP.NET Core 10 runtime (`--runtime aspnetcore --channel 10.0`).
+
+## Agent CLI not found
+
+Starting an agent chat or command fails with one of these messages:
+
+- `'<name>' was not found on the host's PATH. Install it there, or add its directory to PATH in the shell profile the session server reads (e.g. ~/.bashrc), then try again. A shell alias or function is not a program a terminal can start.`
+- `Could not start Claude: ...`
+- `Failed to start Copilot client. Ensure the GitHub Copilot CLI is installed and authenticated. Error: ...`
+- `Failed to start ACP agent: ...`
+- `agent-not-found: <agent> is not installed on this host`
+
+Fix:
+
+1. **Install on the session's host.** In `/wsl` or `/workspace` tabs, `/claude`, `/pilot`, and `/acp` run on that remote host, not on your desktop.
+2. **Export the binary directory, not an alias.** The daemon starts non-interactively and supplements its `PATH` from your shell's `PATH` (Unix) or User/Machine `PATH` (Windows), but aliases and shell functions cannot be spawned. Verify with `command -v claude` (Linux/WSL) or `where.exe claude` (Windows) and export custom directories in `~/.bashrc` or Windows `PATH`.
+3. **Name the ACP agent.** Pass `/acp opencode`, `/acp gemini`, or `/acp goose`, or set `BEAGLE_ACP_COMMAND`. See [Coding agents](../features/coding-agents/).
+
+## Diagnose a host with `/doctor`
+
+Run `/doctor <host>` in a terminal or click **Diagnose…** in the sidebar host menu. `/doctor` is read-only until you click a fix.
+
+| Message | Cause and fix |
+| --- | --- |
+| `SSH connection failed: ...` | Check reachability, credentials, `~/.ssh/config`, and `~/.ssh/known_hosts` (changed host keys are refused). |
+| `Remote architecture '<arch>' is not supported. Supported architectures: x86_64 (linux-x64), aarch64 (linux-arm64).` | Only Linux x64 hosts have a session-server payload today (even though `aarch64` is detected). Use raw `/ssh`. |
+| `WSL is not installed — install it with 'wsl --install' in an admin PowerShell, then restart Windows.` | Run `wsl --install` in an elevated PowerShell prompt and reboot. |
+| `WSL isn't responding — wsl.exe didn't answer in 10s. Windows' WSL service may be hung; restart it (Restart-Service LxssManager, or WslService on newer Windows, in an admin PowerShell), or reboot.` | Restart `LxssManager` (or `WslService`) as administrator, or reboot Windows. |
+| `Distro '<name>' not found — it is not in 'wsl --list'. Check the name, or install it with 'wsl --install -d <name>'.` | Check `wsl --list` and pass the exact name to `/wsl <distro>`. |
+| `Stale socket found (daemon crashed); socket needs cleanup` | Click **Clean stale socket and restart daemon**. |
+| `Daemon socket present but its pid file is missing; cannot tell whether a daemon owns it` | Click **Reconnect** (the doctor keeps unverified sockets so a live daemon is not orphaned). |
+| `Server version mismatch (local differs from remote)` | Click **Redeploy server binaries** or use **Replace now**. |
+| `Not connected: no bridge to this host is open (nothing was started to check)` | Normal before connecting. Click **Connect now**. |
+
+See [Remoting](../features/remoting/).
+
+## "Another deploy is in progress"
+
+```text
+Another deploy is in progress on <host> and no session server is running yet.
+```
+
+BeagleTerm holds a per-instance lock at `~/.beagle-term.deploy.lock` (or `~/.beagle-term-<instance>.deploy.lock` with `BEAGLETERM_INSTANCE`) while uploading the daemon.
+
+- **Another window is deploying:** wait a few seconds and retry; BeagleTerm attaches once the daemon serves.
+- **A previous process crashed mid-deploy:** BeagleTerm clears a lock owned by a dead process on the same machine automatically. A lock left by another machine or an older build without an owner token expires after **300 seconds (5 minutes)**.
+- **Inspect on the host:** `ls -la --time-style=+%s ~/.beagle-term.deploy.lock`. Remove it manually only if no deploy is running.
+
+## "Replace now" after an update
+
+After updating BeagleTerm, connecting to a WSL or SSH host with an older daemon opens **Replace the session server?** (or **Upgrade the session server?**). BeagleTerm connects first so running work does not stop without warning:
+
+- **Drain, then replace:** holds new terminals for the new build while running ones finish, then switches once idle.
+- **Replace now:** warns running terminals with a cancellable countdown, then replaces the server (live-upgradeable servers hand terminals over; others restart and stop running terminals and chats).
+- **Keep older server:** stays on the older daemon. Unanswered dialogs do the same (`Unanswered questions keep the running server; its tab then offers Replace now.`).
+- **Decide later** (`Esc`): closes the dialog without refusing while the countdown runs; the card stays in the Inbox.
+
+Do not set `BEAGLE_AUTO_REPLACE_SERVER=1` outside headless tests. See [Environment variables](../reference/environment/).
+
+## Save a problem report
+
+Open **Settings → General → Report a problem…**, run `/report`, or run `beaglectl report` from a shell. Review the preview (**Hide my user name, home folder, host name, tokens, e-mail and IP addresses** is on by default), then click **Save**. BeagleTerm writes `report.md` and `state.json` locally (keeping the newest 20) and uploads nothing. Attach the saved files to a GitHub issue. See [Problem report](../reference/problem-report/).

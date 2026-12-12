@@ -1,29 +1,83 @@
 ---
-title: Your first session
-description: Run a command, open a remote host, close the window, and get everything back.
+title: Quick start
+description: Run a command, open a WSL or SSH host, then close the window and watch your work come back. Three steps and a few minutes. Then start your first coding agent.
+head:
+  - tag: title
+    content: Quick start - your first session that survives | BeagleTerm
 ---
 
-After this page you have seen the three behaviours the rest of the documentation builds on: output as objects, remote sessions, and persistence.
+Open BeagleTerm, run one pipeline to see structured output, connect a WSL or SSH host, and close the window while a command is running. When you reopen BeagleTerm, your tab and process are still there.
 
 ## Run a command
 
-Type this in the first tab:
+In the first tab, run:
 
 ```bash
 ls -la | Select-Object -First 5
 ```
 
-The line parses as bash, runs through PsBash, and keeps its objects through `Select-Object`, so the result is a table rather than plain text. See [Cross-platform bash](../features/bash/).
+BeagleTerm tries each line as bash first through PsBash and falls back to PowerShell. Pipelines into object cmdlets (`*-Object`, `Format-*`, `ConvertTo-*`, `Export-*`, `Get-Member`) keep their objects, so the command renders as an interactive grid instead of plain text.
+
+<!-- VIDEO: first-session-object-grid.mp4 | 10-15 s, type `ls -la | Select-Object -First 5` in a local tab, grid renders, sort a column and filter rows inline, captions on -->
+
+From a grid you can:
+
+- Sort, filter, and group rows inline, and reuse your selection in the next command as `$sel`.
+- Expand a directory row in place and navigate with the keyboard.
+- Run `git status` inside a repository to open a live git panel beside the terminal.
+
+For full-screen terminal programs such as `htop` or `vim`, open a raw PTY block with `/x htop` or `/x vim`; the block ends when the program exits. Press `F1` at any time to list keyboard shortcuts, or use the `Ctrl+B` prefix key (like tmux) to control panes and the dock even while a program holds focus.
+
+See [Cross-platform bash](../features/bash/) and [Live output](../features/live-output/).
 
 ## Open a remote host
 
+Open a persistent remote session in a new tab with one slash command:
+
 ```text
 /wsl Ubuntu-24.04
+```
+
+or over SSH:
+
+```text
 /workspace dev@build-box
 ```
 
-The first connect to a host uploads the session server, which takes longer than later connects. Both commands open a session served by a daemon on that machine. See [Remoting](../features/remoting/).
+The first connect to a Linux x64 host probes the machine and uploads BeagleTerm's session server (`~/.beagle-term`), so it takes longer than later connects. If the host has a .NET 10 runtime, BeagleTerm uploads the smaller framework-dependent payload; otherwise it uploads the self-contained payload and needs nothing installed on the host.
 
-## Close the window
+Omit the distro name in `/wsl` to open your default WSL distro. Use `/workspace` rather than `/ssh` when you want persistence, automatic port forwarding, the file tree, and git panels — `/ssh` opens a raw terminal with no session server. See [Remoting](../features/remoting/).
 
-Start something slow in the remote tab, for example `sleep 600`. Close the BeagleTerm window, then open it again. The tab returns with the command still running. To detach a single tab instead, press Ctrl+W; it moves to the Detached list in the sidebar and can be reattached. See [Persistence](../features/persistence/).
+## Close the window and come back
+
+1. In your remote tab (or a local tab), start a command that stays running:
+
+   ```bash
+   sleep 600
+   ```
+
+2. Close the BeagleTerm window completely.
+3. Reopen BeagleTerm.
+
+Your desktop returns with the tab open and `sleep 600` still running. The window is only a client; the session server owns the terminals, layout, and command history on each host.
+
+**Limits to keep in mind:** closing the window leaves every process running, and reattaching paints the current screen from the server's own terminal emulator. A session-server restart or host reboot ends running processes, though history and chat transcripts stay on disk. Port forwards belong to the window and end when it closes. See [Persistence](../features/persistence/).
+
+## Detach one tab and reattach it
+
+You do not have to close the whole window to get a desktop out of the way.
+
+1. Press `Ctrl+W` on an open desktop tab.
+2. Look in the left sidebar under **Closed here**. Your detached desktop appears there with what was running when you closed it.
+3. Click the desktop (or its reattach button) to bring it back whole, with every terminal and attachment intact.
+
+Closing a tab with `Ctrl+W` detaches the desktop; it does not kill anything running inside it. Shutting a desktop down is a separate action (the power button beside the detached entry) that stops running work first and then clears the layout.
+
+<!-- SCREENSHOT: sidebar-closed-here.png | Left sidebar expanded showing the "Closed here" detached desktops list with one detached desktop, its age, reattach icon, and shutdown icon, 1280x800 -->
+
+## Next steps
+
+- Start Claude Code, GitHub Copilot, or an ACP agent in a persistent session: [Your first agent](../first-agent/).
+- Park long-running terminals in the right-hand dock and watch their state: [Background tasks and the dock](../features/background-and-dock/).
+- Forward listening dev-server ports from an SSH workspace: [Port forwarding](../features/port-forwarding/).
+- Drop files and folders onto a remote host: [File transfer](../features/file-transfer/).

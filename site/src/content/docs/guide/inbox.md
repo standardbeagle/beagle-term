@@ -1,0 +1,88 @@
+---
+title: Inbox and attention
+description: Get told the moment a coding agent needs you: its ring turns needs-input, the tab lights up, a system notification fires, and the question waits in the Inbox.
+head:
+  - tag: title
+    content: Claude Code notifications when it needs input | BeagleTerm
+---
+
+BeagleTerm tracks every running terminal and coding agent across local, WSL, and SSH hosts using one set of five states. When an agent hits a permission prompt, asks a question, or finishes a turn, its ring updates, its desktop tab lights up, an OS notification fires if you are elsewhere, and the item waits in the Inbox.
+
+## The five states and their order
+
+Every agent chat, docked terminal, and recognised agent CLI reports one of five states, checked in priority order:
+
+| Priority | State | Label | Meaning |
+| --- | --- | --- | --- |
+| 1 | `disconnected` | Disconnected | The connection or host is down. Nothing happens until it reconnects. |
+| 2 | `needs-input` | Waiting for you | Blocked on a permission prompt, question, confirmation, or console prompt. |
+| 3 | `stalled` | No output for a while | Work is in flight, with no new output for more than 20 seconds. |
+| 4 | `working` | Working | A turn or command is in flight and producing output. |
+| 5 | `ready` | Ready | Connected and idle. For an agent, the turn ended and waits for your next prompt. |
+
+Priority order keeps urgent prompts visible. `disconnected` outranks everything, and `needs-input` outranks `working`, so an open turn waiting on an approval prompt never hides behind a spinner.
+
+`stalled` measures silence since the last output, not total turn duration, so a slow agent that keeps writing stays `working`. Terminal cards in the dock never report `stalled` because they carry no per-output timestamp; agent chat cards and Inbox rows do.
+
+## Where attention shows
+
+The same daemon state drives four places in the window:
+
+- **The dock.** Backgrounded cards show their state ring, status line, progress bar when reported, and a marker button when the process has an open question or interview.
+- **Desktop tabs and OS notifications.** Any process needing you lights its desktop tab. If another tab is active or the window lacks focus, BeagleTerm fires an OS notification and plays the optional attention chime.
+- **The Questions bar.** While any question, interview, permission prompt, or host request waits across any host, a pill at the top of the window counts them beside the first question's title and opens the Questions dialog (oldest first, with previous/next controls).
+- **The Inbox.** The left-rail Inbox groups live work into **Needs you** (questions, permission prompts, consent requests, host issues), **To review** (finished turns, unread notices), and **Working**. When nothing needs you and nothing ended unseen, it shows **Inbox zero**.
+
+<!-- SCREENSHOT: inbox-question-card.png | Left rail showing Inbox with Needs you cards and a PostCard open in the right-hand notice column, 1440x900, one agent question with recommended option and one working terminal -->
+
+<!-- SCREENSHOT: dock-needs-input.png | Right dock rail expanded with one card in needs-input state and one working card showing a terminal miniature, 1440x900 -->
+
+## Questions as cards and interviews
+
+An agent running with the [agent plugin](../agents/plugin/) can post directly to the window instead of printing questions into scrollback:
+
+- **Notices and option cards.** An agent posts a status update, a finished report, or a single decision with options. The card opens in the notice column beside your terminals (or inside the Questions dialog), marks the agent's recommended choice, and sends your selection straight back to the owning terminal regardless of which tab has focus.
+- **Interviews.** When an agent needs several decisions before starting, it opens a thread with one card per decision (choices, yes/no, sliders, rankings, side-by-side mockups, or a sketch) and finishes with a summary you confirm or correct.
+- **Dismissing is not answering.** Pressing `Esc`, closing the Questions dialog, or leaving a card open means "not now". Nothing is sent and the agent keeps waiting.
+
+See [Agents in BeagleTerm](../features/agents-in-beagleterm/) for the full list of cards, surfaces, and panels an agent can open. Without the plugin, an agent cannot post cards or notices; BeagleTerm still tracks its state from outside.
+
+## Answer once, cleared everywhere
+
+You can keep more than one desktop window open and pair a phone through [Phone access](../features/phone-access/). Each kind of pending item has one owner in the session server, so answering on one client clears it on every other client:
+
+| Item | Daemon owner | How it settles |
+| --- | --- | --- |
+| Notices, option cards, interviews, and forms | `PostStore` | First answer wins; the record notes whether it was answered on `desktop` or `web`. |
+| Consent prompts (allowing another client on a held terminal) | `UserConsent` | Settled once by a local window or a WebAuthn-verified phone; removed from every client. |
+| Console prompts (`Read-Host`, choices, `-Confirm`) | `ConsolePromptBroker` | Posted as a host notice after 15 seconds; first answer closes the prompt everywhere. |
+| Terminal waiting on input or finished turn | Activity classifier | Clears across every window as soon as input is sent or the agent starts working again. |
+
+Every post change travels over a revisioned feed (`PostFeed`). A client that misses a frame reloads the host's list instead of leaving a stale card open. Clicking an item already answered elsewhere updates the card to show where it settled (`desktop` or `web`) rather than sending a duplicate answer. If an agent re-posts a question with new wording while you are reading it, the server rejects the stale answer and reloads the new text first.
+
+When a phone received a Web Push notification for a waiting item, the web host sends a clear push as soon as that item settles on any client. On iOS and macOS Safari, where WebKit requires every push to show a notification, the service worker silently replaces it with an "Answered elsewhere" notice under the same tag.
+
+Two prompts stay local by design: SSH credential prompts stay in the connecting window, and permission prompts inside `/claude`, `/pilot`, or `/acp` chats are answered in the attached chat (their `needs-input` state still clears everywhere once answered).
+
+## When attention clears
+
+BeagleTerm separates whether an item is **pending** from whether a tab is **lit**:
+
+- Nothing flashes on the tab you are looking at while the window has focus.
+- Switching to a lit tab puts its tab light down.
+- If the source is still blocked (a permission prompt or an unanswered question), it stays pending and lights the tab again if you switch away without answering.
+- If the source only finished a turn, looking at the tab once retires the alert. Sending a new prompt from any client, including a phone, also clears it on every window.
+
+## Make any CLI report its state
+
+For bare agent CLIs started at a shell prompt, the session server recognises 13 programs (`claude`, `codex`, `gemini`, `opencode`, `copilot`, `kimi`, `goose`, `aider`, `amp`, `crush`, `cursor-agent`, `qwen`, and `agy`) from the process list on Windows and Linux hosts, and detects approval prompts on screen for Claude Code, Codex CLI, and Gemini CLI.
+
+For faster, exact state transitions — or for CLIs without built-in screen rules — install hooks or report state directly:
+
+```bash
+beaglectl hooks install claude --dry-run   # preview changes to ~/.claude/settings.json
+beaglectl hooks install claude             # also supports codex and gemini
+beaglectl activity report --state needs-input
+```
+
+`beaglectl hooks install` keeps your existing settings and saves a timestamped `.beagle-bak-*` copy before writing. Add `--project` for a per-repository install (`claude` and `gemini`). Programs can also emit in-band escape sequences such as `OSC 7501` or `OSC 1337;BeagleState=needs-input|working|idle` over any local, WSL, or SSH session. See [Telling BeagleTerm what your CLI is doing](../../docs/guides/ai-cli-hooks/) and [Background tasks and the dock](../features/background-and-dock/).

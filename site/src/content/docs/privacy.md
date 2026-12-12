@@ -1,0 +1,79 @@
+---
+title: Privacy and telemetry
+description: See exactly what BeagleTerm sends over the network: a GitHub release check, and no problem reports. Learn how to turn the update check off. Read the details.
+head:
+  - tag: title
+    content: BeagleTerm telemetry - what leaves your machine | BeagleTerm
+---
+
+BeagleTerm's own code contains no analytics, usage tracking, or crash-upload SDK. On Windows, installed copies make one automatic outbound request to check GitHub releases for updates, which you can turn off. One third-party dependency—the hosted PowerShell SDK—still needs verification before we claim zero outbound telemetry.
+
+## Summary
+
+| Component | Network contact | When | Control |
+| --- | --- | --- | --- |
+| BeagleTerm app code | None (no analytics, no account) | Never | Always off |
+| Windows update check | `https://github.com/standardbeagle/beagle-term-releases` | 45 seconds after launch, then every 6 hours | Set `BEAGLE_UPDATE=off` |
+| Linux / macOS archives and source builds | None for updates | Never | Self-update not enabled |
+| Problem reports (`/report`) | None | Never uploaded | Saved locally only |
+| Phone web host (`beagle-web`) | Local loopback (`127.0.0.1`), exposed only over your Tailscale tailnet when you publish it | Only if you start and publish it | Off by default; stop or revoke any time |
+| Remote hosts and coding-agent CLIs | Hosts and provider APIs you choose | Only when you connect or run them | Managed by your SSH config and CLI accounts |
+| Hosted `Microsoft.PowerShell.SDK` | Unverified (pulls in `Microsoft.ApplicationInsights`) | Open question — see below | See [The hosted PowerShell SDK](#the-hosted-powershell-sdk) |
+
+## No analytics in BeagleTerm's own code
+
+BeagleTerm does not require an account, sign-in, or license key. Its own source code contains no analytics calls, session-tracking beacons, or automatic crash uploads. Sessions, desktop layouts, command history, and agent chat transcripts are stored locally on the machine that runs the session server.
+
+## The update check
+
+On Windows, per-user installs (`Setup.exe`) and portable zip installs check for updates 45 seconds after launch and every 6 hours after that:
+
+- The app queries recent releases on `https://github.com/standardbeagle/beagle-term-releases` over HTTPS and fetches the feed for its channel (`releases.<channel>.json`) along with its detached ECDSA P-256 / SHA-256 signature (`.sig`).
+- No personal identifier is added by BeagleTerm; GitHub receives standard HTTPS request metadata (such as IP address and user agent).
+- Nothing is downloaded or installed automatically. You confirm before downloading and again before restarting.
+
+To disable update checks completely, set:
+
+```powershell
+BEAGLE_UPDATE=off
+```
+
+You can also point the updater at your own HTTPS feed directory with `BEAGLE_UPDATE_URL` (the feed must still be signed). Linux archives, macOS preview builds, and builds from source do not run update checks. See [Auto-update](../guide/reference/auto-update/) and [Environment variables](../guide/reference/environment/).
+
+## Problem reports stay on your machine
+
+When you run `/report`, `beaglectl report`, or **Settings → General → Report a problem…**, BeagleTerm builds a preview of the diagnostics in the window and saves `report.md` and `state.json` into a `reports/` folder inside the app's data directory (keeping the newest 20 reports).
+
+- **Hide my user name, home folder, host name, tokens, e-mail and IP addresses** is checked by default.
+- BeagleTerm never uploads a problem report. Nothing leaves your machine unless you attach the saved files to a GitHub issue or email yourself.
+
+See [Problem report](../guide/reference/problem-report/).
+
+## The phone web host
+
+The optional web host (`beagle-web`) does not run until you start it.
+
+- It listens only on loopback (`127.0.0.1`).
+- Pressing **Publish on my tailnet** runs `tailscale serve --bg --https=8443`, making the web host reachable only to devices signed into your own Tailscale tailnet.
+- BeagleTerm operates no cloud relay or central pairing server. Traffic stays between your paired device and your computer over your tailnet.
+- Pairing requires an explicit approval on your computer, and **Revoke** cuts off a paired device immediately.
+
+See [Phone access](../guide/features/phone-access/).
+
+## Connections you start
+
+BeagleTerm opens other network connections only when you ask it to:
+
+- **SSH and WSL sessions:** `/workspace` and `/ssh` connect directly to the remote hosts you name using your SSH config and keys. See [Remoting](../guide/features/remoting/).
+- **Coding-agent CLIs:** `/claude`, `/pilot`, `/acp`, and bare agent CLIs you run at a prompt talk directly to their own vendors' APIs using the CLI and account you configured. Those requests follow each provider's privacy policy. See [Coding agents](../guide/features/coding-agents/).
+- **PowerShell modules:** If you install modules from the PowerShell Gallery, PowerShell contacts the gallery directly.
+
+## The hosted PowerShell SDK
+
+:::caution[Open question — not yet verified]
+BeagleTerm hosts `Microsoft.PowerShell.SDK`, which transitively references `Microsoft.ApplicationInsights` (version `2.22.0` in the project lockfiles). BeagleTerm does not currently set `POWERSHELL_TELEMETRY_OPTOUT` when starting its session server, and it has not yet been verified whether the hosted SDK sends any telemetry in this configuration.
+
+Until that behaviour is verified—or BeagleTerm sets `POWERSHELL_TELEMETRY_OPTOUT=1` and confirms no outbound traffic—this page does not claim zero telemetry from third-party libraries. If you want PowerShell's opt-out variable set in your own environment now, set `POWERSHELL_TELEMETRY_OPTOUT=1` before launching BeagleTerm.
+:::
+
+<!-- NEEDS SOURCE: Verify whether the hosted Microsoft.PowerShell.SDK emits Microsoft.ApplicationInsights telemetry when BeagleTerm does not set POWERSHELL_TELEMETRY_OPTOUT, or set POWERSHELL_TELEMETRY_OPTOUT=1 in BeagleTerm and confirm with a network capture before removing this open note. -->
