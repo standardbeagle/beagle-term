@@ -322,7 +322,7 @@ public class CallerIdentityTests
         var q = await QuestionAsync(rig, rig.Held.Model.Id);
         Assert.False(kill.IsCompleted);
         Assert.False(rig.HeldPty.Killed);
-        Assert.Contains("claude", q.Data.GetProperty("markdown").GetString());
+        Assert.Contains("Claude Code", q.Data.GetProperty("markdown").GetString());
 
         Result(await CallAsync(rig, rig.Window, "surface.action",
             new { ownerProcessId = q.OwnerProcessId, id = q.Id, actionId = UserConsent.AllowAction }));

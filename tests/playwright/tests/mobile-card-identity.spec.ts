@@ -133,9 +133,14 @@ test.describe('mobile card identity', () => {
       const tell2 = await card(ids.gamma2).getByTestId('mobile-card-tell').innerText();
       expect(tell1).not.toBe(tell2);
 
-      // Accessible names read "project, agent, state" and no two of the four are the same.
-      await expect(card(ids.alpha)).toHaveAttribute('aria-label', new RegExp(`^${alpha} on main, Claude Code, `));
-      await expect(card(ids.beta)).toHaveAttribute('aria-label', new RegExp(`^${beta} on feat/login, Antigravity, `));
+      // Each card's headline is the terminal's one name (docs/design/terminal-names.md): an agent with no title of its
+      // own is "<agent> · <project>".
+      await expect(card(ids.alpha).getByTestId('mobile-card-name')).toHaveText(`Claude Code · ${alpha}`);
+      await expect(card(ids.beta).getByTestId('mobile-card-name')).toHaveText(`Antigravity · ${beta}`);
+
+      // Accessible names read "name, project, agent, state" and no two of the four are the same.
+      await expect(card(ids.alpha)).toHaveAttribute('aria-label', new RegExp(`^Claude Code · ${alpha}, ${alpha} on main, Claude Code, `));
+      await expect(card(ids.beta)).toHaveAttribute('aria-label', new RegExp(`^Antigravity · ${beta}, ${beta} on feat/login, Antigravity, `));
       const names = await Promise.all(Object.values(ids).map((id) => card(id).getAttribute('aria-label')));
       expect(new Set(names).size).toBe(4);
 

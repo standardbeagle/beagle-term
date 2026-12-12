@@ -541,6 +541,11 @@ public sealed partial class SessionServer : IAsyncDisposable
             _processHandler.Templates = new Templates.AgentTemplateStore(() => Path.Combine(templatesRoot, "templates"));
         _processHandler.DesktopsOfProcesses = _desktopHandler.DesktopsByDaemonProcess;
         _processHandler.RecordedOnDesktops = _desktopHandler.RecordedDaemonProcesses;
+        // A terminal's name (docs/design/terminal-names.md): the user's names on this daemon's desktop rows, a rename's
+        // way onto them, and each agent conversation's last title, kept beside desktops.db across restarts.
+        _processHandler.UserNamedOnDesktops = _desktopHandler.UserNamedDaemonProcesses;
+        _processHandler.RowsRenamed = _desktopHandler.NameRowsOf;
+        _processHandler.NameMemory = new TerminalNameMemory(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "terminal-names.json"));
         _desktopHandler.Window.HolderOf = _processHandler.HolderClientIdOf;
         _browserWatchHandler = new BrowserWatchRpcHandler(_desktopHandler.Window);
         _smHandler = new SmRpcHandler(_managerRegistry, _transcripts, _clients)
@@ -645,6 +650,11 @@ public sealed partial class SessionServer : IAsyncDisposable
             _processHandler.Templates = new Templates.AgentTemplateStore(() => Path.Combine(templatesRoot, "templates"));
         _processHandler.DesktopsOfProcesses = _desktopHandler.DesktopsByDaemonProcess;
         _processHandler.RecordedOnDesktops = _desktopHandler.RecordedDaemonProcesses;
+        // A terminal's name (docs/design/terminal-names.md): the user's names on this daemon's desktop rows, a rename's
+        // way onto them, and each agent conversation's last title, kept beside desktops.db across restarts.
+        _processHandler.UserNamedOnDesktops = _desktopHandler.UserNamedDaemonProcesses;
+        _processHandler.RowsRenamed = _desktopHandler.NameRowsOf;
+        _processHandler.NameMemory = new TerminalNameMemory(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "terminal-names.json"));
         _desktopHandler.Window.HolderOf = _processHandler.HolderClientIdOf;
         _browserWatchHandler = new BrowserWatchRpcHandler(_desktopHandler.Window);
         _smHandler = new SmRpcHandler(_managerRegistry, _transcripts, _clients)
@@ -1064,6 +1074,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             Ledger = _projectSummaryHandler.Activity,
             ReadOnArrival = (pid, outcome) => _inboxFollow?.ReadsAsItAppears(pid, outcome) ?? false,
         };
+        _processHandler.TurnStartedAt = _activityPublisher.TurnStartedAt;
         _activityPublisher.Start();
     }
 

@@ -66,6 +66,19 @@ export interface ProcessActivity {
    * docked from an inline block, or the block itself.
    */
   project?: { key: string; name: string };
+  /** Epoch ms its current turn began (the daemon's `turnStartedAt`): what "time on task" is measured from. */
+  turnStartedAt?: number;
+}
+
+/**
+ * What the daemon calls a terminal (`TerminalNaming`, docs/design/terminal-names.md): the name every surface shows,
+ * where it came from, and the raw command line as detail. Kept for every terminal the daemon has described — a plain
+ * shell the activity record forgets still has a name.
+ */
+export interface TerminalNameFacts {
+  name: string;
+  nameSource: string;
+  commandLine?: string;
 }
 
 export interface ActivityOutcome {
@@ -116,6 +129,10 @@ interface ActivityPayload {
   badges?: unknown;
   programStatus?: unknown;
   project?: { key?: string | null; name?: string | null } | null;
+  name?: string | null;
+  nameSource?: string | null;
+  commandLine?: string | null;
+  turnStartedAt?: number | null;
 }
 
 function projectOf(p: ActivityPayload): ProcessActivity['project'] {
@@ -192,7 +209,7 @@ export type TelemetryCell = Omit<ProcessActivity, 'state'>;
 function sameTelemetry(a: TelemetryCell, b: TelemetryCell): boolean {
   return a.lastOutputAt === b.lastOutputAt && a.evidence === b.evidence && a.phase === b.phase && a.status === b.status
     && a.progress === b.progress && a.progressState === b.progressState && a.title === b.title
-    && a.agent === b.agent
+    && a.agent === b.agent && a.turnStartedAt === b.turnStartedAt && a.project?.key === b.project?.key
     && sameBackground(a.background, b.background) && a.outcome?.at === b.outcome?.at
     && sameUserVars(a.userVars, b.userVars) && sameBadges(a.badges, b.badges)
     && sameProgramStatus(a.programStatus, b.programStatus);
@@ -207,6 +224,18 @@ export interface ProcessActivityListener {
 
 function createProcessActivityStore() {
   let byProcess = $state<Record<string, ProcessActivity>>({});
+  /** Each terminal's name as its daemon resolved it; replaced only when it changes, so a read wakes on a rename. */
+  const names = new SvelteMap<string, TerminalNameFacts>();
+
+  function noteName(id: string, payload: ActivityPayload) {
+    const name = typeof payload.name === 'string' ? payload.name.trim() : '';
+    // An older daemon sends its spawn name as `name` with no source: that is not a resolved name.
+    if (!name || typeof payload.nameSource !== 'string' || !payload.nameSource) return;
+    const commandLine = typeof payload.commandLine === 'string' && payload.commandLine ? payload.commandLine : undefined;
+    const was = names.get(id);
+    if (was && was.name === name && was.nameSource === payload.nameSource && was.commandLine === commandLine) return;
+    names.set(id, { name, nameSource: payload.nameSource, ...(commandLine ? { commandLine } : {}) });
+  }
   /**
    * `needs-input` the GUI itself knows of, and the daemon cannot: a question about this process's host
    * that only the user can answer (a secret consent, SPEC §6.2). It outranks the daemon's word while
@@ -270,6 +299,9 @@ function createProcessActivityStore() {
       if (!outcome.ok) return;
       for (const row of outcome.value.processes ?? []) {
         const id = row?.processId;
+        // The name is always the listing's to give: a known terminal's push may have come from a daemon that
+        // named it before the user renamed it from another client.
+        if (id && (touched.get(id) ?? 0) <= asked) noteName(id, row);
         if (!id || id in byProcess || (touched.get(id) ?? 0) > asked) continue;
         apply(row);
       }
@@ -286,6 +318,7 @@ function createProcessActivityStore() {
     // program that has told us something itself (a status line, progress): the daemon cannot classify a
     // plain shell, but what that shell SAID is still worth keeping, under an honest 'unknown'.
     const known = !!payload.state && KNOWN.has(payload.state);
+    noteName(id, payload);
     const userVars = readUserVars(payload.userVars);
     const badges = readBadges(payload.badges);
     const programStatus = readProgramStatus(payload.programStatus);
@@ -312,7 +345,8 @@ function createProcessActivityStore() {
       badges,
       programStatus,
       // A listing says it; a push does not, and keeps what the listing said.
-      project: projectOf(payload) ?? byProcess[id]?.project
+      project: projectOf(payload) ?? byProcess[id]?.project,
+      ...(typeof payload.turnStartedAt === 'number' && payload.turnStartedAt > 0 ? { turnStartedAt: payload.turnStartedAt } : {})
     };
     byProcess = { ...byProcess, [id]: next };
     if (id in held) return;
@@ -378,6 +412,7 @@ function createProcessActivityStore() {
       held = rest;
     }
     forget(id);
+    names.delete(id);
     if (!(id in byProcess)) dropCells(id);
     if (!(id in notifications)) return;
     const { [id]: _gone, ...rest } = notifications;
@@ -401,6 +436,10 @@ function createProcessActivityStore() {
     /** The daemon's latest word on a process, or undefined when it has said nothing. */
     get(processId: string | undefined): ProcessActivity | undefined {
       return processId ? effective(processId) : undefined;
+    },
+    /** What the daemon calls this terminal (its resolved name), or undefined from a daemon too old to say. Reactive. */
+    nameOf(processId: string | undefined | null): TerminalNameFacts | undefined {
+      return processId ? names.get(processId) : undefined;
     },
     /** The user typed into it: whatever it was waiting for has been answered. */
     answered: forget,
@@ -447,6 +486,7 @@ function createProcessActivityStore() {
       notifications = {};
       statusCells.clear();
       telemetryCells.clear();
+      names.clear();
       touched.clear();
       seeding.clear();
       clock = 0;

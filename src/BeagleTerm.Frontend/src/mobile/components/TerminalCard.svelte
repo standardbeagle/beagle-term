@@ -1,19 +1,19 @@
 <script lang="ts">
   /**
    * One terminal on a phone: a single tap target (the whole card, ≥72px) that opens it. It leads with WHO it is
-   * (`CardHeader`: the project and branch, the agent or "Shell", then host, desktop and the user's name for it), then
+   * (`CardHeader`: its one name, then the project and branch, the agent or "Shell", its host and desktop), then
    * its state as a pill in the shared activity vocabulary (`activity-state.ts`, with `StateRing` around the card) and
-   * when it last did something, then what it is working on (its program's title) or last said.
+   * when it last did something, then one line from the shared descriptor (`phoneCardOf`): what it says it is doing,
+   * else how long it has been on its task, else the work it holds.
    *
-   * The accessible name is "project, agent, state" (`cardAccessibleName`), plus what tells it apart from a card that
-   * reads the same. The pill is text on a tinted fill with a solid dot: the words carry the state, never colour alone.
+   * The accessible name is "name, project, agent, state" (`cardAccessibleName`), plus what tells it apart from a card
+   * that reads the same. The pill is text on a tinted fill with a solid dot: the words carry the state, never colour alone.
    */
   import StateRing from '$lib/components/StateRing.svelte';
-  import { cleanTitle } from '$lib/utils/dock-identity';
   import { cardAccessibleName, cardIdentity, type CardIdentity } from '$lib/utils/card-identity';
   import { hostLabelOf } from '$lib/utils/host-name';
   import { ago } from '../inbox-model';
-  import { cardFactsOf, type CardLook } from '../card-facts';
+  import { cardFactsOf, phoneCardOf, type CardLook } from '../card-facts';
   import type { TerminalCard } from '../terminals-model';
   import CardHeader from './CardHeader.svelte';
 
@@ -25,18 +25,21 @@
     /** The redacted prompt lines of a terminal that waits, when the store has them. */
     preview?: string[];
     focused?: boolean;
+    /** The list already says the host (grouped by host): the card does not repeat it. */
+    hideHost?: boolean;
     onopen: (processId: string) => void;
   }
 
-  let { card, now, look, preview, focused = false, onopen }: Props = $props();
+  let { card, now, look, preview, focused = false, hideHost = false, onopen }: Props = $props();
 
   const a = $derived(card.activity);
-  const identity = $derived<CardIdentity>(look?.identity ?? cardIdentity(cardFactsOf(a, undefined, hostLabelOf(a.hostKey))));
+  const identity = $derived<CardIdentity>(look?.identity ?? cardIdentity(cardFactsOf(a, undefined, null)));
   const tell = $derived(look?.disambiguator ?? null);
   const when = $derived(ago(card.since, now).replace(/ ago$/, ''));
   const lastActive = $derived(a.lastOutputAt !== null && a.lastOutputAt > card.since ? ago(a.lastOutputAt, now) : null);
-  /** What it is working on: the title its program set (Claude Code's is the session's task), when it says more. */
-  const task = $derived(cleanTitle(a.title ?? undefined, a.agent ?? (a.program ?? '').split(/\s+/)[0] ?? ''));
+  /** Its line from the shared descriptor, when it says something the headline does not. */
+  const phone = $derived(phoneCardOf(a, hostLabelOf(a.hostKey), card.label, now));
+  const task = $derived(phone.line && phone.line !== identity.headline ? phone.line : null);
 </script>
 
 <button
@@ -50,7 +53,7 @@
   aria-label={cardAccessibleName(identity, card.label, tell)}
 >
   <StateRing state={card.state} announce={false} />
-  <CardHeader {identity} disambiguator={tell} />
+  <CardHeader {identity} disambiguator={tell} {hideHost} />
   <span class="top">
     <span class="pill" data-state={card.state} data-testid="mobile-terminal-state"><span class="dot" aria-hidden="true"></span>{card.label}</span>
     <span class="when" title="Time in this state">{when}{#if lastActive} · active {lastActive}{/if}</span>

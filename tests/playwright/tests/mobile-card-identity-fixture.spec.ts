@@ -152,33 +152,49 @@ for (const colorScheme of ['light', 'dark'] as const) {
       await expect(lead('p-b')).toHaveAttribute('title', 'acme-platform-services-checkout-frontend');
       // A terminal in no project leads with its folder.
       await expect(lead('p-e')).toHaveText('scratch/notes');
-      // Host, desktop and the user's own name sit on the second line.
-      await expect(card(page, 'r-a').getByTestId('mobile-card-identity')).toContainText('buildbox');
+      // By state the tab mixes hosts: the remote card says its host once, as its alias chip; this computer's say none.
+      await expect(card(page, 'r-a').getByTestId('mobile-card-host')).toHaveText('buildbox');
+      await expect(card(page, 'p-a').getByTestId('mobile-card-host')).toHaveCount(0);
       await expect(card(page, 'p-g').getByTestId('mobile-card-identity')).toContainText('Docs pass');
       await expect(card(page, 'p-g').getByTestId('mobile-card-identity')).toContainText('Frontend');
 
-      // Two Claude sessions in web-api on the same desktop: each gets the one fact that differs (when it started).
-      const tellC = await card(page, 'p-c').getByTestId('mobile-card-tell').innerText();
-      const tellD = await card(page, 'p-d').getByTestId('mobile-card-tell').innerText();
-      expect(tellC).toMatch(/^started \d\d:\d\d/);
-      expect(tellD).toMatch(/^started \d\d:\d\d/);
-      expect(tellC).not.toBe(tellD);
-      // …and nobody else needs one.
+      // Each card's headline is the terminal's one name (docs/design/terminal-names.md): the user's name, the agent's
+      // session title, else "<agent> · <project>" — never the command it was started with.
+      const headline = (id: string) => card(page, id).getByTestId('mobile-card-name');
+      await expect(headline('p-a')).toHaveText('Fix the flaky login test');
+      await expect(headline('p-c')).toHaveText('Claude Code · web-api');
+      await expect(headline('p-d')).toHaveText('Add rate limiting');
+      await expect(headline('p-g')).toHaveText('Docs pass');
+      await expect(headline('p-e')).toHaveText('bash');
+      await expect(headline('r-a')).toHaveText('Codex · web-api');
+
+      // Two Claude sessions in web-api on the same desktop read differently by name: neither needs a disambiguator.
+      await expect(card(page, 'p-c').getByTestId('mobile-card-tell')).toHaveCount(0);
+      await expect(card(page, 'p-d').getByTestId('mobile-card-tell')).toHaveCount(0);
       await expect(card(page, 'p-a').getByTestId('mobile-card-tell')).toHaveCount(0);
       await expect(card(page, 'r-a').getByTestId('mobile-card-tell')).toHaveCount(0);
 
-      // Accessible names read "project, agent, state", and no two cards share one.
-      await expect(card(page, 'p-a')).toHaveAttribute('aria-label', 'beagle-term on main, Claude Code, Waiting for you');
-      await expect(card(page, 'p-e')).toHaveAttribute('aria-label', 'scratch/notes, Shell, Idle');
+      // Accessible names read "name, project, agent, state", and no two cards share one.
+      await expect(card(page, 'p-a')).toHaveAttribute('aria-label', 'Fix the flaky login test, beagle-term on main, Claude Code, Waiting for you');
+      await expect(card(page, 'p-e')).toHaveAttribute('aria-label', 'bash, scratch/notes, Shell, Idle');
       const names = await page.getByTestId('mobile-terminal-card').evaluateAll((els) => els.map((e) => e.getAttribute('aria-label')));
       expect(names.length).toBe(7);
       expect(new Set(names).size).toBe(names.length);
 
+      // By project, cards sit under their host's heading, so a card there never repeats it.
+      await page.getByTestId('mobile-terminals-by-project').tap();
+      await expect(card(page, 'r-a')).toBeVisible();
+      await expect(card(page, 'r-a').getByTestId('mobile-card-host')).toHaveCount(0);
+      await shoot('terminals-by-project');
+
       // The inbox's cards say the same, the question included (its asker is p-d).
       await page.getByTestId('mobile-tab-inbox').tap();
       await expect(inboxRow(page, 'post:post-1').getByTestId('mobile-card-project')).toHaveText('web-api');
-      await expect(inboxRow(page, 'post:post-1').getByTestId('mobile-card-tell')).toHaveText(tellD);
-      await expect(inboxRow(page, 'term:r-a')).toHaveAttribute('aria-label', 'web-api on main, Codex, Waiting for you');
+      await expect(inboxRow(page, 'post:post-1').getByTestId('mobile-card-name')).toHaveText('Add rate limiting');
+      // The inbox mixes hosts: the remote card says its host once, as a chip; this computer's cards say none.
+      await expect(inboxRow(page, 'term:r-a').getByTestId('mobile-card-host')).toHaveText('buildbox');
+      await expect(inboxRow(page, 'term:p-a').getByTestId('mobile-card-host')).toHaveCount(0);
+      await expect(inboxRow(page, 'term:r-a')).toHaveAttribute('aria-label', 'Codex · web-api, web-api on main, Codex, Waiting for you');
     } finally {
       await context.close();
     }

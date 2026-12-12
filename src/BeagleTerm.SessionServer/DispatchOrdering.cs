@@ -268,6 +268,8 @@ internal static class DispatchOrdering
             "process.watch", "process.unwatch",
             // Reads the process index and the desktop rows; owns no stream.
             "process.unplaced",
+            // A display name set under the process's own volatile field and the desktop's lock: no stream of its.
+            "process.rename",
             "process.resolvePath",
             // A label on the daemon's side of a process; it touches nothing the process's chain orders.
             "process.tag",

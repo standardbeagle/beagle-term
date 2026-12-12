@@ -15,7 +15,7 @@ import type { DesktopProcess } from '$lib/types/desktop';
 import type { RepoIdentity } from '$lib/types/terminal';
 import type { AgentChatSlot } from '$lib/stores/desktop-overlay.svelte';
 import type { ActivityState } from '$lib/utils/activity-state';
-import { processTitle } from '$lib/stores/process-title';
+import { daemonTerminalName, processTitle } from '$lib/stores/process-title';
 import { processActivity } from '$lib/stores/process-activity.svelte';
 import { processSuspension } from '$lib/stores/process-suspension.svelte';
 import { processPreview } from '$lib/stores/process-preview.svelte';
@@ -103,6 +103,9 @@ export function daemonProjectName(activityId: string | undefined | null): string
  * One derivation for the row and the pane header, so they cannot name a terminal differently.
  */
 export function processRowName(process: DesktopProcess, chat?: AgentChatSlot): string | null {
+  // The daemon's name, when it has given one: the rule every surface shows (docs/design/terminal-names.md).
+  const named = daemonTerminalName(process);
+  if (named) return named;
   if (process.type !== 'pty' || chosenName(process)) return null;
   return processProjectName(process, chat);
 }
@@ -120,6 +123,9 @@ export function processListName(process: DesktopProcess, chat?: AgentChatSlot): 
 export function processIdentity(process: DesktopProcess, chat?: AgentChatSlot): DockIdentity {
   const where = processWhere(process, chat);
   const daemon = processActivity.get(activityIdOf(process));
+  // The daemon's name decides the lead as it does everywhere: a chosen name leads, an agent's session title (live or
+  // remembered for its conversation) is its task.
+  const named = process.type === 'pty' && process.daemonProcessId ? processActivity.nameOf(process.daemonProcessId) : undefined;
   return dockIdentity({
     type: process.type,
     agentKind: process.agentKind,
@@ -128,10 +134,12 @@ export function processIdentity(process: DesktopProcess, chat?: AgentChatSlot): 
     displayName: processTitle(process),
     repo: where.repo,
     cwd: where.cwd,
-    title: daemon?.title,
+    title: named ? (named.nameSource === 'title' ? named.name : undefined) : daemon?.title,
     project: daemon?.project?.name,
     // A terminal's own name only: a PowerShell tab's or a chat's name is its kind's default or its host.
-    givenName: process.type === 'pty' ? chosenName(process) ?? undefined : undefined
+    givenName: named
+      ? (named.nameSource === 'user' ? named.name : undefined)
+      : process.type === 'pty' ? chosenName(process) ?? undefined : undefined
   });
 }
 

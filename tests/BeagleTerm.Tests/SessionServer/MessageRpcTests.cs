@@ -639,7 +639,8 @@ public partial class MessageRpcTests
             new { to = rig.MatePane, text = "hi", mode = "typed", from = "p-chat", force = new[] { holder }, retryOf = id });
         Assert.True(Delivery(retry, rig.MatePane).GetProperty("delivered").GetBoolean());
         Assert.Equal(id, Result(retry).GetProperty("messageId").GetString());
-        Assert.StartsWith($"[from p-chat claude | {id}] hi", rig.MatePty.Typed);
+        // The sender is named as every surface names it (docs/design/terminal-names.md): a claude with no title is "Claude Code".
+        Assert.StartsWith($"[from p-chat Claude Code | {id}] hi", rig.MatePty.Typed);
     }
 
     // ---- typed: the user's draft (UserDraft) ----------------------------------------------------

@@ -84,7 +84,8 @@ export function appRailSources(): RailGraphSources {
     turns: () => turnIndex.allByDesktop(),
     chatSlots: () => railSources.allSlots() as Iterable<readonly [string, readonly ChatSlotLike[]]>,
     activity: () => processActivity.allStatusCells(),
-    failures: () => turnIndex.allOutcomes()
+    failures: () => turnIndex.allOutcomes(),
+    nameOf: (id) => processActivity.nameOf(id)?.name
   };
 }
 

@@ -26,8 +26,7 @@
   import { quickAnswersFromLines } from '../screen-model';
   import { quickReplies } from '../quick-replies.svelte';
   import { cardAccessibleName, cardIdentity, chosenName, type CardIdentity } from '$lib/utils/card-identity';
-  import { cleanTitle } from '$lib/utils/dock-identity';
-  import { cardFactsOf } from '../card-facts';
+  import { cardFactsOf, phoneCardOf } from '../card-facts';
   import CardHeader from './CardHeader.svelte';
   import QuickReplies from './QuickReplies.svelte';
   import MicButton from './MicButton.svelte';
@@ -139,21 +138,28 @@
   const look = $derived(subjectId ? store.look(subjectId) : undefined);
   const identity = $derived.by((): CardIdentity => {
     if (look) return look.identity;
-    if (activity) return cardIdentity(cardFactsOf(activity, store.place(activity.processId), hostLabelOf(activity.hostKey)));
+    if (activity) return cardIdentity(cardFactsOf(activity, store.place(activity.processId), (store.showsHost?.(activity.hostKey) ?? false) ? hostLabelOf(activity.hostKey) : null));
     if (post) {
       return cardIdentity({
         project: post.projectName || null, branch: null, folder: null, agent: post.from.agent ?? null,
-        host: hostLabelOf(post.hostKey), desktop: null, given: chosenName(post.from.name, post.from.agent), pane: null, startedAt: null
+        host: (store.showsHost?.(post.hostKey) ?? false) ? hostLabelOf(post.hostKey) : null, desktop: null, given: chosenName(post.from.name, post.from.agent), pane: null, startedAt: null
       });
     }
     return cardIdentity({
-      project: null, branch: null, folder: null, agent: null, host: hostLabelOf(consent?.hostKey),
+      project: null, branch: null, folder: null, agent: null, host: (store.showsHost?.(consent?.hostKey) ?? false) ? hostLabelOf(consent?.hostKey) : null,
       desktop: consentPlace?.desktop ?? null, given: null, pane: null, startedAt: null
     });
   });
   const tell = $derived(look?.disambiguator ?? null);
-  /** What an agent is working on: the title its program set, when it says more than the program's name. */
-  const task = $derived(activity ? cleanTitle(activity.title ?? undefined, activity.agent ?? '') : null);
+  /**
+   * Its line from the shared descriptor (`phoneCardOf`, the window Inbox card's compact subset): what it says it is
+   * doing, else how long it has been on its task, else the work it holds — when that is not the headline again.
+   */
+  const task = $derived.by(() => {
+    if (!activity) return null;
+    const line = phoneCardOf(activity, hostLabelOf(activity.hostKey), activity.state, store.now).line;
+    return line && line !== identity.headline ? line : null;
+  });
   const stateWord = $derived(
     consent ? 'Asks to use a terminal'
       : post ? (row.section === 'needs' ? 'Asks you' : 'Answered')

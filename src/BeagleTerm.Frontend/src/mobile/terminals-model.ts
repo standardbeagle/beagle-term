@@ -98,7 +98,8 @@ export function toCard(a: TerminalActivity, now: number, reachable = true, place
     activity: a,
     state,
     label: cardLabel(a, state),
-    name: a.title ?? placeName ?? (a.agent || !a.program ? terminalName(a) : a.program),
+    // The daemon's name for it first (docs/design/terminal-names.md): the name the window shows too.
+    name: a.name ?? a.title ?? placeName ?? (a.agent || !a.program ? terminalName(a) : a.program),
     line: line?.trim() ? line.trim() : null,
     since: a.outcome && state !== 'working' && state !== 'stalled' ? a.outcome.at : a.since
   };

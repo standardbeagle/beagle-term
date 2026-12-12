@@ -101,6 +101,8 @@ internal sealed record HandedProcess
     public int? PaneWindow { get; init; }
     public string? PaneTitle { get; init; }
     public string? PaneCwd { get; init; }
+    /// <summary>The name someone chose for the terminal (<c>process.rename</c>): what it is called on every surface.</summary>
+    public string? GivenName { get; init; }
     public List<string>? Tags { get; init; }
     public string? ReportTo { get; init; }
     public string? ReportToCommand { get; init; }
@@ -203,6 +205,11 @@ internal sealed record HandedProgramState
     public List<ProgramStatusRecord>? StatusRecords { get; init; }
     /// <summary>A real OSC 7501 report had muted the alias sequences.</summary>
     public bool AliasesMuted { get; init; }
+    /// <summary>
+    /// The window title the program set (OSC 0/2) — an agent's session title, what its terminal is named by. The screen
+    /// snapshot carries it too, but a snapshot can be skipped or reset; the name must not ride on that.
+    /// </summary>
+    public string? Title { get; init; }
 }
 
 /// <summary>

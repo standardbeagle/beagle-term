@@ -30,6 +30,7 @@ import { keysToBase64, refusalText } from './screen-model';
 import { hostLabelOf } from '$lib/utils/host-name';
 import { chosenName } from '$lib/utils/card-identity';
 import { cardLooks, type CardLook } from './card-facts';
+import { hostWorthShowing } from '$lib/utils/card-identity';
 import { buildTerminalGroups, parseProject, parseProjects, type HostGroup, type HostProject } from './terminals-model';
 import { summaryOf, SUMMARY_TIMEOUT_MS, type MobileSummary } from './project-summary-model';
 import {
@@ -203,6 +204,8 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
 
   /** Every terminal's card identity, disambiguated across all of them (one rule, `card-identity.ts`). */
   const looks = $derived(cardLooks(Object.values(activity), (id) => places[id], (key) => hostLabelOf(key)));
+  /** Whether a card names its host: the one rule (`hostWorthShowing`) over every terminal the phone holds. */
+  const showsHost = $derived(hostWorthShowing(Object.values(activity).map((a) => a.hostKey)));
 
   let unsubs: Array<() => void> = [];
   let timers: Array<ReturnType<typeof setInterval>> = [];
@@ -500,16 +503,17 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     if (typeof id !== 'string') return;
     if (fromHiddenHost(raw as Stamped)) return;
     const host = rowHostOf(raw as Stamped);
-    const next = parseActivity(raw, clock(), activity[id], host);
+    const prev = activity[id];
+    const next = parseActivity(raw, clock(), prev, host);
     if (!next) {
       forgetProcess(id);
       return;
     }
     activity = { ...activity, [id]: next };
     flushSync();
-    // A push does not say where a terminal works (the listing does): one the listing has not described yet — a terminal
-    // started since — has its host listed again, once a burst is over, so its card can lead with its project.
-    if (!hasPlaceFacts(next) && !(id in describedAsked)) describeSoon(id, host.via);
+    // A push names the project but not its branch or folder (the listing does): a terminal no listing has described yet
+    // — one started since — has its host listed again, once a burst is over, so its card leads with where it works.
+    if (!(prev && hasPlaceFacts(prev)) && !(id in describedAsked)) describeSoon(id, host.via);
     // Desktops are this computer's (a remote host's places are not listed yet), so only a local terminal asks.
     if (host.via === null && !(id in places)) placeSoon(id);
     if (next.state === 'needs-input') void pollPreviews();
@@ -794,6 +798,10 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
      */
     look(processId: string): CardLook | undefined {
       return looks.get(processId);
+    },
+    /** Whether a card on this host names it (only when the cards span hosts, and never for this computer). */
+    showsHost(hostKey: string | null | undefined): boolean {
+      return showsHost(hostKey);
     },
     preview(processId: string): string[] | undefined {
       return previews[processId];

@@ -24,6 +24,7 @@
   import { countsLabel } from '$lib/utils/checks';
   import { openChecksPanel } from '$lib/utils/checks-open';
   import { readonlyTerminals } from '$lib/stores/readonly-terminals.svelte';
+  import { processActivity } from '$lib/stores/process-activity.svelte';
   import { FEED_ENDED_LABEL, READONLY_KEY_HINT, READONLY_LABEL } from '$lib/utils/readonly-terminal';
 
   let copyLabel = $state('Copy');
@@ -146,6 +147,15 @@
     const pty = execution.outputs.find(o => o.type === 'pty');
     return liveSessionId ?? (pty && pty.type === 'pty' ? pty.attachSessionId : undefined);
   });
+  /**
+   * What the daemon calls this terminal (docs/design/terminal-names.md): the header leads with it, as every other
+   * surface does, and the command line it runs is the tooltip. A name that is only the command leaves the command.
+   */
+  const daemonName = $derived.by(() => {
+    if (!hasPty) return undefined;
+    const named = processActivity.nameOf(ptyProcessId);
+    return named && named.nameSource !== 'command' && named.name !== execution.command ? named : undefined;
+  });
   const readonlyState = $derived(readonlyTerminals.stateOf(ptyProcessId));
   const readonlyHint = $derived(readonlyTerminals.hinting(ptyProcessId));
 
@@ -226,7 +236,7 @@
     <span class="prompt">$</span>
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <span class="command" class:has-card={showHelpCard} onmouseenter={() => hoverCommand(true)} onmouseleave={() => hoverCommand(false)}>
-      {execution.command}
+      {#if daemonName}<span data-testid="pty-name" title={execution.command}>{daemonName.name}</span>{:else}{execution.command}{/if}
       {#if showHelpCard}
         <HelpCard line={execution.command} sessionManagerId={execution.sessionManagerId} onClose={() => { showHelpCard = false; }} />
       {/if}
@@ -302,7 +312,7 @@
         {#if ptyContext.cwd}
           <span class="pty-cwd" data-testid="pty-cwd" title={ptyContext.rawCwd}><bdi>{ptyContext.cwd}</bdi></span>
         {/if}
-        {#if ptyContext.title}
+        {#if ptyContext.title && daemonName?.nameSource !== 'title'}
           <span class="pty-title" data-testid="pty-title" title={ptyContext.title}>{ptyContext.title}</span>
         {/if}
       </span>

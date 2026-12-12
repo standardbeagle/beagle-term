@@ -13,7 +13,7 @@ vi.mock('svelte', async () => {
 const h = vi.hoisted(() => ({ activity: new Map<string, Record<string, unknown>>() }));
 
 vi.mock('$lib/stores/process-activity.svelte', () => ({
-  processActivity: { get: (id: string) => h.activity.get(id), notification: () => undefined, telemetryCell: () => undefined }
+  processActivity: { get: (id: string) => h.activity.get(id), notification: () => undefined, telemetryCell: () => undefined, nameOf: () => undefined }
 }));
 vi.mock('$lib/stores/interruptions.svelte', () => ({ interruptions: { forOwner: () => undefined, setLostSessionSettler: () => {} } }));
 

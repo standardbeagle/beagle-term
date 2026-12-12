@@ -166,13 +166,17 @@ describe('MobileApp', () => {
     const sent: Array<[string, Record<string, unknown>]> = [];
     const host = await render(transport({ kind: 'ready' }, sent));
     (host.querySelector('[data-testid="mobile-tab-terminals"]') as HTMLButtonElement).click();
+    await vi.waitFor(() => expect(host.querySelector('[data-testid="mobile-terminals-by-project"]')).not.toBeNull());
+    (host.querySelector('[data-testid="mobile-terminals-by-project"]') as HTMLButtonElement).click();
+    await tick();
     await vi.waitFor(async () => {
       await tick();
       expect(host.querySelector('[data-testid="mobile-terminal-card"][data-process-id="p-shell"]')).not.toBeNull();
     });
     const card = host.querySelector('[data-testid="mobile-terminal-card"]')!;
     expect(card.getAttribute('data-state')).toBe('ready');
-    expect(card.textContent).toContain('bash in demo');
+    // Headed by where it works: a shell's own title (`bash in demo`) is not a name (docs/design/terminal-names.md).
+    expect(card.querySelector('[data-testid="mobile-card-name"]')?.textContent).toBe('demo');
     expect(card.querySelector('[data-testid="mobile-terminal-state"]')?.textContent).toContain('Idle');
     const web = host.querySelector('[data-testid="mobile-project"][data-project="repo:web"]')!;
     (web.querySelector('[data-testid="mobile-new-terminal"]') as HTMLButtonElement).click();
@@ -244,6 +248,9 @@ describe('MobileApp', () => {
       expect.arrayContaining([expect.stringContaining('Inbox'), 'Terminals', 'Settings'])
     );
     (dock.querySelector('[data-testid="mobile-tab-terminals"]') as HTMLButtonElement).click();
+    await vi.waitFor(() => expect(host.querySelector('[data-testid="mobile-terminals-by-project"]')).not.toBeNull());
+    (host.querySelector('[data-testid="mobile-terminals-by-project"]') as HTMLButtonElement).click();
+    await tick();
     await vi.waitFor(async () => {
       await tick();
       expect(host.querySelector('[data-testid="mobile-project-open"]')).not.toBeNull();
@@ -272,6 +279,9 @@ describe('MobileApp', () => {
       'project:summary': () => fixtureReply()
     }));
     (host.querySelector('[data-testid="mobile-tab-terminals"]') as HTMLButtonElement).click();
+    await vi.waitFor(() => expect(host.querySelector('[data-testid="mobile-terminals-by-project"]')).not.toBeNull());
+    (host.querySelector('[data-testid="mobile-terminals-by-project"]') as HTMLButtonElement).click();
+    await tick();
     await vi.waitFor(async () => {
       await tick();
       expect(host.querySelector('[data-testid="mobile-project-open"]')).not.toBeNull();
@@ -319,6 +329,9 @@ describe('MobileApp', () => {
       'project:summary': () => fixtureReply()
     }));
     (host.querySelector('[data-testid="mobile-tab-terminals"]') as HTMLButtonElement).click();
+    await vi.waitFor(() => expect(host.querySelector('[data-testid="mobile-terminals-by-project"]')).not.toBeNull());
+    (host.querySelector('[data-testid="mobile-terminals-by-project"]') as HTMLButtonElement).click();
+    await tick();
     await vi.waitFor(async () => {
       await tick();
       expect(host.querySelector('[data-testid="mobile-project-open"]')).not.toBeNull();

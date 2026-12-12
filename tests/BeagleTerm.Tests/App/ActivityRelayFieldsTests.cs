@@ -1,0 +1,23 @@
+using BeagleTerm.App.Handlers;
+using Xunit;
+
+namespace BeagleTerm.Tests.App;
+
+/// <summary>
+/// The GUI relays a daemon's process.listActivity rows field by field. A field the clients read that the relay drops is
+/// silently absent: the name went through without its source, so the phone read the daemon's name as an old daemon's
+/// spawn name and named the terminal itself (docs/design/terminal-names.md).
+/// </summary>
+public sealed class ActivityRelayFieldsTests
+{
+    [Theory]
+    [InlineData("name")]
+    [InlineData("nameSource")]
+    [InlineData("commandLine")]
+    [InlineData("spawnName")]
+    [InlineData("turnStartedAt")]
+    [InlineData("project")]
+    [InlineData("folder")]
+    public void TheListingRelay_CarriesWhatTheCardsAreNamedFrom(string field) =>
+        Assert.Contains(field, ProcessHandler.ActivityRowFields);
+}

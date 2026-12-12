@@ -334,6 +334,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         RegisterReadonlyMethods();
         RegisterLookMethods();
         RegisterProjectTerminalMethods();
+        RegisterNameMethods();
         _panes.Changed = (processId, pane, opened) => Bus?.Emit(
             opened ? Events.EventTypes.PaneOpened : Events.EventTypes.PaneClosed,
             new Events.EventSubject(ProcessId: processId, PaneId: PaneRegistry.PaneId(pane.Number),
@@ -772,9 +773,13 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             if (onlyWaiting && verdict?.State != ActivityClassifier.NeedsInput) continue;
             rows.Add(ActivityRow(managed, verdict, projects));
         }
+        // hostName: the computer these terminals run on, as it calls itself (ComputerName) — a CLI prints it beside them.
         await client.WriteResponseAsync(request.Id,
-            new { processes = rows, daemonInstanceId = SessionServer.InstanceId }, cancellationToken);
+            new { processes = rows, daemonInstanceId = SessionServer.InstanceId, hostName = BeagleTerm.Utilities.ComputerName.Current }, cancellationToken);
     }
+
+    /// <summary>When a process's current turn began (<see cref="ActivityPublisher.TurnStartedAt"/>), once wired.</summary>
+    internal Func<string, DateTime?>? TurnStartedAt { get; set; }
 
     /// <summary>One process's activity row: the shape of process.listActivity and process.waitActivity.</summary>
     private object ActivityRow(ManagedProcess managed, ActivityClassifier.Verdict? verdict,
@@ -787,6 +792,9 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         var cwd = managed.LaunchCwd is { Length: > 0 } launch ? launch : paneCwd;
         var project = projects is null ? null : ProjectOfRow(cwd, projects);
         var surface = managed.CurrentSurface();
+        // The listing has read the project for this folder already: the name uses that read, never a second one.
+        var name = TerminalNameOf(managed, projects is null ? null
+            : (project?.Key, project?.Name, project is null ? TerminalPlaceFacts.FolderLabel(cwd, HomeDirectory) : null));
         return new
         {
             processId = m.Id,
@@ -795,9 +803,18 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             // (beaglectl top). Meaningless to a caller on another machine.
             pid = m.Pid,
             command = m.Command,
-            name = m.Name,
+            // What every surface calls it (TerminalNaming): the user's name, the agent's session title, "<agent> · <project>",
+            // a short command, or the shell. The spawn name it had before is `spawnName`; the raw line is `commandLine`.
+            name = name.Name,
+            nameSource = name.Source,
+            commandLine = name.CommandLine,
+            spawnName = m.Name,
             state = verdict?.State ?? ActivityClassifier.Unknown,
             phase = ActivityPublisher.PhaseOf(verdict),
+            // When the current turn began (the agent went from idle or waiting to working): "time on task", never the
+            // process's age. Null when it is not working.
+            turnStartedAt = TurnStartedAt?.Invoke(m.Id) is { } began
+                ? new DateTimeOffset(DateTime.SpecifyKind(began, DateTimeKind.Utc)).ToUnixTimeMilliseconds() : (long?)null,
             startedAt = m.StartedAt.ToString("O"),
             evidence = verdict?.Evidence,
             background = ActivityPublisher.BackgroundPayload(verdict?.Background),
@@ -1384,12 +1401,9 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     private OwnershipGuard.Subject SubjectOf(ManagedProcess managed) =>
         new(managed.Id, NameOf(managed.Id) ?? managed.Id);
 
-    /// <summary>A live process's display name: its pane title, else its program. Null when gone.</summary>
-    internal string? NameOf(string processId)
-    {
-        if (!_processIndex.TryGetValue(processId, out var managed)) return null;
-        return _panes.TryGet(processId, out var pane) && pane.Title is { Length: > 0 } title ? title : managed.Model.Name;
-    }
+    /// <summary>A live process's name, as every surface shows it (<see cref="TerminalNameOf"/>). Null when gone.</summary>
+    internal string? NameOf(string processId) =>
+        _processIndex.TryGetValue(processId, out var managed) ? TerminalNameOf(managed).Name : null;
 
     /// <summary>
     /// Whether <paramref name="callerPid"/> (proved by its token) and <paramref name="targetPid"/> work
