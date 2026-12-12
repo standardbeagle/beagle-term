@@ -45,6 +45,16 @@ BEAGLE_SELF_CONTAINED="${BEAGLE_SELF_CONTAINED:-1}" BEAGLE_VERSION="$VERSION" BE
 APP="$REPO_ROOT/publish/$RID"
 [ -d "$APP" ] || { echo "ERROR: build.sh produced no $APP" >&2; exit 1; }
 
+# Developer ID signing and notarization when the release environment provides the Apple secrets
+# (docs/release/signing.md); without them the archive is ad-hoc signed below and says so loudly.
+if [ "$(uname -s)" = "Darwin" ] && [ -n "${APPLE_CERT_P12:-}" ]; then
+    "$REPO_ROOT/scripts/sign-macos.sh" "$APP"
+elif [ "$(uname -s)" = "Darwin" ]; then
+    msg="UNSIGNED macOS build: APPLE_CERT_P12 is not set, so BeagleTerm-$RID.tar.gz is ad-hoc signed and not notarized (docs/release/signing.md)"
+    if [ -n "${GITHUB_ACTIONS:-}" ]; then echo "::warning title=macOS signing::$msg"; fi
+    echo "WARNING: $msg" >&2
+fi
+
 # macOS on Apple silicon refuses to load code with no signature at all. The SDK ad-hoc signs the
 # apphosts and the Go linker signs beaglectl, but a native library from a package may arrive
 # unsigned; ad-hoc sign whatever does not verify, so the archive never ships a binary the loader
