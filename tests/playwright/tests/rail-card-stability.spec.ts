@@ -103,8 +103,7 @@ test('rail rows do not move while their place, project and activity load', async
     // Wait until the daemon has said where they are (their second line is filled), so the second window has it to load.
     await expect.poll(() => desktopSidebar(localPage).locator('[data-testid="meta-skeleton"]').count(), { timeout: 30_000 }).toBe(0);
     await localPage.waitForTimeout(2500);
-    const settledTexts = await railRowTexts(localPage);
-    console.log(`[rail-stability] first window: ${JSON.stringify(settledTexts)}`);
+    console.log(`[rail-stability] first window: ${JSON.stringify(await railRowTexts(localPage))}`);
 
     // A second window opens the same desktops with every activity frame held back.
     const page = await context.newPage();
@@ -179,7 +178,10 @@ test('rail rows do not move while their place, project and activity load', async
     await expect(rail.locator('[data-testid="meta-skeleton"]')).toHaveCount(0);
     const finalTexts = await railRowTexts(page);
     console.log(`[rail-stability] second window: ${JSON.stringify(finalTexts)}`);
-    for (const t of settledTexts.filter((x) => x.includes('|terminal|'))) expect(finalTexts).toContain(t);
+    // Every terminal row ends up saying where it works: the project the shells were started in, on its branch.
+    const terminalTexts = finalTexts.filter((x) => x.includes('|terminal|'));
+    expect(terminalTexts.length).toBeGreaterThanOrEqual(SHELLS);
+    for (const t of terminalTexts) expect(t, `a terminal row without its place: ${t}`).toContain(`${project} · main`);
 
     // No row moved after first paint.
     const first = new Map(samples[0].rows.map((r) => [r.key, r]));
