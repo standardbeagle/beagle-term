@@ -62,7 +62,7 @@ h1 { font-size: clamp(2.25rem, 5.5vw, 3.75rem); line-height: 1.08; letter-spacin
 }
 .btn-primary { background: var(--brand-accent); color: var(--brand-accent-ink); box-shadow: 0 0 24px var(--brand-glow); }
 .btn-primary:hover { background: var(--brand-accent-high); color: var(--brand-accent-ink); }
-.btn-ghost { border-color: var(--brand-border); color: var(--brand-text); }
+.btn-ghost { border-color: var(--brand-muted); color: var(--brand-text); }
 .btn-ghost:hover { border-color: var(--brand-accent); color: var(--brand-text); }
 .platforms { color: var(--brand-muted); font-size: 0.92rem; margin: 1.5rem 0 0; }
 .hero-mark { display: grid; place-items: center; }
@@ -102,7 +102,7 @@ h2 { font-size: clamp(1.6rem, 3vw, 2.1rem); letter-spacing: -0.01em; margin: 0 0
 .card h3 a::after { content: ''; position: absolute; inset: 0; border-radius: 12px; }
 .card p { margin: 0; color: var(--brand-muted); font-size: 0.98rem; }
 
-.more-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr)); }
+.more-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr)); }
 .more-link {
   display: flex; flex-direction: column; gap: 0.35rem; height: 100%; padding: 1.1rem 1.25rem; border-radius: 12px;
   border: 1px solid var(--brand-border); text-decoration: none; background: linear-gradient(180deg, var(--brand-surface), transparent);
