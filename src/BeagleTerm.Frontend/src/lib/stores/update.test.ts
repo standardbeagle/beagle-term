@@ -41,3 +41,21 @@ describe('updateStore', () => {
     expect(h.send.mock.calls.map((c) => c[0])).toEqual(['update:check', 'update:download', 'update:apply']);
   });
 });
+
+describe('updateStore, an install that upgrades by command (Linux, macOS)', () => {
+  const cmd = 'curl -fsSL https://raw.githubusercontent.com/standardbeagle/beagle-term/main/scripts/install.sh | sh';
+
+  it('carries the command and says to run the installer, not to download', () => {
+    push({ phase: 'available', currentVersion: '1.2.0', availableVersion: '1.3.0', manualUpgradeCommand: cmd });
+    expect(updateStore.manual).toBe(true);
+    expect(updateStore.state.manualUpgradeCommand).toBe(cmd);
+    expect(updateStore.visible).toBe(true);
+    expect(h.toast).toHaveBeenCalledWith('Update available', expect.stringContaining('Run the installer again'), 'info');
+  });
+
+  it('a Velopack install is not manual', () => {
+    push({ phase: 'available', currentVersion: '1.2.0', availableVersion: '1.3.0' });
+    expect(updateStore.manual).toBe(false);
+    expect(h.toast).toHaveBeenCalledWith('Update available', expect.stringContaining('ready to download'), 'info');
+  });
+});
