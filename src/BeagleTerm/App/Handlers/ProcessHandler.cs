@@ -1138,7 +1138,9 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
     internal static readonly string[] ActivityRowFields =
         ["processId", "sessionManagerId", "name", "nameSource", "commandLine", "spawnName", "turnStartedAt", "state", "phase",
          "startedAt", "lastOutputAt", "evidence", "background", "tags", "readonly", "ended", "badges", "programStatus", "agent",
-         "title", "status", "progress", "progressState", "userVars", "outcome", "project", "folder", "pane"];
+         "title", "status", "progress", "progressState", "userVars", "outcome", "project", "folder", "pane",
+         // Who holds it, as THIS window sees it (the daemon's ProcessHolding): a "held in another window" card re-checks it.
+         "held", "holderClientId"];
 
     /// <summary>Longest badge key relayed; the daemon holds the real rule (<c>ProcessBadges</c>).</summary>
     private const int MaxBadgeKeyChars = 64;

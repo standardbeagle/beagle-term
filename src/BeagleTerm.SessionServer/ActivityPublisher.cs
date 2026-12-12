@@ -56,7 +56,7 @@ internal sealed class ActivityPublisher : IDisposable
     private static readonly ManagedProcess.Surface EmptySurface = new(null, null, null);
     // Heard: the clients that have been told this state; a client in the audience that is not in it (a
     // new window, a new owner) is told on the next tick, and a change resets it to the audience.
-    private readonly Dictionary<string, (string State, bool InBackground, ManagedProcess.Surface Surface, ActivityClassifier.BackgroundWork? Background, TurnOutcome? Outcome, string? Agent, bool Ended, TerminalNaming.Result Name, TerminalPlace Place, HashSet<string> Heard)> _sent = new();
+    private readonly Dictionary<string, (string State, bool InBackground, ManagedProcess.Surface Surface, ActivityClassifier.BackgroundWork? Background, TurnOutcome? Outcome, string? Agent, bool Ended, TerminalNaming.Result Name, string? Holder, TerminalPlace Place, HashSet<string> Heard)> _sent = new();
 
     /// <summary>
     /// A turn shorter than this is not news. The classifier reports working on ANY output, including the echo of
@@ -263,12 +263,14 @@ internal sealed class ActivityPublisher : IDisposable
                 var ended = process.Feed is { IsEnded: true };
                 // What it is called is part of the record: a rename, or a title the agent sets, is news on its own.
                 var name = _processes.TerminalNameOf(process);
+                // Who holds it (ProcessHolding): a window refused it ("held in another window") is told when that ends.
+                var holder = process.LiveHolderId;
                 // Where it works (project · branch, else folder), from the same read as the name. Part of the record: a
                 // shell that cd's into another repository is news, and a silent one is announced for it at all.
                 var place = _processes.PlaceWireOf(process);
                 var same = had && previous.State == verdict.State && previous.InBackground == verdict.InBackground && previous.Surface == surface
                     && previous.Background == verdict.Background && previous.Outcome == outcome && previous.Agent == agent
-                    && previous.Ended == ended && previous.Name == name && previous.Place == place;
+                    && previous.Ended == ended && previous.Name == name && previous.Holder == holder && previous.Place == place;
                 // A read-only terminal is announced before it draws anything: the window marks it read-only. A terminal
                 // that has said nothing is still announced once it is somewhere: a shell started after a window's listing
                 // (`/x pwsh` running a silent command) was never pushed, so the window never learned its name or project.
@@ -285,12 +287,16 @@ internal sealed class ActivityPublisher : IDisposable
                 else
                 {
                     targets = audience;
-                    _sent[id] = (verdict.State, verdict.InBackground, surface, verdict.Background, outcome, agent, ended, name, place, audience.Select(c => c.Id).ToHashSet());
+                    _sent[id] = (verdict.State, verdict.InBackground, surface, verdict.Background, outcome, agent, ended, name, holder, place, audience.Select(c => c.Id).ToHashSet());
                 }
                 if (targets.Count == 0) continue;
-                var notification = JsonRpcProtocol.SerializeNotification("process.activity", new
+                // One frame per way a recipient sees the holder: the rest of it is the same for all.
+                string Frame(string held, string? holderClientId) => JsonRpcProtocol.SerializeNotification("process.activity", new
                 {
                     processId = id,
+                    // you / other / none, and the other holder's id for a window (ProcessHolding).
+                    held,
+                    holderClientId,
                     sessionManagerId = process.Model.SessionManagerId,
                     state = verdict.State,
                     // "background": the turn is over and the agent waits on work it started, which will
@@ -339,14 +345,20 @@ internal sealed class ActivityPublisher : IDisposable
                         kind = outcome.Kind,
                     },
                 });
-                foreach (var c in targets) _ = c.WriteLineAsync(notification, CancellationToken.None);
+                var frames = new Dictionary<(string, string?), string>();
+                foreach (var c in targets)
+                {
+                    var key = (ProcessHolding.HeldFor(holder, c), ProcessHolding.HolderIdFor(holder, c));
+                    if (!frames.TryGetValue(key, out var notification)) frames[key] = notification = Frame(key.Item1, key.Item2);
+                    _ = c.WriteLineAsync(notification, CancellationToken.None);
+                }
             }
 
             // A process that is gone must not keep an entry for the daemon's lifetime, and a window that
             // heard it is told so (the owner hears process.exited; this covers everyone else).
             foreach (var id in _sent.Keys.Where(k => !seen.Contains(k)).ToList())
             {
-                var gone = JsonRpcProtocol.SerializeNotification("process.activity", new { processId = id, state = ActivityClassifier.Unknown });
+                var gone = JsonRpcProtocol.SerializeNotification("process.activity", new { processId = id, state = ActivityClassifier.Unknown, gone = true, held = ProcessHolding.None });
                 foreach (var c in _processes.WindowClients())
                     if (_sent[id].Heard.Contains(c.Id)) _ = c.WriteLineAsync(gone, CancellationToken.None);
                 _sent.Remove(id);

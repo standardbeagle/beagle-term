@@ -10,6 +10,7 @@
 import { connectionStore } from '$lib/stores/connection.svelte';
 import { replaceChoice } from '$lib/stores/replace-choice.svelte';
 import { interruptions } from '$lib/stores/interruptions.svelte';
+import { processStore } from '$lib/stores/process.svelte';
 import { serverReplacePromptStore } from '$lib/stores/server-replace-prompt.svelte';
 import { turnOutcomes } from '$lib/stores/turn-outcomes.svelte';
 import { surfaces } from '$lib/stores/surfaces.svelte';
@@ -116,5 +117,27 @@ export function performInboxAct(act: InboxAct, ctx: InboxActContext = {}): void 
       // Restarting is the pane marker's act; the Inbox only leads there (2a).
       ctx.say?.('Restart it from its pane.');
       return;
+    case 'take-over': {
+      // The pane marker's Take over: an attach naming the holder the daemon reported, which the daemon honours
+      // only while that client still holds it. The card goes once the attach is answered, not as it leaves.
+      const i = interruptions.interruptions.find((x) => x.id === act.interruptionId);
+      const sessionId = i?.sessionIds[0];
+      if (!i || !sessionId || !i.holderClientId) {
+        ctx.say?.('Nothing to take over: no other window holds it now.');
+        return;
+      }
+      const smId = processStore.getProcess(sessionId)?.sessionManagerId || i.sessionManagerId || undefined;
+      const tell = ctx.notice ?? ctx.say;
+      void processStore.takeOverProcess(sessionId, smId, i.holderClientId).then((result) => {
+        if (result.ok) interruptions.dismissSession(sessionId);
+        else tell?.(result.message);
+      });
+      return;
+    }
+    case 'dismiss': {
+      const i = interruptions.interruptions.find((x) => x.id === act.interruptionId);
+      for (const sessionId of i?.sessionIds ?? []) interruptions.dismissSession(sessionId);
+      return;
+    }
   }
 }

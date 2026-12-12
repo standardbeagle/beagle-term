@@ -18,7 +18,7 @@ test.beforeEach(async ({ localPage }) => {
  * obsolete assumptions, not on the app.
  */
 test('/x pwsh launches an inline PTY and leaves the prompt usable', async ({ localPage: page }) => {
-  await textarea(page).fill('/x pwsh');
+  await textarea(page).fill('/x pwsh -NoProfile');
   await textarea(page).press('Enter');
 
   // xterm mounts once the PTY is up. This used to wait on `.pty-layer` first — a class that no
@@ -33,7 +33,7 @@ test('/x pwsh launches an inline PTY and leaves the prompt usable', async ({ loc
 });
 
 test('/x pwsh then exit returns to main command input', async ({ localPage: page }) => {
-  await textarea(page).fill('/x pwsh');
+  await textarea(page).fill('/x pwsh -NoProfile');
   await textarea(page).press('Enter');
 
   // Wait for xterm and header

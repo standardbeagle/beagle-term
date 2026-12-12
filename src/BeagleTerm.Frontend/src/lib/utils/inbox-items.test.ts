@@ -680,3 +680,51 @@ describe('the Inbox names a card\'s host only when it tells the user something',
     expect(lists.working.map((e) => e.card?.host ?? null)).toEqual([null, null]);
   });
 });
+
+describe('a terminal held in another window', () => {
+  const ref = { to: 'process' as const, desktopId: 'd1', processId: 'tile-1' };
+  const describeHeld: InboxSources['describe'] = (id) => id === 'dp-9' ? {
+    name: 'Fix the login flow', nameSource: 'title', commandLine: 'claude -c', agent: 'claude', project: { name: 'beagle-term' }
+  } : undefined;
+
+  it('is named by the shared descriptor, never just "Session", and offers Take over here, Open and Dismiss', () => {
+    const lists = buildInbox(sources({
+      describe: describeHeld,
+      unowned: [{
+        id: 'h1', reason: 'held-elsewhere', at: NOW - 60_000, sessionId: 'dp-9', hostKey: 'local',
+        holderClientId: 'other-window', ref, desktopName: 'api-server', label: 'claude'
+      }]
+    }));
+    const [card] = lists.needs;
+    expect(card.title).toBe('Fix the login flow');
+    expect(card.card?.context).toBe('beagle-term · Claude Code');
+    expect(card.phrases[0]).toBe('held in another window');
+    expect(card.where).toEqual(['api-server']);
+    expect(card.act).toEqual({ act: 'take-over', interruptionId: 'h1' });
+    expect(card.open).toEqual({ act: 'open', ref });
+    expect(card.dismiss).toEqual({ act: 'dismiss', interruptionId: 'h1' });
+    expect(isEligible(card)).toBe(true);
+  });
+
+  it('names a remote one\'s host on its card when the list spans hosts', () => {
+    const lists = buildInbox(sources({
+      describe: (id) => id === 'dp-1' ? { name: 'local work', nameSource: 'title', commandLine: 'claude', agent: 'claude' } : describeHeld!(id),
+      hosts: [{ key: 'beagle@buildhost2:22', label: 'buildhost2', cell: host('connected'), inUse: true }],
+      unowned: [{ id: 'h1', reason: 'held-elsewhere', sessionId: 'dp-9', hostKey: 'beagle@buildhost2:22', holderClientId: 'x' }],
+      nodes: { d1: [node({ key: 'process:p1', kind: 'process', status: 'working', activityId: 'dp-1', tile: true } as Partial<RailNode> & { key: string; kind: 'process' })] }
+    }));
+    expect(lists.needs[0].card?.host).toBe('buildhost2');
+  });
+
+  it('before the daemon has described it, takes the pane\'s label and where it is; with no holder known it only opens', () => {
+    const lists = buildInbox(sources({
+      unowned: [{ id: 'h1', reason: 'held-elsewhere', what: 'session', sessionId: 'dp-9', hostKey: 'beagle@buildhost2:22', ref, desktopName: 'api-server', label: 'htop' }],
+      hosts: [{ key: 'beagle@buildhost2:22', label: 'buildhost2', cell: host('connected'), inUse: true }]
+    }));
+    const [card] = lists.needs;
+    expect(card.title).toBe('htop');
+    expect(card.where).toEqual(['api-server', 'buildhost2']);
+    expect(card.act).toEqual({ act: 'open', ref });
+    expect(card.dismiss).toEqual({ act: 'dismiss', interruptionId: 'h1' });
+  });
+});

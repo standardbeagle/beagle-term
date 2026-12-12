@@ -12,7 +12,8 @@ import { untrack } from 'svelte';
 import { desktopStore } from './desktop.svelte';
 import { sessionManagerStore } from './session-manager.svelte';
 import { connectionStore } from './connection.svelte';
-import { interruptions } from './interruptions.svelte';
+import { interruptions, type Interruption } from './interruptions.svelte';
+import { processStore } from './process.svelte';
 import { authPromptStore } from './auth-prompts.svelte';
 import { serverReplacePromptStore } from './server-replace-prompt.svelte';
 import { replaceFlows } from './replace-flows.svelte';
@@ -92,6 +93,10 @@ export function appInboxSources(returnedAt: InboxSources['returnedAt']): InboxSo
   for (const u of graph.unownedInterruptions()?.items ?? []) {
     if (u.reason === 'daemon-stopped') continue;
     const full = byId.get(u.id);
+    if (u.reason === 'held-elsewhere') {
+      unowned.push(heldElsewhereSource(u.id, u.sessionIds[0] ?? full?.sessionIds[0], full));
+      continue;
+    }
     unowned.push({ id: u.id, reason: u.reason, what: full?.what, at: full?.at?.getTime() });
   }
 
@@ -184,6 +189,29 @@ export function programStatusLine(records: readonly ProgramStatusRecord[] | unde
   const said = root?.msg?.trim() || records.find((r) => r.state === 'working' && (r.msg || r.title))?.msg?.trim()
     || records.find((r) => r.state === 'working' && r.title)?.title?.trim();
   return said || null;
+}
+
+/**
+ * What a "held in another window" card is named and placed by: the terminal's daemon id (the shared descriptor
+ * reads the daemon's facts about it), its host, the client holding it, and the pane this page shows it in.
+ */
+function heldElsewhereSource(id: string, sessionId: string | undefined, full: Interruption | undefined): InboxUnowned {
+  const smId = (sessionId && processStore.getProcess(sessionId)?.sessionManagerId) || full?.sessionManagerId || '';
+  const hostKey = smId ? sessionManagerStore.getSessionManager(smId)?.connectionKey ?? null : null;
+  const pane = sessionId ? desktopStore.locateDaemonProcessPane(sessionId) : undefined;
+  const where = sessionId ? desktopStore.locateDaemonProcess(sessionId) : undefined;
+  return {
+    id,
+    reason: 'held-elsewhere',
+    what: full?.what,
+    at: full?.at?.getTime(),
+    sessionId,
+    hostKey,
+    holderClientId: full?.holderClientId,
+    ref: pane ? { to: 'process', desktopId: pane.desktopId, processId: pane.processId } : null,
+    desktopName: where?.desktopName ?? null,
+    label: where?.label ?? null
+  };
 }
 
 function labelFromManagers(key: string): string | null {

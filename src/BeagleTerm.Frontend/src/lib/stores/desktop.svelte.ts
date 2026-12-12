@@ -53,6 +53,7 @@ import { processSuspension } from './process-suspension.svelte';
 import { sendLayoutCommand } from './layout-commands';
 import { createInlinePtyInterruption, type ProcessInterruptedPayload } from './inline-pty-interruption';
 import { interruptions } from './interruptions.svelte';
+import { createHeldElsewhereWatch, type HolderFact } from './held-elsewhere-watch';
 import { DAEMON_RESTARTED_CODE } from '$lib/utils/pty-attach';
 import { createInlineAttachFailure } from './inline-attach-failure';
 import { ptyReattach } from './pty-reattach';
@@ -1424,6 +1425,8 @@ function createDesktopStore() {
   function subscribeInlineSpawnEvents(): (() => void)[] {
     return [
       ...inlineAttachFailure.subscribe(),
+      // "Held in another window" ends when the daemon says it does (held-elsewhere-watch.ts).
+      ...heldElsewhereWatch.subscribe(),
       // Ctrl+Z stopped a terminal program (Linux/WSL/SSH: the daemon's job-control parent). It holds
       // its terminal and does nothing, so it goes to the dock — promoted to a tile if it was a block
       // in a prompt's transcript — and the prompt is the user's again. Bringing it back is `fg`.
@@ -1701,6 +1704,34 @@ function createDesktopStore() {
     flushSync();
     return changed;
   }
+
+  /**
+   * The daemon's word on who holds each terminal a `held-elsewhere` card stands for (held-elsewhere-watch.ts):
+   * held here, released, another holder, or over. A release reattaches the pane that shows it, exactly as
+   * `connection:holderReleased` does; a terminal this page does not show as a pane (a `/claude` chat's pipe,
+   * whose attach replays from the top and belongs to its panel) only loses its card.
+   */
+  const heldElsewhereWatch = createHeldElsewhereWatch({
+    standing: () => interruptions.heldElsewhere(),
+    clear: (sessionId) => {
+      interruptions.dismissSession(sessionId);
+      flushSync();
+    },
+    released: (sessionId) => {
+      interruptions.dismissSession(sessionId);
+      if (findDaemonProcessOwner(sessionId)) reattachProcess(sessionId);
+      flushSync();
+    },
+    retarget: (sessionId, holderClientId) => {
+      interruptions.setHolder(sessionId, holderClientId);
+      flushSync();
+    },
+    listActivity: (sessionManagerId) =>
+      tryRequest<{ processes?: HolderFact[] }>('process:listActivity', sessionManagerId ? { sessionManagerId } : {}),
+    on: (type, fn) => on<HolderFact>(type, fn),
+    setInterval: (fn, ms) => setInterval(fn, ms),
+    clearInterval: (handle) => clearInterval(handle as ReturnType<typeof setInterval>)
+  });
 
   /** The sessions standing as `held-elsewhere` whose holder is one of `clientIds`. */
   function heldByOwnPreviousConnection(clientIds: string[]): string[] {

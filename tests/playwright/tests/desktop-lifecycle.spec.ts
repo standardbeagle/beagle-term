@@ -278,7 +278,7 @@ test.describe('Overlay state across desktop switch', () => {
 test.describe('PTY sessions across desktop switch', () => {
   test('PTY terminal remains visible after switch away and back', async ({ localPage: page }) => {
     // Open PTY
-    await textarea(page).fill('/x pwsh');
+    await textarea(page).fill('/x pwsh -NoProfile');
     await textarea(page).press('Enter');
 
     // Gate on a selector that can actually resolve. This waited on `.pty-layer`, which exists
