@@ -176,7 +176,7 @@ describe('SurfaceCard: an open action', () => {
   });
 
   it('a path with no viewer mounted says so rather than doing nothing', async () => {
-    const { el } = await render(card('/home/beagle/contact-sheet.png'));
+    const { el } = await render(card('/home/dev/contact-sheet.png'));
     await pressOpen(el);
     expect(el.querySelector('[role="alert"]')?.textContent).toBe('Files cannot be opened from here.');
   });

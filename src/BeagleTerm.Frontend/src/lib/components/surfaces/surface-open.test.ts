@@ -3,7 +3,7 @@ import { classifyOpenTarget, openSurfaceTarget, OPEN_ERRORS, type SurfaceOpenDep
 
 // The case that failed: a surface posted by an agent on a Linux host, viewed in the Windows window.
 const surface = { ownerProcessId: 'daemon-proc-1', sessionManagerId: 'sm-wsl' };
-const png = '/home/beagle/work/core/bt-public-sbglow/docs/design/sb-glow-logo/contact-sheet.png';
+const png = '/home/dev/work/site/docs/design/logo/contact-sheet.png';
 
 function deps(over: Partial<SurfaceOpenDeps> = {}) {
   let active: string | null = 'desk-a';
