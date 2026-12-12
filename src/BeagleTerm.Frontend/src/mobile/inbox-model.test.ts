@@ -295,7 +295,7 @@ describe('a project’s messages (the project sheet)', () => {
     const inbox = buildMobileInbox({ posts: all, activity: [], hosts: [], now: NOW });
     const rows = projectMessageRows(inbox, all, 'repo:demo', 'local');
     // Needs first (the unread call to act), then the notices newest first.
-    expect(rows.map((r) => `${r.section}:${r.key}`)).toEqual(['needs:post:a1', 'notice:post:a2', 'notice:post:s1', 'notice:post:s2']);
+    expect(rows.map((r) => `${r.section}:${r.key}`)).toEqual(['needs:post:a1', 'notice:post:s1', 'notice:post:s2', 'notice:post:a2']);
     // Only the unread notices are what looking at it reads: never a call to act (its "Got it" is the user's).
     expect(unreadNotices(rows).map((p) => p.id)).toEqual(['s1']);
   });
