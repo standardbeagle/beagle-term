@@ -202,10 +202,15 @@ jobs:
           $v = (& beaglectl version | Out-String).Trim()
           "beaglectl on PATH: $v ($((Get-Command beaglectl).Source))"
           if ($env:EXPECT -and $v -ne $env:EXPECT) { throw "installed beaglectl is $v, expected $env:EXPECT" }
-          foreach ($f in 'BeagleTerm.exe', 'BeagleTerm.SessionServer.dll', 'beaglectl.exe') {
-            $sig = Get-AuthenticodeSignature (Join-Path $current $f)
-            "$f signature: $($sig.Status)"
+          # Signed or unsigned as a whole: once Azure Trusted Signing is on (docs/release/signing.md), an
+          # executable that is not validly signed fails the run; an unsigned build is recorded, not judged.
+          $sigs = foreach ($f in 'BeagleTerm.exe', 'BeagleTerm.SessionServer.exe', 'beaglectl.exe', 'beagle-web.exe', '..\Update.exe') {
+            $p = Join-Path $current $f
+            if (Test-Path $p) { $s = Get-AuthenticodeSignature $p; "$f signature: $($s.Status) $($s.SignerCertificate.Subject)" | Out-Host; $s }
           }
+          $valid = @($sigs | Where-Object Status -eq 'Valid')
+          if ($valid.Count -gt 0 -and $valid.Count -ne @($sigs).Count) { throw "a signed build has executables that are not validly signed" }
+          if ($valid.Count -eq 0) { "::notice title=Authenticode::this build is unsigned" }
       - name: beaglectl-windows-amd64.exe
         shell: pwsh
         env:
@@ -219,4 +224,5 @@ jobs:
           $v = (& $exe version | Out-String).Trim()
           if ($LASTEXITCODE -ne 0) { throw "beaglectl-windows-amd64.exe exited $LASTEXITCODE" }
           if ($env:EXPECT -and $v -ne $env:EXPECT) { throw "beaglectl-windows-amd64.exe is $v, expected $env:EXPECT" }
+          "beaglectl-windows-amd64.exe signature: $((Get-AuthenticodeSignature $exe).Status)"
           "beaglectl-windows-amd64.exe version: $v"
