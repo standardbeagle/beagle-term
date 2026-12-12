@@ -51,6 +51,10 @@ const ALLOWED: Record<string, string> = {
     'already the rule: rail-nodes computes hostLabel with hostLabelOf',
   'lib/components/rail/DesktopRow.svelte::host.label':
     'already the rule: DesktopTree.connectionInfo builds it with hostLabelOf',
+  'lib/components/rail/InboxLens.svelte::entry.card.host':
+    'already the rule: inbox-items cardOf builds it with hostLabelOf, and hostWorthShowing decides whether it shows',
+  'mobile/components/CardHeader.svelte::identity.host':
+    'already the rule: card-facts builds the chip with hostLabelOf, and hostWorthShowing decides whether it shows',
 };
 
 /** Markup only: scripts, styles and comments removed. */

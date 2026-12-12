@@ -152,7 +152,8 @@ public partial class SurfaceRpcTests
 
         Assert.Equal("plan", s.GetProperty("id").GetString());
         Assert.Equal("p-agent", s.GetProperty("ownerProcessId").GetString());
-        Assert.Equal("claude", s.GetProperty("emitter").GetProperty("name").GetString());
+        // The emitter is named as every surface names it (docs/design/terminal-names.md).
+        Assert.Equal("Claude Code", s.GetProperty("emitter").GetProperty("name").GetString());
         Assert.Equal("mcp", s.GetProperty("carrier").GetString());
         Assert.Equal(3, s.GetProperty("actions").GetArrayLength());
         Assert.Equal("open", s.GetProperty("actions")[2].GetProperty("effect").GetProperty("type").GetString());

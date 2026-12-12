@@ -8,6 +8,7 @@ import {
   middleTruncate,
   type CardFacts
 } from './card-identity';
+import { hostWorthShowing } from './card-identity';
 
 const at = (h: number, m: number, s = 0) => new Date(2026, 11, 11, h, m, s).getTime();
 
@@ -25,7 +26,8 @@ describe('cardIdentity', () => {
     expect(id.leadKind).toBe('project');
     expect(id.branch).toBe('feat/cards');
     expect(id.agent).toMatchObject({ key: 'claude', label: 'Claude Code' });
-    expect(id.secondary).toEqual(['This PC', 'Desktop 2']);
+    expect(id.host).toBe('This PC');
+    expect(id.secondary).toEqual(['Desktop 2']);
   });
 
   it('a terminal in no repository leads with its folder label, and never a branch', () => {
@@ -40,15 +42,18 @@ describe('cardIdentity', () => {
     expect(cardIdentity(facts({ agent: 'claude' }))).toMatchObject({ lead: 'No folder', leadKind: 'none' });
   });
 
-  it('a renamed terminal shows the user’s name on its second line, after host and desktop', () => {
+  it('a renamed terminal is headed by the user’s name, with host and desktop on its second line', () => {
     const id = cardIdentity(facts({ project: 'web', agent: 'claude', desktop: 'Work', given: 'API refactor' }));
+    expect(id.headline).toBe('API refactor');
     expect(id.lead).toBe('web');
-    expect(id.secondary).toEqual(['This PC', 'Work', 'API refactor']);
+    expect(id.context).toBe('web · Claude Code');
+    expect(id.host).toBe('This PC');
+    expect(id.secondary).toEqual(['Work']);
   });
 
   it('a remote terminal names its host', () => {
     const id = cardIdentity(facts({ project: 'web', agent: 'codex', host: 'buildhost (WSL Ubuntu)' }));
-    expect(id.secondary[0]).toBe('buildhost (WSL Ubuntu)');
+    expect(id.host).toBe('buildhost (WSL Ubuntu)');
     expect(id.agent.label).toBe('Codex');
   });
 });
@@ -156,11 +161,32 @@ describe('middleTruncate', () => {
 });
 
 describe('cardAccessibleName', () => {
-  it('reads project, agent, state — then the disambiguator when there is one', () => {
+  it('reads name, project, agent, state — then the disambiguator when there is one', () => {
     const id = cardIdentity(facts({ project: 'web', agent: 'claude' }));
-    expect(cardAccessibleName(id, 'Needs input')).toBe('web, Claude Code, Needs input');
+    expect(cardAccessibleName(id, 'Needs input')).toBe('Claude Code · web, web, Claude Code, Needs input');
     const onBranch = cardIdentity(facts({ project: 'web', branch: 'main', agent: 'agy' }));
-    expect(cardAccessibleName(onBranch, 'Working', 'pane %2')).toBe('web on main, Antigravity, Working, pane %2');
+    expect(cardAccessibleName(onBranch, 'Working', 'pane %2')).toBe('Antigravity · web, web on main, Antigravity, Working, pane %2');
+    // Nothing names a bare folder's shell: its place is its headline, said once.
     expect(cardAccessibleName(cardIdentity(facts({ folder: '~/notes' })), 'Idle')).toBe('~/notes, Shell, Idle');
+  });
+});
+
+describe('hostWorthShowing — a card names its host only when that tells the user something', () => {
+  it('names no host when every card is on one host, or on the host the user is on', () => {
+    expect(hostWorthShowing(['beagle@buildhost2:22', 'beagle@buildhost2:22'])('beagle@buildhost2:22')).toBe(false);
+    expect(hostWorthShowing(['local', 'local'])('local')).toBe(false);
+    const mixed = hostWorthShowing(['local', 'beagle@buildhost2:22']);
+    expect(mixed('local')).toBe(false);
+    expect(mixed('beagle@buildhost2:22')).toBe(true);
+  });
+
+  it('a card with no host to say carries no chip; one that has one carries it alone, never on the second line', () => {
+    const quiet = cardIdentity(facts({ project: 'web', agent: 'claude', host: null, desktop: 'Work' }));
+    expect(quiet.host).toBeNull();
+    expect(quiet.secondary).toEqual(['Work']);
+    // A desktop named after the machine is a host name in disguise: never printed beside the chip.
+    const remote = cardIdentity(facts({ project: 'web', agent: 'claude', host: 'buildhost2', hostName: 'devbox-7f3a', desktop: 'devbox-7f3a' }));
+    expect(remote.host).toBe('buildhost2');
+    expect(remote.secondary).toEqual([]);
   });
 });

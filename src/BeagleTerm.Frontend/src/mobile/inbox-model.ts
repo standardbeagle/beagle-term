@@ -67,6 +67,18 @@ export interface TerminalActivity {
   startedAt?: number | null;
   /** The program the daemon says runs in it (`node`, `bash`), when said: what a card is called when nothing else names it. */
   program?: string | null;
+  /**
+   * What the daemon calls it (`TerminalNaming`, docs/design/terminal-names.md) and where that name came from: the card's
+   * headline, the same name the window's Inbox, dock and pane header show. Null from a daemon too old to say.
+   */
+  name?: string | null;
+  nameSource?: string | null;
+  /** The command line it runs: detail, never the headline. */
+  commandLine?: string | null;
+  /** Epoch ms its current turn began: "on task 12m". */
+  turnStartedAt?: number | null;
+  /** The program's own one-line status. */
+  status?: string | null;
 }
 
 export interface InboxHost {
@@ -294,7 +306,13 @@ export function parseActivity(raw: unknown, now: number, prev?: TerminalActivity
     folder: str(p.folder) ?? prev?.folder ?? null,
     pane: str(p.pane) ?? prev?.pane ?? null,
     startedAt: (str(p.startedAt) ? time(str(p.startedAt)) || null : null) ?? prev?.startedAt ?? null,
-    program: typeof p.name === 'string' && p.name ? p.name : (prev?.program ?? null)
+    // `name` is the daemon's resolved name when it says where it came from; an older daemon's `name` is its spawn name.
+    program: str(p.commandLine) ?? str(p.spawnName) ?? (str(p.nameSource) ? null : str(p.name)) ?? prev?.program ?? null,
+    name: (str(p.nameSource) ? str(p.name) : null) ?? prev?.name ?? null,
+    nameSource: (str(p.name) ? str(p.nameSource) : null) ?? prev?.nameSource ?? null,
+    commandLine: str(p.commandLine) ?? prev?.commandLine ?? null,
+    turnStartedAt: typeof p.turnStartedAt === 'number' && p.turnStartedAt > 0 ? p.turnStartedAt : state === 'working' ? prev?.turnStartedAt ?? null : null,
+    status: str(p.status)
   };
 }
 
@@ -314,9 +332,9 @@ export function hasPlaceFacts(a: TerminalActivity): boolean {
   return a.project !== null || !!a.folder;
 }
 
-/** What a terminal row is called: what it said it is about, else the agent, else "Terminal". */
+/** What a terminal row is called: the daemon's name for it, else what it said it is about, else the agent, else "Terminal". */
 export function terminalName(a: TerminalActivity): string {
-  return a.title ?? (a.agent ? a.agent[0].toUpperCase() + a.agent.slice(1) : 'Terminal');
+  return a.name ?? a.title ?? (a.agent ? a.agent[0].toUpperCase() + a.agent.slice(1) : 'Terminal');
 }
 
 /** Who asked a post, in a few words. */

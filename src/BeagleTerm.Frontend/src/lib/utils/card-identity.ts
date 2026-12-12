@@ -15,6 +15,7 @@
  */
 import { agentFace, chosenName as dockChosenName, programOf } from './dock-identity';
 import { monogram } from './monogram';
+import { terminalDescriptor } from './terminal-descriptor';
 
 /** What the daemon (and the window's desktop listing) says about one terminal. */
 export interface CardFacts {
@@ -28,8 +29,11 @@ export interface CardFacts {
   agent: string | null;
   /** The program it was started with (`bash`, `node idle.js`), when said: names a terminal that runs no agent. */
   program?: string | null;
-  /** The host, already named by the host-name rule (`hostLabelOf`). */
-  host: string;
+  /**
+   * The host, already named by the host-name rule (`hostLabelOf`: the alias first) — or null when it tells the user
+   * nothing here ({@link hostWorthShowing}: every card on one host, or the host the user is on).
+   */
+  host: string | null;
   /** The desktop that shows it, when one does. */
   desktop: string | null;
   /** A name the user gave it (Rename), when they did — never the program it runs (see `givenName`). */
@@ -38,6 +42,13 @@ export interface CardFacts {
   pane: string | null;
   /** Epoch ms it started, when known. */
   startedAt: number | null;
+  /** Every name the card's host goes by (its alias, its computer name), so a desktop named after it is not printed. */
+  hostName?: string | null;
+  /** What the daemon calls it (`TerminalNaming`) and where that came from; absent from an older daemon. */
+  name?: string | null;
+  nameSource?: string | null;
+  /** The program's window title (an agent's session topic), for a daemon too old to name it. */
+  title?: string | null;
 }
 
 /** How a card names what runs in it. */
@@ -53,12 +64,21 @@ export interface CardAgent {
 }
 
 export interface CardIdentity {
-  /** The first thing to read: the project, else the folder, else that there is none. */
+  /**
+   * The headline: the terminal's one name (docs/design/terminal-names.md) — the same one the window's Inbox card, dock
+   * and pane header show. Built by the shared descriptor, so the phone and the desktop cannot name it differently.
+   */
+  headline: string;
+  /** `beagle-term (main) · Claude Code`: the descriptor's context, the same line the Inbox card prints. */
+  context: string;
+  /** The project, else the folder, else that there is none. */
   lead: string;
   leadKind: 'project' | 'folder' | 'none';
   branch: string | null;
   agent: CardAgent;
-  /** The second line, in order: host, desktop, the user's name for it (those that are known). */
+  /** The host as a compact chip (its alias), only when it tells the user something; null otherwise. */
+  host: string | null;
+  /** The rest of the second line: the desktop, when it says something the card does not. */
   secondary: string[];
 }
 
@@ -85,8 +105,29 @@ export function cardAgent(agent: string | null | undefined, program?: string | n
 
 export function cardIdentity(f: CardFacts): CardIdentity {
   const lead = f.project ?? f.folder;
-  const secondary = [f.host, f.desktop, f.given].filter((s): s is string => !!s && !!s.trim());
+  const d = terminalDescriptor({
+    name: f.given?.trim() || f.name,
+    nameSource: f.given?.trim() ? 'user' : f.nameSource,
+    commandLine: f.program ?? null,
+    agent: f.agent,
+    title: f.title ?? null,
+    project: f.project ? { name: f.project, branch: f.branch } : null,
+    folder: f.folder,
+    host: f.host ?? '',
+    stateLabel: ''
+  }, 0);
+  // The desktop when it is not just a host, the project or the name again (a desktop named after a machine is a host
+  // name in disguise, and a host is said only by its chip); the name is the headline.
+  const same = (a: string | null | undefined, b: string | null | undefined) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
+  const desktop = f.desktop && !same(f.desktop, f.host) && !same(f.desktop, f.hostName) && !same(f.desktop, f.project)
+    && !same(f.desktop, d.name) ? f.desktop : null;
+  const secondary = [desktop].filter((s): s is string => !!s && !!s.trim());
+  // Nothing names it (a consent card about a terminal this page knows nothing of): its place, else "Terminal".
+  const named = !!(f.given?.trim() || f.name?.trim() || f.agent?.trim() || f.program?.trim());
   return {
+    headline: named ? d.name : lead ?? 'Terminal',
+    host: f.host?.trim() || null,
+    context: d.context,
     lead: lead ?? 'No folder',
     leadKind: f.project ? 'project' : f.folder ? 'folder' : 'none',
     branch: f.project ? f.branch : null,
@@ -111,7 +152,7 @@ export function chosenName(
 
 /** What makes two cards look the same: everything their two lines show. */
 function lookKey(id: CardIdentity): string {
-  return JSON.stringify([id.lead, id.branch, id.agent.key, id.agent.label, id.secondary]);
+  return JSON.stringify([id.headline, id.context, id.agent.key, id.agent.label, id.host, id.secondary]);
 }
 
 const pad = (n: number) => String(n).padStart(2, '0');
@@ -180,6 +221,19 @@ export function middleTruncate(text: string, max: number): string {
 
 /** A card's accessible name: "project, agent, state", then what tells it apart from a card that reads the same. */
 export function cardAccessibleName(identity: CardIdentity, state: string, disambiguator?: string | null): string {
-  const lead = identity.branch ? `${identity.lead} on ${identity.branch}` : identity.lead;
-  return [lead, identity.agent.label, state, disambiguator].filter(Boolean).join(', ');
+  const lead = identity.leadKind === 'none' ? null : identity.branch ? `${identity.lead} on ${identity.branch}` : identity.lead;
+  const headline = identity.headline === identity.lead ? null : identity.headline;
+  return [headline, lead, identity.agent.label, state, disambiguator].filter(Boolean).join(', ');
+}
+
+/**
+ * Whether a card names its host (docs/design/terminal-names.md, Decision 3): only when it tells the user something —
+ * the cards in view are on more than one host, and this one is not the host the user is on (`here`: the computer the
+ * phone is linked to, the window's own). Then once, as a chip with the alias; never the system's hostname beside it.
+ */
+export function hostWorthShowing(hostKeys: Iterable<string | null | undefined>, here = 'local'): (hostKey: string | null | undefined) => boolean {
+  const seen = new Set<string>();
+  for (const k of hostKeys) seen.add(k || here);
+  const mixed = seen.size > 1;
+  return (hostKey) => mixed && (hostKey || here) !== here;
 }

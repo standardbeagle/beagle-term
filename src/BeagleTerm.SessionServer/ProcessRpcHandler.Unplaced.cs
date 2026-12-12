@@ -76,13 +76,17 @@ internal sealed partial class ProcessRpcHandler
         {
             var m = managed.Model;
             var verdict = managed.CurrentActivity(now);
+            var name = TerminalNameOf(managed);
             rows.Add(new
             {
                 processId = m.Id,
                 sessionManagerId = m.SessionManagerId,
                 command = m.Command,
                 args = m.Args,
-                name = m.Name,
+                // What every surface calls it (TerminalNaming); the spawn name is spawnName.
+                name = name.Name,
+                nameSource = name.Source,
+                spawnName = m.Name,
                 // A pipes process (/claude) has no screen to attach a terminal to.
                 usePty = managed.HasScreen,
                 state = verdict?.State ?? ActivityClassifier.Unknown,

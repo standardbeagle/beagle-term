@@ -190,10 +190,12 @@ test('two agents on different projects read differently in the dock, and hoverin
   await expect(codexRow).toHaveCount(1, { timeout: 15_000 });
   await expect(claudeRow.locator('[data-testid="rail-mark"]')).toHaveAttribute('data-mark', 'Cl');
   await expect(codexRow.locator('[data-testid="rail-mark"]')).toHaveAttribute('data-mark', 'Cx');
-  await expect(claudeRow.locator('[data-testid="rail-lead"]')).toHaveText('alpha-proj');
-  await expect(codexRow.locator('[data-testid="rail-lead"]')).toHaveText('beta-proj');
-  await expect(claudeRow).toContainText('feat/alpha · claude-task');
-  await expect(codexRow).toContainText('fix/beta · codex-task');
+  // The row leads with the terminal's one name (docs/design/terminal-names.md: here the title each fake set), the
+  // project and branch under it.
+  await expect(claudeRow.locator('[data-testid="rail-lead"]')).toHaveText('claude-task', { timeout: 15_000 });
+  await expect(codexRow.locator('[data-testid="rail-lead"]')).toHaveText('codex-task', { timeout: 15_000 });
+  await expect(claudeRow).toContainText('alpha-proj · feat/alpha');
+  await expect(codexRow).toContainText('beta-proj · fix/beta');
   // The raw path the row used to lead with is gone from it (kept only as the tooltip).
   await expect(claudeRow.locator('[data-testid="rail-lead"]')).not.toContainText('/');
   expect(await stripe(claudeRow)).not.toBe(await stripe(codexRow));

@@ -33,7 +33,7 @@ State is one of needs-input, working, idle, exited. Ids are the processId values
     beaglectl term key <id> esc                  # keys: enter esc tab up down ctrl-c ...
     beaglectl term wait <id> --until idle --timeout 120
     beaglectl term kill <id>
-    beaglectl term rename <id> "build"          # the tab's label; needs the window running
+    beaglectl term rename <id> "build"          # its name everywhere; kept by its daemon
     beaglectl term split <id>                   # show it beside the foreground terminal (--off closes)
     beaglectl desktop new fleet                 # a new tab, from any host (desktop list|move|dock|focus ...)
 

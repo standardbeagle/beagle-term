@@ -30,6 +30,7 @@ import { keysToBase64, refusalText } from './screen-model';
 import { hostLabelOf } from '$lib/utils/host-name';
 import { chosenName } from '$lib/utils/card-identity';
 import { cardLooks, type CardLook } from './card-facts';
+import { hostWorthShowing } from '$lib/utils/card-identity';
 import { buildTerminalGroups, parseProject, parseProjects, type HostGroup, type HostProject } from './terminals-model';
 import { summaryOf, SUMMARY_TIMEOUT_MS, type MobileSummary } from './project-summary-model';
 import {
@@ -203,6 +204,8 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
 
   /** Every terminal's card identity, disambiguated across all of them (one rule, `card-identity.ts`). */
   const looks = $derived(cardLooks(Object.values(activity), (id) => places[id], (key) => hostLabelOf(key)));
+  /** Whether a card names its host: the one rule (`hostWorthShowing`) over every terminal the phone holds. */
+  const showsHost = $derived(hostWorthShowing(Object.values(activity).map((a) => a.hostKey)));
 
   let unsubs: Array<() => void> = [];
   let timers: Array<ReturnType<typeof setInterval>> = [];
@@ -794,6 +797,10 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
      */
     look(processId: string): CardLook | undefined {
       return looks.get(processId);
+    },
+    /** Whether a card on this host names it (only when the cards span hosts, and never for this computer). */
+    showsHost(hostKey: string | null | undefined): boolean {
+      return showsHost(hostKey);
     },
     preview(processId: string): string[] | undefined {
       return previews[processId];

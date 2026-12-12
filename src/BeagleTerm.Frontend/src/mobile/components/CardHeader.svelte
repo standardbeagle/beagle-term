@@ -1,12 +1,13 @@
 <script lang="ts">
   /**
-   * The identity a phone card leads with (`card-identity.ts`): the project and its branch, then which agent runs there
-   * (its face — the same mark and colour the window's dock cards draw — or "Shell"), then where the terminal lives:
-   * its host, its desktop, the name the user gave it, and, only when another card would read the same, the one fact
-   * that tells them apart. A long project or folder name is shortened in the middle so its distinguishing tail stays.
+   * The identity a phone card leads with (`card-identity.ts`, built on the shared terminal descriptor): the terminal's
+   * one NAME (docs/design/terminal-names.md — the same headline the window's Inbox card, dock and pane header show),
+   * then its context — the project and its branch, which agent runs there (its face: the same mark and colour the
+   * window's dock cards draw, or "Shell") — and where it lives: its host by its one label, its desktop when that says
+   * more, and, only when another card would read the same, the one fact that tells them apart. Long names are
+   * shortened in the middle so their distinguishing tail stays.
    *
-   * Purely visual: the card that holds it carries the accessible name ("project, agent, state"), so the mark tile and
-   * the separators are hidden from assistive tech.
+   * Purely visual: the card that holds it carries the accessible name, so the mark tile and separators are hidden.
    */
   import { middleTruncate, type CardIdentity } from '$lib/utils/card-identity';
 
@@ -15,16 +16,23 @@
     disambiguator?: string | null;
     /** Text at the end of the first line (how long ago), when the card shows one there. */
     trailing?: string | null;
+    /** The list already says the host (the Terminals tab groups by host): no chip. */
+    hideHost?: boolean;
   }
 
-  let { identity, disambiguator = null, trailing = null }: Props = $props();
+  let { identity, disambiguator = null, trailing = null, hideHost = false }: Props = $props();
+  const HOST_CHARS = 18;
+  const hostChip = $derived(!hideHost && identity.host ? middleTruncate(identity.host, HOST_CHARS) : null);
 
   /** What fits on a 390px phone beside the mark tile and the agent; the full name is the tooltip. */
+  const HEADLINE_CHARS = 34;
   const LEAD_CHARS = 26;
   const BRANCH_CHARS = 18;
   const SECONDARY_CHARS = 22;
 
-  const lead = $derived(middleTruncate(identity.lead, LEAD_CHARS));
+  const headline = $derived(middleTruncate(identity.headline, HEADLINE_CHARS));
+  // The place, unless it already is the headline (a shell nothing names is headed by where it works).
+  const lead = $derived(identity.leadKind === 'none' || identity.lead === identity.headline ? null : middleTruncate(identity.lead, LEAD_CHARS));
   const branch = $derived(identity.branch ? middleTruncate(identity.branch, BRANCH_CHARS) : null);
   const secondary = $derived(identity.secondary.map((s) => middleTruncate(s, SECONDARY_CHARS)));
 </script>
@@ -35,12 +43,19 @@
   </span>
   <span class="lines">
     <span class="primary">
-      <span class="project" title={identity.lead} data-testid="mobile-card-project">{lead}</span>
-      {#if branch}<span class="branch" title={identity.branch} data-testid="mobile-card-branch">{branch}</span>{/if}
+      <span class="headline" title={identity.headline} data-testid="mobile-card-name">{headline}</span>
       {#if trailing}<span class="trailing">{trailing}</span>{/if}
     </span>
-    <span class="agentline">
+    <span class="agentline" data-testid="mobile-card-context">
+      {#if lead}
+        <span class="project" title={identity.lead} data-testid="mobile-card-project">{lead}</span>
+        {#if branch}<span class="branch" title={identity.branch} data-testid="mobile-card-branch">{branch}</span>{/if}
+        <span class="sep" aria-hidden="true">·</span>
+      {/if}
       <span class="agent" data-testid="mobile-card-agent">{identity.agent.label}</span>
+      {#if hostChip}
+        <span class="host-chip" title={identity.host} data-testid="mobile-card-host">{hostChip}</span>
+      {/if}
       {#each secondary as part, i (i)}
         <span class="sep" aria-hidden="true">·</span><span class="part" title={identity.secondary[i]}>{part}</span>
       {/each}
@@ -98,7 +113,7 @@
     min-width: 0;
   }
 
-  .project {
+  .headline {
     font-size: 17px;
     font-weight: 700;
     line-height: 1.25;
@@ -107,6 +122,14 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     min-width: 0;
+  }
+
+  .project {
+    color: var(--text-primary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 60%;
   }
 
   .branch {
@@ -151,6 +174,18 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     max-width: 100%;
+  }
+
+  /* The host, said only when it tells the user something: once, compact, by its alias. */
+  .host-chip {
+    flex: none;
+    padding: 0 6px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    font-size: 12px;
+    line-height: 18px;
+    color: var(--text-muted);
+    white-space: nowrap;
   }
 
   .tell {

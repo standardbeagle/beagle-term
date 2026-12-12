@@ -1,0 +1,154 @@
+using System.Runtime.CompilerServices;
+using System.Text.Json;
+using BeagleTerm.Terminal;
+
+namespace BeagleTerm.SessionServer;
+
+/// <summary>
+/// A terminal's name (docs/design/terminal-names.md): gathered here from what the daemon holds, ordered by
+/// <see cref="TerminalNaming"/>, and carried on every record a client reads. <c>process.rename</c> is how a name is
+/// chosen — the window's Rename, <c>beaglectl term rename</c>, MCP <c>terminal_rename</c> — and it is kept on the
+/// process (handed over in a live upgrade) and on the desktop rows that show it (kept across a restart).
+/// </summary>
+internal sealed partial class ProcessRpcHandler
+{
+    /// <summary>The longest name <c>process.rename</c> keeps: a tab's label, not a note.</summary>
+    internal const int MaxGivenNameChars = 80;
+
+    /// <summary>Agent conversations' last titles, across restarts (<see cref="TerminalNameMemory"/>); in memory when unwired.</summary>
+    internal TerminalNameMemory NameMemory { get; set; } = new(null);
+
+    /// <summary>The names the user gave this daemon's processes on its own desktop rows, by daemon process id; once wired.</summary>
+    internal Func<IReadOnlyDictionary<string, string>>? UserNamedOnDesktops { get; set; }
+
+    /// <summary>Told a rename, so the desktop rows showing the terminal take it too (<c>DesktopRpcHandler.NameRowsOf</c>).</summary>
+    internal Action<string, string?>? RowsRenamed { get; set; }
+
+    /// <summary>How long a terminal's project read is reused before it is read again (a project can be registered later).</summary>
+    internal static readonly TimeSpan PlaceReuse = TimeSpan.FromSeconds(60);
+
+    private sealed class PlaceBox
+    {
+        public string? Project;
+        public string? Folder;
+        public long ReadAt;
+    }
+
+    private readonly ConditionalWeakTable<ManagedProcess, PlaceBox> _places = new();
+
+    private void RegisterNameMethods() => Register("process.rename", RpcWork.Plumbing, HandleRename);
+
+    /// <summary>
+    /// What a live terminal is called, and where the name came from: the one rule, over the facts this daemon holds.
+    /// A real agent title it sees is remembered for its conversation, so a resume is named by it.
+    /// </summary>
+    /// <param name="place">The project / folder a caller has just read for this terminal (the listing reads each folder
+    /// once per call): used, and kept for the pushes after it, instead of reading it again.</param>
+    internal TerminalNaming.Result TerminalNameOf(ManagedProcess managed, (string? Project, string? Folder)? place = null)
+    {
+        var m = managed.Model;
+        // The row first: every rename lands there (the window's own, and process.rename's through RowsRenamed), so it
+        // is the latest; the process's own name covers a terminal no row of this daemon shows; a pane title last.
+        string? given = null;
+        if (UserNamedOnDesktops is { } rows)
+        {
+            try { if (rows().TryGetValue(m.Id, out var rowName)) given = rowName; }
+            catch (Exception ex) { ServerLog.Log($"terminal name: desktop read failed ({ex.GetType().Name})"); }
+        }
+        given ??= managed.GivenName;
+        if (given is null && _panes.TryGet(m.Id, out var pane) && pane.Title is { Length: > 0 } paneTitle) given = paneTitle;
+        var agent = managed.DetectedAgent;
+        var title = managed.CurrentSurface().Title;
+        string? key = null;
+        string? remembered = null;
+        if (agent is not null)
+        {
+            key = TerminalNameMemory.KeyOf(managed.CurrentResume, [m.Command, .. m.Args]);
+            remembered = NameMemory.TitleFor(key);
+        }
+        var (project, folder) = place is { } known ? Remember(managed, known) : PlaceOf(managed);
+        var result = TerminalNaming.Resolve(new TerminalNaming.Facts(given, title, remembered, agent, project, folder, m.Command, m.Args));
+        // Only the live title is remembered: a remembered one is already there, and a given name is not the agent's.
+        if (key is not null && result.Source == TerminalNaming.SourceTitle && TerminalNaming.CleanTitle(title, TerminalNaming.ProgramOf(m.Command), agent) is { } live)
+            NameMemory.Remember(key, live);
+        return result;
+    }
+
+    private (string? Project, string? Folder) Remember(ManagedProcess managed, (string? Project, string? Folder) place)
+    {
+        var box = _places.GetValue(managed, _ => new PlaceBox { ReadAt = long.MinValue });
+        lock (box)
+        {
+            box.Project = place.Project;
+            box.Folder = place.Folder;
+            box.ReadAt = Environment.TickCount64;
+        }
+        return place;
+    }
+
+    /// <summary>The project the terminal was started in, else its folder label; read once a minute at most.</summary>
+    private (string? Project, string? Folder) PlaceOf(ManagedProcess managed)
+    {
+        var box = _places.GetValue(managed, _ => new PlaceBox { ReadAt = long.MinValue });
+        var now = Environment.TickCount64;
+        lock (box)
+        {
+            if (box.ReadAt != long.MinValue && now - box.ReadAt < (long)PlaceReuse.TotalMilliseconds) return (box.Project, box.Folder);
+            var cwd = managed.LaunchCwd is { Length: > 0 } launch ? launch
+                : _panes.TryGet(managed.Model.Id, out var pane) ? pane.Cwd : null;
+            string? project = null;
+            if (ProjectOfCwd is not null && cwd is { Length: > 0 })
+            {
+                try { project = ProjectOfCwd(cwd)?.Name; }
+                catch (Exception ex) { ServerLog.Log($"terminal name: project read failed ({ex.GetType().Name})"); }
+            }
+            box.Project = project;
+            box.Folder = project is null ? TerminalPlaceFacts.FolderLabel(cwd, HomeDirectory) : null;
+            box.ReadAt = now;
+            return (box.Project, box.Folder);
+        }
+    }
+
+    /// <summary>
+    /// <c>process.rename {processId, name}</c> — names a live terminal; a blank name clears the name someone gave it,
+    /// so it goes back to the one the daemon makes. Answers <c>{processId, name, nameSource}</c>: what it is called now.
+    /// A name shows in consent questions about the terminal, so it is chosen by the user's window, the terminal
+    /// itself, or a terminal it is related to (a pane of its session, a proven report-to link) — never by an
+    /// unrelated terminal's agent (AGENTS.md §6: <c>not-you</c> / <c>no-identity</c>).
+    /// </summary>
+    private async Task HandleRename(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        var processId = request.GetStringParam("processId");
+        if (string.IsNullOrEmpty(processId) || !TryGetLiveProcess(processId, out var managed))
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "No live terminal with that id",
+                new { reason = "not-found" }, ct);
+            return;
+        }
+        var name = request.GetParam("name") is { ValueKind: JsonValueKind.String } n ? n.GetString() : null;
+        name = name is null ? null : string.Join(' ', name.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        if (name is { Length: 0 }) name = null;
+        if (name is not null && (name.Length > MaxGivenNameChars || name.Any(char.IsControl)))
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                $"A name is at most {MaxGivenNameChars} characters, with no control characters", new { reason = "invalid-name" }, ct);
+            return;
+        }
+
+        client.TryDeclareWindow(request);
+        var caller = CallerIdentity.Of(client, request);
+        if (!caller.IsWindow && caller.ProcessId != processId && !IsRelated(caller.ProcessId, processId))
+        {
+            var refusal = caller.ProcessId is null ? CallerIdentity.NoIdentity : CallerIdentity.NotYou;
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, refusal.Message, new { reason = refusal.Reason }, ct);
+            return;
+        }
+
+        managed.GivenName = name;
+        try { RowsRenamed?.Invoke(processId, name); }
+        catch (Exception ex) { ServerLog.Log($"process.rename: desktop rows not updated: {ex.GetType().Name}"); }
+        NudgeActivity();
+        var now = TerminalNameOf(managed);
+        await client.WriteResponseAsync(request.Id, new { processId, name = now.Name, nameSource = now.Source }, ct);
+    }
+}

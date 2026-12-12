@@ -202,7 +202,41 @@
     }
   }
 
+  /**
+   * A terminal card's context line: where it works and what it is (project · agent), then its host by its one label
+   * (the other names in the tooltip), then its desktop when that says something more.
+   */
+  function contextOf(entry: InboxEntry): MetaPhrase[] {
+    const card = entry.card;
+    if (!card) return [];
+    const out: MetaPhrase[] = [];
+    if (card.context) out.push({ key: 'ctx', text: card.context, title: card.context, elide: true });
+    entry.where.forEach((text, i) => out.push({ key: `w${i}`, text, title: entry.whereTitle ?? text }));
+    return out;
+  }
+
+  /**
+   * A terminal card's activity line: the state word, the agent's own words for what it is doing, how long it has been
+   * on its task, and the work it holds behind it. The row's other phrases follow unless the card already said them.
+   */
+  function activityOf(entry: InboxEntry): MetaPhrase[] {
+    const card = entry.card!;
+    const out: MetaPhrase[] = [];
+    const stalled = stalledOf(entry);
+    const [state, ...rest] = entry.phrases;
+    if (state) out.push(stalled ? { key: 'p0', text: STALLED_WORD } : { key: 'p0', text: state, tone: toneOf(entry) });
+    if (card.said && card.said !== state) out.push({ key: 'said', text: card.said, title: card.said, elide: true });
+    if (card.onTask) out.push({ key: 'task', text: card.onTask });
+    rest.forEach((text, i) => {
+      if (text !== card.said) out.push({ key: `p${i + 1}`, text });
+    });
+    // The work it holds, unless a phrase already said it ("waiting on 1 subagent").
+    if (card.work && !rest.some((t) => t.includes(card.work!))) out.push({ key: 'work', text: card.work });
+    return out;
+  }
+
   function metaOf(entry: InboxEntry): MetaPhrase[] {
+    if (entry.card) return activityOf(entry);
     const out: MetaPhrase[] = [];
     const stalled = stalledOf(entry);
     entry.phrases.forEach((text, i) => {
@@ -232,9 +266,17 @@
     return entry.deadline !== undefined ? Math.max(0, Math.ceil((entry.deadline - now) / 1000)) : null;
   }
 
+  /** The headline's tooltip: the name, and the command line it runs when the name is not that. */
+  function titleOf(entry: InboxEntry): string {
+    return entry.card?.detail ? `${entry.title}\n${entry.card.detail}` : entry.title;
+  }
+
   function nameOf(entry: InboxEntry): string {
     const age = ageOf(entry);
-    return [entry.title, ...entry.phrases, ...entry.where, entry.status, age ? `${age} ago` : null]
+    const card = entry.card;
+    const lead = card ? [entry.title, card.context, card.host, ...entry.where].filter(Boolean) as string[] : [entry.title];
+    const meta = card ? activityOf(entry).map((p) => p.text) : [...entry.phrases, ...entry.where];
+    return [...lead, ...meta, entry.status, age ? `${age} ago` : null]
       .filter(Boolean)
       .join(', ');
   }
@@ -275,9 +317,10 @@
               {@render lead(entry, entry.orb === 'needs')}
               <span class="tx">
                 <span class="l1">
-                  <span class="t" title={entry.title}>{entry.title}</span>
+                  <span class="t" title={titleOf(entry)}>{entry.title}</span>
                   {#if ageOf(entry)}<span class="age">{ageOf(entry)}</span>{/if}
                 </span>
+                {#if entry.card}<span class="ctx" data-testid="inbox-card-context"><MetaLine phrases={contextOf(entry)} />{#if entry.card.host}<span class="host-chip" title={entry.card.hostTitle} data-testid="inbox-card-host">{entry.card.host}</span>{/if}</span>{/if}
                 <MetaLine phrases={metaOf(entry)} />
                 {#if entry.hostLine && entry.hostLine.length > 0}
                   <span class="host-line">{entry.hostLine.join(' · ')}</span>
@@ -369,9 +412,10 @@
     {@render lead(entry, false)}
     <span class="tx">
       <span class="l1">
-        <span class="t" title={entry.title}>{entry.title}</span>
+        <span class="t" title={titleOf(entry)}>{entry.title}</span>
         {#if ageOf(entry)}<span class="age">{ageOf(entry)}</span>{/if}
       </span>
+      {#if entry.card}<span class="ctx" data-testid="inbox-card-context"><MetaLine phrases={contextOf(entry)} />{#if entry.card.host}<span class="host-chip" title={entry.card.hostTitle} data-testid="inbox-card-host">{entry.card.host}</span>{/if}</span>{/if}
       <MetaLine phrases={metaOf(entry)} />
       {#if entry.subagents?.length}
         <ul class="subs" data-testid="inbox-subagents">
@@ -628,6 +672,26 @@
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
+  }
+
+  /* A terminal card's context line (project · agent · host): under the name, quieter than the activity line. */
+  .ctx {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    min-width: 0;
+    opacity: 0.85;
+  }
+
+  /* The host, said only when it tells the user something: once, compact, by its alias. */
+  .host-chip {
+    flex: none;
+    padding: 0 5px;
+    border-radius: 4px;
+    border: 1px solid var(--border);
+    font-size: 0.92em;
+    line-height: 1.3;
+    white-space: nowrap;
   }
 
   .age {

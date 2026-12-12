@@ -73,16 +73,16 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
     // ---- peers --------------------------------------------------------------------------------
 
     /// <summary>A live process as an addressee. Its address is its pane id, else its process id.</summary>
-    internal sealed record Peer(ManagedProcess Process, PaneRegistry.Pane? Pane)
+    /// <param name="Name">What the process is called on every surface (<see cref="TerminalNaming"/>): its sender name in a mailbox.</param>
+    internal sealed record Peer(ManagedProcess Process, PaneRegistry.Pane? Pane, string Name)
     {
         public string Id => Process.Model.Id;
         public string? PaneId => Pane is { } p ? PaneRegistry.PaneId(p.Number) : null;
         public string Address => PaneId ?? Id;
-        public string Name => Pane?.Title is { Length: > 0 } t ? t : Process.Model.Name;
     }
 
     private Peer PeerOf(ManagedProcess m) =>
-        new(m, _processes.Panes.TryGet(m.Model.Id, out var pane) ? pane : null);
+        new(m, _processes.Panes.TryGet(m.Model.Id, out var pane) ? pane : null, _processes.TerminalNameOf(m).Name);
 
     private List<Peer> Peers() => _processes.LiveProcesses().Select(PeerOf).ToList();
 
@@ -157,7 +157,9 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
                 found.TryAdd(direct.Id, direct);
                 continue;
             }
+            // By the name every surface shows, the pane title it may differ from, or the spawn name it had before.
             var named = All().Where(p => string.Equals(p.Name, t, StringComparison.OrdinalIgnoreCase)
+                                         || string.Equals(p.Pane?.Title, t, StringComparison.OrdinalIgnoreCase)
                                          || string.Equals(p.Process.Model.Name, t, StringComparison.OrdinalIgnoreCase)).ToList();
             if (named.Count == 0)
                 return ([], new("No such recipient", new { reason = "no-recipient", target = t }));
@@ -282,7 +284,9 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
                     windowId = p.Pane is { } pane ? PaneRegistry.WindowId(pane.Window) : null,
                     kind = p.Process.HasScreen ? "pty" : "pipes",
                     command = m.Command,
-                    name = m.Name,
+                    // What every surface calls it (TerminalNaming); the spawn name it had before is spawnName.
+                    name = p.Name,
+                    spawnName = m.Name,
                     title = p.Pane?.Title is { Length: > 0 } t ? t : surface.Title,
                     cwd = p.Pane?.Cwd,
                     pid = m.Pid,

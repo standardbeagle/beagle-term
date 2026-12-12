@@ -148,7 +148,11 @@ internal sealed class PushNotifier : IDisposable
                     return;
                 }
                 Fact? fact = null;
-                var name = NameOf(Str(p, "title"), Str(p, "agent"));
+                // The daemon's name for the terminal (TerminalNaming, docs/design/terminal-names.md) when it sent one:
+                // the name every window and phone surface shows. An older daemon's `name` is a spawn name: its title then.
+                var name = Str(p, "nameSource") is { Length: > 0 } && Str(p, "name") is { Length: > 0 } named
+                    ? NameOf(named, null)
+                    : NameOf(Str(p, "title"), Str(p, "agent"));
                 if (state == "needs-input") fact = new Fact("needs-input", "n", name);
                 else if (state != "working" && p.TryGetProperty("outcome", out var o) && o.ValueKind == JsonValueKind.Object)
                 {

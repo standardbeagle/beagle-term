@@ -99,7 +99,8 @@
   const processLabel = $derived(() => {
     const proc = foregroundProcess;
     if (!proc) return '';
-    const typeLabel = proc.type === 'pty' ? `${proc.command} (PTY)` : processTitle(proc);
+    // The one name every surface uses (processTitle: the daemon's, else the naming rule) — never `(shell) (PTY)`.
+    const typeLabel = processTitle(proc);
     if (processCount <= 1) return typeLabel;
     return `${typeLabel} \u00B7 ${processCount} procs`;
   });

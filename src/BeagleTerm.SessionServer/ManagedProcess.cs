@@ -1127,6 +1127,20 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         });
     }
 
+    /// <summary>The resume command this terminal's programs have recorded, or null: what names its conversation.</summary>
+    internal ResumeCommand? CurrentResume => _resume?.Current;
+
+    /// <summary>
+    /// The name someone chose for this terminal (<c>process.rename</c>), or null. The first thing
+    /// <see cref="TerminalNaming"/> reads; handed over in a live upgrade.
+    /// </summary>
+    internal string? GivenName
+    {
+        get => Volatile.Read(ref _givenName);
+        set => Volatile.Write(ref _givenName, string.IsNullOrWhiteSpace(value) ? null : value.Trim());
+    }
+    private string? _givenName;
+
     /// <summary>Test seam: the resume command this terminal's programs have recorded.</summary>
     internal ResumeCommand? ResumeCommandForTest => _resume?.Current;
 
@@ -1745,7 +1759,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         {
             var vars = _userVars.Snapshot;
             var records = _programStatus.Count == 0 ? null : _programStatus.RecordsOldestFirst();
-            if (_status is null && _progress is null && vars is null && _badges.IsEmpty && records is null && !_programStatus.AliasesMuted)
+            if (_status is null && _progress is null && vars is null && _badges.IsEmpty && records is null && !_programStatus.AliasesMuted
+                && _title is null)
                 return null;
             return new LiveUpgrade.HandedProgramState
             {
@@ -1756,6 +1771,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 Badges = _badges.IsEmpty ? null : _badges.ToList(),
                 StatusRecords = records,
                 AliasesMuted = _programStatus.AliasesMuted,
+                Title = _title,
             };
         }
     }
@@ -1781,6 +1797,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 .Select(b => b with { Value = ProcessBadges.CleanValue(b.Value) });
             _badges = System.Collections.Immutable.ImmutableList.CreateRange(badges);
             _programStatus.Restore(state.StatusRecords ?? [], state.AliasesMuted);
+            // After the screen seed: the donor's title stands even when its snapshot set none (or reset it).
+            if (OscSignals.ParseTitle("2;" + (state.Title ?? "")) is { Length: > 0 } title) _title = title;
         }
     }
 
