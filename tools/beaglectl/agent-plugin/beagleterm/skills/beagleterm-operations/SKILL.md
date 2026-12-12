@@ -1,9 +1,17 @@
 ---
 name: beagleterm-operations
-description: Run commands in the BeagleTerm session server that outlive your process (beaglectl op start/wait/get/cancel, run_command and operation_* MCP tools), read build/test/lint results with file:line diagnostics and failed tests instead of scraping a screen (beaglectl check list|get|report, checks_get and check_report MCP tools), report or watch activity states - needs-input, working, idle - with OSC 7501 (beaglectl activity status), and clickable status badges (key=value on the dock card; activity_report MCP tool) for terminals and agents, and watch the daemon's event stream (beaglectl events watch|query|emit, events_watch and events_emit MCP tools) instead of polling, and react when the session server is about to stop (beaglectl shutdown status, the server.shutdownPending event). Use when starting long builds, test runs or servers that must survive the chat or the window closing, when waiting on them or on whatever happens next across terminals, and when an agent's state should show in BeagleTerm's dock.
+description: Run long builds, test suites and servers in the BeagleTerm session server so they outlive you, with their results in the window's Checks panel (beaglectl op start|wait|get|cancel, run_command and operation_* MCP tools); read build/test/lint results as file:line diagnostics and failed tests instead of scraping output (beaglectl check, checks_get, check_report); wait for whatever happens next - an operation finishing, a terminal needing input, a message - with beaglectl events watch or events_watch instead of sleep-and-poll loops; show your state and badges on the dock (activity_report); react when the session server is about to stop (beaglectl shutdown status). Use when starting work that takes minutes, waiting for or checking on a build, test run or server, summarizing test results, or when you would otherwise poll with sleep or tail a log.
 ---
 
 # Operations and activity
+
+## Instead of polling
+
+Before: `npm test > out.log &` then `sleep 30; tail out.log` in a loop, and a pasted summary of the
+failures. After: `run_command {command: ["npm", "test"]}`, then `events_watch {types:
+["operation.finished"]}` (or `operation_wait`), then `checks_get {repo: "."}` for the failed tests
+with file:line - the window's Checks panel shows the same results to the user meanwhile. Report the
+verdict with `notice_post` (beagleterm-notices).
 
 ## Run something that outlives you
 
@@ -101,15 +109,11 @@ changed byte asks again. You cannot trust a config for the user. Check what the 
     beaglectl project config --ask-again           # forget an Ignore so the user is asked again
 
 The same schema in `~/.beagleterm/config/*.kdl` is the user's own config and applies without a
-question. Recognizers are tried in a fixed order: trusted project, then user, then built-in. A
-`recognizer` maps an argv pattern (`match "kw" "check|verify"`) to a kind, a tool and a parser: a
-built-in family, `json-lines` with a field map, or `exec <adapter>`. A `match` line can name its own
-kind (`match "kw" "build" kind="build"`), which wins over the recognizer's `kind` for runs that match
-it; the recognizer's `kind` is then needed only for match lines without one. An exec adapter reads the run's
-output on stdin and prints one `beagle-json` check record, the same record `check report --format
-beagle-json` takes. If the adapter fails, the run's `adapterError` says why.
-
-The schema is in docs/features/project-config.md.
+question; trusted project config is tried first, then the user's, then the built-ins. A `recognizer`
+maps an argv pattern (`match "kw" "check|verify"`, optionally with its own `kind=`) to a kind, a tool
+and a parser: a built-in family, `json-lines` with a field map, or `exec <adapter>`, which reads the
+run's output on stdin and prints one `beagle-json` check record (a failure is the run's
+`adapterError`). The schema is in docs/features/project-config.md.
 
 ## Activity states
 

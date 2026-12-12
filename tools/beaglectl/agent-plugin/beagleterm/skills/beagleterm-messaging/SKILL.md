@@ -11,6 +11,10 @@ Processes can leave each other messages through the daemon. A message waits in t
 mailbox until it is read, so it survives the recipient being busy, the window closing and the GUI
 reconnecting. It does not survive a restart of the session server: mailboxes live in its memory.
 
+Instead of `terminal_send` / `tmux send-keys` into another agent's prompt, or asking the user to
+relay a question, send `message_send` and wait with `message_read {wait_seconds: 300}` - or
+`events_watch` for whatever comes first.
+
 ## Talking to another agent: the mailbox, never its prompt
 
 To ask another agent something, send to its **mailbox**. Do not type into its prompt (`--typed`,
