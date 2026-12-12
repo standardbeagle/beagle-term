@@ -17,6 +17,7 @@ import { flushSync, untrack } from 'svelte';
 import type { RpcError } from '$lib/stores/rpc';
 import type { MobileTransport } from './transport';
 import { applyWatchEvent, keysToBase64, quickAnswers, refusalText, type QuickAnswer, type ScreenState } from './screen-model';
+import { commandList, type CommandList } from './commands-model';
 
 export interface TerminalTarget {
   processId: string;
@@ -85,6 +86,10 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
   let watching = false;
   let stopped = false;
   let unsubs: Array<() => void> = [];
+  /** The agent's slash commands (the `/` sheet), kept for this terminal and refreshed each time the sheet opens. */
+  let commands = $state<CommandList | null>(null);
+  let commandsError = $state<string | null>(null);
+  let commandsLoading = $state(false);
   /** The last send, kept so "type anyway" can repeat it with the holder named. */
   let lastSend: ((force: string) => Promise<void>) | null = null;
 
@@ -258,6 +263,35 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
     },
     get target(): TerminalTarget {
       return target;
+    },
+    /** The `/` sheet's list: the last one read (shown at once while a refresh runs), or null before the first. */
+    get commands(): CommandList | null {
+      return commands;
+    },
+    get commandsError(): string | null {
+      return commandsError;
+    },
+    get commandsLoading(): boolean {
+      return commandsLoading;
+    },
+
+    /**
+     * Reads the agent's commands from the terminal's host (`screen:commands`): its common built-ins, then the
+     * commands and skills its files define there. The previous list stays up while it runs, and stays on a failure.
+     */
+    async loadCommands(): Promise<void> {
+      if (commandsLoading) return;
+      commandsLoading = true;
+      commandsError = null;
+      flushSync();
+      const outcome = await transport.request('screen:commands', { processId: target.processId, ...routing() });
+      commandsLoading = false;
+      if (outcome.ok) commands = commandList(outcome.value);
+      else
+        commandsError = codeOf(outcome.error) === 'too-old'
+          ? 'BeagleTerm on that computer is too old to list commands. The common ones are not shown either; type them below.'
+          : refusalText(codeOf(outcome.error), outcome.error.message);
+      flushSync();
     },
 
     start(): void {

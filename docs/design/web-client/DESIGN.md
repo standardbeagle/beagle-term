@@ -99,6 +99,16 @@ Paths are relative to the repository root.
   ^O transcript, ^T task list, ^B background, ^G editor), re-ranked by use on this device, then every other letter
   and `[ \ ] _`. One tap sends the byte and closes it. It opens inside the view above the key bar, so it stays in the
   visual viewport with the keyboard up and never covers the compose box; Ctrl again, ✕ or Esc close it.
+- **Slash commands** (2026-12-11, user: "loading common / commands too is based"). An agent terminal's key bar has a
+  `/` key (after Ctrl) that opens a sheet of the commands its agent offers, with a filter box: the agent's common
+  built-ins first (a fixed table per agent — Claude Code, Codex, Antigravity, Gemini — read off each CLI as it
+  ships), then the commands and skills its files define ON THE TERMINAL'S HOST: `~/.claude/commands` and `skills`,
+  the project's `.claude/commands` and `skills` from the terminal's directory up, installed plugins as
+  `plugin:name`, Codex's `~/.codex/prompts`. The phone names the terminal only; the daemon's `agentcmd.list`
+  capability takes the agent it detected and the directory the terminal runs in, and returns names and one-line
+  frontmatter descriptions — never a file's body (bounded: 1500 files, 8 KB of head each, links not followed). It is
+  respond's (`screen:commands`, a reply to the asking socket only), read again each time the sheet opens. A tap puts
+  `/name ` in the compose box for arguments; ▶ (or a press and hold) sends it like a message, Enter included.
 - **Drag to scroll the program** (2026-12-11, user: "see if you can drag scroll within claude code"). A one-finger
   vertical drag on the screen sends what a mouse wheel over the desktop's xterm sends in the same program, read
   from the modes the daemon reports on the watch (`input`: mouse tracking, its encoding, DECCKM; `drag-scroll.ts`):

@@ -74,8 +74,12 @@ internal static partial class DeviceGate
     /// <summary>Observe: watch a terminal's screen, and stop.</summary>
     private static readonly string[] TerminalViewReads = ["screen:watch", "screen:unwatch"];
 
-    /// <summary>Respond: keys and the compose box, into an AGENT's terminal (the session server refuses a shell).</summary>
-    private static readonly string[] AgentInput = ["screen:input", "msg:send"];
+    /// <summary>
+    /// Respond: keys and the compose box, into an AGENT's terminal (the session server refuses a shell); and the
+    /// slash commands its agent offers (<c>screen:commands</c> → the daemon's <c>agentcmd.list</c>: names and one-line
+    /// descriptions read on the terminal's host, its reply to the asking socket only).
+    /// </summary>
+    private static readonly string[] AgentInput = ["screen:input", "msg:send", "screen:commands"];
 
     /// <summary>Full terminal (the <see cref="Terminal"/> scope): keys into plain shells too.</summary>
     private static readonly string[] AnyTerminalInput = ["screen:inputAny"];
@@ -125,8 +129,9 @@ internal static partial class DeviceGate
     internal static readonly string[] FileTransfer =
         ["files:uploadBegin", "files:uploadChunk", "files:uploadEnd", "files:uploadAbort", "files:download"];
 
-    /// <summary>Whether a frame's type is a file transfer's, whose replies go to the asking socket only.</summary>
-    public static bool IsPrivateReply(string type) => type.StartsWith("files:", StringComparison.Ordinal);
+    /// <summary>Whether a frame's type is one whose replies go to the asking socket only: a file transfer's, a command list's.</summary>
+    public static bool IsPrivateReply(string type) =>
+        type.StartsWith("files:", StringComparison.Ordinal) || type.StartsWith("screen:commands", StringComparison.Ordinal);
 
     // ------------------------------------------------------------------------------------------------------------
 

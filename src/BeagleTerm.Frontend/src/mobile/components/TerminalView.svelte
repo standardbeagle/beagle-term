@@ -24,6 +24,7 @@
   import MicButton from './MicButton.svelte';
   import FilesSheet from './FilesSheet.svelte';
   import { createFileTransfer } from '../file-transfer.svelte';
+  import { commandText, filterCommands, type AgentCommand } from '../commands-model';
   import { pastedFiles } from '$lib/utils/terminal-image-paste';
   import { droppedFiles } from '$lib/utils/host-file-transfer';
 
@@ -85,7 +86,9 @@
 
   // The key bar: one row that fits the width (never scrolls), Enter pinned last, the rest by use on this device; what
   // does not fit is behind ⋯. The order is read once per view so a key never moves under a finger.
-  const order = orderByUsage(loadKeyUsage());
+  const ranked = orderByUsage(loadKeyUsage());
+  // `/` is the agent's commands: a plain shell has none to list.
+  const order = $derived(target.agent ? ranked : ranked.filter((k) => k !== 'slash'));
   let barWidth = $state(0);
   const bar = $derived(layoutKeyBar(barWidth, order));
   let moreOpen = $state(false);
@@ -95,16 +98,26 @@
    * up and never covers the compose box; Ctrl again, ✕ or Esc closes it, and so does sending a combination.
    */
   let ctrlOpen = $state(false);
+  /**
+   * The `/` sheet: the agent's slash commands, read on its host (common first, then its own), with a filter. A tap
+   * puts `/name ` in the compose box for arguments; ▶ (or a press and hold) sends it with Enter. Placed like the Ctrl
+   * menu, and the two never open together.
+   */
+  let commandsOpen = $state(false);
+  let commandFilter = $state('');
+  const shownCommands = $derived(filterCommands(view.commands?.commands ?? [], commandFilter));
+  let compose = $state<HTMLTextAreaElement | null>(null);
   let menu = $state(ctrlMenu(loadCtrlUsage()));
 
   const LABELS: Record<BarKey | 'more', string> = {
     ...Object.fromEntries(Object.entries(KEYS).map(([k, v]) => [k, v.label])),
     ctrl: 'Ctrl',
+    slash: '/',
     more: '⋯'
   } as Record<BarKey | 'more', string>;
   const NAMES: Partial<Record<BarKey | 'more', string>> = {
     enter: 'Enter', esc: 'Escape', tab: 'Tab', ctrlC: 'Control C', up: 'Up', down: 'Down', left: 'Left', right: 'Right',
-    pageUp: 'Page up', pageDown: 'Page down', ctrl: 'Control key combinations', more: 'More keys'
+    pageUp: 'Page up', pageDown: 'Page down', ctrl: 'Control key combinations', slash: 'Slash commands', more: 'More keys'
   };
 
   function press(k: BarKey | 'more') {
@@ -116,6 +129,16 @@
     if (k === 'ctrl') {
       if (!ctrlOpen) menu = ctrlMenu(loadCtrlUsage()); // re-ranked on open, never while it is up
       ctrlOpen = !ctrlOpen;
+      commandsOpen = false;
+      return;
+    }
+    if (k === 'slash') {
+      commandsOpen = !commandsOpen;
+      ctrlOpen = false;
+      if (commandsOpen) {
+        commandFilter = '';
+        void view.loadCommands(); // refreshed on every open; the last list shows meanwhile
+      }
       return;
     }
     void view.keys(KEYS[k].keys);
@@ -128,6 +151,26 @@
     recordCtrlUse(ch);
     ctrlOpen = false;
     void view.keys(code);
+  }
+
+  /** A tap: `/name ` into the compose box, ready for arguments — nothing is sent. */
+  function pickCommand(c: AgentCommand) {
+    text = commandText(c);
+    commandsOpen = false;
+    compose?.focus();
+  }
+
+  /** ▶ or a press and hold: the command goes in with Enter. */
+  async function runCommand(c: AgentCommand) {
+    commandsOpen = false;
+    await view.compose(`/${c.name}`);
+  }
+
+  function onCommandsKey(e: KeyboardEvent) {
+    if (e.key === 'Escape') {
+      e.stopPropagation();
+      commandsOpen = false;
+    }
   }
 
   function onCtrlMenuKey(e: KeyboardEvent) {
@@ -207,6 +250,40 @@
       </div>
     {/if}
 
+    {#if commandsOpen}
+      <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Esc closes it; every item is a button) -->
+      <div class="ctrl-menu commands" role="dialog" aria-label="Slash commands" data-testid="terminal-commands" tabindex="-1"
+        onkeydown={onCommandsKey}>
+        <div class="ctrl-head">
+          <input class="filter" type="search" bind:value={commandFilter} placeholder="Filter commands" aria-label="Filter commands"
+            autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" data-testid="terminal-commands-filter" />
+          <button type="button" class="link" onclick={() => (commandsOpen = false)} aria-label="Close" data-testid="terminal-commands-close">✕</button>
+        </div>
+        {#if view.commandsError}
+          <p class="muted" role="status" data-testid="terminal-commands-error">{view.commandsError}</p>
+        {:else if !view.commands && view.commandsLoading}
+          <p class="muted" data-testid="terminal-commands-loading">Reading the commands…</p>
+        {:else if view.commands && !view.commands.commands.length}
+          <p class="muted">No slash commands for this terminal.</p>
+        {:else if view.commands && !shownCommands.length}
+          <p class="muted">Nothing matches “{commandFilter}”.</p>
+        {/if}
+        <ul class="command-list" aria-label="Commands">
+          {#each shownCommands as c (c.name)}
+            <li class="command" data-source={c.source}>
+              <button type="button" class="command-pick" onclick={() => pickCommand(c)}
+                oncontextmenu={(e) => { e.preventDefault(); void runCommand(c); }}
+                data-testid="terminal-command" data-name={c.name} aria-label="/{c.name}{c.description ? `: ${c.description}` : ''}">
+                <b>/{c.name}</b>{#if c.description}<span>{c.description}</span>{/if}
+              </button>
+              <button type="button" class="command-run" disabled={sending} onclick={() => void runCommand(c)}
+                data-testid="terminal-command-run" aria-label="Run /{c.name}">▶</button>
+            </li>
+          {/each}
+        </ul>
+        {#if view.commands?.truncated}<p class="muted">Not every command file was read.</p>{/if}
+      </div>
+    {/if}
     {#if ctrlOpen}
       <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Esc closes it; every item is a button) -->
       <div class="ctrl-menu" role="dialog" aria-label="Control keys" data-testid="terminal-ctrl-menu" tabindex="-1"
@@ -236,7 +313,7 @@
         {#each bar.overflow as k (k)}
           <button type="button" class="key" disabled={sending && k !== 'ctrl'} onclick={() => press(k)}
             data-testid="terminal-key" data-key={k} aria-label={NAMES[k]}
-            aria-expanded={k === 'ctrl' ? ctrlOpen : undefined}>{LABELS[k]}</button>
+            aria-expanded={k === 'ctrl' ? ctrlOpen : k === 'slash' ? commandsOpen : undefined}>{LABELS[k]}</button>
         {/each}
       </div>
     {/if}
@@ -244,7 +321,7 @@
       {#each bar.row as k (k)}
         <button type="button" class="key" class:enter={k === 'enter'} disabled={sending && k !== 'more' && k !== 'ctrl'}
           onclick={() => press(k)} data-testid={k === 'more' ? 'terminal-keys-toggle' : 'terminal-key'} data-key={k}
-          aria-label={NAMES[k]} aria-expanded={k === 'more' ? moreOpen : k === 'ctrl' ? ctrlOpen : undefined}>{LABELS[k]}</button>
+          aria-label={NAMES[k]} aria-expanded={k === 'more' ? moreOpen : k === 'ctrl' ? ctrlOpen : k === 'slash' ? commandsOpen : undefined}>{LABELS[k]}</button>
       {/each}
     </div>
 
@@ -253,7 +330,7 @@
     {/if}
 
     <form class="compose" onsubmit={(e) => { e.preventDefault(); void send(); }}>
-      <textarea bind:value={text} rows="1" maxlength="4096" placeholder={target.agent ? 'Message the agent' : 'Type a command'}
+      <textarea bind:this={compose} bind:value={text} rows="1" maxlength="4096" placeholder={target.agent ? 'Message the agent' : 'Type a command'}
         enterkeyhint="send" onkeydown={onKeydown} onpaste={(e) => attachFrom(pastedFiles(e.clipboardData), e)}
         data-testid="terminal-compose" aria-label="Compose"></textarea>
       <MicButton value={text} onvalue={(v) => (text = v)} disabled={sending} />
@@ -407,6 +484,74 @@
   .ctrl-head .link {
     min-width: 44px;
     min-height: 44px;
+  }
+
+  .filter {
+    flex: 1;
+    min-height: 44px;
+    padding: 0 10px;
+    margin-right: 6px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--surface-base);
+    color: var(--text-primary);
+    font: inherit;
+    font-size: 16px;
+  }
+
+  .command-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .command {
+    display: flex;
+    gap: 6px;
+  }
+
+  .command-pick {
+    flex: 1;
+    min-width: 0;
+    min-height: 44px;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: flex-start;
+    padding: 4px 10px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--surface-base);
+    color: var(--text-primary);
+    font: inherit;
+    text-align: left;
+  }
+
+  .command-pick b {
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-weight: 600;
+  }
+
+  .command-pick span {
+    font-size: 13px;
+    color: var(--text-muted);
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .command-run {
+    min-width: 44px;
+    min-height: 44px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--surface-base);
+    color: var(--accent);
+    font: inherit;
   }
 
   .ctrl-common {
