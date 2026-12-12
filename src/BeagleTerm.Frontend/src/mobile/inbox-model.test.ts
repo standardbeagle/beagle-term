@@ -258,13 +258,10 @@ describe('clearing rows', () => {
     expect(parseActivity({ processId: 'p-2', state: 'idle', project: { name: 'no key' } }, NOW)?.project).toBeNull();
   });
 
-  it('a push names the project but not its branch: the listing\'s branch is kept, and a push alone asks for a listing', () => {
+  it('a push names the project but not its branch: the listing\'s branch is kept', () => {
     const listed = parseActivity({ processId: 'p-1', state: 'idle', project: { key: 'k', name: 'web', branch: 'main' } }, NOW);
     const pushed = parseActivity({ processId: 'p-1', state: 'working', project: { key: 'k', name: 'web' } }, NOW, listed!);
     expect(pushed?.project).toEqual({ key: 'k', name: 'web', branch: 'main' });
     expect(hasPlaceFacts(pushed!)).toBe(true);
-    const fresh = parseActivity({ processId: 'p-9', state: 'working', project: { key: 'k', name: 'web' } }, NOW);
-    expect(fresh?.project?.name).toBe('web');
-    expect(hasPlaceFacts(fresh!)).toBe(false);
   });
 });

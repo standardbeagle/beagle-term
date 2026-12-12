@@ -302,7 +302,7 @@ export function parseActivity(raw: unknown, now: number, prev?: TerminalActivity
     outcome,
     since: prev && prev.state === state ? prev.since : now,
     // Only the listing says it; a push keeps what the listing said.
-    project: withBranch(projectOf(p.project), prev?.project) ?? prev?.project ?? null,
+    project: withBranch(p.project, prev?.project) ?? prev?.project ?? null,
     folder: str(p.folder) ?? prev?.folder ?? null,
     pane: str(p.pane) ?? prev?.pane ?? null,
     startedAt: (str(p.startedAt) ? time(str(p.startedAt)) || null : null) ?? prev?.startedAt ?? null,
@@ -316,33 +316,27 @@ export function parseActivity(raw: unknown, now: number, prev?: TerminalActivity
   };
 }
 
-/** A project as a row says it. `branch` is undefined when the row does not say (a push names the project, not its branch). */
-function projectOf(v: unknown): { key: string; name: string; branch?: string | null } | null {
+function projectOf(v: unknown): { key: string; name: string; branch: string | null } | null {
   if (!v || typeof v !== 'object') return null;
   const r = v as Record<string, unknown>;
   if (typeof r.key !== 'string' || !r.key) return null;
   return {
     key: r.key,
     name: typeof r.name === 'string' && r.name ? r.name : r.key,
-    branch: !('branch' in r) ? undefined : typeof r.branch === 'string' && r.branch ? r.branch : null
+    branch: typeof r.branch === 'string' && r.branch ? r.branch : null
   };
 }
 
-/** A push's project keeps the branch a listing gave the same project. */
-function withBranch(
-  next: { key: string; name: string; branch?: string | null } | null,
-  prev: TerminalActivity['project'] | undefined
-): TerminalActivity['project'] {
-  if (!next || next.branch !== undefined) return next;
-  return prev && prev.key === next.key && prev.branch !== undefined ? { ...next, branch: prev.branch } : next;
+/** A push names the project but not its branch: it keeps the branch a listing gave the same project. */
+function withBranch(raw: unknown, prev: TerminalActivity['project'] | undefined): TerminalActivity['project'] {
+  const next = projectOf(raw);
+  if (!next || 'branch' in (raw as object)) return next;
+  return prev && prev.key === next.key ? { ...next, branch: prev.branch ?? null } : next;
 }
 
-/**
- * Whether a row carries what a card leads with, as a listing says it (where it works, and its branch). A push names
- * the project but not the branch, so a terminal known only from pushes is listed once more.
- */
+/** Whether a row carries what a card leads with (where it works). */
 export function hasPlaceFacts(a: TerminalActivity): boolean {
-  return (a.project !== null && a.project.branch !== undefined) || !!a.folder;
+  return a.project !== null || !!a.folder;
 }
 
 /** What a terminal row is called: the daemon's name for it, else what it said it is about, else the agent, else "Terminal". */
