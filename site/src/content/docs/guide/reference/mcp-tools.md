@@ -6,11 +6,11 @@ head:
     content: MCP tools for coding agents - by group | BeagleTerm
 ---
 
-`beaglectl mcp` is a Model Context Protocol server over standard input and output that gives coding agents 83 MCP tools. Through it, an agent can drive terminals, run daemon-owned operations, message peer agents, post notices and interviews to your Inbox, manage desktops and surfaces, and coordinate fleet resources.
+`beaglectl mcp` is a Model Context Protocol server over standard input and output that gives coding agents 83 MCP tools. Through it, an agent can drive terminals, run operations the session server owns, message peer agents, post notices and interviews to your Inbox, manage desktops and surfaces, and coordinate fleet resources. Tool descriptions call the session server the daemon; they are the same thing.
 
 ## Register the BeagleTerm MCP server
 
-Inside a BeagleTerm terminal you do not need to register anything: Claude Code loads the bundled `beagleterm` agent plugin through `CLAUDE_CODE_PLUGIN_DIRS` without editing your config (`BEAGLE_AGENT_PLUGIN=off` turns this off).
+Claude Code inside a BeagleTerm terminal needs no registration: it loads the bundled `beagleterm` agent plugin through `CLAUDE_CODE_PLUGIN_DIRS` without editing your config (`BEAGLE_AGENT_PLUGIN=off` turns this off). Other agent CLIs need `beaglectl agents setup`, below.
 
 To register `beaglectl mcp` explicitly with Claude Code:
 
@@ -18,7 +18,7 @@ To register `beaglectl mcp` explicitly with Claude Code:
 claude mcp add beagleterm -- beaglectl mcp
 ```
 
-Or add the stdio server entry to any MCP client's configuration:
+For clients that use an `mcpServers` JSON configuration, add this stdio entry:
 
 ```json
 {
@@ -31,11 +31,11 @@ Or add the stdio server entry to any MCP client's configuration:
 }
 ```
 
-To install the bundled plugin and skills for Claude Code offline, run `beaglectl plugin install`. To register the MCP server and skills with other agent CLIs (`codex`, `opencode`, `gemini`, `copilot`, or `all`), run `beaglectl agents setup --agent <name>` (add `--dry-run` to preview). See [Coding agents](../../features/coding-agents/) and [beaglectl commands](../beaglectl/#mcp).
+To install the bundled plugin and skills for Claude Code offline, run `beaglectl plugin install`. To register the MCP server and skills with other agent CLIs (`codex`, `opencode`, `gemini`, `copilot`, or `all`), run `beaglectl agents setup --agent <name>` (add `--dry-run` to preview). See [Agent plugin and MCP server](../../agents/plugin/) for each CLI's config file and [beaglectl commands](../beaglectl/#mcp) for the flags.
+
+In every table below, the **Hint** column marks tools that are `read-only` or `destructive`; a blank cell means the tool carries neither hint. A tool with no hint can still change state: `terminal_send` types into a terminal and `run_command` starts a process.
 
 ## Terminals
-
-In every table below, the **Hint** column marks tools that are `read-only` or `destructive`; a blank cell means the tool carries neither hint.
 
 Tools for inspecting and driving PTY terminals owned by the session server.
 
@@ -59,7 +59,7 @@ Tools for commands that outlive the chat and the window, for the host's agent te
 | --- | --- | --- |
 | `run_command` | | Start a command array or agent `template` + `task` in the session server with optional `wait`, `secrets`, `tags`, `report_to`, and `end_with_parent`. |
 | `operation_get` | read-only | Read an operation's state, exit code, and output tail by `id`. |
-| `operation_wait` | read-only | Block until an operation finishes or `timeout_seconds` passes (default 120, max 600); follows daemon replace. |
+| `operation_wait` | read-only | Block until an operation finishes or `timeout_seconds` passes (default 120, max 600); keeps waiting across a session-server replace. |
 | `operation_cancel` | destructive | Stop a running operation by `id` (supports `force`). |
 | `templates_list` | read-only | List agent templates on the host (name, description, command, abridged role, and any file problems). |
 | `secret_list` | read-only | List keys stored in **Settings > Secrets** that the host holds (names, aliases, delivery, and expiry; never values). |
@@ -95,7 +95,7 @@ Tools for multi-round structured decision pages beside the terminal.
 | --- | --- | --- |
 | `interview_ask` | | Present a round of question cards (`choice`, `multi`, `text`, `confirm`, `scale`, `rank`, `buckets`, `pickorder`, `statechart`, `tree`, `chart`, `sketch`) and wait for answers. |
 | `interview_summary` | | Show editable summary lines with provenance tags and wait for the user to confirm or request revisions. |
-| `interview_done` | | Close out the interview page with a closing message while keeping the decision log visible. |
+| `interview_done` | | End the interview page with a closing line; the decision log stays visible. |
 
 ## Surfaces and widgets
 
@@ -176,7 +176,7 @@ Tools for shared machine leases, `tman` capacity reservations, and process prove
 | `fleet_overuse_reply` | | Reply to an overuse incident (`incident`, `action`: `killed` \| `finishing` \| `fixed-future` \| `restarting` \| `needs-user`, optional `note`). |
 | `provenance_of` | read-only | Identify which BeagleTerm terminal (project, agent, pane, desktop, and SSH hop chain) started a `pid` or `run_id` on `host`. |
 
-## Window UI, PowerShell, checks, HTTP, activity, shutdown, and capabilities
+## Window UI, PowerShell, and HTTP
 
 | Tool | Hint | Summary |
 | --- | --- | --- |
@@ -184,9 +184,14 @@ Tools for shared machine leases, `tman` capacity reservations, and process prove
 | `powershell_exec` | | Run a PowerShell command in the window's session and return text lines, errors, and typed objects as JSON. |
 | `powershell_var` | read-only | Read a PowerShell variable (without `$`) from the window's session as JSON. |
 | `gui_status` | read-only | Read the window's active terminal status (working directory, git branch and state, running state). |
+| `http_request` | | Pre-fill the HTTP request panel from `curl`/`wget` `args` or a structured request, or send it directly with `send=true` (supports `{{secret:NAME}}`). |
+
+## Checks, activity, shutdown, and capabilities
+
+| Tool | Hint | Summary |
+| --- | --- | --- |
 | `checks_get` | read-only | Read build, test, and lint results recognised by the daemon (state, counts, file:line diagnostics, failed tests). |
 | `check_report` | | Report build, test, or lint results to the Checks panel from a report file (TRX, JUnit XML, Vitest/Jest JSON, ESLint JSON) or explicit diagnostics. |
-| `http_request` | | Pre-fill the HTTP request panel from `curl`/`wget` `args` or a structured request, or send it directly with `send=true` (supports `{{secret:NAME}}`). |
 | `activity_report` | | Report your own terminal's `state` (`needs-input`, `working`, `idle`), `status` line, and up to 4 clickable status `badges`. |
 | `shutdown_status` | read-only | Check whether this host's session server has a pending stop or replace countdown and each terminal's state. |
 | `shutdown_announce` | | Operator/user only (refused for terminal agents): warn terminals and start a session-server shutdown or replace countdown. |
@@ -197,7 +202,7 @@ Tools for shared machine leases, `tman` capacity reservations, and process prove
 
 The session server enforces ownership on terminals and operations. If another client holds a terminal when an agent calls `terminal_send`, `terminal_key`, `terminal_kill`, `operation_cancel`, or `message_send` (in `typed` mode), the daemon refuses the call and returns a tool error (`isError: true`) naming the holder.
 
-- **Held by another agent:** tell the user before retrying with `force` set to the holder's client ID from the error message.
+- **Held by another agent:** tell the user which agent holds it. If the user agrees, retry with `force` set to the holder's client ID from the error message.
 - **Held by the user's window:** pass `force: "user"` (only after the user agrees) to ask the user to allow the action inside the BeagleTerm window.
 
 ## The `host` argument

@@ -1,12 +1,12 @@
 ---
 title: Quick start
-description: Quick start for BeagleTerm. Run a command, open a WSL or SSH host, close the window and watch your work come back, then detach a tab and start a coding agent.
+description: BeagleTerm quick start. Run a command, open a WSL or SSH host, close the window and watch your process come back, then detach a tab and reattach it later.
 head:
   - tag: title
     content: BeagleTerm quick start - reconnect to a running command
 ---
 
-In this quick start you open BeagleTerm, run one pipeline to see structured output, connect a WSL or SSH host, and close the window while a command is running. When you reopen BeagleTerm, your tab and process are still there.
+In this quick start you open BeagleTerm, run one pipeline to see structured output, connect a WSL or SSH host, and close the window while a command is running. When you reopen BeagleTerm, your tab and process are still there. The close-and-reopen test also works in a local tab, so you can [skip straight to it](#close-the-window-and-come-back) without WSL or SSH.
 
 ## Run a command
 
@@ -16,7 +16,7 @@ In the first tab, run:
 ls -la | Select-Object -First 5
 ```
 
-BeagleTerm tries each line as bash first through PsBash and falls back to PowerShell. Pipelines into object cmdlets (`*-Object`, `Format-*`, `ConvertTo-*`, `Export-*`, `Get-Member`) keep their objects, so the command renders as an interactive grid instead of plain text.
+BeagleTerm tries each line as bash first through PsBash and falls back to PowerShell. A pipeline into an object cmdlet (`*-Object`, `Format-*`, `ConvertTo-*`, `Export-*`, `Get-Member`) keeps its objects instead of being flattened to text, so this command renders as an interactive grid.
 
 <!-- VIDEO: first-session-object-grid.mp4 | 10-15 s, type `ls -la | Select-Object -First 5` in a local tab, grid renders, sort a column and filter rows inline, captions on -->
 
@@ -25,7 +25,10 @@ From a grid you can:
 - Sort, filter, and group rows inline, and reuse your selection in the next command as `$sel`.
 - Expand a directory row in place and navigate with the keyboard.
 
-For full-screen terminal programs such as `htop` or `vim`, open a raw PTY block with `/x htop` or `/x vim`; the block ends when the program exits. Press `F1` in an empty command line to list keyboard shortcuts, or use the `Ctrl+B` prefix key (like tmux) to control panes and the dock even while a program holds focus.
+Two more things to know:
+
+- **Full-screen programs:** open `htop`, `vim` and similar programs in a raw PTY block with `/x htop` or `/x vim`. The block ends when the program exits.
+- **Shortcuts:** press `F1` on an empty command line to list keyboard shortcuts. The `Ctrl+B` prefix key works as in tmux and controls panes and the dock even while a program holds focus.
 
 Run `git status` inside a repository to open a live git panel beside the terminal. See [Cross-platform bash](../features/bash/) and [Live output](../features/live-output/).
 
@@ -56,11 +59,16 @@ Omit the distro name in `/wsl` to open your default WSL distro. Use `/workspace`
    ```
 
 2. Close the BeagleTerm window completely.
-3. Reopen BeagleTerm.
+3. Reopen BeagleTerm within ten minutes, before `sleep 600` ends.
 
-Your desktop returns with the tab open and `sleep 600` still running. The window is only a client; the session server owns the terminals, layout, and command history on each host.
+Your desktop returns with the tab open and `sleep 600` still counting down. Press `Ctrl+C` to stop it. The window is only a client; the session server owns the terminals, layout, and command history on each host.
 
-Reattaching paints the current screen from the session server's own terminal emulator. **Limits to keep in mind:** a session-server restart or host reboot ends running processes, though history and chat transcripts stay on disk. Port forwards belong to the window and end when it closes. See [Persistence](../features/persistence/).
+Reattaching paints the current screen from the session server's own terminal emulator. Two things do not survive:
+
+- A session-server restart or host reboot ends running processes. History and chat transcripts stay on disk.
+- Port forwards belong to the window and end when it closes.
+
+See [Persistence](../features/persistence/).
 
 ## Detach one tab and reattach it
 

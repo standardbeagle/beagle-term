@@ -6,7 +6,7 @@ head:
     content: BeagleTerm MCP server and agent plugin for coding agents
 ---
 
-The `beagleterm` agent plugin combines 15 skills with the `beaglectl mcp` stdio MCP server so coding agents can read terminals, split panes, post questions to your Inbox, open files and browsers, and run background operations. Inside a BeagleTerm terminal, Claude Code loads it without writing any config file.
+The `beagleterm` agent plugin gives a coding agent the BeagleTerm MCP server (`beaglectl mcp`) and 15 skills, so it can read terminals, split panes, post questions to your Inbox, open files and browsers, and run background operations. Inside a BeagleTerm terminal, Claude Code loads it without writing any config file. For Codex, opencode, Gemini CLI or Copilot CLI, run [the setup command below](#codex-opencode-gemini-cli-and-copilot-cli).
 
 ## Inside a BeagleTerm terminal
 
@@ -16,7 +16,7 @@ When the session server starts a terminal, it appends that directory to `CLAUDE_
 
 ## Claude Code elsewhere
 
-To use the plugin from a Claude Code session outside a BeagleTerm terminal, add this repository as a marketplace and install the plugin inside Claude Code:
+To use the plugin from a Claude Code session outside a BeagleTerm terminal, add the `standardbeagle/beagle-term` repository as a marketplace, then install the plugin. Run both commands inside Claude Code:
 
 ```text
 /plugin marketplace add standardbeagle/beagle-term
@@ -80,7 +80,7 @@ args = ["mcp"]
 claude mcp add beagleterm -- beaglectl mcp
 ```
 
-Or in a `.mcp.json` file:
+For clients that read a `.mcp.json` file, add this entry:
 
 ```json
 {
@@ -93,9 +93,26 @@ Or in a `.mcp.json` file:
 }
 ```
 
-The server exposes tool groups for terminals (`terminal_*`), operations and checks (`run_command`, `operation_*`, `checks_get`, `check_report`), notices and interviews (`notice_*`, `interview_*`), surfaces and widgets (`surface_*`, `note_pin`, `widget_*`), desktops (`desktop_*`), cross-host messaging (`process_list`, `message_*`), events (`events_*`), backlog (`backlog_*`), fleet (`fleet_*`), secrets (`secret_list`), HTTP and PowerShell (`http_request`, `powershell_*`), and window actions (`ui`). Most tools accept an optional `host` (`wsl://...` or `ssh://...`); `BEAGLE_HOST` sets the default.
+The server exposes 83 tools in these groups:
 
-MCP calls require a reachable BeagleTerm session server and `beaglectl` on `PATH`. See [beaglectl on its own](../../install/#beaglectl-on-its-own) and [Background tasks and the dock](../../features/background-and-dock/).
+| Group | Tools |
+| --- | --- |
+| Terminals | `terminal_*` |
+| Operations, templates, and checks | `run_command`, `operation_*`, `templates_list`, `checks_get`, `check_report` |
+| Notices and interviews | `notice_*`, `interview_*` |
+| Surfaces and widgets | `surface_*`, `note_pin`, `widget_*` |
+| Desktops | `desktop_*` |
+| Messaging across hosts | `process_list`, `message_*` |
+| Events | `events_*` |
+| Backlog | `backlog_*` |
+| Fleet and provenance | `fleet_*`, `provenance_of` |
+| Secrets | `secret_list` |
+| Activity, shutdown, and capabilities | `activity_report`, `shutdown_*`, `beagleterm_capabilities` |
+| Window, HTTP, and PowerShell | `ui`, `gui_status`, `http_request`, `powershell_*` |
+
+Most session-server tools accept an optional `host` (`wsl://...` or `ssh://...`); `BEAGLE_HOST` sets the default. [MCP tools](../../reference/mcp-tools/) lists every tool and the exceptions to `host`.
+
+To check the connection, ask the agent to call `beagleterm_capabilities`, then `terminal_list`. MCP calls require a reachable BeagleTerm session server and `beaglectl` on `PATH`. See [beaglectl on its own](../../install/#beaglectl-on-its-own) and [Background tasks and the dock](../../features/background-and-dock/).
 
 ## The 15 skills
 
@@ -113,15 +130,15 @@ Each skill teaches an agent to use one part of BeagleTerm instead of printing te
 | `beagleterm-messaging` | Send and read mailbox messages across local, WSL, and SSH hosts without typing into prompts ([Process messaging](../../../docs/features/process-messaging/)). |
 | `beagleterm-notices` | Post status updates, reports, and single-decision option cards to the queue and [Inbox](../../inbox/). |
 | `beagleterm-operations` | Run session-server operations, read `file:line` checks, report dock status, and wait on events. |
-| `beagleterm-secrets` | Run commands with credentials from **Settings → Secrets** without reading or printing values. |
+| `beagleterm-secrets` | Run commands with credentials from **Settings > Secrets** without reading or printing values. |
 | `beagleterm-surfaces` | Post and update tables, charts, progress panels, pinned notes, plans, forms, and HTML pages. |
-| `beagleterm-terminals` | List, read, watch, type into, wait on, rename, split, kill, or stream read-only terminals. |
+| `beagleterm-terminals` | List, read, watch, type into, wait on, rename, split, and kill terminals, and open a read-only terminal fed from a stream. |
 | `beagleterm-widgets` | Query JSON objects from PowerShell, rendered widgets, and the HTTP panel, or open problem reports. |
 | `beagleterm-window` | Open files, diffs, viewers, git panels, chat overlays, dock controls, and window screenshots. |
 
 ## When another client holds a terminal
 
-The session server protects active terminals from accidental input. If an agent calls `terminal_send`, `terminal_key`, or `terminal_kill` on a terminal held by another client, the call is refused with a tool error that names the holder:
+The session server protects terminals and operations that another client holds. If an agent calls `terminal_send`, `terminal_key`, `terminal_kill`, `operation_cancel`, or `message_send` in `typed` mode on a held target, the call is refused with a tool error that names the holder:
 
 - **Held by another agent:** the error names the holder's client ID. The agent is instructed to tell you first; if you agree, it repeats the call with `force="<clientId>"`.
 - **Held by your desktop window:** the error states that the user's window holds the terminal. After you agree, repeating the call with `force="user"` opens an Allow/Deny consent question in the window so you can approve or deny it directly.

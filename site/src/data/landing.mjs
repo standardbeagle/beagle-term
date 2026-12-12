@@ -5,31 +5,31 @@
 
 export const landing = {
   // <title> and meta description: unique to this page.
-  title: 'Terminal for AI agents that keeps running | BeagleTerm',
+  title: 'Persistent terminal for AI agents and shells | BeagleTerm',
   description:
     'A terminal for AI agents: close the window and your shells, builds and coding agents keep running on Windows, in WSL and over SSH. One Inbox for what needs you.',
 
   hero: {
-    eyebrow: 'Open-source desktop terminal',
+    eyebrow: 'Open-source terminal for AI agents',
     heading: 'The terminal where your shells and coding agents keep running after you close it.',
     pitch:
-      'A session server owns every shell, build and coding agent locally, in WSL and over SSH. When an agent needs a decision, it asks you in one Inbox on your desktop or on your phone.',
+      'A session server owns every shell, build and coding agent, on your machine, in WSL and on SSH hosts. When an agent needs a decision, it asks you in one Inbox on your desktop or, with the optional web host, on your phone.',
     primary: { label: 'Download the beta', href: '/download/' },
     secondary: { label: 'How it compares', href: '/compare/' },
-    platforms: 'Windows 11 x64 · Linux x64 · macOS preview · Apache-2.0',
+    platforms: 'Windows 11 x64 · Linux x64 · macOS preview (build from source) · Apache-2.0',
   },
 
   demo: {
     heading: 'See it survive a closed window',
     caption:
-      'Demo clips are on the way: a build surviving a closed window, an agent asking in the Inbox, and opening an SSH host in one command. Demo agents are scripted stand-ins.',
+      'Clips coming soon: a build surviving a closed window, an agent asking in the Inbox, and an SSH host opened with one command. The agents in them will be scripted stand-ins.',
     // Set `src` (an .mp4/.webm under public/, or a URL) when the demo-video harness publishes one.
     src: undefined,
     title: 'BeagleTerm demo: shells, builds and coding agents surviving a closed window',
   },
 
   features: {
-    heading: 'A terminal for AI agents that outlives its window',
+    heading: 'A terminal for AI agents whose work outlives the window',
     items: [
       {
         title: 'Persistent sessions',
@@ -53,7 +53,7 @@ export const landing = {
       },
       {
         title: 'Coding agents you bring',
-        body: 'Run `/claude`, `/pilot` (GitHub Copilot) or `/acp` agents as server-owned chats, or start any agent CLI at a shell prompt. BeagleTerm has no model of its own; bring your CLI and account.',
+        body: 'Start Claude Code with `/claude`, GitHub Copilot with `/pilot` or an ACP agent with `/acp` as chats the session server owns, or run any agent CLI at a shell prompt. BeagleTerm has no model of its own; bring your CLI and account.',
         href: '/guide/features/coding-agents/',
       },
       {
@@ -88,8 +88,8 @@ export const landing = {
         href: '/guide/reference/limitations/',
       },
       {
-        title: 'Choose something else if…',
-        body: 'Compare BeagleTerm with tmux, Zellij, Warp, Windows Terminal and agent CLIs, and see where another tool fits better.',
+        title: 'Compare with tmux, Warp and others',
+        body: 'See how BeagleTerm compares with tmux, Zellij, Warp, Windows Terminal and agent CLIs, and where another tool fits better.',
         href: '/compare/',
       },
       {

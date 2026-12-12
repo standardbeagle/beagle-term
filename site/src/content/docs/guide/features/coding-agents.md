@@ -18,19 +18,19 @@ Type any of these slash commands in the command bar. Text after `/claude` or `/p
 | `/pilot [prompt]` | GitHub Copilot | Connects through the GitHub Copilot SDK and `copilot` CLI. There is no `/copilot` command. |
 | `/acp [agent [args]]` | Any ACP agent | Launches an Agent Client Protocol CLI, adding activation flags for known agents (`opencode` → `opencode acp`, `gemini` → `--experimental-acp`, `goose` → `goose acp`) and passing any flags you type verbatim. Bare `/acp` uses `BEAGLE_ACP_COMMAND`, else `opencode`. |
 
-The agent CLI must be installed on the machine that runs the session. In a WSL or SSH tab, `/claude` runs the CLI on that remote host, not on your desktop machine. The session server starts non-interactively, so it asks your interactive shell for its `PATH` once and applies it to everything it starts; a CLI added to `PATH` in `~/.bashrc` is found that way. On Windows it reads the current User and Machine `PATH` instead. If the CLI is still not found, check with `claude --version` (or your agent's binary) in a BeagleTerm tab, or point `/pilot` at a specific binary with `BEAGLE_COPILOT_PATH`.
+The agent CLI must be installed on the machine that runs the session. In a `/wsl` tab or an SSH workspace opened with `/workspace user@host`, `/claude` runs the CLI on that remote host, not on your desktop machine. Raw `/ssh` connections have no session server and cannot hold a chat. The session server reads `PATH` from your interactive shell once and applies it to everything it starts, so a CLI you add to `PATH` in `~/.bashrc` is found. On Windows it reads the current User and Machine `PATH` instead. If the CLI is still not found, check with `claude --version` (or your agent's binary) in a BeagleTerm tab, or point `/pilot` at a specific binary with `BEAGLE_COPILOT_PATH`.
 
-All three share one chat interface with permission prompts and the same activity ring and attention behaviour as terminals. BeagleTerm also provides one-shot inline text commands (`/summarize`, `/explain`, `/fix`, `/translate`, `/rewrite`, `/extract`) backed by a Copilot session. Type `/` in the command bar to list every registered slash command.
+All three share one chat interface with permission prompts and the same activity ring and attention behaviour as terminals. BeagleTerm also provides one-shot inline text commands (`/summarize`, `/explain`, `/fix`, `/translate`, `/rewrite`, `/extract`), each answered by a GitHub Copilot session in the terminal's output. Type `/` in the command bar to list every registered slash command.
 
 <!-- SCREENSHOT: coding-agent-chat.png | Claude Code chat panel open beside a terminal with a permission prompt visible and the dock card showing needs-input, 1440x900 -->
 
-## What the session server owns
+## What keeps running when you close the window
 
 Each agent chat runs inside the session server, not inside the desktop window:
 
 - Reloading the window, closing it, or losing a VPN link detaches the chat without stopping the agent. Output buffers on the server and replays when you reattach.
-- Only the chat's close button ends the agent; closing or reloading the window does not.
-- A permission prompt in a docked chat or terminal raises `needs-input` on its dock card, lights the desktop tab when you are on another tab or the window lacks focus, and appears in the [Inbox](../../inbox/), so you can find it from another desktop and open the chat to answer it.
+- The chat's close button ends the agent. So do shutting down its desktop and a session-server restart (see below).
+- A permission prompt in a docked chat or terminal raises `needs-input` on its dock card and appears in the [Inbox](../../inbox/). When you are on another tab or the window lacks focus, it also lights the desktop tab, so you can find the chat from anywhere and answer it.
 
 See [Persistence](../persistence/) for what survives a disconnect versus a server restart.
 
@@ -68,8 +68,8 @@ BeagleTerm hosts agents you bring. It does not ship an AI model, sell model acce
 
 ## The agent plugin
 
-To let a coding agent read terminals, split panes, post question cards to your Inbox, open browser panels, or run background operations, use the `beagleterm` plugin and `beaglectl mcp` server. Inside a BeagleTerm terminal, Claude Code loads it with no install step. For installation in Claude Code elsewhere and in Codex, opencode, Gemini CLI, and Copilot CLI, see [Agent plugin and MCP server](../../agents/plugin/). To see what an agent with the plugin shows in the window, see [Agents in BeagleTerm](../agents-in-beagleterm/).
+To let a coding agent read terminals, split panes, post question cards to your Inbox, open browser panels, or run background operations, use the `beagleterm` plugin and `beaglectl mcp` server. Inside a BeagleTerm terminal, Claude Code loads it with no install step. See [Agent plugin and MCP server](../../agents/plugin/) to install it elsewhere (Claude Code, Codex, opencode, Gemini CLI, and Copilot CLI), [MCP tools](../../reference/mcp-tools/) for the full tool list, and [Agents in BeagleTerm](../agents-in-beagleterm/) for what an agent with the plugin shows in the window.
 
 ## Scripting the app
 
-BeagleTerm exposes a local JSON-RPC control socket. `beaglectl exec`, `beaglectl list`, and `beaglectl status` use it to script the running window. They find it through `BEAGLE_CONTROL_SOCKET` and `BEAGLE_CONTROL_KEY` when both are set. Otherwise they read the `control.json` file the app writes to its state directory (`~/.local/state/beagle-term/` by default). See [Background tasks and the dock](../background-and-dock/) and [Environment variables](../../reference/environment/).
+BeagleTerm exposes a local JSON-RPC control socket for `beaglectl` commands that talk to the running window: `exec`, `var`, `list`, `status`, `widget <id>`, `report`, `send`, and `term split` without `--template`. They find it through `BEAGLE_CONTROL_SOCKET` and `BEAGLE_CONTROL_KEY`, which BeagleTerm exports into its terminals. Elsewhere they read the `control.json` file the app writes to its state directory, `~/.local/state/beagle-term/` under your home folder by default (on Windows too); `beaglectl paths` prints the directory. See [beaglectl commands](../../reference/beaglectl/) for every verb and [Environment variables](../../reference/environment/) for the socket variables.

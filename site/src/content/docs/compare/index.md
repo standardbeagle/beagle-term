@@ -6,15 +6,15 @@ head:
     content: How BeagleTerm compares - terminals, tmux and agents
 ---
 
-BeagleTerm is a desktop terminal whose session server keeps shells and coding agents running after you close the window, on your own machine and on WSL and SSH hosts. It also gives coding agents one Inbox and an MCP server. Use this comparison to decide whether BeagleTerm fits or whether a tool you already use is enough.
+BeagleTerm is a desktop terminal whose session server keeps shells and coding agents running after you close the window, on your own machine and on WSL and SSH hosts. It also collects your coding agents' approvals and questions in one Inbox and gives the agents an MCP server. Use this comparison to decide whether BeagleTerm fits or whether a tool you already use is enough.
 
 ## Which tool to look at
 
 | You want | Look at |
 | --- | --- |
-| Shells, builds, and coding agents that survive closing the window on Windows, Linux, WSL, and SSH with no host setup | BeagleTerm ([Install](../guide/install/)) |
-| Persistent sessions on macOS clients, ARM Linux hosts, or from any terminal emulator you already configure | [tmux and Zellij](tmux-zellij/) |
-| A funded, weekly-release terminal with cloud agent orchestration (Oz) and SSH Warpify on macOS hosts | [Warp](warp/) |
+| Shells, builds, and coding agents that survive closing the window on Windows, Linux, WSL, and SSH with no host setup | BeagleTerm ([Install BeagleTerm](../guide/install/)) |
+| Persistent sessions on a Mac, on ARM Linux hosts, or inside the terminal emulator you already use | [tmux and Zellij](tmux-zellij/) |
+| A terminal with weekly releases, cloud agent orchestration (Oz), and an SSH companion (Warpify) for macOS hosts | [Warp](warp/) |
 | A coding agent in any terminal, or first-party worktrees and phone hand-off without Tailscale | [Coding-agent CLIs](agent-clis/) |
 | A fast or highly configurable terminal emulator without a session server | [Other terminals](terminals/) |
 | Roaming UDP persistence (`mosh`), SFTP browsing (Termius), or a full remote editor (VS Code Remote-SSH) | [Multiplexers and remote tools](multiplexers/) |
@@ -31,7 +31,7 @@ BeagleTerm is a desktop terminal whose session server keeps shells and coding ag
 
 ## Where other agent tools lead
 
-Checked `2026-12-12`:
+These tools do the following better than BeagleTerm today (checked `2026-12-12`): <!-- NEEDS SOURCE: upstream documentation URLs for Claude Code Remote Control, Conductor, Claude Squad, and herdr; VERIFY herdr command name `hc update` against herdr's own docs -->
 
 - **Claude Code desktop and Remote Control:** first-party integration, a git worktree per session, and phone hand-off without Tailscale (paid plan, one remote session per instance).
 - **Conductor and Claude Squad:** built-in git worktree and pull-request review flows (Conductor is macOS-only).
@@ -51,6 +51,6 @@ Read the full [Limitations](../guide/reference/limitations/) list before you dep
 ## How these comparisons are researched
 
 - **Dates:** baseline product facts in the round-up pages were researched on `2026-11-06` from each project's own documentation and releases. Additional competitor facts (Warp 2026 releases, Zellij Windows and browser client, Claude Code Remote Control, Conductor, Claude Squad, and herdr) were checked on `2026-12-12`. Each head-to-head page states its own `Last verified` date.
-- **Standard of evidence:** where an upstream source did not mention a feature, these pages state "not documented" rather than claiming the feature is absent.
+- **Standard of evidence:** where an upstream source did not mention a feature, these pages state "not documented in the sources checked" rather than claiming the feature is absent.
 - **Review cadence:** comparison pages are re-checked quarterly, and the [Warp](warp/) page monthly because Warp ships weekly.
 - **Corrections:** if a competitor fact is out of date, use **Edit this page** at the bottom of the page. <!-- NEEDS SOURCE: comparison-correction GitHub issue template URL -->

@@ -1,6 +1,6 @@
 ---
 title: User guide
-description: Find your way around the BeagleTerm user guide. Install it, run a first session, start an agent, connect WSL and SSH hosts, and look up beaglectl and MCP tools.
+description: BeagleTerm user guide. Install it on Windows or Linux, keep sessions running after you close the window, connect WSL and SSH hosts, and run coding agents.
 head:
   - tag: title
     content: BeagleTerm user guide - install, sessions, agents and hosts
@@ -12,15 +12,15 @@ BeagleTerm is a desktop terminal whose shells, builds, and coding-agent chats li
 
 ## What BeagleTerm does
 
-- **Persistence.** A session server owns every terminal, agent chat, desktop layout, and command history. Closing a tab detaches it; closing the window leaves every process running until you reattach. See [Persistence](features/persistence/).
-- **Remoting.** `/wsl` and `/workspace user@host` open sessions served by a session server on that Linux x64 host. BeagleTerm uploads it on first connect and redeploys it when the app changes. See [Remoting](features/remoting/).
+- **Persistence.** A session server owns every terminal, agent chat, desktop layout, and command history. Closing a tab detaches it, and closing the window leaves every process running for as long as the session server and its host stay up. See [Persistence](features/persistence/).
+- **Remoting.** `/wsl` and `/workspace user@host` open sessions served by a session server on the WSL distro or SSH host, which must be Linux x64. BeagleTerm uploads the server on first connect and redeploys it when the app changes. See [Remoting](features/remoting/).
 - **Coding agents you bring.** BeagleTerm has no AI model of its own. It runs Claude Code, GitHub Copilot, and ACP agents as server-owned chats, watches agent CLIs started in plain terminals, and collects questions and approvals in the Inbox. See [Your first agent](first-agent/) and [Coding agents](features/coding-agents/).
 
 ## Browse the user guide
 
 <CardGrid>
   <Card title="Start here" icon="rocket">
-    Get BeagleTerm running, verify a session that survives closing the window, and launch your first agent.
+    Install BeagleTerm, watch a session survive a closed window, and start your first agent.
 
     - [Install](install/)
     - [Quick start](first-session/)
@@ -51,7 +51,7 @@ BeagleTerm is a desktop terminal whose shells, builds, and coding-agent chats li
     - [Cross-platform bash](features/bash/)
   </Card>
   <Card title="Reference" icon="open-book">
-    Look up beaglectl commands, MCP tools, environment variables, how updates are verified, what BeagleTerm does not do yet, and how to save a redacted problem report.
+    Look up commands, MCP tools and settings, and check what BeagleTerm does not do yet.
 
     - [beaglectl](reference/beaglectl/)
     - [MCP tools](reference/mcp-tools/)
@@ -59,7 +59,8 @@ BeagleTerm is a desktop terminal whose shells, builds, and coding-agent chats li
     - [Auto-update](reference/auto-update/)
     - [Limitations](reference/limitations/)
     - [Problem report](reference/problem-report/)
-    - [FAQ](faq/) and [Troubleshooting](troubleshooting/)
+    - [FAQ](faq/)
+    - [Troubleshooting](troubleshooting/)
   </Card>
   <Card title="Compare and developer docs" icon="document">
     Compare BeagleTerm with other terminals, multiplexers, shells, and agent CLIs, or read the architecture and protocol docs.
@@ -73,4 +74,4 @@ BeagleTerm is a desktop terminal whose shells, builds, and coding-agent chats li
 
 - **Client platforms:** Windows 11 x64 ships with a self-updating installer and a portable zip. Linux x64 ships as a release archive that needs the .NET 10 runtime and does not self-update yet. macOS (Apple silicon or Intel) is an unsigned preview, not yet tested on a Mac, with no archive in the current beta. See [Install](install/).
 - **Remote hosts:** Linux x64 only.
-- **Limits:** Read [Limitations](reference/limitations/) before depending on BeagleTerm for production work.
+- **Limits:** BeagleTerm is in beta. Read [Limitations](reference/limitations/) before you depend on it for production work.

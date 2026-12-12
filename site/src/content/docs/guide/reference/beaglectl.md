@@ -6,16 +6,37 @@ head:
     content: beaglectl commands - reference and exit codes | BeagleTerm
 ---
 
-`beaglectl` is the command-line client for BeagleTerm's session server and desktop window. Most beaglectl commands talk to the session server directly, so they work with the window closed and across WSL and SSH hosts using `--host`. Run `beaglectl <verb> --help` or `beaglectl <verb> help` for subcommand details.
+`beaglectl` is the command-line client for BeagleTerm's session server and desktop window. Most beaglectl commands talk to the session server directly, so they work with the window closed and across WSL and SSH hosts using `--host`. Run `beaglectl <verb> --help` or `beaglectl <verb> help` for subcommand details. Flag and variable names call the session server the daemon; they are the same thing.
+
+Three read-only commands to start with:
+
+```bash
+beaglectl capabilities       # what this beaglectl, the session server and the window support
+beaglectl term list          # live terminals and their state
+beaglectl op list --running  # running operations
+```
+
+| Area | Commands |
+| --- | --- |
+| [Terminals](#terminals) | `term`, `tmux`, `tag`, `top` |
+| [Operations and checks](#operations-and-checks) | `op`, `templates`, `check` |
+| [Desktops and window](#desktops-dock-and-window-overlays) | `desktop`, `dock`, `open`, `browser`, `editor`, `viewer`, `panel`, `chat`, `overlay`, `window`, `screenshot`, `edit`, `docs`, `http` |
+| [Activity and resume](#activity-hooks-and-resume) | `activity`, `hooks`, `resume` |
+| [Messages and questions](#messaging-questions-notices-surfaces-and-widgets) | `msg`, `ask`, `notice`, `interview`, `surface`, `widget` |
+| [Agents and MCP](#agents-plugin-skills-and-mcp) | `mcp`, `plugin`, `agents`, `skill` |
+| [Web host](#web-host) | `web` |
+| [Fleet and backlog](#fleet-provenance-and-backlog) | `fleet`, `provenance`, `backlog` |
+| [Secrets](#secrets) | `secret` |
+| [Session and diagnostics](#session-diagnostics-and-utility-commands) | `exec`, `var`, `list`, `status`, `send`, `report`, `project`, `events`, `shutdown`, `paths`, `capabilities`, `version`, `help` |
 
 ## Where it is installed and how it finds the server
 
-`beaglectl` ships beside `BeagleTerm.exe` on Windows (`%LOCALAPPDATA%\BeagleTerm` for Setup.exe, inside the portable zip folder, or `%USERPROFILE%\.local\opt\beagle-term` for `tman install-win`), in the Linux release archive (`~/.local/opt/BeagleTerm`), and inside every WSL and SSH host payload. Terminals that BeagleTerm starts add that directory to `PATH`. Source builds do not place `beaglectl` beside the daemon; build it with `go build` in `tools/beaglectl`, or install it standalone from the [Install guide](../../install/#beaglectl-on-its-own).
+`beaglectl` ships beside `BeagleTerm.exe` on Windows (`%LOCALAPPDATA%\BeagleTerm` for Setup.exe, or inside the portable zip folder), in the Linux release archive (`~/.local/opt/BeagleTerm` if you follow the install steps), and inside every WSL and SSH host payload. Terminals that BeagleTerm starts add that directory to `PATH`. Source builds do not place `beaglectl` beside the daemon; build it with `go build` in `tools/beaglectl`, or install it standalone from the [Install guide](../../install/#beaglectl-on-its-own).
 
 How `beaglectl` locates endpoints:
 
-- **Session server (daemon):** checks `BEAGLE_DAEMON_SOCKET` first (with `BEAGLE_DAEMON_KEY`, or reads `<socket>.key` beside it), then the local discovery file `local-server.info`, then the well-known `session-server` socket in the runtime directory (`$XDG_RUNTIME_DIR/beagle-term<suffix>` if present, else `<temp>/beagle-term-<UID|user><suffix>`, where `<suffix>` is `-<name>` for `BEAGLETERM_INSTANCE`).
-- **Window control socket:** auto-discovers `BEAGLE_CONTROL_SOCKET` and `BEAGLE_CONTROL_KEY` (exported into BeagleTerm terminals) for commands that talk directly to the GUI window (`exec`, `var`, `list`, `status`, `widget <id>`, `report`, `send`, and `term split` without `--template`).
+- **Session server:** checks `BEAGLE_DAEMON_SOCKET` first (with `BEAGLE_DAEMON_KEY`, or reads `<socket>.key` beside it), then the local discovery file `local-server.info`, then the well-known `session-server` socket in the runtime directory (`$XDG_RUNTIME_DIR/beagle-term<suffix>` if present, else `<temp>/beagle-term-<UID|user><suffix>`, where `<suffix>` is `-<name>` for `BEAGLETERM_INSTANCE`).
+- **Window control socket:** reads `BEAGLE_CONTROL_SOCKET` and `BEAGLE_CONTROL_KEY` (exported into BeagleTerm terminals), else the `control.json` file in the state directory (`beaglectl paths` prints it), for commands that talk directly to the GUI window (`exec`, `var`, `list`, `status`, `widget <id>`, `report`, `send`, and `term split` without `--template`).
 - **Program Question / Edit endpoint:** reads `PROGRAM_QUESTION_SOCKET` and `PROGRAM_QUESTION_TOKEN` for `ask` and `edit`.
 
 Global flags accepted by JSON-output commands:
@@ -36,7 +57,12 @@ See [Environment variables](../environment/) for the full list of variables.
 
 ## Targeting another host (`--host`)
 
-Daemon commands (`op`, `term`, `desktop`, `activity`, `msg`, `events`, `shutdown`, `tag`, `top`, `check`, `notice`, `surface`, `interview`, `widget publish|remove|list`, `docs`, `project`, `secret list|has`, `backlog`, `templates`, `capabilities`, `http`, and window-routed verbs) accept `--host`. `fleet` does not: it always uses this terminal's own daemon.
+Daemon commands (`op`, `term`, `desktop`, `activity`, `msg`, `events`, `shutdown`, `tag`, `top`, `check`, `notice`, `surface`, `interview`, `widget publish|remove|list`, `docs`, `project`, `secret list|has`, `backlog`, `templates`, `capabilities`, `http`, and window-routed verbs) accept `--host`. Exceptions:
+
+- `fleet` and `provenance` do not take `--host`: both dial this terminal's own daemon (`provenance` names the host to search as its first argument).
+- `secret` takes `--host` for `list` and `has` only.
+- `term split` without `--template` acts on the running window.
+- `activity status` writes an escape sequence to the terminal and connects to no daemon.
 
 ```bash
 beaglectl term list --host wsl://Ubuntu
@@ -67,7 +93,17 @@ Drive live terminals owned by the session server (works with the window closed, 
 
 ### `tmux`
 
-`beaglectl tmux <tmux command>` runs BeagleTerm's built-in tmux personality against the daemon's panes (`split-window`, `new-window`, `new-session -d`, `send-keys`, `capture-pane`, `list-panes`, `list-windows`, `list-sessions`, `select-layout`, `select-pane`, `resize-pane`, `swap-pane`, `break-pane`, `join-pane`, `move-pane`, `rename-window`, `respawn-pane`, `kill-pane`, `display-message -p`, `show-options`, `has-session`, `wait-for`, plus BeagleTerm extensions `send-message` and `read-messages`). Terminals find it first on `PATH` as `tmux` with `TMUX` and `TMUX_PANE` set; bare `tmux`, attached `new-session`, `attach`, and `-L`/`-S` for another server pass through to real `tmux` when installed.
+`beaglectl tmux <tmux command>` runs BeagleTerm's built-in tmux against the session server's panes. Terminals find it first on `PATH` as `tmux`, with `TMUX` and `TMUX_PANE` set.
+
+| Task | Commands |
+| --- | --- |
+| Create panes and sessions | `split-window`, `new-window`, `new-session -d` |
+| Inspect | `capture-pane`, `list-panes`, `list-windows`, `list-sessions`, `display-message -p`, `show-options`, `has-session` |
+| Arrange panes | `select-layout`, `select-pane`, `resize-pane`, `swap-pane`, `break-pane`, `join-pane`, `move-pane` |
+| Control panes and windows | `send-keys`, `rename-window`, `respawn-pane`, `kill-pane`, `wait-for` |
+| Message other processes | `send-message`, `read-messages` (BeagleTerm extensions) |
+
+Bare `tmux`, attached `new-session`, `attach`, and `-L`/`-S` for another server pass through to real `tmux` when it is installed.
 
 ### `tag`
 
@@ -75,7 +111,7 @@ Drive live terminals owned by the session server (works with the window closed, 
 
 ### `top`
 
-`beaglectl top [--once] [--json] [--interval <s>] [--host H]` displays terminals with CPU, memory, project, git branch, and listening ports beside this terminal, refreshing every `--interval` seconds (default 2, 0.5–60). `--once` prints one snapshot. CPU and memory show only when `beaglectl` runs on the daemon's host (Linux or WSL).
+`beaglectl top [--once] [--json] [--interval <s>] [--host H]` lists every terminal on the session server with CPU, memory, project, git branch, and listening ports, shown as a table beside this terminal and refreshed every `--interval` seconds (default 2, 0.5–60). `--once` prints one snapshot. CPU and memory show only when `beaglectl` runs on the daemon's host (Linux or WSL).
 
 ## Operations and checks
 
@@ -91,6 +127,8 @@ Run and track commands in the session server that outlive the calling process an
 | `beaglectl op get <id>` | Read an operation's state, exit code, and output tail. |
 | `beaglectl op wait <id> [--timeout <s>]` | Block until an operation finishes and mirror its exit code. |
 | `beaglectl op cancel <id> [--force <clientId>\|user]` | Stop a running operation. |
+
+`beaglectl wait` is deprecated; use `beaglectl op wait <operation-id>`.
 
 ### `templates`
 
@@ -213,7 +251,7 @@ Send messages between processes, to a mailbox or typed into a terminal, on this 
 | Command | Effect |
 | --- | --- |
 | `beaglectl msg list [--json]` | List every messageable process on this daemon (address, window, state, unread count). |
-| `beaglectl msg send <to> <text...> [--typed] [--interrupt] [--no-enter] [--when-ready] [--timeout <d>] [--thread <t>] [--no-ping] [--force <clientId>] [--json]` | Send a message (`-` reads `stdin`). `<to>` is `%N`, `@N`, `*`, `processId`, unique name, or `host/target`. Default mode is `mailbox`; `--typed` types into an idle terminal; `--when-ready` queues typed delivery until the target is ready. |
+| `beaglectl msg send <to> <text...> [--typed] [--interrupt] [--no-enter] [--when-ready] [--timeout <d>] [--thread <t>] [--no-ping] [--force <clientId>\|user] [--json]` | Send a message (`-` reads `stdin`). `<to>` is `%N`, `@N`, `*`, `processId`, unique name, or `host/target`. Default mode is `mailbox`; `--typed` types into an idle terminal; `--when-ready` queues typed delivery until the target is ready. |
 | `beaglectl msg reply <messageId> <text...> [--typed]` | Reply to a message's sender in its thread (including across hosts). |
 | `beaglectl msg peers [--agents] [--json]` | List every process on every host the open window reaches. |
 | `beaglectl msg deliver --to <x> [--from-label <tool>] [--thread <t>] [--json] -- <text...>` | Put one message into an agent terminal's mailbox (never typed); `<x>` accepts a `processId`, OS PID, name, `self`, or `host/target`. |
@@ -267,7 +305,7 @@ Send messages between processes, to a mailbox or typed into a terminal, on this 
 
 ### `agents`
 
-`beaglectl agents setup --agent <claude|codex|opencode|gemini|copilot|all>[,...] [--scope user|project] [--dir <path>] [--dry-run]` registers `beaglectl mcp` and the bundled skills with the selected agent CLIs while preserving existing configuration and saving backups.
+`beaglectl agents setup --agent <claude|codex|opencode|gemini|copilot|all>[,...] [--scope user|project|local] [--dir <path>] [--dry-run]` registers `beaglectl mcp` and the bundled skills with the selected agent CLIs while preserving existing configuration and saving backups. `--scope local` applies to `claude` only. Without `--agent`, it prints which agent CLIs are on `PATH` and writes nothing. See [Agent plugin and MCP server](../../agents/plugin/) for each CLI's config file.
 
 ### `skill`
 
@@ -399,11 +437,9 @@ Use and manage secrets stored in **Settings > Secrets**. There is no command tha
 
 `beaglectl help` (aliases: `--help`, `-h`) prints the command usage summary.
 
-Use `beaglectl op wait <operation-id>` instead of the deprecated `beaglectl wait`.
-
 ## beaglectl exit codes
 
-Scripts can branch on exit codes without parsing JSON:
+Scripts can branch on exit codes without parsing JSON. `ask` and `edit` use their own codes, and commands that run another program return its exit code; both are described below the table.
 
 | Code | Meaning | Commands |
 | --- | --- | --- |

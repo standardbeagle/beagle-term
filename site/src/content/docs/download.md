@@ -3,7 +3,7 @@ title: Download BeagleTerm
 description: Download BeagleTerm for Windows 11 x64 or Linux x64, verify the SHA-256 checksums, and get past the SmartScreen warning the first time you run the installer.
 head:
   - tag: title
-    content: Download BeagleTerm for Windows and Linux | BeagleTerm
+    content: Download BeagleTerm for Windows 11 x64 and Linux x64
 ---
 
 Download BeagleTerm for Windows 11 x64 or Linux x64 from [standardbeagle/beagle-term-releases](https://github.com/standardbeagle/beagle-term-releases/releases). The current release is the beta [v1.2.0-beta.1](https://github.com/standardbeagle/beagle-term-releases/releases/tag/v1.2.0-beta.1); there is no stable release yet. macOS builds are an untested preview with no archive in this beta, and remote hosts must be Linux x64.
@@ -14,7 +14,7 @@ GitHub's `releases/latest` link skips prereleases, so while every release is a b
 
 ## Windows
 
-Requires Windows 11 x64. Both packages contain the same build, including `beaglectl`, the optional `beagle-web` phone host, and the agent plugin.
+Requires Windows 11 x64. Both packages contain the same build, including `beaglectl`, the optional `beagle-web` phone host, and the agent plugin. The installer is not Authenticode-signed yet, so SmartScreen warns the first time you run it; see [Why Windows SmartScreen warns](#why-windows-smartscreen-warns).
 
 | Asset | What it does |
 | --- | --- |
@@ -45,10 +45,19 @@ export DOTNET_ROOT="$HOME/.dotnet" PATH="$HOME/.dotnet:$PATH"
 
 Add the `export` line to your shell profile. `dotnet` must be on `PATH` for the shell that starts BeagleTerm, because the app starts its session server with it.
 
+The optional phone host, `beagle-web`, also needs the ASP.NET Core runtime (`aspnetcore-runtime-10.0`, or `--runtime aspnetcore` with the install script). The app itself does not.
+
 ### Unpack and run
+
+If you have not downloaded the archive yet:
 
 ```bash
 curl -fsSLO https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.1/BeagleTerm-linux-x64.tar.gz
+```
+
+[Verify the download](#verify-the-download), then unpack and start BeagleTerm:
+
+```bash
 mkdir -p ~/.local/opt && tar xzf BeagleTerm-linux-x64.tar.gz -C ~/.local/opt
 ~/.local/opt/BeagleTerm/BeagleTerm
 ```
@@ -73,7 +82,7 @@ On Linux or macOS:
 curl -fsSL https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.1/install-beaglectl.sh | BEAGLECTL_VERSION=v1.2.0-beta.1 sh
 ```
 
-The script downloads the binary for your OS and architecture, checks it against `SHA256SUMS`, and installs it to `~/.local/bin`. Set `BEAGLECTL_INSTALL_DIR` to install elsewhere. Set `BEAGLECTL_VERSION` with the first beta's script; without it the script requests `releases/latest`, which returns 404 while every release is a beta.
+The script downloads the binary for your OS and architecture, checks it against `SHA256SUMS`, and installs it to `~/.local/bin`. Set `BEAGLECTL_INSTALL_DIR` to install elsewhere. Keep `BEAGLECTL_VERSION` set: the script in `v1.2.0-beta.1` defaults to `releases/latest`, which returns 404 while every release is a beta.
 
 Individual binaries for `v1.2.0-beta.1`:
 
@@ -91,14 +100,22 @@ With Go 1.22 or later:
 go install github.com/standardbeagle/beagle-term/tools/beaglectl@latest
 ```
 
+`@latest` builds the newest commit on the default branch, not a release tag.
+
 ## Verify the download
 
 Every release includes [`SHA256SUMS`](https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.1/SHA256SUMS) covering all archives, installers, and `beaglectl` binaries.
 
-On Linux or macOS, place `SHA256SUMS` beside the file you downloaded and run:
+Place `SHA256SUMS` beside the file you downloaded. On Linux, run:
 
 ```bash
 sha256sum --ignore-missing -c SHA256SUMS
+```
+
+On macOS, which ships `shasum` rather than `sha256sum`:
+
+```bash
+shasum -a 256 --ignore-missing -c SHA256SUMS
 ```
 
 On Windows PowerShell, print the hash and compare it with the matching line in `SHA256SUMS`:
@@ -109,14 +126,15 @@ Get-FileHash .\BeagleTerm-beta-win-Setup.exe -Algorithm SHA256
 
 ## Why Windows SmartScreen warns
 
-The Windows installer is not signed with Authenticode yet, so Windows SmartScreen warns on first install. Select **More info**, then **Run anyway** to proceed.
+The Windows installer is not signed with Authenticode yet, so Windows SmartScreen warns on first install. Before you continue, check that the file came from the [releases page](https://github.com/standardbeagle/beagle-term-releases/releases) and that its [SHA-256 hash matches](#verify-the-download). Then select **More info**, then **Run anyway**.
 
 <!-- SCREENSHOT: smartscreen-more-info.png | Windows SmartScreen dialog with "More info" expanded showing "Run anyway" for BeagleTerm-beta-win-Setup.exe, 1280x720 clean Windows 11 VM -->
 
-After installation, the app's update feed is signed with an ECDSA P-256 / SHA-256 detached signature verified against a public key pinned in the app; see [Auto-update](../guide/reference/auto-update/). The portable zip is not Authenticode-signed either; to avoid running an unsigned build, [build from source](../guide/install/#build-from-source).
+Updates are protected separately: the update feed carries an ECDSA P-256 / SHA-256 detached signature that the app checks against a public key pinned in it; see [Auto-update](../guide/reference/auto-update/). The portable zip is not Authenticode-signed either. If you would rather run only a binary you built, [build from source](../guide/install/#build-from-source).
 
-## Next: install steps
+## Next steps
 
 1. Verify your install by running `Get-Location` in the first tab, then see the full [install steps](../guide/install/) for optional pieces and source builds.
 2. Run [your first session](../guide/first-session/) to connect a WSL or SSH host, close the window, and see your work come back.
-3. Read [Limitations](../guide/reference/limitations/) for what BeagleTerm does not do yet, and see all releases on the [releases page](https://github.com/standardbeagle/beagle-term-releases/releases).
+3. Read [Limitations](../guide/reference/limitations/) for what BeagleTerm does not do yet.
+4. See every release on the [releases page](https://github.com/standardbeagle/beagle-term-releases/releases).
