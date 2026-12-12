@@ -19,22 +19,19 @@ import { randomUUID } from 'node:crypto';
 import { expect } from '@playwright/test';
 import type { Page, WebSocketRoute } from '@playwright/test';
 import { test } from '../fixtures/shared';
-import { clickNewDesktop, closeDockedProcesses, desktopSidebar, resetAppState, runCommand, tabs, textarea, waitForSession } from '../fixtures';
+import { addDesktop, checkWslFixture, closeDockedProcesses, desktopSidebar, getDefaultWslDistro, resetAppState, runCommand, textarea, waitForSession } from '../fixtures';
 import { e2eTmpdir } from '../fixtures/temp';
 
-const SHELLS = 2;
+const SHELLS = 3;
+const ACTIVE = '.desktop-content:not(.hidden)';
 
-/** A new desktop connected locally (rail-tree.spec's way), so it has a shell and a command input. */
-async function addConnectedDesktop(page: Page): Promise<void> {
-  const before = await tabs(page).count();
-  await clickNewDesktop(page);
-  await expect(tabs(page)).toHaveCount(before + 1, { timeout: 5_000 });
-  const picker = page.locator('.desktop-content:not(.hidden) .autocomplete-input');
-  if (await picker.isVisible({ timeout: 3_000 }).catch(() => false)) {
-    await picker.fill('local');
-    await picker.press('Enter');
-  }
-  await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
+/** Starts a long inline terminal on the active desktop (live-shelf.spec's way: it holds no runspace, so several run). */
+async function startInlineTerminal(page: Page, command: string): Promise<void> {
+  const stops = page.locator(`${ACTIVE} [data-testid="execution-stop"]`);
+  const before = await stops.count();
+  await textarea(page).fill(command);
+  await textarea(page).press('Enter');
+  await expect(stops).toHaveCount(before + 1, { timeout: 30_000 });
 }
 
 const railRowTexts = (page: Page) =>
@@ -75,17 +72,26 @@ test('rail rows do not move while their place, project and activity load', async
   await resetAppState(localPage);
   await closeDockedProcesses(localPage);
   const project = `stillproj-${randomUUID().slice(0, 8)}`;
-  const repo = join(e2eTmpdir(), project);
-  mkdirSync(repo, { recursive: true });
-  execFileSync('git', ['init', '-q', '-b', 'main', repo]);
+  // A Linux host is where the stutter is: its daemon reads each terminal's place from /proc and pushes it. The WSL
+  // distro when this box has one; this computer otherwise.
+  const distro = (await checkWslFixture()) ? await getDefaultWslDistro() : null;
+  console.log(`[rail-stability] host: ${distro ? `wsl://${distro}` : 'local'}`);
 
   const context = await browser.newContext({ reducedMotion: 'no-preference' });
   try {
-    // One shell per desktop: an inline `/x` terminal takes its desktop's prompt, so a second one needs another desktop.
-    for (let i = 0; i < SHELLS; i++) {
-      if (i > 0) await addConnectedDesktop(localPage);
+    if (distro) {
+      await addDesktop(localPage, `wsl://${distro}`, 180_000);
+      await runCommand(localPage, `git init -q -b main ~/${project}`);
+      await runCommand(localPage, `Set-Location ~/${project}`);
+      for (let i = 0; i < SHELLS; i++) await startInlineTerminal(localPage, `/x sleep ${600 + i}`);
+    } else {
+      const repo = join(e2eTmpdir(), project);
+      mkdirSync(repo, { recursive: true });
+      execFileSync('git', ['init', '-q', '-b', 'main', repo]);
       await runCommand(localPage, `Set-Location -LiteralPath '${repo.replace(/'/g, "''")}'`);
-      await runCommand(localPage, '/x pwsh -NoLogo -NoProfile -Command Start-Sleep 600');
+      for (let i = 0; i < SHELLS; i++) {
+        await startInlineTerminal(localPage, `/x pwsh -NoLogo -NoProfile -Command Start-Sleep ${600 + i}`);
+      }
     }
     // The daemon has named every shell's place: the window that started them shows it.
     await openSessions(localPage);
@@ -205,6 +211,7 @@ test('rail rows do not move while their place, project and activity load', async
     expect(last2).toEqual(samples[0].rows.map((r) => r.key).filter((k) => last2.includes(k)));
   } finally {
     await context.close();
+    if (distro) await runCommand(localPage, `Remove-Item -Recurse -Force ~/${project}`).catch(() => {});
     await closeDockedProcesses(localPage);
     await resetAppState(localPage);
   }
