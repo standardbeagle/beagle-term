@@ -158,6 +158,13 @@ test.describe('project messages read once', () => {
       await expect(phoneRow(first)).toBeVisible();
       await expect(queue.getByTestId('project-notice').filter({ hasText: second })).not.toHaveClass(/unread/);
     } catch (error) {
+      // What the window holds, to tell "never posted" from "posted under another key".
+      const held = await page.evaluate(async () => {
+        const m = (await import('/src/lib/stores/posts.svelte.ts' as string)) as { notices: { all: Array<{ windowKey: string; title: string | null; readAt: string | null }> } };
+        return m.notices.all.map((n) => `${n.windowKey} | ${n.title} | ${n.readAt ?? 'unread'}`);
+      }).catch((e) => [`(could not read: ${e})`]);
+      const rows = await page.locator('[data-testid="projects-lens"] [data-prow]').evaluateAll((els) => els.map((e) => `${e.getAttribute('data-kind')}: ${e.getAttribute('data-prow')}`)).catch(() => []);
+      console.log(`[project-shared-read] notices:\n${held.join('\n')}\nrail rows:\n${rows.join('\n')}\ntile:\n${(await screens(page).catch(() => '')).slice(-1500)}`);
       await shoot(page, 'window-a-failure');
       await shoot(windowB, 'window-b-failure');
       await shoot(phone, 'phone-failure');
