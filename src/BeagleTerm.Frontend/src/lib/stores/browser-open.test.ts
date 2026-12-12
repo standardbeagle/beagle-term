@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import {
-  handleUrlRequested, reachUrl, loopbackPort, loopbackTargets, withPort, createBrowserOpen, openPage, resolveOpenTarget, installWindowOpenGuard, isSignInUrl,
+  handleUrlRequested, PAGE_NOT_OPENED, NOT_A_WEB_ADDRESS, reachUrl, loopbackPort, loopbackTargets, withPort, createBrowserOpen, openPage, resolveOpenTarget, installWindowOpenGuard, isSignInUrl,
   type BrowserOpenDeps, type OpenTarget, type EnsuredPort, type UrlRequestedPayload
 } from './browser-open';
 
@@ -111,6 +111,15 @@ describe('handleUrlRequested', () => {
     await handleUrlRequested({ url: 'javascript:alert(1)' }, d);
     expect(calls.external).toEqual([]);
     expect(calls.ensured).toEqual([]);
+  });
+
+  it('says whether the page opened, so a caller with its own error line can show a failure', async () => {
+    const { d } = deps();
+    await expect(handleUrlRequested({ url: 'https://example.com/' }, d)).resolves.toBeNull();
+    await expect(handleUrlRequested({ url: 'mailto:me@example.com' }, d)).resolves.toBe(NOT_A_WEB_ADDRESS);
+    d.openExternal = async () => { throw new Error('C:\\secret\\path exploded'); };
+    // A fixed reason, never the exception's text: the detail is in the toast.
+    await expect(handleUrlRequested({ url: 'https://example.com/' }, d)).resolves.toBe(PAGE_NOT_OPENED);
   });
 
   it('an open that fails is an error notice carrying the address', async () => {

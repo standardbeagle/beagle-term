@@ -72,7 +72,7 @@ survive GUI reloads and reconnects but not a daemon restart.
 | effect | Carried out by | What happens |
 |---|---|---|
 | `event` (default) | daemon | queued for the owner; `surface.waitEvent` / `surface_wait_event` / `surface_ask` returns it |
-| `open` | GUI | an `http(s)` target opens through the app's page opener, with the host's localhost port forwarded |
+| `open` | GUI | an `http(s)` target opens through the app's page opener (browser or a panel on the desktop the user is on, per the setting), with the host's localhost port forwarded; a path (or `file://`) on the emitter's host opens in the window's viewer bound to the owner's terminal, on that terminal's desktop (`surface-open.ts`); anything else, or a press that fails, is an error on the card |
 | `command` | GUI | the exact line is shown, and on agreement it is typed into the owner's terminal **without Enter** |
 
 `surface.action` refuses a non-event action, because the daemon never runs anything. A frame may raise

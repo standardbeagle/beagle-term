@@ -24,6 +24,7 @@ import { isAbsoluteHostPath } from '$lib/utils/host-path';
 import { identityPayload, type EditorController, type EditorFileIdentity } from '$lib/utils/editor-file';
 import { captureFocusReturn, restoreFocusReturn, type FocusReturn } from '$lib/utils/focus-return';
 import { focusIsLost } from '$lib/utils/center-focus';
+import { OVERLAY_MANAGER_KEY } from './overlay-manager-key';
 
 /**
  * Drafts above this size are not persisted — the layout database is for bindings, not bulk
@@ -35,7 +36,6 @@ const MAX_PERSISTED_DRAFT_CHARS = 1_000_000;
 /** How long the editor buffer stays only in memory before the draft is persisted. */
 const DRAFT_PERSIST_DEBOUNCE_MS = 1000;
 
-const OVERLAY_MANAGER_KEY = 'overlay-manager';
 
 type PtyCommandType = 'shell' | 'claude' | 'pilot' | 'acp' | 'edit';
 

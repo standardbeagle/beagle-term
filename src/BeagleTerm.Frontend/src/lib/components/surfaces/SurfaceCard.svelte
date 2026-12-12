@@ -3,15 +3,19 @@
    * One surface (docs/features/surfaces.md): its header, its body by kind, and its actions.
    *
    * Nothing here runs on the emitter's say-so. An `event` action is sent back to it only when the
-   * user presses it; an `open` action opens a web page through the app's own opener; a `command`
+   * user presses it; an `open` action opens a web page through the app's own opener, or a file on the
+   * emitter's host in the window's viewer (surface-open.ts); a `command`
    * action shows the exact line first and, when the user agrees, types it into the owner's
    * terminal WITHOUT pressing Enter — the user still decides whether it runs.
    */
-  import { untrack } from 'svelte';
+  import { getContext, untrack } from 'svelte';
   import { surfaces, type Surface, type SurfaceAction } from '$lib/stores/surfaces.svelte';
   import { markdownRenderer } from '$lib/utils/markdown-renderer.svelte';
   import { handleMarkdownClick } from '$lib/utils/markdown-actions';
   import { openPage } from '$lib/stores/browser-open';
+  import type { OverlayManager } from '$lib/stores/overlay-manager.svelte';
+  import { OVERLAY_MANAGER_KEY } from '$lib/stores/overlay-manager-key';
+  import { openSurfaceTarget } from './surface-open';
   import { processStore } from '$lib/stores/process.svelte';
   import SurfaceChart from './SurfaceChart.svelte';
   import { commandForm } from '$lib/stores/command-form.svelte';
@@ -33,6 +37,8 @@
   }
 
   let { surface, compact = false, readOnly = false, bare = false }: Props = $props();
+  // The viewer a path target opens in. Absent where no overlay manager is mounted (a unit test).
+  const overlays = getContext<OverlayManager | undefined>(OVERLAY_MANAGER_KEY);
   let root = $state<HTMLElement | null>(null);
   let flash = $state(false);
 
@@ -139,9 +145,25 @@
     if (closed || busy) return;
     error = null;
     if (action.effect.type === 'open') {
-      const target = action.effect.target ?? '';
-      if (/^https?:\/\//i.test(target))
-        await openPage({ url: target, sessionManagerId: surface.sessionManagerId, processId: surface.ownerProcessId });
+      busy = true;
+      try {
+        // Imported where it is used, as openCommandForm does: the card does not pull the desktop store in.
+        const { desktopStore } = await import('$lib/stores/desktop.svelte');
+        error = await openSurfaceTarget(surface, action.effect.target, {
+          openPage,
+          locatePane: (id) => desktopStore.locateDaemonProcessPane(id),
+          activeDesktopId: () => desktopStore.activeDesktopId,
+          setActiveDesktop: (id) => desktopStore.setActiveDesktop(id),
+          openViewer: overlays
+            ? (desktopId, path, ownerProcessId) =>
+                overlays.openViewer(overlays.getOrCreateOverlay(desktopId), path, { ownerProcessId })
+            : undefined
+        });
+      } catch {
+        error = 'The button could not be carried out.';
+      } finally {
+        busy = false;
+      }
       return;
     }
     if (action.effect.type === 'command') {
