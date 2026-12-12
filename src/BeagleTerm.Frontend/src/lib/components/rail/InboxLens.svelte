@@ -618,7 +618,7 @@
 
   .act.quiet {
     background: transparent;
-    color: var(--text-secondary);
+    color: var(--text-muted);
   }
 
   .act.small {

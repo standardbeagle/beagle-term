@@ -6,17 +6,17 @@
  * the terminal or ended it. The daemon now says who holds every terminal to every window (`process:activity`'s
  * `held`), and the window applies that.
  *
- * Two windows here are two GUI BACKENDS on the one E2E instance — one daemon, two daemon clients — because two pages
- * on one backend share its bridge and can never hold against each other (the daemon's holder is the bridge). Window
- * A is the suite's backend; window B is a second backend the spec starts on its own port, with B's page socket
- * routed to it (`page.routeWebSocket`). That is what a second BeagleTerm window on the shared instance is.
+ * The two windows are two GUI BACKENDS on the one E2E instance: one daemon, two daemon clients. Two pages on one
+ * backend share its bridge, and the daemon's holder IS the bridge, so they can never hold against each other. Window
+ * A is the suite's backend and its page. Window B is a second backend the spec starts on its own port, driven over
+ * its WebSocket as a page drives it (`process:attach`): a page of B cannot restore A's desktop, because B is refused
+ * A's PowerShell session the same way ("another client holds this session") and never reaches the terminal.
  *
- *   1. A runs a terminal. B restores the same desktop and is refused it: B's Inbox card names the terminal.
- *   2. B takes it over from its Inbox ("Take over here"): A's Inbox gets the card, named, with Take over here.
- *   3. A takes it back from its Inbox: A's card goes, and A's terminal takes keys again.
- *   4. B takes it again, then B closes (its backend stops): A's card goes without a reload, and A's pane is live.
+ *   1. A runs a terminal. B takes it over: A's Inbox card appears, named, with Take over here and Dismiss.
+ *   2. A takes it back from its Inbox: the card goes, and A's terminal takes keys again.
+ *   3. B takes it again, then B closes (its backend stops): A's card goes without a reload, and A's pane is live.
  */
-import { test, expect, type Page, type Browser, type BrowserContext } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { resolve } from 'node:path';
 import {
@@ -42,11 +42,10 @@ const CLEARS_WITHIN = 15_000;
 let second: ChildProcess | null = null;
 
 function startSecondBackend(): ChildProcess {
-  const child = spawn('pwsh', [
+  return spawn('pwsh', [
     '-NoProfile', '-File', resolve(repo, 'scripts/start-backend.ps1'),
     '-Port', String(secondPort), '-NoBuild', '-IsolatedRuntime', '-Instance', instance,
   ], { cwd: repo, stdio: 'ignore', env: { ...process.env, BEAGLETERM_INSTANCE: instance } });
-  return child;
 }
 
 function stopSecondBackend(): void {
@@ -59,37 +58,85 @@ function stopSecondBackend(): void {
 }
 
 async function secondBackendUp(): Promise<boolean> {
+  const http = await import('node:http');
+  return new Promise<boolean>((done) => {
+    const req = http.get({ host: '127.0.0.1', port: secondPort, path: '/health', timeout: 3_000 }, (res) => {
+      res.resume();
+      done(res.statusCode === 200);
+    });
+    req.on('error', () => done(false));
+    req.on('timeout', () => { req.destroy(); done(false); });
+  });
+}
+
+type Frame = { type: string; payload: Record<string, unknown> };
+type BackendSocket = Awaited<ReturnType<typeof backendSocket>>;
+
+/** A backend's socket, spoken to as a page speaks to it: `{type, payload}` frames. */
+async function backendSocket(port: number) {
+  const { WebSocket: WS } = await import('ws');
+  const ws = new WS(`ws://127.0.0.1:${port}`);
+  const frames: Frame[] = [];
+  ws.on('message', (data) => {
+    try { frames.push(JSON.parse(data.toString()) as Frame); } catch { /* not a frame */ }
+  });
+  await new Promise<void>((done, fail) => { ws.once('open', () => done()); ws.once('error', fail); });
+  return {
+    send: (type: string, payload: Record<string, unknown>) => ws.send(JSON.stringify({ type, payload })),
+    /** The first frame since `from` that matches. */
+    async next(match: (f: Frame) => boolean, from: number, what: string): Promise<Frame> {
+      await expect.poll(() => frames.slice(from).some(match), { timeout: 30_000, message: what }).toBe(true);
+      return frames.slice(from).find(match)!;
+    },
+    get count() { return frames.length; },
+    close: () => ws.close(),
+  };
+}
+
+interface Terminal { processId: string; sessionManagerId?: string }
+
+/** The daemon id and manager of the terminal whose command line carries `marker`, as the host lists it. */
+async function findTerminal(port: number, marker: string): Promise<Terminal> {
+  const sock = await backendSocket(port);
   try {
-    const r = await fetch(`http://127.0.0.1:${secondPort}/health`);
-    return r.ok;
-  } catch {
-    return false;
+    let found: Terminal | undefined;
+    await expect.poll(async () => {
+      const correlationId = `held-${Math.random()}`;
+      const from = sock.count;
+      sock.send('process:listActivity', { correlationId });
+      const reply = await sock.next((f) => f.type === 'process:listActivity:result' && f.payload.correlationId === correlationId,
+        from, 'process:listActivity was not answered');
+      const rows = (reply.payload.processes ?? []) as Array<Terminal & { commandLine?: string }>;
+      found = rows.find((r) => (r.commandLine ?? '').includes(marker));
+      return !!found;
+    }, { timeout: 30_000, message: `no terminal lists ${marker}` }).toBe(true);
+    return found!;
+  } finally {
+    sock.close();
   }
 }
 
-/** Opens window B: the frontend as every page gets it, its backend socket carried to the second backend. */
-async function openWindowB(browser: Browser): Promise<{ context: BrowserContext; page: Page }> {
-  const context = await browser.newContext();
-  const page = await context.newPage();
-  await installBackendSocketSeam(page);
-  const { WebSocket: WS } = await import('ws');
-  await page.routeWebSocket(/\/ws$/, (route) => {
-    const upstream = new WS(`ws://127.0.0.1:${secondPort}`);
-    const queued: string[] = [];
-    upstream.on('open', () => { for (const m of queued.splice(0)) upstream.send(m); });
-    upstream.on('message', (data) => route.send(data.toString()));
-    upstream.on('close', () => route.close().catch(() => undefined));
-    upstream.on('error', () => route.close().catch(() => undefined));
-    route.onMessage((m) => {
-      const text = typeof m === 'string' ? m : m.toString();
-      if (upstream.readyState === WS.OPEN) upstream.send(text);
-      else queued.push(text);
+/**
+ * Window B takes the terminal: an attach with no takeover is refused and names the holder, and one naming that
+ * holder is answered — the same two steps a window's Take over is.
+ */
+async function takeOverFromB(sock: BackendSocket, t: Terminal): Promise<void> {
+  const ask = async (takeover?: string) => {
+    const correlationId = `held-${Math.random()}`;
+    const from = sock.count;
+    sock.send('process:attach', {
+      processId: t.processId, sessionManagerId: t.sessionManagerId, correlationId, cols: 80, rows: 24,
+      ...(takeover ? { takeover } : {})
     });
-    route.onClose(() => upstream.close());
-  });
-  await page.goto('/');
-  await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 60_000 });
-  return { context, page };
+    return sock.next((f) => (f.type === 'process:attached' && f.payload.processId === t.processId)
+      || (f.type === 'process:error' && f.payload.correlationId === correlationId), from, 'process:attach was not answered');
+  };
+  const first = await ask();
+  if (first.type === 'process:attached') return;
+  const holder = first.payload.holderClientId as string | undefined;
+  expect(holder, `the refusal named no holder: ${JSON.stringify(first.payload)}`).toBeTruthy();
+  const again = await ask(holder);
+  expect(again.type, `the named takeover was refused: ${JSON.stringify(again.payload)}`).toBe('process:attached');
 }
 
 async function openInbox(page: Page): Promise<void> {
@@ -124,59 +171,49 @@ test('a "held in another window" card names its terminal, follows takeovers, and
   test.setTimeout(300_000);
   await closeAllSessions();
 
-  // Window A: the suite's backend. A terminal with a marker in it.
-  const contextA = await browser.newContext();
-  const a = await contextA.newPage();
+  const context = await browser.newContext();
+  const a = await context.newPage();
   await installBackendSocketSeam(a);
-  let windowB: { context: BrowserContext; page: Page } | null = null;
+  let b: BackendSocket | null = null;
   try {
+    // Window A: a terminal whose command line the host can find it by.
     await a.goto('/?auto-session');
     await expect(textarea(a)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
     await resetAppState(a);
-    const marker = `held-${Date.now()}`;
-    await textarea(a).fill('/x pwsh -NoLogo -NoProfile');
+    const marker = `held${Date.now()}`;
+    await textarea(a).fill(`/x pwsh -NoLogo -NoProfile -NoExit -Command "Write-Output ${marker}-start"`);
     await textarea(a).press('Enter');
     await expect(xtermContainer(a)).toBeVisible({ timeout: 20_000 });
-    await expect(xtermContainer(a)).toContainText('PS', { timeout: 20_000 });
-    await typeLine(a, `Write-Output "${marker}-a"`);
-    await expect.poll(() => readXtermContent(a), { timeout: 15_000 }).toContain(`${marker}-a`);
+    await expect.poll(() => readXtermContent(a), { timeout: 20_000 }).toContain(`${marker}-start`);
     await waitForLayoutPersisted(a, (desktops) =>
       desktops.some((d) => (d.attachments ?? []).some((x) => x.kind === 'pty')));
+    const terminal = await findTerminal(backendPort, marker);
     await openInbox(a);
     await expect(heldCards(a)).toHaveCount(0);
 
-    // Window B: a second backend on the same instance restores the desktop and is refused the terminal.
+    // 1. Window B (a second backend on the same instance) takes the terminal: A is told, and its card is named.
     second = startSecondBackend();
     await expect.poll(secondBackendUp, { timeout: 120_000, message: 'the second backend never answered /health' }).toBe(true);
-    windowB = await openWindowB(browser);
-    const b = windowB.page;
-    await openInbox(b);
-    const bCard = heldCards(b).first();
-    await expect(bCard, 'window B was not told the terminal is held by window A').toBeVisible({ timeout: 60_000 });
+    b = await backendSocket(secondPort);
+    await takeOverFromB(b, terminal);
+    const card = heldCards(a).first();
+    await expect(card, 'window A was not told window B took its terminal').toBeVisible({ timeout: CLEARS_WITHIN });
     // Named as every terminal card is: never the bare kind it used to show.
-    await expect(bCard.locator('.t')).not.toHaveText(/^Session$/);
-    await expect(bCard.getByTestId('inbox-dismiss')).toBeVisible();
+    await expect(card.locator('.t')).not.toHaveText(/^\s*Session\s*$/);
+    await expect(card.getByTestId('inbox-dismiss')).toBeVisible();
+    await expect(card.getByTestId('inbox-act')).toHaveText('Take over here');
 
-    // 2. B takes it over from its Inbox: B's card goes, A is displaced and gets the card.
-    await bCard.getByTestId('inbox-act').filter({ hasText: 'Take over here' }).click();
-    await expect(heldCards(b)).toHaveCount(0, { timeout: CLEARS_WITHIN });
-    const aCard = heldCards(a).first();
-    await expect(aCard, 'window A was not told window B took its terminal').toBeVisible({ timeout: CLEARS_WITHIN });
-    await expect(aCard.locator('.t')).not.toHaveText(/^Session$/);
-
-    // 3. A takes it back from its Inbox: the card goes and the terminal takes keys here again.
-    await aCard.getByTestId('inbox-act').filter({ hasText: 'Take over here' }).click();
+    // 2. A takes it back from its Inbox: the card goes and the terminal takes keys here again.
+    await card.getByTestId('inbox-act').click();
     await expect(heldCards(a)).toHaveCount(0, { timeout: CLEARS_WITHIN });
     await typeLine(a, `Write-Output "${marker}-back"`);
     await expect.poll(() => readXtermContent(a), { timeout: 15_000 }).toContain(`${marker}-back`);
 
-    // 4. B takes it once more, then B closes. A's card goes with no reload, and A's pane is attached again.
-    const bCardAgain = heldCards(b).first();
-    await expect(bCardAgain).toBeVisible({ timeout: CLEARS_WITHIN });
-    await bCardAgain.getByTestId('inbox-act').filter({ hasText: 'Take over here' }).click();
+    // 3. B takes it once more, then B closes. A's card goes with no reload, and A's pane is attached again.
+    await takeOverFromB(b, terminal);
     await expect(heldCards(a).first()).toBeVisible({ timeout: CLEARS_WITHIN });
-    await windowB.context.close();
-    windowB = null;
+    b.close();
+    b = null;
     stopSecondBackend();
     await expect(heldCards(a), 'window A\'s card stood after the window holding the terminal closed')
       .toHaveCount(0, { timeout: CLEARS_WITHIN });
@@ -184,8 +221,8 @@ test('a "held in another window" card names its terminal, follows takeovers, and
     await expect.poll(() => readXtermContent(a), { timeout: 20_000, message: 'window A did not get its terminal back' })
       .toContain(`${marker}-after`);
   } finally {
-    await windowB?.context.close().catch(() => undefined);
+    b?.close();
     stopSecondBackend();
-    await contextA.close();
+    await context.close();
   }
 });

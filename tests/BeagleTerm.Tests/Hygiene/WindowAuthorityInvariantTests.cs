@@ -87,6 +87,8 @@ public class WindowAuthorityInvariantTests
             (Needs.Any, "project.summary: the user reading their own agents' prompts, on any device; it only reads, never acts"),
         [Ss + "ProcessRpcHandler.cs::internal IEnumerable<ServerClient> WindowClients() => _clients.Values.Where(c => c.IsWindow);"] =
             (Needs.Any, "who hears process.activity: every window, so a phone sees what needs the user"),
+        [Ss + "ProcessHolding.cs::viewer.IsWindow && HeldFor(liveHolderId, viewer) == Other ? liveHolderId : null;"] =
+            (Needs.Any, "who holds a terminal, by id: told to windows only (a takeover names it); a terminal's agent hears only you/other/none"),
         [Ss + "OwnershipGuard.cs::!string.IsNullOrEmpty(holder) && holder != caller.Id && !caller.IsWindow"] =
             (Needs.Any, "user-held means 'the caller is not the user'; a remote window still takes a held terminal " +
                         "only by naming the holder (RemoteUserKeys.HolderMustBeNamed)"),
