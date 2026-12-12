@@ -119,8 +119,8 @@ rule for its local host instead of `Your computer`.
 `card-identity.ts`, used by the phone and the desktop Inbox alike): when the cards in view span more
 than one host, and the card is not on the host the user is on (the computer the phone is linked to,
 the window's own). Then it is said once, as a compact chip with the alias, never beside a second name
-for the same machine. The phone's Terminals tab groups cards under host headings, so its cards carry
-no chip. The headline is always the terminal's name, never a host.
+for the same machine. The phone's Terminals tab, by state (its default), mixes hosts and
+follows the same rule; by project it groups cards under host headings, so there they carry no chip. The headline is always the terminal's name, never a host.
 
 A card shows ONE host. The desktop name is not a host: it is the tooltip of the card's place, and it
 is printed only when it says something the card does not (a desktop named after its host, its project
@@ -156,6 +156,24 @@ for its screen:
 `terminal-descriptor.test.ts` feeds the same record to both formatters and checks the headline,
 context and host agree; `inbox-items.test.ts` checks a described terminal's Inbox card carries all
 four (name + project, time on task, work ongoing, current activity).
+
+## The phone's Terminals tab, by state
+
+The tab opens in sections from the shared activity vocabulary (`mobile/terminal-sections.ts`): **Needs
+you** (`needs-input`), **Working** (`working` and `stalled`; a stalled card keeps its own pill),
+**Idle** (`ready`) and **Ended** (`disconnected`, collapsed by default). Each header is sticky with a
+count; empty sections are hidden; this device remembers which it collapsed and which view it chose.
+
+Inside a section the most recently active terminal comes first: its last output or turn end as the
+daemon says, falling back to when the page saw its state begin; the process id breaks ties. The order
+does not follow output: it re-sorts at once when a card changes section or comes or goes, otherwise at
+most every 5 s (`RESORT_INTERVAL_MS`), never while a finger is on the list, and the moves animate
+(not under reduced motion).
+
+Wording: "Working" means what the desktop Inbox means by it and keeps the word. The Inbox's "To review"
+also holds finished turns and notices, which here are Idle, so the section holding only what waits on
+the user is "Needs you". "History" is past items; "Ended" is terminals that stopped. By project stays
+one tap away and is where "New terminal here" lives.
 
 ## Decision 5: CLI and MCP
 
