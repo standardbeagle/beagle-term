@@ -1120,6 +1120,11 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
             ThrowIfReuseConflicts(connection, config);
             return connection;
         }
+        // A classified failure is the answer this caller would have got from a connect of its own, and it is the one
+        // that says what is wrong ("WSL isn't responding", "connection refused"); wrapped, it reached the user as
+        // "The request failed on the backend (IOException)".
+        if (failure is ConnectionFailedException classified)
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(classified);
         if (failure is not null)
             throw new IOException($"The connection to {key} is reconnecting; its latest attempt failed", failure);
         return null;

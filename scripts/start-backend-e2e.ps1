@@ -31,6 +31,15 @@ if ($FrontendPort -gt 0) {
 # run-e2e.ps1 restarts this backend before every batch, so every batch starts clean.
 $env:BEAGLE_E2E_RESET_UI_PREFS = '1'
 
+# A spec can stand in a fake wsl.exe (one that hangs, or fails with WSL's own error text) by writing its path into
+# this control file; the backend re-reads it on every wsl.exe call (WslCli.Executable). Absent — the normal case —
+# every call is the real wsl.exe, so no other spec and nothing on the box is affected. wsl-hung-independence.spec.ts
+# writes it and deletes it. It cannot be a fake on PATH: Windows resolves wsl.exe from System32 first.
+# A run killed mid-spec leaves the file behind; a backend start clears it, so a fake never outlives its batch.
+$fakeWslControl = Join-Path ([IO.Path]::GetTempPath()) "beagleterm-$Instance-fake-wsl.txt"
+Remove-Item -LiteralPath $fakeWslControl -Force -ErrorAction SilentlyContinue
+$env:BEAGLE_TEST_WSL_EXE = '@' + $fakeWslControl
+
 & (Join-Path $PSScriptRoot 'start-backend.ps1') -Port $Port -NoWatch:$NoWatch -NoBuild:$NoBuild `
     -SshTestState -IsolatedRuntime -Instance $Instance -ClaudeMock -AcpMock -CopilotMock -FakeTman
 exit $LASTEXITCODE

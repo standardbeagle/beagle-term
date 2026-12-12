@@ -152,16 +152,20 @@ function createSessionStore() {
    * WSL enumeration shells out on the host and is routinely slow on a cold distro, which is why
    * this leans on the deadline-on-silence budget rather than a fixed one.
    */
-  async function detectWslDistros(): Promise<string[]> {
+  async function detectWsl(): Promise<{ distros: string[]; message: string | null }> {
     const outcome = await tryRequest<ProfileWslResultPayload>('profile:detect-wsl', {}, {
       resultTypes: ['profile:wsl:result'],
       errorTypes: PROFILE_ERROR
     });
     if (!outcome.ok) {
       reportFailure('profile:detect-wsl', outcome.error);
-      return [];
+      return { distros: [], message: null };
     }
-    return outcome.value.distros;
+    return { distros: outcome.value.distros, message: outcome.value.wslMessage ?? null };
+  }
+
+  async function detectWslDistros(): Promise<string[]> {
+    return (await detectWsl()).distros;
   }
 
   async function detectDockerContainers(): Promise<string[]> {
@@ -306,6 +310,7 @@ function createSessionStore() {
     deleteProfile,
     importSshConfig,
     detectWslDistros,
+    detectWsl,
     detectDockerContainers,
     connectProfile,
     loadRecentConnections,

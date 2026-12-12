@@ -746,6 +746,45 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
         return null;
     }
 
+    /// <summary>
+    /// What an SSH connect's failure was, when its cause says so precisely: the socket's own error (refused, name not
+    /// found, network or host unreachable) or a host key this computer does not trust. Every one of these used to
+    /// read "the host could not be reached", which sends the user to check a VPN for a typo'd host name or a
+    /// stopped sshd. Null when the cause is not one of them.
+    /// </summary>
+    internal static ConnectionFailureReason? ClassifySshConnect(Exception ex)
+    {
+        for (var e = ex; e is not null; e = e.InnerException)
+        {
+            if (e is System.Net.Sockets.SocketException socket)
+            {
+                switch (socket.SocketErrorCode)
+                {
+                    case System.Net.Sockets.SocketError.ConnectionRefused:
+                        return ConnectionFailureReason.ConnectionRefused;
+                    case System.Net.Sockets.SocketError.HostNotFound:
+                    case System.Net.Sockets.SocketError.NoData:
+                    case System.Net.Sockets.SocketError.TryAgain:
+                        return ConnectionFailureReason.HostNotFound;
+                    case System.Net.Sockets.SocketError.NetworkUnreachable:
+                    case System.Net.Sockets.SocketError.HostUnreachable:
+                    case System.Net.Sockets.SocketError.NetworkDown:
+                    case System.Net.Sockets.SocketError.TimedOut:
+                        return ConnectionFailureReason.HostUnreachable;
+                }
+            }
+            var msg = e.Message;
+            if (msg.Contains("is not trusted", StringComparison.OrdinalIgnoreCase)
+                || msg.Contains("host key", StringComparison.OrdinalIgnoreCase)
+                   && (msg.Contains("changed", StringComparison.OrdinalIgnoreCase)
+                       || msg.Contains("mismatch", StringComparison.OrdinalIgnoreCase)
+                       || msg.Contains("revoked", StringComparison.OrdinalIgnoreCase))
+                || e.GetType().GetProperty("Reason")?.GetValue(e)?.ToString() == "UntrustedPeer")
+                return ConnectionFailureReason.HostKeyNotTrusted;
+        }
+        return null;
+    }
+
     internal static ConnectionFailureReason MapPhaseToReason(string phase, Exception ex)
     {
         // An unanswered credential prompt is an auth failure whichever stage raised it — the
@@ -760,6 +799,7 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
             return ConnectionFailureReason.AuthFailed;
         if (phase.StartsWith("ssh:connect", StringComparison.Ordinal))
         {
+            if (ClassifySshConnect(ex) is { } specific) return specific;
             var msg = ex.Message.ToLowerInvariant();
             if (msg.Contains("auth") || msg.Contains("permission denied"))
                 return ConnectionFailureReason.AuthFailed;

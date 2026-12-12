@@ -202,7 +202,11 @@ internal sealed class SmConnectHandler : IMessageHandler
                 // while connection:stateChanged carried the precise cause for the same failure.
                 scope.Error(ex is OperationCanceledException
                     ? $"Connection to {transportConfig.HostLabel} was cancelled or timed out while connecting"
-                    : $"Session bridge not available: {ErrorSanitizer.ForClient(ex)}");
+                    // A composed sentence (a classified connection failure, the local server's start failure)
+                    // already says which component failed and what to do; a prefix only buries it.
+                    : ex is ConnectionFailedException or LocalServerUnavailableException
+                        ? ErrorSanitizer.ForClient(ex)
+                        : $"Session bridge not available: {ErrorSanitizer.ForClient(ex)}");
                 return null;
             }
         }

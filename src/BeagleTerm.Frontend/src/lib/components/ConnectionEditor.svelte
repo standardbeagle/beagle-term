@@ -23,6 +23,8 @@
   let deleteConfirmId = $state<string | null>(null);
   let testResult = $state<{ ok: boolean; message: string } | null>(null);
   let wslDistros = $state<string[]>([]);
+  /** Why detection found nothing usable ("WSL isn't responding — …"); null when WSL answered. */
+  let wslMessage = $state<string | null>(null);
   let detectingWsl = $state(false);
   /** A save or delete is out; the form stays as typed until it is answered. */
   let saving = $state(false);
@@ -363,7 +365,9 @@
   async function handleDetectWsl() {
     detectingWsl = true;
     try {
-      wslDistros = await sessionStore.detectWslDistros();
+      const found = await sessionStore.detectWsl();
+      wslDistros = found.distros;
+      wslMessage = found.message;
     } finally {
       detectingWsl = false;
     }
@@ -668,6 +672,9 @@
 
           {#if formKind === 'wsl'}
             <label class="form-label" for="ce-distro">Distro</label>
+            {#if wslMessage}
+              <div class="form-hint form-hint--warn" data-testid="wsl-detect-message">{wslMessage}</div>
+            {/if}
             {#if wslDistros.length > 0}
               <select id="ce-distro" class="form-input" bind:value={formDistro} onchange={markDirty}>
                 <option value="">Select distro...</option>
@@ -777,6 +784,12 @@
 </div>
 
 <style>
+  .form-hint--warn {
+    font-size: 0.85em;
+    color: var(--warning, #d97706);
+    margin: 2px 0 4px;
+  }
+
   .overlay {
     position: fixed;
     inset: 0;

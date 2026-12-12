@@ -146,7 +146,14 @@ public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposab
 
             var bridge = await CreateBridgeAsync(ct);
             if (bridge is null)
+            {
+                // Null is "no daemon and none could be spawned": the binary is not next to the app, which is the
+                // one case CreateBridge reports by returning nothing (attach-only waits are told apart above it).
+                if (!AttachOnly && LocalSessionBridge.FindServerBinary() is null)
+                    Volatile.Write(ref _lastStartFailure, LocalServerUnavailableException.BinaryMissing());
                 return false;
+            }
+            Volatile.Write(ref _lastStartFailure, null);
 
             bridge.Disconnected += OnBridgeDisconnected;
             // CAS, not assignment: a reconnect loop may be publishing concurrently. Whoever loses
@@ -178,7 +185,8 @@ public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposab
         }
         catch (Exception ex)
         {
-            DiagnosticLog.Log($"[LocalSessionBridgeManager] Initialization failed: {ex.Message}");
+            DiagnosticLog.Log($"[LocalSessionBridgeManager] Initialization failed: {ex}");
+            Volatile.Write(ref _lastStartFailure, LocalServerUnavailableException.From(ex));
             return false;
         }
         finally
@@ -233,9 +241,12 @@ public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposab
             throw new LocalDaemonHeldElsewhereException(refusal.Holder, refusal.Verdict);
         if (AttachOnly)
             throw new LocalDaemonNotRunningException();
-        throw new InvalidOperationException(
-            "Local SessionServer bridge is not available (failed to start the local session server)");
+        // Which part failed and what to do, never the bare "not available" this used to say.
+        throw Volatile.Read(ref _lastStartFailure) ?? LocalServerUnavailableException.From(null);
     }
+
+    /// <summary>Why the last attempt to start or reach the local session server failed, for the user.</summary>
+    private LocalServerUnavailableException? _lastStartFailure;
 
     public bool CanReportConnectedBridge => true;
 

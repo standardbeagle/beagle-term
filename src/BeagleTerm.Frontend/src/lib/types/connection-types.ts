@@ -68,6 +68,10 @@ export interface ProfileConnectingPayload {
 
 export interface ProfileWslResultPayload {
   distros: string[];
+  /** WslHealth's state on the wire: `available`, `not-responding`, `not-installed`, `service-error`, … */
+  wslState?: string;
+  /** Why WSL cannot be used, and what to do; absent when it can. */
+  wslMessage?: string | null;
 }
 
 export interface ProfileDockerResultPayload {
