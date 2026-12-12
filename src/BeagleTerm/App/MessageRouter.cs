@@ -25,6 +25,7 @@ public sealed class MessageRouter : IDisposable
     private readonly MessageDispatcher _dispatcher;
     private readonly ServiceContainer _services;
     private UpdateHandler? _updateHandler;
+    private Telemetry.TelemetryMessageHandler? _telemetryHandler;
     private readonly PtyEventCoordinator _ptyCoordinator;
     private readonly EventBridge _eventBridge;
     private readonly ControlSocketHandler? _controlSocketHandler;
@@ -432,6 +433,13 @@ public sealed class MessageRouter : IDisposable
 
             new ReportMessageHandler(_dispatcher.Sender),
 
+            // Usage statistics and feedback: the window's router only (MessageRouterOptions.Telemetry). The
+            // service is created on the page's first telemetry message, never by building a router.
+            _telemetryHandler = _options.Telemetry && !_options.RemoteWindow
+                ? new Telemetry.TelemetryMessageHandler(_dispatcher.Sender, () => Telemetry.AppTelemetry.Service,
+                    _services.SessionStore, LocalDaemonTelemetryAsync)
+                : null,
+
             _portForwardHandler = new PortForwardMessageHandler(
                 _dispatcher.Sender, _sessionTransportRegistry, WorkspaceConnectionManager.Default,
                 new SessionStoreForwardPolicyStore(_services.SessionStore)),
@@ -563,6 +571,24 @@ public sealed class MessageRouter : IDisposable
     internal SessionContextManager SessionContextManager => _services.SessionContextManager;
     internal ServiceContainer Services => _services;
 
+    /// <summary>
+    /// The local daemon's usage counts (<c>telemetry.drain</c>, which resets them there), or null: no daemon
+    /// yet, an older daemon without the method, or no answer in time. Never throws.
+    /// </summary>
+    private async Task<BeagleTerm.Telemetry.TallySnapshot?> LocalDaemonTelemetryAsync(CancellationToken ct)
+    {
+        if (_disposed || _services.LocalBridgeManager.CurrentBridge is not { } bridge) return null;
+        try
+        {
+            var response = await bridge.SendRequestAsync("telemetry.drain", WindowDeclaration.Local.Params(), ct).ConfigureAwait(false);
+            return response.IsError || response.Result is not { } r ? null : BeagleTerm.Telemetry.TelemetryPayload.TallyFromWire(r);
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or IOException or InvalidOperationException or JsonException)
+        {
+            return null;
+        }
+    }
+
     public void Dispose()
     {
         if (_disposed) return;
@@ -576,6 +602,7 @@ public sealed class MessageRouter : IDisposable
         _browserHub?.Dispose();
         _eventBridge?.Dispose();
         _updateHandler?.Dispose();
+        _telemetryHandler?.Dispose();
         _dispatcher?.Dispose();
         _ptyCoordinator?.Dispose();
         // Detach bridge notification subscriptions — the bridge survives this MessageRouter

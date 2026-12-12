@@ -48,6 +48,13 @@ describe('window commands', () => {
     expect(applyWindowCommand({ cmd: 'report' }, d)).toBeUndefined();
     expect(d.openReport).toHaveBeenCalled();
   });
+  it('opens Send feedback with the CLI text, bounded', () => {
+    const openFeedback = vi.fn();
+    const d = deps({ openFeedback });
+    expect(applyWindowCommand({ cmd: 'feedback', text: 'x'.repeat(5000) }, d)).toBeUndefined();
+    expect(openFeedback).toHaveBeenCalledWith('x'.repeat(4000));
+    expect(applyWindowCommand({ cmd: 'feedback' }, deps())).toMatch(/needs a window/);
+  });
   it('closes the split with off', () => {
     const d = deps();
     expect(applyWindowCommand({ cmd: 'split', off: true }, d)).toBeUndefined();

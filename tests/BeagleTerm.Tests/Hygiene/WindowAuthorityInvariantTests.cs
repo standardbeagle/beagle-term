@@ -138,6 +138,12 @@ public class WindowAuthorityInvariantTests
             (Needs.Local, "a secret typed into a console prompt from a remote window needs the web host's WebAuthn word (approvedBy)"),
         [Ss + "SmRpcHandler.Prompts.cs::&& (client.IsWindow || (_registry.TryGet(open.SessionId, out var sm) && sm.IsOwnedBy(client.Id))))"] =
             (Needs.Any, "sm.promptGet: what a prompt asks (never an answer, never a masked default), for any window to draw"),
+        // ---- usage statistics (docs/privacy/telemetry.md) --------------------------------------------
+        [Ss + "TelemetryRpcHandler.cs::if (client.IsWindow && client.WindowOrigin == WindowOrigin.Remote && client.MarkTelemetryCounted())"] =
+            (Needs.Any, "a count only: a remote window (the phone client) attached; it reads and grants nothing"),
+        [Ss + "TelemetryRpcHandler.cs::if (!client.TryDeclareWindow(request) || !client.IsLocalWindow)"] =
+            (Needs.Local, "telemetry.drain: only the desktop window's backend, the one process that sends, reads and empties the " +
+                          "daemon's counts; a terminal's agent or a phone cannot"),
         // ---- definitions ------------------------------------------------------------------------
         [Ss + "SessionServer.cs::public bool IsWindow => Volatile.Read(ref _window) == 1 && Volatile.Read(ref _processCaller) == 0;"] = (Needs.Definition, ""),
         [Ss + "SessionServer.cs::public bool IsLocalWindow => IsWindow && Volatile.Read(ref _remoteWindow) == 0;"] = (Needs.Definition, ""),

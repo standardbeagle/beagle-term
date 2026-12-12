@@ -72,6 +72,7 @@ import type { Execution } from '$lib/types';
   import type { ExecutionTarget, PtyRouteHandler } from '$lib/stores/execution-actions.svelte';
   import { queueStopControl, stopControlLabel } from '$lib/utils/execution-stop';
   import { reportDialog } from '$lib/stores/report-dialog.svelte';
+  import { feedbackDialog } from '$lib/stores/feedback-dialog.svelte';
   import LiveShelf from './LiveShelf.svelte';
   import SurfaceStrip from './surfaces/SurfaceStrip.svelte';
   import { liveShelfVisibility, observeVisibility } from '$lib/stores/live-shelf.svelte';
@@ -430,6 +431,11 @@ import type { Execution } from '$lib/types';
 
       case '/report': {
         reportDialog.show();
+        return true;
+      }
+
+      case '/feedback': {
+        feedbackDialog.show(trimmed.slice(cmd.length).trim());
         return true;
       }
 

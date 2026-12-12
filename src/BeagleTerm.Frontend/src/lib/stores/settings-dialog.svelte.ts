@@ -1,3 +1,5 @@
+import { telemetryStore } from './telemetry.svelte';
+
 /**
  * Whether the Settings screen is open, and what it should show when it opens. One flag in one
  * place (like `reportDialog`), so the status-bar ⚙, a slash command or a widget's own ⚙ can open
@@ -26,6 +28,7 @@ export const settingsDialog = {
   get request() { return request; },
 
   open(req: SettingsOpenRequest = {}) {
+    telemetryStore.note('panel.settings');
     query = req.query;
     category = req.category ?? (req.query !== undefined ? 'commands' : undefined);
     request += 1;

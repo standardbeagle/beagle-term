@@ -111,6 +111,14 @@ public static class BeagleTermPaths
     public static string ChecksPath => Path.Combine(DataDirectory, "checks.json");
 
     /// <summary>
+    /// Usage statistics (docs/privacy/telemetry.md): the consent answer, the random install id, the
+    /// bounded queue of finished days and the local log of everything sent. Written only by the GUI
+    /// backend of the desktop window, the one process that sends. Per instance, so a dev or E2E
+    /// instance never reads or changes the installed app's answer.
+    /// </summary>
+    public static string TelemetryDirectory => Path.Combine(DataDirectory, "telemetry");
+
+    /// <summary>
     /// The fleet's machine inventory (docs/features/fleet-allocation.md): <c>~/.config/fleet/machines.kdl</c>,
     /// owned and deployed by dev-setup and shared with fleet-run, so it is NOT per instance and NOT under
     /// BeagleTerm's own config root. <c>FLEET_MACHINES_FILE</c> overrides it (tests), as it does for fleet-run.

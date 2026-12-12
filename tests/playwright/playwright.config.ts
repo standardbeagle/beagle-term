@@ -78,6 +78,9 @@ const isolatedRuntimeEnvironment = {
   // The vault's E2E test unlock (start-backend.ps1, SecretKeyProtectors.ForInstance): honoured only on
   // the `e2e` instance; a CI daemon under another instance name ignores it and uses the OS.
   BEAGLE_E2E_VAULT_PASSPHRASE: 'beagle-e2e-test-vault-not-a-secret',
+  // telemetry-consent.spec.ts may reset the usage-statistics answer (dry-run, never the network); the
+  // backend refuses it on the default instance (start-backend-e2e.ps1 sets the same).
+  BEAGLE_E2E_TELEMETRY_HOOK: '1',
 };
 
 // The fake tman backend-e2e runs with (start-backend.ps1 -FakeTman): the daemon asks it about
