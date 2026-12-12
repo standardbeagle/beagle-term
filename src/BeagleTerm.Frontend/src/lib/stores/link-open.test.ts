@@ -97,6 +97,20 @@ describe('linkMenu', () => {
     expect(linkMenu.current).toMatchObject({ kind: 'picker', urls: ['https://a.example', 'https://b.example'] });
   });
 
+  it('opens a file path’s menu with what its terminal can do, and lists paths beside addresses', () => {
+    const perform = vi.fn();
+    const context = { surface: { surface: 'desktop' as const, canType: true, hasOverlays: true }, perform };
+    linkMenu.showPath({ kind: 'path', path: 'src/a.ts', line: 3 }, context, { x: 5, y: 6 });
+    expect(linkMenu.current).toMatchObject({ kind: 'path', link: { path: 'src/a.ts', line: 3 }, x: 5, y: 6 });
+
+    const links = [{ kind: 'path' as const, path: 'src/a.ts' }, { kind: 'url' as const, url: 'https://a.example' }];
+    linkMenu.pick(links, {}, { x: 1, y: 2 }, null, context);
+    expect(linkMenu.current).toMatchObject({ kind: 'picker', links, urls: ['https://a.example'] });
+    // Without a terminal to act on them, paths are not offered at all.
+    linkMenu.pick(links, {}, { x: 1, y: 2 });
+    expect(linkMenu.current).toMatchObject({ kind: 'link', url: 'https://a.example' });
+  });
+
   it('gives focus back to where it was when it closes', () => {
     const button = mount('<button>here</button>').querySelector('button')!;
     button.focus();

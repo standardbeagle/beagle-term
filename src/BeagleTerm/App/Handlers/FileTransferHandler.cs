@@ -29,7 +29,7 @@ namespace BeagleTerm.App.Handlers;
 /// device. Refusals pass on the daemon's allowlisted words and its <c>code</c>.
 /// </para>
 /// </summary>
-internal sealed class FileTransferHandler : IMessageHandler
+internal sealed partial class FileTransferHandler : IMessageHandler
 {
     private const int MaxIdChars = 128;
     private const int MaxNameChars = 512;
@@ -42,15 +42,19 @@ internal sealed class FileTransferHandler : IMessageHandler
     private readonly MessageSender _sender;
     private readonly BridgeRequestPipeline _pipeline;
     private readonly Func<string?> _defaultSessionManagerId;
+    private readonly Func<string> _saveDirectory;
 
-    public FileTransferHandler(MessageSender sender, SessionManagerBridgeResolver routes, Func<string?> defaultSessionManagerId)
-        : this(sender, new BridgeRequestPipeline(routes, (_, _) => { }, nameof(FileTransferHandler)), defaultSessionManagerId) { }
+    public FileTransferHandler(MessageSender sender, SessionManagerBridgeResolver routes, Func<string?> defaultSessionManagerId,
+        Func<string>? saveDirectory = null)
+        : this(sender, new BridgeRequestPipeline(routes, (_, _) => { }, nameof(FileTransferHandler)), defaultSessionManagerId, saveDirectory) { }
 
-    internal FileTransferHandler(MessageSender sender, BridgeRequestPipeline pipeline, Func<string?> defaultSessionManagerId)
+    internal FileTransferHandler(MessageSender sender, BridgeRequestPipeline pipeline, Func<string?> defaultSessionManagerId,
+        Func<string>? saveDirectory = null)
     {
         _sender = sender;
         _pipeline = pipeline;
         _defaultSessionManagerId = defaultSessionManagerId;
+        _saveDirectory = saveDirectory ?? DefaultSaveDirectory;
     }
 
     public void Register(Action<string, Func<JsonElement, Task>> register)
@@ -60,6 +64,7 @@ internal sealed class FileTransferHandler : IMessageHandler
         register("files:uploadEnd", HandleEndAsync);
         register("files:uploadAbort", HandleAbortAsync);
         register("files:download", HandleDownloadAsync);
+        register("files:saveLocal", HandleSaveLocalAsync);
     }
 
     private (string? SessionManagerId, ReplyScope Scope) Begin(string method, JsonElement payload)

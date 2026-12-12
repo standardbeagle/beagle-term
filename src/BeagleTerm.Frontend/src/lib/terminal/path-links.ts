@@ -71,7 +71,8 @@ export function pathsOnRow(buffer: BufferLike, y: number): ScreenPath[] {
 /** Registers the provider; a click (with its modifiers) goes to `onActivate`. Returns the disposer. */
 export function registerPathLinks(
   terminal: Terminal,
-  onActivate: (path: PathMatch, event: MouseEvent) => void
+  onActivate: (path: PathMatch, event: MouseEvent) => void,
+  onHover?: (path: PathMatch | null) => void
 ): () => void {
   const provider: ILinkProvider = {
     provideLinks(bufferLineNumber, callback) {
@@ -84,7 +85,14 @@ export function registerPathLinks(
         activate: (event) => {
           const { range: _range, ...match } = p;
           onActivate(match, event);
-        }
+        },
+        // The path under the pointer, for a right click on it (xterm reports hover, not context menus).
+        ...(onHover
+          ? {
+              hover: () => { const { range: _range, ...match } = p; onHover(match); },
+              leave: () => onHover(null)
+            }
+          : {})
       }));
       callback(links);
     }

@@ -4,6 +4,8 @@
   import { centerFocus } from '$lib/stores/center-focus.svelte';
   import { send, on } from '$lib/stores/messages';
   import { tryRequest } from '$lib/stores/rpc';
+  import { saveToComputer } from '$lib/utils/save-local';
+  import { notificationStore } from '$lib/stores/notifications.svelte';
   import { transferStore } from '$lib/stores/transfer.svelte';
   import { isTransferEligible } from '$lib/utils/source';
   import {
@@ -307,6 +309,12 @@
   }
 
   const canDownload = $derived(isTransferEligible(sessionId ?? undefined));
+  // Any file the viewer shows can be saved to this computer (files:saveLocal: the app reads it from its host, capped,
+  // and writes it into Downloads). The same act as a terminal link's "Save to this computer".
+  async function saveLocal() {
+    const where = await saveToComputer({ path: resolvedPath }, sessionId);
+    if (where) notificationStore.showToast('Saved to this computer', where, 'success');
+  }
   function download() {
     if (!sessionId) return;
     void transferStore.run('transfer:download', { path: resolvedPath, sessionManagerId: sessionId });
@@ -363,6 +371,7 @@
           {cache}
           onCacheChange={saveCache}
           onClose={handleClose}
+          onSave={saveLocal}
           {ownsKey}
         />
       {:catch loadError}
@@ -384,6 +393,7 @@
           {cache}
           onCacheChange={saveCache}
           onClose={handleClose}
+          onSave={saveLocal}
           {onOpenUrl}
           {onOpenFile}
         />
@@ -400,6 +410,7 @@
         {cache}
         onCacheChange={saveCache}
         onClose={handleClose}
+          onSave={saveLocal}
         onEdit={editHandler}
         altView={resolvedViewer === 'html'
           ? { label: 'Rendered', title: 'Show the rendered page', onSelect: () => (asText = false) }
@@ -408,7 +419,7 @@
             : undefined}
       />
     {:else if resolvedViewer && isMediaViewer(resolvedViewer)}
-      <MediaViewer kind={resolvedViewer} filePath={resolvedPath} url={iframeUrl} sizeBytes={fileSize} onClose={handleClose} />
+      <MediaViewer kind={resolvedViewer} filePath={resolvedPath} url={iframeUrl} sizeBytes={fileSize} onClose={handleClose} onSave={saveLocal} />
     {:else if resolvedViewer && isFramedViewer(resolvedViewer)}
       <div class="iframe-viewer">
         <div class="viewer-header">
@@ -417,6 +428,7 @@
             {#if resolvedViewer === 'html'}
               <button type="button" class="close-btn" title="Show the page's source" onclick={() => (asText = true)}>Source</button>
             {/if}
+            <button type="button" class="close-btn" data-testid="viewer-save" title="Save a copy of this file to this computer's Downloads folder" onclick={saveLocal}>Save to computer</button>
             <button type="button" class="close-btn" onclick={handleClose} title="Close (Esc)">Close</button>
           </span>
         </div>
@@ -443,8 +455,9 @@
           </dl>
           <div class="binary-actions">
             <button type="button" class="close-btn" onclick={openExternally} disabled={externalPending}>Open in default app</button>
+            <button type="button" class="close-btn" data-testid="viewer-save" title="Save a copy of this file to this computer's Downloads folder" onclick={saveLocal}>Save to computer</button>
             {#if canDownload}
-              <button type="button" class="close-btn" onclick={download}>Download</button>
+              <button type="button" class="close-btn" title="Copy into Downloads/beagle-transfers with progress" onclick={download}>Download</button>
             {/if}
             <button type="button" class="close-btn" onclick={() => (asText = true)}>Show as text</button>
             {#if editHandler}

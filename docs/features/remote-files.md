@@ -40,6 +40,33 @@ is no size limit. If a download fails or you cancel it, the partly written file 
 From a directory listing on a remote session, each file row has a **Download** action.
 Downloading a whole directory is not available yet; `/sync down` says so.
 
+## Save to this computer
+
+The file viewer and the editor each have a **Save to computer** button. It saves a copy of the file
+in the `Downloads` folder under your user profile on the machine running BeagleTerm, under the
+file's own name (`name (2).ext` if that name is taken), and a notice says where. Files up to 50 MB
+can be saved this way.
+
+In the editor, if you have unsaved changes, the button asks which one to save: **Your edits** (the
+text as it is on screen) or **The file on disk** (without your edits). Neither choice changes the
+file on the host.
+
+## Links in a terminal
+
+Right-click a web address, an OSC 8 link, or a file path a program printed (with or without
+`:line`) to see what you can do with it.
+
+- **Web address:** open it in the BeagleTerm browser or in the system browser, or copy it.
+- **File path:** open it in the viewer or the editor, save it to this computer, copy it, insert it at
+  the prompt, or show it in the file tree.
+
+With the keyboard, press **Shift+F10**, the **Menu** key, or **Ctrl+Shift+L** in a terminal. A list
+of the links on screen appears; choose one to get its menu. On a touch screen with no mouse, each
+terminal has a **⋯** button that opens the same list.
+
+The phone app offers the same menu: tap **Links** above a terminal, or press and hold a link. On a
+phone, a file path offers **Download to this phone** instead of the viewer and the editor.
+
 ## Upload files and folders
 
 ```text

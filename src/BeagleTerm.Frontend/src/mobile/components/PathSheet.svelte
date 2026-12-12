@@ -1,16 +1,23 @@
 <script lang="ts">
   /**
-   * A file path tapped on a terminal's screen (`WatchScreen.svelte`): the path as the terminal printed it, with its
-   * line, and what the phone can do with it. The desktop opens a path in its viewer on the terminal's host; the
-   * phone has no viewer of a host's files, so it offers the path itself — copied, or put into the compose box for
-   * the agent — and Download, which hands it to the Files sheet (`FilesSheet.svelte`): the host resolves the path as
-   * the terminal printed it, the same rule as a desktop click, and the Files sheet says what the `files` scope allows.
+   * A link on a terminal's screen (`WatchScreen.svelte`) — a file path tapped, an address pressed and held, or one
+   * chosen from the screen's Links list — and what the phone can do with it. What is offered comes from the model the
+   * desktop's link menu shares (`link-actions.ts`), so the two never disagree on what a link offers; this sheet only
+   * performs it. The phone has no viewer of a host's files, so a path offers itself — copied, put into the compose
+   * box for the agent — and Download, which hands it to the Files sheet (`FilesSheet.svelte`): the host resolves the
+   * path as the terminal printed it, the same rule as a desktop click, and the Files sheet says what the `files`
+   * scope allows. An address opens in the phone's browser, or is copied.
+   *
+   * With `links` (the Links button), the sheet first lists the screen's links; choosing one shows its actions.
    */
   import BottomSheet from './BottomSheet.svelte';
-  import { pathLabel, type ScreenLink } from '../screen-layout';
+  import { linkActions, linkText, type LinkActionId, type MenuLink } from '$lib/utils/link-actions';
 
   interface Props {
-    link: Extract<ScreenLink, { kind: 'path' }>;
+    /** The link to act on; absent while choosing from `links`. */
+    link?: MenuLink | null;
+    /** The screen's links, to choose one from first. */
+    links?: MenuLink[];
     /** Put the path into the compose box; absent when this phone cannot type into the terminal. */
     oninsert?: (text: string) => void;
     /** Save the file to this phone (the path without its line); absent where the view offers no Files sheet. */
@@ -18,36 +25,77 @@
     onclose: () => void;
   }
 
-  let { link, oninsert, ondownload, onclose }: Props = $props();
+  let { link = null, links = [], oninsert, ondownload, onclose }: Props = $props();
 
-  const label = $derived(pathLabel(link));
+  let picked = $state<MenuLink | null>(null);
+  const shown = $derived(picked ?? link);
+  const label = $derived(shown ? linkText(shown) : '');
+  const actions = $derived(shown
+    ? linkActions(shown, { surface: 'phone', canType: !!oninsert, canSave: !!ondownload })
+        .filter((a) => a.id !== 'save-local' || !!ondownload)
+    : []);
   let copied = $state<'yes' | 'no' | null>(null);
 
-  async function copy() {
+  /** The test ids the path sheet always had, so a path's buttons keep their names. */
+  const TEST_IDS: Partial<Record<LinkActionId, string>> = {
+    'copy-path': 'path-sheet-copy',
+    'save-local': 'path-sheet-download',
+    'insert-path': 'path-sheet-insert',
+    open: 'link-sheet-open',
+    'copy-link': 'link-sheet-copy'
+  };
+
+  async function copy(text: string) {
     try {
-      await navigator.clipboard.writeText(label);
+      await navigator.clipboard.writeText(text);
       copied = 'yes';
     } catch {
       copied = 'no';
     }
   }
+
+  function perform(id: LinkActionId) {
+    const l = shown;
+    if (!l) return;
+    if (l.kind === 'url') {
+      if (id === 'open') { window.open(l.url, '_blank', 'noopener,noreferrer'); onclose(); }
+      else if (id === 'copy-link') void copy(l.url);
+      return;
+    }
+    if (id === 'copy-path') void copy(label);
+    else if (id === 'save-local') ondownload?.(l.path);
+    else if (id === 'insert-path') { oninsert?.(label); onclose(); }
+  }
 </script>
 
-<BottomSheet title="File path" {onclose} testid="path-sheet" compact>
-  <p class="path" data-testid="path-sheet-path">{label}</p>
-  <div class="actions">
-    <button type="button" class="action" onclick={() => void copy()} data-testid="path-sheet-copy">Copy path</button>
-    {#if ondownload}
-      <button type="button" class="action" onclick={() => ondownload?.(link.path)} data-testid="path-sheet-download">Download</button>
+<BottomSheet title={shown ? (shown.kind === 'url' ? 'Link' : 'File path') : 'Links on this screen'} {onclose}
+  testid={shown?.kind === 'url' ? 'link-sheet' : shown ? 'path-sheet' : 'links-sheet'} compact>
+  {#if shown}
+    <p class="path" data-testid="path-sheet-path">{label}</p>
+    <div class="actions">
+      {#each actions as a (a.id)}
+        <button type="button" class="action" onclick={() => perform(a.id)} data-testid={TEST_IDS[a.id] ?? `link-sheet-${a.id}`}>
+          {a.label}
+        </button>
+      {/each}
+    </div>
+    {#if copied}
+      <p class="note" role="status" data-testid="path-sheet-status">
+        {copied === 'yes' ? 'Copied.' : `This browser would not copy it. Press and hold the ${shown.kind === 'url' ? 'address' : 'path'} to select it.`}
+      </p>
     {/if}
-    {#if oninsert}
-      <button type="button" class="action" onclick={() => { oninsert?.(label); onclose(); }} data-testid="path-sheet-insert">Add to message</button>
-    {/if}
-  </div>
-  {#if copied}
-    <p class="note" role="status" data-testid="path-sheet-status">
-      {copied === 'yes' ? 'Copied.' : 'This browser would not copy it. Press and hold the path to select it.'}
-    </p>
+  {:else if links.length === 0}
+    <p class="note" data-testid="links-sheet-empty">This screen shows no web addresses or file paths right now.</p>
+  {:else}
+    <ul class="pick">
+      {#each links as l (l.kind + linkText(l))}
+        <li>
+          <button type="button" class="pick-item" data-testid="links-sheet-item" onclick={() => (picked = l)}>
+            <span class="kind">{l.kind === 'url' ? 'Link' : 'File'}</span><span class="text">{linkText(l)}</span>
+          </button>
+        </li>
+      {/each}
+    </ul>
   {/if}
 </BottomSheet>
 
@@ -74,6 +122,41 @@
     background: var(--surface-raised);
     color: var(--text-primary);
     font: inherit;
+  }
+
+  .pick {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .pick-item {
+    width: 100%;
+    min-height: 44px;
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    padding: 0 12px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--surface-raised);
+    color: var(--text-primary);
+    font: inherit;
+    text-align: left;
+  }
+
+  .pick-item .kind {
+    font-size: 12px;
+    color: var(--text-muted);
+    flex: none;
+  }
+
+  .pick-item .text {
+    font-family: var(--font-mono, ui-monospace, 'SF Mono', Menlo, Consolas, monospace);
+    overflow-wrap: anywhere;
   }
 
   .note {

@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import { fileTreeStore, type FileTreeEntry } from '$lib/stores/filetree.svelte';
+  import { fileTreeReveal, isAncestorOrSelf, revealKey } from '$lib/stores/file-tree-reveal.svelte';
   import Self from './FileTreeNode.svelte';
 
   interface Props {
@@ -77,6 +78,26 @@
     void listThenWatch();
   }
 
+  // "Reveal in file tree": a directory on the way to the file opens; the file's own row is marked, scrolled to and
+  // focused, which settles the request.
+  let rowEl: HTMLButtonElement | undefined = $state();
+  let revealed = $state(false);
+  $effect(() => {
+    const request = fileTreeReveal.current;
+    if (!request || request.sessionManagerId !== sessionManagerId) return;
+    if (revealKey(entry.path) === request.path) {
+      revealed = true;
+      fileTreeReveal.settle(request);
+      void tick().then(() => {
+        rowEl?.scrollIntoView?.({ block: 'nearest' });
+        rowEl?.focus({ preventScroll: true });
+      });
+      setTimeout(() => { revealed = false; }, 2500);
+      return;
+    }
+    if (isDir && !expanded && isAncestorOrSelf(entry.path, request.path)) void toggle();
+  });
+
   onMount(() => {
     return () => {
       destroyed = true;
@@ -93,7 +114,8 @@
 </script>
 
 <div class="node" style="padding-left: {level * 14}px">
-  <button class="row" class:dir={isDir} onclick={toggle} disabled={!isDir} type="button">
+  <button class="row" class:dir={isDir} class:revealed onclick={toggle} disabled={!isDir && !revealed} type="button"
+    bind:this={rowEl} data-path={entry.path} data-testid="filetree-row">
     {#if isDir}
       <span class="twisty" class:open={expanded}>▶</span>
     {:else}
@@ -125,6 +147,10 @@
 {/if}
 
 <style>
+  .row.revealed {
+    background: var(--surface-selected);
+    outline: 1px solid var(--accent);
+  }
   .node {
     user-select: none;
   }
