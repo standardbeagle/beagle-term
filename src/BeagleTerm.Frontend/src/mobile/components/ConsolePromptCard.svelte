@@ -25,6 +25,7 @@
   let values = $state<Record<string, string>>({});
   let picked = $state<number[]>([]);
   let canType = $state<boolean | null>(null);
+  let loaded = $state(false);
 
   const status = $derived(store.rowStatus(`post:${post.id}`));
   const busy = $derived(status?.busy === true);
@@ -50,6 +51,7 @@
       picked = r.prompt.defaultChoices?.slice() ?? [];
     }
     prompt = r.prompt;
+    loaded = true;
   }
 
   async function submit(): Promise<void> {
@@ -85,7 +87,8 @@
   {#if status?.settled}
     <p class="settled" data-testid="mobile-console-prompt-settled">{status.settled}</p>
   {:else if !prompt}
-    <p class="note">{loadError ?? (ended ? endedWords(ended) : 'Loading…')}</p>
+    <!-- Not open and no ending on record: the daemon that asked it is gone (its command with it). -->
+    <p class="note">{loadError ?? (ended ? endedWords(ended) : loaded ? 'This prompt is no longer waiting for an answer.' : 'Loading…')}</p>
   {:else}
     {#if prompt.caption}<p class="caption">{prompt.caption}</p>{/if}
     {#if prompt.message}<p class="message">{prompt.message}</p>{/if}

@@ -82,12 +82,24 @@ internal sealed class HostNotices
 
     /// <summary>
     /// At start: a plan lives only in its daemon's memory, so a shutdown notice a previous daemon left in the queue is
-    /// about a plan that is over.
+    /// about a plan that is over. So is every console prompt it posted: a prompt is its command's, and the command died
+    /// with that daemon — left in the queue, a phone would draw a prompt nobody can read back or answer.
     /// </summary>
     public void ClearStale()
     {
+        WithdrawStalePrompts();
         lock (_lock) if (_plan is not null) return;
         Withdraw(ShutdownKey);
+    }
+
+    private void WithdrawStalePrompts()
+    {
+        try
+        {
+            var ids = _store.List(Post.HostProjectKey, filter: p => p.InQueue && PromptIdOf(p) is not null).Select(p => p.Id).ToList();
+            if (ids.Count > 0) _store.Dismiss(ids, null, reason: "withdrawn");
+        }
+        catch (Exception ex) { ServerLog.Log($"stale prompt notices were not withdrawn: {ex.GetType().Name}"); }
     }
 
     /// <summary>

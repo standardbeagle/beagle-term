@@ -93,6 +93,18 @@ public sealed class HostNoticesTests
     }
 
     [Fact]
+    public void APromptNoticeAnEarlierDaemonLeft_IsTakenBackAtStart()
+    {
+        var store = new PostStore(null, _time);
+        new HostNotices(store, _time, "box").PromptWaiting(new string('a', 32), "name");
+        Assert.Single(Open(store));
+
+        new HostNotices(store, _time, "box").ClearStale();
+
+        Assert.Empty(Open(store));
+    }
+
+    [Fact]
     public void ALiveUpgradeThatCutSomethingOff_IsAnOutcomeNamingWhat_OnePerHost()
     {
         var store = new PostStore(null, _time);

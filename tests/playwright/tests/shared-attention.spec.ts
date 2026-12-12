@@ -21,7 +21,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { closeAllSessions, textarea, isWindows, waitForSession } from '../fixtures';
+import { closeAllSessions, textarea, isWindows } from '../fixtures';
 import { e2eTmpdir } from '../fixtures/temp';
 
 const active = '.desktop-content:not(.hidden)';
@@ -105,7 +105,10 @@ test.describe('shared attention', () => {
 
     // ---- window B and the phone ------------------------------------------------------------------
     const windowB = await (await browser.newContext({ baseURL })).newPage();
-    await waitForSession(windowB, '/');
+    // Window B opens on the same desktop, whose terminal tile is in front: its command line says so instead of
+    // "Enter command", so waitForSession's check does not apply. The window is up once it draws that desktop.
+    await windowB.goto('/');
+    await expect(windowB.locator(`${active} .command-input textarea`)).toBeAttached({ timeout: 30_000 });
     const phone = await openPhone(browser, baseURL);
     const shoot = async (p: Page, name: string) => {
       const path = testInfo.outputPath(`${name}.png`);
@@ -211,7 +214,8 @@ test.describe('shared attention', () => {
       await expect(blocks).toHaveCount(before + 1, { timeout: 15_000 });
       return blocks.nth(before);
     };
-    const phoneCard = phone.getByTestId('mobile-section-needs').getByTestId('mobile-console-prompt');
+    // A card that drew its prompt (data-prompt-id): one the daemon can read back, so open now, never an old run's.
+    const phoneCard = phone.getByTestId('mobile-section-needs').locator('[data-testid="mobile-console-prompt"][data-prompt-id]');
     const shoot = async (p: Page, name: string) => {
       const path = testInfo.outputPath(`${name}.png`);
       await p.screenshot({ path, fullPage: true }).catch(() => {});
