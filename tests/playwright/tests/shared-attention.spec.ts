@@ -100,6 +100,36 @@ async function findQuestion(p: Page, text: string): Promise<Locator | null> {
   return null;
 }
 
+/**
+ * Brings the held terminal (the first tile) in front in `p`. A consent is asked ON that terminal: the window draws
+ * it with the terminal (a marker opening its card), not in the questions queue.
+ */
+async function showHeld(p: Page): Promise<void> {
+  const desk = p.getByRole('treeitem', { name: /^Desktop 1/ });
+  if ((await desk.getAttribute('aria-expanded')) === 'false') {
+    await desk.focus();
+    await p.keyboard.press('ArrowRight');
+  }
+  const held = processTabs(p).filter({ hasNotText: 'PowerShell' }).first();
+  await expect(held).toBeVisible({ timeout: 10_000 });
+  await held.click();
+}
+
+/** The consent card `p` draws for the held terminal: on the pane, or in the post column its marker opens. */
+async function consentIn(p: Page): Promise<Locator> {
+  const direct = p.locator(`${active} [data-testid^="surface-beagle-consent-"]`);
+  const marker = p.locator(`${active} [data-testid="post-marker"]`);
+  await expect(direct.or(marker).first()).toBeVisible({ timeout: 30_000 });
+  if ((await direct.count()) > 0) return direct.first();
+  await marker.first().click();
+  const card = p.locator('[data-testid="post-card"]').filter({ hasText: 'which you hold' });
+  await expect(card).toBeVisible({ timeout: 10_000 });
+  return card;
+}
+
+/** Whether `p` still draws a consent for the held terminal (marker or card). */
+const consentShown = (p: Page) => p.locator(`${active} [data-testid^="surface-beagle-consent-"], [data-testid="post-card"]:has-text("which you hold")`);
+
 /** Whether `p`'s questions queue holds a question with `text` (it is left closed). */
 async function asks(p: Page, text: string): Promise<boolean> {
   const q = await findQuestion(p, text).catch(() => null);
@@ -188,21 +218,19 @@ test.describe('shared attention', () => {
       const consentOut = join(dir, 'consent.txt');
       await typeIn(page, asker, `& $bc term send ${heldId} --force user -- 'echo consented-${token}' 2>&1 `
         + `| Set-Content ${psQuote(consentOut)}`);
-      // A consent says who wants to act on "this terminal ..., which you hold" (and expires within a minute, so
-      // none is left from an earlier test).
-      const consentText = 'which you hold';
       await expect(phoneConsent(phone), 'the consent prompt never reached the phone').toHaveCount(1, { timeout: 45_000 });
       await shoot(phone, 'consent-asked-phone');
-      await expect.poll(() => asks(page, consentText), { timeout: 30_000, message: 'the consent prompt was not asked in window A' }).toBe(true);
-      const inB = await findQuestion(windowB, consentText);
-      expect(inB, 'the consent prompt never reached window B').not.toBeNull();
+      await showHeld(page);
+      await consentIn(page);
+      await showHeld(windowB);
+      const inB = await consentIn(windowB);
       await shoot(windowB, 'consent-asked-window-b');
 
-      await inB!.getByRole('button', { name: 'Allow' }).click();
+      await inB.getByRole('button', { name: 'Allow' }).click();
       await expect(phoneConsent(phone), 'allowed in B, still asking on the phone').toHaveCount(0, { timeout: CLEARS_WITHIN });
-      await expect.poll(() => asks(page, consentText), { timeout: 5_000, message: 'allowed in B, still asking in A' }).toBe(false);
-      // The asker tile has the focus; the held one (the first tile) is drawn once it is in front.
-      await processTabs(page).filter({ hasNotText: 'PowerShell' }).first().click();
+      await expect(consentShown(page).filter({ has: page.getByRole('button', { name: 'Allow' }) }), 'allowed in B, still asking in A')
+        .toHaveCount(0, { timeout: CLEARS_WITHIN });
+      // The held tile is in front in window A (showHeld above).
       await expect.poll(() => screens(page), { timeout: 30_000, message: 'the allowed input never reached the held terminal' })
         .toContain(`consented-${token}`);
     } catch (error) {
