@@ -9,17 +9,18 @@
  */
 import type { KeyName } from './screen-model';
 
-/** A key bar slot: a key, or the Ctrl menu ({@link CTRL_COMMON}). */
-export type BarKey = KeyName | 'ctrl';
+/** A key bar slot: a key, the Ctrl menu ({@link CTRL_COMMON}), or the `/` commands sheet (agent terminals only). */
+export type BarKey = KeyName | 'ctrl' | 'slash';
 
 /**
  * Every key the bar offers, most useful first (Enter is pinned and not in this list) — the seed the usage counts
  * re-rank. Five fit beside ⋯ and Enter at 360–390 px, and they are what an agent's terminal is driven with: Esc
  * (interrupt), ^C, ↑/↓ (menus, history) and → (Claude Code accepts and expands a suggestion with it). Tab and ←
- * come next; Ctrl is a menu of combinations (^C has its own key), so it is near the end.
+ * come next; Ctrl is a menu of combinations (^C has its own key), so it is near the end, with `/` (the agent's
+ * slash commands, `commands-model.ts`) beside it.
  */
 export const DEFAULT_ORDER: readonly BarKey[] = [
-  'esc', 'ctrlC', 'up', 'down', 'right', 'tab', 'left', 'ctrl', 'pageUp', 'pageDown'
+  'esc', 'ctrlC', 'up', 'down', 'right', 'tab', 'left', 'ctrl', 'slash', 'pageUp', 'pageDown'
 ];
 
 /** A touch target's smallest side (WCAG 2.5.5 / the platform guidelines): no key is narrower. */

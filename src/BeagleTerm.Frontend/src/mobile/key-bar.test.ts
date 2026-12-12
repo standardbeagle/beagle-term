@@ -29,7 +29,7 @@ describe('key bar layout', () => {
     const { row, overflow } = layoutKeyBar(rowWidth(vw));
     expect(row).toEqual(['esc', 'ctrlC', 'up', 'down', 'right', 'more', 'enter']);
     // Ctrl is a menu of combinations now; ^C has its own key on the row.
-    expect(overflow).toEqual(['tab', 'left', 'ctrl', 'pageUp', 'pageDown']);
+    expect(overflow).toEqual(['tab', 'left', 'ctrl', 'slash', 'pageUp', 'pageDown']);
   });
 
   it('a wider phone adds Tab, then ← beside →', () => {

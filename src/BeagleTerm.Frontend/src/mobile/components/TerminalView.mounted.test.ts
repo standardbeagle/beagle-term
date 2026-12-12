@@ -17,6 +17,16 @@ import { ZOOM_STORAGE_KEY } from '../term-zoom';
 import { WRAP_STORAGE_KEY } from '../term-wrap';
 import TerminalView from './TerminalView.svelte';
 
+const COMMANDS = {
+  agent: 'claude',
+  common: [
+    { name: 'clear', description: 'Start a new conversation', source: 'builtin' },
+    { name: 'compact', description: 'Summarize the conversation', source: 'builtin' }
+  ],
+  available: [{ name: 'fix-issue', description: 'Fix a GitHub issue', source: 'user' }],
+  truncated: false
+};
+
 const payloads: Array<{ method: string; payload: Record<string, unknown> }> = [];
 
 function fakeTransport(sent: string[]) {
@@ -28,6 +38,7 @@ function fakeTransport(sent: string[]) {
     request: async <T,>(method: string, payload?: unknown): Promise<RpcOutcome<T>> => {
       sent.push(method);
       payloads.push({ method, payload: (payload ?? {}) as Record<string, unknown> });
+      if (method === 'screen:commands') return { ok: true, value: COMMANDS as T };
       return { ok: true, value: (method === 'screen:watch' ? { watchId: 'w-1' } : {}) as T };
     },
     on: <T,>(type: string, h: (p: T) => void) => {
@@ -387,5 +398,75 @@ describe('a drag on the phone terminal', () => {
       if (!host.querySelector('[data-testid="watch-screen"]')) throw new Error('no screen yet');
     });
     expect(screenOf(host).dataset.drag).toBe('none');
+  });
+});
+
+describe('the / commands sheet', () => {
+  const typed = () => payloads.filter((p) => p.method === 'screen:input').map((p) => atob(String(p.payload.data)));
+
+  async function openCommands(host: HTMLElement) {
+    button(host, 'terminal-keys-toggle').click();
+    await tick();
+    const slash = host.querySelector('[data-testid="terminal-keys-more"] [data-key="slash"]') as HTMLButtonElement;
+    expect(slash).not.toBeNull();
+    slash.click();
+    await vi.waitFor(async () => {
+      await tick();
+      if (!host.querySelector('[data-testid="terminal-command"]')) throw new Error('no commands yet');
+    });
+    return host.querySelector('[data-testid="terminal-commands"]') as HTMLElement;
+  }
+
+  it('/ opens the agent’s commands, read on open: common first; a tap types “/name ” and sends nothing', async () => {
+    const sent: string[] = [];
+    const host = await render(sent);
+    const sheet = await openCommands(host);
+    expect(payloads.find((p) => p.method === 'screen:commands')?.payload).toMatchObject({ processId: 'p-1' });
+    const names = () => Array.from(sheet.querySelectorAll('[data-testid="terminal-command"]')).map((b) => (b as HTMLElement).dataset.name);
+    expect(names()).toEqual(['clear', 'compact', 'fix-issue']);
+
+    const filter = sheet.querySelector('[data-testid="terminal-commands-filter"]') as HTMLInputElement;
+    filter.value = 'comp';
+    filter.dispatchEvent(new Event('input', { bubbles: true }));
+    await tick();
+    expect(names()).toEqual(['compact']);
+
+    (sheet.querySelector('[data-name="compact"]') as HTMLButtonElement).click();
+    await tick();
+    expect(host.querySelector('[data-testid="terminal-commands"]')).toBeNull();
+    expect((host.querySelector('textarea') as HTMLTextAreaElement).value).toBe('/compact ');
+    expect(sent).not.toContain('msg:send');
+    expect(typed()).toEqual([]);
+  });
+
+  it('▶ runs a command: it goes to the agent with Enter, like a sent message', async () => {
+    const sent: string[] = [];
+    const host = await render(sent);
+    const sheet = await openCommands(host);
+    const run = sheet.querySelectorAll('[data-testid="terminal-command-run"]')[1] as HTMLButtonElement;
+    run.click();
+    await vi.waitFor(() => expect(payloads.find((p) => p.method === 'msg:send')?.payload).toMatchObject({ processId: 'p-1', text: '/compact' }));
+    expect(host.querySelector('[data-testid="terminal-commands"]')).toBeNull();
+  });
+
+  it('a plain shell has no / key', async () => {
+    const sent: string[] = [];
+    const t = fakeTransport(sent);
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    mounted = mount(TerminalView as never, {
+      target: host,
+      props: { transport: t.transport, target: { processId: 'p-1', sessionManagerId: null, agent: null }, name: 'sh', scopes: ['observe', 'respond', 'terminal'], onclose: () => {} }
+    }) as Record<string, unknown>;
+    await vi.waitFor(() => expect(sent).toContain('screen:watch'));
+    t.emit('screen:event', { watchId: 'w-1', event: { type: 'snapshot', cols: 80, rows: 24, lines: ['$'], seq: 1 } });
+    await vi.waitFor(async () => {
+      await tick();
+      if (!host.querySelector('[data-testid="watch-screen"]')) throw new Error('no screen yet');
+    });
+    button(host, 'terminal-keys-toggle').click();
+    await tick();
+    expect(host.querySelector('[data-key="slash"]')).toBeNull();
+    expect(host.querySelector('[data-key="ctrl"]')).not.toBeNull();
   });
 });

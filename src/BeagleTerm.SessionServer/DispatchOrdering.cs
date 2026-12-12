@@ -410,7 +410,8 @@ internal static class DispatchOrdering
             BeagleTerm.Capabilities.CapabilityMethods.List,
             BeagleTerm.Capabilities.ProcessInfoCapabilityMethods.Sample,
             BeagleTerm.Capabilities.ProcessInfoCapabilityMethods.ClaudeSessionCwd,
-            BeagleTerm.Capabilities.ProcessInfoCapabilityMethods.Host);
+            BeagleTerm.Capabilities.ProcessInfoCapabilityMethods.Host,
+            BeagleTerm.Capabilities.AgentCommandCapabilityMethods.List);
 
         // Code intelligence: reads of a provider's index. Which index server serves a root is the
         // provider's state, shared by every client and safe for concurrent use, so none of these
