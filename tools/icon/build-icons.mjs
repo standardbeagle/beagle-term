@@ -11,7 +11,8 @@
  *   assets/icon/beagle-term-mid.svg       simplified beagle, heavier beam, 64 px
  *   assets/icon/beagle-term-small.svg     the beagle alone, 24-48 px
  *   assets/icon/beagle-term-tiny.svg      the beagle on the 16 px pixel grid, 16-20 px
- *   assets/icon/beagle-term-maskable.svg  full bleed, mark in the safe zone: web app + iOS icons
+ *   assets/icon/beagle-term-maskable.svg  full bleed, mark in the safe zone: the maskable 512
+ *   assets/icon/beagle-term-touch.svg     full bleed, mark at desktop size: iOS 180 and the 192
  *   assets/icon/sb-mark.svg               the mark on transparent (websites, other projects)
  *   assets/icon/sb-lockup.svg             mark + "STANDARD BEAGLE", for dark backgrounds
  *   assets/icon/sb-lockup-light.svg       the same on its own dark panel, for light backgrounds
@@ -68,6 +69,7 @@ const SRC = {
   small: r('assets/icon/beagle-term-small.svg'),
   tiny: r('assets/icon/beagle-term-tiny.svg'),
   maskable: r('assets/icon/beagle-term-maskable.svg'),
+  touch: r('assets/icon/beagle-term-touch.svg'),
   lockup: r('assets/icon/sb-lockup.svg'),
   card: r('site/devdocs/static/img/beagle-term-social-card.svg'),
 };
@@ -155,9 +157,9 @@ for (const size of [16, 24, 32, 48, 64, 128, 256]) put(`assets/icon/png/beagle-t
 for (const size of [16, 32, 48, 64, 128, 256, 512]) put(`assets/icon/beagle-term-${size}.png`, await sq(size));
 put('assets/icon/beagle-term.png', await sq(1024));
 
-// --- Phone web app (/m/): full bleed, mark inside the maskable safe zone --------------------
-put('src/BeagleTerm.Frontend/public/m/apple-touch-icon.png', await render(page, svgText.maskable, 180));
-put('src/BeagleTerm.Frontend/public/m/icon-192.png', await render(page, svgText.maskable, 192));
+// --- Phone web app (/m/): full bleed; only the 512 is listed as maskable ---------------------
+put('src/BeagleTerm.Frontend/public/m/apple-touch-icon.png', await render(page, svgText.touch, 180));
+put('src/BeagleTerm.Frontend/public/m/icon-192.png', await render(page, svgText.touch, 192));
 put('src/BeagleTerm.Frontend/public/m/icon-512.png', await render(page, svgText.maskable, 512));
 
 // --- Favicons and site logos (copies, so a site can never drift from the app icon) ----------

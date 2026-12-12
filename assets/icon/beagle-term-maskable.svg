@@ -1,11 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
   <!--
-    BeagleTerm web app icon, maskable (also used as the iOS touch icon).
+    BeagleTerm web app icon, maskable (512 px).
 
-    The design is beagle-term.svg's (see the notes there). This one is full bleed: no rounded
-    corners and no transparency, because Android crops a maskable icon to its own shape and
-    iOS rounds a touch icon itself (transparent corners would turn black). The mark is scaled
-    to fit the maskable safe zone, a centred circle 80% of the icon's width.
+    The design is beagle-term.svg's (see the notes there). Full bleed: no rounded corners and
+    no transparency, because Android crops a maskable icon to its own shape and iOS rounds a
+    touch icon itself (transparent corners would turn black).
+    The mark is scaled to fit the maskable safe zone, a centred circle 80% of the width, with its halo inside it (beagle-term-touch.svg is the larger one for iOS and the 192).
   -->
   <defs>
     <filter id="g-t" x="-20%" y="-20%" width="140%" height="140%" color-interpolation-filters="sRGB">
