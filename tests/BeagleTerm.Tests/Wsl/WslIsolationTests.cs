@@ -107,6 +107,44 @@ public sealed class WslIsolationTests : IDisposable
     }
 
     /// <summary>
+    /// The coordinator's question, asked directly: does a WSL connect stuck on a hung WSL hold anything an SSH connect
+    /// needs? The WSL connect is parked on the health probe (WSL never answers); the SSH connect runs to its TCP stage
+    /// against a port that resets it, and comes back with that failure while the WSL connect is still waiting. Any
+    /// shared lock, gate or chain between the two managers would leave the SSH connect waiting behind it instead.
+    /// </summary>
+    [SkippableFact]
+    public async Task AnSshConnect_GoesThrough_WhileAWslConnectIsHungOnWsl()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "a WSL connect refuses at once anywhere but Windows");
+        using var wsl = new WslConnectionManager();
+        using var ssh = new WorkspaceConnectionManager();
+        using var stopWsl = new CancellationTokenSource();
+        using var refusing = new RejectingLoopbackPort();
+
+        var probesBefore = WslHealth.ProbeCount;
+        var wslConnect = wsl.GetOrCreateAsync(new WslTransportConfig { Distro = "beagle-hung-test" }, stopWsl.Token);
+        await WaitUntil(() => WslHealth.ProbeCount > probesBefore || wslConnect.IsCompleted);
+
+        var sshFailure = await Assert.ThrowsAnyAsync<Exception>(() => ssh.GetOrCreateAsync(new WorkspaceTransportConfig
+        {
+            Hostname = "127.0.0.1",
+            Port = refusing.Port,
+            Username = "nobody",
+        }).WaitAsync(TestTimeouts.Hang));
+
+        Assert.False(wslConnect.IsCompleted, "the WSL connect finished: it was not hung, so this proves nothing");
+        Assert.DoesNotContain("WSL", sshFailure.Message);
+        stopWsl.Cancel();
+        await Assert.ThrowsAnyAsync<Exception>(() => wslConnect.WaitAsync(TestTimeouts.Hang));
+    }
+
+    private static async Task WaitUntil(Func<bool> condition)
+    {
+        using var deadline = TestTimeouts.HangToken();
+        while (!condition()) await Task.Delay(10, deadline.Token);
+    }
+
+    /// <summary>
     /// A WSL call that goes quiet has WSL itself asked whether it is alive, and a hung answer ends the call with that
     /// answer — instead of the stage's full budget (60s for the first call of a connect) and a generic timeout.
     /// </summary>

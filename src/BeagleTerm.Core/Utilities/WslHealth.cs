@@ -86,7 +86,7 @@ public sealed record WslHealthReport(
 public static class WslHealth
 {
     /// <summary>How long the probe may take. A healthy <c>wsl --list</c> answers in well under a second.</summary>
-    public static TimeSpan ProbeTimeout { get; internal set; } = TimeSpan.FromSeconds(5);
+    public static TimeSpan ProbeTimeout { get; internal set; } = TimeSpan.FromSeconds(10);
 
     /// <summary>How long a working WSL is believed without asking again.</summary>
     public static TimeSpan GoodFor { get; internal set; } = TimeSpan.FromSeconds(30);
@@ -124,7 +124,7 @@ public static class WslHealth
         lock (Gate) { _last = null; _inFlight = null; }
         Runner = (args, timeout, ct) => WslCli.RunCapturedAsync(args, timeout, ct);
         Clock = TimeProvider.System;
-        ProbeTimeout = TimeSpan.FromSeconds(5);
+        ProbeTimeout = TimeSpan.FromSeconds(10);
         GoodFor = TimeSpan.FromSeconds(30);
         BadFor = TimeSpan.FromSeconds(10);
     }
