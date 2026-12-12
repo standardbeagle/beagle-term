@@ -219,7 +219,9 @@
 
   const awaitsPlace = $derived(
     placeGrace && !notRunning && !whoLine && !!node.activityId && processActivity.placesPending()
-      && (node.kind === 'terminal' || node.kind === 'process')
+      // A PTY the daemon lists (an inline terminal, a terminal tile) — never a PowerShell tab, which no listing
+      // describes, so its slot would only ever be given back.
+      && ((node.kind === 'terminal' && node.pty) || (node.kind === 'process' && node.tile))
       && processActivity.placeOf(node.activityId) === undefined
   );
 

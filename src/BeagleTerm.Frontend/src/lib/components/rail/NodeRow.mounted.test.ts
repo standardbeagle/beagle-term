@@ -190,6 +190,13 @@ describe('NodeRow identity', () => {
     expect(row().querySelector('[data-testid="meta-skeleton"]')).toBeNull();
   });
 
+  it('reserves nothing for a PowerShell tab: no listing describes it, so a slot would only be given back', async () => {
+    const shell = { ...claude, name: 'PowerShell', type: 'powershell', command: undefined, startRepo: undefined, startCwd: undefined };
+    render({ process: shell, processType: 'powershell', node: { ...node, title: 'PowerShell', detail: 'pwsh', tile: false } });
+    await settle();
+    expect(row().querySelector('[data-testid="meta-skeleton"]')).toBeNull();
+  });
+
   it('reserves nothing for a terminal started after the listings answered (no place is coming at load)', async () => {
     h.pending = false;
     const shell = { ...claude, name: 'build-watch', command: 'npm', startRepo: undefined, startCwd: undefined };

@@ -165,7 +165,11 @@ test('rail rows do not move while their place, project and activity load', async
       await page.waitForTimeout(60);
       if (i === Math.floor(frames.length / 2)) await shoot('rail-1-loading', i);
     }
-    await page.waitForTimeout(1500);
+    // Every slot is filled by the frames themselves, not by a timer giving it back.
+    await page.waitForTimeout(1000);
+    expect(await rail.locator('[data-testid="meta-skeleton"]').count(), 'a slot was still loading after its listing landed').toBe(0);
+    // …and nothing moves later either: long enough to cover any row's give-back timer (NodeRow PLACE_WAIT_MS, 5s).
+    await page.waitForTimeout(5500);
     await shoot('rail-2-loaded', frames.length);
 
     const samples = await page.evaluate(() => {
@@ -175,7 +179,6 @@ test('rail rows do not move while their place, project and activity load', async
     });
 
     // The final content: no slot left loading, and each row says what the first window's row says.
-    await expect(rail.locator('[data-testid="meta-skeleton"]')).toHaveCount(0);
     const finalTexts = await railRowTexts(page);
     console.log(`[rail-stability] second window: ${JSON.stringify(finalTexts)}`);
     // Every terminal row ends up saying where it works: the project the shells were started in, on its branch.
