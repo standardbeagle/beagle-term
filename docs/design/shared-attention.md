@@ -214,7 +214,16 @@ Nothing in this change widens who may answer.
   mirror a pending permission into a post so the phone can answer it, but that changes who can grant an agent a tool,
   which is a security decision of its own.
 - **Interruptions** (a daemon restart's casualties) describe what THIS window's restore found. They are retired by
-  Dismiss in the window that shows them.
+  Dismiss in the window that shows them. The one exception is **"held in another window"** (`held-elsewhere`):
+  that is not a record of a loss but a live fact the daemon owns — who holds the terminal — so it is derived from
+  the daemon, not kept. Every window hears the holder with each terminal's activity (`process.activity`'s `held`:
+  `you` / `other` / `none`, the other holder's id for a window, `gone` when the terminal is over; the same per
+  caller on `process.listActivity`). A claim or a release nudges the publisher's tick, and a holder whose
+  connection ended stops counting at the next tick. The window (`held-elsewhere-watch.ts`) drops the card when it
+  holds the terminal now, when the terminal is gone, and when the holder let go (then its pane attaches again);
+  it follows a new holder so Take over names the current one; and it re-checks the standing cards against
+  `process.listActivity` every 20s for a frame it missed. The card itself is named by the shared descriptor
+  (the terminal's name, project, agent and host) and offers Take over here, Open and Dismiss.
 - **Attention's "looked at"** is per window on purpose (AGENTS.md: attention clears when the user LOOKS). Looking at
   one window is not looking at another. What is shared is whether the SOURCE is still pending, and that is the
   daemon's.

@@ -702,6 +702,30 @@ function createInterruptionStore() {
       return interruptions.find((i) => i.sessionIds.includes(sessionId));
     },
 
+    /**
+     * The daemon says another client holds this session now (`process:activity`'s `holderClientId`): a
+     * takeover has to name the CURRENT holder, so the standing `held-elsewhere` entry follows it.
+     */
+    setHolder(sessionId: string, holderClientId: string) {
+      if (lostSessions.get(sessionId) !== 'held-elsewhere') return;
+      interruptions = interruptions.map((i) => (i.reason === 'held-elsewhere' && i.sessionIds.includes(sessionId)
+        && i.holderClientId !== holderClientId ? { ...i, holderClientId } : i));
+    },
+
+    /** The sessions standing as `held-elsewhere`, with what a re-check needs of each. */
+    heldElsewhere(): Array<{ sessionId: string; sessionManagerId: string; holderClientId?: string }> {
+      const out: Array<{ sessionId: string; sessionManagerId: string; holderClientId?: string }> = [];
+      for (const i of interruptions) {
+        if (i.reason !== 'held-elsewhere') continue;
+        for (const sessionId of i.sessionIds) {
+          if (lostSessions.get(sessionId) === 'held-elsewhere') {
+            out.push({ sessionId, sessionManagerId: i.sessionManagerId, holderClientId: i.holderClientId });
+          }
+        }
+      }
+      return out;
+    },
+
     /** Dismisses one banner. The pane markers stay: the panes are still dead. */
     dismiss(id: string) {
       interruptions = interruptions.filter((i) => i.id !== id);

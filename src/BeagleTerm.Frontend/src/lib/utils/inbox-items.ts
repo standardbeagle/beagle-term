@@ -60,7 +60,11 @@ export type InboxAct =
   | { act: 'retry'; interruptionId: string }
   /** A project's notice queue: the Projects lens opens it, scrolled to the notice. */
   | { act: 'open-notices'; windowKey: string; noticeId: string }
-  | { act: 'restart'; interruptionId: string };
+  | { act: 'restart'; interruptionId: string }
+  /** A terminal another window holds: take it over here, naming the holder the daemon reported (the pane marker's act). */
+  | { act: 'take-over'; interruptionId: string }
+  /** Put a return record away (the pane marker's Dismiss). */
+  | { act: 'dismiss'; interruptionId: string };
 
 export type InboxOrb = 'needs' | 'working' | 'running' | 'off' | 'unv' | 'fail' | 'exit' | 'done';
 
@@ -82,6 +86,8 @@ export interface InboxEntry {
   deadline?: number;
   /** The visible button. Null for a status-only card (a dialog is up and in front of it). */
   act: InboxAct | null;
+  /** A second, quieter button beside it ("Dismiss"); absent on most cards. */
+  dismiss?: InboxAct;
   /** What Enter / a click on the body does: open, never approve (§3.6 Safety). */
   open: InboxAct | null;
   /** Threads on this host that wait on you but cannot be answered while it is down. */
@@ -135,6 +141,17 @@ export interface InboxUnowned {
   reason: 'daemon-restarted' | 'unverified' | 'held-elsewhere';
   what?: string;
   at?: number;
+  /**
+   * `held-elsewhere`: the terminal's daemon process id, which the card is named from (`describe`, the shared
+   * descriptor), the host it runs on, the client holding it (Take over names it) and where this page shows it.
+   */
+  sessionId?: string;
+  hostKey?: string | null;
+  holderClientId?: string;
+  ref?: ActivateRef | null;
+  /** The desktop this page shows it on, and the pane's own label there: the name when the daemon has said none. */
+  desktopName?: string | null;
+  label?: string | null;
 }
 
 /** A daemon-wide stop (`daemon-stopped`): one notice per host, never a row per session. */
@@ -675,18 +692,7 @@ export function buildInbox(src: InboxSources): InboxLists {
     const key = `return:${u.id}`;
     const what = u.what ?? 'session';
     if (u.reason === 'held-elsewhere') {
-      needs.push({
-        key,
-        item: { kind: 'return', key, interruptionId: u.id, reason: u.reason },
-        section: 'needs',
-        title: capitalise(what),
-        orb: 'needs',
-        phrases: ['held in another window'],
-        where: [],
-        since: u.at,
-        act: null,
-        open: null
-      });
+      needs.push(heldElsewhereEntry(u, key, what));
       continue;
     }
     review.push({
@@ -814,6 +820,49 @@ export function buildInbox(src: InboxSources): InboxLists {
       act: { act: 'replace-all', hostKeys },
       open: { act: 'replace-all', hostKeys }
     });
+  }
+
+  /**
+   * A terminal another window holds: named as every terminal card is (the shared descriptor, from what the daemon
+   * says about THAT terminal), with Take over here (when the holder is known), Open (when this page shows it) and
+   * Dismiss. It used to be titled by its kind alone ("Session") with no act, and nothing took it down.
+   */
+  function heldElsewhereEntry(u: InboxUnowned, key: string, what: string): InboxEntry {
+    const ref = u.ref ?? null;
+    const open: InboxAct | null = ref ? { act: 'open', ref } : null;
+    const act: InboxAct | null = u.holderClientId ? { act: 'take-over', interruptionId: u.id } : open;
+    const base = {
+      key,
+      item: { kind: 'return', key, interruptionId: u.id, reason: u.reason } as InboxItem,
+      section: 'needs' as const,
+      orb: 'needs' as const,
+      phrases: ['held in another window'],
+      since: u.at,
+      act,
+      open,
+      dismiss: { act: 'dismiss', interruptionId: u.id } as InboxAct
+    };
+    const facts = u.sessionId ? src.describe?.(u.sessionId) : undefined;
+    const hostKey = u.hostKey ?? 'local';
+    const host = labelOf(hostKey, hostByKey.get(hostKey)?.label ?? null) ?? hostKey;
+    if (facts) {
+      const card = inboxCardModel(terminalDescriptor({
+        ...facts,
+        host,
+        hostTitle: hostTitleOf(hostKey, hostByKey.get(hostKey)?.label ?? null),
+        stateLabel: 'Held in another window',
+        stateSince: u.at ?? null
+      }, src.now));
+      cardHosts.set(card, hostKey);
+      const desk = u.desktopName ?? '';
+      const same = (a: string | null | undefined) => !!a && a.toLowerCase() === desk.toLowerCase();
+      const printDesktop = !!desk && !same(host) && !same(card.headline);
+      return { ...base, title: card.headline, card, where: printDesktop ? [desk] : [], ...(desk ? { whereTitle: desk } : {}) };
+    }
+    // Not described yet (an older daemon, or before its first activity frame): the pane's own label, else its kind,
+    // and always where it is.
+    const where = [u.desktopName, hostKey !== 'local' ? host : null].filter((x): x is string => !!x);
+    return { ...base, title: u.label?.trim() || capitalise(what), where };
   }
 
   // --- A card names its host only when that tells the user something (docs/design/terminal-names.md) ---
