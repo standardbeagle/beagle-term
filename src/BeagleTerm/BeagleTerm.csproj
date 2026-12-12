@@ -238,6 +238,9 @@
            deleted root — the next ordinary build fails NETSDK1064. -->
       <_SSIsolatedProp Condition="'$(IsolatedBuildRoot)' != ''">-p:IsolatedBuildRoot=$(IsolatedBuildRoot)</_SSIsolatedProp>
       <_SSIsolatedProp Condition="'$(IsolatedBuildRoot)' == ''"></_SSIsolatedProp>
+      <!-- The payloads carry the app's version (a release passes -p:Version): unstamped, every remote daemon
+           reported 1.0.0 (the version flag and health) while the app beside it said 1.2.0-beta.1. -->
+      <_SSVersionProp>-p:Version=$(Version)</_SSVersionProp>
       <!-- The FD flavor's separate bin/obj (see below) must move under the isolated root
            too; the relative defaults would pull it back into the checkout. -->
       <_SSFdProps Condition="'$(_CanonicalIsolatedBuildRoot)' != ''">-p:OutputPath=$(_CanonicalIsolatedBuildRoot)bin/BeagleTerm.SessionServer-fd/ -p:IntermediateOutputPath=$(_CanonicalIsolatedBuildRoot)obj/BeagleTerm.SessionServer-fd/</_SSFdProps>
@@ -260,7 +263,7 @@
          first so a failure part-way leaves the target out of date, not "current". -->
     <Delete Files="$(_SSDest)/payload.stamp;$(_SSDest)/linux-x64.hash;$(_SSDest)/linux-x64-fd.hash" />
     <RemoveDir Directories="$(_SSDest)/linux-x64;$(_SSDest)/linux-x64-fd" />
-    <Exec Command="dotnet publish &quot;$(_SSProj)&quot; -r linux-x64 -c $(Configuration) --self-contained true -p:SkipSessionServer=true -p:SkipFrontend=true -p:UseSharedCompilation=false $(_SSIsolatedProp) -o &quot;$(_SSDest)/linux-x64&quot; -m:1 --nologo -v:q"
+    <Exec Command="dotnet publish &quot;$(_SSProj)&quot; -r linux-x64 -c $(Configuration) --self-contained true -p:SkipSessionServer=true -p:SkipFrontend=true -p:UseSharedCompilation=false $(_SSIsolatedProp) $(_SSVersionProp) -o &quot;$(_SSDest)/linux-x64&quot; -m:1 --nologo -v:q"
           EnvironmentVariables="DOTNET_CLI_USE_MSBUILD_SERVER=0" />
     <!-- The FD flavor gets its OWN bin/obj. Both publishes otherwise build into
          bin/<cfg>/net10.0/linux-x64/, and GenerateBuildDependencyFile is incremental on inputs
@@ -268,7 +271,7 @@
          deps.json. A framework-dependent payload carrying a self-contained deps.json (runtime
          pack entries for libcoreclr et al.) fails on the host with "Could not resolve CoreCLR
          path" while every Windows build stays green. -->
-    <Exec Command="dotnet publish &quot;$(_SSProj)&quot; -r linux-x64 -c $(Configuration) --self-contained false -p:SkipSessionServer=true -p:SkipFrontend=true -p:UseSharedCompilation=false $(_SSIsolatedProp) $(_SSFdProps) -o &quot;$(_SSDest)/linux-x64-fd&quot; -m:1 --nologo -v:q"
+    <Exec Command="dotnet publish &quot;$(_SSProj)&quot; -r linux-x64 -c $(Configuration) --self-contained false -p:SkipSessionServer=true -p:SkipFrontend=true -p:UseSharedCompilation=false $(_SSIsolatedProp) $(_SSVersionProp) $(_SSFdProps) -o &quot;$(_SSDest)/linux-x64-fd&quot; -m:1 --nologo -v:q"
           EnvironmentVariables="DOTNET_CLI_USE_MSBUILD_SERVER=0" />
     <!-- Refuse a contaminated FD payload rather than discovering it on the remote. -->
     <Error Text="session-server/linux-x64-fd/BeagleTerm.SessionServer.deps.json lists runtime pack assets: the framework-dependent payload was built from the self-contained flavor's output and will not start on any host."

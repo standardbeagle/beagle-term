@@ -29,7 +29,7 @@ Each of these comes with the app, and none is needed to use it.
 
 - **Agent plugin.** Skills and an MCP server that let a coding agent drive BeagleTerm: terminals, panes, messages, notices. Inside a BeagleTerm terminal Claude Code loads it on its own. To use it elsewhere, see [Coding agents](../features/coding-agents/#the-agent-plugin).
 - **Web host (`beagle-web`).** Answers your agents from a phone over your tailnet. It ships beside `BeagleTerm.exe` and runs only when you start it; see [Phone access](../features/phone-access/).
-- **`beaglectl`.** The command-line tool. It ships beside the app and in every WSL/SSH host payload, and BeagleTerm puts it on the `PATH` of its own terminals. There is no separate download.
+- **`beaglectl`.** The command-line tool. It ships beside the app and in every WSL/SSH host payload, and BeagleTerm puts it on the `PATH` of its own terminals. To use it on a machine without the app, see [beaglectl on its own](#beaglectl-on-its-own).
 
 With winget, once the package is listed in the winget repository:
 

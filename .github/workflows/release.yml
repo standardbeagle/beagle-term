@@ -340,8 +340,17 @@ jobs:
           $notes = Join-Path $env:RUNNER_TEMP 'release-notes.md'
           $text = (Get-Content -Raw .github/release-notes.md) -replace '(?s)^<!--.*?-->\s*', ''
           if (-not (Get-ChildItem releases -File -Filter 'BeagleTerm-osx-*')) {
-            # A run from the private repository has no hosted Macs (see the macos job).
+            # A run from the private repository has no hosted Macs (see the macos job). Its notes must not
+            # list or link archives the release does not carry.
+            $text = $text -replace '(?s)<macos>.*?</macos>\r?\n?', ''
             $text = "> **This prerelease has no macOS archives.** They ship from the first release built after the repository went public.`n`n" + $text
+          } else {
+            $text = $text -replace '</?macos>\r?\n?', ''
+          }
+          # The Windows assets are named for their channel (BeagleTerm-beta-win-Setup.exe on a prerelease).
+          $text = $text.Replace('{{WIN}}', '${{ needs.version.outputs.channel }}')
+          foreach ($f in [regex]::Matches($text, 'BeagleTerm-[A-Za-z0-9.-]+\.(exe|zip|tar\.gz)') | ForEach-Object Value | Sort-Object -Unique) {
+            if (-not (Test-Path (Join-Path releases $f))) { throw "release notes name $f, which this release does not carry" }
           }
           [System.IO.File]::WriteAllText($notes, $text.Replace('{{VERSION}}', '${{ needs.version.outputs.version }}'))
           gh release create '${{ github.ref_name }}' @files --repo $env:RELEASES_REPO --title 'BeagleTerm ${{ needs.version.outputs.version }}' --notes-file $notes --generate-notes $pre
