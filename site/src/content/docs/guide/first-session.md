@@ -26,7 +26,7 @@ From a grid you can:
 - Expand a directory row in place and navigate with the keyboard.
 - Run `git status` inside a repository to open a live git panel beside the terminal.
 
-For full-screen terminal programs such as `htop` or `vim`, open a raw PTY block with `/x htop` or `/x vim`; the block ends when the program exits. Press `F1` at any time to list keyboard shortcuts, or use the `Ctrl+B` prefix key (like tmux) to control panes and the dock even while a program holds focus.
+For full-screen terminal programs such as `htop` or `vim`, open a raw PTY block with `/x htop` or `/x vim`; the block ends when the program exits. Press `F1` in an empty command line to list keyboard shortcuts, or use the `Ctrl+B` prefix key (like tmux) to control panes and the dock even while a program holds focus.
 
 See [Cross-platform bash](../features/bash/) and [Live output](../features/live-output/).
 
@@ -71,7 +71,7 @@ You do not have to close the whole window to get a desktop out of the way.
 2. Look in the left sidebar under **Closed here**. Your detached desktop appears there with what was running when you closed it.
 3. Click the desktop (or its reattach button) to bring it back whole, with every terminal and attachment intact.
 
-Closing a tab with `Ctrl+W` detaches the desktop; it does not kill anything running inside it. Shutting a desktop down is a separate action (the power button beside the detached entry) that stops running work first and then clears the layout.
+Closing a tab with `Ctrl+W` detaches the desktop; it does not kill anything running inside it. Shutting a desktop down is a separate action (the **Shut down** button beside the detached entry) that stops running work first and then clears the layout.
 
 <!-- SCREENSHOT: sidebar-closed-here.png | Left sidebar expanded showing the "Closed here" detached desktops list with one detached desktop, its age, reattach icon, and shutdown icon, 1280x800 -->
 

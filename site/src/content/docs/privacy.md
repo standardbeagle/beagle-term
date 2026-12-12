@@ -1,6 +1,6 @@
 ---
 title: Privacy and telemetry
-description: See exactly what BeagleTerm sends over the network: a GitHub release check, and no problem reports. Learn how to turn the update check off. Read the details.
+description: See what BeagleTerm sends over the network, how to turn off its update check, and the one open question about the PowerShell SDK it hosts.
 head:
   - tag: title
     content: BeagleTerm telemetry - what leaves your machine | BeagleTerm
@@ -32,10 +32,10 @@ On Windows, per-user installs (`Setup.exe`) and portable zip installs check for 
 - No personal identifier is added by BeagleTerm; GitHub receives standard HTTPS request metadata (such as IP address and user agent).
 - Nothing is downloaded or installed automatically. You confirm before downloading and again before restarting.
 
-To disable update checks completely, set:
+To turn update checks off, set the environment variable `BEAGLE_UPDATE` to `off` for your user and restart BeagleTerm. In a Windows terminal:
 
 ```powershell
-BEAGLE_UPDATE=off
+setx BEAGLE_UPDATE off
 ```
 
 You can also point the updater at your own HTTPS feed directory with `BEAGLE_UPDATE_URL` (the feed must still be signed). Linux archives, macOS preview builds, and builds from source do not run update checks. See [Auto-update](../guide/reference/auto-update/) and [Environment variables](../guide/reference/environment/).

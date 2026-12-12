@@ -28,7 +28,8 @@ export default function remarkRepoDocs({ docsDir, base, prefix, repoUrl, branch 
 
   const published = (abs) => {
     const rel = relative(docsDir, abs);
-    if (rel.startsWith('..') || rel.split(sep)[0] === 'design' || rel === 'README.md') return false;
+    // Mirrors the loader's exclusions (src/loaders/repo-docs.ts): these folders are not pages.
+    if (rel.startsWith('..') || ['design', 'marketing', 'content'].includes(rel.split(sep)[0]) || rel === 'README.md') return false;
     return PAGE_EXT.test(abs) && existsSync(abs);
   };
   const routeOf = (abs) => {

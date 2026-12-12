@@ -29,8 +29,8 @@ Priority order keeps urgent prompts visible. `disconnected` outranks everything,
 The same daemon state drives four places in the window:
 
 - **The dock.** Backgrounded cards show their state ring, status line, progress bar when reported, and a marker button when the process has an open question or interview.
-- **Desktop tabs and OS notifications.** Any process needing you lights its desktop tab. If another tab is active or the window lacks focus, BeagleTerm fires an OS notification and plays the optional attention chime.
-- **The Questions bar.** While any question, interview, permission prompt, or host request waits across any host, a pill at the top of the window counts them beside the first question's title and opens the Questions dialog (oldest first, with previous/next controls).
+- **Desktop tabs and OS notifications.** Any process needing you lights its desktop tab when another tab is active or the window lacks focus. While the window lacks focus, BeagleTerm also raises an OS notification (and on Windows flashes the taskbar button). The optional attention chime (**Sound when something needs you** in Settings, off by default) plays in both cases.
+- **The Questions bar.** While any question, interview, permission prompt, host request, or terminal waiting at a prompt is open on any host, a pill at the top of the window counts them beside the first question's title and opens the Questions dialog (oldest first, with previous/next controls).
 - **The Inbox.** The left-rail Inbox groups live work into **Needs you** (questions, permission prompts, consent requests, host issues), **To review** (finished turns, unread notices), and **Working**. When nothing needs you and nothing ended unseen, it shows **Inbox zero**.
 
 <!-- SCREENSHOT: inbox-question-card.png | Left rail showing Inbox with Needs you cards and a PostCard open in the right-hand notice column, 1440x900, one agent question with recommended option and one working terminal -->

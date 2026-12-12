@@ -12,7 +12,7 @@ The `beagleterm` agent plugin combines 15 skills with the `beaglectl mcp` stdio 
 
 Nothing needs to be installed for Claude Code inside a BeagleTerm terminal. Every packaged build ships `agent-plugin/beagleterm` beside `beaglectl` locally and on every WSL or SSH host the session server deploys to.
 
-When the session server starts a terminal, it appends that directory to `CLAUDE_CODE_PLUGIN_DIRS`. Claude Code loads it for that session only, writes no config, and replaces any installed copy of the same name so nothing loads twice. Other agent CLIs have no equivalent environment variable; use `beaglectl agents setup` below.
+When the session server starts a terminal, it appends that directory to `CLAUDE_CODE_PLUGIN_DIRS`. Claude Code (2.1.280 or later) loads it for that session only, writes no config, and replaces any installed copy of the same name so nothing loads twice. Other agent CLIs have no equivalent environment variable; use `beaglectl agents setup` below.
 
 ## Claude Code elsewhere
 
@@ -40,7 +40,7 @@ Other `plugin` subcommands inspect or export without registering: `beaglectl plu
 
 ## Other CLIs
 
-`beaglectl agents setup` registers `beaglectl mcp` in each CLI's config file and copies all 15 skills into `~/.agents/skills/<name>/SKILL.md` (or `./.agents/skills/` with `--scope project`), which Codex, opencode, Gemini CLI, and Copilot CLI all read.
+`beaglectl agents setup` registers `beaglectl mcp` in each CLI's config file. When you name any agent other than `claude`, it also copies all 15 skills into `~/.agents/skills/<name>/SKILL.md` (or `./.agents/skills/` with `--scope project`), which Codex, opencode, Gemini CLI, and Copilot CLI all read.
 
 ```bash
 beaglectl agents setup --agent codex
@@ -107,7 +107,7 @@ Each skill directs an agent to a window surface instead of terminal prose. See [
 | `beagleterm-agent-teams` | Built-in `tmux` support (`TMUX`, `TMUX_PANE`) opening panes as tiles and windows as desktops. |
 | `beagleterm-backlog` | Queue agent sessions (`claude` or `agy`) per project and import tracker tasks. |
 | `beagleterm-browser` | Open pages or sign-in flows with automatic port forwarding, and watch console/network events. |
-| `beagleterm-desktops` | Create, rename, close, reopen, dock, and focus desktops and move terminals between them. |
+| `beagleterm-desktops` | Create, rename, close, reopen, and shut down desktops, move terminals between them, dock a terminal, and bring a desktop or terminal forward. |
 | `beagleterm-fleet` | Lease shared machines, reserve capacity, inspect `tman` runs, and query run provenance. |
 | `beagleterm-interview` | Ask several decisions as interactive cards (choices, mockups, sliders, rankings, sketches) with a summary. |
 | `beagleterm-messaging` | Send and read mailbox messages across local, WSL, and SSH hosts without typing into prompts ([Process messaging](../../../docs/features/process-messaging/)). |
@@ -130,9 +130,9 @@ If a terminal changes hands after a forced retry, the server refuses again witho
 
 ## Turn it off
 
-To stop BeagleTerm from injecting the plugin into `CLAUDE_CODE_PLUGIN_DIRS` for new terminals:
+To turn off the plugin that BeagleTerm terminals load:
 
-- Set `BEAGLE_AGENT_PLUGIN=off` in your environment or on a session.
-- Or disable it in Claude Code's settings with `"enabledPlugins": {"beagleterm@inline": false}`.
+- Set `BEAGLE_AGENT_PLUGIN=off` in the session server's environment or on a session. New terminals then get no `CLAUDE_CODE_PLUGIN_DIRS` entry.
+- Or disable it in Claude Code's settings with `"enabledPlugins": {"beagleterm@inline": false}`. BeagleTerm still names the directory, and Claude Code skips it.
 
 If a session explicitly sets or unsets `CLAUDE_CODE_PLUGIN_DIRS`, the session server leaves that variable untouched. See [Environment variables](../../reference/environment/).

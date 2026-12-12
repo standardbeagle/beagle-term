@@ -1,9 +1,9 @@
 ---
 title: Download BeagleTerm
-description: Download BeagleTerm for Windows 11 or Linux x64, verify SHA256 checksums, and get past the SmartScreen warning. Current releases are beta. Install now.
+description: Download BeagleTerm for Windows 11 or Linux x64, check the SHA-256 checksums, and get past the first-run SmartScreen warning. macOS is a preview.
 head:
   - tag: title
-    content: Download BeagleTerm - Windows, Linux and macOS preview
+    content: Download BeagleTerm for Windows and Linux | BeagleTerm
 ---
 
 Download BeagleTerm for Windows 11 x64 or Linux x64 from [standardbeagle/beagle-term-releases](https://github.com/standardbeagle/beagle-term-releases/releases). The current release is the beta [v1.2.0-beta.1](https://github.com/standardbeagle/beagle-term-releases/releases/tag/v1.2.0-beta.1); there is no stable release yet. macOS builds are an untested preview with no archive in this beta, and remote hosts must be Linux x64.
@@ -113,7 +113,7 @@ The Windows installer is not signed with Authenticode yet, so Windows SmartScree
 
 <!-- SCREENSHOT: smartscreen-more-info.png | Windows SmartScreen dialog with "More info" expanded showing "Run anyway" for BeagleTerm-beta-win-Setup.exe, 1280x720 clean Windows 11 VM -->
 
-After installation, the app's update feed is signed with an ECDSA P-256 / SHA-256 detached signature verified against a public key pinned in the app; see [Auto-update](../guide/reference/auto-update/). If you prefer not to run an unsigned installer, use `BeagleTerm-beta-win-Portable.zip` or [build from source](../guide/install/#build-from-source).
+After installation, the app's update feed is signed with an ECDSA P-256 / SHA-256 detached signature verified against a public key pinned in the app; see [Auto-update](../guide/reference/auto-update/). The portable zip is not Authenticode-signed either; to avoid running an unsigned build, [build from source](../guide/install/#build-from-source).
 
 ## Next: install steps
 

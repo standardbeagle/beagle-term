@@ -15,7 +15,7 @@ head:
 How `beaglectl` locates endpoints:
 
 - **Session server (daemon):** checks `BEAGLE_DAEMON_SOCKET` first (with `BEAGLE_DAEMON_KEY`, or reads `<socket>.key` beside it), then the local discovery file `local-server.info`, then the well-known `session-server` socket in the runtime directory (`$XDG_RUNTIME_DIR/beagle-term<suffix>` if present, else `<temp>/beagle-term-<UID|user><suffix>`, where `<suffix>` is `-<name>` for `BEAGLETERM_INSTANCE`).
-- **Window control socket:** auto-discovers `BEAGLE_CONTROL_SOCKET` and `BEAGLE_CONTROL_KEY` (exported into BeagleTerm terminals) for commands that talk directly to the GUI window (`exec`, `var`, `list`, `status`, `widget <id>`, `report`, `send`).
+- **Window control socket:** auto-discovers `BEAGLE_CONTROL_SOCKET` and `BEAGLE_CONTROL_KEY` (exported into BeagleTerm terminals) for commands that talk directly to the GUI window (`exec`, `var`, `list`, `status`, `widget <id>`, `report`, `send`, and `term split` without `--template`).
 - **Program Question / Edit endpoint:** reads `PROGRAM_QUESTION_SOCKET` and `PROGRAM_QUESTION_TOKEN` for `ask` and `edit`.
 
 Global flags accepted by JSON-output commands:
@@ -36,7 +36,7 @@ See [Environment variables](../environment/) for the full list of variables.
 
 ## Targeting another host (`--host`)
 
-Daemon commands (`op`, `term`, `desktop`, `activity`, `msg`, `events`, `shutdown`, `tag`, `secret list|has`, `backlog`, `templates`, `capabilities`, `http`, and window-routed verbs) accept `--host`:
+Daemon commands (`op`, `term`, `desktop`, `activity`, `msg`, `events`, `shutdown`, `tag`, `top`, `check`, `notice`, `surface`, `interview`, `widget publish|remove|list`, `docs`, `project`, `secret list|has`, `backlog`, `templates`, `capabilities`, `http`, and window-routed verbs) accept `--host`. `fleet` does not: it always uses this terminal's own daemon.
 
 ```bash
 beaglectl term list --host wsl://Ubuntu
@@ -56,18 +56,18 @@ Drive live terminals owned by the session server (works with the GUI closed, exc
 | `beaglectl term list [--needs-input]` | List live terminals on the daemon and their state (JSON). |
 | `beaglectl term read <id> [--json]` | Print the visible terminal screen as plain text (or JSON). |
 | `beaglectl term send <id> [--enter] [--] <text>` | Type text into a terminal; after `--`, every argument is literal text. Refuses if another client holds the terminal unless `--force <clientId>\|user` is given. |
-| `beaglectl term key <id> <key>...` | Press named keys (`enter`, `esc`, `tab`, `up`, `down`, `ctrl-c`, and more). |
+| `beaglectl term key <id> <key>... [--force <clientId>\|user]` | Press named keys (`enter`, `esc`, `tab`, `space`, `backspace`, `delete`, `up`, `down`, `left`, `right`, `home`, `end`, `pgup`, `pgdn`, `ctrl-<letter>`). |
 | `beaglectl term wait <id> --until <needs-input\|working\|idle\|exited> [--timeout <s>] [--after-change]` | Block until the terminal reaches a state (`--after-change` waits for a state transition first). |
 | `beaglectl term watch <id> [--json] [--styles] [--count N] [--timeout <s>]` | Stream a terminal's screen as a snapshot followed by deltas, state changes, and exit. |
 | `beaglectl term kill <id> [--force <clientId>\|user]` | End a terminal (`--force user` asks the user in the window). |
-| `beaglectl term create --readonly --from-stdin [--title T] [--desktop D] [--cols N] [--rows N] [--close-on-eof]` | Open a read-only terminal streaming `stdin`; prints its ID. |
+| `beaglectl term create --readonly --from-stdin [--title T] [--desktop D] [--cols N] [--rows N] [--close-on-eof \| --keep]` | Open a read-only terminal streaming `stdin`; prints its ID. |
 | `beaglectl term rename <id> <name...>` | Name a terminal on its daemon (shown in tabs, Inbox, and phone). |
 | `beaglectl term split [<id>] [--off]` | Show a terminal beside the foreground one in the running window (`--off` closes the split). |
 | `beaglectl term split --template <name> [--name <title>] [--cwd <dir>] [--down] "<task>"` | Start an agent template in a new pane beside this terminal. |
 
 ### `tmux`
 
-`beaglectl tmux <tmux command>` runs BeagleTerm's built-in tmux personality against the daemon's panes (`split-window`, `new-window`, `new-session -d`, `send-keys`, `capture-pane`, `list-panes`, `list-windows`, `select-layout`, `select-pane`, `resize-pane`, `swap-pane`, `break-pane`, `join-pane`, `rename-window`, `respawn-pane`, `kill-pane`, `display-message -p`, `show-options`, `has-session`, `wait-for`, plus BeagleTerm extensions `send-message` and `read-messages`). Terminals find it first on `PATH` as `tmux` with `TMUX` and `TMUX_PANE` set; bare `tmux`, attached `new-session`, `attach`, and `-L`/`-S` for another server pass through to real `tmux` when installed.
+`beaglectl tmux <tmux command>` runs BeagleTerm's built-in tmux personality against the daemon's panes (`split-window`, `new-window`, `new-session -d`, `send-keys`, `capture-pane`, `list-panes`, `list-windows`, `list-sessions`, `select-layout`, `select-pane`, `resize-pane`, `swap-pane`, `break-pane`, `join-pane`, `move-pane`, `rename-window`, `respawn-pane`, `kill-pane`, `display-message -p`, `show-options`, `has-session`, `wait-for`, plus BeagleTerm extensions `send-message` and `read-messages`). Terminals find it first on `PATH` as `tmux` with `TMUX` and `TMUX_PANE` set; bare `tmux`, attached `new-session`, `attach`, and `-L`/`-S` for another server pass through to real `tmux` when installed.
 
 ### `tag`
 
@@ -75,7 +75,7 @@ Drive live terminals owned by the session server (works with the GUI closed, exc
 
 ### `top`
 
-`beaglectl top [--once] [--json]` displays terminals with CPU, memory, project, git branch, and listening ports beside this terminal.
+`beaglectl top [--once] [--json] [--interval <s>] [--host H]` displays terminals with CPU, memory, project, git branch, and listening ports beside this terminal, refreshing every `--interval` seconds (default 2, 0.5–60). `--once` prints one snapshot. CPU and memory show only when `beaglectl` runs on the daemon's host (Linux or WSL).
 
 ## Operations and checks
 
@@ -85,7 +85,7 @@ Run and track commands in the session server that outlive the calling process an
 
 | Command | Effect |
 | --- | --- |
-| `beaglectl op start [--host <uri>] [--cwd <dir>] [--report-to <id\|self>] [--end-with-parent] [--once] [--tag <t>]... [--wait [--timeout <s>]] -- <cmd> [args]` | Start a command in the session server. `--wait` mirrors its exit code; `--end-with-parent` stops it with its parent; `--once` prevents re-running after a server replace. |
+| `beaglectl op start [--host <uri>] [--cwd <dir>] [--report-to <id\|self>] [--end-with-parent] [--once] [--tag <t>]... [--secret <name>]... [--wait [--timeout <s>]] -- <cmd> [args]` | Start a command in the session server. `--wait` mirrors its exit code; `--end-with-parent` stops it with its parent; `--once` prevents re-running after a server replace; `--secret` sets a stored secret in its environment. |
 | `beaglectl op start --template <name> [--name <title>] [--cwd <dir>] [--host <uri>] "<task>"` | Start a host agent template with `<task>` passed as one argument. |
 | `beaglectl op list [--running]` | List operations known to the session server. |
 | `beaglectl op get <id>` | Read an operation's state, exit code, and output tail. |
@@ -167,7 +167,7 @@ Verbs: `open`, `list`, `navigate`, `close`, `present` (`modal|tile|dock|front`),
 
 ### `edit`
 
-`beaglectl edit [--wait] <file>` opens a file in the window and waits until the user closes it, making `EDITOR="beaglectl edit --wait"` usable with `git`, `crontab`, and agents (falls back to `$PROGRAM_EDIT_EDITOR` or `vi`). `beaglectl edit --git REV|--against PATH <file>` opens a diff against a Git revision or another file.
+`beaglectl edit [--wait] [+LINE] <file>...` offers files to the user in the window. Without `--wait` it returns at once; with `--wait` (or `-w`) it waits until the user closes each file, making `EDITOR="beaglectl edit --wait"` usable with `git`, `crontab`, and agents (where the terminal lacks the protocol it runs `$PROGRAM_EDIT_EDITOR` or `vi`). `beaglectl edit --git REV|--against PATH <file>` offers a diff against a Git revision or another file (one file, no `--wait`).
 
 ### `docs`
 
@@ -175,7 +175,7 @@ Verbs: `open`, `list`, `navigate`, `close`, `present` (`modal|tile|dock|front`),
 
 ### `http`
 
-`beaglectl http [--send [--json]] [--desktop D] [--env NAME] [--host URI] [--] <curl args> | curl <line...> | wget <line...>` opens the HTTP request panel pre-filled from `curl`- or `wget`-style arguments without sending. `--send` runs the request from this host; `--send --json` prints the response and opens nothing.
+`beaglectl http [--send [--json [--open]]] [--desktop D] [--env NAME] [--host URI] [--] <curl args> | curl <line...> | wget <line...>` opens the HTTP request panel pre-filled from `curl`- or `wget`-style arguments without sending. `--send` runs the request from this host; `--send --json` prints the response and opens nothing unless `--open` is given.
 
 ## Activity, hooks, and resume
 
@@ -184,7 +184,7 @@ Verbs: `open`, `list`, `navigate`, `close`, `present` (`modal|tile|dock|front`),
 | Command | Effect |
 | --- | --- |
 | `beaglectl activity list [--needs-input]` | List every live process on the daemon and its state. |
-| `beaglectl activity status <idle\|working\|done\|blocked\|error\|clear> [--msg T] [--progress N] [--id ID] [--kind K] [--app A] [--title T]` | Emit an in-band OSC 7501 Program Status sequence to the terminal (works on any host with no daemon connection). |
+| `beaglectl activity status <idle\|working\|done\|blocked\|error\|clear> [--msg T] [--progress N] [--id ID] [--kind permission\|question\|auth] [--app A] [--title T] [--print]` | Emit an in-band OSC 7501 Program Status sequence to the terminal (works on any host with no daemon connection). `--print` writes it to `stdout`; `activity status --query --print` prints the feature-detection query. |
 | `beaglectl activity report --state <needs-input\|working\|idle> [--evidence T] [--status T] [--progress N] [--notify T [--notify-title T]] [--process ID]` | Report activity from an agent hook (defaults to `BEAGLE_PROCESS_ID`). |
 | `beaglectl activity report --badge k=v [--badge-action k=<id>] [--clear-badge k \| --clear-badges]` | Set or clear up to 4 clickable status badges on your terminal's dock card and desktop row. |
 | `beaglectl activity hook <event>` | Claude Code lifecycle hook entry point (`session-start`, `user-prompt-submit`, `pre-tool-use`, `post-tool-use`, `notification`, `stop`, `subagent-stop`). |
@@ -239,7 +239,7 @@ Process-to-process mailboxes and typed delivery across terminals on this host or
 
 ### `surface`
 
-`beaglectl surface pin|post|ask|wait|close|list` displays markdown notes, tables, charts, forms, lists, progress bars, or sandboxed HTML frames beside the terminal and collects button or form events. Run `beaglectl surface --help` for flags.
+`beaglectl surface pin|post|ask|wait|close|list|archived` displays markdown notes, tables, charts, forms, lists, progress bars, or sandboxed HTML frames beside the terminal and collects button or form events. `list --archived` and `archived <archiveId>` show closed reviews. Run `beaglectl surface --help` for flags.
 
 ### `widget`
 
@@ -261,12 +261,13 @@ Process-to-process mailboxes and typed delivery across terminals on this host or
 | Command | Effect |
 | --- | --- |
 | `beaglectl plugin install [--scope user\|project\|local] [--dir <path>] [--dry-run]` | Install the bundled `beagleterm` Claude Code plugin (all skills and `beaglectl mcp`) offline on any host. |
-| `beaglectl plugin export [--dir <path>]` | Write the bundled plugin marketplace files to a directory. |
+| `beaglectl plugin export [--dir <path>] [--dry-run]` | Write the bundled plugin marketplace files to a directory. |
 | `beaglectl plugin path` | Print where the exported plugin goes. |
+| `beaglectl plugin list` | List the files in the bundled plugin. |
 
 ### `agents`
 
-`beaglectl agents setup --agent <claude|codex|opencode|gemini|copilot|all>[,...] [--scope user|project] [--dry-run]` registers `beaglectl mcp` and the bundled skills with the selected agent CLIs while preserving existing configuration and saving backups.
+`beaglectl agents setup --agent <claude|codex|opencode|gemini|copilot|all>[,...] [--scope user|project] [--dir <path>] [--dry-run]` registers `beaglectl mcp` and the bundled skills with the selected agent CLIs while preserving existing configuration and saving backups.
 
 ### `skill`
 
@@ -308,7 +309,7 @@ Coordinate shared machines and `tman` capacity across a fleet. Leases and reserv
 
 ### `provenance`
 
-`beaglectl provenance <host> <pid|run-id>` traces which BeagleTerm terminal (project, agent, pane, desktop, and host chain) started a process or `tman` run.
+`beaglectl provenance <host> <pid|run-id> [--json]` traces which BeagleTerm terminal (project, agent, pane, desktop, and host chain) started a process or `tman` run. Use `.` as `<host>` for this machine.
 
 ### `backlog`
 
@@ -384,7 +385,7 @@ Use and manage secrets stored in **Settings > Secrets**. There is no command tha
 
 ### `paths`
 
-`beaglectl paths` prints where BeagleTerm stores data, state, logs, and sockets on this host, and which session server `beaglectl` discovers.
+`beaglectl paths` prints the settings file, the instance, the runtime (socket) and state directories, and which session server `beaglectl` discovers, then lists the environment variables and settings-file keys that move each location.
 
 ### `capabilities`
 
@@ -408,11 +409,13 @@ Scripts can branch on exit codes without parsing JSON:
 | --- | --- | --- |
 | `0` | Success, target condition reached, or secret held. | All commands (`secret has` exits `0` when held). |
 | `1` | General error, invalid usage, refusal, secret not held (`secret has`), conflicting secret aliases (`secret run`), or failed delivery (`msg deliver`). | All commands. |
-| `2` | Dismissed by the user (`surface ask`/`wait`), missing named secret (`secret run`), unset variable (`secret set`/`import`), or failing backups (`secret backup-status`). | `surface`, `secret`. |
-| `3` | Secret already stored (without `--replace`) or undecided restore conflicts. | `secret set`, `secret import`, `secret restore`. |
+| `2` | Dismissed by the user (`surface ask`, `interview`, `docs review`), missing named secret (`secret run`), unset variable (`secret set`/`import`/`restore`), failing backups (`secret backup-status`), or invalid arguments (`activity status`). | `surface`, `interview`, `docs`, `secret`, `activity status`. |
+| `3` | Secret already stored (without `--replace`), undecided restore conflicts, or changes requested (`docs review`). | `secret set`, `secret import`, `secret restore`, `docs review`. |
 | `4` | User declined or did not answer the window approval prompt. | `secret set`, `secret import`, `secret restore`. |
-| `124` | Timed out before the condition was reached. | `op wait`, `op start --wait`, `term wait`, `msg wait`, `msg channel wait`, `notice wait`, `surface wait`, `events watch`, `browser watch`, `docs review`, `fleet lease`, `fleet reserve --wait`. |
-| `125` | Target not found (unknown, exited, reaped, or the daemon restarted). | `op get`/`wait`/`cancel`, `term read`/`wait`/`watch`, `desktop`, `backlog`. |
+| `124` | Timed out before the condition was reached. | `op wait`, `op start --wait`, `term wait`, `term watch`, `msg recv --wait`, `msg wait`, `msg channel wait`, `notice wait`, `surface ask`, `surface wait`, `interview`, `events watch`, `browser watch`, `docs review`, `fleet lease`, `fleet reserve --wait`. |
+| `125` | Target not found (unknown, exited, reaped, or the daemon restarted). | `op get`/`wait`/`cancel`, `term read`/`wait`/`watch`, `desktop`, `backlog`, window verbs (`editor`, `viewer`, `panel`, `chat`, `overlay`, `dock`, `window`, `screenshot`), `browser`, `http`. |
 | `130` | Operation ended because it was cancelled. | `op wait`, `op start --wait`. |
 
-Commands that run a child process mirror its exit code: `op wait` and `op start --wait` return the operation's exit code (`0`–`255`); `secret run` and `fleet lease ... -- cmd` return `<cmd>`'s exit code; `http --send` returns `curl`'s exit code when non-zero.
+Commands that run a child process mirror its exit code: `op wait` and `op start --wait` return the operation's exit code (`0`–`255`); `secret run` and `fleet lease ... -- cmd` return `<cmd>`'s exit code (`fleet lease` returns `127` when `<cmd>` cannot start); `http --send` returns `curl`'s exit code when non-zero.
+
+`ask` (and `program-ask`) use the Program Question Protocol's own codes: `0` answered, `1` dismissed, `2` expired, `3` withdrawn or the asker is gone, `4` `--timeout` ran out, `64` usage error or refused, `69` protocol not available here. `edit` exits `64` on a usage error and `69` when the protocol is not available and it cannot fall back (without `--wait`, or for a diff).

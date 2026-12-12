@@ -7,7 +7,7 @@ export const landing = {
   // <title> and meta description: unique to this page.
   title: 'Terminal for AI agents that keeps running | BeagleTerm',
   description:
-    'Close the window and your shells, builds and coding agents keep running on Windows, in WSL and over SSH. Agents ask you in one Inbox. Download the free beta.',
+    'Close the window and your shells, builds and coding agents keep running on Windows, in WSL and over SSH. Agents that need you ask in one Inbox. Open source.',
 
   hero: {
     eyebrow: 'Open-source desktop terminal',
@@ -47,8 +47,8 @@ export const landing = {
         href: '/guide/features/phone-access/',
       },
       {
-        title: 'Your remote hosts, nothing to install',
-        body: '`/wsl` and `/workspace user@host` deploy the session server to a Linux x64 host on first connect and redeploy when the app changes. No tmux setup on the host.',
+        title: 'Remote hosts with no setup',
+        body: '`/wsl` and `/workspace user@host` deploy the session server to a Linux x64 host on first connect and redeploy when the app changes. With no .NET 10 runtime on the host, the self-contained payload needs nothing installed there.',
         href: '/guide/features/remoting/',
       },
       {

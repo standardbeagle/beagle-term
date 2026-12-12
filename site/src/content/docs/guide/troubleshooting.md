@@ -6,11 +6,11 @@ head:
     content: Troubleshooting BeagleTerm - fix common install problems
 ---
 
-Most BeagleTerm setup failures come from unsigned installers, a missing `.NET 10` runtime on `PATH`, an agent CLI missing on the host running the session, or a stale remote deploy lock. Match the exact message below to fix it, or run `/doctor` on remote hosts.
+Common BeagleTerm setup problems come from unsigned installers, a missing `.NET 10` runtime on `PATH`, an agent CLI missing on the host running the session, or a stale remote deploy lock. Match the exact message below to fix it, or run `/doctor` on remote hosts.
 
 ## Windows SmartScreen warning
 
-Windows SmartScreen warns on first launch because Windows installers are not Authenticode-signed yet. The update feed is signed with ECDSA P-256 / SHA-256, and every release includes `SHA256SUMS`.
+Windows SmartScreen warns on first install because Windows installers are not Authenticode-signed yet. The update feed is signed with ECDSA P-256 / SHA-256, and every release includes `SHA256SUMS`.
 
 1. Check the installer against `SHA256SUMS` from [standardbeagle/beagle-term-releases](https://github.com/standardbeagle/beagle-term-releases/releases) with `Get-FileHash`.
 2. In SmartScreen, click **More info**, then **Run anyway**.
@@ -23,7 +23,7 @@ See [Install](../install/) and [Auto-update](../reference/auto-update/).
 
 macOS preview builds are neither signed with an Apple Developer ID nor notarized. Browser downloads carry `com.apple.quarantine`, and macOS 15 and later remove the Control-click bypass.
 
-- Download with `curl` instead of a browser (see [Install](../install/#install-on-macos-preview)), because `curl` does not quarantine files.
+- Download with `curl` instead of a browser (see [Install](../install/#macos-preview)), because `curl` does not quarantine files.
 - If a browser downloaded the archive, clear quarantine once after unpacking:
 
 ```bash
@@ -34,12 +34,10 @@ The current beta ships no macOS archive yet; build from source or wait for a rel
 
 ## `dotnet` is not on `PATH` (Linux and macOS)
 
-Linux and macOS archives start the local session server with `dotnet`. If `dotnet` is absent from the `PATH` of the shell that starts BeagleTerm, local sessions fail with:
+Linux and macOS archives start the local session server with `dotnet`. If `dotnet` is absent from the `PATH` of the shell that starts BeagleTerm, local sessions fail with a message that begins:
 
-- `Local SessionServer bridge is not available`
-- `Session bridge not available: ...`
-- `Failed to start 'dotnet'`
-- `Local session server binary not found. Run: dotnet build src/BeagleTerm.SessionServer` (source checkouts)
+- `The local session server didn't start — ...`
+- `Local session server failed to start: ...`
 
 Fix:
 
@@ -65,7 +63,7 @@ Starting an agent chat or command fails with one of these messages:
 - `Could not start Claude: ...`
 - `Failed to start Copilot client. Ensure the GitHub Copilot CLI is installed and authenticated. Error: ...`
 - `Failed to start ACP agent: ...`
-- `agent-not-found: <agent> is not installed on this host`
+- `agent-not-found: <agent> is not installed on this host` (a queued backlog session)
 
 Fix:
 
@@ -80,7 +78,7 @@ Run `/doctor <host>` in a terminal or click **Diagnose…** in the sidebar host 
 | Message | Cause and fix |
 | --- | --- |
 | `SSH connection failed: ...` | Check reachability, credentials, `~/.ssh/config`, and `~/.ssh/known_hosts` (changed host keys are refused). |
-| `Remote architecture '<arch>' is not supported. Supported architectures: x86_64 (linux-x64), aarch64 (linux-arm64).` | Only Linux x64 hosts have a session-server payload today (even though `aarch64` is detected). Use raw `/ssh`. |
+| `Remote architecture '<arch>' is not supported. Supported architectures: x86_64 (linux-x64), aarch64 (linux-arm64).` | Shown when connecting, not by `/doctor`. Only Linux x64 hosts have a session-server payload today (`aarch64` is detected, but no payload ships for it). Use raw `/ssh`. |
 | `WSL is not installed — install it with 'wsl --install' in an admin PowerShell, then restart Windows.` | Run `wsl --install` in an elevated PowerShell prompt and reboot. |
 | `WSL isn't responding — wsl.exe didn't answer in 10s. Windows' WSL service may be hung; restart it (Restart-Service LxssManager, or WslService on newer Windows, in an admin PowerShell), or reboot.` | Restart `LxssManager` (or `WslService`) as administrator, or reboot Windows. |
 | `Distro '<name>' not found — it is not in 'wsl --list'. Check the name, or install it with 'wsl --install -d <name>'.` | Check `wsl --list` and pass the exact name to `/wsl <distro>`. |
@@ -105,12 +103,14 @@ BeagleTerm holds a per-instance lock at `~/.beagle-term.deploy.lock` (or `~/.bea
 
 ## "Replace now" after an update
 
-After updating BeagleTerm, connecting to a WSL or SSH host with an older daemon opens **Replace the session server?** (or **Upgrade the session server?**). BeagleTerm connects first so running work does not stop without warning:
+After updating BeagleTerm, connecting to a WSL or SSH host whose daemon runs a different build opens **Replace the session server?**. BeagleTerm connects first so running work does not stop without warning:
 
 - **Drain, then replace:** holds new terminals for the new build while running ones finish, then switches once idle.
 - **Replace now:** warns running terminals with a cancellable countdown, then replaces the server (live-upgradeable servers hand terminals over; others restart and stop running terminals and chats).
 - **Keep older server:** stays on the older daemon. Unanswered dialogs do the same (`Unanswered questions keep the running server; its tab then offers Replace now.`).
 - **Decide later** (`Esc`): closes the dialog without refusing while the countdown runs; the card stays in the Inbox.
+
+When the daemon can upgrade live and only some work would be cut off, the dialog is **Upgrade the session server?** instead, with **Upgrade now** (or **Restart now**) and **Later**; it lists what the upgrade would cut off, and an unanswered question keeps the running server (`Unanswered questions keep the running server; its tag then offers the upgrade again.`).
 
 Do not set `BEAGLE_AUTO_REPLACE_SERVER=1` outside headless tests. See [Environment variables](../reference/environment/).
 

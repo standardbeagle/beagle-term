@@ -16,7 +16,9 @@ export const DEV_DOCS_PREFIX = 'docs';
 export function repoDocsLoader(): Loader {
   const inner = glob({
     base: '../docs',
-    pattern: ['**/*.{md,mdx}', '!design/**', '!README.md'],
+    // design/, marketing/ (launch plans, unreleased drafts) and content/ (the site's own IA plan) are
+    // working documents for the repo's readers, never pages.
+    pattern: ['**/*.{md,mdx}', '!design/**', '!marketing/**', '!content/**', '!README.md'],
     generateId: ({ entry }) => {
       const path = entry.replace(/\.mdx?$/, '');
       const slug = path === 'index' ? '' : path.replace(/\/index$/, '');

@@ -18,7 +18,7 @@ Type any of these slash commands in the command bar. Text after `/claude` or `/p
 | `/pilot [prompt]` | GitHub Copilot | Connects through the GitHub Copilot SDK and `copilot` CLI. There is no `/copilot` command. |
 | `/acp [agent [args]]` | Any ACP agent | Launches an Agent Client Protocol CLI, adding activation flags for known agents (`opencode` → `opencode acp`, `gemini` → `--experimental-acp`, `goose` → `goose acp`) and passing any flags you type verbatim. Bare `/acp` uses `BEAGLE_ACP_COMMAND`, else `opencode`. |
 
-The agent CLI must be installed on the machine that runs the session. In a WSL or SSH tab, `/claude` runs the CLI on that remote host, not on your desktop machine. The session server does not source your interactive `~/.bashrc`, so a CLI added to `PATH` only there may not be found; install it on the login `PATH` or point `/pilot` at a specific binary with `BEAGLE_COPILOT_PATH`.
+The agent CLI must be installed on the machine that runs the session. In a WSL or SSH tab, `/claude` runs the CLI on that remote host, not on your desktop machine. The session server starts non-interactively, so it asks your interactive shell for its `PATH` once and applies it to everything it starts; a CLI added to `PATH` in `~/.bashrc` is found that way. On Windows it reads the current User and Machine `PATH` instead. If the CLI is still not found, check with `claude --version` (or your agent's binary) in a BeagleTerm tab, or point `/pilot` at a specific binary with `BEAGLE_COPILOT_PATH`.
 
 All three share one chat interface with permission prompts and the same activity ring and attention behaviour as terminals. BeagleTerm also provides one-shot inline text commands (`/summarize`, `/explain`, `/fix`, `/translate`, `/rewrite`, `/extract`) backed by a Copilot session. Type `/` in the input bar to list every registered slash command.
 
@@ -30,7 +30,7 @@ Each agent chat runs inside the session server, not inside the desktop window:
 
 - Reloading the window, closing it, or losing a VPN link detaches the chat without stopping the agent. Output buffers on the server and replays when you reattach.
 - Closing a chat with its close button — not closing or reloading the window — is what ends the agent.
-- A permission prompt in a docked chat or terminal raises `needs-input` on its dock card, lights the desktop tab, and appears in the [Inbox](../../inbox/), so you can answer it from another desktop.
+- A permission prompt in a docked chat or terminal raises `needs-input` on its dock card, lights the desktop tab, and appears in the [Inbox](../../inbox/), so you can find it from another desktop and open the chat to answer it.
 
 See [Persistence](../persistence/) for what survives a disconnect versus a server restart.
 
@@ -60,7 +60,7 @@ A session-server restart ends running agent processes, while keeping their trans
 
 - The chat opens read-only with its recorded conversation replayed.
 - Selecting **Resume** continues the provider's conversation in a new process where the provider supports it: Claude Code (via `--resume`), GitHub Copilot, and ACP agents that advertise `loadSession`.
-- Providers without session resume show a restart option that starts a fresh conversation.
+- Where there is nothing to resume, the button reads **Start over** and starts a fresh conversation. A provider that refuses a resume also falls back to a fresh session.
 
 ## What BeagleTerm does not provide
 
@@ -72,4 +72,4 @@ To let a coding agent read terminals, split panes, post question cards to your I
 
 ## Scripting the app
 
-BeagleTerm exposes a local JSON-RPC control socket (`BEAGLE_CONTROL_SOCKET` authenticated with `BEAGLE_CONTROL_KEY`, exported into terminals started by the app). `beaglectl exec`, `beaglectl list`, and `beaglectl status` use it to script the running window. See [Background tasks and the dock](../background-and-dock/) and [Environment variables](../../reference/environment/).
+BeagleTerm exposes a local JSON-RPC control socket. `beaglectl exec`, `beaglectl list`, and `beaglectl status` use it to script the running window. They find it through `BEAGLE_CONTROL_SOCKET` and `BEAGLE_CONTROL_KEY` when both are set. Otherwise they read the `control.json` file the app writes to its state directory (`~/.local/state/beagle-term/` by default). See [Background tasks and the dock](../background-and-dock/) and [Environment variables](../../reference/environment/).
