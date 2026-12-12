@@ -221,7 +221,8 @@ public sealed class ConsolePromptDaemonTests : IAsyncLifetime
         var opened = await Wait("sm.promptOpened", execId).Task.WaitAsync(TestTimeouts.Hang);
         var promptId = opened.GetProperty("prompt").GetProperty("promptId").GetString()!;
 
-        var desk = await _bridge.SendRequestAsync("sm.promptAnswer", new { sessionId = _smId, promptId, choices = new[] { 0 } });
+        // The desktop app's bridge answers as the local window it is (window: true), which is what the record names.
+        var desk = await _bridge.SendRequestAsync("sm.promptAnswer", new { sessionId = _smId, promptId, choices = new[] { 0 }, window = true });
         Assert.False(desk.IsError, desk.Error?.Message);
         var refused = await phone.SendRequestAsync("sm.promptAnswer", AsPhone(new() { ["promptId"] = promptId, ["choices"] = new[] { 1 } }));
         Assert.True(refused.IsError);

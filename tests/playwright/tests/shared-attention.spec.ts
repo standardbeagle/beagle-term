@@ -66,6 +66,11 @@ const readText = (path: string) => (existsSync(path) ? readFileSync(path, 'utf8'
 async function openTile(page: Page, script: string, ready: string): Promise<Locator> {
   const before = await processTabs(page).count();
   const encoded = Buffer.from(script, 'utf16le').toString('base64');
+  // A new tile takes the desktop's focus, which hides the shell's command line: go back to the shell for the next one.
+  if (!(await textarea(page).isVisible())) {
+    await processTabs(page).filter({ hasText: 'PowerShell' }).first().click();
+    await expect(textarea(page)).toBeVisible({ timeout: 10_000 });
+  }
   await textarea(page).fill(`/tile pwsh -NoLogo -NoProfile -NoExit -EncodedCommand ${encoded}`);
   await textarea(page).press('Enter');
   await expect.poll(() => processTabs(page).count(), { timeout: 30_000, message: 'the tile did not open' })
@@ -157,6 +162,8 @@ test.describe('shared attention', () => {
       await expect(consentA, 'allowed in B, still asking in A').toHaveCount(0, { timeout: CLEARS_WITHIN });
       await expect(phoneConsent(phone), 'allowed in B, still asking on the phone').toHaveCount(0, { timeout: CLEARS_WITHIN });
       await expect(consentB).toHaveCount(0, { timeout: CLEARS_WITHIN });
+      // The asker tile has the focus; the held one (the first tile) is drawn once it is in front.
+      await processTabs(page).filter({ hasNotText: 'PowerShell' }).first().click();
       await expect.poll(() => screens(page), { timeout: 30_000, message: 'the allowed input never reached the held terminal' })
         .toContain(`consented-${token}`);
     } catch (error) {
