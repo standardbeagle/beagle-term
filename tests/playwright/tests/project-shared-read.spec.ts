@@ -5,7 +5,7 @@
  * what needs the user and what is done, so a project's notices were not there at all, read or unread).
  *
  * Two desktop windows (separate browser contexts: two pages with their own stores, as a second window is) and a phone
- * (an iPhone 13 viewport on the mobile shell). A pwsh tile in a fresh git checkout posts two notices to its project.
+ * (an iPhone 13 viewport on the mobile shell). A pwsh terminal in a fresh git checkout posts two notices to its project.
  *
  *   1. Window A reads the first (opens it from the project's queue): window B's counts and the phone's row turn read.
  *   2. The phone looks at the project's Messages: the second is read there, and both windows' counts clear.
@@ -25,7 +25,6 @@ import { e2eTmpdir } from '../fixtures/temp';
 const active = '.desktop-content:not(.hidden)';
 const cliDir = resolve(__dirname, '../../../tools/beaglectl');
 const psQuote = (s: string) => `'${s.replace(/'/g, "''")}'`;
-const processTabs = (page: Page) => page.locator('.children[data-active] [data-testid="process-row"]');
 /** A read leaves every other client's count within this (the broadcast is immediate; the slack is rendering). */
 const CLEARS_WITHIN = 3_000;
 
@@ -92,10 +91,9 @@ test.describe('project messages read once', () => {
         m.on(t, (p) => w.__postFrames.push(`${t} ${JSON.stringify(p).slice(0, 300)}`));
     });
 
-    // ---- the poster: a tile in the project that posts two notices with its own identity --------------
-    // The cd puts the console in the project; the tile moves its own process into it too ([Environment] — pwsh's
-    // Set-Location alone does not move the process's working directory, which is what the session server reads), so
-    // the project has a live terminal and a summary. The notices name the project by its path.
+    // ---- the poster: a terminal in the project that posts two notices with its own identity --------------
+    // The cd puts the console in the project, and the terminal it starts runs there too, so the project has a live
+    // terminal and a summary. The notices name the project by its path.
     //
     // It posts only once NO window is looking at it: the daemon reads a terminal's notices when a window has shown
     // that terminal for a dwell (InboxFollow, "attention clears when the user looks"), so a poster in front would
@@ -111,11 +109,11 @@ test.describe('project messages read once', () => {
       `& ${psQuote(bc)} notice post --project ${psQuote(repo)} --title ${psQuote(second)} --body 'two'`,
       `Write-Output 'posted-${token}'`
     ].join('; ');
-    const before = await processTabs(page).count();
-    await textarea(page).fill(`/tile pwsh -NoLogo -NoProfile -NoExit -EncodedCommand ${Buffer.from(script, 'utf16le').toString('base64')}`);
+    // Run from the console (not `/tile`), so the terminal is launched in the console's folder: on Windows the session
+    // server knows a terminal's project from where it was launched.
+    await textarea(page).fill(`pwsh -NoLogo -NoProfile -NoExit -EncodedCommand ${Buffer.from(script, 'utf16le').toString('base64')}`);
     await textarea(page).press('Enter');
-    await expect.poll(() => processTabs(page).count(), { timeout: 30_000 }).toBeGreaterThan(before);
-    await expect.poll(() => screens(page), { timeout: 60_000, message: 'the tile never started' }).toContain(`waiting-${token}`);
+    await expect.poll(() => screens(page), { timeout: 60_000, message: 'the poster never started' }).toContain(`waiting-${token}`);
 
     // Both windows look at a second desktop, away from the poster.
     await addDesktop(page);
