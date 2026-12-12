@@ -10,8 +10,8 @@
    * is its SurfaceCard. An interview is answered in its popup: its card is the chip that opens it.
    *
    * A card that arrives becomes current, never focused — unless the user is working in the carousel, when the
-   * card under them stays. No timer moves it. Prev / next, the dots, the arrow keys while it has focus, and a
-   * swipe on touch move it. Collapsed, it is one slim strip ("3 notices"), and the choice is the desktop's,
+   * card under them stays. No timer moves it. Prev / next, the dots, the panels' keys while it has focus
+   * (panel-keys.ts) and the shared swipe (swipe-gesture.ts) move it. Collapsed, it is one slim strip ("3 notices"), and the choice is the desktop's,
    * kept by its daemon (agent-detail.svelte.ts). With nothing to show it is not drawn at all.
    */
   import { posts } from '$lib/stores/posts.svelte';
@@ -22,6 +22,8 @@
   import { surfaceRoute } from '$lib/utils/post-open';
   import { noticeHeadline } from '$lib/utils/notice-acts';
   import { carouselItems, carouselStripText, nextCurrent, postIsInterview, stepIndex, type CarouselItem } from '$lib/utils/agent-carousel';
+  import { matchPanelKey, isTextField, isOption, optionsIn, moveOption, pickOptionN, confirmQuestion } from '$lib/utils/panel-keys';
+  import { swipePanel, type SwipeDirection } from '$lib/utils/swipe-gesture';
   import PostCard from '../posts/PostCard.svelte';
   import SurfaceCard from './SurfaceCard.svelte';
   import InterviewChip from './interview/InterviewChip.svelte';
@@ -118,26 +120,76 @@
     return mine.find((s) => s.ownerProcessId === p.from.processId && s.id === p.surface!.id && isInterview(s)) ?? null;
   }
 
+  /** The card shown is a question the user can answer here (else a notice, a note or a panel). */
+  const asking = $derived(shown?.kind === 'post' && shown.post.answerable === true);
+  /** A notice Esc (or an upward swipe) dismisses: a post that is not asking. */
+  const dismissible = $derived(shown?.kind === 'post' && !asking ? shown.post : null);
+
+  let sectionEl = $state<HTMLElement | null>(null);
+
+  // The keys are the panels' (panel-keys.ts, shared with the question queue, the notice column and the phone):
+  // ←/→ and J/K between cards, Home/End, 1–9 and Enter on a question, R to mark read, and Esc — a notice:
+  // dismiss; a question: close the view, which here is the collapse to a strip. Nothing is ever answered by Esc.
   function onKeydown(e: KeyboardEvent) {
-    // Arrows belong to whatever is being typed in (an answer box, a slider) or chosen among (option cards).
-    const t = e.target as HTMLElement | null;
-    if (t && t.closest('input, textarea, select, [contenteditable="true"], [role="radiogroup"], [role="listbox"], [role="slider"]')) return;
-    if (e.key === 'ArrowLeft') { e.preventDefault(); go(-1); }
-    else if (e.key === 'ArrowRight') { e.preventDefault(); go(1); }
+    if (e.defaultPrevented || !sectionEl || !shown) return;
+    const active = document.activeElement;
+    const action = matchPanelKey(e, {
+      kind: asking ? 'question' : 'update',
+      inText: isTextField(active),
+      onOption: isOption(sectionEl, active),
+      dismissible: !!dismissible
+    });
+    if (!action) return;
+    let handled = true;
+    switch (action.type) {
+      case 'next': go(1); break;
+      case 'prev': go(-1); break;
+      case 'first': goTo(0); break;
+      case 'last': goTo(items.length - 1); break;
+      case 'close': setCollapsed(true); break;
+      case 'dismiss': void dismissShown(); break;
+      case 'mark-read':
+        if (shown.kind === 'post' && !shown.post.readAt) void posts.markRead([shown.post]);
+        else handled = false;
+        break;
+      case 'pick':
+        handled = pickOptionN(sectionEl, action.n, !!(shown.kind === 'post' && shown.post.question?.multiple));
+        break;
+      case 'option-next': moveOption(sectionEl, active, 1); break;
+      case 'option-prev': moveOption(sectionEl, active, -1); break;
+      case 'submit-text':
+      case 'confirm': {
+        if (!asking || (action.type === 'confirm' && active instanceof HTMLButtonElement && !isOption(sectionEl, active))) {
+          handled = false;
+          break;
+        }
+        const send = sectionEl.querySelector<HTMLElement>('[data-testid="post-send"], [data-testid="post-round-send"]');
+        if (action.type === 'submit-text') {
+          handled = !!send && !(send as HTMLButtonElement).disabled;
+          if (handled) send!.click();
+          break;
+        }
+        const recommended = optionsIn(sectionEl).find((o) => o.querySelector('.rec')) ?? null;
+        handled = confirmQuestion(sectionEl, active, send, { multiple: !!(shown.kind === 'post' && shown.post.question?.multiple), recommended })
+          || isOption(sectionEl, active);
+        break;
+      }
+      default:
+        // Skip and help belong to the queue and the column; the carousel has neither.
+        handled = false;
+    }
+    if (handled) e.preventDefault();
   }
 
-  // A horizontal swipe on touch moves it; a vertical one scrolls the card as usual.
-  let swipe: { id: number; x: number; y: number } | null = null;
-  function onPointerDown(e: PointerEvent) {
-    if (e.pointerType !== 'touch') return;
-    swipe = { id: e.pointerId, x: e.clientX, y: e.clientY };
+  async function dismissShown() {
+    if (dismissible) await posts.dismiss([dismissible]);
   }
-  function onPointerUp(e: PointerEvent) {
-    if (!swipe || swipe.id !== e.pointerId) return;
-    const dx = e.clientX - swipe.x;
-    const dy = e.clientY - swipe.y;
-    swipe = null;
-    if (Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy) * 1.5) go(dx < 0 ? 1 : -1);
+
+  // Swipes are the shared gesture (swipe-gesture.ts): left / right between cards, up dismisses a notice.
+  function onSwipe(dir: SwipeDirection) {
+    if (dir === 'left') go(1);
+    else if (dir === 'right') go(-1);
+    else if (dismissible) void dismissShown();
   }
 </script>
 
@@ -153,7 +205,7 @@
     </div>
   {:else}
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-    <section class="carousel" data-testid="agent-carousel" aria-roledescription="carousel" aria-label="Notices from this agent"
+    <section class="carousel" bind:this={sectionEl} data-testid="agent-carousel" aria-roledescription="carousel" aria-label="Notices from this agent"
       onkeydown={onKeydown}
       onfocusin={() => (focusWithin = true)}
       onfocusout={(e) => { if (!(e.relatedTarget instanceof Node && (e.currentTarget as HTMLElement).contains(e.relatedTarget))) focusWithin = false; }}
@@ -192,8 +244,7 @@
       </div>
       {#if shown}
         {@const interview = interviewOf(shown)}
-        <!-- svelte-ignore a11y_no_static_element_interactions -->
-        <div class="viewport" onpointerdown={onPointerDown} onpointerup={onPointerUp} onpointercancel={() => (swipe = null)}
+        <div class="viewport" use:swipePanel={{ enabled: items.length > 1 || !!dismissible, onSwipe }}
           style:min-height={tallest > 0 ? `min(${tallest + 4}px, calc(33vh - 28px))` : null}>
           {#key shown.key}
             <div class="slide" bind:clientHeight={slideHeight} class:back={direction < 0} role="group" aria-roledescription="slide"

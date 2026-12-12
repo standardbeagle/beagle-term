@@ -19,8 +19,8 @@
  *   Esc          a notice: dismiss it. A question: close the view; nothing is answered
  *   ?            this list
  *
- * The carousel in the agent detail view (`AgentCarousel`) uses ←/→ for its slides; so does this, for
- * a panel that pages (the queue), and only when focus is not on an option.
+ * The agent detail view's carousel (`AgentCarousel`) is a panel that pages too: its cards are the panels,
+ * and Esc on a question there collapses it to its strip (closing the view; nothing is answered).
  */
 
 export type PanelKind = 'question' | 'update';

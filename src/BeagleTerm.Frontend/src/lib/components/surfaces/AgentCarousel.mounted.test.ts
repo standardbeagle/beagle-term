@@ -162,6 +162,47 @@ describe('AgentCarousel', () => {
     expect(host!.querySelectorAll('[data-testid="agent-carousel-dot"]')).toHaveLength(3);
   });
 
+  it("answers the panels' keys: J / K and Home / End between cards, Esc collapses on a question and dismisses a notice", async () => {
+    await listed([
+      wire('older', '2026-12-01T09:00:00Z'),
+      wire('newer', '2026-12-01T10:00:00Z'),
+      question('q1', '2026-12-01T08:00:00Z')
+    ]);
+    render({ owners: [OWNER], desktopId: 'd1' });
+    await settle();
+    const key = (k: string) => carousel()!.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
+
+    key('j');
+    await settle();
+    expect(count()).toBe('2 / 3');
+    key('k');
+    await settle();
+    expect(count()).toBe('1 / 3');
+    key('End');
+    await settle();
+    expect(count()).toBe('3 / 3');
+    key('Home');
+    await settle();
+    expect(count()).toBe('1 / 3');
+
+    // Esc on a notice dismisses it (never on a question: that only closes the view).
+    key('j');
+    await settle();
+    expect(slideTitle()).toBe('2 of 3: Report newer');
+    key('Escape');
+    await settle();
+    expect(mockTryRequest.mock.calls.some(([m, p]) => /:dismiss$/.test(m as string) && (p as { ids: string[] }).ids.includes('newer'))).toBe(true);
+    expect(count()).toBe('2 / 2');
+
+    key('Home');
+    await settle();
+    expect(slideTitle()).toContain('Pick one q1');
+    key('Escape');
+    await settle();
+    expect(carousel()!.hasAttribute('data-collapsed')).toBe(true);
+    expect(mockTryRequest.mock.calls.filter(([m]) => /:dismiss$/.test(m as string))).toHaveLength(1);
+  });
+
   it('makes a card that arrives current without taking focus', async () => {
     await listed([wire('a', '2026-12-01T09:00:00Z'), wire('b', '2026-12-01T09:10:00Z')]);
     const outside = document.body.appendChild(document.createElement('button'));
