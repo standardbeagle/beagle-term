@@ -217,13 +217,15 @@
     || node.status === 'disconnected' || node.status === 'unverified');
   const where = $derived(notRunning && process ? processCwdDisplay(process, chat) : null);
 
-  const awaitsPlace = $derived(
-    placeGrace && !notRunning && !whoLine && !!node.activityId && processActivity.placesPending()
-      // A PTY the daemon lists (an inline terminal, a terminal tile) — never a PowerShell tab, which no listing
-      // describes, so its slot would only ever be given back.
-      && ((node.kind === 'terminal' && node.pty) || (node.kind === 'process' && node.tile))
-      && processActivity.placeOf(node.activityId) === undefined
-  );
+  const awaitsPlace = $derived.by(() => {
+    if (!placeGrace || notRunning || whoLine || !processActivity.placesPending()) return false;
+    // A PTY the daemon lists (an inline terminal, a terminal tile) — never a PowerShell tab, which no listing
+    // describes, so its slot would only ever be given back.
+    if (node.kind === 'terminal') { if (!node.pty) return false; }
+    else if (node.kind === 'process') { if (!node.tile) return false; }
+    else return false;
+    return !!node.activityId && processActivity.placeOf(node.activityId) === undefined;
+  });
 
   const phrases = $derived.by<MetaPhrase[]>(() => {
     const out: MetaPhrase[] = [];
