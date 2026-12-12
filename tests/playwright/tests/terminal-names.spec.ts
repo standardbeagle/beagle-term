@@ -130,7 +130,11 @@ test('an agent that titles itself is called the same on the pane, the Inbox, the
     await expect.poll(async () => {
       await phone.getByTestId('mobile-refresh').tap().catch(() => {});
       return card.count();
-    }, { timeout: 60_000, intervals: [2_000], message: 'the phone never named the terminal' }).toBe(1);
+    }, { timeout: 60_000, intervals: [2_000], message: 'the phone never named the terminal' }).toBe(1).catch(async (error) => {
+      const cards = await phone.getByTestId('mobile-terminal-card').evaluateAll((els) => els.map((e) => e.getAttribute('aria-label')));
+      console.log(`[terminal-names] phone cards: ${JSON.stringify(cards)}\n${(await phone.locator('main').innerText().catch(() => '')).slice(-1500)}`);
+      throw error;
+    });
     await expect(card.getByTestId('mobile-card-project')).toHaveText(project);
     // One host in view: the phone card names none (no chip, never the system's hostname).
     await expect(card.getByTestId('mobile-card-host')).toHaveCount(0);
