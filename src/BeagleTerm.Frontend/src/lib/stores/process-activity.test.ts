@@ -52,6 +52,18 @@ describe('processActivity', () => {
     expect(processActivity.placeOf('p2')).toEqual({ project: null, folder: 'scratch/notes' });
   });
 
+  it('places a PowerShell tab from its session\'s place, under the tab\'s own id, and leaves it on a delivery with none', () => {
+    // A tab's runspace is no daemon process: no push or listing names it, so sm:complete / sm:connected carry `place`.
+    processActivity.notePlaceOf('tab-1', { project: { key: 'k', name: 'acme-web', branch: 'main' }, folder: null });
+    expect(processActivity.placeOf('tab-1')).toEqual({ project: { key: 'k', name: 'acme-web', branch: 'main' }, folder: null });
+    // It cd'd out of the repository: the folder replaces the project.
+    processActivity.notePlaceOf('tab-1', { project: null, folder: '~/notes' });
+    expect(processActivity.placeOf('tab-1')).toEqual({ project: null, folder: '~/notes' });
+    // An older daemon sends no place: what is held stays.
+    processActivity.notePlaceOf('tab-1', undefined);
+    expect(processActivity.placeOf('tab-1')?.folder).toBe('~/notes');
+  });
+
   it('treats a state it does not know as no information, not as idle', () => {
     processActivity.apply({ processId: 'p1', state: 'needs-input' });
     processActivity.apply({ processId: 'p1', state: 'unknown' });

@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using System.Text.Json;
+using BeagleTerm.Capabilities;
 using BeagleTerm.Terminal;
 
 namespace BeagleTerm.SessionServer;
@@ -40,6 +41,9 @@ internal sealed partial class ProcessRpcHandler
         public string? Cwd;
         public string? LiveCwd;
         public long LiveReadAt = long.MinValue;
+        /// <summary>The branch of the project read, read once per project read (<see cref="PlaceWireOf"/>).</summary>
+        public string? Branch;
+        public bool BranchKnown;
     }
 
     /// <summary>
@@ -116,6 +120,7 @@ internal sealed partial class ProcessRpcHandler
             box.Folder = place.Folder;
             box.Cwd = CurrentCwdOfLocked(box, managed);
             box.ReadAt = Environment.TickCount64;
+            box.BranchKnown = false;
         }
         return place;
     }
@@ -126,6 +131,53 @@ internal sealed partial class ProcessRpcHandler
     /// </summary>
     internal (string Key, string Name)? ProjectOf(ManagedProcess managed) =>
         PlaceOf(managed) is { ProjectKey: { } key, Project: { } name } ? (key, name) : null;
+
+    /// <summary>
+    /// Everything a client shows about where the terminal works — project, branch, else folder — from the same read as
+    /// its name: what an activity push carries, so a terminal started after a window's listing has its place too.
+    /// </summary>
+    internal TerminalPlace PlaceWireOf(ManagedProcess managed)
+    {
+        var (key, project, folder) = PlaceOf(managed);
+        string? branch = null;
+        if (project is not null && BranchOfCwd is { } branchOf)
+        {
+            var box = _places.GetValue(managed, _ => new PlaceBox { ReadAt = long.MinValue });
+            lock (box)
+            {
+                if (!box.BranchKnown)
+                {
+                    try { box.Branch = box.Cwd is { Length: > 0 } cwd ? branchOf(cwd) : null; }
+                    catch (Exception ex) { ServerLog.Log($"terminal place: branch read failed ({ex.GetType().Name})"); box.Branch = null; }
+                    box.BranchKnown = true;
+                }
+                branch = box.Branch;
+            }
+        }
+        return new TerminalPlace(key, project, branch, folder);
+    }
+
+    /// <summary>
+    /// Where a directory is, by the rule a terminal's place is read by: a PowerShell tab's runspace location
+    /// (<see cref="SessionManagerInstance.Cwd"/>, which <c>Set-Location</c> moves) goes through this, so a shell and a
+    /// terminal in one repository name it alike. Never throws.
+    /// </summary>
+    internal TerminalPlace PlaceOfCwd(string? cwd)
+    {
+        if (cwd is not { Length: > 0 }) return new TerminalPlace(null, null, null, null);
+        (string Key, string Name)? project = null;
+        string? branch = null;
+        try
+        {
+            // A repository only: resolving a plain folder records it as a project, and a shell visits many folders it
+            // never opened anything in. A folder is named by its label instead, as an unregistered one always is.
+            if (Repos.Get(cwd).State == RepoIdentityStates.Repo) project = ProjectOfCwd?.Invoke(cwd);
+            if (project is not null) branch = BranchOfCwd?.Invoke(cwd);
+        }
+        catch (Exception ex) { ServerLog.Log($"shell place: project read failed ({ex.GetType().Name})"); }
+        return new TerminalPlace(project?.Key, project?.Name, branch,
+            project is null ? TerminalPlaceFacts.FolderLabel(cwd, HomeDirectory) : null);
+    }
 
     /// <summary>The cwd <see cref="CurrentCwdOf"/> last answered, under the box's lock (a listing just read it).</summary>
     private string? CurrentCwdOfLocked(PlaceBox box, ManagedProcess managed) =>
@@ -157,6 +209,7 @@ internal sealed partial class ProcessRpcHandler
             box.Project = project?.Name;
             box.Folder = project is null ? TerminalPlaceFacts.FolderLabel(cwd, HomeDirectory) : null;
             box.ReadAt = now;
+            box.BranchKnown = false;
             return (box.ProjectKey, box.Project, box.Folder);
         }
     }

@@ -19,6 +19,8 @@ export interface UpdateState {
   progress?: number;
   error?: string | null;
   lastCheckedAt?: string | null;
+  /** Set when this install cannot update itself (Linux, macOS): the command that upgrades it in place. */
+  manualUpgradeCommand?: string | null;
 }
 
 const PHASES = new Set<string>(['disabled', 'idle', 'checking', 'available', 'downloading', 'ready', 'error']);
@@ -39,7 +41,9 @@ function createUpdateStore() {
       announced = state.availableVersion;
       notificationStore.showToast(
         'Update available',
-        `BeagleTerm ${state.availableVersion} is ready to download.`,
+        state.manualUpgradeCommand
+          ? `BeagleTerm ${state.availableVersion} is available. Run the installer again to upgrade.`
+          : `BeagleTerm ${state.availableVersion} is ready to download.`,
         'info'
       );
     }
@@ -54,6 +58,10 @@ function createUpdateStore() {
       return state.phase === 'available' || state.phase === 'downloading' || state.phase === 'ready';
     },
     check: () => send('update:check', {}),
+    /** Whether the user upgrades by running a command (no in-app download). */
+    get manual() {
+      return !!state.manualUpgradeCommand;
+    },
     download: () => send('update:download', {}),
     apply: () => send('update:apply', {}),
     start() {

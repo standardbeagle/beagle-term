@@ -119,6 +119,17 @@ write_payload_hash() {
 VERSION_ARGS=()
 if [ -n "${BEAGLE_VERSION:-}" ]; then VERSION_ARGS=("-p:Version=$BEAGLE_VERSION"); fi
 
+# BEAGLE_SELF_CONTAINED=1 publishes the app, its local session server and the web host add-on with the
+# .NET runtime (and, for beagle-web, ASP.NET Core) inside the package, so the machine needs no .NET at all.
+# scripts/release-unix.sh sets it for the Linux and macOS archives. Windows (publish-windows.ps1) stays
+# framework-dependent: Velopack installs the runtime there. The remote-host payloads below are unaffected,
+# they always ship both flavors.
+APP_SC_ARGS=()
+if [ "${BEAGLE_SELF_CONTAINED:-}" = "1" ]; then
+    APP_SC_ARGS=("-p:SelfContained=true")
+    echo "Self-contained app: the package carries the .NET runtime"
+fi
+
 echo "Building BeagleTerm ($CONFIGURATION) for: ${RIDS[*]}"
 
 # Build frontend once upfront, then skip per-RID with SkipFrontend.
@@ -159,7 +170,7 @@ for rid in "${RIDS[@]}"; do
         -o "$outdir" \
         -p:SkipFrontend=true \
         -p:SkipSessionServer=true \
-        --no-restore ${VERSION_ARGS[@]+"${VERSION_ARGS[@]}"}
+        --no-restore ${VERSION_ARGS[@]+"${VERSION_ARGS[@]}"} ${APP_SC_ARGS[@]+"${APP_SC_ARGS[@]}"}
 
     # LOCAL session server, alongside the app binary.
     #
@@ -181,7 +192,7 @@ for rid in "${RIDS[@]}"; do
         -p:SkipFrontend=true \
         -o "$local_srv_stage" \
         --no-restore \
-        --nologo -v:q ${VERSION_ARGS[@]+"${VERSION_ARGS[@]}"}
+        --nologo -v:q ${VERSION_ARGS[@]+"${VERSION_ARGS[@]}"} ${APP_SC_ARGS[@]+"${APP_SC_ARGS[@]}"}
 
     # Copy only what the app does not already carry. App and server are built from the same
     # source in the same run, so their shared Core/Services assemblies are identical, but
@@ -213,7 +224,7 @@ for rid in "${RIDS[@]}"; do
             -p:SkipFrontend=true \
             -o "$web_stage" \
             --no-restore \
-            --nologo -v:q ${VERSION_ARGS[@]+"${VERSION_ARGS[@]}"}
+            --nologo -v:q ${VERSION_ARGS[@]+"${VERSION_ARGS[@]}"} ${APP_SC_ARGS[@]+"${APP_SC_ARGS[@]}"}
         (
             cd "$web_stage"
             find . -type f ! -name '*.pdb' -print0 | while IFS= read -r -d '' f; do
@@ -246,6 +257,8 @@ for rid in "${RIDS[@]}"; do
     esac
     copy_agent_plugin "$outdir"
     copy_notice "$outdir"
+    # The menu icon scripts/install.sh gives the .desktop entry (Linux) and the launcher bundle (macOS).
+    case "$rid" in win-*) ;; *) cp -f "$REPO_ROOT/assets/icon/beagle-term-256.png" "$outdir/beagle-term.png" ;; esac
 done
 
 # Publish session server for each supported RID and embed in main publish dirs.

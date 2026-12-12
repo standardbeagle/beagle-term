@@ -203,10 +203,25 @@ if ($dllCount -lt 20) {
 # --run proves the PowerShell SDK boots from the package directory and executes a script — the
 # first thing a local session does. Only possible when this machine can execute the package's
 # RID; a cross-RID package says so instead of passing silently.
+# A self-contained package (BEAGLE_SELF_CONTAINED, the Linux and macOS archives) carries the runtime, and
+# LocalSessionBridge starts its daemon through the apphost, not `dotnet exec`: run it the same way.
+$selfContained = @('libcoreclr.so', 'libcoreclr.dylib', 'coreclr.dll') | Where-Object { Test-Path (Join-Path $Path $_) }
+$serverApphost = Join-Path $Path $(if ($Rid -like 'win-*') { 'BeagleTerm.SessionServer.exe' } else { 'BeagleTerm.SessionServer' })
+if ($selfContained) {
+    Write-Host "  self-contained: the package carries the .NET runtime"
+    if (-not (Test-Path $serverApphost)) { $problems += "self-contained package has no $(Split-Path -Leaf $serverApphost) apphost: the local daemon could not start without dotnet" }
+    $appConfigText = Get-Content (Join-Path $Path 'BeagleTerm.runtimeconfig.json') -Raw -ErrorAction SilentlyContinue
+    if ($appConfigText -and $appConfigText -notmatch 'includedFrameworks') { $problems += 'the package carries libcoreclr but BeagleTerm.runtimeconfig.json is framework-dependent (mixed publish)' }
+}
+
 function Invoke-PackagedServer([string[]]$ServerArgs, [int]$TimeoutSeconds) {
-    $psi = [System.Diagnostics.ProcessStartInfo]::new('dotnet')
-    $psi.ArgumentList.Add('exec')
-    $psi.ArgumentList.Add((Join-Path $Path 'BeagleTerm.SessionServer.dll'))
+    if ($selfContained) {
+        $psi = [System.Diagnostics.ProcessStartInfo]::new($serverApphost)
+    } else {
+        $psi = [System.Diagnostics.ProcessStartInfo]::new('dotnet')
+        $psi.ArgumentList.Add('exec')
+        $psi.ArgumentList.Add((Join-Path $Path 'BeagleTerm.SessionServer.dll'))
+    }
     foreach ($a in $ServerArgs) { $psi.ArgumentList.Add($a) }
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
@@ -232,7 +247,7 @@ if ($SkipSmoke) {
     Write-Host 'Smoke run skipped (-SkipSmoke): artifacts checked, behaviour NOT exercised' -ForegroundColor Yellow
 } elseif (-not $canRun) {
     Write-Host "Smoke run skipped: a $Rid package cannot execute on this $hostOs-$hostArch host; artifacts checked, behaviour NOT exercised" -ForegroundColor Yellow
-} elseif (-not (Get-Command dotnet -ErrorAction SilentlyContinue)) {
+} elseif (-not $selfContained -and -not (Get-Command dotnet -ErrorAction SilentlyContinue)) {
     $problems += 'cannot smoke-run the session server: dotnet is not on PATH'
 } elseif (Test-Path (Join-Path $Path 'BeagleTerm.SessionServer.dll')) {
     $version = Invoke-PackagedServer @('--version') 60

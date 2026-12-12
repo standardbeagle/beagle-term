@@ -14,7 +14,8 @@ import { on } from '$lib/stores/messages';
 import { desktopStore } from '$lib/stores/desktop.svelte';
 import { transferStore } from '$lib/stores/transfer.svelte';
 import type { TransferEntry } from '$lib/stores/transfer.svelte';
-import { isTransferEligible } from '$lib/utils/source';
+import { isTransferEligible, isUploadEligible } from '$lib/utils/source';
+import { isDirectoryObject } from '$lib/components/file-listing/file-entry';
 import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
 import { getDropEligibilityError, validateDropFiles } from '$lib/utils/drop-upload';
 import { pickLocalPaths, type PickKind } from '$lib/utils/pick-local-paths';
@@ -24,6 +25,11 @@ export const SESSION_GONE = 'The session that produced this listing is no longer
 
 const DOWNLOAD_ACTION: ObjectActionDef = Object.freeze({
   icon: '⬇', label: 'Download', title: 'Download from remote', actionType: 'download', value: ''
+}) as ObjectActionDef;
+
+/** On a directory row: the whole folder, recursively (`transfer:downloadTree`). */
+const DOWNLOAD_FOLDER_ACTION: ObjectActionDef = Object.freeze({
+  icon: '⬇', label: 'Download', title: 'Download this folder to this computer', actionType: 'download', value: ''
 }) as ObjectActionDef;
 
 export function rowPath(obj: ObjectData): string {
@@ -72,10 +78,18 @@ export class ObjectRowActions {
     return isTransferEligible(this.producingSessionManagerId());
   }
 
-  /** Host actions plus the frontend's own (download on a remote file row). The array is fresh. */
+  /**
+   * Host actions plus the frontend's own: Download on a remote file row, and Download on a directory
+   * row of ANY connected session — a local folder download is a copy into Downloads, and the
+   * transport decides the mechanism. The array is fresh.
+   */
   actionsFor(obj: ObjectData, isRemote = this.isRemote): ObjectActionDef[] {
     const own = obj.actions ?? [];
-    if (!(isRemote && isFileKind(obj.kind))) return own;
+    if (!isFileKind(obj.kind)) return own;
+    if (isDirectoryObject(obj)) {
+      return isUploadEligible(this.producingSessionManagerId()) ? [...own, DOWNLOAD_FOLDER_ACTION] : own;
+    }
+    if (!isRemote) return own;
     return [...own, DOWNLOAD_ACTION];
   }
 
@@ -134,7 +148,8 @@ export class ObjectRowActions {
     this.rowTransfers = new Map(this.rowTransfers).set(path, 'pending');
     // Bound to its transfer by the request's own reply (onStarted), and followed to its end: a
     // download refused before it starts has no transfer:started to resolve the pending row.
-    void transferStore.run('transfer:download', { path, sessionManagerId: smId }, {
+    const type = isDirectoryObject(obj) ? 'transfer:downloadTree' : 'transfer:download';
+    void transferStore.run(type, { path, sessionManagerId: smId }, {
       onStarted: (transferId) => {
         if (this.rowTransfers.get(path) === 'pending') this.rowTransfers = new Map(this.rowTransfers).set(path, transferId);
       }

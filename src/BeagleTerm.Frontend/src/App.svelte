@@ -422,6 +422,14 @@
       case 'command:focus': terminalRef?.focusInput(); break;
       case 'rail:focus-toggle': toggleRailFocus(); break;
       case 'help:toggle': keybindingsHelpQuery = ''; showKeybindingsHelp = !showKeybindingsHelp; break;
+      case 'questions:open': {
+        if (questions.count > 0) { questions.show(); break; }
+        // No question: the notice column, when one is open, takes the keyboard (its panel keys).
+        const column = document.querySelector<HTMLElement>('[data-testid="notice-column"]');
+        if (column) column.focus();
+        else notificationStore.showToast('All caught up', 'Nothing is waiting on you.', 'info');
+        break;
+      }
     }
     if (action.startsWith('desktop:switch-')) {
       const n = parseInt(action.split('-')[1], 10);

@@ -42,9 +42,48 @@
   function handleCancel() {
     if (transferId) transferStore.cancel(transferId);
   }
+
+  let openError = $state<string | null>(null);
+  async function handleOpenFolder() {
+    if (!transferId) return;
+    const result = await transferStore.openFolder(transferId);
+    openError = result.ok ? null : result.error;
+  }
+
+  const SKIP_REASONS: Record<string, string> = {
+    symlink: 'symbolic links (not created on this computer)',
+    'link-unsupported': 'links this computer would not create',
+    hardlink: 'hard links to files outside the folder',
+    special: 'devices or pipes',
+    name: 'names this computer cannot store'
+  };
+  /** "2 symbolic links (not created on this computer), 1 name this computer cannot store". */
+  const skippedSummary = $derived.by(() => {
+    const skipped = entry?.skipped ?? [];
+    if (skipped.length === 0) return '';
+    const counts = new Map<string, number>();
+    for (const s of skipped) counts.set(s.reason, (counts.get(s.reason) ?? 0) + 1);
+    const parts = [...counts].map(([reason, n]) => `${n} ${SKIP_REASONS[reason] ?? reason}`);
+    const more = (entry?.skippedCount ?? skipped.length) - skipped.length;
+    return `Not copied: ${parts.join(', ')}${more > 0 ? ` and ${more} more` : ''}.`;
+  });
 </script>
 
-{#if status === 'complete'}
+{#if status === 'complete' && entry?.folder}
+  <div class="widget transfer-complete transfer-folder" data-testid="transfer-folder-complete">
+    <div class="transfer-folder-line">
+      <span class="transfer-icon">&#x2713;</span>
+      <span class="transfer-summary" title={entry.localPath}>
+        {filename}/ ({entry.files ?? 0} file{entry.files === 1 ? '' : 's'}, {formatBytes(bytesTransferred)}{#if duration}, {duration}{/if})
+      </span>
+      {#if entry.direction === 'download' && entry.localPath}
+        <button class="transfer-retry" data-testid="transfer-open-folder" onclick={handleOpenFolder}>Open folder</button>
+      {/if}
+    </div>
+    {#if skippedSummary}<div class="transfer-note" data-testid="transfer-skipped">{skippedSummary}</div>{/if}
+    {#if openError}<div class="transfer-note transfer-note-error">{openError}</div>{/if}
+  </div>
+{:else if status === 'complete'}
   <div class="widget transfer-complete">
     <span class="transfer-icon">&#x2713;</span>
     <span class="transfer-summary">
@@ -83,9 +122,9 @@
 {:else}
   <div class="widget transfer-active">
     <div class="transfer-header">
-      <span class="transfer-filename">{filename}</span>
+      <span class="transfer-filename">{filename}{entry?.folder ? '/' : ''}</span>
       <span class="transfer-stats">
-        {formatBytes(bytesTransferred)} / {formatBytes(totalBytes)}
+        {#if entry?.folder && typeof entry.files === 'number'}{entry.files} file{entry.files === 1 ? '' : 's'} · {/if}{formatBytes(bytesTransferred)} / {formatBytes(totalBytes)}
       </span>
     </div>
     <div class="transfer-bar">
@@ -100,6 +139,35 @@
 {/if}
 
 <style>
+  .transfer-folder {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .transfer-folder-line {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .transfer-folder-line .transfer-summary {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .transfer-note {
+    color: var(--fg-secondary);
+    font-size: 0.9em;
+    margin-top: 4px;
+  }
+
+  .transfer-note-error {
+    color: var(--intent-error);
+  }
+
   .transfer-complete {
     display: flex;
     align-items: center;
