@@ -88,7 +88,8 @@ compare/                               MOVE    P0  site/src/content/docs/compare
   claude-code-remote-control/          NEW     P1  site/src/content/docs/compare/claude-code-remote-control.md (only after dated research, §10.5)
   windows-terminal/                    NEW     P1  site/src/content/docs/compare/windows-terminal.md
   conductor-claude-squad/              NEW     P1  site/src/content/docs/compare/conductor-claude-squad.md
-  herdr/                               NEW     P2  site/src/content/docs/compare/herdr.md
+  herdr/                               NEW     P0  site/src/content/docs/compare/herdr.md        (drafted v2.1; Herdr app 0.1.21 / herdr-core 0.1.23 / TUI v0.9.5)
+  rex/                                 NEW     P0  site/src/content/docs/compare/rex.md          (drafted v2.1; Superlogical's Rex, built on libghostty)
   wave/                                NEW     P2  site/src/content/docs/compare/wave.md
   wezterm/                             NEW     P2  site/src/content/docs/compare/wezterm.md
 
@@ -1154,3 +1155,18 @@ Should-fix items adopted: `ResearchNote` carries an explicit `verifiedOn` date s
 `lastUpdated`; the beaglectl drift check (names against dispatch, including `msg`) is P0, generation P1;
 phone access and Agents in BeagleTerm join step 11; `/use/claude-code-without-tmux/` owns the decision
 and `/guide/agents/teams/` owns configuration.
+
+**Added in v2.1 at the product owner's request: herdr and Rex.** Both are P0 head-to-heads, researched on
+2026-12-12 from primary sources only (vendor sites, docs, GitHub changelogs, the founder's blog):
+
+| Product | Versions as of 2026-12-12 | Primary sources |
+|---|---|---|
+| herdr | Herdr app 0.1.21 (2026-12-08), herdr-core / `hc` 0.1.23 (2026-12-01), Herdr TUI v0.9.5 (2026-10-14) | herdr.dev, herdr.dev/core/, herdr.dev/mobile/, github.com/herdrdev/{herdr,herdr-core,herdr-app} changelogs and releases |
+| Rex (Superlogical, Mitchell Hashimoto's company; "the hashi terminal") | Mac 1.0.1-preview.2 (2026-12-08), iOS 1.0.2 (2026-12-11), Windows 0.1.1-preview.55 alpha (2026-12-11), Server 1.0.2-preview.3 (2026-12-10) | superlogical.com/rex, /rex/docs, /rex/changelog; mitchellh.com/writing/superlogical (2026-07-29) |
+
+The live-upgrade credit is now dated on both sides: herdr shipped an opt-in handoff in TUI v0.6.3 (2026-05-27)
+and made it the default in `hc update` from herdr-core 0.1.10 (2026-10-23); BeagleTerm's Linux handover was
+committed 2026-12-07 and released in v1.2.0-beta.1 (2026-12-11). The `/compare/herdr/` brief in §5.4 is
+superseded by the drafted page; its keyword is "herdr vs BeagleTerm", and Rex's is "rex terminal vs BeagleTerm".
+Unverified and left out of both pages: Rex's license and pricing (a EULA is "In progress"), a non-preview Rex for
+Mac 1.0, whether `hc update` keeps terminals running on Windows and package-manager installs.

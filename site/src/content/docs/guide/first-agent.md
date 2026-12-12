@@ -6,20 +6,20 @@ head:
     content: Run your first coding agent in a persistent BeagleTerm chat
 ---
 
-Start Claude Code, GitHub Copilot, or an ACP agent in BeagleTerm and the session server owns the chat instead of the window. Reload or close BeagleTerm while the agent is working and it keeps running, raises attention when it needs input, and replays its output when you return.
+Run your first coding agent in BeagleTerm with `/claude`, `/pilot`, or `/acp`. The chat runs in the session server, not the window, so you can close BeagleTerm while the agent works. Reopen it to see the agent's output replayed and answer anything it asked.
 
 ## Before you start
 
 BeagleTerm hosts coding agents you bring; it includes no AI model and no account of its own.
 
-1. Install the agent CLI (`claude`, `copilot`, or an ACP agent such as `opencode`, `gemini`, or `goose`) and sign in on the machine that will run the session. For a WSL or SSH tab, that is the remote host where your code lives, not the desktop client.
-2. Make sure the CLI binary is reachable from the session server's `PATH`. The session server starts non-interactively and takes its `PATH` from your interactive shell, including what `~/.bashrc` adds. On Windows it reads the current User and Machine `PATH`. Check from a BeagleTerm tab with `claude --version` (or your agent's binary).
+1. Install the agent CLI (`claude`, `copilot`, or an ACP agent such as `opencode`, `gemini`, or `goose`) and sign in on the machine that will run the session. For a WSL or SSH workspace, that is the Linux x64 host where your code lives, not the desktop client.
+2. Make sure the CLI binary is reachable from the session server's `PATH`. On Linux and WSL hosts, the session server asks your interactive shell once for its `PATH`, so entries added in `~/.bashrc` count. On Windows it reads the current User and Machine `PATH`. Check from a BeagleTerm tab with `claude --version` (or your agent's binary).
 
 If your Copilot binary lives outside the session server's `PATH`, set `BEAGLE_COPILOT_PATH`. To choose the default agent for bare `/acp`, set `BEAGLE_ACP_COMMAND`.
 
 ## Start a chat with `/claude`, `/pilot`, or `/acp`
 
-Type a slash command in a local tab, a `/wsl` tab, or an SSH workspace opened with `/workspace user@host`. Raw `/ssh` connections have no session server, so they cannot hold a chat:
+Type a slash command in a local tab, a `/wsl` tab, or an SSH workspace opened with `/workspace user@host`. Raw `/ssh` and `/docker` connections have no session server, so they cannot hold a chat.
 
 | Command | What it opens |
 | --- | --- |
@@ -33,11 +33,11 @@ For example, open a repository tab and run:
 /claude List the build scripts in this repo and explain what each one does.
 ```
 
-All three commands share the same chat panel with inline tool calls, permission prompts, and the same activity ring and attention behaviour as terminals.
+All three open the same chat panel, with inline tool calls and permission prompts. A read-only task like this one may finish without asking permission; if it does, go on to [closing the window](#close-the-window-and-reattach-to-the-agent).
 
-## Or run the CLI at a shell prompt
+## Alternative: run the CLI at a shell prompt
 
-You do not have to use a chat panel. If you run an agent CLI directly in a BeagleTerm terminal, the session server recognises it among the shell's child processes on Windows and Linux hosts (including when launched through Node or Python):
+If you prefer a bare CLI to a chat panel and run an agent CLI directly in a BeagleTerm terminal, the session server recognises it among the shell's child processes on Windows and Linux hosts (including when launched through Node or Python):
 
 `claude`, `codex`, `gemini`, `opencode`, `copilot`, `kimi`, `goose`, `aider`, `amp`, `crush`, `cursor-agent`, `qwen`, and `agy`.
 
@@ -60,22 +60,28 @@ When the agent asks to run a tool or edit a file, a permission prompt appears in
 
 If you switch to another desktop or park the process in the dock (`Ctrl+Shift+D`), BeagleTerm surfaces the prompt without interrupting where you are typing:
 
-- The card's activity ring turns `needs-input` in the dock.
-- The desktop tab raises attention, and an operating-system notification fires if you are looking elsewhere.
-- The **Inbox** lens in the left sidebar lists the item under **Needs you**, with **Open** (for chats) or **Go to terminal** (for terminal CLIs). Press `Ctrl+Alt+J` to jump straight to the next item that needs you.
+- In the dock, the card's activity ring shows `needs-input` (**Waiting for you**).
+- The desktop tab lights up if another tab is active. If the window lacks focus, an operating-system notification fires too.
+- The [**Inbox**](../inbox/) in the left sidebar lists the item under **Needs you**, with **Open** (for chats) or **Go to terminal** (for terminal CLIs). Press `Ctrl+Alt+J` to jump straight to the next item that needs you.
 
 <!-- SCREENSHOT: dock-card-needs-input.png | Right-hand dock showing a docked agent card with its activity ring in needs-input state and a live miniature of its output, 1280x800 -->
 
-To answer agent questions and Inbox cards away from your desk, [pair a phone over Tailscale](../features/phone-access/). A permission prompt inside a `/claude`, `/pilot`, or `/acp` chat is answered in the chat itself.
+To answer agent questions and Inbox cards away from your desk, [pair a phone over Tailscale](../features/phone-access/). A permission prompt inside a `/claude`, `/pilot`, or `/acp` chat is the exception: you answer it in the chat panel on the desktop, not from the phone.
 
 ## Close the window and reattach to the agent
 
 1. Send the agent a task that takes a moment, then close the BeagleTerm window (or close the desktop's tab with `Ctrl+W`, which detaches it).
-2. Reopen BeagleTerm (or reattach the desktop from **Closed here** in the left sidebar).
+2. Reopen BeagleTerm. If you closed only the tab, reattach the desktop from **Closed here**, the list of detached desktops in the left sidebar.
 
 The chat reattaches with its buffered output replayed and the agent still running.
 
-**What ends the agent:** clicking the chat's close button stops the agent process. A session-server restart also stops running processes, but the chat reopens read-only with its saved transcript. Its button reads **Resume** when the conversation can be continued (Claude Code, GitHub Copilot, and ACP agents that advertise `loadSession`) and **Start over** otherwise. A provider that refuses a resume gets a fresh session. See [how persistence and resume work](../features/persistence/).
+### What stops the agent
+
+- **Closing the chat** with its close button stops the agent process.
+- **A session-server restart** stops running processes. The chat reopens read-only with its saved transcript.
+- **Resume or Start over:** after a restart the button reads **Resume** when the conversation can continue (Claude Code, GitHub Copilot, and ACP agents that advertise `loadSession`) and **Start over** otherwise. If the provider refuses to resume, BeagleTerm starts a fresh session instead.
+
+See [how persistence and resume work](../features/persistence/).
 
 ## Give the agent BeagleTerm's tools
 

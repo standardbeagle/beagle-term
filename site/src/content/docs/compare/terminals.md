@@ -1,9 +1,12 @@
 ---
 title: BeagleTerm and other terminals
-description: How BeagleTerm differs from Windows Terminal, WezTerm, Ghostty, kitty, Alacritty, Warp, Wave, Tabby, and Hyper.
+description: "Compare BeagleTerm with Windows Terminal, WezTerm, Ghostty, kitty, Alacritty, Warp, Wave, Rex, Tabby and Hyper: what each keeps when the window closes."
+head:
+  - tag: title
+    content: "BeagleTerm vs other terminals: Windows Terminal, Warp, Rex"
 ---
 
-Terminal emulators mostly own the window and the rendering. BeagleTerm adds a server that owns the sessions. This page lists what each alternative documents, as of 2026-11-06.
+Terminal emulators mostly own the window and the rendering. BeagleTerm adds a server that owns the sessions. This page lists what each alternative documents, as of 2026-11-06 (Rex as of 2026-12-12).
 
 | Terminal | Notes from its own sources |
 | --- | --- |
@@ -17,6 +20,7 @@ Terminal emulators mostly own the window and the rendering. BeagleTerm adds a se
 | Tabby (1.0) | A built-in SSH client. Desktop SFTP is available only through a third-party plugin. |
 | Hyper | Archived on 2026-11-04; last release 3.4.1 (January 2023). |
 | iTerm2 | Persistence only through `tmux -CC` integration. macOS only. |
+| Rex (Mac 1.0.1-preview.2, 2026-12-08) | From Superlogical, the Ghostty team, and built on libghostty. The Rex server holds sessions when the window closes; a server restart relaunches programs rather than keeping them. Windows client in alpha, released iPhone and iPad app, no Linux client yet. License not stated. Checked 2026-12-12; see [BeagleTerm vs Rex](../rex/). |
 
 ## What is different about BeagleTerm
 

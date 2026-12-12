@@ -6,7 +6,7 @@ head:
     content: beaglectl commands - reference and exit codes | BeagleTerm
 ---
 
-`beaglectl` is the command-line client for BeagleTerm's session server and desktop window. Most beaglectl commands talk to the session server directly, so they work with the window closed and across WSL and SSH hosts using `--host`. Run `beaglectl <verb> --help` or `beaglectl <verb> help` for subcommand details. Flag and variable names call the session server the daemon; they are the same thing.
+`beaglectl` is the command-line client for BeagleTerm's session server and desktop window. Commands that talk to the session server, such as listing and reading terminals or running operations, work with the window closed and reach WSL and SSH hosts with [`--host`](#targeting-another-host---host). Commands that act on the desktop window need it open. Run `beaglectl <verb> --help` or `beaglectl <verb> help` for subcommand details. Flag and variable names call the session server the daemon; they are the same thing.
 
 Three read-only commands to start with:
 
@@ -28,14 +28,26 @@ beaglectl op list --running  # running operations
 | [Fleet and backlog](#fleet-provenance-and-backlog) | `fleet`, `provenance`, `backlog` |
 | [Secrets](#secrets) | `secret` |
 | [Session and diagnostics](#session-diagnostics-and-utility-commands) | `exec`, `var`, `list`, `status`, `send`, `report`, `project`, `events`, `shutdown`, `paths`, `capabilities`, `version`, `help` |
+| [Remote hosts](#targeting-another-host---host) | `--host`, `BEAGLE_HOST` |
+| [Exit codes](#beaglectl-exit-codes) | `0`, `1`-`4`, `124`, `125`, `130`, child exit codes |
 
 ## Where it is installed and how it finds the server
 
-`beaglectl` ships beside `BeagleTerm.exe` on Windows (`%LOCALAPPDATA%\BeagleTerm` for Setup.exe, or inside the portable zip folder), in the Linux release archive (`~/.local/opt/BeagleTerm` if you follow the install steps), and inside every WSL and SSH host payload. Terminals that BeagleTerm starts add that directory to `PATH`. Source builds do not place `beaglectl` beside the daemon; build it with `go build` in `tools/beaglectl`, or install it standalone from the [Install guide](../../install/#beaglectl-on-its-own).
+Terminals that BeagleTerm starts add the directory holding `beaglectl` to `PATH`.
+
+| Installation | Where `beaglectl` is |
+| --- | --- |
+| Windows installer (Setup.exe) | `%LOCALAPPDATA%\BeagleTerm`, beside `BeagleTerm.exe` |
+| Windows portable zip | Beside `BeagleTerm.exe` in the extracted folder |
+| Linux release archive | `~/.local/opt/BeagleTerm` if you follow the install steps |
+| WSL or SSH host | Inside the deployed session-server payload |
+| Source build | Not placed beside the session server; run `go build` in `tools/beaglectl` |
+
+You can also [install beaglectl on its own](../../install/#beaglectl-on-its-own).
 
 How `beaglectl` locates endpoints:
 
-- **Session server:** checks `BEAGLE_DAEMON_SOCKET` first (with `BEAGLE_DAEMON_KEY`, or reads `<socket>.key` beside it), then the local discovery file `local-server.info`, then the well-known `session-server` socket in the runtime directory (`$XDG_RUNTIME_DIR/beagle-term<suffix>` if present, else `<temp>/beagle-term-<UID|user><suffix>`, where `<suffix>` is `-<name>` for `BEAGLETERM_INSTANCE`).
+- **Session server:** checks `BEAGLE_DAEMON_SOCKET` first (with `BEAGLE_DAEMON_KEY`, or reads `<socket>.key` beside it), then the local discovery file `local-server.info`, then the well-known `session-server` socket in the runtime directory. That directory is `$XDG_RUNTIME_DIR/beagle-term<suffix>` when `XDG_RUNTIME_DIR` is set, else `<temp>/beagle-term-<UID|user><suffix>`. `<suffix>` is `-<name>` when `BEAGLETERM_INSTANCE=<name>` is set, and empty otherwise.
 - **Window control socket:** reads `BEAGLE_CONTROL_SOCKET` and `BEAGLE_CONTROL_KEY` (exported into BeagleTerm terminals), else the `control.json` file in the state directory (`beaglectl paths` prints it), for commands that talk directly to the GUI window (`exec`, `var`, `list`, `status`, `widget <id>`, `report`, `send`, and `term split` without `--template`).
 - **Program Question / Edit endpoint:** reads `PROGRAM_QUESTION_SOCKET` and `PROGRAM_QUESTION_TOKEN` for `ask` and `edit`.
 
@@ -69,19 +81,19 @@ beaglectl term list --host wsl://Ubuntu
 beaglectl op start --host ssh://dev@build-box:2222 --cwd /srv/app -- make test
 ```
 
-Accepted URI forms are `wsl://[Distro]`, `ssh://[user@]host[:port]`, and `workspace://[user@]host[:port]`. `BEAGLE_HOST` sets the default when `--host` is omitted. Remote hosts are reached through the deployed daemon's `--attach` relay over `wsl.exe` or `ssh`.
+Accepted URI forms are `wsl://[Distro]`, `ssh://[user@]host[:port]`, and `workspace://[user@]host[:port]`. `BEAGLE_HOST` sets the default when `--host` is omitted. Remote hosts are reached through the deployed session server's `--attach` relay over `wsl.exe` or `ssh`.
 
 ## Terminals
 
 ### `term`
 
-Drive live terminals owned by the session server (works with the window closed, except `split` without `--template`).
+Inspect and drive terminals owned by the session server. Every subcommand works with the window closed except `term split` without `--template`, which shows a split in the running window.
 
 | Command | Effect |
 | --- | --- |
 | `beaglectl term list [--needs-input]` | List live terminals on the daemon and their state (JSON). |
 | `beaglectl term read <id> [--json]` | Print the visible terminal screen as plain text (or JSON). |
-| `beaglectl term send <id> [--enter] [--] <text>` | Type text into a terminal; after `--`, every argument is literal text. Refuses if another client holds the terminal unless `--force <clientId>\|user` is given. |
+| `beaglectl term send <id> [--enter] [--force <clientId>\|user] [--] <text>` | Type text into a terminal. `--enter` appends Enter; after `--`, every argument is literal text. If another client holds the terminal it refuses; `--force user` asks the user in the window, who can still deny it. |
 | `beaglectl term key <id> <key>... [--force <clientId>\|user]` | Press named keys (`enter`, `esc`, `tab`, `space`, `backspace`, `delete`, `up`, `down`, `left`, `right`, `home`, `end`, `pgup`, `pgdn`, `ctrl-<letter>`). |
 | `beaglectl term wait <id> --until <needs-input\|working\|idle\|exited> [--timeout <s>] [--after-change]` | Block until the terminal reaches a state (`--after-change` waits for a state transition first). |
 | `beaglectl term watch <id> [--json] [--styles] [--count N] [--timeout <s>]` | Stream a terminal's screen as a snapshot followed by deltas, state changes, and exit. |
@@ -136,11 +148,17 @@ Run and track commands in the session server that outlive the calling process an
 
 ### `check`
 
-`beaglectl check list|get|report` reads or reports build, test, and lint results recognised by the daemon (counts, `file:line` diagnostics, and failed tests). Run `beaglectl check help` for flags.
+| Command | Effect |
+| --- | --- |
+| `beaglectl check list` | List build, test, and lint results the session server recognised. |
+| `beaglectl check get` | Read one result: counts, `file:line` diagnostics, and failed tests. |
+| `beaglectl check report` | Report a run the session server could not see. |
+
+Run `beaglectl check --help` for flags.
 
 ## Desktops, dock, and window overlays
 
-Window commands route through the host's daemon to the BeagleTerm window holding your terminal, so they work from WSL and SSH terminals too. Most accept `--desktop <id|name>`, `--timeout <s>`, and `--host`.
+Window commands route through the host's session server to the BeagleTerm window holding your terminal, so they work from WSL and SSH terminals too. Most accept `--desktop <id|name>`, `--timeout <s>`, and `--host`. `edit` is the exception: it uses `PROGRAM_QUESTION_SOCKET` directly.
 
 ### `desktop`
 
@@ -205,7 +223,7 @@ Verbs: `open`, `list`, `navigate`, `close`, `present` (`modal|tile|dock|front`),
 
 ### `edit`
 
-`beaglectl edit [--wait] [+LINE] <file>...` offers files to the user in the window. Without `--wait` it returns at once; with `--wait` (or `-w`) it waits until the user closes each file, making `EDITOR="beaglectl edit --wait"` usable with `git`, `crontab`, and agents (where the terminal lacks the protocol it runs `$PROGRAM_EDIT_EDITOR` or `vi`). `beaglectl edit --git REV|--against PATH <file>` offers a diff against a Git revision or another file (one file, no `--wait`).
+`beaglectl edit [--wait] [+LINE] <file>...` offers files to the user in the window. Without `--wait` it returns at once; with `--wait` (or `-w`) it waits until the user closes each file, so `EDITOR="beaglectl edit --wait"` works with `git`, `crontab`, and agents. In a terminal without the protocol, `--wait` runs `$PROGRAM_EDIT_EDITOR` or `vi` instead. `beaglectl edit --git REV|--against PATH <file>` offers a diff against a Git revision or another file (one file, no `--wait`).
 
 ### `docs`
 
@@ -265,7 +283,7 @@ Send messages between processes, to a mailbox or typed into a terminal, on this 
 
 ### `ask`
 
-`beaglectl ask --title <q> [--option id=label[:detail]]... [--recommend id] [--multi|--text|--confirm]` asks the user a question through the Program Question Protocol and prints their answer (identical to `program-ask`).
+`beaglectl ask --title <q> [--option id=label[:detail]]... [--recommend id] [--multi|--text|--confirm] [--timeout <s>]` asks the user a question through the Program Question Protocol and prints their answer (identical to `program-ask`).
 
 ### `notice`
 
@@ -309,7 +327,7 @@ Send messages between processes, to a mailbox or typed into a terminal, on this 
 
 ### `skill`
 
-`beaglectl skill print` prints the `beaglectl` skill file; `beaglectl skill install [--dry-run] [--project]` writes `.claude/skills/beaglectl/SKILL.md` with a backup.
+`beaglectl skill print` prints the `beaglectl` skill file; `beaglectl skill install [--dry-run] [--project]` writes `~/.claude/skills/beaglectl/SKILL.md` (or `./.claude/skills/beaglectl/SKILL.md` with `--project`) with a backup.
 
 ## Web host
 
@@ -368,7 +386,7 @@ Queue agent sessions (`claude` or `agy`) for a project; the host's session serve
 
 ### `secret`
 
-Use and manage secrets stored in **Settings > Secrets**. There is no command that prints a secret value; `--host` applies to `list` and `has` only.
+Use and manage secrets stored in **Settings > Secrets**. There is no command that prints a secret value.
 
 | Command | Effect |
 | --- | --- |
@@ -439,7 +457,7 @@ Use and manage secrets stored in **Settings > Secrets**. There is no command tha
 
 ## beaglectl exit codes
 
-Scripts can branch on exit codes without parsing JSON. `ask` and `edit` use their own codes, and commands that run another program return its exit code; both are described below the table.
+The table lists `beaglectl`'s own exit codes. `ask` and `edit` use different codes, and commands that run another program return that program's code; both are described below the table. Know which kind of command you ran before reading a code: `op wait` returns `124` both when the wait times out and when the operation itself exited `124`.
 
 | Code | Meaning | Commands |
 | --- | --- | --- |

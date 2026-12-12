@@ -6,7 +6,7 @@ head:
     content: BeagleTerm quick start - reconnect to a running command
 ---
 
-In this quick start you open BeagleTerm, run one pipeline to see structured output, connect a WSL or SSH host, and close the window while a command is running. When you reopen BeagleTerm, your tab and process are still there. The close-and-reopen test also works in a local tab, so you can [skip straight to it](#close-the-window-and-come-back) without WSL or SSH.
+In this BeagleTerm quick start you [close the window and come back to a command that is still running](#close-the-window-and-come-back). The test works in your first local tab, so you need no WSL or SSH setup. Two optional steps come first: a pipeline that renders as a grid, and a remote host.
 
 ## Run a command
 
@@ -16,7 +16,7 @@ In the first tab, run:
 ls -la | Select-Object -First 5
 ```
 
-BeagleTerm tries each line as bash first through PsBash and falls back to PowerShell. A pipeline into an object cmdlet (`*-Object`, `Format-*`, `ConvertTo-*`, `Export-*`, `Get-Member`) keeps its objects instead of being flattened to text, so this command renders as an interactive grid.
+You should see the first five directory entries as an interactive grid, not as text. BeagleTerm runs `ls -la` as bash through PsBash and keeps the rows as objects because the pipeline ends in PowerShell's `Select-Object`.
 
 <!-- VIDEO: first-session-object-grid.mp4 | 10-15 s, type `ls -la | Select-Object -First 5` in a local tab, grid renders, sort a column and filter rows inline, captions on -->
 
@@ -25,16 +25,17 @@ From a grid you can:
 - Sort, filter, and group rows inline, and reuse your selection in the next command as `$sel`.
 - Expand a directory row in place and navigate with the keyboard.
 
-Two more things to know:
+More to try:
 
 - **Full-screen programs:** open `htop`, `vim` and similar programs in a raw PTY block with `/x htop` or `/x vim`. The block ends when the program exits.
 - **Shortcuts:** press `F1` on an empty command line to list keyboard shortcuts. The `Ctrl+B` prefix key works as in tmux and controls panes and the dock even while a program holds focus.
+- **Git:** inside a repository, `git status` opens a live git panel.
 
-Run `git status` inside a repository to open a live git panel beside the terminal. See [Cross-platform bash](../features/bash/) and [Live output](../features/live-output/).
+See [Cross-platform bash](../features/bash/) and [Live output](../features/live-output/).
 
 ## Open a remote host
 
-Open a persistent remote session in a new tab with one slash command:
+This step is optional and needs a Linux x64 host you can already reach. Replace `Ubuntu-24.04` with your distro name, or `dev@build-box` with your user and host. Open a persistent remote session in a new tab:
 
 ```text
 /wsl Ubuntu-24.04
@@ -46,7 +47,7 @@ or over SSH:
 /workspace dev@build-box
 ```
 
-The first connect to a Linux x64 host probes the machine and uploads BeagleTerm's session server to `~/.beagle-term`, so it takes longer than later connects. If the host has a .NET 10 runtime, BeagleTerm uploads the smaller framework-dependent payload; otherwise it uploads the self-contained payload and needs nothing installed on the host.
+The first connect takes longer than later ones: BeagleTerm probes the host and uploads its session server to `~/.beagle-term`. A host with a .NET 10 runtime gets the smaller framework-dependent payload. Any other host gets the self-contained payload, so you install nothing there.
 
 Omit the distro name in `/wsl` to open your default WSL distro. Use `/workspace` rather than `/ssh` when you want persistence, automatic port forwarding, the file tree, and git panels. `/ssh` opens a raw terminal with no session server. See [Remoting](../features/remoting/).
 
@@ -61,12 +62,12 @@ Omit the distro name in `/wsl` to open your default WSL distro. Use `/workspace`
 2. Close the BeagleTerm window completely.
 3. Reopen BeagleTerm within ten minutes, before `sleep 600` ends.
 
-Your desktop returns with the tab open and `sleep 600` still counting down. Press `Ctrl+C` to stop it. The window is only a client; the session server owns the terminals, layout, and command history on each host.
+Your desktop returns with the tab open. `sleep 600` prints nothing, so success is a prompt that has not come back yet. Press `Ctrl+C` to stop the command and get the prompt back. The window is only a client; the session server on each host owns the terminals, layout, and command history.
 
 Reattaching paints the current screen from the session server's own terminal emulator. Two things do not survive:
 
 - A session-server restart or host reboot ends running processes. History and chat transcripts stay on disk.
-- Port forwards belong to the window and end when it closes.
+- Port forwards run in the window, so they stop while it is closed. Forwards you started come back when BeagleTerm reopens.
 
 See [Persistence](../features/persistence/).
 
@@ -75,8 +76,8 @@ See [Persistence](../features/persistence/).
 You do not have to close the whole window to get a desktop out of the way.
 
 1. Press `Ctrl+W` on an open desktop tab.
-2. Look in the left sidebar under **Closed here**. Your detached desktop appears there with what was running when you closed it.
-3. Click the desktop (or its reattach button) to bring it back whole, with every terminal and attachment intact.
+2. Look in the left sidebar under **Closed here**, the list of desktops detached from this window. Your desktop is there, and its work is still running.
+3. Click the desktop (or its reattach button) to bring it back with every terminal, chat, and panel it held.
 
 Closing a tab with `Ctrl+W` detaches the desktop; it does not kill anything running inside it. Shutting a desktop down is a separate action (the **Shut down** button beside the detached entry) that stops running work first and then clears the layout.
 

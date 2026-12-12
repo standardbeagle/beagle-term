@@ -13,27 +13,27 @@ export const landing = {
     eyebrow: 'Open-source terminal for AI agents',
     heading: 'The terminal where your shells and coding agents keep running after you close it.',
     pitch:
-      'A session server owns every shell, build and coding agent, on your machine, in WSL and on SSH hosts. When an agent needs a decision, it asks you in one Inbox on your desktop or, with the optional web host, on your phone.',
+      'A session server on each machine (your PC, a WSL distro or a Linux x64 SSH host) keeps every shell, build and coding agent running there. When an agent is waiting on you, it shows up in one Inbox on your desktop or, with the optional web host, on your phone.',
     primary: { label: 'Download the beta', href: '/download/' },
-    secondary: { label: 'How it compares', href: '/compare/' },
+    secondary: { label: 'Compare with tmux, Warp and others', href: '/compare/' },
     platforms: 'Windows 11 x64 · Linux x64 · macOS preview (build from source) · Apache-2.0',
   },
 
   demo: {
     heading: 'See it survive a closed window',
     caption:
-      'Clips coming soon: a build surviving a closed window, an agent asking in the Inbox, and an SSH host opened with one command. The agents in them will be scripted stand-ins.',
+      'Clips coming soon: a build surviving a closed window, an agent asking in the Inbox, and an SSH host opened with one command. The agents in the clips will be scripted stand-ins, not live model sessions.',
     // Set `src` (an .mp4/.webm under public/, or a URL) when the demo-video harness publishes one.
     src: undefined,
     title: 'BeagleTerm demo: shells, builds and coding agents surviving a closed window',
   },
 
   features: {
-    heading: 'A terminal for AI agents whose work outlives the window',
+    heading: 'A terminal for AI agents, where work outlives the window',
     items: [
       {
         title: 'Persistent sessions',
-        body: 'A session server owns every terminal, agent chat, desktop layout and command history. Closing a tab detaches it; reattaching paints the current screen, including htop, vim and Sixel images still on screen.',
+        body: 'A session server owns every terminal, agent chat, desktop layout and command history. Closing a tab detaches it; reattaching paints the current screen, including htop, vim and any Sixel image still showing. A session-server restart or host reboot ends running processes.',
         href: '/guide/features/persistence/',
       },
       {
@@ -53,7 +53,7 @@ export const landing = {
       },
       {
         title: 'Coding agents you bring',
-        body: 'Start Claude Code with `/claude`, GitHub Copilot with `/pilot` or an ACP agent with `/acp` as chats the session server owns, or run any agent CLI at a shell prompt. BeagleTerm has no model of its own; bring your CLI and account.',
+        body: 'Start Claude Code with `/claude`, GitHub Copilot with `/pilot`, or an ACP agent such as Gemini CLI or opencode with `/acp`. Codex and other agent CLIs run at a shell prompt, and their state is tracked. BeagleTerm has no model of its own; bring your CLI and account.',
         href: '/guide/features/coding-agents/',
       },
       {

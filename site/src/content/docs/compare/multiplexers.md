@@ -1,6 +1,9 @@
 ---
 title: BeagleTerm and multiplexers and remote tools
-description: How BeagleTerm's persistence and remoting compare with tmux, Zellij, mosh, Eternal Terminal, VS Code Remote, and Termius.
+description: "Compare BeagleTerm persistence and remoting with tmux, Zellij, mosh, Eternal Terminal, VS Code Remote-SSH and Termius, from each project's own documentation."
+head:
+  - tag: title
+    content: "BeagleTerm vs mosh, VS Code Remote-SSH and remote tools"
 ---
 
 These tools keep sessions alive or make remote work easier. BeagleTerm does both inside a desktop app. Facts below are from each project's documentation, 2026-11-06.

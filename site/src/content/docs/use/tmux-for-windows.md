@@ -6,7 +6,7 @@ head:
     content: tmux for Windows - what actually works today | BeagleTerm
 ---
 
-There are three common ways to get tmux for Windows, meaning sessions that keep running when you close the terminal: run tmux inside WSL, run Zellij on Windows, or use a terminal with a built-in session server, such as BeagleTerm. Pick the one that matches where your shells run and what you want to maintain.
+If you want tmux for Windows, meaning sessions that keep running when you close the terminal, you have three options: tmux inside WSL, Zellij, or a terminal with a built-in session server, such as BeagleTerm. tmux in WSL keeps WSL shells running. BeagleTerm also keeps native Windows shells running. The sources checked do not say whether Zellij keeps native Windows processes running after the window closes. Pick by where your shells run and how much you are willing to install on each host.
 
 :::note[Choose tmux or Zellij instead if...]
 - Your remote hosts are macOS or ARM Linux: BeagleTerm's remote session server supports Linux x64 only, while tmux and Zellij run on those hosts over plain SSH.
@@ -14,13 +14,13 @@ There are three common ways to get tmux for Windows, meaning sessions that keep 
 - You want a terminal-only multiplexer you can attach to from any SSH client (or, with Zellij, a browser) without switching desktop terminals.
 :::
 
-## tmux for Windows: the short answer
+## Quick comparison
 
-| Approach | Native Windows shells survive window close | WSL and Linux SSH hosts | Manual host install | Agent alerts and Inbox |
+| Approach | Native Windows shells survive window close | WSL and Linux SSH hosts | You install it on each host | Agent alerts and Inbox |
 | --- | --- | --- | --- | --- |
-| **tmux inside WSL** | No (WSL shells only) | Yes, via SSH to hosts running tmux | Yes, install tmux on every host | Not documented in the sources checked |
-| **Zellij on Windows** | Not documented in the sources checked (native Windows support since 0.44; resurrection re-runs commands) | Yes, via SSH to hosts running Zellij | Yes, install Zellij on every host | Not documented in the sources checked |
-| **BeagleTerm** | Yes, local session server owns terminals | Yes, Linux x64 hosts via `/wsl` and `/workspace` | No on Linux x64 (BeagleTerm deploys its session server on connect) | Yes (five states, dock, Inbox, optional phone client) |
+| **tmux inside WSL** | No (WSL shells only) | Yes: run tmux in WSL, or over SSH on a remote host | Yes, in each distro or host where you want persistent sessions | Not documented in the sources checked |
+| **Zellij on Windows** | Not documented in the sources checked (session resurrection re-runs commands instead of keeping them running) | Yes, via SSH to hosts running Zellij | Yes, install Zellij on every host | Not documented in the sources checked |
+| **BeagleTerm** | Yes, local session server owns terminals | Yes, Linux x64 hosts via `/wsl` and `/workspace` | No: BeagleTerm deploys its session server to Linux x64 hosts on connect | Yes (five states, dock, Inbox, optional phone client) |
 
 <!-- SCREENSHOT: tmux-for-windows-diagram.png | Optional side-by-side diagram contrasting Window -> SSH -> host tmux vs BeagleTerm Window -> local/WSL/SSH session server daemons, 1200x600 -->
 
@@ -33,23 +33,24 @@ tmux is a long-established multiplexer on Linux and macOS. On Windows, install i
 
 ## Zellij on Windows
 
-Zellij is a standalone terminal multiplexer. Zellij 0.44 (2026) added native Windows support, and Zellij has a browser client. <!-- VERIFY: release that introduced the Zellij browser client --> Its session resurrection re-runs commands after a session ends, which is different from returning to a process that kept running.
+Zellij is a standalone terminal multiplexer. A secondary source reports native Windows support from Zellij 0.44 (2026) and a browser client; check Zellij's own release notes for the version you need (see [Sources](#sources)). <!-- VERIFY: release that introduced the Zellij browser client --> Its session resurrection re-runs commands after a session ends, which is different from returning to a process that kept running.
 
 <!-- NEEDS SOURCE: dated upstream release notes check for Zellij Windows support and current version (compare/multiplexers.md lists 0.45 as of 2026-11-06; launch-plan.md lists 0.44 for Windows and browser client in 2026) -->
 
-- **Works well:** native Windows support without keeping everything inside WSL, and a browser client for reaching sessions from another device.
-- **Falls short:** remote hosts still need Zellij installed and managed by you. Automatic SSH port forwarding, drag-and-drop file upload, and an Inbox for coding agents are not documented in the sources checked.
+- **Works well:** if the reported Windows support covers your setup, you are not limited to WSL, and the browser client reaches sessions from another device.
+- **Falls short:** remote hosts still need Zellij installed and managed by you. Whether native Windows processes survive closing the window is not documented in the sources checked. SSH port forwarding, drag-and-drop file upload, and an Inbox for coding agents are not documented in the sources checked.
 
 ## A terminal with a session server (BeagleTerm)
 
 BeagleTerm puts the tmux client-server model inside a desktop terminal. A session server owns every terminal, coding-agent chat, desktop layout, and command history; the window only attaches and detaches.
 
 - **Local Windows and Linux sessions:** close the window or press `Ctrl+W` on a tab to detach it; work keeps running and detached tabs return from the sidebar's Detached list.
-- **WSL and SSH hosts with no host setup:** `/wsl` and `/workspace user@host` deploy BeagleTerm's session server on first connect. The host must run Linux x64.
+- **WSL and SSH hosts without installing anything yourself:** `/wsl` and `/workspace user@host` deploy BeagleTerm's session server on first connect. The host must run Linux x64.
 - **Screen repaint on reattach:** the server runs a terminal emulator per PTY, so `htop`, `vim`, and any Sixel or iTerm2 inline image still on screen come back as they were.
-- **Remote helpers and agent Inbox:** SSH workspaces detect listening TCP ports for the Ports drawer, drag-and-drop uploads files over the connection, and terminals report activity states (`disconnected`, `needs-input`, `stalled`, `working`, `ready`) to the dock and Inbox.
+- **Ports and files on SSH workspaces:** the session server notices new listening TCP ports and offers them in the Ports drawer, and dropping files on the terminal uploads them over the connection.
+- **Agent Inbox:** each terminal reports an activity state (`disconnected`, `needs-input`, `stalled`, `working`, `ready`) to the dock and Inbox.
 
-See [Persistence](../../guide/features/persistence/) and [Remoting](../../guide/features/remoting/) for details.
+See [Session persistence](../../guide/features/persistence/) and [Remoting to WSL and SSH](../../guide/features/remoting/) for details.
 
 ## Using tmux inside BeagleTerm
 
@@ -64,23 +65,23 @@ See [Coding agents](../../guide/features/coding-agents/) and [`beaglectl tmux`](
 ## Which to choose
 
 - **Pick tmux inside WSL** if all your work already lives in WSL and Linux SSH hosts, you already know tmux, and you do not want a new desktop terminal.
-- **Pick Zellij on Windows** if you want a standalone multiplexer on Windows and Linux hosts, prefer staying in your current terminal emulator, and are comfortable installing Zellij on each host.
-- **Pick BeagleTerm** if you want persistent local, WSL, and Linux x64 SSH sessions out of the box with no host install, automatic SSH port forwarding, and one Inbox for coding agents.
+- **Pick Zellij** if you want a standalone multiplexer, prefer staying in your current terminal emulator, and are comfortable installing Zellij on each host. Check its release notes for native Windows support first.
+- **Pick BeagleTerm** if you want native Windows, WSL, and Linux x64 SSH sessions that persist with nothing to install on the host yourself, SSH ports offered for forwarding when they start listening, and one Inbox for coding agents.
 
-For a side-by-side comparison of persistence, host setup, and network roaming, see [BeagleTerm vs tmux and Zellij](../../compare/tmux-zellij/) and [Multiplexers and remote tools](../../compare/multiplexers/).
+For a deeper comparison with tmux and Zellij, see [BeagleTerm vs tmux and Zellij](../../compare/tmux-zellij/). For mosh and other remote tools, see [Multiplexers and remote tools](../../compare/multiplexers/).
 
 ## Sources
 
 Competitor facts on this page were checked on the dates below. Check upstream release notes before deciding:
 
-- **tmux (3.8) and Zellij (0.45):** checked 2026-11-06 against each project's documentation; see [Multiplexers and remote tools](../../compare/multiplexers/).
+- **tmux (3.8) and Zellij (0.45):** each project's documentation checked 2026-11-06. See [Multiplexers and remote tools](../../compare/multiplexers/) for the comparison.
 - **Zellij native Windows support (0.44) and browser client:** recorded 2026-12-12 from a secondary summary, not yet checked against Zellij's release notes. <!-- NEEDS SOURCE: link the Zellij release notes, version and date checked -->
 
 ## Limits
 
 - Remote session-server hosts must be Linux x64. ARM64 Linux and macOS hosts are not supported for `/workspace`.
-- Automatic port forwarding applies to SSH workspace connections only, TCP only, and ends when the window closes.
+- Port forwarding applies to SSH workspace connections only, TCP only, and ends when the window closes.
 - A machine reboot or a session server restart ends running processes. History, transcripts, and desktop layouts stay on disk. On Windows, applying an in-app update restarts the local session server.
-- Read the full [Limitations](../../guide/reference/limitations/) page before depending on BeagleTerm.
+- Read the full [BeagleTerm limitations](../../guide/reference/limitations/) page before depending on BeagleTerm.
 
-To try BeagleTerm on Windows 11 or Linux x64, follow the [Install guide](../../guide/install/).
+To try BeagleTerm on Windows 11 x64 or Linux x64, follow [Install BeagleTerm](../../guide/install/).
