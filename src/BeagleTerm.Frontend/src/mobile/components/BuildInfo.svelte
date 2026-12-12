@@ -23,7 +23,10 @@
     return d.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
   }
 
-  const differs = $derived(!!info.host && info.host.build !== info.own);
+  // The computer's BUILD ({build, builtAt}), not a host name: the computer is only ever called
+  // "Your computer" here, so nothing below prints a host.
+  const computerBuild = $derived(info.host);
+  const differs = $derived(!!computerBuild && computerBuild.build !== info.own);
   const words = $derived(
     info.status === 'pending'
       ? 'Update pending: the new version did not load yet. Refresh to try again.'
@@ -44,11 +47,11 @@
     <code data-testid="mobile-build-own">{shortBuild(info.own)}</code>
     {#if info.ownBuiltAt}<span class="time">{when(info.ownBuiltAt)}</span>{/if}
   </p>
-  {#if differs && info.host}
+  {#if differs && computerBuild}
     <p class="row">
       <span class="label">Your computer</span>
-      <code data-testid="mobile-build-host">{shortBuild(info.host.build)}</code>
-      {#if info.host.builtAt}<span class="time">{when(info.host.builtAt)}</span>{/if}
+      <code data-testid="mobile-build-host">{shortBuild(computerBuild.build)}</code>
+      {#if computerBuild.builtAt}<span class="time">{when(computerBuild.builtAt)}</span>{/if}
     </p>
   {/if}
   {#if words}<p class="words" role="status">{words}</p>{/if}
