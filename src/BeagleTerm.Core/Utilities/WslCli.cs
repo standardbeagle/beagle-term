@@ -31,6 +31,41 @@ namespace BeagleTerm.Utilities;
 /// </summary>
 public static class WslCli
 {
+    /// <summary>
+    /// Test-only: names the program every WSL call runs instead of <c>wsl.exe</c>. A value of the form
+    /// <c>@&lt;file&gt;</c> is read on every call, so a test can switch WSL off and back on under a running backend
+    /// by writing and deleting that file (the E2E backend sets <c>@…</c>; the file is absent by default). Never set
+    /// for a real user: it exists so a hung, failing or missing WSL can be reproduced on a machine whose real WSL
+    /// must not be broken.
+    /// </summary>
+    public const string TestExecutableEnvVar = "BEAGLE_TEST_WSL_EXE";
+
+    /// <summary>
+    /// The one name every <c>wsl.exe</c> invocation in the app starts. <see cref="TestExecutableEnvVar"/> aside, this is
+    /// <c>wsl.exe</c>, resolved by Windows from System32 — a fake on PATH could never override it, which is why the
+    /// test switch exists at all.
+    /// </summary>
+    public static string Executable
+    {
+        get
+        {
+            var configured = Environment.GetEnvironmentVariable(TestExecutableEnvVar);
+            if (string.IsNullOrWhiteSpace(configured)) return "wsl.exe";
+            if (!configured.StartsWith('@')) return configured.Trim();
+            try
+            {
+                var file = configured[1..].Trim();
+                if (!File.Exists(file)) return "wsl.exe";
+                var named = File.ReadAllText(file).Trim();
+                return named.Length > 0 ? named : "wsl.exe";
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return "wsl.exe";
+            }
+        }
+    }
+
     /// <summary>Strict UTF-8: invalid sequences throw instead of silently becoming U+FFFD.</summary>
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false,
                                                           throwOnInvalidBytes: true);
@@ -99,7 +134,7 @@ public static class WslCli
     /// <exception cref="System.ComponentModel.Win32Exception">wsl.exe is not installed.</exception>
     public static Task<Captured> RunCapturedAsync(IEnumerable<string> arguments, TimeSpan timeout,
         CancellationToken ct = default)
-        => RunCapturedAsync("wsl.exe", arguments, timeout, ct);
+        => RunCapturedAsync(Executable, arguments, timeout, ct);
 
     /// <summary>
     /// <see cref="RunCapturedAsync(IEnumerable{string}, TimeSpan, CancellationToken)"/> for any
@@ -129,20 +164,35 @@ public static class WslCli
         using var stderr = new MemoryStream();
         try
         {
+            // WaitAsync, not only the token on the reads: on Windows a redirected stream is a SYNCHRONOUS pipe
+            // handle, and whether an in-flight read observes cancellation is up to the runtime. A hung wsl.exe
+            // writes nothing and never exits, so a read that ignored the token held this await — and with it the
+            // kill below — for good. The deadline now ends the wait whatever the reads do.
             await Task.WhenAll(
                 process.StandardOutput.BaseStream.CopyToAsync(stdout, deadline.Token),
-                process.StandardError.BaseStream.CopyToAsync(stderr, deadline.Token)).ConfigureAwait(false);
+                process.StandardError.BaseStream.CopyToAsync(stderr, deadline.Token))
+                .WaitAsync(deadline.Token).ConfigureAwait(false);
             await process.WaitForExitAsync(deadline.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
-            try { if (!process.HasExited) process.Kill(entireProcessTree: true); }
-            catch (InvalidOperationException) { /* exited in the meantime */ }
-            catch (System.ComponentModel.Win32Exception) { /* not ours to kill any more */ }
+            KillTree(process);
             throw;
         }
 
         return new Captured(process.ExitCode, DecodeOutput(stdout.ToArray()), DecodeOutput(stderr.ToArray()));
+    }
+
+    /// <summary>
+    /// Kills a WSL child and everything it started. Never throws: a process that exited in the meantime, or that
+    /// Windows will not let go of, is past helping, and the caller has already stopped waiting for it.
+    /// </summary>
+    public static void KillTree(Process process)
+    {
+        try { if (!process.HasExited) process.Kill(entireProcessTree: true); }
+        catch (InvalidOperationException) { /* exited in the meantime */ }
+        catch (System.ComponentModel.Win32Exception) { /* not ours to kill any more */ }
+        catch (NotSupportedException) { /* a remote process: never ours */ }
     }
 
     /// <summary>
@@ -151,7 +201,7 @@ public static class WslCli
     /// </summary>
     public static async Task<string?> RunAsync(string[] arguments, int timeoutMs = 10_000,
         CancellationToken ct = default)
-        => await RunStdoutOrNullAsync("wsl.exe", arguments, timeoutMs, ct).ConfigureAwait(false);
+        => await RunStdoutOrNullAsync(Executable, arguments, timeoutMs, ct).ConfigureAwait(false);
 
     internal static async Task<string?> RunStdoutOrNullAsync(string fileName, string[] arguments, int timeoutMs,
         CancellationToken ct)
@@ -173,22 +223,24 @@ public static class WslCli
     }
 
     /// <summary>
-    /// The installed distribution names, or an empty list when WSL is unavailable.
-    /// <c>--quiet</c> omits the header and the <c>*</c> default marker, so every line is a name.
+    /// The installed distribution names, or an empty list when WSL is unavailable. Answered by
+    /// <see cref="WslHealth"/>, whose probe IS this listing: one bounded, shared, briefly cached run, so a picker,
+    /// the doctor and a connect asking at once start one <c>wsl.exe</c>, and a hung WSL costs them its probe
+    /// budget rather than each its own.
     /// </summary>
     public static async Task<List<string>> ListDistrosAsync(CancellationToken ct = default)
-    {
-        var output = await RunAsync(["--list", "--quiet"], ct: ct).ConfigureAwait(false);
-        return output is null ? [] : SplitNames(output);
-    }
+        => [.. (await WslHealth.GetAsync(ct: ct).ConfigureAwait(false)).Distros];
 
     /// <summary>
     /// The distributions running now, or an empty list when none is (wsl.exe then exits non-zero) or WSL is
-    /// unavailable. Starts nothing: asking a stopped distro anything else boots it.
+    /// unavailable. Starts nothing: asking a stopped distro anything else boots it. A WSL that
+    /// <see cref="WslHealth"/> already knows is unusable is not asked again.
     /// </summary>
     public static async Task<List<string>> ListRunningDistrosAsync(CancellationToken ct = default)
     {
-        var output = await RunAsync(["--list", "--running", "--quiet"], ct: ct).ConfigureAwait(false);
+        if (!(await WslHealth.GetAsync(ct: ct).ConfigureAwait(false)).IsUsable) return [];
+        var output = await RunAsync(["--list", "--running", "--quiet"],
+            timeoutMs: (int)WslHealth.ProbeTimeout.TotalMilliseconds, ct: ct).ConfigureAwait(false);
         return output is null ? [] : SplitNames(output);
     }
 }

@@ -207,3 +207,55 @@ internal static class WindowsProcessToken
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool CloseHandle(IntPtr handle);
 }
+
+/// <summary>
+/// This computer's session server could not be started or reached, said for the user. The message is chosen by
+/// <see cref="From"/> from fixed sentences — only a process id and an exit code, both integers, are interpolated —
+/// so <c>ErrorSanitizer</c> allowlists the type. What actually went wrong (paths, the spawn's output) is logged by
+/// whoever caught it. Before this a local session failed with "The request failed on the backend
+/// (InvalidOperationException)", which said neither which component nor what to do.
+/// </summary>
+internal sealed class LocalServerUnavailableException : InvalidOperationException
+{
+    private const string Prefix = "The local session server didn't start — ";
+
+    private LocalServerUnavailableException(string message, Exception? inner) : base(message, inner) { }
+
+    /// <summary>The server's files are not next to the app: a broken or partial install.</summary>
+    public static LocalServerUnavailableException BinaryMissing() => new(
+        Prefix + "BeagleTerm.SessionServer is missing from the app's folder. Reinstall BeagleTerm.", null);
+
+    /// <summary>Reads a start failure into one of the sentences; anything unrecognised gets the general one.</summary>
+    public static LocalServerUnavailableException From(Exception? ex)
+    {
+        if (ex is LocalServerUnavailableException already) return already;
+        var text = ex?.Message ?? "";
+
+        var pid = System.Text.RegularExpressions.Regex.Match(text, @"\(pid (\d{1,10})\)");
+        if (text.Contains("alive but did not respond", StringComparison.OrdinalIgnoreCase) && pid.Success)
+            return new(Prefix + $"a session server is already running (pid {pid.Groups[1].Value}) but is not answering. " +
+                       "Quit BeagleTerm and end 'BeagleTerm.SessionServer' in Task Manager, then start BeagleTerm again.", ex);
+
+        var exit = System.Text.RegularExpressions.Regex.Match(text, @"exited with code (-?\d{1,11})");
+        if (exit.Success)
+            return new(Prefix + $"it exited during startup (code {exit.Groups[1].Value}). " +
+                       "The diagnostic log has its output; reinstalling BeagleTerm fixes a damaged install.", ex);
+
+        if (text.Contains("did not report a socket path", StringComparison.OrdinalIgnoreCase))
+            return new(Prefix + "it started but never opened its socket. Check that %TEMP% and your profile folder " +
+                       "are writable, then restart BeagleTerm.", ex);
+
+        if (text.Contains("health check failed", StringComparison.OrdinalIgnoreCase))
+            return new(Prefix + "it started but failed its health check. Restart BeagleTerm; the diagnostic log has details.", ex);
+
+        if (ex is OperationCanceledException or TimeoutException)
+            return new(Prefix + "it did not answer in time. Restart BeagleTerm; if this repeats, end " +
+                       "'BeagleTerm.SessionServer' in Task Manager first.", ex);
+
+        if (ex is System.ComponentModel.Win32Exception)
+            return new(Prefix + "Windows refused to start it (blocked by security software, or a damaged install). " +
+                       "Reinstall BeagleTerm or allow BeagleTerm.SessionServer in your security software.", ex);
+
+        return new(Prefix + "see the diagnostic log for the reason, then restart BeagleTerm.", ex);
+    }
+}

@@ -265,8 +265,8 @@ internal sealed class WslTmanTransport : ITmanTransport
     public string Machine { get; }
     public bool ViaSsh => true; // a wsl.exe failure is the distro not answering, like ssh's 255
     public (string File, IReadOnlyList<string> Args) CommandFor(IReadOnlyList<string> tmanArgs) =>
-        ("wsl.exe", ["-d", _distro, "--", "tman", .. tmanArgs]);
+        (BeagleTerm.Utilities.WslCli.Executable, ["-d", _distro, "--", "tman", .. tmanArgs]);
 
     public (string File, IReadOnlyList<string> Args)? ShellFor(IReadOnlyList<string> shArgs) =>
-        shArgs.All(TmanExec.IsPlainWord) ? ("wsl.exe", ["-d", _distro, "--", "sh", .. shArgs]) : null;
+        shArgs.All(TmanExec.IsPlainWord) ? (BeagleTerm.Utilities.WslCli.Executable, ["-d", _distro, "--", "sh", .. shArgs]) : null;
 }
