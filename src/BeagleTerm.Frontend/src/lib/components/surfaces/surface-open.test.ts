@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { classifyOpenTarget, openSurfaceTarget, OPEN_ERRORS, type SurfaceOpenDeps } from './surface-open';
+import { classifyOpenTarget, openSurfaceTarget, pickViewerOwner, OPEN_ERRORS, type SurfaceOpenDeps } from './surface-open';
 
 // The case that failed: a surface posted by an agent on a Linux host, viewed in the Windows window.
 const surface = { ownerProcessId: 'daemon-proc-1', sessionManagerId: 'sm-wsl' };
@@ -9,7 +9,7 @@ function deps(over: Partial<SurfaceOpenDeps> = {}) {
   let active: string | null = 'desk-a';
   const d: SurfaceOpenDeps = {
     openPage: vi.fn(async () => null),
-    locatePane: vi.fn((id: string) => (id === 'daemon-proc-1' ? { desktopId: 'desk-b', processId: 'tile-7' } : undefined)),
+    viewerOwner: vi.fn(() => ({ desktopId: 'desk-b', processId: 'tab-7' })),
     activeDesktopId: () => active,
     setActiveDesktop: vi.fn((id: string) => { active = id; }),
     openViewer: vi.fn(),
@@ -44,10 +44,10 @@ describe('classifyOpenTarget', () => {
 });
 
 describe('openSurfaceTarget', () => {
-  it('a path on the posting host opens in the viewer, bound to the owning terminal, on its desktop', async () => {
+  it('a path on the posting host opens in the viewer, bound to a session on the posting host, on its desktop', async () => {
     const d = deps();
     await expect(openSurfaceTarget(surface, png, d)).resolves.toBeNull();
-    expect(d.openViewer).toHaveBeenCalledWith('desk-b', png, 'tile-7');
+    expect(d.openViewer).toHaveBeenCalledWith('desk-b', png, 'tab-7');
     // Its desktop was not the one showing: it is brought forward, so the viewer is seen.
     expect(d.setActiveDesktop).toHaveBeenCalledWith('desk-b');
     expect(d.openPage).not.toHaveBeenCalled();
@@ -82,8 +82,8 @@ describe('openSurfaceTarget', () => {
     expect(d.openViewer).not.toHaveBeenCalled();
   });
 
-  it('a path whose terminal is not on an open desktop says so', async () => {
-    const d = deps({ locatePane: () => undefined });
+  it('a path with no session on the posting host in the window says so', async () => {
+    const d = deps({ viewerOwner: () => undefined });
     await expect(openSurfaceTarget(surface, png, d)).resolves.toBe(OPEN_ERRORS.noTerminal);
     expect(d.openViewer).not.toHaveBeenCalled();
   });
@@ -91,5 +91,32 @@ describe('openSurfaceTarget', () => {
   it('a path where no viewer is mounted says so', async () => {
     const d = deps({ openViewer: undefined });
     await expect(openSurfaceTarget(surface, png, d)).resolves.toBe(OPEN_ERRORS.noViewer);
+  });
+});
+
+describe('pickViewerOwner', () => {
+  const desktops = [
+    { id: 'other', processes: [{ id: 'other-ps', type: 'powershell', sessionManagerId: 'sm-wsl-2' }] },
+    { id: 'poster', processes: [
+      // The posting terminal is a PTY tile: its session manager is not one the backend serves files through.
+      { id: 'tile', type: 'pty', sessionManagerId: 'sm-tile' },
+      { id: 'local-ps', type: 'powershell', sessionManagerId: 'sm-local' },
+      { id: 'wsl-ps', type: 'powershell', sessionManagerId: 'sm-wsl-2' }
+    ] },
+    { id: 'showing', processes: [{ id: 'show-ps', type: 'powershell', sessionManagerId: 'sm-wsl' }] }
+  ];
+  const wsl = (sm: string) => sm.startsWith('sm-wsl');
+
+  it('prefers the process holding the surface\'s own session manager', () => {
+    expect(pickViewerOwner(desktops, 'sm-wsl', ['poster', 'showing'], wsl)).toEqual({ desktopId: 'showing', processId: 'show-ps' });
+  });
+
+  it('on the posting desktop, a PowerShell session on the same host serves, never the PTY tile or another host', () => {
+    expect(pickViewerOwner(desktops, 'sm-wsl-9', ['poster', 'showing'], wsl)).toEqual({ desktopId: 'poster', processId: 'wsl-ps' });
+  });
+
+  it('falls back to any desktop, and to nothing when no session is on that host', () => {
+    expect(pickViewerOwner(desktops, 'sm-wsl-9', [undefined, null], wsl)).toEqual({ desktopId: 'other', processId: 'other-ps' });
+    expect(pickViewerOwner(desktops, 'sm-ssh', ['poster'], (sm) => sm.startsWith('sm-ssh'))).toBeUndefined();
   });
 });

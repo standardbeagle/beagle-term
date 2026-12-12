@@ -8,9 +8,12 @@
  *   port forwarded, to the user's browser or a browser panel as their setting says. The panel goes on
  *   the desktop the user is looking at — the press is theirs — never the owner terminal's desktop,
  *   where it used to land unseen when that desktop was not the open one;
- * - a path opens in the window's viewer (which decides viewer or editor by the file) bound to the
- *   owning terminal, so the file is read on that terminal's host — the same mechanism `beaglectl ui
- *   viewer open` and a notice's `open-file:` use. Its desktop is brought forward if it is not showing;
+ * - a path opens in the window's viewer (which decides viewer or editor by the file) bound to a
+ *   session on the posting host, so the file is read there — the same mechanism `beaglectl ui viewer
+ *   open` uses. The viewer reads through its owner's session manager, and a PTY tile's is not one the
+ *   backend serves files through ("Session '…' is not registered", E2E), so the owner is a process
+ *   holding the session manager the surface came through, else a PowerShell process on the same host
+ *   (`pickViewerOwner`) — on the posting terminal's desktop first. That desktop is brought forward;
  * - anything else is refused with a reason the card shows. A press is never a silent no-op.
  *
  * Nothing here names a transport: the owning terminal's pane is what reaches its host.
@@ -25,7 +28,7 @@ export type SurfaceOpenTarget =
 /** The messages a card shows. Fixed text: nothing from the target or an exception is echoed. */
 export const OPEN_ERRORS = {
   unsupported: 'This button opens neither a web page nor a file, so it cannot be opened.',
-  noTerminal: 'The terminal that posted this is not on an open desktop, so its file cannot be opened here.',
+  noTerminal: 'No session on the host that posted this is open in this window, so its file cannot be opened here.',
   noViewer: 'Files cannot be opened from here.',
 } as const;
 
@@ -63,11 +66,40 @@ export function classifyOpenTarget(raw: string | null | undefined): SurfaceOpenT
   return { kind: 'file', path: target };
 }
 
+/** What `pickViewerOwner` reads of a desktop. */
+export interface OwnerDesktop {
+  id: string;
+  processes: ReadonlyArray<{ id: string; type: string; sessionManagerId?: string }>;
+}
+
+/**
+ * The process a path target's viewer reads through, and its desktop. Desktops are searched in the
+ * order the user would expect to see it: the posting terminal's, the one showing, then the rest. In
+ * each, a process holding the surface's own session manager wins, else a PowerShell process whose
+ * session manager is on the same host (`sameHost`). Undefined when the window has no such session.
+ */
+export function pickViewerOwner(
+  desktops: readonly OwnerDesktop[],
+  surfaceSessionManagerId: string,
+  preferred: ReadonlyArray<string | null | undefined>,
+  sameHost: (sessionManagerId: string) => boolean
+): { desktopId: string; processId: string } | undefined {
+  const order = [...preferred, ...desktops.map((d) => d.id)].filter((id, i, all): id is string => !!id && all.indexOf(id) === i);
+  for (const id of order) {
+    const d = desktops.find((x) => x.id === id);
+    if (!d) continue;
+    const exact = d.processes.find((p) => p.sessionManagerId === surfaceSessionManagerId);
+    const shell = exact ?? d.processes.find((p) => p.type === 'powershell' && !!p.sessionManagerId && sameHost(p.sessionManagerId));
+    if (shell) return { desktopId: d.id, processId: shell.id };
+  }
+  return undefined;
+}
+
 export interface SurfaceOpenDeps {
   /** The app's page opener (`openPage`): null when the page opened, else a short reason. */
   openPage(request: { url: string; sessionManagerId: string }): Promise<string | null>;
-  /** Where a daemon process is on screen (`desktopStore.locateDaemonProcessPane`). */
-  locatePane(daemonProcessId: string): { desktopId: string; processId: string } | undefined;
+  /** The process (and desktop) a viewer on the posting host reads through (`pickViewerOwner`). */
+  viewerOwner(): { desktopId: string; processId: string } | undefined;
   activeDesktopId(): string | null;
   setActiveDesktop(desktopId: string): void;
   /** Opens the viewer on a desktop, bound to a process there; absent where no overlay manager is mounted. */
@@ -85,7 +117,7 @@ export async function openSurfaceTarget(
   if (target.kind === 'unsupported') return OPEN_ERRORS.unsupported;
 
   if (!deps.openViewer) return OPEN_ERRORS.noViewer;
-  const pane = deps.locatePane(surface.ownerProcessId);
+  const pane = deps.viewerOwner();
   if (!pane) return OPEN_ERRORS.noTerminal;
   if (deps.activeDesktopId() !== pane.desktopId) deps.setActiveDesktop(pane.desktopId);
   deps.openViewer(pane.desktopId, target.path, pane.processId);

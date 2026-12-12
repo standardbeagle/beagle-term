@@ -15,7 +15,7 @@
   import { openPage } from '$lib/stores/browser-open';
   import type { OverlayManager } from '$lib/stores/overlay-manager.svelte';
   import { OVERLAY_MANAGER_KEY } from '$lib/stores/overlay-manager-key';
-  import { openSurfaceTarget } from './surface-open';
+  import { openSurfaceTarget, pickViewerOwner } from './surface-open';
   import { processStore } from '$lib/stores/process.svelte';
   import SurfaceChart from './SurfaceChart.svelte';
   import { commandForm } from '$lib/stores/command-form.svelte';
@@ -148,10 +148,18 @@
       busy = true;
       try {
         // Imported where it is used, as openCommandForm does: the card does not pull the desktop store in.
-        const { desktopStore } = await import('$lib/stores/desktop.svelte');
+        const [{ desktopStore }, { processConnectionKey }, { sessionManagerStore }] = await Promise.all([
+          import('$lib/stores/desktop.svelte'),
+          import('$lib/stores/connection.svelte'),
+          import('$lib/stores/session-manager.svelte')
+        ]);
+        const host = processConnectionKey({ sessionManagerId: surface.sessionManagerId });
         error = await openSurfaceTarget(surface, action.effect.target, {
           openPage,
-          locatePane: (id) => desktopStore.locateDaemonProcessPane(id),
+          viewerOwner: () => pickViewerOwner(
+            desktopStore.desktops, surface.sessionManagerId,
+            [desktopStore.locateDaemonProcessPane(surface.ownerProcessId)?.desktopId, desktopStore.activeDesktopId],
+            (sm) => !!sessionManagerStore.getSessionManager(sm) && processConnectionKey({ sessionManagerId: sm }) === host),
           activeDesktopId: () => desktopStore.activeDesktopId,
           setActiveDesktop: (id) => desktopStore.setActiveDesktop(id),
           openViewer: overlays

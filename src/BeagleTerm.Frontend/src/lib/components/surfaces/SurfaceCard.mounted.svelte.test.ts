@@ -17,8 +17,10 @@ vi.mock('$lib/stores/process.svelte', () => ({ processStore: { sendInput: vi.fn(
 const mockOpenPage = vi.hoisted(() => vi.fn(async () => null as string | null));
 vi.mock('$lib/stores/browser-open', () => ({ openPage: (...a: unknown[]) => mockOpenPage(...(a as [])) }));
 vi.mock('$lib/stores/desktop.svelte', () => ({
-  desktopStore: { locateDaemonProcessPane: () => undefined, activeDesktopId: 'd1', setActiveDesktop: vi.fn() }
+  desktopStore: { desktops: [], locateDaemonProcessPane: () => undefined, activeDesktopId: 'd1', setActiveDesktop: vi.fn() }
 }));
+vi.mock('$lib/stores/connection.svelte', () => ({ processConnectionKey: () => 'local' }));
+vi.mock('$lib/stores/session-manager.svelte', () => ({ sessionManagerStore: { getSessionManager: () => undefined } }));
 
 import { mount, unmount, tick } from 'svelte';
 import SurfaceCard from './SurfaceCard.svelte';
