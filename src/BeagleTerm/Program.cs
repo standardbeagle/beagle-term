@@ -11,9 +11,15 @@ public static class Program
         // Velopack's install / update / uninstall hooks. Runs first and exits the process for those
         // invocations; for a normal launch (or a dev build) it returns at once.
         // Before an uninstall, the web host's start-at-log-in entries go too: they name an exe that is
-        // about to be deleted (beaglectl web start --at-login; WebAutostart).
+        // about to be deleted (beaglectl web start --at-login; WebAutostart). Then every instance's session
+        // server is stopped and the server images removed, keeping user data (UninstallCleanup).
         Velopack.VelopackApp.Build()
-            .OnBeforeUninstallFastCallback(_ => App.RemoteAccess.WebAutostart.RemoveAll())
+            .OnBeforeUninstallFastCallback(_ =>
+            {
+                try { App.RemoteAccess.WebAutostart.RemoveAll(); }
+                catch (Exception ex) { DiagnosticLog.Log($"[Uninstall] removing the web host's log-in entries failed: {ex.Message}"); }
+                App.UninstallCleanup.OnBeforeUninstall();
+            })
             .Run();
 
         // FIRST, before Photino, the WebView, or any message pump: take this process's console and
@@ -177,7 +183,7 @@ public static class Program
             var openUri = LaunchUrl.ValidOpenUri(openArg);
             if (openArg != null && openUri == null)
                 DiagnosticLog.Log($"--open ignored: not a wsl://, ssh:// or workspace:// host ({openArg})");
-            using var host = new AppHost(devUrl, openUri);
+            using var host = new AppHost(devUrl, openUri, onFatal: ex => ReportCrash(ex, exitProcess: true));
             host.Run();
 
             // Best-effort cleanup with a hard timeout — don't let
@@ -219,6 +225,8 @@ public static class Program
                     "Startup Parameters Are Not Valid: \nAn initial URL or HTML string must be supplied in StartUrl or StartString.");
             case "webview2":
                 return new DllNotFoundException("Unable to load DLL 'WebView2Loader.dll' or one of its dependencies.");
+            case "webview-start":
+                return new BeagleTerm.App.WebViewDidNotStartException(@"C:\Users\you\AppData\Local\Photino", TimeSpan.FromSeconds(60));
             case "missing":
                 return new FileNotFoundException("Could not load file or assembly.", "BeagleTerm.Services, Version=1.0.0.0");
             case "schema":

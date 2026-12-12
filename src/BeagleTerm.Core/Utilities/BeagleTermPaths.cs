@@ -131,6 +131,33 @@ public static class BeagleTermPaths
     public static string DataDirectoryFor(string? instance, PathSettings settings)
         => InstanceDirectory(settings.Get(PathSetting.Data)?.Value ?? ConfigRoot, instance);
 
+    /// <summary>Photino's own default web view folder: <c>%LOCALAPPDATA%\Photino</c> (WebView2 adds <c>EBWebView</c>).</summary>
+    public const string HistoricalWebViewFolderName = "Photino";
+
+    /// <summary>
+    /// The window's web view data folder: WebView2's user data folder on Windows (cookies, local storage,
+    /// IndexedDB, caches, the browser process's lock). The page's UI state lives here, so it is per instance.
+    /// <para>
+    /// Every copy used to share Photino's default, <c>%LOCALAPPDATA%\Photino</c>. WebView2 lets two processes share a
+    /// folder only when they create it with the same options, so a second copy started with different ones failed to
+    /// create its web view and then died with an access violation in <c>Photino_SendWebMessage</c>; and UI storage
+    /// leaked between instances. The DEFAULT instance keeps that historical folder, so the installed app keeps the UI
+    /// state it already has (nothing to migrate). A named instance gets <c>webview</c> under its own data directory
+    /// (<see cref="DataDirectoryFor(string?, PathSettings)"/>), so it moves with the <c>data</c> setting like the
+    /// rest of the instance.
+    /// </para>
+    /// </summary>
+    /// <param name="localAppData">The user's local application data folder (<c>%LOCALAPPDATA%</c>, <c>~/.local/share</c>).</param>
+    public static string WebViewDataDirectoryFor(string? instance, PathSettings settings, string localAppData)
+        => string.Equals(Normalize(instance), DefaultInstance, StringComparison.Ordinal)
+            ? Path.Combine(localAppData, HistoricalWebViewFolderName)
+            : Path.Combine(DataDirectoryFor(instance, settings), "webview");
+
+    /// <summary>This instance's <see cref="WebViewDataDirectoryFor(string?, PathSettings, string)"/>.</summary>
+    public static string WebViewDataDirectory(PathSettings settings)
+        => WebViewDataDirectoryFor(InstanceName, settings,
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+
     /// <summary>
     /// <paramref name="root"/> for the default instance, <c>root/instances/&lt;name&gt;</c> for a
     /// named one: the rule every per-instance location follows, defaults and configured roots alike,
@@ -315,6 +342,7 @@ public static class BeagleTermPaths
             ("plugins", PluginsDirectory(settings), Src(PathSetting.Plugins)),
             ("templates", TemplatesDirectory(settings), Src(PathSetting.Data)),
             ("tool config", UserToolConfigDirectory(), "default"),
+            ("webview", WebViewDataDirectory(settings), IsDefaultInstance ? "default (Photino's)" : Src(PathSetting.Data)),
             ("temp", Path.GetTempPath(), "TEMP/TMPDIR"),
         ];
     }

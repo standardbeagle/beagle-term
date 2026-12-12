@@ -14,7 +14,8 @@ public sealed class AppHost : IDisposable
     private readonly SessionManager _sessionManager;
     private bool _disposed;
 
-    public AppHost(string? devUrl = null, string? openUri = null)
+    /// <param name="onFatal">Reports a failure the window cannot recover from (the crash dialog, then exit).</param>
+    public AppHost(string? devUrl = null, string? openUri = null, Action<Exception>? onFatal = null)
     {
         // The constructing thread runs the window's message loop (Run -> WaitForClose).
         UiThread.Capture();
@@ -28,6 +29,21 @@ public sealed class AppHost : IDisposable
             .SetSize(1200, 800)
             .SetDevToolsEnabled(true)
             .Center();
+        // This instance's own web view folder (BeagleTermPaths.WebViewDataDirectoryFor): every copy used to share
+        // Photino's default, and WebView2 refuses a shared folder opened with different options.
+        var webViewFolder = BeagleTerm.Utilities.BeagleTermPaths.WebViewDataDirectory(BeagleTerm.Utilities.PathSettings.Current);
+        try
+        {
+            Directory.CreateDirectory(webViewFolder);
+            _window.SetTemporaryFilesPath(webViewFolder);
+            DiagnosticLog.Log($"[AppHost] web view data folder: {webViewFolder}");
+        }
+        catch (Exception ex)
+        {
+            // Not fatal here: Photino's default folder still works for a lone copy. The watchdog below reports a web
+            // view that then fails to start.
+            DiagnosticLog.Log($"[AppHost] could not use web view data folder {webViewFolder}: {ex.Message}");
+        }
         // SetSize does not turn off Photino's UseOsDefaultSize (true by default), and the native side
         // then ignores the size: GTK sizes the window to its content (about 200x200 px), so the page
         // fell back to its narrow layout with no terminal and never opened a session; macOS used
@@ -51,6 +67,18 @@ public sealed class AppHost : IDisposable
         }
 
         _transport = new PhotinoTransport(_window);
+        // A packaged page speaks within a second or two of the window opening. One that has said nothing for a minute
+        // never will: its web view did not start, and the first send to it would be a native crash (WebViewStartGate).
+        // Not for a dev URL, where a Vite server that is down shows its own error page.
+        if (onFatal is not null && string.IsNullOrEmpty(devUrl))
+        {
+            _transport.StartGate.StartWatchdog(WebViewStartGate.DefaultSilence, TimeProvider.System, () =>
+            {
+                var ex = new WebViewDidNotStartException(webViewFolder, WebViewStartGate.DefaultSilence);
+                DiagnosticLog.Log($"[AppHost] {ex.Message}");
+                onFatal(ex);
+            });
+        }
 
         // OS-level attention signalling. Focus is tracked here because the host is the only
         // place that knows it: a permission prompt raised while the user is in another app has
