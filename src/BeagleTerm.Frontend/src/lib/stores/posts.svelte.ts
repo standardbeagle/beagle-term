@@ -305,9 +305,13 @@ export function createPostsStore() {
     gone(hostKey: string, id: string): GoneNotice | undefined {
       return goneNotices[goneKey(hostKey, id)];
     },
+    /**
+     * A project's unread notices: its queue's (`forProject`) not yet read. The one count every project view shows —
+     * the rail's row, the queue's header, the mini view's and the detail panel's badge (`countsWithSharedRead`).
+     */
     unreadCount(windowKey: string): number {
       let count = 0;
-      for (const h of Object.values(byHost)) for (const n of Object.values(h)) if (n.windowKey === windowKey && !n.readAt) count++;
+      for (const h of Object.values(byHost)) for (const n of Object.values(h)) if (n.windowKey === windowKey && !n.readAt && inQueue(n)) count++;
       return count;
     },
     /** Marks notices read. Resolves to the first refusal text, or null. */
@@ -336,7 +340,8 @@ export function createPostsStore() {
         }
         // What only informed is gone; what asked is closed and kept as the record (the host's post:changed confirms it).
         const now = new Date().toISOString();
-        for (const n of group.filter(asks)) put({ ...n, dismissedAt: now, state: n.state === 'open' ? 'dismissed' : n.state });
+        // A dismissed post is read, as the daemon records it (`ReadAt ?? now`), so no count waits on the echo.
+        for (const n of group.filter(asks)) put({ ...n, dismissedAt: now, readAt: n.readAt ?? now, state: n.state === 'open' ? 'dismissed' : n.state });
         drop(group[0].hostKey, group.filter((n) => !asks(n)).map((n) => n.id), 'dismissed');
       }
       syncAttention();
