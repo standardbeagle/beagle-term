@@ -89,12 +89,26 @@ Paths are relative to the repository root.
   - **Wrapped by default** (2026-12-11, user request: "wrap the terminal lines by default"): the rows the desktop's emulator soft-wrapped are joined back into the line the program printed (the daemon names them: `wrapped` on the watch stream) and wrapped again at the phone's width at a readable size (`screen-layout.ts`). The PTY is never resized for it: the phone is one viewer of a terminal the desktop also shows, and resizing would reflow the desktop window. The cost: a program that positions its own output (a TUI's columns, Claude Code's box borders) loses that layout when wrapped, so the **Grid** toggle shows the exact cols×rows (fit to width, pinch zoom and pan), remembered per device, and the alternate screen (a full-screen program) is always the grid. A rule or box edge is clipped rather than wrapped into two.
   - **Links, as the desktop terminal has them:** a printed web address (`link-scan.ts`) and an OSC 8 hyperlink (the run's `href`, which the daemon sends only for http(s)) open in the phone's browser; a file path with `:line[:col]` (`agent-path-links.ts`, the desktop's detector) opens a sheet to copy it or add it to the message. Links are found on the joined line, so one the terminal wrapped is one link.
   - **One link menu with the desktop (`link-actions.ts`).** What a link offers is decided once, for both clients: the desktop's right-click menu (`LinkMenu.svelte`) and the phone's link sheet (`PathSheet.svelte`) render the same model and perform it. A path offers Download to this phone (through the Files sheet, so the `files` scope applies), Copy path and, where the phone may type, Add to message; an address offers Open in browser and Copy link. Pressing and holding a link opens its sheet; the **Links** button lists every link on screen, newest first.
-- **Key bar:** Esc, Tab, sticky Ctrl, arrows, Enter, ^C, PgUp/PgDn, plus quick answers read from a visible numbered menu.
+- **Key bar:** Esc, ^C, arrows, Tab, Enter, PgUp/PgDn, a Ctrl menu, plus quick answers read from a visible numbered menu.
   One row that never scrolls sideways (`key-bar.ts`): as many 44px keys as the width takes, most useful first
-  (Esc, Tab, ^C, ↑, ↓, Ctrl, then ←, →, PgUp, PgDn), re-ranked by how often THIS device presses each (counts in
-  localStorage, a clear lead needed to move, read once per view), the rest behind ⋯ in a second row. Enter is pinned
-  last and is never the key left out. Ctrl is one-shot: armed, the next bar key goes with Ctrl (`CSI 1;5 X` for the
-  arrows) or the next character typed in the compose box is sent as its control code.
+  (Esc, ^C, ↑, ↓, →, then Tab, ←, Ctrl, PgUp, PgDn — 2026-12-11, user: "right arrow is common with claude, ctrl on
+  its own is almost useless"), re-ranked by how often THIS device presses each (counts in localStorage, a clear lead
+  needed to move, read once per view), the rest behind ⋯ in a second row. Enter is pinned last and is never the key
+  left out. **Ctrl is a menu, not a modifier** (user: "turn ctrl into a menu with common key combinations and then a
+  full remaining alphabet"): the combinations people use, labelled (^C ^D ^R ^L ^Z ^A ^E ^U ^K ^W, and Claude Code's
+  ^O transcript, ^T task list, ^B background, ^G editor), re-ranked by use on this device, then every other letter
+  and `[ \ ] _`. One tap sends the byte and closes it. It opens inside the view above the key bar, so it stays in the
+  visual viewport with the keyboard up and never covers the compose box; Ctrl again, ✕ or Esc close it.
+- **Drag to scroll the program** (2026-12-11, user: "see if you can drag scroll within claude code"). A one-finger
+  vertical drag on the screen sends what a mouse wheel over the desktop's xterm sends in the same program, read
+  from the modes the daemon reports on the watch (`input`: mouse tracking, its encoding, DECCKM; `drag-scroll.ts`):
+  mouse reporting on → wheel reports (button 64/65) at the finger's cell, in the program's encoding; the alternate
+  screen without mouse → Up/Down arrows (xterm's alternate scroll); the normal buffer → nothing, the drag pans.
+  Claude Code's fullscreen mode (`"tui": "fullscreen"`, 2.1.x) is the first case: alt screen, ?1000/1002/1003 +
+  SGR ?1006, and it scrolls its transcript on wheel reports. Its default mode draws in the normal buffer, whose
+  history is scrollback the watch does not carry. One notch per 24px of travel, a fling adds a few, sends are quiet
+  and coalesced. Taps, holds, sideways drags and pinches are left alone; a zoomed view pans first and notches at its
+  edge. The same gesture layer (`touch-scroll.ts`) serves the window's terminal on a touchscreen.
 - **Compose box:** `msg:send` with typed + whenReady, i.e. `TypedMessageWhenReady` with confirmed submit. It shows queued, sent or not-submitted.
 - **Interaction model: a phone app, not a small desktop.**
   - **Layout:** a sticky bottom bar holds the main actions (Inbox, Terminals, Settings). Settings live in a drawer that slides in from the left. It opens from ☰ or from a swipe that starts just inside Android's back-gesture band, and never inside it (`edge-drawer.ts`). Details open in bottom sheets that close when dragged down (`BottomSheet.svelte`).

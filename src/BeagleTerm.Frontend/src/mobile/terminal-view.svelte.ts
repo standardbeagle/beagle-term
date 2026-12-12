@@ -67,6 +67,9 @@ function codeOf(error: RpcError): string {
   return typeof code === 'string' ? code : error.code;
 }
 
+/** The most drag notches held while a send is in flight; past it the oldest go. */
+const SCROLL_BACKLOG = 40;
+
 export interface TerminalViewOptions {
   /** The device's scopes (`GET /api/session`); `terminal` is Full terminal. */
   scopes?: readonly string[];
@@ -142,6 +145,44 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
     }
     setStatus({ kind: 'sent', text: sentText(outcome.value) });
     return true;
+  }
+
+  /** A drag's notches not yet sent (`scroll`), and whether a send of them is in flight. */
+  let scrollPending: string[] = [];
+  let scrollSending = false;
+
+  /**
+   * A drag's bytes (wheel reports or arrows, `drag-scroll.ts`): sent quietly — no "Sending…", no "Sent.", the keys
+   * stay enabled — and coalesced, so a fling is a few requests, not one per notch. Only a refusal is shown (with
+   * "Type anyway" when the terminal is held, which repeats the refused batch). A backlog past
+   * {@link SCROLL_BACKLOG} notches drops the oldest (whole notches, never part of one): a slow link is not worth a minute of scrolling after the finger stopped.
+   */
+  async function scroll(bytes: string): Promise<void> {
+    scrollPending.push(bytes);
+    if (scrollPending.length > SCROLL_BACKLOG) scrollPending.splice(0, scrollPending.length - SCROLL_BACKLOG);
+    if (scrollSending) return;
+    scrollSending = true;
+    try {
+      while (scrollPending.length) {
+        const batch = scrollPending.join('');
+        scrollPending = [];
+        const outcome = await transport.request<SendReply>(inputType(), {
+          processId: target.processId,
+          data: keysToBase64(batch),
+          ...routing()
+        });
+        if (!outcome.ok) {
+          scrollPending = [];
+          lastSend = async (f) => void (await keys(batch, f));
+          refused(codeOf(outcome.error), outcome.error.message, payloadOf(outcome.error));
+          return;
+        }
+        // A refusal shown earlier is answered by a scroll that went in.
+        if (status?.kind === 'refused') setStatus(null);
+      }
+    } finally {
+      scrollSending = false;
+    }
   }
 
   /**
@@ -265,6 +306,7 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
     },
     keys,
     compose,
+    scroll,
 
     /** "Type anyway": repeat the refused send, naming the window that holds the terminal. */
     async typeAnyway(): Promise<void> {

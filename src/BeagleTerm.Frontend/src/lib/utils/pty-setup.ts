@@ -26,6 +26,7 @@ import { claimDrop, droppedFiles } from './host-file-transfer';
 import { copyText, isSelectionCopyKey } from './terminal-copy';
 import { opensOnClick, registerPathLinks } from '$lib/terminal/path-links';
 import { registerXtermBottom } from './reveal-latest';
+import { attachTouchScroll, terminalDrawsItsOwnScroll, terminalTakesDrag, type WheelDirection, type Point } from './touch-scroll';
 import type { PathMatch } from './agent-path-links';
 
 // Re-exported, not defined here: the shrink math is pure and lives in its own module so its unit
@@ -453,6 +454,17 @@ export function createPtyInstance(
     }
   };
   container.addEventListener('contextmenu', onContextMenu, true);
+  // A touchscreen drag over a program that draws its own scrolling (the alternate screen, or mouse reporting on)
+  // is a mouse wheel: xterm's touch handling only scrolls its viewport, which the alternate screen does not have,
+  // so a full-screen Claude Code did not scroll under a finger at all. Each notch is a wheel event on xterm's
+  // screen, so xterm sends exactly what a wheel would — the report the program asked for, or an arrow. The normal
+  // buffer with no mouse reporting is left to xterm's own touch scrolling (touch-scroll.ts; the phone shares it).
+  const detachTouchScroll = attachTouchScroll(container, {
+    // A desktop wheel's own effect, notch by notch: the program's (mouse report / arrows) or the scrollback's.
+    claim: (direction) => terminalTakesDrag(terminal, direction),
+    notch: (direction, at) =>
+      terminalDrawsItsOwnScroll(terminal) ? wheelNotch(container, direction, at) : terminal.scrollLines(direction === 'up' ? -1 : 1)
+  });
   const disposeTestExposure = exposeTerminalForTests(terminal);
   const unregisterTheme = themeStore.registerTerminal(terminal);
 
@@ -474,6 +486,7 @@ export function createPtyInstance(
       container.removeEventListener('dragover', onDragOver);
       container.removeEventListener('drop', onDrop);
       container.removeEventListener('contextmenu', onContextMenu, true);
+      detachTouchScroll();
       unregisterTheme();
       colorScheme.dispose();
       disposePathLinks?.();
@@ -545,4 +558,19 @@ export function visibleRows(terminal: { rows: number; buffer: { active: { viewpo
     else rows.push(text);
   }
   return rows;
+}
+
+/** One wheel notch at client point `at`, dispatched where xterm listens for the wheel. */
+function wheelNotch(container: HTMLElement, direction: WheelDirection, at: Point): void {
+  const target = (container.querySelector('.xterm-screen') as HTMLElement | null) ?? container;
+  target.dispatchEvent(
+    new WheelEvent('wheel', {
+      deltaY: direction === 'up' ? -1 : 1,
+      deltaMode: WheelEvent.DOM_DELTA_LINE,
+      clientX: at.x,
+      clientY: at.y,
+      bubbles: true,
+      cancelable: true
+    })
+  );
 }

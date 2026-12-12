@@ -9,12 +9,17 @@
  */
 import type { KeyName } from './screen-model';
 
-/** A key bar slot: a key, the Ctrl modifier, or the "more" toggle. */
+/** A key bar slot: a key, or the Ctrl menu ({@link CTRL_COMMON}). */
 export type BarKey = KeyName | 'ctrl';
 
-/** Every key the bar offers, most useful first (Enter is pinned and not in this list). */
+/**
+ * Every key the bar offers, most useful first (Enter is pinned and not in this list) — the seed the usage counts
+ * re-rank. Five fit beside ⋯ and Enter at 360–390 px, and they are what an agent's terminal is driven with: Esc
+ * (interrupt), ^C, ↑/↓ (menus, history) and → (Claude Code accepts and expands a suggestion with it). Tab and ←
+ * come next; Ctrl is a menu of combinations (^C has its own key), so it is near the end.
+ */
 export const DEFAULT_ORDER: readonly BarKey[] = [
-  'esc', 'tab', 'ctrlC', 'up', 'down', 'ctrl', 'left', 'right', 'pageUp', 'pageDown'
+  'esc', 'ctrlC', 'up', 'down', 'right', 'tab', 'left', 'ctrl', 'pageUp', 'pageDown'
 ];
 
 /** A touch target's smallest side (WCAG 2.5.5 / the platform guidelines): no key is narrower. */
@@ -58,10 +63,13 @@ export type KeyUsage = Partial<Record<BarKey, number>>;
  */
 export const USAGE_LEAD = 5;
 
-export function orderByUsage(usage: KeyUsage | null | undefined, base: readonly BarKey[] = DEFAULT_ORDER): BarKey[] {
+export function orderByUsage<K extends string = BarKey>(
+  usage: Partial<Record<K, number>> | null | undefined,
+  base: readonly K[] = DEFAULT_ORDER as unknown as readonly K[]
+): K[] {
   const order = [...base];
   if (!usage) return order;
-  const n = (k: BarKey) => Math.max(0, Number(usage[k]) || 0);
+  const n = (k: K) => Math.max(0, Number(usage[k]) || 0);
   // Insertion sort with a threshold: stable, and only a clear lead moves a key forward.
   for (let i = 1; i < order.length; i++) {
     const k = order[i];
@@ -79,14 +87,13 @@ const USAGE_KEY = 'beagle.mobile.keyUsage';
 /** Counts stop growing here (halved together), so an old habit can be overtaken by a new one. */
 const USAGE_CAP = 1000;
 
-/** The device's key counts, or {} when none are kept (or storage is unavailable). */
-export function loadKeyUsage(storage: Pick<Storage, 'getItem'> | null = safeStorage()): KeyUsage {
+function loadUsage<K extends string>(storageKey: string, known: readonly K[], storage: Pick<Storage, 'getItem'> | null): Partial<Record<K, number>> {
   try {
-    const raw = storage?.getItem(USAGE_KEY);
+    const raw = storage?.getItem(storageKey);
     const parsed = raw ? (JSON.parse(raw) as unknown) : null;
     if (!parsed || typeof parsed !== 'object') return {};
-    const out: KeyUsage = {};
-    for (const k of DEFAULT_ORDER) {
+    const out: Partial<Record<K, number>> = {};
+    for (const k of known) {
       const v = (parsed as Record<string, unknown>)[k];
       if (typeof v === 'number' && Number.isFinite(v) && v > 0) out[k] = Math.floor(v);
     }
@@ -96,18 +103,29 @@ export function loadKeyUsage(storage: Pick<Storage, 'getItem'> | null = safeStor
   }
 }
 
-/** Counts one press of `key` and returns the new counts (Enter is pinned and not counted). */
-export function recordKeyUse(key: BarKey | 'enter', storage: Pick<Storage, 'getItem' | 'setItem'> | null = safeStorage()): KeyUsage {
-  const usage = loadKeyUsage(storage);
-  if (key === 'enter' || !DEFAULT_ORDER.includes(key)) return usage;
+function recordUse<K extends string>(storageKey: string, known: readonly K[], key: K,
+  storage: Pick<Storage, 'getItem' | 'setItem'> | null): Partial<Record<K, number>> {
+  const usage = loadUsage(storageKey, known, storage);
+  if (!known.includes(key)) return usage;
   usage[key] = (usage[key] ?? 0) + 1;
-  if ((usage[key] ?? 0) > USAGE_CAP) for (const k of Object.keys(usage) as BarKey[]) usage[k] = Math.floor((usage[k] ?? 0) / 2);
+  if ((usage[key] ?? 0) > USAGE_CAP) for (const k of Object.keys(usage) as K[]) usage[k] = Math.floor((usage[k] ?? 0) / 2);
   try {
-    storage?.setItem(USAGE_KEY, JSON.stringify(usage));
+    storage?.setItem(storageKey, JSON.stringify(usage));
   } catch {
     // Storage full or blocked: the order simply stays the default.
   }
   return usage;
+}
+
+/** The device's key counts, or {} when none are kept (or storage is unavailable). */
+export function loadKeyUsage(storage: Pick<Storage, 'getItem'> | null = safeStorage()): KeyUsage {
+  return loadUsage(USAGE_KEY, DEFAULT_ORDER, storage);
+}
+
+/** Counts one press of `key` and returns the new counts (Enter is pinned and not counted). */
+export function recordKeyUse(key: BarKey | 'enter', storage: Pick<Storage, 'getItem' | 'setItem'> | null = safeStorage()): KeyUsage {
+  if (key === 'enter') return loadKeyUsage(storage);
+  return recordUse(USAGE_KEY, DEFAULT_ORDER, key, storage);
 }
 
 function safeStorage(): Storage | null {
@@ -149,11 +167,64 @@ export function ctrlChar(ch: string): string | null {
   }
 }
 
-/** Ctrl with one of the bar's own keys: the arrows and pages take xterm's modifier form (`CSI 1;5 X`); the rest are unchanged. */
-export function ctrlBarKey(key: KeyName, plain: string): string {
-  const arrow: Partial<Record<KeyName, string>> = { up: 'A', down: 'B', right: 'C', left: 'D' };
-  if (arrow[key]) return `\x1b[1;5${arrow[key]}`;
-  if (key === 'pageUp') return '\x1b[5;5~';
-  if (key === 'pageDown') return '\x1b[6;5~';
-  return plain;
+// ---- the Ctrl menu ---------------------------------------------------------------------------------
+
+/** A Ctrl combination the menu offers: the character Ctrl goes with, and (common ones) what it does. */
+export interface CtrlCombo {
+  /** The character, upper case for a letter: `R`, `[`. */
+  ch: string;
+  /** What it is for, in a few words; absent in the alphabet grid. */
+  hint?: string;
+}
+
+/**
+ * The combinations a terminal user reaches for, in the menu's default order (re-ranked by use on this device,
+ * {@link ctrlMenu}): the shell's and readline's, then Claude Code's own (O transcript, T task list, B send to the
+ * background, G edit the prompt in $EDITOR).
+ */
+export const CTRL_COMMON: readonly CtrlCombo[] = [
+  { ch: 'C', hint: 'Interrupt' },
+  { ch: 'D', hint: 'End of input / exit' },
+  { ch: 'R', hint: 'Search history' },
+  { ch: 'L', hint: 'Clear screen' },
+  { ch: 'Z', hint: 'Suspend' },
+  { ch: 'A', hint: 'Line start' },
+  { ch: 'E', hint: 'Line end' },
+  { ch: 'U', hint: 'Delete to line start' },
+  { ch: 'K', hint: 'Delete to line end' },
+  { ch: 'W', hint: 'Delete word' },
+  { ch: 'O', hint: 'Claude: transcript' },
+  { ch: 'T', hint: 'Claude: task list' },
+  { ch: 'B', hint: 'Claude: background' },
+  { ch: 'G', hint: 'Claude: edit in editor' }
+];
+
+/** After the common ones: the rest of the alphabet, then the symbols a terminal keyboard maps (Ctrl+[ is Esc). */
+export const CTRL_SYMBOLS: readonly string[] = ['[', '\\', ']', '_'];
+
+const CTRL_USAGE_KEY = 'beagle.mobile.ctrlUsage';
+const CTRL_ALL: readonly string[] = [
+  ...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split(''),
+  ...CTRL_SYMBOLS
+];
+
+/**
+ * The menu: the common combinations (most used on this device first, the {@link CTRL_COMMON} order otherwise, a
+ * clear lead needed to move — as the bar), then every other letter A–Z in order, then the symbols.
+ */
+export function ctrlMenu(usage: Partial<Record<string, number>> | null | undefined = null): { common: CtrlCombo[]; rest: CtrlCombo[] } {
+  const byCh = new Map(CTRL_COMMON.map((c) => [c.ch, c]));
+  const common = orderByUsage(usage, CTRL_COMMON.map((c) => c.ch)).map((ch) => byCh.get(ch)!);
+  const rest = CTRL_ALL.filter((ch) => !byCh.has(ch)).map((ch) => ({ ch }));
+  return { common, rest };
+}
+
+/** This device's Ctrl menu counts. */
+export function loadCtrlUsage(storage: Pick<Storage, 'getItem'> | null = safeStorage()): Partial<Record<string, number>> {
+  return loadUsage(CTRL_USAGE_KEY, CTRL_ALL, storage);
+}
+
+/** Counts one use of Ctrl+`ch` from the menu. */
+export function recordCtrlUse(ch: string, storage: Pick<Storage, 'getItem' | 'setItem'> | null = safeStorage()): void {
+  recordUse(CTRL_USAGE_KEY, CTRL_ALL, ch, storage);
 }

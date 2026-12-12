@@ -14,7 +14,7 @@
   import type { MobileTransport } from '../transport';
   import { createTerminalView, type TerminalTarget } from '../terminal-view.svelte';
   import { KEYS } from '../screen-model';
-  import { ctrlBarKey, ctrlChar, layoutKeyBar, loadKeyUsage, orderByUsage, recordKeyUse, type BarKey } from '../key-bar';
+  import { ctrlChar, ctrlMenu, layoutKeyBar, loadCtrlUsage, loadKeyUsage, orderByUsage, recordCtrlUse, recordKeyUse, type BarKey } from '../key-bar';
   import WatchScreen from './WatchScreen.svelte';
   import PathSheet from './PathSheet.svelte';
   import type { ScreenLink } from '../screen-layout';
@@ -89,8 +89,13 @@
   let barWidth = $state(0);
   const bar = $derived(layoutKeyBar(barWidth, order));
   let moreOpen = $state(false);
-  /** Ctrl is a one-shot modifier: armed, the next key (on the bar, or typed in the compose box) goes with Ctrl. */
-  let ctrlArmed = $state(false);
+  /**
+   * Ctrl is a menu, not a modifier: the combinations people use (by use on this device), then the rest of the
+   * alphabet. It opens above the key bar inside the view, so it stays within the visual viewport with the keyboard
+   * up and never covers the compose box; Ctrl again, ✕ or Esc closes it, and so does sending a combination.
+   */
+  let ctrlOpen = $state(false);
+  let menu = $state(ctrlMenu(loadCtrlUsage()));
 
   const LABELS: Record<BarKey | 'more', string> = {
     ...Object.fromEntries(Object.entries(KEYS).map(([k, v]) => [k, v.label])),
@@ -99,7 +104,7 @@
   } as Record<BarKey | 'more', string>;
   const NAMES: Partial<Record<BarKey | 'more', string>> = {
     enter: 'Enter', esc: 'Escape', tab: 'Tab', ctrlC: 'Control C', up: 'Up', down: 'Down', left: 'Left', right: 'Right',
-    pageUp: 'Page up', pageDown: 'Page down', ctrl: 'Control (next key)', more: 'More keys'
+    pageUp: 'Page up', pageDown: 'Page down', ctrl: 'Control key combinations', more: 'More keys'
   };
 
   function press(k: BarKey | 'more') {
@@ -109,23 +114,27 @@
     }
     recordKeyUse(k);
     if (k === 'ctrl') {
-      ctrlArmed = !ctrlArmed;
+      if (!ctrlOpen) menu = ctrlMenu(loadCtrlUsage()); // re-ranked on open, never while it is up
+      ctrlOpen = !ctrlOpen;
       return;
     }
-    const plain = KEYS[k].keys;
-    const bytes = ctrlArmed ? ctrlBarKey(k, plain) : plain;
-    ctrlArmed = false;
-    void view.keys(bytes);
+    void view.keys(KEYS[k].keys);
   }
 
-  /** With Ctrl armed, a character typed in the compose box is sent as its control code instead of typed. */
-  function onBeforeInput(e: InputEvent) {
-    if (!ctrlArmed || !e.data) return;
-    const code = ctrlChar(e.data.slice(-1));
+  /** One tap: Ctrl+`ch` goes to the terminal and the menu closes. */
+  function sendCtrl(ch: string) {
+    const code = ctrlChar(ch);
     if (code === null) return;
-    e.preventDefault();
-    ctrlArmed = false;
+    recordCtrlUse(ch);
+    ctrlOpen = false;
     void view.keys(code);
+  }
+
+  function onCtrlMenuKey(e: KeyboardEvent) {
+    if (e.key === 'Escape') {
+      e.stopPropagation();
+      ctrlOpen = false;
+    }
   }
 
   let text = $state('');
@@ -170,7 +179,7 @@
   {/if}
 
   {#if view.screen}
-    <WatchScreen screen={view.screen} onpath={(link) => { links = null; path = link; }}
+    <WatchScreen screen={view.screen} onscroll={view.canType && !view.screen.exited ? (b) => void view.scroll(b) : undefined} onpath={(link) => { links = null; path = link; }}
       onlinks={(all, link) => { links = link ? null : all; path = link ?? null; }} />
   {:else if !view.watchError}
     <p class="muted center">Loading the screen…</p>
@@ -198,12 +207,36 @@
       </div>
     {/if}
 
+    {#if ctrlOpen}
+      <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Esc closes it; every item is a button) -->
+      <div class="ctrl-menu" role="dialog" aria-label="Control keys" data-testid="terminal-ctrl-menu" tabindex="-1"
+        onkeydown={onCtrlMenuKey}>
+        <div class="ctrl-head">
+          <span>Ctrl +</span>
+          <button type="button" class="link" onclick={() => (ctrlOpen = false)} aria-label="Close" data-testid="terminal-ctrl-close">✕</button>
+        </div>
+        <div class="ctrl-common" role="group" aria-label="Common">
+          {#each menu.common as c (c.ch)}
+            <button type="button" class="ctrl-item" disabled={sending} onclick={() => sendCtrl(c.ch)}
+              data-testid="terminal-ctrl" data-ch={c.ch} aria-label="Control {c.ch}: {c.hint}">
+              <b>^{c.ch}</b><span>{c.hint}</span>
+            </button>
+          {/each}
+        </div>
+        <div class="ctrl-rest" role="group" aria-label="Other letters">
+          {#each menu.rest as c (c.ch)}
+            <button type="button" class="ctrl-key" disabled={sending} onclick={() => sendCtrl(c.ch)}
+              data-testid="terminal-ctrl" data-ch={c.ch} aria-label="Control {c.ch}">^{c.ch}</button>
+          {/each}
+        </div>
+      </div>
+    {/if}
     {#if moreOpen && bar.overflow.length}
       <div class="keys more-row" role="toolbar" aria-label="More keys" data-testid="terminal-keys-more">
         {#each bar.overflow as k (k)}
           <button type="button" class="key" disabled={sending && k !== 'ctrl'} onclick={() => press(k)}
             data-testid="terminal-key" data-key={k} aria-label={NAMES[k]}
-            aria-pressed={k === 'ctrl' ? ctrlArmed : undefined}>{LABELS[k]}</button>
+            aria-expanded={k === 'ctrl' ? ctrlOpen : undefined}>{LABELS[k]}</button>
         {/each}
       </div>
     {/if}
@@ -211,8 +244,7 @@
       {#each bar.row as k (k)}
         <button type="button" class="key" class:enter={k === 'enter'} disabled={sending && k !== 'more' && k !== 'ctrl'}
           onclick={() => press(k)} data-testid={k === 'more' ? 'terminal-keys-toggle' : 'terminal-key'} data-key={k}
-          aria-label={NAMES[k]} aria-pressed={k === 'ctrl' ? ctrlArmed : undefined}
-          aria-expanded={k === 'more' ? moreOpen : undefined}>{LABELS[k]}</button>
+          aria-label={NAMES[k]} aria-expanded={k === 'more' ? moreOpen : k === 'ctrl' ? ctrlOpen : undefined}>{LABELS[k]}</button>
       {/each}
     </div>
 
@@ -222,7 +254,7 @@
 
     <form class="compose" onsubmit={(e) => { e.preventDefault(); void send(); }}>
       <textarea bind:value={text} rows="1" maxlength="4096" placeholder={target.agent ? 'Message the agent' : 'Type a command'}
-        enterkeyhint="send" onkeydown={onKeydown} onbeforeinput={onBeforeInput} onpaste={(e) => attachFrom(pastedFiles(e.clipboardData), e)}
+        enterkeyhint="send" onkeydown={onKeydown} onpaste={(e) => attachFrom(pastedFiles(e.clipboardData), e)}
         data-testid="terminal-compose" aria-label="Compose"></textarea>
       <MicButton value={text} onvalue={(v) => (text = v)} disabled={sending} />
       <button type="submit" class="send" disabled={sending || !text.trim()} data-testid="terminal-send">Send</button>
@@ -345,6 +377,81 @@
 
   .more-row {
     flex-wrap: wrap;
+  }
+
+  /* The Ctrl menu: inside the view (which fits the visual viewport), above the key bar, scrolling within itself so
+     the screen, the bar and the compose box stay on screen with the keyboard up. */
+  .ctrl-menu {
+    flex: none;
+    max-height: 42%;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 6px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--surface-raised);
+  }
+
+  .ctrl-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 13px;
+    color: var(--text-muted);
+    padding-left: 4px;
+  }
+
+  .ctrl-head .link {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .ctrl-common {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    gap: 6px;
+  }
+
+  .ctrl-rest {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(44px, 1fr));
+    gap: 6px;
+  }
+
+  .ctrl-item,
+  .ctrl-key {
+    min-height: 44px;
+    min-width: 44px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--surface-base);
+    color: var(--text-primary);
+    font: inherit;
+    font-size: 15px;
+  }
+
+  .ctrl-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0 10px;
+    text-align: left;
+  }
+
+  .ctrl-item b {
+    font-family: var(--font-mono, ui-monospace, monospace);
+    min-width: 2.2ch;
+  }
+
+  .ctrl-item span {
+    font-size: 13px;
+    color: var(--text-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .more-row .key {

@@ -28,6 +28,7 @@ public class ScreenWatchTests
         public int CursorRow, CursorCol = 2;
         public bool Alt;
         public bool[]? Wrapped;
+        public WatchInput? Input;
         public long Rev = 1;
         public string? State = "idle";
         public int Captures;
@@ -40,7 +41,7 @@ public class ScreenWatchTests
         {
             Interlocked.Increment(ref Captures);
             return (new WatchFrame(Cols, Lines.Length, (string[])Lines.Clone(), null, CursorRow, CursorCol, true, Alt,
-                (bool[]?)Wrapped?.Clone()), Rev);
+                (bool[]?)Wrapped?.Clone(), Input), Rev);
         }
 
         public void Draw(int row, string text)
@@ -336,6 +337,45 @@ public class ScreenWatchTests
         Assert.Equal("KLM", frame.Lines[2]);
         Assert.Equal(new[] { false, true, true, false }, Enumerable.Range(0, 4).Select(frame.IsWrapped).ToArray());
         Assert.Equal(new[] { 1, 2 }, frame.WrappedRows());
+    }
+
+    [Fact]
+    public void TheScreen_ReportsTheInputModesAFullScreenClaudeCodeSets()
+    {
+        // Claude Code 2.1 with "tui": "fullscreen", as captured from its PTY: alt screen, mouse 1000/1002/1003, SGR.
+        var screen = new PtyScreen("modes", 40, 6);
+        Assert.Equal(WatchInput.Plain, screen.TryWatchFrame(styles: false)!.Input);
+
+        screen.Feed(Encoding.ASCII.GetBytes("\x1b[?1049h\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h\x1b[?1h"));
+        var frame = screen.TryWatchFrame(styles: false)!;
+        Assert.True(frame.Alt);
+        Assert.Equal(new WatchInput("any", "sgr", true), frame.Input);
+
+        screen.Feed(Encoding.ASCII.GetBytes("\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[?1006l\x1b[?1l"));
+        Assert.Equal(new WatchInput("none", "default", false), screen.TryWatchFrame(styles: false)!.Input);
+    }
+
+    [Fact]
+    public async Task InputModes_AreOnEverySnapshot_AndOnADeltaOnlyWhenTheyChanged()
+    {
+        var rig = new Rig();
+        var sink = rig.Watch();
+        rig.Hub.Tick();
+        rig.Draw(1, "text");
+        rig.Hub.Tick();
+        rig.Input = new WatchInput("any", "sgr", false); rig.Rev++;
+        rig.Hub.Tick();
+
+        var e = await sink.WaitForAsync(3);
+        var first = e[0].GetProperty("input");
+        Assert.Equal("none", first.GetProperty("mouse").GetString());
+        Assert.Equal("default", first.GetProperty("encoding").GetString());
+        Assert.False(first.GetProperty("appCursor").GetBoolean());
+        Assert.False(e[1].TryGetProperty("input", out _), "unchanged modes are not resent");
+        Assert.Equal("delta", Type(e[2]));
+        Assert.Empty(ChangedRows(e[2]));
+        Assert.Equal("any", e[2].GetProperty("input").GetProperty("mouse").GetString());
+        Assert.Equal("sgr", e[2].GetProperty("input").GetProperty("encoding").GetString());
     }
 
     [Fact]

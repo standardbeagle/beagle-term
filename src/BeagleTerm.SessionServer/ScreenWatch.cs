@@ -1,6 +1,7 @@
 using System.Text.Json.Serialization;
 using System.Threading.Channels;
 using BeagleTerm.Terminal;
+using XTerm.Input;
 
 namespace BeagleTerm.SessionServer;
 
@@ -10,9 +11,13 @@ namespace BeagleTerm.SessionServer;
 /// whether the alternate screen is up. <paramref name="Wrapped"/> marks each row that CONTINUES the row above it
 /// (the emulator's soft wrap at the right edge, not a newline the program wrote); null when none does. It is what
 /// lets a narrow client (the phone) rejoin a long line and wrap it at its own width instead of the terminal's.
+/// <paramref name="Input"/> is how the program reads input it did not get as text: the mouse reports it asked for
+/// and its cursor-key mode. A watcher that turns a drag into wheel notches or arrows needs both, or it sends the
+/// program bytes it never asked for (a full-screen Claude Code scrolls its transcript on SGR wheel reports; the
+/// same reports to a program that did not enable them arrive as typed text).
 /// </summary>
 internal sealed record WatchFrame(int Cols, int Rows, string[] Lines, PreviewRun[][]? Runs,
-    int CursorRow, int CursorCol, bool CursorVisible, bool Alt, bool[]? Wrapped = null)
+    int CursorRow, int CursorCol, bool CursorVisible, bool Alt, bool[]? Wrapped = null, WatchInput? Input = null)
 {
     /// <summary>Whether row <paramref name="i"/> continues the row above it.</summary>
     public bool IsWrapped(int i) => Wrapped is { } w && i >= 0 && i < w.Length && w[i];
@@ -25,6 +30,39 @@ internal sealed record WatchFrame(int Cols, int Rows, string[] Lines, PreviewRun
         for (var i = 0; i < Wrapped.Length; i++) if (Wrapped[i]) (rows ??= new()).Add(i);
         return rows?.ToArray();
     }
+}
+
+/// <summary>
+/// The input modes a program has set (docs/features/term-watch.md "Input modes"): <c>mouse</c> is the tracking it
+/// enabled (<c>none</c>, <c>x10</c> 9, <c>vt200</c> 1000, <c>button</c> 1002, <c>any</c> 1003), <c>encoding</c>
+/// how reports are spelt (<c>default</c>, <c>utf8</c> 1005, <c>sgr</c> 1006, <c>urxvt</c> 1015, <c>sgr-pixels</c>
+/// 1016), <c>appCursor</c> DECCKM (arrows as <c>ESC O A</c>).
+/// </summary>
+internal sealed record WatchInput(
+    [property: JsonPropertyName("mouse")] string Mouse,
+    [property: JsonPropertyName("encoding")] string Encoding,
+    [property: JsonPropertyName("appCursor")] bool AppCursor)
+{
+    public static readonly WatchInput Plain = new("none", "default", false);
+
+    public static WatchInput From(MouseTrackingMode mode, MouseEncoding encoding, bool appCursor) => new(
+        mode switch
+        {
+            MouseTrackingMode.X10 => "x10",
+            MouseTrackingMode.VT200 => "vt200",
+            MouseTrackingMode.ButtonEvent => "button",
+            MouseTrackingMode.AnyEvent => "any",
+            _ => "none",
+        },
+        encoding switch
+        {
+            MouseEncoding.Utf8 => "utf8",
+            MouseEncoding.SGR => "sgr",
+            MouseEncoding.URXVT => "urxvt",
+            MouseEncoding.SGRPixels => "sgr-pixels",
+            _ => "default",
+        },
+        appCursor);
 }
 
 /// <summary>The cursor on a watch line.</summary>
@@ -60,6 +98,8 @@ internal sealed record WatchEvent(
     [JsonPropertyName("cols")] public int? Cols { get; init; }
     [JsonPropertyName("rows")] public int? Rows { get; init; }
     [JsonPropertyName("alt")] public bool? Alt { get; init; }
+    /// <summary>The program's input modes: always on a snapshot, on a delta only when they changed.</summary>
+    [JsonPropertyName("input")] public WatchInput? Input { get; init; }
     [JsonPropertyName("cursor")] public WatchCursor? Cursor { get; init; }
     [JsonPropertyName("lines")] public string[]? Lines { get; init; }
     [JsonPropertyName("runs")] public PreviewRun[][]? Runs { get; init; }
@@ -329,11 +369,13 @@ internal sealed class ScreenWatchHub
         List<int>? text = null, style = null;
         var cursorMoved = false;
         var altMoved = false;
+        var inputMoved = false;
         if (prev is not null && !resized && rev != _prevRev)
         {
             (text, style) = ScreenWatchDiff.ChangedRows(prev, frame);
             cursorMoved = !ScreenWatchDiff.SameCursor(prev, frame);
             altMoved = prev.Alt != frame.Alt;
+            inputMoved = !Equals(prev.Input ?? WatchInput.Plain, frame.Input ?? WatchInput.Plain);
         }
 
         foreach (var w in _watchers)
@@ -344,7 +386,7 @@ internal sealed class ScreenWatchHub
                 continue;
             }
             var rows = w.Styles && style is { Count: > 0 } ? text!.Concat(style).Order().ToList() : text;
-            if (rows is { Count: > 0 } || cursorMoved || altMoved)
+            if (rows is { Count: > 0 } || cursorMoved || altMoved || inputMoved)
             {
                 var delta = new WatchEvent("delta", 0, 0)
                 {
@@ -355,6 +397,7 @@ internal sealed class ScreenWatchHub
                     }).ToArray() ?? [],
                     Cursor = cursorMoved ? ScreenWatchDiff.CursorOf(frame) : null,
                     Alt = altMoved ? frame.Alt : null,
+                    Input = inputMoved ? frame.Input ?? WatchInput.Plain : null,
                 };
                 if (!w.TryOffer(delta)) { OfferSnapshot(w, frame, rev, state, "gap"); continue; }
             }
@@ -379,6 +422,7 @@ internal sealed class ScreenWatchHub
             Cols = frame.Cols,
             Rows = frame.Rows,
             Alt = frame.Alt,
+            Input = frame.Input ?? WatchInput.Plain,
             Cursor = ScreenWatchDiff.CursorOf(frame),
             Lines = frame.Lines,
             Runs = w.Styles ? frame.Runs : null,

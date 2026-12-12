@@ -308,7 +308,8 @@ internal sealed class PtyScreen
             for (var i = 0; i < text.Rows; i++)
                 if (buffer.GetLine(buffer.YBase + i)?.IsWrapped == true) (wrapped ??= new bool[text.Rows])[i] = true;
             return new WatchFrame(text.Cols, text.Rows, text.Lines, runs, row, col,
-                _terminal.CursorVisible, _terminal.IsAlternateBufferActive, wrapped);
+                _terminal.CursorVisible, _terminal.IsAlternateBufferActive, wrapped,
+                WatchInput.From(_terminal.MouseTrackingMode, _terminal.MouseEncoding, _terminal.ApplicationCursorKeys));
         }
         catch (Exception ex)
         {
