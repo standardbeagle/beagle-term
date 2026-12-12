@@ -31,7 +31,7 @@ $problems = @()
 # LocalSessionBridge launches the server with `dotnet exec <dll>`, which refuses to start
 # without the .runtimeconfig.json (no runtime to pick) and the .deps.json (no assembly
 # graph) beside it — so the DLL alone is the same dead bridge with a different error.
-foreach ($required in @($appBin, 'wwwroot/index.html', 'wwwroot/mobile.html', 'System.Management.Automation.dll',
+foreach ($required in @($appBin, 'wwwroot/index.html', 'wwwroot/mobile.html', 'wwwroot/changelog.json', 'System.Management.Automation.dll',
                         'BeagleTerm.SessionServer.dll',
                         'BeagleTerm.SessionServer.runtimeconfig.json',
                         'BeagleTerm.SessionServer.deps.json')) {

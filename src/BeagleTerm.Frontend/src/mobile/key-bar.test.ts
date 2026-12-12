@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
-  ctrlBarKey, ctrlChar, DEFAULT_ORDER, KEY_GAP_PX, layoutKeyBar, loadKeyUsage, MIN_KEY_PX, orderByUsage, recordKeyUse,
-  slotsFor, USAGE_LEAD
+  ctrlChar, ctrlMenu, CTRL_COMMON, DEFAULT_ORDER, KEY_GAP_PX, layoutKeyBar, loadCtrlUsage, loadKeyUsage, MIN_KEY_PX,
+  orderByUsage, recordCtrlUse, recordKeyUse, slotsFor, USAGE_LEAD
 } from './key-bar';
 
 /** The row's width on a phone `vw` CSS px wide: the terminal view pads 8px each side. */
@@ -25,11 +25,23 @@ describe('key bar layout', () => {
     expect(row.includes('more')).toBe(overflow.length > 0);
   });
 
-  it('puts the most useful keys on the row at the narrowest phones', () => {
-    const { row, overflow } = layoutKeyBar(rowWidth(360));
-    expect(row).toEqual(['esc', 'tab', 'ctrlC', 'up', 'down', 'more', 'enter']);
-    expect(overflow).toEqual(['ctrl', 'left', 'right', 'pageUp', 'pageDown']);
-    expect(layoutKeyBar(rowWidth(430)).row).toEqual(['esc', 'tab', 'ctrlC', 'up', 'down', 'ctrl', 'more', 'enter']);
+  it.each([360, 390])('at %ipx the row is what drives an agent: Esc, ^C, ↑, ↓ and → (Claude Code accepts with it)', (vw) => {
+    const { row, overflow } = layoutKeyBar(rowWidth(vw));
+    expect(row).toEqual(['esc', 'ctrlC', 'up', 'down', 'right', 'more', 'enter']);
+    // Ctrl is a menu of combinations now; ^C has its own key on the row.
+    expect(overflow).toEqual(['tab', 'left', 'ctrl', 'slash', 'pageUp', 'pageDown']);
+  });
+
+  it('a wider phone adds Tab, then ← beside →', () => {
+    expect(layoutKeyBar(rowWidth(430)).row).toEqual(['esc', 'ctrlC', 'up', 'down', 'right', 'tab', 'more', 'enter']);
+    expect(layoutKeyBar(rowWidth(480)).row).toEqual(['esc', 'ctrlC', 'up', 'down', 'right', 'tab', 'left', 'more', 'enter']);
+  });
+
+  it('usage re-ranks the seed but never moves Enter off the end', () => {
+    const order = orderByUsage({ pageDown: 50, ctrl: 50 });
+    const { row } = layoutKeyBar(rowWidth(360), order);
+    expect(row[row.length - 1]).toBe('enter');
+    expect(row.slice(0, 2)).toEqual(['ctrl', 'pageDown']);
   });
 
   it('shows everything without ⋯ when it all fits (a tablet, a phone on its side)', () => {
@@ -109,10 +121,47 @@ describe('Ctrl', () => {
     expect(ctrlChar('ab')).toBeNull();
   });
 
-  it('sends the modifier form of arrows and pages, and other keys unchanged', () => {
-    expect(ctrlBarKey('left', '\x1b[D')).toBe('\x1b[1;5D');
-    expect(ctrlBarKey('up', '\x1b[A')).toBe('\x1b[1;5A');
-    expect(ctrlBarKey('pageUp', '\x1b[5~')).toBe('\x1b[5;5~');
-    expect(ctrlBarKey('esc', '\x1b')).toBe('\x1b');
+});
+
+describe('the Ctrl menu', () => {
+  it('lists the common combinations first, in the default order, then every other letter and the symbols', () => {
+    const { common, rest } = ctrlMenu();
+    expect(common.map((c) => c.ch)).toEqual(['C', 'D', 'R', 'L', 'Z', 'A', 'E', 'U', 'K', 'W', 'O', 'T', 'B', 'G']);
+    for (const c of common) expect(c.hint).toBeTruthy();
+    const letters = rest.filter((c) => /^[A-Z]$/.test(c.ch)).map((c) => c.ch);
+    expect(letters).toEqual(['F', 'H', 'I', 'J', 'M', 'N', 'P', 'Q', 'S', 'V', 'X', 'Y']);
+    // Together: A–Z exactly once.
+    expect([...common.map((c) => c.ch), ...letters].sort()).toEqual('ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split(''));
+    expect(rest.slice(-4).map((c) => c.ch)).toEqual(['[', '\\', ']', '_']);
+  });
+
+  it.each([
+    ['C', '\x03'], ['D', '\x04'], ['R', '\x12'], ['L', '\x0c'], ['Z', '\x1a'], ['A', '\x01'], ['E', '\x05'],
+    ['U', '\x15'], ['K', '\x0b'], ['W', '\x17'], ['O', '\x0f'], ['T', '\x14'], ['B', '\x02'], ['G', '\x07'],
+    ['[', '\x1b'], ['\\', '\x1c'], [']', '\x1d'], ['_', '\x1f']
+  ])('Ctrl+%s sends its control byte', (ch, code) => {
+    expect(ctrlChar(ch)).toBe(code);
+  });
+
+  it('every item of the menu has a control byte', () => {
+    const { common, rest } = ctrlMenu();
+    for (const c of [...common, ...rest]) {
+      const code = ctrlChar(c.ch);
+      expect(code, c.ch).not.toBeNull();
+      expect(code!.charCodeAt(0)).toBeLessThan(0x20);
+    }
+    expect(CTRL_COMMON).toHaveLength(14);
+  });
+
+  it('re-ranks the common ones by use on this device, keeping the rest in order', () => {
+    const storage = (() => {
+      const m = new Map<string, string>();
+      return { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v) };
+    })();
+    for (let i = 0; i < USAGE_LEAD + 2; i++) recordCtrlUse('O', storage);
+    recordCtrlUse('not-a-key', storage);
+    const { common, rest } = ctrlMenu(loadCtrlUsage(storage));
+    expect(common[0].ch).toBe('O');
+    expect(rest.map((c) => c.ch)).toEqual(ctrlMenu().rest.map((c) => c.ch));
   });
 });

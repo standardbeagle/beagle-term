@@ -77,10 +77,15 @@ One JSON object per line. Every line has `type`, `seq` (per watch, from 1) and `
   `{t, fg?, bg?, a?, href?}` as `process.preview` sends them; `href` is the run's OSC 8 hyperlink,
   sent only for an http(s) address with no live process token in it. `wrapped`: the rows that
   continue the row above (the emulator soft-wrapped a long line there), absent when none do — what
-  lets a narrow reader (the phone) rejoin a line and wrap it at its own width.
+  lets a narrow reader (the phone) rejoin a line and wrap it at its own width. `input`: the
+  program's input modes, `{mouse, encoding, appCursor}` — `mouse` is the tracking it enabled
+  (`none`, `x10` ?9, `vt200` ?1000, `button` ?1002, `any` ?1003), `encoding` how reports are spelt
+  (`default`, `utf8` ?1005, `sgr` ?1006, `urxvt` ?1015, `sgr-pixels` ?1016), `appCursor` DECCKM
+  (?1). A reader that turns gestures into input needs them: the phone turns a drag into wheel
+  reports when `mouse` is on, else into arrows in the `appCursor` spelling.
 - `delta`: `changes` lists `{row, text, wrapped?}` (and `runs` with `--styles`) for rows whose text,
   soft-wrap flag (or, with `--styles`, styling) changed; `wrapped: true` marks a row that continues
-  the one above; `cursor` and `alt` appear only when they changed. `rev` is the
+  the one above; `cursor`, `alt` and `input` appear only when they changed. `rev` is the
   daemon's screen revision for the terminal (monotonic per daemon).
 - `state`: the activity state moved `from` → `state`: `needs-input`, `working`, `idle`, `unknown`.
 - `exit`: the last line. `exitCode` is absent when the process left without one (it was torn down

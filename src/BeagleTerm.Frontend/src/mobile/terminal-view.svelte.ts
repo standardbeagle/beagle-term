@@ -17,6 +17,7 @@ import { flushSync, untrack } from 'svelte';
 import type { RpcError } from '$lib/stores/rpc';
 import type { MobileTransport } from './transport';
 import { applyWatchEvent, keysToBase64, quickAnswers, refusalText, type QuickAnswer, type ScreenState } from './screen-model';
+import { commandList, type CommandList } from './commands-model';
 
 export interface TerminalTarget {
   processId: string;
@@ -67,6 +68,9 @@ function codeOf(error: RpcError): string {
   return typeof code === 'string' ? code : error.code;
 }
 
+/** The most drag notches held while a send is in flight; past it the oldest go. */
+const SCROLL_BACKLOG = 40;
+
 export interface TerminalViewOptions {
   /** The device's scopes (`GET /api/session`); `terminal` is Full terminal. */
   scopes?: readonly string[];
@@ -82,6 +86,10 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
   let watching = false;
   let stopped = false;
   let unsubs: Array<() => void> = [];
+  /** The agent's slash commands (the `/` sheet), kept for this terminal and refreshed each time the sheet opens. */
+  let commands = $state<CommandList | null>(null);
+  let commandsError = $state<string | null>(null);
+  let commandsLoading = $state(false);
   /** The last send, kept so "type anyway" can repeat it with the holder named. */
   let lastSend: ((force: string) => Promise<void>) | null = null;
 
@@ -142,6 +150,44 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
     }
     setStatus({ kind: 'sent', text: sentText(outcome.value) });
     return true;
+  }
+
+  /** A drag's notches not yet sent (`scroll`), and whether a send of them is in flight. */
+  let scrollPending: string[] = [];
+  let scrollSending = false;
+
+  /**
+   * A drag's bytes (wheel reports or arrows, `drag-scroll.ts`): sent quietly — no "Sending…", no "Sent.", the keys
+   * stay enabled — and coalesced, so a fling is a few requests, not one per notch. Only a refusal is shown (with
+   * "Type anyway" when the terminal is held, which repeats the refused batch). A backlog past
+   * {@link SCROLL_BACKLOG} notches drops the oldest (whole notches, never part of one): a slow link is not worth a minute of scrolling after the finger stopped.
+   */
+  async function scroll(bytes: string): Promise<void> {
+    scrollPending.push(bytes);
+    if (scrollPending.length > SCROLL_BACKLOG) scrollPending.splice(0, scrollPending.length - SCROLL_BACKLOG);
+    if (scrollSending) return;
+    scrollSending = true;
+    try {
+      while (scrollPending.length) {
+        const batch = scrollPending.join('');
+        scrollPending = [];
+        const outcome = await transport.request<SendReply>(inputType(), {
+          processId: target.processId,
+          data: keysToBase64(batch),
+          ...routing()
+        });
+        if (!outcome.ok) {
+          scrollPending = [];
+          lastSend = async (f) => void (await keys(batch, f));
+          refused(codeOf(outcome.error), outcome.error.message, payloadOf(outcome.error));
+          return;
+        }
+        // A refusal shown earlier is answered by a scroll that went in.
+        if (status?.kind === 'refused') setStatus(null);
+      }
+    } finally {
+      scrollSending = false;
+    }
   }
 
   /**
@@ -218,6 +264,35 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
     get target(): TerminalTarget {
       return target;
     },
+    /** The `/` sheet's list: the last one read (shown at once while a refresh runs), or null before the first. */
+    get commands(): CommandList | null {
+      return commands;
+    },
+    get commandsError(): string | null {
+      return commandsError;
+    },
+    get commandsLoading(): boolean {
+      return commandsLoading;
+    },
+
+    /**
+     * Reads the agent's commands from the terminal's host (`screen:commands`): its common built-ins, then the
+     * commands and skills its files define there. The previous list stays up while it runs, and stays on a failure.
+     */
+    async loadCommands(): Promise<void> {
+      if (commandsLoading) return;
+      commandsLoading = true;
+      commandsError = null;
+      flushSync();
+      const outcome = await transport.request('screen:commands', { processId: target.processId, ...routing() });
+      commandsLoading = false;
+      if (outcome.ok) commands = commandList(outcome.value);
+      else
+        commandsError = codeOf(outcome.error) === 'too-old'
+          ? 'BeagleTerm on that computer is too old to list commands. The common ones are not shown either; type them below.'
+          : refusalText(codeOf(outcome.error), outcome.error.message);
+      flushSync();
+    },
 
     start(): void {
       unsubs.push(
@@ -265,6 +340,7 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
     },
     keys,
     compose,
+    scroll,
 
     /** "Type anyway": repeat the refused send, naming the window that holds the terminal. */
     async typeAnyway(): Promise<void> {

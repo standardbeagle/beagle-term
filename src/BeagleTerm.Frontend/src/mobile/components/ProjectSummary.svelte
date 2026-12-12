@@ -9,6 +9,7 @@
    * for a thumb: whole rows are the targets (at least 44px), the time split and run history are drawn wide enough to
    * read, and an agent or a prompt's turn opens its terminal in one tap.
    */
+  import { cardAgent } from '$lib/utils/card-identity';
   import { onDestroy, untrack } from 'svelte';
   import type { ProjectView } from '$lib/types/project-summary';
   import { hostLabelOf } from '$lib/utils/host-name';
@@ -154,7 +155,7 @@
           aria-label="Open {term.name}'s terminal" data-testid="mobile-summary-terminal" data-process-id={term.processId}>
           <span class="ring" aria-hidden="true"><StateRing state={ring} announce={false} /></span>
           <span class="who">
-            <span class="name">{term.name}{term.agent ? ` · ${term.agent}` : ''}</span>
+            <span class="name">{term.name}{term.agent ? ` · ${cardAgent(term.agent).label}` : ''}</span>
             <span class="muted small">
               {ACTIVITY_STATE_LABEL[ring]}{term.stateSinceMs !== null ? ` for ${durationText(now - term.stateSinceMs)}` : ''}
               {#if term.branch} · <span class="mono">{term.branch}</span>{/if}

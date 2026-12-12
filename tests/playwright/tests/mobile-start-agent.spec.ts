@@ -70,6 +70,7 @@ test.describe('mobile Start agent', () => {
 
       await phone.getByTestId('mobile-refresh').tap();
       await phone.getByTestId('mobile-tab-terminals').tap();
+      await phone.getByTestId('mobile-terminals-by-project').tap();
       const group = phone.getByTestId('mobile-project').filter({ hasText: projectName }).first();
       await expect(group, 'the project never reached the Terminals tab').toBeVisible({ timeout: 45_000 });
       await group.getByTestId('mobile-project-open').tap();
@@ -87,7 +88,7 @@ test.describe('mobile Start agent', () => {
       const row = sheet.getByTestId('mobile-backlog-item').filter({ hasText: `e2e task ${token}` });
       await expect(row).toBeVisible();
       await expect(row).toHaveAttribute('data-state', 'queued');
-      await expect(row).toContainText('agy');
+      await expect(row).toContainText('Antigravity');
       await phone.screenshot({ path: testInfo.outputPath('mobile-start-agent.png'), fullPage: true });
 
       // The host's backlog holds it, in this project, as the phone asked: agy, at the back of the queue.
@@ -126,6 +127,7 @@ test.describe('mobile Start agent', () => {
       await expect(page.locator(`${ACTIVE} .xterm`).filter({ hasText: `idle-${token}` }).first()).toBeVisible({ timeout: 30_000 });
       await phone.getByTestId('mobile-refresh').tap();
       await phone.getByTestId('mobile-tab-terminals').tap();
+      await phone.getByTestId('mobile-terminals-by-project').tap();
       const group = phone.getByTestId('mobile-project').filter({ hasText: projectName }).first();
       await expect(group).toBeVisible({ timeout: 45_000 });
       await group.getByTestId('mobile-project-open').tap();

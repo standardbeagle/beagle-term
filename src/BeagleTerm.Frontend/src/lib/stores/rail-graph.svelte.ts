@@ -115,6 +115,8 @@ export interface RailGraphSources {
   activity(): Entries<ActivityLike>;
   /** The last failed command by process id, until the next starts. */
   failures(): Entries<FailureLike>;
+  /** What the daemon calls a terminal (`TerminalNaming`), by daemon process id; absent from an older daemon. */
+  nameOf?(activityId: string): string | undefined;
 }
 
 export type SplitterName =
@@ -381,7 +383,8 @@ export function createRailGraph(src: RailGraphSources) {
             chats: (chats.get(desktopId) ?? NO_SLOTS).map(chatFacts),
             hostOf: (key) => hosts.get(key),
             activityOf: (id) => activity.get(id),
-            lastFailureOf: (id) => failures.get(id)
+            lastFailureOf: (id) => failures.get(id),
+            nameOf: (id) => src.nameOf?.(id)
           },
           cache
         );

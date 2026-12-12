@@ -1130,11 +1130,15 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
 
     private const int MaxActivityRows = 500;
 
-    /// <summary>What <c>process:listActivity</c> relays of a daemon row: the fields <c>process:activity</c> also carries.</summary>
-    private static readonly string[] ActivityRowFields =
-        ["processId", "sessionManagerId", "name", "state", "phase", "startedAt", "lastOutputAt", "evidence", "background",
-         "tags", "readonly", "ended", "badges", "programStatus", "agent", "title", "status", "progress", "progressState",
-         "userVars", "outcome", "project"];
+    /// <summary>
+    /// What <c>process:listActivity</c> relays of a daemon row: the fields <c>process:activity</c> also carries. The
+    /// name comes with its source and the command line beside it (docs/design/terminal-names.md): a name relayed without
+    /// <c>nameSource</c> reads as an old daemon's spawn name, and the phone fell back to naming the terminal itself.
+    /// </summary>
+    internal static readonly string[] ActivityRowFields =
+        ["processId", "sessionManagerId", "name", "nameSource", "commandLine", "spawnName", "turnStartedAt", "state", "phase",
+         "startedAt", "lastOutputAt", "evidence", "background", "tags", "readonly", "ended", "badges", "programStatus", "agent",
+         "title", "status", "progress", "progressState", "userVars", "outcome", "project", "folder", "pane"];
 
     /// <summary>Longest badge key relayed; the daemon holds the real rule (<c>ProcessBadges</c>).</summary>
     private const int MaxBadgeKeyChars = 64;

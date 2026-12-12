@@ -101,6 +101,9 @@ public class WindowAuthorityInvariantTests
             (Needs.Any, "a label only; any non-terminal client may already announce a shutdown"),
 
         // ---- a phone's terminal view and input (W5) -----------------------------------------------
+        [Ss + "ProcessRpcHandler.Names.cs::if (!caller.IsWindow && caller.ProcessId != processId && !IsRelated(caller.ProcessId, processId))"] =
+            (Needs.Any, "process.rename: the user's window — phone included — names any terminal; a name is display text the " +
+                        "user chose, it grants nothing. A terminal may name itself or a related one, never another"),
         [Ss + "TerminalInputWriter.cs::if (!client.IsWindow) return AgentKeys;"] =
             (Needs.Any, "process.input: a terminal or tool types as an agent; any window types as the user (device rules for a remote one)"),
         [Ss + "MessageRpcHandler.cs::var device = senderPeer is null && client.IsWindow"] =

@@ -94,7 +94,7 @@ but nothing can type into it: input from anyone, the window included, is refused
 
 ## Arrange it in the window
 
-    beaglectl term rename <id> "build"   # the tab's label (needs the window open)
+    beaglectl term rename <id> "build"   # its name on every surface (kept by its daemon)
     beaglectl term split <id>            # show it beside the foreground terminal
     beaglectl term split --off           # close the split
     beaglectl term split --template reviewer "<task>"   # START an agent template in a pane beside yours

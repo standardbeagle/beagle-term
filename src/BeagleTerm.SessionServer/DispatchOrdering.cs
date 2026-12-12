@@ -268,6 +268,8 @@ internal static class DispatchOrdering
             "process.watch", "process.unwatch",
             // Reads the process index and the desktop rows; owns no stream.
             "process.unplaced",
+            // A display name set under the process's own volatile field and the desktop's lock: no stream of its.
+            "process.rename",
             "process.resolvePath",
             // A label on the daemon's side of a process; it touches nothing the process's chain orders.
             "process.tag",
@@ -410,7 +412,8 @@ internal static class DispatchOrdering
             BeagleTerm.Capabilities.CapabilityMethods.List,
             BeagleTerm.Capabilities.ProcessInfoCapabilityMethods.Sample,
             BeagleTerm.Capabilities.ProcessInfoCapabilityMethods.ClaudeSessionCwd,
-            BeagleTerm.Capabilities.ProcessInfoCapabilityMethods.Host);
+            BeagleTerm.Capabilities.ProcessInfoCapabilityMethods.Host,
+            BeagleTerm.Capabilities.AgentCommandCapabilityMethods.List);
 
         // Code intelligence: reads of a provider's index. Which index server serves a root is the
         // provider's state, shared by every client and safe for concurrent use, so none of these

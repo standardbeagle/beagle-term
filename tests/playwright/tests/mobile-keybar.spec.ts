@@ -83,13 +83,16 @@ test.describe('mobile key bar', () => {
       const launcher = writeLauncher(token);
       await closeAllSessions();
       await waitForSession(page, '/?auto-session');
+      // The phone first, and no `claude` on it: the previous size's, just closed, can still be listed for a moment,
+      // and with only it listed a later "exactly one" would pick it.
+      const phone = await openPhone(browser, baseURL, width, height);
+      const rows = phone.locator('[data-testid="mobile-row"][data-row-key^="term:"]').filter({ hasText: /claude/i });
+      await expect(rows).toHaveCount(0, { timeout: 45_000 });
       await runCommand(page, `/x ${launcher.replace(/\\/g, '/')}`);
       await expect.poll(() => desktopText(page, token), { timeout: 30_000 }).toContain('Do you want to proceed?');
-
-      const phone = await openPhone(browser, baseURL, width, height);
       try {
-        const row = phone.locator('[data-testid="mobile-row"][data-row-key^="term:"]').filter({ hasText: /claude/i }).first();
-        await expect(row).toBeVisible({ timeout: 45_000 });
+        await expect(rows).toHaveCount(1, { timeout: 45_000 });
+        const row = rows.first();
         await row.getByTestId('mobile-open-terminal').tap();
         const view = phone.getByTestId('terminal-view');
         await expect(view.getByTestId('watch-screen')).toContainText('Do you want to proceed?', { timeout: 30_000 });
@@ -118,7 +121,7 @@ test.describe('mobile key bar', () => {
         }
         // The most useful keys are on the row itself.
         const onRow = g.keys.map((k) => k.key);
-        for (const k of ['esc', 'tab', 'ctrlC', 'up', 'down']) expect(onRow).toContain(k);
+        for (const k of ['esc', 'ctrlC', 'up', 'down', 'right']) expect(onRow).toContain(k);
 
         // ---- the keys work: Enter, then ⋯ → ← from the second row ---------------------------------------------
         await enter.tap();

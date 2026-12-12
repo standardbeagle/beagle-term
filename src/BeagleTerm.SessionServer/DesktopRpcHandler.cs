@@ -254,6 +254,60 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
     /// <c>process.unplaced</c> subtracts. Null when the store could not be read: an unreadable record
     /// is not an empty one.
     /// </summary>
+    private (long Rev, IReadOnlyDictionary<string, string> Names)? _userNames;
+
+    /// <summary>
+    /// The names the user gave this daemon's processes on its own desktops (a row renamed with
+    /// <c>nameSource: "user"</c>), by daemon process id — one of the facts <see cref="TerminalNaming"/> reads, so a
+    /// rename made in the window names the terminal on every surface, and survives a restart with its row. Cached per
+    /// change-feed revision (every write publishes one); a store that cannot be read names nothing.
+    /// </summary>
+    internal IReadOnlyDictionary<string, string> UserNamedDaemonProcesses()
+    {
+        var rev = _feed.Rev;
+        if (_userNames is { } cached && cached.Rev == rev) return cached.Names;
+        var names = new Dictionary<string, string>(StringComparer.Ordinal);
+        try
+        {
+            foreach (var d in _layout.ListDesktops().Desktops)
+                foreach (var p in d.Processes)
+                    if (p.NameSource == ProcessNameSources.User && p.DaemonProcessId is { Length: > 0 } pid && !string.IsNullOrWhiteSpace(p.Name))
+                        names[pid] = p.Name;
+        }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"desktop lookup for terminal names failed: {ex.GetType().Name}");
+            return names;
+        }
+        _userNames = (rev, names);
+        return names;
+    }
+
+    /// <summary>The origin a rename made through <c>process.rename</c> is announced under.</summary>
+    internal const string ProcessRenameOrigin = "daemon:process.rename";
+
+    /// <summary>
+    /// <c>process.rename</c>'s half on the layout: every row that shows <paramref name="daemonProcessId"/> takes the
+    /// name as the user's (or, cleared, goes back to an automatic one), announced to every window like any edit.
+    /// </summary>
+    internal void NameRowsOf(string daemonProcessId, string? name)
+    {
+        try
+        {
+            foreach (var d in _layout.ListDesktops().Desktops)
+                foreach (var p in d.Processes.Where(p => p.DaemonProcessId == daemonProcessId))
+                {
+                    if (name is null) _layout.UpdateProcess(p.Id, nameSource: ProcessNameSources.Auto);
+                    else _layout.UpdateProcess(p.Id, name: name, nameSource: ProcessNameSources.User);
+                    Publish("updateProcess", ProcessRenameOrigin, null, ForDesktop(d.Id, ProcessField(p.Id)));
+                }
+        }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"renaming a terminal's desktop rows failed: {ex.GetType().Name}");
+        }
+    }
+
     internal IReadOnlySet<string>? RecordedDaemonProcesses()
     {
         try

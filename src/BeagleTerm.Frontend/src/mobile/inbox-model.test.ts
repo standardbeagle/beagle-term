@@ -5,6 +5,7 @@ import {
   dismissible,
   parseActivity,
   clearAnswersAgent,
+  hasPlaceFacts,
   postIsDone,
   postNeedsYou,
   terminalName,
@@ -261,9 +262,16 @@ describe('clearing rows', () => {
 
   it('a listed terminal names its project; a push keeps what the listing said', () => {
     const listed = parseActivity({ processId: 'p-1', state: 'idle', project: { key: 'repo:/w/demo', name: 'demo' } }, NOW);
-    expect(listed?.project).toEqual({ key: 'repo:/w/demo', name: 'demo' });
+    expect(listed?.project).toEqual({ key: 'repo:/w/demo', name: 'demo', branch: null });
     const pushed = parseActivity({ processId: 'p-1', state: 'working' }, NOW, listed!);
-    expect(pushed?.project).toEqual({ key: 'repo:/w/demo', name: 'demo' });
+    expect(pushed?.project).toEqual({ key: 'repo:/w/demo', name: 'demo', branch: null });
     expect(parseActivity({ processId: 'p-2', state: 'idle', project: { name: 'no key' } }, NOW)?.project).toBeNull();
+  });
+
+  it('a push names the project but not its branch: the listing\'s branch is kept', () => {
+    const listed = parseActivity({ processId: 'p-1', state: 'idle', project: { key: 'k', name: 'web', branch: 'main' } }, NOW);
+    const pushed = parseActivity({ processId: 'p-1', state: 'working', project: { key: 'k', name: 'web' } }, NOW, listed!);
+    expect(pushed?.project).toEqual({ key: 'k', name: 'web', branch: 'main' });
+    expect(hasPlaceFacts(pushed!)).toBe(true);
   });
 });

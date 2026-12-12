@@ -20,6 +20,7 @@ import { shutdownAlerts } from './shutdown-alerts.svelte';
 import { railClock, railGraph } from './rail.svelte';
 import { turnOutcomes } from './turn-outcomes.svelte';
 import { processActivity } from './process-activity.svelte';
+import type { ProgramStatusRecord } from '$lib/terminal/program-status';
 import { reviews } from './reviews.svelte';
 import { notices } from './posts.svelte';
 import { postSection } from './post-model';
@@ -27,6 +28,7 @@ import { reviewPlaceName } from '$lib/utils/review-list';
 import { titleWorthShowing } from '$lib/utils/terminal-context';
 import {
   buildInbox,
+  type DescribedTerminal,
   eligibleOf,
   nextEligible,
   type InboxDaemonStop,
@@ -143,11 +145,43 @@ export function appInboxSources(returnedAt: InboxSources['returnedAt']): InboxSo
       from: n.from.name ?? n.from.agent,
       since: Date.parse(n.updatedAt) || railClock.now
     })),
+    describe: describeTerminal,
     backgroundOf: (id) => processActivity.telemetryCell(id)?.background,
     inBackground: (id) => processActivity.telemetryCell(id)?.phase === 'background',
     returnedAt,
     now: railClock.now
   };
+}
+
+/**
+ * What the daemon has said about a terminal, as the Inbox card reads it (docs/design/terminal-names.md): its name,
+ * agent, project, own words and turn start. Undefined until the daemon has named it — the row keeps the rail's title.
+ */
+export function describeTerminal(id: string): DescribedTerminal | undefined {
+  const named = processActivity.nameOf(id);
+  if (!named) return undefined;
+  const cell = processActivity.telemetryCell(id);
+  return {
+    name: named.name,
+    nameSource: named.nameSource,
+    commandLine: named.commandLine ?? null,
+    agent: cell?.agent ?? null,
+    title: cell?.title ?? null,
+    project: cell?.project ? { name: cell.project.name } : null,
+    status: cell?.status ?? null,
+    programStatus: programStatusLine(cell?.programStatus),
+    evidence: cell?.evidence ?? null,
+    turnStartedAt: cell?.turnStartedAt ?? null
+  };
+}
+
+/** The program's own words from its status records: the root's message, else the first working record's title. */
+export function programStatusLine(records: readonly ProgramStatusRecord[] | undefined): string | null {
+  if (!records?.length) return null;
+  const root = records.find((r) => r.id === null);
+  const said = root?.msg?.trim() || records.find((r) => r.state === 'working' && (r.msg || r.title))?.msg?.trim()
+    || records.find((r) => r.state === 'working' && r.title)?.title?.trim();
+  return said || null;
 }
 
 function labelFromManagers(key: string): string | null {

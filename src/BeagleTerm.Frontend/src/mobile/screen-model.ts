@@ -11,6 +11,7 @@
  * the key bar sends. What they are allowed to reach is the session server's decision, not this module's.
  */
 import type { PreviewRun } from '$lib/utils/preview-style';
+import { parseInputModes, type InputModes } from './drag-scroll';
 
 export interface WatchCursor {
   row: number;
@@ -32,6 +33,11 @@ export interface ScreenState {
   wrapped: boolean[];
   cursor: WatchCursor;
   alt: boolean;
+  /**
+   * The program's input modes (mouse reporting, its encoding, DECCKM): what a drag on the screen turns into
+   * (`drag-scroll.ts`). Null from a daemon too old to send them — then a drag sends nothing.
+   */
+  input: InputModes | null;
   /** The daemon's activity state (`needs-input`, `working`, `idle`, `unknown`), once it has said one. */
   state: string | null;
   exited: boolean;
@@ -93,6 +99,7 @@ export function applyWatchEvent(screen: ScreenState | null, raw: unknown): Scree
         wrapped,
         cursor: cursorOf(raw.cursor) ?? { row: 0, col: 0, visible: false },
         alt: raw.alt === true,
+        input: parseInputModes(raw.input),
         state: typeof raw.state === 'string' ? raw.state : (screen?.state ?? null),
         exited: false,
         exitCode: null,
@@ -121,6 +128,7 @@ export function applyWatchEvent(screen: ScreenState | null, raw: unknown): Scree
         wrapped,
         cursor: cursorOf(raw.cursor) ?? screen.cursor,
         alt: typeof raw.alt === 'boolean' ? raw.alt : screen.alt,
+        input: parseInputModes(raw.input) ?? screen.input,
         seq
       };
     }
@@ -212,6 +220,7 @@ export function quickAnswersFromLines(lines: readonly string[] | undefined): Qui
     wrapped: lines.map(() => false),
     cursor: { row: lines.length - 1, col: lines[lines.length - 1].length, visible: true },
     alt: false,
+    input: null,
     state: 'needs-input',
     exited: false,
     exitCode: null,

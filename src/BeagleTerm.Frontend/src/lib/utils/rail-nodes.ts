@@ -150,6 +150,11 @@ export interface DesktopNodeInput {
   hostOf(key: string): HostCell | undefined;
   activityOf(activityId: string): { state: DaemonActivity; since: number } | undefined;
   lastFailureOf(processId: string): { exit?: number; reason: string } | undefined;
+  /**
+   * What the daemon calls a terminal (`TerminalNaming`, docs/design/terminal-names.md), by daemon process id: the
+   * title of a terminal's node, so the rail and the Inbox name it as every other surface does. Absent → the old names.
+   */
+  nameOf?(activityId: string): string | undefined;
 }
 
 const PTY_KEY = 'pty:';
@@ -260,7 +265,9 @@ export function buildDesktopNodes(
       desktopId,
       hostKey: ownerHostKey,
       hostLabel: labelOf(ownerHostKey, hostLabelByKey.get(ownerHostKey) ?? null),
-      title: t.command,
+      // The daemon's name for the terminal; the turn's command line only when the daemon has not named it.
+      title: (daemonId ? input.nameOf?.(daemonId) : undefined) || t.command,
+      ...(daemonId && input.nameOf?.(daemonId) && t.command ? { detail: t.command } : {}),
       status,
       facts,
       ...(interruption ? { interruption } : {}),
@@ -371,7 +378,7 @@ export function buildDesktopNodes(
         desktopId,
         hostKey: p.hostKey,
         hostLabel: labelOf(p.hostKey, p.hostLabel),
-        title: p.name,
+        title: (p.tile && p.daemonProcessId ? input.nameOf?.(p.daemonProcessId) : undefined) || p.name,
         ...(p.command && p.command !== p.name ? { detail: p.command } : {}),
         status,
         facts,

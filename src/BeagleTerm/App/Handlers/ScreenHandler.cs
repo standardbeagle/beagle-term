@@ -1,4 +1,5 @@
 using System.Text.Json;
+using BeagleTerm.App.Capabilities;
 
 namespace BeagleTerm.App.Handlers;
 
@@ -106,6 +107,7 @@ internal sealed class ScreenHandler : IMessageHandler, IDisposable
         register("screen:input", p => HandleInputAsync("screen:input", p, fullTerminal: false));
         register("screen:inputAny", p => HandleInputAsync("screen:inputAny", p, fullTerminal: true));
         register("msg:send", HandleSendAsync);
+        register("screen:commands", HandleCommandsAsync);
         register("prompt:get", HandlePromptGetAsync);
         register("prompt:answer", HandlePromptAnswerAsync);
     }
@@ -249,6 +251,47 @@ internal sealed class ScreenHandler : IMessageHandler, IDisposable
             ["sessionManagerId"] = sessionManagerId,
             ["intervalMs"] = result.TryGetProperty("intervalMs", out var i) ? i.Clone() : null,
             ["daemonInstanceId"] = Str(result, "daemonInstanceId"),
+        });
+    }
+
+    /// <summary>
+    /// <c>screen:commands {processId}</c> → the slash commands the agent in that terminal offers, read on the
+    /// terminal's host (the daemon's <c>agentcmd.list</c>: its common built-ins, then its command and skill files'
+    /// names and one-line descriptions). The phone names the terminal only; the agent and the directory are the
+    /// daemon's records.
+    /// </summary>
+    private async Task HandleCommandsAsync(JsonElement payload)
+    {
+        var (sessionManagerId, scope) = Begin("screen:commands", payload);
+        if (Id(payload, "processId") is not { } processId)
+        {
+            scope.Error("Missing 'processId'", "bad-request");
+            return;
+        }
+        if (await _pipeline.AcquireAsync(sessionManagerId, scope) is not { } bridge) return;
+        AgentCommandsOutcome outcome;
+        try
+        {
+            outcome = await new AgentCommandsProxy(bridge).ListAsync(processId);
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[ScreenHandler] agentcmd.list failed on the bridge: {ex}");
+            scope.Error($"The session server did not answer: {ErrorSanitizer.ForClient(ex)}");
+            return;
+        }
+        if (outcome.Result is not { } listing)
+        {
+            scope.Error(outcome.Error ?? "The host could not list the commands", outcome.Code);
+            return;
+        }
+        scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["processId"] = processId,
+            ["agent"] = listing.Agent,
+            ["common"] = listing.Common,
+            ["available"] = listing.Available,
+            ["truncated"] = listing.Truncated,
         });
     }
 

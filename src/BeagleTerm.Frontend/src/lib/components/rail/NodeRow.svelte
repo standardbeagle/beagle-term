@@ -40,6 +40,8 @@
   import RailIcon, { type RailIconName } from './rail-icons.svelte';
   import type { DesktopProcess } from '$lib/types/desktop';
   import type { AgentChatSlot } from '$lib/stores/desktop-overlay.svelte';
+  import { daemonTerminalName } from '$lib/stores/process-title';
+  import { processActivity } from '$lib/stores/process-activity.svelte';
   import { daemonProjectName, processCwdDisplay, processHoverRows, processIdentity, processRingState, processRowName } from '$lib/stores/process-identity';
   import { createHoverCard } from '$lib/utils/hover-card.svelte';
   import DockHoverCard from '../DockHoverCard.svelte';
@@ -115,11 +117,19 @@
   // of its own: the daemon's project for where it started names it, with its command line below.
   const placeName = $derived(
     !who && process ? processRowName(process, chat)
-      : node.kind === 'terminal' && node.pty ? daemonProjectName(node.activityId)
+      // …unless the daemon has named it: then its title already is that name (rail-nodes).
+      : node.kind === 'terminal' && node.pty ? (node.activityId && processActivity.nameOf(node.activityId) ? null : daemonProjectName(node.activityId))
       : null
   );
-  const title = $derived(who ? who.lead : placeName ?? node.title);
-  const whoLine = $derived(who ? [who.branch, who.task].filter(Boolean).join(' · ') : '');
+  // An agent the daemon has named (docs/design/terminal-names.md) leads with that name — the one its pane header,
+  // Inbox card and phone card show — and its project and branch move to the line under it.
+  const daemonNamed = $derived(who && process ? daemonTerminalName(process) : undefined);
+  const title = $derived(daemonNamed ?? (who ? who.lead : placeName ?? node.title));
+  const whoLine = $derived(
+    !who ? ''
+      : daemonNamed ? [who.lead, who.branch, who.task !== daemonNamed ? who.task : null].filter(Boolean).join(' · ')
+      : [who.branch, who.task].filter(Boolean).join(' · ')
+  );
 
   // ── The details card (the dock's, hover-card.svelte.ts) ────────────────────────────────────
   let rowEl = $state<HTMLElement | undefined>(undefined);

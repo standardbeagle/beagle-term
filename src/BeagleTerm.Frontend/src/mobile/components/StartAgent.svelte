@@ -9,6 +9,7 @@
    * Needs the device's Start agents scope; without it the button says how to turn it on instead of opening the form.
    */
   import { BACKLOG_AGENTS, MAX_PROMPT_CHARS, backlogDetail, backlogStateWord, hasTerminal, type BacklogAgent } from '$lib/utils/backlog';
+  import { cardAgent } from '$lib/utils/card-identity';
   import { START_AGENTS_OFF, type ProjectAgents, type StartWhen } from '../project-agents.svelte';
 
   interface Props {
@@ -98,7 +99,7 @@
           <div class="what">
             <strong>{item.title}</strong>
             <span class="muted">
-              {item.agent} · {backlogStateWord(item)}{#if backlogDetail(item)} — {backlogDetail(item)}{/if}{#if item.id === startedId} · started from this phone{/if}
+              <span class="agent">{cardAgent(item.agent).label}</span> · {backlogStateWord(item)}{#if backlogDetail(item)} — {backlogDetail(item)}{/if}{#if item.id === startedId} · started from this phone{/if}
             </span>
           </div>
           {#if hasTerminal(item) && item.state === 'running' && item.processId}

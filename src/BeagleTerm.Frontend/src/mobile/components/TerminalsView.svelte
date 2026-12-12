@@ -4,6 +4,11 @@
    * of them opens to its screen and compose box, whatever its state. A project with nothing running offers "New
    * terminal here" — the host's daemon starts the user's shell in the project's folder (`store.newTerminal`); the
    * web host allows that only with the Full terminal scope, and says so when it refuses.
+   *
+   * It opens by state (`terminal-sections.ts`): Needs you, Working, Idle, Ended — the one that waits on the user is at
+   * the top whatever project it is in. By project is the other view, one tap away; this device remembers which, and
+   * which sections it collapsed. The order holds still while a finger is on the list and moves at most every few
+   * seconds, or at once when a card changes section.
    */
   import { hostLabelOf } from '$lib/utils/host-name';
   import { LOCAL_HOST } from '../inbox-model';
@@ -11,6 +16,18 @@
   import type { ProjectGroup } from '../terminals-model';
   import TerminalCard from './TerminalCard.svelte';
   import ConsolePromptCard from './ConsolePromptCard.svelte';
+  import { flip } from 'svelte/animate';
+  import {
+    loadCollapsed,
+    loadViewMode,
+    nextOrder,
+    saveCollapsed,
+    saveViewMode,
+    sectionsOf,
+    type SectionId,
+    type SectionOrder,
+    type TerminalsViewMode
+  } from '../terminal-sections';
 
   interface Props {
     store: MobileInboxStore;
@@ -26,6 +43,30 @@
   let starting = $state<string | null>(null);
   let errors = $state<Record<string, string>>({});
 
+  let mode = $state<TerminalsViewMode>(loadViewMode());
+  let collapsed = $state<Record<SectionId, boolean>>(loadCollapsed());
+  /** A finger is on the list: the order holds until it lifts. */
+  let touching = $state(false);
+  /** The order last drawn (not reactive: it is the memory {@link nextOrder} compares against). */
+  let drawn: SectionOrder | null = null;
+  const cards = $derived(groups.flatMap((h) => h.projects.flatMap((g) => g.cards)));
+  const sections = $derived.by(() => {
+    drawn = nextOrder(drawn, cards, Date.now(), { hold: touching });
+    return sectionsOf(drawn, cards);
+  });
+  const reduceMotion = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const moveMs = reduceMotion ? 0 : 200;
+
+  function setMode(next: TerminalsViewMode): void {
+    mode = next;
+    saveViewMode(next);
+  }
+
+  function toggle(id: SectionId): void {
+    collapsed = { ...collapsed, [id]: !collapsed[id] };
+    saveCollapsed(collapsed);
+  }
+
   async function start(g: ProjectGroup): Promise<void> {
     if (!g.key || starting) return;
     starting = g.id;
@@ -37,7 +78,7 @@
   }
 </script>
 
-<section class="terminals" data-testid="mobile-terminals" aria-label="Terminals">
+<section class="terminals" data-testid="mobile-terminals" aria-label="Terminals" data-view={mode}>
   {#if prompts.length}
     <div class="prompts" data-testid="mobile-terminal-prompts">
       {#each prompts as p (p.id)}
@@ -48,9 +89,50 @@
       {/each}
     </div>
   {/if}
+  {#if groups.length}
+    <div class="views" role="group" aria-label="Show terminals">
+      <button type="button" aria-pressed={mode === 'state'} onclick={() => setMode('state')} data-testid="mobile-terminals-by-state">By state</button>
+      <button type="button" aria-pressed={mode === 'project'} onclick={() => setMode('project')} data-testid="mobile-terminals-by-project">By project</button>
+    </div>
+  {/if}
   {#if !groups.length}
     <p class="empty muted">{store.listed ? 'No terminals are running.' : 'Looking…'}</p>
-  {/if}
+  {:else if mode === 'state'}
+    {#if !cards.length}
+      <p class="empty muted">No terminals are running.</p>
+    {/if}
+    <div
+      class="sections"
+      ontouchstart={() => (touching = true)}
+      ontouchend={() => (touching = false)}
+      ontouchcancel={() => (touching = false)}
+    >
+      {#each sections as section (section.id)}
+        <div class="state-section" data-testid="mobile-terminal-section" data-section={section.id}>
+          <h2 class="section-head">
+            <button type="button" class="section-toggle" aria-expanded={!collapsed[section.id]} onclick={() => toggle(section.id)}
+              data-testid="mobile-terminal-section-toggle">
+              <span class="chev" aria-hidden="true">{collapsed[section.id] ? '›' : '⌄'}</span>
+              <span class="section-title">{section.title}</span>
+              <span class="count" data-testid="mobile-terminal-section-count">{section.cards.length}</span>
+            </button>
+          </h2>
+          {#if !collapsed[section.id]}
+            {#each section.cards as card (card.processId)}
+              <div class="slot" animate:flip={{ duration: moveMs }}>
+                <TerminalCard {card} now={store.now} look={store.look(card.processId)} preview={store.preview(card.processId)} onopen={(id) => store.open(id)} />
+              </div>
+            {/each}
+          {/if}
+        </div>
+      {/each}
+    </div>
+    {#if groups.some((h) => h.reachable && h.projects.some((g) => g.key && !g.cards.length))}
+      <button type="button" class="new" onclick={() => setMode('project')} data-testid="mobile-terminals-start-in-project">
+        New terminal in a project…
+      </button>
+    {/if}
+  {:else}
   {#each groups as host (host.hostKey)}
     <div class="host" data-testid="mobile-terminal-host" data-host={host.hostKey}>
       {#if multiHost}
@@ -72,7 +154,7 @@
             {/if}
           </h3>
           {#each g.cards as card (card.processId)}
-            <TerminalCard {card} now={store.now} preview={store.preview(card.processId)} onopen={(id) => store.open(id)} />
+            <TerminalCard {card} now={store.now} hideHost look={store.look(card.processId)} preview={store.preview(card.processId)} onopen={(id) => store.open(id)} />
           {/each}
           {#if !g.cards.length}
             <button type="button" class="new" disabled={starting !== null || !host.reachable} onclick={() => void start(g)}
@@ -87,6 +169,7 @@
       {/each}
     </div>
   {/each}
+  {/if}
 </section>
 
 <style>
@@ -106,6 +189,87 @@
   .prompt-card h3 {
     margin: 0 0 6px;
     font-size: 15px;
+  }
+
+  .views {
+    display: flex;
+    gap: 4px;
+    padding: 3px;
+    border-radius: 12px;
+    background: var(--surface-raised);
+    align-self: flex-start;
+  }
+
+  .views button {
+    min-height: 36px;
+    padding: 0 14px;
+    border: none;
+    border-radius: 9px;
+    background: transparent;
+    color: var(--text-muted);
+    font: inherit;
+    font-weight: 600;
+  }
+
+  .views button[aria-pressed='true'] {
+    background: var(--bg-primary);
+    color: var(--text-primary);
+  }
+
+  .sections {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+
+  .state-section {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .section-head {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    background: var(--bg-primary);
+  }
+
+  .section-toggle {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    min-height: 44px;
+    padding: 0;
+    border: none;
+    background: transparent;
+    color: var(--text-primary);
+    font: inherit;
+    font-size: 15px;
+    font-weight: 700;
+    text-align: left;
+  }
+
+  .chev {
+    width: 14px;
+    color: var(--text-muted);
+  }
+
+  .count {
+    min-width: 22px;
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: var(--surface-raised);
+    color: var(--text-muted);
+    font-size: 13px;
+    font-weight: 600;
+    text-align: center;
+  }
+
+  .slot {
+    display: flex;
+    flex-direction: column;
   }
 
   .terminals {

@@ -468,8 +468,9 @@ func terminalMCPTools() []mcpTool {
 		},
 		{
 			Name:        "terminal_rename",
-			Description: "Rename a terminal's tab in the running BeagleTerm window. Needs the window open: names belong to the window, not the daemon.",
-			InputSchema: schema(map[string]map[string]any{"id": idProp["id"], "name": str("The new tab name.")}, "id", "name"),
+			Description: "Name a terminal: the name the window's tab, the Inbox, the phone and terminal_list all show. Kept by the terminal's daemon, " +
+				"so it needs no window and survives a reload or restart. You may name your own terminal and those related to it; another is named through the user's window.",
+			InputSchema: schema(map[string]map[string]any{"id": idProp["id"], "name": str("The new name.")}, "id", "name"),
 			handler: func(s *mcpServer, a map[string]any) (string, error) {
 				id, err := requireStr(a, "id")
 				if err != nil {
@@ -478,6 +479,15 @@ func terminalMCPTools() []mcpTool {
 				name, err := requireStr(a, "name")
 				if err != nil {
 					return "", err
+				}
+				var fellBack bool
+				out, err := s.withClient(a, func(c *Client) (string, error) {
+					r, fb, err := renameOnDaemon(c, id, name)
+					fellBack = fb
+					return string(r), err
+				})
+				if err != nil || !fellBack {
+					return out, err
 				}
 				p, err := windowCommandPayload("rename", []string{id, name})
 				if err != nil {

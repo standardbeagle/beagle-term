@@ -96,6 +96,7 @@ internal sealed class WebHost : IAsyncDisposable
     private readonly WebRequestPolicy _policy;
     private readonly WebAuth _auth;
     private readonly WebApi _api;
+    private readonly MobileBuild _build;
     private WebApplication? _app;
     private ITimer? _sweep;
     private int _boundPort;
@@ -107,6 +108,10 @@ internal sealed class WebHost : IAsyncDisposable
         Push = push;
         _policy = new WebRequestPolicy(() => _boundPort, options.AllowedHosts);
         _api = new WebApi(_policy, auth, push);
+        _build = new MobileBuild(Path.GetFullPath(options.Wwwroot));
+        // Every socket opens with the build this host serves: a deploy restarts the host, so the phone's reconnect
+        // carries the news (MobileBuild).
+        auth.Hub.Hello = _build.HelloFrame;
         // Every frame a device may be sent passes the notifier, connected device or not: the sleeping phone is the one to tell.
         if (push is not null) auth.Hub.Observer = push.Notifier.Observe;
     }
@@ -158,6 +163,9 @@ internal sealed class WebHost : IAsyncDisposable
         _sweep = _auth.Time.CreateTimer(_ => _auth.Sweep(), null, WebAuth.SweepEvery, WebAuth.SweepEvery);
     }
 
+    /// <summary>Where a page asks which build of the phone app this host serves (<see cref="MobileBuild"/>).</summary>
+    internal const string VersionPath = "/m/version";
+
     /// <summary>The page each short path names.</summary>
     internal static string? PageFor(string path) => path switch
     {
@@ -205,6 +213,13 @@ internal sealed class WebHost : IAsyncDisposable
         }
 
         var decision = _policy.Decide(request.Method, path, host, origin, upgrade);
+        if (decision.Serves && path == VersionPath)
+        {
+            // The build this host serves (MobileBuild), never cached: Cache-Control no-store is on every response.
+            var body = System.Text.Encoding.UTF8.GetBytes(_build.VersionJson());
+            await WriteAsync(context, new ServedContent(200, body, "application/json"), upgrade).ConfigureAwait(false);
+            return;
+        }
         var served = decision.Serves
             ? PackagedResourceServer.ResolveStaticFile(wwwroot, PageFor(path) ?? path)
             : ServedContent.Error(decision.Status, decision.Reason!);

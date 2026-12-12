@@ -21,11 +21,14 @@
   import { answerSummary, initialChoices, surfaceAnswerActions } from '$lib/utils/post-answer';
   import type { ActivityState } from '$lib/utils/activity-state';
   import { asks, type Post } from '$lib/stores/post-model';
-  import { ago, dismissible, LOCAL_HOST, postAsker, postHeadline, terminalName, type InboxRow } from '../inbox-model';
+  import { ago, dismissible, postHeadline, type InboxRow } from '../inbox-model';
   import type { MobileInboxStore } from '../mobile-inbox.svelte';
   import { swipeToDismiss } from '../swipe-dismiss';
   import { quickAnswersFromLines } from '../screen-model';
   import { quickReplies } from '../quick-replies.svelte';
+  import { cardAccessibleName, cardIdentity, chosenName, type CardIdentity } from '$lib/utils/card-identity';
+  import { cardFactsOf, phoneCardOf } from '../card-facts';
+  import CardHeader from './CardHeader.svelte';
   import QuickReplies from './QuickReplies.svelte';
   import MicButton from './MicButton.svelte';
   import ConsolePromptCard from './ConsolePromptCard.svelte';
@@ -108,9 +111,6 @@
   // --- a terminal -------------------------------------------------------------------------------
   const activity = $derived(row.kind === 'post' || row.kind === 'consent' ? null : row.activity);
   const preview = $derived(activity ? store.preview(activity.processId) : undefined);
-  const place = $derived(activity ? store.place(activity.processId) : undefined);
-  /** What it said it is about (its title), else the name its desktop gives it, else its agent. */
-  const name = $derived(activity ? (activity.title ?? place?.name ?? terminalName(activity)) : '');
   const terminalWord = $derived.by(() => {
     if (!activity) return '';
     if (row.kind === 'outcome') return row.section === 'done' ? 'Finished its turn' : 'Asked you something';
@@ -137,6 +137,40 @@
 
   const when = $derived(ago(row.at, store.now));
 
+  // --- who it is (card-identity.ts): every row leads with its project and agent --------------------
+  /** The terminal the row is about: its own, a post's asker's, a consent card's held terminal. */
+  const subjectId = $derived(activity?.processId ?? post?.from.processId ?? consent?.ownerProcessId ?? null);
+  const look = $derived(subjectId ? store.look(subjectId) : undefined);
+  const identity = $derived.by((): CardIdentity => {
+    if (look) return look.identity;
+    if (activity) return cardIdentity(cardFactsOf(activity, store.place(activity.processId), (store.showsHost?.(activity.hostKey) ?? false) ? hostLabelOf(activity.hostKey) : null));
+    if (post) {
+      return cardIdentity({
+        project: post.projectName || null, branch: null, folder: null, agent: post.from.agent ?? null,
+        host: (store.showsHost?.(post.hostKey) ?? false) ? hostLabelOf(post.hostKey) : null, desktop: null, given: chosenName(post.from.name, post.from.agent), pane: null, startedAt: null
+      });
+    }
+    return cardIdentity({
+      project: null, branch: null, folder: null, agent: null, host: (store.showsHost?.(consent?.hostKey) ?? false) ? hostLabelOf(consent?.hostKey) : null,
+      desktop: consentPlace?.desktop ?? null, given: null, pane: null, startedAt: null
+    });
+  });
+  const tell = $derived(look?.disambiguator ?? null);
+  /**
+   * Its line from the shared descriptor (`phoneCardOf`, the window Inbox card's compact subset): what it says it is
+   * doing, else how long it has been on its task, else the work it holds — when that is not the headline again.
+   */
+  const task = $derived.by(() => {
+    if (!activity) return null;
+    const line = phoneCardOf(activity, hostLabelOf(activity.hostKey), activity.state, store.now).line;
+    return line && line !== identity.headline ? line : null;
+  });
+  const stateWord = $derived(
+    consent ? 'Asks to use a terminal'
+      : post ? (row.section === 'needs' ? 'Asks you' : 'Answered')
+      : terminalWord
+  );
+
   const canDismiss = $derived(dismissible(row));
   const dismissLabel = $derived(row.kind === 'post' && row.section === 'needs' && asks(row.post) ? 'Dismiss this question' : 'Clear');
   function dismiss(): void {
@@ -155,6 +189,7 @@
   data-surface-id={post?.surface?.id}
   data-dismissible={canDismiss || undefined}
   aria-busy={busy}
+  aria-label={cardAccessibleName(identity, stateWord, tell)}
   use:swipeToDismiss={{ enabled: canDismiss && !busy, onDismiss: () => store.swipeClear(row) }}
 >
   {#if canDismiss}
@@ -164,12 +199,7 @@
   {#if ring}<StateRing state={ring} announce={false} />{/if}
 
   {#if consent}
-    <div class="meta">
-      <span class="who">BeagleTerm</span>
-      {#if consentPlace}<span class="sep">·</span><span class="where">{consentPlace.name ?? consentPlace.desktop}</span>{/if}
-      {#if consent.hostKey !== LOCAL_HOST}<span class="sep">·</span><span class="host" data-testid="mobile-row-host">{hostLabelOf(consent.hostKey)}</span>{/if}
-      <span class="when">{when}</span>
-    </div>
+    <div class="meta-id"><CardHeader {identity} disambiguator={tell} trailing={when} /></div>
     <h3 class="headline">{consent.title ?? 'Allow another client to use this terminal?'}</h3>
     {#if consent.markdown}
       <RichBody class="body" markdown={consent.markdown} maxDiagrams={0} />
@@ -186,12 +216,7 @@
       <p class="note">Each answer asks for Face ID or your fingerprint. Leaving it declines it.</p>
     {/if}
   {:else if post}
-    <div class="meta">
-      <span class="who">{postAsker(post)}</span>
-      {#if post.projectName && post.projectName !== postAsker(post)}<span class="sep">·</span><span>{post.projectName}</span>{/if}
-      {#if post.hostKey !== LOCAL_HOST}<span class="sep">·</span><span class="host" data-testid="mobile-row-host">{hostLabelOf(post.hostKey)}</span>{/if}
-      <span class="when">{when}</span>
-    </div>
+    <div class="meta-id"><CardHeader {identity} disambiguator={tell} trailing={when} /></div>
     <h3 class="headline">{postHeadline(post)}</h3>
 
     {#if row.section === 'needs'}
@@ -251,13 +276,9 @@
       <p class="outcome" data-testid="mobile-answered">{answerSummary(post) ?? 'Done.'}</p>
     {/if}
   {:else if activity}
-    <div class="meta">
-      <span class="who">{name}</span>
-      {#if place}<span class="sep">·</span><span class="where">{place.desktop}</span>{/if}
-      {#if activity.hostKey !== LOCAL_HOST}<span class="sep">·</span><span class="host" data-testid="mobile-row-host">{hostLabelOf(activity.hostKey)}</span>{/if}
-      <span class="when">{when}</span>
-    </div>
+    <div class="meta-id"><CardHeader {identity} disambiguator={tell} trailing={when} /></div>
     <h3 class="headline">{terminalWord}</h3>
+    {#if task}<p class="task" data-testid="mobile-card-task">{task}</p>{/if}
     {#if row.kind === 'outcome' && activity.outcome?.said}
       <p class="said">{activity.outcome.said}</p>
     {:else if row.section === 'needs' && activity.evidence && !preview?.length}
@@ -309,7 +330,7 @@
     min-width: 0;
   }
 
-  .item[data-dismissible] .meta {
+  .item[data-dismissible] .meta-id {
     padding-right: 40px;
   }
 
@@ -333,32 +354,13 @@
     opacity: 0.4;
   }
 
-  .meta {
-    display: flex;
-    align-items: baseline;
-    gap: 6px;
-    font-size: 13px;
-    color: var(--text-muted);
-    min-width: 0;
-  }
-
-  .who {
-    color: var(--text-primary);
+  .task {
+    margin: -4px 0 0;
+    font-size: 14px;
     font-weight: 600;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-
-  .where {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .when {
-    margin-left: auto;
-    flex: none;
   }
 
   .headline {

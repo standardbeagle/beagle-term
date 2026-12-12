@@ -40,10 +40,29 @@ describe('hostLabelOf — the computer, not the address', () => {
     expect(hostLabelOf(HUB)).toBe('basehub (100.64.0.12)');
   });
 
-  it('tells an alias from an address of the same computer', () => {
-    hostIdentity.learn('beagle@hub:22', 'basehub');
+  it('names a computer by the alias the user reaches it by, on every key it is known under', () => {
+    // docs/design/terminal-names.md, Decision 3: one machine, one label — the user's alias, never the alias on one
+    // card and the computer's own name on the next. The computer's name is the tooltip's.
+    hostIdentity.learn('beagle@buildhost2:22', 'devbox-7f3a');
+    hostIdentity.learn(HUB.replace('100.64.0.12', '100.64.0.99'), 'devbox-7f3a');
+    hostIdentity.learn('local', 'devbox-7f3a');
+    expect(hostLabelOf('beagle@buildhost2:22')).toBe('buildhost2');
+    expect(hostLabelOf('beagle@100.64.0.99:22')).toBe('buildhost2');
+    expect(hostLabelOf('local')).toBe('buildhost2');
+    expect(hostComputerOf('local')).toBe('buildhost2');
+    expect(hostTitleOf('beagle@buildhost2:22')).toBe('buildhost2 (devbox-7f3a) · beagle@buildhost2:22');
+    expect(hostTitleOf('local')).toBe('buildhost2 (devbox-7f3a)');
+  });
+
+  it('keeps an alias that is the computer name as it was, and a rename above all', () => {
+    hostIdentity.learn('beagle@buildhost2:22', 'devbox-7f3a');
+    hostNames.rename('beagle@buildhost2:22', 'Build box');
+    expect(hostLabelOf('beagle@buildhost2:22')).toBe('Build box');
+  });
+
+  it('never takes a dotted name or an address for an alias', () => {
+    hostIdentity.learn('beagle@hub.tailnet.ts.net:22', 'basehub');
     hostIdentity.learn(HUB, 'basehub');
-    expect(hostLabelOf('beagle@hub:22')).toBe('basehub (hub)');
     expect(hostLabelOf(HUB)).toBe('basehub (100.64.0.12)');
   });
 

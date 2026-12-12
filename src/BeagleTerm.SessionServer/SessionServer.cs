@@ -96,7 +96,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _shutdownHandler,
         _capabilities.Capabilities, _capabilities.FileTree, _capabilities.Git,
         _capabilities.Db, _capabilities.ProcessInfo, _capabilities.Paste, _capabilities.CodeIntel, _capabilities.Http,
-        _projectSummaryHandler,
+        _projectSummaryHandler, _agentCommandsHandler,
     ];
 
     /// <summary>
@@ -208,6 +208,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     private Checks.CheckRpcHandler _checkHandler = null!;
     private Checks.CheckStore? _checkStore;
     private Capabilities.ProjectView.ProjectSummaryRpcHandler _projectSummaryHandler = null!;
+    private Capabilities.AgentCommands.AgentCommandsRpcHandler _agentCommandsHandler = null!;
     /// <summary><c>fleet.*</c>: owns the lease table on the local daemon, forwards through the window elsewhere.</summary>
     private Fleet.FleetRpcHandler _fleetHandler = null!;
     private readonly DesktopRpcHandler _desktopHandler;
@@ -352,6 +353,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         // A listed terminal names the project it was started in; "New terminal here" opens one in a project's checkout.
         processes.ProjectOfCwd = cwd => notices.ProjectFor(cwd, null) is var (key, name) && key != Posts.AnswerDelivery.UnfiledKey
             ? (key, name) : null;
+        processes.BranchOfCwd = cwd => TerminalPlaceFacts.BranchOf(handler.ResolveRepo(cwd));
         processes.ProjectRoot = key => Projects.ProjectRegistry.RootOf(handler.Registry.Get(key));
         // Project-scoped tool config (docs/features/project-config.md): read here, trusted on first use
         // through a notice in the project's queue, the answers kept beside the registry.
@@ -539,6 +541,11 @@ public sealed partial class SessionServer : IAsyncDisposable
             _processHandler.Templates = new Templates.AgentTemplateStore(() => Path.Combine(templatesRoot, "templates"));
         _processHandler.DesktopsOfProcesses = _desktopHandler.DesktopsByDaemonProcess;
         _processHandler.RecordedOnDesktops = _desktopHandler.RecordedDaemonProcesses;
+        // A terminal's name (docs/design/terminal-names.md): the user's names on this daemon's desktop rows, a rename's
+        // way onto them, and each agent conversation's last title, kept beside desktops.db across restarts.
+        _processHandler.UserNamedOnDesktops = _desktopHandler.UserNamedDaemonProcesses;
+        _processHandler.RowsRenamed = _desktopHandler.NameRowsOf;
+        _processHandler.NameMemory = new TerminalNameMemory(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "terminal-names.json"));
         _desktopHandler.Window.HolderOf = _processHandler.HolderClientIdOf;
         _browserWatchHandler = new BrowserWatchRpcHandler(_desktopHandler.Window);
         _smHandler = new SmRpcHandler(_managerRegistry, _transcripts, _clients)
@@ -643,6 +650,11 @@ public sealed partial class SessionServer : IAsyncDisposable
             _processHandler.Templates = new Templates.AgentTemplateStore(() => Path.Combine(templatesRoot, "templates"));
         _processHandler.DesktopsOfProcesses = _desktopHandler.DesktopsByDaemonProcess;
         _processHandler.RecordedOnDesktops = _desktopHandler.RecordedDaemonProcesses;
+        // A terminal's name (docs/design/terminal-names.md): the user's names on this daemon's desktop rows, a rename's
+        // way onto them, and each agent conversation's last title, kept beside desktops.db across restarts.
+        _processHandler.UserNamedOnDesktops = _desktopHandler.UserNamedDaemonProcesses;
+        _processHandler.RowsRenamed = _desktopHandler.NameRowsOf;
+        _processHandler.NameMemory = new TerminalNameMemory(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "terminal-names.json"));
         _desktopHandler.Window.HolderOf = _processHandler.HolderClientIdOf;
         _browserWatchHandler = new BrowserWatchRpcHandler(_desktopHandler.Window);
         _smHandler = new SmRpcHandler(_managerRegistry, _transcripts, _clients)
@@ -881,6 +893,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _desktopHandler.Feed.Bus = _events;
         WireChecks();
         WireProjectSummary();
+        WireAgentCommands();
         WireBacklog();
         WireFleet();
         // Auto-continue (AutoContinue): the coordinator, its pinned note's action, and the spawn param.
@@ -945,6 +958,25 @@ public sealed partial class SessionServer : IAsyncDisposable
             UnreadNotices = key => posts.List(key, unreadOnly: true).Count,
         };
         _capabilities.Catalog.Register(_projectSummaryHandler);
+    }
+
+    /// <summary>
+    /// <c>agentcmd.list</c>: a terminal's agent is the one this daemon detected in it, and its directory the one its
+    /// shell is in now (<c>/proc</c>), else the one it was started in. Called from <see cref="WireEvents"/>.
+    /// </summary>
+    private void WireAgentCommands()
+    {
+        _agentCommandsHandler = new Capabilities.AgentCommands.AgentCommandsRpcHandler
+        {
+            Resolve = id =>
+            {
+                var p = _processHandler.LiveProcesses().FirstOrDefault(p => p.Model.Id == id);
+                if (p is null) return null;
+                var cwd = p.Model.Pid is int pid and > 0 ? ProcResumeInspector.Instance.Cwd(pid) : null;
+                return (p.DetectedAgent, cwd ?? p.LaunchCwd);
+            },
+        };
+        _capabilities.Catalog.Register(_agentCommandsHandler);
     }
 
     /// <summary>
@@ -1042,6 +1074,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             Ledger = _projectSummaryHandler.Activity,
             ReadOnArrival = (pid, outcome) => _inboxFollow?.ReadsAsItAppears(pid, outcome) ?? false,
         };
+        _processHandler.TurnStartedAt = _activityPublisher.TurnStartedAt;
         _activityPublisher.Start();
     }
 

@@ -29,6 +29,8 @@ export interface UnplacedProcess {
   programTitle?: string | null;
   /** The project it was started in, as its daemon names it. */
   project?: { key?: string; name?: string } | null;
+  /** Where `name` came from when the daemon resolved it (`TerminalNaming`); absent from an older daemon (a spawn name). */
+  nameSource?: string | null;
 }
 
 /**
@@ -63,8 +65,10 @@ export function collectPlaced(
  * resort, never ahead of a richer label the daemon knows.
  */
 export function unplacedLabel(
-  p: Pick<UnplacedProcess, 'title' | 'name' | 'command' | 'args' | 'agent' | 'programTitle' | 'project'>
+  p: Pick<UnplacedProcess, 'title' | 'name' | 'command' | 'args' | 'agent' | 'programTitle' | 'project' | 'nameSource'>
 ): string {
+  // The daemon's name (docs/design/terminal-names.md): what every surface calls it. The rest is for an older daemon.
+  if (p.nameSource && p.name?.trim()) return p.name.trim();
   const title = p.title?.trim();
   if (title) return title;
   const agent = p.agent?.trim().toLowerCase();

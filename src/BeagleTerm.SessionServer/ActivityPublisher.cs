@@ -56,7 +56,7 @@ internal sealed class ActivityPublisher : IDisposable
     private static readonly ManagedProcess.Surface EmptySurface = new(null, null, null);
     // Heard: the clients that have been told this state; a client in the audience that is not in it (a
     // new window, a new owner) is told on the next tick, and a change resets it to the audience.
-    private readonly Dictionary<string, (string State, bool InBackground, ManagedProcess.Surface Surface, ActivityClassifier.BackgroundWork? Background, TurnOutcome? Outcome, string? Agent, bool Ended, HashSet<string> Heard)> _sent = new();
+    private readonly Dictionary<string, (string State, bool InBackground, ManagedProcess.Surface Surface, ActivityClassifier.BackgroundWork? Background, TurnOutcome? Outcome, string? Agent, bool Ended, TerminalNaming.Result Name, HashSet<string> Heard)> _sent = new();
 
     /// <summary>
     /// A turn shorter than this is not news. The classifier reports working on ANY output, including the echo of
@@ -90,6 +90,15 @@ internal sealed class ActivityPublisher : IDisposable
     /// in), so it is settled at once and no window ever lists it. Null asks nothing.
     /// </summary>
     internal Func<string, TurnOutcome, bool>? ReadOnArrival { get; set; }
+
+    /// <summary>
+    /// When the process's current turn began — the moment it went from idle or waiting on the user to working — or
+    /// null when it is not working. What "time on task" is measured from (docs/design/terminal-names.md).
+    /// </summary>
+    internal DateTime? TurnStartedAt(string processId)
+    {
+        lock (_turnsLock) return _turns.TryGetValue(processId, out var t) ? t.WorkingSince : null;
+    }
 
     private sealed class Turn
     {
@@ -252,9 +261,11 @@ internal sealed class ActivityPublisher : IDisposable
                 var had = _sent.TryGetValue(id, out var previous);
                 // A read-only terminal's feed ending is news even when its state was already idle.
                 var ended = process.Feed is { IsEnded: true };
+                // What it is called is part of the record: a rename, or a title the agent sets, is news on its own.
+                var name = _processes.TerminalNameOf(process);
                 var same = had && previous.State == verdict.State && previous.InBackground == verdict.InBackground && previous.Surface == surface
                     && previous.Background == verdict.Background && previous.Outcome == outcome && previous.Agent == agent
-                    && previous.Ended == ended;
+                    && previous.Ended == ended && previous.Name == name;
                 // A read-only terminal is announced before it draws anything: the window marks it read-only.
                 if (!had && verdict.State == ActivityClassifier.Unknown && surface == EmptySurface && agent is null && !process.IsReadOnly) continue;
                 List<ServerClient> targets;
@@ -268,7 +279,7 @@ internal sealed class ActivityPublisher : IDisposable
                 else
                 {
                     targets = audience;
-                    _sent[id] = (verdict.State, verdict.InBackground, surface, verdict.Background, outcome, agent, ended, audience.Select(c => c.Id).ToHashSet());
+                    _sent[id] = (verdict.State, verdict.InBackground, surface, verdict.Background, outcome, agent, ended, name, audience.Select(c => c.Id).ToHashSet());
                 }
                 if (targets.Count == 0) continue;
                 var notification = JsonRpcProtocol.SerializeNotification("process.activity", new
@@ -285,6 +296,17 @@ internal sealed class ActivityPublisher : IDisposable
                     progress = surface.Progress,
                     progressState = surface.ProgressState,
                     title = surface.Title,
+                    // What every surface calls this terminal (TerminalNaming), where that came from, and the raw command
+                    // line as detail. A client renders the name and never makes its own.
+                    name = name.Name,
+                    nameSource = name.Source,
+                    commandLine = name.CommandLine,
+                    // The project it was started in (the same read the name used): a terminal started after a window's
+                    // listing is in no listing, so without this its card never learns its project.
+                    project = _processes.ProjectOf(process) is { } started ? new { key = started.Key, name = started.Name } : null,
+                    // When the current turn began ("time on task"); null when it is not working.
+                    turnStartedAt = TurnStartedAt(id) is { } began
+                        ? new DateTimeOffset(DateTime.SpecifyKind(began, DateTimeKind.Utc)).ToUnixTimeMilliseconds() : (long?)null,
                     // The agent CLI the pane runs (AgentProcessDetector), or null: what the dock card's
                     // mark names. The window keeps no list of agents; it shows this word.
                     agent,

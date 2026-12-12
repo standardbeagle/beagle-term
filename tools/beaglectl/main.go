@@ -118,7 +118,7 @@ func init() {
 		{name: "top", run: cmdTop},
 		{name: "interview", run: cmdInterview},
 		{name: "capabilities", run: cmdCapabilities},
-		{name: "version", run: func([]string) { fmt.Println(version) }},
+		{name: "version", aliases: []string{"--version"}, run: func([]string) { fmt.Println(version) }},
 		{name: "help", aliases: []string{"--help", "-h"}, run: func([]string) { printUsage() }},
 	}
 }
@@ -239,7 +239,7 @@ Usage:
                                 (0 reached, 124 timed out, 125 no such terminal)
   beaglectl term watch <id> [--json] [--styles] [--count N] [--timeout <s>]   Stream a terminal's screen: snapshot, deltas, state, exit
   beaglectl term kill <id> [--force <clientId>|user]   End a terminal ("user": ask the user in the window)
-  beaglectl term rename <id> <name…>       Rename a terminal's tab (needs the GUI running)
+  beaglectl term rename <id> <name…>       Name a terminal (every surface shows it; kept by its daemon)
   beaglectl term split <id> | --off        Show a terminal beside the foreground one (needs the GUI running)
   beaglectl term split --template <name> [--name <title>] [--cwd <dir>] [--down] "<task>"
                                 Start an agent template in a new pane beside this terminal
