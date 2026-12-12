@@ -24,7 +24,7 @@ import { shiftEnterMode } from '$lib/stores/terminal-preferences.svelte';
 import { pastedFiles } from './terminal-image-paste';
 import { claimDrop, droppedFiles } from './host-file-transfer';
 import { copyText, isSelectionCopyKey } from './terminal-copy';
-import { registerPathLinks } from '$lib/terminal/path-links';
+import { opensOnClick, registerPathLinks } from '$lib/terminal/path-links';
 import { registerXtermBottom } from './reveal-latest';
 import type { PathMatch } from './agent-path-links';
 
@@ -181,7 +181,7 @@ export function createPtyInstance(
     // window is a bare WebView popup with none of the user's sign-ins and no choice of browser. They
     // go to the same owner callbacks as a printed URL, so one place decides where every link opens.
     linkHandler: {
-      activate: (event, uri) => { if (isWebUri(uri)) context?.onLink?.(uri, event); },
+      activate: (event, uri) => { if (isWebUri(uri) && opensOnClick(event)) context?.onLink?.(uri, event); },
       hover: (_event, uri) => { hoveredLink = isWebUri(uri) ? uri : null; },
       leave: () => { hoveredLink = null; },
       allowNonHttpProtocols: false
@@ -197,7 +197,7 @@ export function createPtyInstance(
 
   const onLink = context?.onLink;
   const webLinksAddon = onLink
-    ? new WebLinksAddon((event, uri) => onLink(uri, event), {
+    ? new WebLinksAddon((event, uri) => { if (opensOnClick(event)) onLink(uri, event); }, {
         hover: (_event, text) => { hoveredLink = text; },
         leave: () => { hoveredLink = null; }
       })

@@ -138,6 +138,9 @@ test.describe('desktop link menu and save to computer', () => {
       // ---- right click on a path: what the terminal can do with it ----------------------------------------
       await rightClick(page, `note-${token}.md`);
       await expect(menu(page)).toBeVisible();
+      // The right click is the menu's: it does not also open the path (xterm activates a link on any button's
+      // mouseup, which opened the viewer under the menu and took the terminal's focus).
+      await expect(page.locator('.viewer-overlay')).toHaveCount(0);
       await expect(menu(page).locator('.context-menu-item')).toHaveText([
         'Open in viewer', 'Open in editor', 'Save to this computer', 'Copy path', 'Insert path at prompt', 'Reveal in file tree'
       ]);
@@ -148,8 +151,9 @@ test.describe('desktop link menu and save to computer', () => {
       expect(readFileSync(fromMenu, 'utf8')).toBe(`# found-${token}\nsecond line\n`);
 
       // ---- the keyboard: Shift+F10 lists the screen's links, then the chosen one's menu --------------------
-      // Into the terminal that shows the links, on its plain first line (the same cell lookup the right clicks use).
-      const plain = (await cellOf(page, 'start'))!;
+      // Into the terminal that shows the links, on plain text below its first rows: the pointer over the first rows
+      // shows the block's header, which takes the click (and the focus) instead of the terminal.
+      const plain = (await cellOf(page, 'here'))!;
       await page.mouse.click(plain.x, plain.y);
       await page.keyboard.press('Shift+F10');
       const picks = page.getByTestId('link-menu-pick');
