@@ -181,8 +181,15 @@
     if (handled) e.preventDefault();
   }
 
+  /** Dismisses the notice shown; the card after it (else before it) takes its place, as in the notice column. */
   async function dismissShown() {
-    if (dismissible) await posts.dismiss([dismissible]);
+    const p = dismissible;
+    if (!p) return;
+    const at = index;
+    const refused = await posts.dismiss([p]);
+    if (refused) return;
+    const rest = items.filter((i) => !(i.kind === 'post' && i.post.hostKey === p.hostKey && i.post.id === p.id));
+    if (rest.length) current = rest[Math.min(at, rest.length - 1)].key;
   }
 
   // Swipes are the shared gesture (swipe-gesture.ts): left / right between cards, up dismisses a notice.
