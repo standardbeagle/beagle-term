@@ -684,7 +684,8 @@ internal sealed class SessionManagerInstance : IDisposable
         CancellationToken cancellationToken = default,
         string? syncCwd = null,
         Action<BeagleTerm.PowerShell.Xray.XrayReport>? onXray = null,
-        string? executionId = null)
+        string? executionId = null,
+        BeagleTerm.PowerShell.Prompts.IConsolePromptHandler? prompts = null)
     {
         if (ConnectionKind is not (ConnectionKind.Local or ConnectionKind.PsRemote))
         {
@@ -743,14 +744,14 @@ internal sealed class SessionManagerInstance : IDisposable
             if (CapturesExitCode)
             {
                 _host.SetVariable(ExitCaptureVar, null);
-                await _host.ExecuteAsync(command + ExitCaptureSuffix, onOutput, onObject, onError, cancellationToken, onXray);
+                await _host.ExecuteAsync(command + ExitCaptureSuffix, onOutput, onObject, onError, cancellationToken, onXray, prompts);
                 LastExitCode = ReadCapturedExitCode();
             }
             else
             {
                 // A constrained endpoint (JEA: NoLanguage) refuses the capture suffix's script, and
                 // would refuse the user's command along with it. Success is "it did not throw".
-                await _host.ExecuteAsync(command, onOutput, onObject, onError, cancellationToken, onXray);
+                await _host.ExecuteAsync(command, onOutput, onObject, onError, cancellationToken, onXray, prompts);
                 LastExitCode = 0;
             }
             RefreshCwd();

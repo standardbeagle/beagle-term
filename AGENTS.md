@@ -1279,6 +1279,33 @@ construction; `GetEnvironmentInfo` never touches the runspace again (`sm.connect
 asked for it against a busy runspace on every reload that landed mid-command). Pinned by
 `RunspaceBusyTests` (Integration category, `tman test`).
 
+**A command that asks is answered in its block, by the window that ran it, and by nobody else.** The
+session runspace runs under `BeagleHost` (`PowerShell/Prompts`), not PowerShell's `DefaultHost`, whose
+null UI made `Read-Host`, `Get-Credential`, `-Confirm`, `PromptForChoice` and a missing mandatory
+parameter fail with "the host program or the command type does not support user interaction". Each
+command's turn installs its answerer (`PowerShellHost.ExecuteAsync(prompts:)`, under the turn's own
+token, removed when the turn ends), so a prompt happens inside the command's turn on the exec gate
+and a later pipeline (a completion, a read) can never be answered by it. The daemon's
+`ConsolePromptBroker` is that answerer for an `sm.exec` that said `prompts: true` (the GUI always
+does): `sm.promptOpened` → the block draws it (`ConsolePrompt.svelte`) → `sm.promptAnswer`, which is
+UNORDERED (the command holds its manager's chain while it waits — ordered, the answer would wait for
+itself) and accepted only from the manager's owner. Esc/Ctrl+C and silence for the person's budget
+(`BEAGLE_CONSOLE_PROMPT_TIMEOUT`, 10 min) stop the command through the cancel path with a reason
+(`SmExecutionRecord.CancelReason`). Everything else — `ps.execute` (MCP `powershell_exec`,
+`beaglectl exec`), an older GUI, a runspace host — has no answerer and fails AT ONCE with
+`BeagleHostUserInterface.NoAnswererMessage`: never leave an automated caller waiting on a question
+nobody can see. A masked field's value exists only on its way to the host's `SecureString`: the
+timeline, the transcript, `sm.promptClosed` and the page all say `[hidden input]`. A prompt left 15s
+also becomes a host notice ("answer it on the desktop"), which is how a paired phone hears of it;
+the phone cannot answer it. The host's `Write*` are no-ops (the streams carry output) and it has no
+RawUI, exactly as before.
+
+**A Windows script's `curl.exe` runs curl on Linux/macOS** (`NativeExeAliases`, a not-found lookup
+action installed last): only for an allowlisted bare name that resolves to a native program —
+`find.exe`/`sort.exe`/`timeout.exe` are different programs under the same bare name, and must stay
+"not found". For curl, an exact `NUL` after `-o`/`--output` is `/dev/null`. PTY routing does the same
+rewrite (`CommandAliasResolver.ExeAliasLine`).
+
 **WebSocket sends.** `WebSocketTransport` serializes per-client through a **bounded outbound
 `Channel<string>` drained by one writer task** — the only caller of `SendAsync`. `Send()`
 enqueues without blocking. This supersedes an earlier `SemaphoreSlim` approach; do not

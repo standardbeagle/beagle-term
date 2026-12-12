@@ -23,6 +23,7 @@ export type OutputGroup = { key: string } & (
   | { type: 'info'; message: string; startAgain?: { respawnId: string } }
   | { type: 'pty'; command?: string; args: string[]; host?: string; psSessionId?: string; attachSessionId?: string; sessionManagerId?: string; cwd?: string; respawnOf?: string; continueOf?: string; fromCommand?: boolean }
   | { type: 'ai-response'; output: TerminalOutput & { type: 'ai-response' } }
+  | { type: 'prompt'; promptId: string }
 );
 
 const recordKeys = new WeakMap<TerminalOutput, string>();
@@ -89,6 +90,7 @@ export function groupOutputs(outputs: readonly TerminalOutput[]): OutputGroup[] 
       else if (output.type === 'info') groups.push({ key: keyOf(output, 'info'), type: 'info', message: output.message,
         ...(output.startAgain ? { startAgain: output.startAgain } : {}) });
       else if (output.type === 'ai-response') groups.push({ key: keyOf(output, 'ai-response'), type: 'ai-response', output });
+      else if (output.type === 'prompt') groups.push({ key: keyOf(output, 'prompt'), type: 'prompt', promptId: output.promptId });
     }
   }
   flushObjects();

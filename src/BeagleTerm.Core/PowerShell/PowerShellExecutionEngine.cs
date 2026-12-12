@@ -67,7 +67,8 @@ internal sealed class PowerShellExecutionEngine : IDisposable
         Action<string> onError,
         CancellationToken cancellationToken = default,
         System.Management.Automation.PowerShell? adopt = null,
-        Action<XrayReport>? onXray = null)
+        Action<XrayReport>? onXray = null,
+        Func<CancellationToken, IDisposable>? beginTurn = null)
     {
         var effectiveCommand = command;
         _resultIndex.BeginCommand();
@@ -101,6 +102,8 @@ internal sealed class PowerShellExecutionEngine : IDisposable
         var lastStage = (xrayPlan?.StageTexts.Count ?? 0) - 1;
 
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        // The command's turn (its prompts' answerer), under the token Cancel() fires.
+        using var turn = beginTurn?.Invoke(linkedCts.Token);
 
         lock (_lock)
         {
