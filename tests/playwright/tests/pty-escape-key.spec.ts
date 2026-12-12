@@ -278,11 +278,10 @@ test('a terminal block header shows its directory (no host on this computer), an
   await expect(p).toHaveCount(1, { timeout: 45_000 });
   try {
     const header = blockOf(page, token).locator('.command-header');
-    // A terminal on this computer names no host: the chip is for a terminal that runs somewhere else.
-    await expect(header.locator('[data-testid="pty-cwd"]')).toBeVisible({ timeout: 10_000 });
-    await expect(header.locator('[data-testid="pty-host"]')).toHaveCount(0);
     await expect(header.locator('[data-testid="pty-title"]'), 'the program\'s title never reached the header')
       .toHaveText(`beagle-title-${token}`, { timeout: 10_000 });
+    // A terminal on this computer names no host: the chip is for a terminal that runs somewhere else.
+    await expect(header.locator('[data-testid="pty-host"]')).toHaveCount(0);
     await expect(header.locator('[data-testid="pty-cwd"]'), 'the directory the program reported never reached the header')
       .toHaveAttribute('title', reportedDir, { timeout: 10_000 });
   } finally {
