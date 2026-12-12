@@ -13,7 +13,8 @@ import {
   type Changelog
 } from './changelog';
 
-const sha = (n: number) => n.toString(16).padStart(40, 'a');
+/** Distinct from their first characters, as real commits are. */
+const sha = (n: number) => (n.toString(16) + 'f').padEnd(40, '0');
 /** Newest first: entry i is commit sha(100 - i). */
 function log(n: number, title = (i: number) => `feat: change ${100 - i}`): Changelog {
   return {

@@ -286,6 +286,7 @@ export function createUpdater(env: UpdateEnv, hooks: { beforeReload?(): void } =
         set('ready');
         return 'ready';
       case 'reload': {
+        if (!own || !host) return state.status; // decide() never reloads without both; this tells the compiler
         reloading = true;
         write(env.session, ATTEMPT_KEY, { from: own, to: host, at: env.now() } satisfies Attempt);
         try {
