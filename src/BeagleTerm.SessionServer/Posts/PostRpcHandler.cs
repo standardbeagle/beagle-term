@@ -53,7 +53,8 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
     private static partial Regex ActionIdPattern();
 
     /// <summary>Windows listening on <c>post.list</c> (every post) and on <c>notice.list</c> (the notices an older window knows).</summary>
-    private readonly ConcurrentDictionary<string, ServerClient> _subscribers = new();
+    /// <summary>Windows (and phones, through the web host) listening on <c>post.list</c>: every post, revisioned.</summary>
+    internal PostFeed Feed { get; } = new();
     private readonly ConcurrentDictionary<string, ServerClient> _noticeSubscribers = new();
     private readonly ConcurrentDictionary<string, List<TaskCompletionSource<Post>>> _waiters = new();
     private readonly ProjectRpcHandler _projects;
@@ -109,14 +110,14 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         Store.Changed = p =>
         {
             if (p.Round is not null) RoundChanged?.Invoke(p);
-            Broadcast(_subscribers, "post.changed", new { post = Store.Wire(p, withHtml: false, withData: p.InQueue) });
+            Feed.Publish("post.changed", new Dictionary<string, object?> { ["post"] = Store.Wire(p, withHtml: false, withData: p.InQueue) });
             if (p.Surface is not null) return;
             if (p.InQueue) Broadcast(_noticeSubscribers, "notice.changed", new { notice = Store.Wire(p, withHtml: false) });
             else Broadcast(_noticeSubscribers, "notice.removed", new { ids = new[] { p.Id }, reason = p.State == Post.Withdrawn ? "withdrawn" : "dismissed" });
         };
         Store.Removed = (posts, reason) =>
         {
-            Broadcast(_subscribers, "post.removed", new { ids = posts.Select(p => p.Id).ToArray(), reason });
+            Feed.Publish("post.removed", new Dictionary<string, object?> { ["ids"] = posts.Select(p => p.Id).ToArray(), ["reason"] = reason });
             var notices = posts.Where(p => p.Surface is null && p.InQueue).Select(p => p.Id).ToArray();
             if (notices.Length > 0) Broadcast(_noticeSubscribers, "notice.removed", new { ids = notices, reason });
             var fromSurfaces = posts.Where(p => p.Surface is not null).Select(p => p.Id).ToArray();
@@ -134,8 +135,8 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         UseDelivery(delivery ?? new AnswerDelivery(new Surfaces.SurfaceStore(), store));
         foreach (var (name, handler) in new (string, Func<ServerClient, JsonRpcRequest, CancellationToken, Task>)[]
         {
-            ("post", HandlePost), ("list", HandleList), ("get", HandleGet), ("read", HandleRead), ("dismiss", HandleDismiss),
-            ("action", HandleAction), ("answer", HandleAnswer), ("withdraw", HandleWithdraw),
+            ("post", HandlePost), ("list", HandleList), ("get", HandleGet), ("read", ActingOn(HandleRead)), ("dismiss", ActingOn(HandleDismiss)),
+            ("action", ActingOn(HandleAction)), ("answer", ActingOn(HandleAnswer)), ("withdraw", HandleWithdraw),
         })
         {
             Register("post." + name, RpcWork.Plumbing, handler);
@@ -145,6 +146,18 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         Register("post.roundDiff", RpcWork.Plumbing, HandleRoundDiff);
         Register("notice.waitAction", RpcWork.Plumbing, HandleWaitAction);
     }
+
+    /// <summary>
+    /// The user's acts record the client they were done on (<see cref="PostStore.ActingOn"/>): whatever the call
+    /// resolves — an answer through any delivery path, a press, a dismissal — says "on the desktop" or "on the web
+    /// client" to every other client.
+    /// </summary>
+    private static Func<ServerClient, JsonRpcRequest, CancellationToken, Task> ActingOn(
+        Func<ServerClient, JsonRpcRequest, CancellationToken, Task> handler) => async (client, request, ct) =>
+    {
+        using (PostStore.ActAs(ClientKinds.Of(client)))
+            await handler(client, request, ct);
+    };
 
     /// <summary>Puts this handler on the daemon's one answer path (the surface event queue it shares).</summary>
     internal void UseDelivery(AnswerDelivery delivery)
@@ -165,7 +178,7 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
 
     internal void CleanupClient(string clientId)
     {
-        _subscribers.TryRemove(clientId, out _);
+        Feed.Unsubscribe(clientId);
         _noticeSubscribers.TryRemove(clientId, out _);
     }
 
@@ -403,9 +416,16 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         client.TryDeclareWindow(request);
         if (request.GetParam("subscribe") is { ValueKind: JsonValueKind.True })
         {
-            var to = legacy ? _noticeSubscribers : _subscribers;
-            to[client.Id] = client;
-            if (LateRegistration.UndoIfClientGone(client, () => to.TryRemove(client.Id, out _))) return;
+            if (legacy)
+            {
+                _noticeSubscribers[client.Id] = client;
+                if (LateRegistration.UndoIfClientGone(client, () => _noticeSubscribers.TryRemove(client.Id, out _))) return;
+            }
+            else
+            {
+                Feed.Subscribe(client.Id, line => client.WriteLineAsync(line, CancellationToken.None));
+                if (LateRegistration.UndoIfClientGone(client, () => Feed.Unsubscribe(client.Id))) return;
+            }
         }
         if (request.IsNotification) return;
         var unread = request.GetParam("unread") is { ValueKind: JsonValueKind.True };
@@ -431,6 +451,9 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         }
         // An older window lists notices; a window lists every post, a closed one without its surface's data
         // (post.get fetches it whole).
+        // The revision this list is current to, read BEFORE the list: a change that lands between the two is in the
+        // list and arrives again as rev+1, which is harmless (a change carries the whole post), never missed.
+        var rev = Feed.Rev;
         var listed = Store.List(projectKey, unread, limit, legacy ? IsLegacyNotice : null);
         var wires = listed.Select(x => Store.Wire(x, withHtml: false, withData: x.InQueue)).ToArray();
         await client.ReplyAsync(request, new
@@ -440,6 +463,7 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
             project = projectWire,
             persistent = Store.IsPersistent,
             daemonInstanceId = SessionServer.InstanceId,
+            rev,
         }, ct);
     }
 

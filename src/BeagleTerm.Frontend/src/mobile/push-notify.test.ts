@@ -13,7 +13,11 @@ import {
   type NotificationClickEventLike,
   type PushEventLike,
   type WindowClientLike,
-  type WorkerScopeLike
+  type WorkerScopeLike,
+  CLEAR_KIND,
+  SETTLED_TEXT,
+  mustShowOnEveryPush,
+  showPush
 } from './push-notify';
 import * as page from './push-client';
 
@@ -168,6 +172,58 @@ describe('the service worker: a newer build', () => {
     expect(w.skipWaiting.mock.calls.length).toBe(before);
     w.message({ type: SKIP_WAITING_MESSAGE });
     expect(w.skipWaiting.mock.calls.length).toBe(before + 1);
+  });
+});
+
+describe('the service worker: a question settled on another client', () => {
+  const IPHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1';
+  const PIXEL = 'Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
+
+  function scopeWith(userAgent: string, shownTags: string[]) {
+    const closed: string[] = [];
+    const shown: Array<{ body: string; tag: string; silent?: boolean }> = [];
+    const badges: number[] = [];
+    const scope = {
+      clients: { matchAll: vi.fn(async () => []), openWindow: vi.fn(), claim: vi.fn(async () => {}) },
+      registration: {
+        showNotification: vi.fn(async (_t: string, o: { body: string; tag: string; silent?: boolean }) => void shown.push(o)),
+        getNotifications: vi.fn(async (f?: { tag?: string }) =>
+          shownTags.filter((t) => !f?.tag || t === f.tag).map((tag) => ({ tag, close: () => void closed.push(tag) })))
+      },
+      navigator: { userAgent, setAppBadge: vi.fn(async (n?: number) => void badges.push(n ?? -1)), clearAppBadge: vi.fn(async () => void badges.push(0)) },
+      skipWaiting: vi.fn(async () => {}),
+      addEventListener: vi.fn()
+    } as unknown as WorkerScopeLike;
+    return { scope, closed, shown, badges };
+  }
+
+  it('closes the item’s notification by its tag, and only that one', async () => {
+    const w = scopeWith(PIXEL, ['term:p1', 'term:p2']);
+    await showPush(w.scope, { kind: CLEAR_KIND, ref: 'term:p1', count: 1 });
+    expect(w.closed).toEqual(['term:p1']);
+    expect(w.shown).toEqual([]);
+    expect(w.badges).toEqual([1]);
+  });
+
+  it('clears the badge when nothing needs the user any more', async () => {
+    const w = scopeWith(PIXEL, ['term:p1']);
+    await showPush(w.scope, { kind: CLEAR_KIND, ref: 'term:p1', count: 0 });
+    expect(w.badges).toEqual([0]);
+  });
+
+  it('on WebKit, where a push must show something, leaves a silent "Answered elsewhere" under the same tag', async () => {
+    const w = scopeWith(IPHONE, ['term:p1']);
+    await showPush(w.scope, { kind: CLEAR_KIND, ref: 'term:p1', count: 0 });
+    expect(w.closed).toEqual(['term:p1']);
+    expect(w.shown).toEqual([expect.objectContaining({ body: SETTLED_TEXT, tag: 'term:p1', silent: true, renotify: false })]);
+  });
+
+  it('knows which engines demand a notification for every push', () => {
+    expect(mustShowOnEveryPush(IPHONE)).toBe(true);
+    expect(mustShowOnEveryPush(PIXEL)).toBe(false);
+    expect(mustShowOnEveryPush('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15')).toBe(true);
+    expect(mustShowOnEveryPush('Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0')).toBe(false);
+    expect(mustShowOnEveryPush(undefined)).toBe(false);
   });
 });
 

@@ -435,6 +435,22 @@ public sealed class DeviceGateTests
         Assert.True(DeviceGate.MaySend("msg:send:result"));
     }
 
+    /// <summary>
+    /// A console prompt (Read-Host, PromptForChoice, -Confirm): reading what it asks is observe's, answering it is typing
+    /// into that shell, so Full terminal's. A secret one is refused on the socket by the session server and answered only
+    /// over /api/prompt with a fresh assertion (WebApprovalsApiTests).
+    /// </summary>
+    [Fact]
+    public void AConsolePrompt_IsReadWithObserve_AndAnsweredOnlyWithFullTerminal()
+    {
+        Assert.Null(DeviceGate.Refuse([DeviceGate.Observe], "prompt:get", P(new { promptId = "p" })));
+        Assert.Equal("scope", DeviceGate.Refuse(Phone, "prompt:answer", P(new { promptId = "p", values = new { name = "x" } })));
+        Assert.Equal("scope", DeviceGate.Refuse([.. Phone, DeviceGate.Approve], "prompt:answer", P(new { promptId = "p" })));
+        Assert.Null(DeviceGate.Refuse([.. Phone, DeviceGate.Terminal], "prompt:answer", P(new { promptId = "p", cancel = true })));
+        Assert.True(DeviceGate.MaySend("prompt:get:result"));
+        Assert.True(DeviceGate.MaySend("prompt:answer:error"));
+    }
+
     [Fact]
     public void ObserveAlone_CannotAnswer()
     {
@@ -461,7 +477,7 @@ public sealed class DeviceGateTests
         var union = DeviceGate.Scopes.Values.SelectMany(s => s).ToHashSet();
         Assert.Equal(union.OrderBy(t => t), WebHost.Gate.AllowedTypes!.OrderBy(t => t));
         Assert.Empty(DeviceGate.Scopes[DeviceGate.Approve]);
-        Assert.Equal(["process:spawnInProject", "screen:inputAny"], DeviceGate.Scopes[DeviceGate.Terminal].Order(StringComparer.Ordinal));
+        Assert.Equal(["process:spawnInProject", "prompt:answer", "screen:inputAny"], DeviceGate.Scopes[DeviceGate.Terminal].Order(StringComparer.Ordinal));
     }
 
     [Theory]

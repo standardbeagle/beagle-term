@@ -149,7 +149,7 @@ describe('mobile inbox store', () => {
     if (row.kind !== 'post') throw new Error('expected a post row');
     expect(await store.answer(row.post, { actionId: 'approve' })).toBeNull();
 
-    expect(t.sent.find((s) => s.method === 'post:answer')?.payload).toEqual({ sessionManagerId: 'sm-1', id: 'n-ask', actionId: 'approve' });
+    expect(t.sent.find((s) => s.method === 'post:answer')?.payload).toEqual({ sessionManagerId: 'sm-1', id: 'n-ask', actionId: 'approve', seen: expect.any(String) });
     expect(store.inbox.needs).toEqual([]);
     expect(store.inbox.done.map((r) => r.key)).toEqual(['post:n-ask']);
     expect(store.rowStatus('post:n-ask')).toBeUndefined();

@@ -98,6 +98,9 @@ internal sealed class ProjectMessageHandler : IMessageHandler
             args["choices"] = choices;
         }
         if (Str(p, "actionId", MaxIdChars) is { } actionId) args["actionId"] = actionId;
+        // The version of the post the user answered (its updatedAt): the daemon refuses an answer to a question that
+        // was re-posted since as `superseded`, rather than answering a question the user never read.
+        if (Str(p, "seen", 40) is { } seen) args["seen"] = seen;
         if (p.TryGetProperty("values", out var values) && values.ValueKind is JsonValueKind.Object or JsonValueKind.Array)
         {
             if (values.GetRawText().Length > MaxValuesChars) return null;

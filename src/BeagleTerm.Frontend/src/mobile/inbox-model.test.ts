@@ -166,6 +166,16 @@ describe('postNeedsYou / postIsDone', () => {
     expect(postNeedsYou(post({ kind: 'update' }))).toBe(false);
   });
 
+  it("a console command's prompt needs you until it is answered (its host notice is an update, but blocked)", () => {
+    const prompt = {
+      kind: 'update', category: 'beagleterm.server', key: `beagleterm.server.prompt.${'a'.repeat(32)}`,
+      from: { processId: null, name: 'BeagleTerm', agent: null }
+    };
+    expect(postNeedsYou(post(prompt))).toBe(true);
+    expect(postNeedsYou(post({ ...prompt, resolved: { reason: 'answered', at: iso(1) } }))).toBe(false);
+    expect(postNeedsYou(post({ ...prompt, dismissedAt: iso(1), state: 'dismissed' }))).toBe(false);
+  });
+
   it('a question nobody can answer any more is not asking (its poster is gone, or it was dismissed)', () => {
     expect(postNeedsYou(asked({ answerable: false }))).toBe(false);
     expect(postNeedsYou(asked({ resolved: { reason: 'poster-gone', at: iso(1) } }))).toBe(false);

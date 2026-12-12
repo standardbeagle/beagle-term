@@ -40,7 +40,28 @@ internal sealed class UserConsent
     internal enum Outcome { Allowed, Declined, NoAnswer }
 
     /// <summary>One answered (or unanswered) question, for the record. <paramref name="By"/> says who answered.</summary>
-    internal sealed record Answer(DateTime At, string Id, string ProcessId, string Verb, Outcome Outcome, string By);
+    internal sealed record Answer(DateTime At, string Id, string ProcessId, string Verb, Outcome Outcome, string By)
+    {
+        /// <summary>The client it was answered on (<see cref="ClientKinds"/>), or null when nobody answered.</summary>
+        public string? On => OnOf(By);
+    }
+
+    /// <summary>The client a <see cref="Answer.By"/> names: a paired device or a remote window is the web client.</summary>
+    internal static string? OnOf(string by) =>
+        by.StartsWith("device ", StringComparison.Ordinal) || by.StartsWith("remote window", StringComparison.Ordinal) ? ClientKinds.Web
+        : by.StartsWith("window", StringComparison.Ordinal) ? ClientKinds.Desktop
+        : null;
+
+    /// <summary>
+    /// Who settled a question this daemon asked (<see cref="Answer.By"/>'s words), for a second answer to be told
+    /// "already answered on the desktop" instead of "no such action": null while it is open, or when it is not one
+    /// asked recently. Read from the open entry first, because the record is written after the asker wakes.
+    /// </summary>
+    internal string? SettledBy(string ownerProcessId, string id)
+    {
+        if (_pending.TryGetValue(SurfaceStore.KeyOf(ownerProcessId, id), out var open)) return Volatile.Read(ref open.By);
+        lock (_recent) return _recent.LastOrDefault(a => a.Id == id && a.ProcessId == ownerProcessId)?.By;
+    }
 
     /// <summary>An open question: its answer, and who gave it.</summary>
     private sealed class Pending

@@ -134,7 +134,7 @@ public sealed class ConsolePromptBrokerTests
         var noticed = new ConcurrentQueue<(string Id, string Question)>();
         var withdrawn = new ConcurrentQueue<string>();
         broker.Waiting = (id, q) => noticed.Enqueue((id, q));
-        broker.Closed = withdrawn.Enqueue;
+        broker.Closed = (id, _, _) => withdrawn.Enqueue(id);
         var sink = new Sink();
         var asking = broker.For("sm-1", "ex-1", sink.Reporter).AskAsync(SecureToken, CancellationToken.None);
         var open = await OpenedPrompt(broker, sink);
@@ -156,7 +156,7 @@ public sealed class ConsolePromptBrokerTests
         var broker = new ConsolePromptBroker(time);
         var noticed = 0;
         broker.Waiting = (_, _) => Interlocked.Increment(ref noticed);
-        broker.Closed = _ => Interlocked.Increment(ref noticed);
+        broker.Closed = (_, _, _) => Interlocked.Increment(ref noticed);
         var sink = new Sink();
         var asking = broker.For("sm-1", "ex-1", sink.Reporter).AskAsync(SecureToken, CancellationToken.None);
         var open = await OpenedPrompt(broker, sink);
@@ -212,5 +212,68 @@ public sealed class ConsolePromptBrokerTests
         Assert.DoesNotContain(Secret, await sink.Opened.Task);
         broker.TryAnswer(open.PromptId, null);
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => asking.WaitAsync(TestTimeouts.Hang));
+    }
+
+    [Fact]
+    public async Task TheFirstAnswerWins_AndTheEndingSaysWhichClientGaveIt()
+    {
+        var broker = new ConsolePromptBroker();
+        var sink = new Sink();
+        var closed = new ConcurrentQueue<(string Id, ConsolePromptBroker.Outcome Outcome, string? On)>();
+        broker.Closed = (id, outcome, on) => closed.Enqueue((id, outcome, on));
+        broker.NoticeAfter = TimeSpan.Zero;
+        var noticed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        broker.Waiting = (_, _) => noticed.TrySetResult();
+        var request = new ConsolePromptRequest(ConsolePromptKind.Fields, null, null, [new ConsolePromptField("name", "name")]);
+        var asking = broker.For("sm-1", "ex-1", sink.Reporter).AskAsync(request, CancellationToken.None);
+        var open = await OpenedPrompt(broker, sink);
+        // The notice is up (its timer runs on the pool): only a noticed prompt is withdrawn through Closed.
+        await noticed.Task.WaitAsync(TestTimeouts.Hang);
+
+        // Two clients answer at once: exactly one is taken.
+        var answers = await Task.WhenAll(
+            Task.Run(() => broker.TryAnswer(open.PromptId, new ConsolePromptAnswer(new Dictionary<string, string> { ["name"] = "phone" }), ClientKinds.Web)),
+            Task.Run(() => broker.TryAnswer(open.PromptId, new ConsolePromptAnswer(new Dictionary<string, string> { ["name"] = "desk" }), ClientKinds.Desktop)));
+        Assert.Single(answers, a => a);
+        var answer = await asking.WaitAsync(TestTimeouts.Hang);
+        var on = answer.Values["name"] == "phone" ? ClientKinds.Web : ClientKinds.Desktop;
+
+        var ended = broker.Ended(open.PromptId);
+        Assert.NotNull(ended);
+        Assert.Equal(ConsolePromptBroker.Outcome.Answered, ended!.Outcome);
+        Assert.Equal(on, ended.On);
+        Assert.Contains(sink.Notifications, n => n.Contains("sm.promptClosed") && n.Contains($"\"on\":\"{on}\""));
+        await AssertEventually(() => closed.Any(c => c.Id == open.PromptId && c.On == on));
+        Assert.False(broker.TryAnswer(open.PromptId, null, ClientKinds.Desktop));
+    }
+
+    [Fact]
+    public void ASecretIsCarried_ByACredentialOrAnyMaskedField_AndByNothingElse()
+    {
+        Assert.True(ConsolePromptBroker.Sensitive(SecureToken));
+        Assert.True(ConsolePromptBroker.Sensitive(new ConsolePromptRequest(ConsolePromptKind.Credential, null, null,
+            [new ConsolePromptField("user", "User"), new ConsolePromptField("password", "Password", Secure: true)])));
+        Assert.False(ConsolePromptBroker.Sensitive(new ConsolePromptRequest(ConsolePromptKind.Fields, null, null,
+            [new ConsolePromptField("name", "name")])));
+        Assert.False(ConsolePromptBroker.Sensitive(new ConsolePromptRequest(ConsolePromptKind.Choice, "Confirm", "Sure?", [],
+            [new ConsolePromptChoice("&Yes", null), new ConsolePromptChoice("&No", null)], [0], false)));
+    }
+
+    [Fact]
+    public void EndedPrompts_AreRememberedUpToABound()
+    {
+        var broker = new ConsolePromptBroker();
+        Assert.Null(broker.Ended("never-opened"));
+        Assert.True(ConsolePromptBroker.MaxEnded is > 0 and <= 1024);
+    }
+
+    private static async Task AssertEventually(Func<bool> condition)
+    {
+        var until = DateTime.UtcNow + TestTimeouts.Hang;
+        while (!condition())
+        {
+            if (DateTime.UtcNow > until) Assert.Fail("condition never held");
+            await Task.Delay(10);
+        }
     }
 }

@@ -93,6 +93,18 @@ public sealed class HostNoticesTests
     }
 
     [Fact]
+    public void APromptNoticeAnEarlierDaemonLeft_IsTakenBackAtStart()
+    {
+        var store = new PostStore(null, _time);
+        new HostNotices(store, _time, "box").PromptWaiting(new string('a', 32), "name");
+        Assert.Single(Open(store));
+
+        new HostNotices(store, _time, "box").ClearStale();
+
+        Assert.Empty(Open(store));
+    }
+
+    [Fact]
     public void ALiveUpgradeThatCutSomethingOff_IsAnOutcomeNamingWhat_OnePerHost()
     {
         var store = new PostStore(null, _time);
@@ -189,5 +201,49 @@ public sealed class HostNoticesTests
         // A terminal's post under the same key (it could not post one: the prefix is reserved) is not the daemon's.
         var theirs = pressed with { From = new PostFrom("p-1", "agent", null) };
         Assert.False(notices.OnPressed(theirs));
+    }
+
+    /// <summary>
+    /// A console prompt's notice is its record in the shared model: it names the prompt (the phone reads and answers it
+    /// by that id), says what is asked and never an answer, and when the user answers on any client it is resolved as
+    /// answered ON that client before it leaves every queue.
+    /// </summary>
+    [Fact]
+    public void AConsolePromptNotice_NamesThePrompt_AndAnAnswerResolvesItOnTheClientThatGaveIt()
+    {
+        var (store, notices, _, _) = Make();
+        var promptId = Guid.NewGuid().ToString("N");
+        var removed = new List<(IReadOnlyList<Post> Posts, string Reason)>();
+        Post? resolved = null;
+        store.Changed += p => { if (p.Resolved is not null) resolved = p; };
+        store.Removed += (ids, reason) => removed.Add((ids, reason));
+
+        notices.PromptWaiting(promptId, "Your name");
+        var post = Assert.Single(Open(store));
+        Assert.Equal(promptId, HostNotices.PromptIdOf(post));
+        Assert.Equal("blocked", post.Demand);
+        Assert.Contains("“Your name”", post.Body);
+        Assert.Contains("Answer it here", post.Body);
+
+        notices.PromptClosed(promptId, ConsolePromptBroker.Outcome.Answered, ClientKinds.Web);
+
+        Assert.Empty(Open(store));
+        Assert.Contains(removed, r => r.Posts.Any(p => p.Id == post.Id));
+        Assert.NotNull(resolved);
+        Assert.Equal("answered", resolved!.Resolved!.Reason);
+        Assert.Equal(ClientKinds.Web, resolved.Resolved.On);
+    }
+
+    [Fact]
+    public void AConsolePromptNotice_ThatTimedOut_IsWithdrawnWithNoClientNamed()
+    {
+        var (store, notices, _, _) = Make();
+        var promptId = Guid.NewGuid().ToString("N");
+        notices.PromptWaiting(promptId, "");
+        Assert.Contains("for input", Assert.Single(Open(store)).Body);
+        notices.PromptClosed(promptId, ConsolePromptBroker.Outcome.TimedOut, null);
+        Assert.Empty(Open(store));
+        Assert.Null(HostNotices.PromptIdOf(new Post("x", Post.HostProjectKey, "box", "update", "info", "other", HostNotices.PromptKeyPrefix + promptId,
+            null, null, null, [], new PostFrom("p1", null, null), default, default, null, null)));
     }
 }

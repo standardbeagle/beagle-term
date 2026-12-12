@@ -15,6 +15,7 @@
   import type { MobileInboxStore } from '../mobile-inbox.svelte';
   import type { ProjectGroup } from '../terminals-model';
   import TerminalCard from './TerminalCard.svelte';
+  import ConsolePromptCard from './ConsolePromptCard.svelte';
   import { flip } from 'svelte/animate';
   import {
     loadCollapsed,
@@ -36,6 +37,8 @@
 
   let { store, onproject }: Props = $props();
   const groups = $derived(store.terminals);
+  /** Console commands waiting on a prompt: answered right here, above the terminals they block. */
+  const prompts = $derived(store.consolePrompts);
   const multiHost = $derived(groups.length > 1);
   let starting = $state<string | null>(null);
   let errors = $state<Record<string, string>>({});
@@ -76,6 +79,16 @@
 </script>
 
 <section class="terminals" data-testid="mobile-terminals" aria-label="Terminals" data-view={mode}>
+  {#if prompts.length}
+    <div class="prompts" data-testid="mobile-terminal-prompts">
+      {#each prompts as p (p.id)}
+        <div class="prompt-card">
+          <h3>Waiting for input{#if p.hostKey !== LOCAL_HOST}<span class="off"> · {hostLabelOf(p.hostKey)}</span>{/if}</h3>
+          <ConsolePromptCard {store} post={p} />
+        </div>
+      {/each}
+    </div>
+  {/if}
   {#if groups.length}
     <div class="views" role="group" aria-label="Show terminals">
       <button type="button" aria-pressed={mode === 'state'} onclick={() => setMode('state')} data-testid="mobile-terminals-by-state">By state</button>
@@ -160,6 +173,24 @@
 </section>
 
 <style>
+  .prompts {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .prompt-card {
+    padding: 12px 14px;
+    border-radius: 14px;
+    background: var(--surface-raised);
+    border: 1px solid var(--intent-warning, var(--border));
+  }
+
+  .prompt-card h3 {
+    margin: 0 0 6px;
+    font-size: 15px;
+  }
+
   .views {
     display: flex;
     gap: 4px;

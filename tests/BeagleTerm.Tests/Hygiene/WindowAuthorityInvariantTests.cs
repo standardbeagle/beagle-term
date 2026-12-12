@@ -126,6 +126,16 @@ public class WindowAuthorityInvariantTests
 
         [Ss + "Provenance/ProvenanceRpcHandler.cs::var relayed = request.GetParam(\"relayed\") is { ValueKind: JsonValueKind.True } && client.IsLocalWindow;"] =
             (Needs.Local, "a provenance.of the window relayed is answered here without relaying again: only the user's local window performs relays, so only it may say so"),
+        [Ss + "ClientKinds.cs::!client.IsWindow ? null : client.IsLocalWindow ? Desktop : Web;"] =
+            (Needs.Any, "a label only: which client an answer or dismissal was given on (\"answered on the desktop\"), " +
+                        "recorded on the post or consent it settled; it grants nothing and decides nothing"),
+        [Ss + "SmRpcHandler.Prompts.cs::if (!owner && !client.IsWindow)"] =
+            (Needs.Any, "sm.promptAnswer: any window answers a console prompt (the phone through the web host, whose gate holds it " +
+                        "to the typing scope); a prompt whose answer is a secret also needs a verified device, checked below"),
+        [Ss + "SmRpcHandler.Prompts.cs::if (!client.IsLocalWindow && !owner && !cancel && ConsolePromptBroker.Sensitive(open.Request)"] =
+            (Needs.Local, "a secret typed into a console prompt from a remote window needs the web host's WebAuthn word (approvedBy)"),
+        [Ss + "SmRpcHandler.Prompts.cs::&& (client.IsWindow || (_registry.TryGet(open.SessionId, out var sm) && sm.IsOwnedBy(client.Id))))"] =
+            (Needs.Any, "sm.promptGet: what a prompt asks (never an answer, never a masked default), for any window to draw"),
         // ---- definitions ------------------------------------------------------------------------
         [Ss + "SessionServer.cs::public bool IsWindow => Volatile.Read(ref _window) == 1 && Volatile.Read(ref _processCaller) == 0;"] = (Needs.Definition, ""),
         [Ss + "SessionServer.cs::public bool IsLocalWindow => IsWindow && Volatile.Read(ref _remoteWindow) == 0;"] = (Needs.Definition, ""),

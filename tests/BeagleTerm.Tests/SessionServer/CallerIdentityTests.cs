@@ -557,6 +557,65 @@ public class CallerIdentityTests
     }
 
     [Fact]
+    public async Task AConsentAnsweredOnTheDesktop_IsSettled_AndTheVerifiedPhoneIsToldWhere_NotNoSuchAction()
+    {
+        var rig = NewRig();
+        var phone = RemoteWindow(rig);
+        var kill = CallAsync(rig, rig.Agent, "process.kill", new { processId = rig.Held.Model.Id, force = "user" });
+        var q = await QuestionAsync(rig, rig.Held.Model.Id);
+        Result(await CallAsync(rig, rig.Window, "surface.action",
+            new { ownerProcessId = q.OwnerProcessId, id = q.Id, actionId = UserConsent.AllowAction }));
+        Assert.True(Result(await kill.WaitAsync(Bound)).GetProperty("killed").GetBoolean());
+
+        // The phone's verified answer arrives second: first answer wins, and the refusal says where it was given.
+        var late = await CallAsync(rig, phone, "surface.action", new
+        {
+            ownerProcessId = q.OwnerProcessId, id = q.Id, actionId = UserConsent.DenyAction,
+            approvedBy = new { deviceId = "d_0123456789abcdefghjkmnpqrs", method = "webauthn" },
+        });
+        Assert.Equal("answered", ErrorData(late).GetProperty("reason").GetString());
+        Assert.Equal("desktop", ErrorData(late).GetProperty("on").GetString());
+        Assert.Equal("Already answered on the desktop", late.GetProperty("error").GetProperty("message").GetString());
+        // And a second desktop window's double tap is told the same, never "no such surface".
+        Assert.Equal("answered", ErrorData(await CallAsync(rig, rig.Window, "surface.action",
+            new { ownerProcessId = q.OwnerProcessId, id = q.Id, actionId = UserConsent.AllowAction })).GetProperty("reason").GetString());
+        Assert.Equal(UserConsent.Outcome.Allowed, Assert.Single(rig.Surfaces.Consent.Recent, a => a.Id == q.Id).Outcome);
+    }
+
+    [Fact]
+    public async Task AConsentAnsweredOnThePhone_TellsTheDesktopItWasAnsweredOnTheWebClient()
+    {
+        var rig = NewRig();
+        var phone = RemoteWindow(rig);
+        var kill = CallAsync(rig, rig.Agent, "process.kill", new { processId = rig.Held.Model.Id, force = "user" });
+        var q = await QuestionAsync(rig, rig.Held.Model.Id);
+        Result(await CallAsync(rig, phone, "surface.action", new
+        {
+            ownerProcessId = q.OwnerProcessId, id = q.Id, actionId = UserConsent.DenyAction,
+            approvedBy = new { deviceId = "d_0123456789abcdefghjkmnpqrs", method = "webauthn" },
+        }));
+        await kill.WaitAsync(Bound);
+        var late = await CallAsync(rig, rig.Window, "surface.action",
+            new { ownerProcessId = q.OwnerProcessId, id = q.Id, actionId = UserConsent.AllowAction });
+        Assert.Equal("web", ErrorData(late).GetProperty("on").GetString());
+        Assert.Equal("Already answered on the web client", late.GetProperty("error").GetProperty("message").GetString());
+        Assert.False(rig.HeldPty.Killed);
+        Assert.Equal(ClientKinds.Web, rig.Surfaces.Consent.Recent[^1].On);
+    }
+
+    [Fact]
+    public async Task AConsentNobodyAnswered_IsExpired_ForALateAnswer()
+    {
+        var rig = NewRig(consentTimeout: TimeSpan.FromMilliseconds(200));
+        var kill = CallAsync(rig, rig.Agent, "process.kill", new { processId = rig.Held.Model.Id, force = "user" });
+        var q = await QuestionAsync(rig, rig.Held.Model.Id);
+        Assert.Equal("user-no-answer", ErrorData(await kill.WaitAsync(Bound)).GetProperty("reason").GetString());
+        Assert.Equal("expired", ErrorData(await CallAsync(rig, rig.Window, "surface.action",
+            new { ownerProcessId = q.OwnerProcessId, id = q.Id, actionId = UserConsent.AllowAction })).GetProperty("reason").GetString());
+        Assert.False(rig.HeldPty.Killed);
+    }
+
+    [Fact]
     public async Task ARemoteWindow_NeverAnswersAnotherSessionServerQuestion_EvenVerified()
     {
         var rig = NewRig();

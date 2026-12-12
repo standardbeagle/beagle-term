@@ -2,8 +2,9 @@
   /**
    * One inbox row on the phone. A question is answered here with a tap (an agent's own `surface_ask`
    * actions, a post's options, its reply box); a terminal that waits shows the redacted prompt lines the
-   * daemon read off its screen, and opens the terminal view (`TerminalView.svelte`, W5) where the phone types. Nothing
-   * here answers what a phone must never answer: a secret or credential prompt is the desktop's alone.
+   * daemon read off its screen, and opens the terminal view (`TerminalView.svelte`, W5) where the phone types. A
+   * PowerShell console command's prompt (its host notice) is answered here as a form (`ConsolePromptCard`): a secret one
+   * only with Face ID / a fingerprint, each time. A terminal's own password prompt is never typed into from here.
    *
    * A consent card ("allow another client to type into this terminal?") is answered here only with Face ID / a
    * fingerprint, each time (`store.answerConsent` → `approvals.ts`); a remote host's card says to answer it there.
@@ -30,6 +31,8 @@
   import CardHeader from './CardHeader.svelte';
   import QuickReplies from './QuickReplies.svelte';
   import MicButton from './MicButton.svelte';
+  import ConsolePromptCard from './ConsolePromptCard.svelte';
+  import { promptIdOf } from '../console-prompt';
 
   interface Props {
     store: MobileInboxStore;
@@ -57,6 +60,8 @@
 
   // --- a post -----------------------------------------------------------------------------------
   const post = $derived(row.kind === 'post' ? row.post : null);
+  /** A console command's prompt, named by its host notice: answered here, as a form. */
+  const consolePrompt = $derived(!!post && promptIdOf(post) !== null);
   const actions = $derived(post ? surfaceAnswerActions(post) : []);
   const question = $derived(post?.question ?? null);
   const canWrite = $derived(!!post && (post.replyable || question?.freeText === true));
@@ -219,7 +224,9 @@
         <RichBody class="body" markdown={markdown} maxDiagrams={2} />
       {/if}
 
-      {#if actions.length}
+      {#if consolePrompt}
+        <ConsolePromptCard {store} {post} />
+      {:else if actions.length}
         <div class="actions" role="group" aria-label="Answer">
           {#each actions as a (a.id)}
             <button type="button" class="act" data-style={a.style ?? 'default'} disabled={busy}

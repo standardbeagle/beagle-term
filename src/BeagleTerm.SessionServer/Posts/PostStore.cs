@@ -263,6 +263,28 @@ internal sealed class PostStore
 
     private DateTime Now => _time.GetUtcNow().UtcDateTime;
 
+    private static readonly AsyncLocal<string?> Acting = new();
+
+    /// <summary>
+    /// The client the user is acting on for the rest of this call (<see cref="ClientKinds"/>), so whatever the call
+    /// resolves — an answer through any delivery path, a press, a dismissal — records where it was done. The handler
+    /// that took the user's request sets it (<see cref="ActAs"/>); nothing on the wire can.
+    /// </summary>
+    internal static string? ActingOn => Acting.Value;
+
+    /// <summary>Sets <see cref="ActingOn"/> for the caller's async flow until the returned scope is disposed.</summary>
+    internal static IDisposable ActAs(string? on)
+    {
+        var prior = Acting.Value;
+        Acting.Value = on;
+        return new Restore(prior);
+    }
+
+    private sealed class Restore(string? prior) : IDisposable
+    {
+        public void Dispose() => Acting.Value = prior;
+    }
+
     /// <summary>A post read back (or imported) made whole: lists never null, a thread always named.</summary>
     internal static Post Normalize(Post p) => p with
     {
@@ -459,7 +481,7 @@ internal sealed class PostStore
                     {
                         State = n.State != Post.Open ? n.State : reason == "withdrawn" ? Post.Withdrawn : Post.Dismissed,
                         ReadAt = n.ReadAt ?? now,
-                        Resolved = n.Resolved ?? new PostResolved(reason, now),
+                        Resolved = n.Resolved ?? new PostResolved(reason, now, ActingOn),
                         DismissedAt = now,
                     };
                     _posts[_posts.IndexOf(n)] = c;
@@ -512,7 +534,7 @@ internal sealed class PostStore
             {
                 Pressed = new PostPressed(actionId, now),
                 ReadAt = _posts[at].ReadAt ?? now,
-                Resolved = _posts[at].Resolved ?? new PostResolved("pressed", now),
+                Resolved = _posts[at].Resolved ?? new PostResolved("pressed", now, ActingOn),
             };
             _posts[at] = updated;
         }
@@ -538,7 +560,7 @@ internal sealed class PostStore
                 Answer = answer with { At = now },
                 State = Post.Answered,
                 ReadAt = _posts[at].ReadAt ?? now,
-                Resolved = new PostResolved(InboxRule.Answered, now),
+                Resolved = new PostResolved(InboxRule.Answered, now, ActingOn),
                 UpdatedAt = now,
             };
             _posts[at] = updated;
@@ -563,7 +585,7 @@ internal sealed class PostStore
             {
                 var n = _posts[i];
                 if (n.Resolved is not null || !ids.Contains(n.Id)) continue;
-                _posts[i] = n with { Resolved = new PostResolved(reason, now), ReadAt = n.ReadAt ?? now };
+                _posts[i] = n with { Resolved = new PostResolved(reason, now, ActingOn), ReadAt = n.ReadAt ?? now };
                 changed.Add(_posts[i]);
             }
         }
@@ -783,7 +805,7 @@ internal sealed class PostStore
         updatedAt = n.UpdatedAt,
         readAt = n.ReadAt,
         pressed = n.Pressed is { } p ? new { actionId = p.ActionId, at = p.At } : null,
-        resolved = n.Resolved is { } r ? new { reason = r.Reason, at = r.At } : null,
+        resolved = n.Resolved is { } r ? new { reason = r.Reason, at = r.At, on = r.On } : null,
         routing = n.Routing,
         scope = n.Scope ?? "project",
         demand = n.Demand,

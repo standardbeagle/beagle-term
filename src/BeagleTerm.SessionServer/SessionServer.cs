@@ -875,7 +875,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _hostNotices = new Posts.HostNotices(_noticeHandler.Store) { ShutdownChoice = ChooseShutdownAsync };
         // A console prompt nobody answered at once is said where a phone sees it, with where to answer it.
         _smHandler.Prompts.Waiting = (id, question) => _hostNotices.PromptWaiting(id, question);
-        _smHandler.Prompts.Closed = id => _hostNotices.PromptClosed(id);
+        _smHandler.Prompts.Closed = (id, outcome, on) => _hostNotices.PromptClosed(id, outcome, on);
         var pressedBefore = _noticeHandler.Pressed;
         _noticeHandler.Pressed = post => _hostNotices.OnPressed(post) || (pressedBefore?.Invoke(post) ?? false);
         _shutdown = new Shutdown.ShutdownPlanner(new Shutdown.DaemonShutdownHost(_processHandler, _messageHandler, _events,

@@ -396,7 +396,7 @@ describe("the rail's queue: a TL;DR and a link, never the body", () => {
     col.querySelector<HTMLButtonElement>('[data-testid="post-send"]')!.click();
     await settle();
 
-    expect(mockTryRequest).toHaveBeenCalledWith('post:answer', { sessionManagerId: 'sm1', id: 'q1', choices: ['sqlite'], text: 'small data set' });
+    expect(mockTryRequest).toHaveBeenCalledWith('post:answer', { sessionManagerId: 'sm1', id: 'q1', choices: ['sqlite'], text: 'small data set', seen: expect.any(String) });
     expect(col.querySelector('[data-testid="post-answered"]')?.textContent).toContain('SQLite');
     expect(col.querySelector('[data-testid="post-send"]')).toBeNull();
     // The answered post still shows the cards, locked, with what was chosen.
@@ -428,7 +428,7 @@ describe("the rail's queue: a TL;DR and a link, never the body", () => {
     expect(send.disabled).toBe(false);
     send.click();
     await settle();
-    expect(mockTryRequest).toHaveBeenCalledWith('post:answer', { sessionManagerId: 'sm1', id: 'd1', text: 'yes, after the gate' });
+    expect(mockTryRequest).toHaveBeenCalledWith('post:answer', { sessionManagerId: 'sm1', id: 'd1', text: 'yes, after the gate', seen: expect.any(String) });
 
     // A report the daemon does not call replyable has no box.
     noticeColumn.open('dA', notices.find('local', 'r1')!);

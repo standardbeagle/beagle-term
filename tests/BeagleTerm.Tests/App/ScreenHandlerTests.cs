@@ -271,4 +271,38 @@ public sealed class ScreenHandlerTests
         public Task StartAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
         public Task StopAsync() => Task.CompletedTask;
     }
+
+    [Fact]
+    public async Task APromptAnswer_IsRelayedAsADevices_AndALostRaceSaysWhereItWasAnswered()
+    {
+        var rig = new Rig();
+        rig.Bridge.On("sm.promptAnswer", """{"answered":true}""");
+        var (type, _) = await rig.SendAsync("prompt:answer",
+            """{"correlationId":"c1","promptId":"0123456789abcdef0123456789abcdef","values":{"name":"ada"}}""");
+        Assert.Equal("prompt:answer:result", type);
+        var sent = Assert.Single(rig.Bridge.Requests, r => r.Method == "sm.promptAnswer").Params;
+        Assert.Contains("\"device\":true", sent);
+        Assert.Contains("\"values\":{\"name\":\"ada\"}", sent);
+        // A device never names a verified device itself: only /api/prompt/answer adds approvedBy, after an assertion.
+        Assert.DoesNotContain("approvedBy", sent);
+
+        var late = new Rig();
+        late.Bridge.Refuse("sm.promptAnswer", -32602, "Already answered on the desktop", """{"reason":"answered","on":"desktop"}""");
+        var (lateType, payload) = await late.SendAsync("prompt:answer",
+            """{"correlationId":"c2","promptId":"0123456789abcdef0123456789abcdef","choices":[0],"approvedBy":{"deviceId":"d_x","method":"webauthn"}}""");
+        Assert.Equal("prompt:answer:error", lateType);
+        Assert.Equal("answered", payload.GetProperty("code").GetString());
+        Assert.Equal("desktop", payload.GetProperty("on").GetString());
+        Assert.DoesNotContain("approvedBy", Assert.Single(late.Bridge.Requests, r => r.Method == "sm.promptAnswer").Params);
+    }
+
+    [Fact]
+    public async Task APromptAnswer_ThatIsNeitherValuesNorChoices_IsRefusedBeforeTheDaemon()
+    {
+        var rig = new Rig();
+        var (type, payload) = await rig.SendAsync("prompt:answer", """{"correlationId":"c1","promptId":"p1","values":{"n":3}}""");
+        Assert.Equal("prompt:answer:error", type);
+        Assert.Equal("invalid", payload.GetProperty("code").GetString());
+        Assert.DoesNotContain(rig.Bridge.Requests, r => r.Method == "sm.promptAnswer");
+    }
 }

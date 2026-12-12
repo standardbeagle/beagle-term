@@ -17,6 +17,7 @@
  *    as waiting) is not listed again;
  *  - a turn that ended and a terminal that idles are one thing: the outcome is listed, the idle is not.
  */
+import { promptIdOf } from './console-prompt';
 import { asks, type Post } from '$lib/stores/post-model';
 import { STALL_AFTER_MS } from '$lib/utils/activity-state';
 
@@ -174,6 +175,8 @@ const time = (iso: string | null | undefined): number => {
 /** A post that is waiting on the user now: an open question it can still take an answer to, or an unread call to act. */
 export function postNeedsYou(p: Post): boolean {
   if (p.dismissedAt !== null || p.state !== 'open' || p.resolved) return false;
+  // A console command blocked on a prompt: its host notice is the prompt, answered in the row (ConsolePromptCard).
+  if (promptIdOf(p) !== null) return true;
   if (asks(p)) return p.answerable;
   return p.kind === 'action' && p.readAt === null;
 }

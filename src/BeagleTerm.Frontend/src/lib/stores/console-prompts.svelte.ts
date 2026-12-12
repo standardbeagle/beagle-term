@@ -57,7 +57,7 @@ export interface ConsolePrompt extends ConsolePromptWire {
 }
 
 /** `sm:prompt-answer` errors whose `code` means the prompt is over: the block stops offering inputs. */
-const GONE_CODES = new Set(['prompt-gone', 'not-owner']);
+const GONE_CODES = new Set(['answered', 'prompt-gone', 'not-owner']);
 
 function createConsolePromptStore() {
   let prompts = $state<Record<string, ConsolePrompt>>({});
@@ -108,7 +108,7 @@ function createConsolePromptStore() {
     const payload = outcome.error.payload as { code?: unknown } | undefined;
     const code = typeof payload?.code === 'string' ? payload.code : undefined;
     if (code && GONE_CODES.has(code)) {
-      if (prompts[promptId]?.state !== 'closed') update(promptId, { state: 'closed', outcome: 'stopped' });
+      if (prompts[promptId]?.state !== 'closed') update(promptId, { state: 'closed', outcome: code === 'answered' ? 'answered' : 'stopped' });
     } else {
       update(promptId, { state: 'open', error: outcome.error.message });
     }

@@ -64,6 +64,8 @@ internal sealed class ConsolePromptBroker
         public DateTime ExpiresAt { get; } = expiresAt;
         /// <summary>The answer, or null for a cancel. Set once.</summary>
         public TaskCompletionSource<ConsolePromptAnswer?> Answer { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        /// <summary>The client the answer (or cancel) came from (<see cref="ClientKinds"/>), set with it.</summary>
+        public string? AnsweredOn { get; set; }
     }
 
     /// <summary>What one execution's prompts report through: all of it the execution's own reporting.</summary>
@@ -95,8 +97,38 @@ internal sealed class ConsolePromptBroker
     /// <summary>A prompt has waited <see cref="NoticeAfter"/> (its id, what it asks). The daemon posts a host notice.</summary>
     public Action<string, string>? Waiting { get; set; }
 
-    /// <summary>A prompt that was said by <see cref="Waiting"/> closed.</summary>
-    public Action<string>? Closed { get; set; }
+    /// <summary>
+    /// A prompt that was said by <see cref="Waiting"/> closed: its id, how it ended, and the client it was answered on
+    /// (<see cref="ClientKinds"/>; null when nobody answered it through a client).
+    /// </summary>
+    public Action<string, Outcome, string?>? Closed { get; set; }
+
+    /// <summary>How many ended prompts are remembered, so a second answer hears where the first came from.</summary>
+    internal const int MaxEnded = 256;
+
+    /// <summary>How a prompt ended and the client it was answered on, kept for <see cref="MaxEnded"/> prompts.</summary>
+    internal sealed record Ending(Outcome Outcome, string? On, DateTime At);
+
+    private readonly ConcurrentDictionary<string, Ending> _ended = new(StringComparer.Ordinal);
+    private readonly ConcurrentQueue<string> _endedOrder = new();
+
+    /// <summary>How <paramref name="promptId"/> ended, while it is remembered; null when it is open or unknown.</summary>
+    public Ending? Ended(string promptId) => _ended.TryGetValue(promptId, out var e) ? e : null;
+
+    private void RememberEnded(string promptId, Ending ending)
+    {
+        if (!_ended.TryAdd(promptId, ending)) return;
+        _endedOrder.Enqueue(promptId);
+        while (_endedOrder.Count > MaxEnded && _endedOrder.TryDequeue(out var old)) _ended.TryRemove(old, out _);
+    }
+
+    /// <summary>
+    /// Whether an answer to it carries a secret: a credential, or any masked field. From a remote window (the phone,
+    /// through the web host) such an answer is taken only with the web host's word that the device's user verified
+    /// for it (<c>approvedBy</c>, a fresh WebAuthn assertion).
+    /// </summary>
+    internal static bool Sensitive(ConsolePromptRequest request) =>
+        request.Kind == ConsolePromptKind.Credential || request.Fields.Any(f => f.Secure);
 
     /// <summary>The one line a notice names a prompt by: its caption, message, or first field.</summary>
     internal static string Question(ConsolePromptRequest r) =>
@@ -113,9 +145,20 @@ internal sealed class ConsolePromptBroker
     public IConsolePromptHandler For(string sessionId, string executionId, Reporter reporter) =>
         new Handler(this, sessionId, executionId, reporter);
 
-    /// <summary>The user's answer (null: they cancelled). False when the prompt is no longer open.</summary>
-    public bool TryAnswer(string promptId, ConsolePromptAnswer? answer) =>
-        _open.TryGetValue(promptId, out var open) && open.Answer.TrySetResult(answer);
+    /// <summary>
+    /// The user's answer (null: they cancelled), given on <paramref name="on"/> (<see cref="ClientKinds"/>). False when
+    /// the prompt is no longer open, or another answer got there first: the first answer wins.
+    /// </summary>
+    public bool TryAnswer(string promptId, ConsolePromptAnswer? answer, string? on = null)
+    {
+        if (!_open.TryGetValue(promptId, out var open)) return false;
+        lock (open)
+        {
+            if (open.Answer.Task.IsCompleted) return false;
+            open.AnsweredOn = on;
+            return open.Answer.TrySetResult(answer);
+        }
+    }
 
     /// <summary>
     /// Checks a window's answer against what was asked, before it reaches the host. Null when it fits, else why not
@@ -168,6 +211,8 @@ internal sealed class ConsolePromptBroker
         choices = p.Request.Choices?.Select(c => new { label = c.Label, helpMessage = c.HelpMessage }).ToArray(),
         defaultChoices = p.Request.DefaultChoices,
         multipleChoice = p.Request.MultipleChoice,
+        // An answer carries a secret: a remote window answers it only with a verified device (Sensitive).
+        sensitive = Sensitive(p.Request),
         openedAt = p.OpenedAt.ToString("O"),
         expiresAt = p.ExpiresAt.ToString("O"),
     };
@@ -210,6 +255,15 @@ internal sealed class ConsolePromptBroker
         return sb.ToString();
     }
 
+    /// <summary>An outcome's wire word (<c>sm.promptClosed</c>, <c>sm.promptGet</c>).</summary>
+    internal static string OutcomeWord(Outcome outcome) => outcome switch
+    {
+        Outcome.Answered => "answered",
+        Outcome.Cancelled => "cancelled",
+        Outcome.TimedOut => "timed-out",
+        _ => "stopped",
+    };
+
     private static string Describe(TimeSpan t) =>
         t.TotalMinutes >= 1 && t.TotalSeconds % 60 == 0 ? $"{t.TotalMinutes:0} minute{(t.TotalMinutes == 1 ? "" : "s")}"
         : $"{t.TotalSeconds:0.#} seconds";
@@ -228,7 +282,10 @@ internal sealed class ConsolePromptBroker
 
             var outcome = Outcome.Stopped;
             ConsolePromptAnswer? answer = null;
-            var noticed = 0;
+            // Both under lock(open): a notice that fires as the prompt ends is either posted before the ending reads
+            // `noticed` (and withdrawn by it) or not posted at all, never posted after the withdraw.
+            var noticed = false;
+            var over = false;
             try
             {
                 await reporter.Notify(JsonRpcProtocol.SerializeNotification("sm.promptOpened", new
@@ -241,10 +298,13 @@ internal sealed class ConsolePromptBroker
                 using var notice = broker.Waiting is { } waiting
                     ? broker._time.CreateTimer(_ =>
                     {
-                        if (open.Answer.Task.IsCompleted) return;
-                        Volatile.Write(ref noticed, 1);
-                        try { waiting(open.PromptId, Question(request)); }
-                        catch (Exception ex) { ServerLog.Log($"prompt {open.PromptId}: notice failed: {ex.GetType().Name}"); }
+                        lock (open)
+                        {
+                            if (over || open.Answer.Task.IsCompleted) return;
+                            noticed = true;
+                            try { waiting(open.PromptId, Question(request)); }
+                            catch (Exception ex) { ServerLog.Log($"prompt {open.PromptId}: notice failed: {ex.GetType().Name}"); }
+                        }
                     }, null, broker.NoticeAfter, Timeout.InfiniteTimeSpan)
                     : null;
                 using var timeout = new CancellationTokenSource(budget, broker._time);
@@ -265,10 +325,19 @@ internal sealed class ConsolePromptBroker
             }
             finally
             {
+                var on = outcome is Outcome.Answered or Outcome.Cancelled ? open.AnsweredOn : null;
+                // Remembered before it leaves the open set, so no answer in between hears "unknown".
+                broker.RememberEnded(open.PromptId, new Ending(outcome, on, broker._time.GetUtcNow().UtcDateTime));
                 broker._open.TryRemove(open.PromptId, out _);
-                if (Volatile.Read(ref noticed) == 1)
+                bool wasNoticed;
+                lock (open)
                 {
-                    try { broker.Closed?.Invoke(open.PromptId); }
+                    over = true;
+                    wasNoticed = noticed;
+                }
+                if (wasNoticed)
+                {
+                    try { broker.Closed?.Invoke(open.PromptId, outcome, on); }
                     catch (Exception ex) { ServerLog.Log($"prompt {open.PromptId}: notice withdraw failed: {ex.GetType().Name}"); }
                 }
                 var display = Display(request, answer, outcome);
@@ -279,14 +348,9 @@ internal sealed class ConsolePromptBroker
                     sessionId,
                     executionId,
                     promptId = open.PromptId,
-                    outcome = outcome switch
-                    {
-                        Outcome.Answered => "answered",
-                        Outcome.Cancelled => "cancelled",
-                        Outcome.TimedOut => "timed-out",
-                        _ => "stopped",
-                    },
+                    outcome = OutcomeWord(outcome),
                     display,
+                    on,
                 }));
                 ServerLog.Log($"prompt {open.PromptId} for {sessionId}/{executionId} ({request.Kind}) closed: {outcome}");
             }
