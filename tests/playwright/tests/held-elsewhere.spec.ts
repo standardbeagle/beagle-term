@@ -117,6 +117,20 @@ async function findTerminal(port: number, marker: string): Promise<Terminal> {
 }
 
 /**
+ * Makes B's backend a window to the daemon, as its page does on load (`surface:list` carries `window: true`). Until
+ * then it is a plain client, and the daemon tells a plain client that a window holds the terminal and never which
+ * client does (OwnershipGuard.HolderData) — so it could not name the holder a takeover must name.
+ */
+async function declareWindow(sock: BackendSocket, t: Terminal): Promise<void> {
+  const correlationId = `held-${Math.random()}`;
+  const from = sock.count;
+  sock.send('surface:list', { correlationId, sessionManagerId: t.sessionManagerId });
+  const reply = await sock.next((f) => (f.type === 'surface:list:result' || f.type === 'surface:list:error')
+    && f.payload.correlationId === correlationId, from, 'surface:list was not answered');
+  expect(reply.type, `window B could not declare itself: ${JSON.stringify(reply.payload)}`).toBe('surface:list:result');
+}
+
+/**
  * Window B takes the terminal: an attach with no takeover is refused and names the holder, and one naming that
  * holder is answered — the same two steps a window's Take over is.
  */
@@ -195,6 +209,7 @@ test('a "held in another window" card names its terminal, follows takeovers, and
     second = startSecondBackend();
     await expect.poll(secondBackendUp, { timeout: 120_000, message: 'the second backend never answered /health' }).toBe(true);
     b = await backendSocket(secondPort);
+    await declareWindow(b, terminal);
     await takeOverFromB(b, terminal);
     const card = heldCards(a).first();
     await expect(card, 'window A was not told window B took its terminal').toBeVisible({ timeout: CLEARS_WITHIN });
