@@ -48,8 +48,9 @@
   import { settleHeight } from '$lib/actions/settle-height';
 
   /**
-   * How long a live terminal's row keeps a line for the place the daemon has not named yet. The listing that
-   * names it comes with the host's connect; past this, a row it never named gives the line back (animated).
+   * How long a live terminal's row keeps a line for the place the daemon has not named yet, while a host's listing
+   * is still to come (processActivity.placesPending). The listing comes with the host's connect; past this, a row it
+   * never named gives the line back (animated). A terminal started after the listings reserves nothing.
    */
   const PLACE_WAIT_MS = 5000;
 
@@ -217,7 +218,7 @@
   const where = $derived(notRunning && process ? processCwdDisplay(process, chat) : null);
 
   const awaitsPlace = $derived(
-    placeGrace && !notRunning && !whoLine && !!node.activityId
+    placeGrace && !notRunning && !whoLine && !!node.activityId && processActivity.placesPending()
       && (node.kind === 'terminal' || node.kind === 'process')
       && processActivity.placeOf(node.activityId) === undefined
   );

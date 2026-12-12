@@ -10,10 +10,10 @@ vi.mock('svelte', async () => {
   return vi.importActual<typeof import('svelte')>(resolve(dirname(packagePath), pkg.module));
 });
 
-const h = vi.hoisted(() => ({ activity: new Map<string, Record<string, unknown>>(), places: new Map<string, unknown>() }));
+const h = vi.hoisted(() => ({ activity: new Map<string, Record<string, unknown>>(), places: new Map<string, unknown>(), pending: true }));
 
 vi.mock('$lib/stores/process-activity.svelte', () => ({
-  processActivity: { get: (id: string) => h.activity.get(id), notification: () => undefined, telemetryCell: () => undefined, nameOf: () => undefined, placeOf: (id: string) => h.places?.get(id) }
+  processActivity: { get: (id: string) => h.activity.get(id), notification: () => undefined, telemetryCell: () => undefined, nameOf: () => undefined, placeOf: (id: string) => h.places?.get(id), placesPending: () => h.pending }
 }));
 vi.mock('$lib/stores/interruptions.svelte', () => ({ interruptions: { forOwner: () => undefined, setLostSessionSettler: () => {} } }));
 
@@ -66,7 +66,7 @@ const tip = () => document.querySelector('[data-testid="dock-hover"]') as HTMLEl
 const enter = (el: Element) => el.dispatchEvent(new PointerEvent('pointerenter', { pointerType: 'mouse' }));
 const leave = (el: Element) => el.dispatchEvent(new PointerEvent('pointerleave', { pointerType: 'mouse' }));
 
-beforeEach(() => { h.activity.clear(); h.places.clear(); });
+beforeEach(() => { h.activity.clear(); h.places.clear(); h.pending = true; });
 
 afterEach(() => {
   vi.useRealTimers();
@@ -186,6 +186,14 @@ describe('NodeRow identity', () => {
     host!.remove();
     vi.useRealTimers();
     render({ process: shell, node: { ...n, status: 'exited' } });
+    await settle();
+    expect(row().querySelector('[data-testid="meta-skeleton"]')).toBeNull();
+  });
+
+  it('reserves nothing for a terminal started after the listings answered (no place is coming at load)', async () => {
+    h.pending = false;
+    const shell = { ...claude, name: 'build-watch', command: 'npm', startRepo: undefined, startCwd: undefined };
+    render({ process: shell, node: { ...node, title: 'build-watch', detail: 'npm' } });
     await settle();
     expect(row().querySelector('[data-testid="meta-skeleton"]')).toBeNull();
   });

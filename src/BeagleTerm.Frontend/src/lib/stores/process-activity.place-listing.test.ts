@@ -14,8 +14,10 @@ describe('processActivity place from the listing', () => {
     // The wire omits nulls: "no project, no folder" is a row with neither key.
     h.rows = [{ processId: 'p1', state: 'idle', name: 'pwsh', nameSource: 'command' }];
     expect(processActivity.placeOf('p1')).toBeUndefined();
+    expect(processActivity.placesPending()).toBe(true);
     await processActivity.seed('sm1');
     expect(processActivity.placeOf('p1')).toEqual({ project: null, folder: null });
+    expect(processActivity.placesPending()).toBe(false);
   });
 
   it('a listing is the whole truth about the branch: one it does not name is gone', async () => {

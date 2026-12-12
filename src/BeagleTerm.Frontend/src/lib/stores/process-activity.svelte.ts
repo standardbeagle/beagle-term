@@ -305,6 +305,10 @@ function createProcessActivityStore() {
   let clock = 0;
   const touched = new Map<string, number>();
   const seeding = new Set<string>();
+  // Whether a listing that may name places is still to come: one in flight, or none answered yet since the page
+  // loaded. A row reserves the line for its place only then — at load, never for a terminal started later.
+  let listingsInFlight = $state(0);
+  let listedOnce = $state(false);
   const MAX_TOUCHED = 4096;
 
   function touch(id: string) {
@@ -327,6 +331,7 @@ function createProcessActivityStore() {
   async function seed(sessionManagerId: string): Promise<void> {
     if (!sessionManagerId || seeding.has(sessionManagerId)) return;
     seeding.add(sessionManagerId);
+    listingsInFlight++;
     const asked = clock;
     try {
       const outcome = await tryRequest<ListActivityResult>('process:listActivity', { sessionManagerId });
@@ -342,6 +347,8 @@ function createProcessActivityStore() {
       }
     } finally {
       seeding.delete(sessionManagerId);
+      listingsInFlight--;
+      listedOnce = true;
     }
   }
 
@@ -481,6 +488,10 @@ function createProcessActivityStore() {
     placeOf(processId: string | undefined | null): TerminalPlace | undefined {
       return processId ? places.get(processId) : undefined;
     },
+    /** A listing that may name terminals' places is still to come (one in flight, or none answered yet). Reactive. */
+    placesPending(): boolean {
+      return listingsInFlight > 0 || !listedOnce;
+    },
     /** The user typed into it: whatever it was waiting for has been answered. */
     answered: forget,
     /** The GUI holds `needs-input` on this process until `release` (an open question about its host). */
@@ -530,6 +541,8 @@ function createProcessActivityStore() {
       places.clear();
       touched.clear();
       seeding.clear();
+      listingsInFlight = 0;
+      listedOnce = false;
       clock = 0;
     }
   };
