@@ -93,7 +93,10 @@ test.describe('agent detail view', () => {
         await expect(count(page)).toHaveText('1 / 3', { timeout: 30_000 });
         await expect(carousel(page)).toHaveAttribute('aria-roledescription', 'carousel');
         await expect(slide(page)).toHaveAttribute('aria-label', new RegExp(`^1 of 3: Pick a database ${token}`));
-        await expect(slide(page).getByTestId('post-question')).toBeVisible();
+        // The question is answerable in the card: a notice's options, or — beaglectl asks a plain question through
+        // the terminal's Program Question Protocol where the host has it — a round's.
+        const answerable = slide(page).locator('[data-testid="post-question"], [data-testid="post-round"]');
+        await expect(answerable).toBeVisible();
         await shoot('after-carousel-question');
 
         await carousel(page).getByTestId('agent-carousel-next').click();
@@ -125,8 +128,12 @@ test.describe('agent detail view', () => {
         await shoot('after-stretched-tall');
 
         // ---- 3. answering the question takes it out --------------------------------------------------
-        // The recommendation (Postgres) is the draft; Send answers it.
-        await slide(page).getByTestId('post-send').click();
+        // A notice starts from its recommendation (Postgres); a round is answered by choosing it.
+        const roundOption = slide(page).locator('[data-testid="post-round-option"][data-option="pg"]');
+        if (await roundOption.count()) await roundOption.click();
+        const send = slide(page).locator('[data-testid="post-round-send"], [data-testid="post-send"]');
+        await expect(send).toBeEnabled({ timeout: 10_000 });
+        await send.click();
         await expect(count(page), 'the answered question is still in the carousel').toHaveText('1 / 2', { timeout: 15_000 });
         await expect(carousel(page)).not.toContainText(`Pick a database ${token}`);
 
