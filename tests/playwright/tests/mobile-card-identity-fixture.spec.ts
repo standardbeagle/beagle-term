@@ -168,7 +168,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
       await expect(card(page, 'r-a').getByTestId('mobile-card-tell')).toHaveCount(0);
 
       // Accessible names read "project, agent, state", and no two cards share one.
-      await expect(card(page, 'p-a')).toHaveAttribute('aria-label', 'beagle-term on main, Claude Code, Needs input');
+      await expect(card(page, 'p-a')).toHaveAttribute('aria-label', 'beagle-term on main, Claude Code, Waiting for you');
       await expect(card(page, 'p-e')).toHaveAttribute('aria-label', 'scratch/notes, Shell, Idle');
       const names = await page.getByTestId('mobile-terminal-card').evaluateAll((els) => els.map((e) => e.getAttribute('aria-label')));
       expect(names.length).toBe(7);
