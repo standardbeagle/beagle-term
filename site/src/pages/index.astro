@@ -110,7 +110,12 @@ const jsonLd = [
         <p class="platforms">{hero.platforms}</p>
       </div>
       <div class="hero-mark" aria-hidden="true">
-        <img src={markUrl} width="240" height="240" alt="" loading="lazy" />
+        <picture>
+          {/* Hidden under 760px (CSS), so phones get a 1-pixel stand-in instead of downloading the mark; on
+              wider screens it is the largest thing in the first view, so it is fetched eagerly. */}
+          <source media="(max-width: 760px)" srcset="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==" />
+          <img src={markUrl} width="240" height="240" alt="" fetchpriority="high" />
+        </picture>
       </div>
     </section>
 
