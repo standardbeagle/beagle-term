@@ -1,0 +1,105 @@
+/**
+ * Usage statistics consent (docs/privacy/telemetry.md): the first-run card appears, shows the exact
+ * payload, and a "No thanks" is remembered across a reload — the card does not come back, and
+ * Settings › Privacy says the statistics are off.
+ *
+ * The E2E backend is a development build, so statistics are off and the card never shows on its own.
+ * The spec asks the backend's E2E hook (`telemetry:e2eReset`, BEAGLE_E2E_TELEMETRY_HOOK) to forget the
+ * answer and run in dry-run, which runs the whole consent flow and never touches the network.
+ */
+import type { Page } from '@playwright/test';
+import { test, expect } from '../fixtures/shared';
+import { resetAppState } from '../fixtures';
+
+test.describe.configure({ mode: 'serial' });
+
+async function rpc(page: Page, method: string, payload: Record<string, unknown> = {}): Promise<{ ok: boolean; value?: any; error?: string }> {
+  return page.evaluate(async ({ method, payload }) => {
+    const m = (await import('/src/lib/stores/rpc.ts' as string)) as {
+      tryRequest(m: string, p: Record<string, unknown>, o?: { timeoutMs?: number }): Promise<
+        { ok: true; value: unknown } | { ok: false; error: { message: string } }>;
+    };
+    const r = await m.tryRequest(method, payload, { timeoutMs: 30_000 });
+    return r.ok ? { ok: true, value: r.value } : { ok: false, error: r.error.message };
+  }, { method, payload });
+}
+
+test.beforeEach(async ({ localPage }) => {
+  await resetAppState(localPage);
+});
+
+// Whatever happened, leave the instance answered: a card left asking would sit in the corner of every later spec.
+test.afterAll(async ({ localPage }) => {
+  await rpc(localPage, 'telemetry:decide', { allow: false });
+});
+
+test('the first-run card appears once, previews the exact payload, and No thanks is remembered', async ({ localPage: page }, testInfo) => {
+  const reset = await rpc(page, 'telemetry:e2eReset');
+  test.skip(!reset.ok, `this backend has no telemetry E2E hook: ${reset.error}`);
+  expect(reset.value.mode).toBe('ask');
+  expect(reset.value.dryRun).toBe(true);
+
+  const card = page.getByTestId('telemetry-consent');
+  await expect(card).toBeVisible({ timeout: 10_000 });
+  await expect(card.getByRole('heading', { name: 'Help improve BeagleTerm?' })).toBeVisible();
+  await expect(card.getByTestId('telemetry-never-list')).toContainText('File names');
+  await page.screenshot({ path: testInfo.outputPath('telemetry-card.png') });
+
+  // The preview is the real payload: it parses, and it is the schema's shape with nothing else in it.
+  await card.getByTestId('telemetry-preview-toggle').click();
+  const pre = card.getByTestId('telemetry-preview');
+  await expect(pre).toBeVisible();
+  const payload = JSON.parse((await pre.textContent()) ?? '');
+  expect(payload.schema).toBe(1);
+  expect(payload.installId).toMatch(/^[0-9a-f]{32}$/);
+  expect(payload.day).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+  expect(Object.keys(payload.app).sort()).toEqual(['arch', 'channel', 'install', 'os', 'osVersion', 'version']);
+  for (const key of Object.keys(payload)) expect(['schema', 'installId', 'day', 'app', 'features', 'perf', 'errors']).toContain(key);
+  // However short the window, the answers stay on screen: the text scrolls, the buttons do not.
+  await expect(card.getByTestId('telemetry-allow')).toBeInViewport();
+  await expect(card.getByTestId('telemetry-decline')).toBeInViewport();
+  await page.screenshot({ path: testInfo.outputPath('telemetry-card-preview.png') });
+
+  await card.getByTestId('telemetry-decline').click();
+  await expect(card).toHaveCount(0);
+
+  // Remembered: a reload asks the backend again, and it says off.
+  await page.reload();
+  await expect(page.locator('textarea').first()).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
+  const status = await rpc(page, 'telemetry:status');
+  expect(status.ok).toBe(true);
+  expect(status.value.mode).toBe('off');
+  expect(status.value.installId).toBeNull();          // no id is ever made for a no
+  await page.waitForTimeout(1_000);
+  await expect(page.getByTestId('telemetry-consent')).toHaveCount(0);
+
+  // Settings › Privacy shows it off, and the switch can change it.
+  await page.locator('.settings-btn').click();
+  await page.getByRole('navigation', { name: 'Settings categories' }).getByRole('button', { name: /Privacy/ }).click();
+  const row = page.getByRole('switch', { name: 'Send usage statistics' });
+  await expect(row).toHaveAttribute('aria-checked', 'false');
+  await page.screenshot({ path: testInfo.outputPath('telemetry-settings.png') });
+  await page.getByRole('button', { name: 'Close settings' }).click();
+});
+
+test('Send feedback opens from Settings, shows the message it would send, and Cancel sends nothing', async ({ localPage: page }, testInfo) => {
+  await page.locator('.settings-btn').click();
+  await page.getByRole('navigation', { name: 'Settings categories' }).getByRole('button', { name: /General/ }).click();
+  await page.getByTestId('settings-send-feedback').click();
+  const dialog = page.getByTestId('feedback-dialog');
+  await expect(dialog).toBeVisible({ timeout: 10_000 });
+
+  await dialog.getByTestId('feedback-text').fill('The tab bar could show the host name.');
+  await dialog.getByTestId('feedback-diagnostics').check();
+  // The preview is the reviewed message: the user's words and the diagnostics, nothing else.
+  await expect.poll(async () => (await dialog.getByTestId('feedback-preview').textContent()) ?? '', { timeout: 10_000 })
+    .toContain('The tab bar could show the host name.');
+  const message = JSON.parse((await dialog.getByTestId('feedback-preview').textContent()) ?? '');
+  expect(Object.keys(message.diagnostics.app).sort()).toEqual(['arch', 'channel', 'install', 'os', 'osVersion', 'version']);
+  expect(message.installId).toBeUndefined();
+  await expect(dialog.getByTestId('feedback-send')).toBeInViewport();
+  await page.screenshot({ path: testInfo.outputPath('feedback-dialog.png') });
+
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(dialog).toHaveCount(0);
+});

@@ -69,6 +69,7 @@ func init() {
 		{name: "status", run: cmdStatus},
 		{name: "widget", run: cmdWidget},
 		{name: "report", run: func([]string) { cmdReport() }},
+		{name: "feedback", run: cmdFeedback},
 		{name: "send", run: cmdSend},
 		// The GUI control socket never had exec.wait. Waiting is an operation on the daemon now.
 		{name: "wait", hidden: true, run: func([]string) {
@@ -161,6 +162,8 @@ Usage:
   beaglectl widget publish <name> --json <doc|-> | --file <path>   Publish a live table, list or chart into the
                                 window (replaced in place on each publish); widget remove <name>, widget list
   beaglectl report                  Open the problem-report form in the running window
+  beaglectl feedback [text...]      Open the Send feedback form in the running window, filled in with the text;
+                                    you review it and pick where it goes. With no window, prints a GitHub issue link
   beaglectl send <type> <json>      Send an arbitrary message
   beaglectl op start [--host <uri>] [--cwd <dir>] [--report-to <id|self>] [--end-with-parent] [--once] [--tag <t>]... [--wait [--timeout <s>]] -- <cmd> [args]   Run a command in the session server;
                                 it keeps running after this process exits ("--wait" mirrors its exit code;

@@ -8,6 +8,9 @@ import {
   hasPlaceFacts,
   postIsDone,
   postNeedsYou,
+  postIsNotice,
+  projectMessageRows,
+  unreadNotices,
   terminalName,
   ago,
   DONE_LIMIT,
@@ -273,5 +276,36 @@ describe('clearing rows', () => {
     const pushed = parseActivity({ processId: 'p-1', state: 'working', project: { key: 'k', name: 'web' } }, NOW, listed!);
     expect(pushed?.project).toEqual({ key: 'k', name: 'web', branch: 'main' });
     expect(hasPlaceFacts(pushed!)).toBe(true);
+  });
+});
+
+describe('a project’s messages (the project sheet)', () => {
+  const status = (id: string, over: Record<string, unknown> = {}) => post({ id, title: `Status ${id}`, ...over });
+
+  it('lists the project’s notices read and unread, as the desktop’s project queue does', () => {
+    const unread = status('s1', { updatedAt: iso(10_000) });
+    const read = status('s2', { readAt: iso(5_000), updatedAt: iso(20_000) });
+    const act = post({ id: 'a1', kind: 'action', title: 'Sign in' });
+    const actRead = post({ id: 'a2', kind: 'action', readAt: iso(1_000) });
+    const elsewhere = status('s3', { projectKey: 'repo:other' });
+    const dismissed = status('s4', { dismissedAt: iso(1_000) });
+    const all = [unread, read, act, actRead, elsewhere, dismissed];
+    expect(all.map(postIsNotice)).toEqual([true, true, false, true, true, false]);
+
+    const inbox = buildMobileInbox({ posts: all, activity: [], hosts: [], now: NOW });
+    const rows = projectMessageRows(inbox, all, 'repo:demo', 'local');
+    // Needs first (the unread call to act), then the notices newest first.
+    expect(rows.map((r) => `${r.section}:${r.key}`)).toEqual(['needs:post:a1', 'notice:post:s1', 'notice:post:s2', 'notice:post:a2']);
+    // Only the unread notices are what looking at it reads: never a call to act (its "Got it" is the user's).
+    expect(unreadNotices(rows).map((p) => p.id)).toEqual(['s1']);
+  });
+
+  it('a notice read anywhere is read here: its row follows readAt, nothing else', () => {
+    const before = [status('s1')];
+    const after = [status('s1', { readAt: iso(0) })];
+    const rowsOf = (posts: Post[]) => projectMessageRows(buildMobileInbox({ posts, activity: [], hosts: [], now: NOW }), posts, 'repo:demo', 'local');
+    expect(unreadNotices(rowsOf(before))).toHaveLength(1);
+    expect(rowsOf(after).map((r) => r.section)).toEqual(['notice']);
+    expect(unreadNotices(rowsOf(after))).toHaveLength(0);
   });
 });

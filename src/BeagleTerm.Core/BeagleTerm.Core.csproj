@@ -32,5 +32,8 @@
 
   <ItemGroup>
     <EmbeddedResource Include="PowerShell\Scripts\*.ps1" />
+    <!-- The one definition of what usage statistics and feedback may contain; the collector
+         (services/telemetry-collector) validates against the same file. -->
+    <EmbeddedResource Include="..\..\docs\privacy\telemetry-schema.v1.json" LogicalName="BeagleTerm.Telemetry.telemetry-schema.v1.json" />
   </ItemGroup>
 </Project>

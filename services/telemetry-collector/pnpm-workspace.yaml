@@ -1,0 +1,5 @@
+# Standalone package (not part of the frontend's workspace). Packages allowed to run install scripts:
+allowBuilds:
+  esbuild: true
+  workerd: true
+  sharp: false

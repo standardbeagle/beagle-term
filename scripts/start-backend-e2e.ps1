@@ -31,6 +31,11 @@ if ($FrontendPort -gt 0) {
 # run-e2e.ps1 restarts this backend before every batch, so every batch starts clean.
 $env:BEAGLE_E2E_RESET_UI_PREFS = '1'
 
+# Lets telemetry-consent.spec.ts reset the usage-statistics answer and run the consent flow in dry-run, which never
+# touches the network (TelemetryService.ResetForE2e; refused on the default instance). Without the spec asking,
+# nothing changes: an E2E instance is a development build, so statistics stay off and the card never shows.
+$env:BEAGLE_E2E_TELEMETRY_HOOK = '1'
+
 # A spec can stand in a fake wsl.exe (one that hangs, or fails with WSL's own error text) by writing its path into
 # this control file; the backend re-reads it on every wsl.exe call (WslCli.Executable). Absent — the normal case —
 # every call is the real wsl.exe, so no other spec and nothing on the box is affected. wsl-hung-independence.spec.ts

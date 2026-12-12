@@ -97,6 +97,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _capabilities.Capabilities, _capabilities.FileTree, _capabilities.Git,
         _capabilities.Db, _capabilities.ProcessInfo, _capabilities.Paste, _capabilities.CodeIntel, _capabilities.Http,
         _projectSummaryHandler, _agentCommandsHandler,
+        _telemetryHandler,
     ];
 
     /// <summary>
@@ -222,6 +223,9 @@ public sealed partial class SessionServer : IAsyncDisposable
     private readonly SessionStore _desktopStore;
     private readonly MessageRpcHandler _messageHandler;
     private readonly Provenance.ProvenanceRpcHandler _provenanceHandler;
+
+    /// <summary>Usage counts kept in memory for the window's backend to collect (<c>telemetry.drain</c>).</summary>
+    private readonly TelemetryRpcHandler _telemetryHandler = new();
     private readonly Surfaces.SurfaceRpcHandler _surfaceHandler;
     private IDisposable? _autoContinueRegistration;
     private readonly Projects.ProjectRpcHandler _projectHandler;
@@ -2114,6 +2118,8 @@ public sealed partial class SessionServer : IAsyncDisposable
                     }
                     break;
             }
+            // A remote window (the phone client) is counted once per connection, after it declared itself.
+            _telemetryHandler.NoteClient(client);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -2127,6 +2133,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             // tear down every session attached to this client (tmux-style detach on crash).
             ServerLog.Log($"!! dispatch error method={request.Method} id={request.Id} " +
                 $"client={client.Id[..8]}: {ex.GetType().Name}: {ex.Message}");
+            _telemetryHandler.NoteError(ex);
             if (!request.IsNotification)
             {
                 // Opaque public message only — raw detail (paths, IO internals) stays in ServerLog.
@@ -2661,6 +2668,11 @@ internal sealed class ServerClient : IAsyncDisposable
         var remote = request.GetParam("remote") is { ValueKind: System.Text.Json.JsonValueKind.True };
         return TryDeclareWindow(remote ? WindowOrigin.Remote : WindowOrigin.Local);
     }
+
+    private int _telemetryCounted;
+
+    /// <summary>True the first time only: a connection is counted once for usage statistics (<see cref="TelemetryRpcHandler.NoteClient"/>).</summary>
+    internal bool MarkTelemetryCounted() => Interlocked.Exchange(ref _telemetryCounted, 1) == 0;
 
     /// <summary>This connection presented a terminal's token: it is that terminal's, sticky.</summary>
     internal void MarkProcessCaller() => Interlocked.Exchange(ref _processCaller, 1);

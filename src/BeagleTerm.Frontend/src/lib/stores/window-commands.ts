@@ -8,6 +8,7 @@ import type { Desktop } from '$lib/types/desktop';
 export type WindowCommand =
   | { cmd: 'rename'; process: string; name: string }
   | { cmd: 'report' }
+  | { cmd: 'feedback'; text?: string }
   | { cmd: 'split'; process?: string; desktop?: string; off?: boolean };
 
 export interface WindowCommandDeps {
@@ -17,6 +18,8 @@ export interface WindowCommandDeps {
   splitWith: (desktopId: string, processId: string) => void;
   closeSplit: (desktopId: string) => void;
   openReport: () => void;
+  /** Opens Send feedback with the CLI's text filled in (`beaglectl feedback <text>`). Optional for callers with no window. */
+  openFeedback?: (text: string) => void;
 }
 
 /** A process is addressed by the daemon's id (what `term list` prints) or the desktop's own id. */
@@ -38,6 +41,11 @@ export function locateProcess(
 export function applyWindowCommand(c: WindowCommand, deps: WindowCommandDeps): string | undefined {
   if (c.cmd === 'report') {
     deps.openReport();
+    return undefined;
+  }
+  if (c.cmd === 'feedback') {
+    if (!deps.openFeedback) return 'feedback needs a window';
+    deps.openFeedback(typeof c.text === 'string' ? c.text.slice(0, 4000) : '');
     return undefined;
   }
   if (c.cmd === 'rename') {

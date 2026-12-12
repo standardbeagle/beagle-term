@@ -85,7 +85,7 @@ jobs:
       # startup. RUNNER_TEMP (C:\sb-runner\_work\_temp) is short and emptied after every job.
       - name: Short TEMP for Unix socket paths
         if: runner.os == 'Windows'
-        shell: pwsh
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
         run: |
           "TEMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
           "TMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
@@ -99,7 +99,7 @@ jobs:
       # daemon's discovery file scan (fixtures e2eSessionDaemons). BEAGLE_PATHS_FILE names a file
       # that does not exist, so no paths.conf on the machine can steer the run.
       - name: Fresh app roots for this job
-        shell: pwsh
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
         run: |
           $root = Join-Path $env:RUNNER_TEMP 'beagle-app'
           $dirs = [ordered]@{
@@ -164,12 +164,12 @@ jobs:
           pnpm --dir tests/playwright exec playwright install chromium
 
       - name: Set PowerShell SDK home
-        shell: pwsh
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
         run: |
           "PSHOME=$((Split-Path (Get-Command pwsh).Source))" >> $env:GITHUB_ENV
 
       - name: Run smoke specs (local commands only)
-        shell: pwsh
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
         timeout-minutes: 20
         env:
           CI: "true"
@@ -204,6 +204,10 @@ jobs:
     if: ${{ github.event_name == 'workflow_dispatch' && !cancelled() && (needs.smoke.result == 'success' || inputs.specs) }}
     needs: smoke
     runs-on: [self-hosted, Windows, X64]  # basebox Windows (win-basebox)
+    # A step with no shell: runs pwsh, and GitHub's own pwsh template loads the runner account's profile.
+    defaults:
+      run:
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
     timeout-minutes: 120
 
     steps:
@@ -215,7 +219,7 @@ jobs:
       # startup. RUNNER_TEMP (C:\sb-runner\_work\_temp) is short and emptied after every job.
       - name: Short TEMP for Unix socket paths
         if: runner.os == 'Windows'
-        shell: pwsh
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
         run: |
           "TEMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
           "TMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
@@ -256,7 +260,7 @@ jobs:
           pnpm --dir tests/playwright exec playwright install chromium
 
       - name: Set PowerShell SDK home
-        shell: pwsh
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
         run: |
           "PSHOME=$((Split-Path (Get-Command pwsh).Source))" >> $env:GITHUB_ENV
 
@@ -276,7 +280,7 @@ jobs:
       # daemon's discovery file scan (fixtures e2eSessionDaemons). BEAGLE_PATHS_FILE names a file
       # that does not exist, so no paths.conf on the machine can steer the run.
       - name: Fresh app roots for this job
-        shell: pwsh
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
         run: |
           $root = Join-Path $env:RUNNER_TEMP 'beagle-app'
           $dirs = [ordered]@{
@@ -305,7 +309,7 @@ jobs:
       # BEAGLE_PLAYWRIGHT_BUILD_ROOT is pinned so the remote-deploy payloads built by global
       # setup in the first batch are reused (BEAGLE_SKIP_SESSION_SERVER_BUILD) by the rest.
       - name: Run Playwright E2E tests (batched)
-        shell: pwsh
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
         env:
           CI: "true"
           BEAGLE_E2E_BATCH: "8"

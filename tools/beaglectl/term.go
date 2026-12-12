@@ -363,6 +363,12 @@ func windowCommandPayload(sub string, args []string) (map[string]any, error) {
 		return map[string]any{"cmd": "rename", "process": args[0], "name": strings.Join(args[1:], " ")}, nil
 	case "report":
 		return map[string]any{"cmd": "report"}, nil
+	case "feedback":
+		p := map[string]any{"cmd": "feedback"}
+		if text := strings.TrimSpace(strings.Join(args, " ")); text != "" {
+			p["text"] = truncateRunes(text, feedbackMaxChars)
+		}
+		return p, nil
 	case "split":
 		p := map[string]any{"cmd": "split"}
 		if off {

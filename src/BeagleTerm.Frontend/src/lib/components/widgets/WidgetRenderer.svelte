@@ -5,6 +5,7 @@
   import ErrorBoundary from '$lib/components/ErrorBoundary.svelte';
   import PluginWidgetWrapper from './PluginWidgetWrapper.svelte';
   import { pluginRegistry } from '$lib/stores/plugins.svelte';
+  import { telemetryStore, widgetKey } from '$lib/stores/telemetry.svelte';
 
   /** A widget that only renders the payload it was handed. */
   type PlainWidget = Component<{ data: Record<string, unknown> }>;
@@ -76,6 +77,9 @@
   const unbound = $derived(!client && panelKinds.has(widget.kind));
 
   const pluginWidget = $derived(pluginRegistry.getWidget(widget.kind));
+
+  // Usage statistics: which KIND rendered (from the schema's list; a plugin's own name is never sent).
+  $effect(() => { telemetryStore.note(widgetKey(widget.kind, !!pluginWidget)); });
   const pluginAPI = $derived(
     pluginWidget ? pluginRegistry.getPluginAPI(pluginWidget.pluginName) : null
   );

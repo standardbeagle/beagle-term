@@ -6,13 +6,15 @@
    *
    * It asks each of the project's hosts for that project in detail (`project:summary {hostKey, key}`, which
    * adds turns and commits) every few seconds while open, and shows the listing's answer until the first
-   * detail lands. It decides nothing: every figure is the daemons'.
+   * detail lands. It decides nothing: every figure is the daemons'. Its unread notices are the daemons' post record
+   * as this window follows it (`countsWithSharedRead`), never the detail's snapshot of it.
    */
   import { onMount } from 'svelte';
   import { projectSummaryStore, PROJECT_DETAIL_POLL_MS } from '$lib/stores/project-summary.svelte';
   import type { ProjectView } from '$lib/types/project-summary';
   import { hostLabelOf } from '$lib/utils/host-name';
-  import { agoText, countBadges, projectActivityState } from '$lib/utils/project-summary';
+  import { agoText, countBadges, countsWithSharedRead, projectActivityState } from '$lib/utils/project-summary';
+  import { notices } from '$lib/stores/posts.svelte';
   import { ACTIVITY_STATE_LABEL } from '$lib/utils/activity-state';
   import StateRing from '../StateRing.svelte';
   import ProjectTimingSection from './ProjectTimingSection.svelte';
@@ -104,7 +106,7 @@
       <h2 id="project-panel-title">{project?.name ?? 'Project'}</h2>
       {#if project}
         <span class="summary" data-testid="project-panel-summary">
-          {ACTIVITY_STATE_LABEL[ring]} · {countBadges(project.counts).map((b) => b.label).join(' · ')}{hosts ? ` · on ${hosts}` : ''}
+          {ACTIVITY_STATE_LABEL[ring]} · {countBadges(countsWithSharedRead(project, notices)).map((b) => b.label).join(' · ')}{hosts ? ` · on ${hosts}` : ''}
         </span>
       {/if}
       {#if detailAt !== null}<span class="as-of">updated {agoText(detailAt, now)}</span>{/if}

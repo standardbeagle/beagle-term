@@ -24,10 +24,20 @@ import type { Surface } from '$lib/stores/surfaces.svelte';
 import type { InboxEntry } from './inbox-items';
 import type { RailNode } from './rail-nodes';
 
+interface QuestionBase {
+  key: string;
+  since: number;
+  title: string;
+  asker: string | null;
+  where: string | null;
+  /** The project it belongs to (a post's window key), when known: the next question prefers the same one. */
+  group: string | null;
+}
+
 export type QuestionItem =
-  | { kind: 'post'; key: string; since: number; title: string; asker: string | null; where: string | null; post: Post }
-  | { kind: 'surface'; key: string; since: number; title: string; asker: string | null; where: string | null; surface: Surface }
-  | { kind: 'request' | 'thread'; key: string; since: number; title: string; asker: string | null; where: string | null; entry: InboxEntry };
+  | (QuestionBase & { kind: 'post'; post: Post })
+  | (QuestionBase & { kind: 'surface'; surface: Surface })
+  | (QuestionBase & { kind: 'request' | 'thread'; entry: InboxEntry });
 
 export interface QuestionSources {
   /** Posts the daemon will take an answer to now. */
@@ -82,6 +92,7 @@ export function questionsFrom(src: QuestionSources): QuestionItem[] {
       title: postTitle(p),
       asker: p.from.name ?? p.from.agent ?? null,
       where: p.projectName || null,
+      group: p.windowKey || null,
       post: p
     });
   }
@@ -97,6 +108,7 @@ export function questionsFrom(src: QuestionSources): QuestionItem[] {
       title: s.title ?? 'Question',
       asker: s.emitter?.name ?? null,
       where: null,
+      group: null,
       surface: s
     });
   }
@@ -111,6 +123,7 @@ export function questionsFrom(src: QuestionSources): QuestionItem[] {
       title: e.title,
       asker: null,
       where: e.where.join(' · ') || null,
+      group: null,
       entry: e
     });
   }
