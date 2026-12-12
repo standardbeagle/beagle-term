@@ -7,9 +7,10 @@ name: Release
 # repo cannot be read by clients, and the updater needs no credentials.
 #
 #   windows   Velopack Setup.exe, Portable zip, signed feed (scripts/release-windows.ps1)
-#   linux     BeagleTerm-linux-x64.tar.gz                    (scripts/release-unix.sh)
-#   macos     BeagleTerm-osx-arm64.tar.gz, BeagleTerm-osx-x64.tar.gz (a preview: unsigned, not notarized)
-#   beaglectl beaglectl-{linux,darwin}-{amd64,arm64}, beaglectl-windows-amd64.exe, install-beaglectl.sh
+#   linux     BeagleTerm-linux-x64.tar.gz, self-contained    (scripts/release-unix.sh)
+#   macos     BeagleTerm-osx-arm64.tar.gz, BeagleTerm-osx-x64.tar.gz, self-contained (a preview: unsigned)
+#   beaglectl beaglectl-{linux,darwin}-{amd64,arm64}, beaglectl-windows-amd64.exe, install-beaglectl.sh,
+#             and the app's one-line installers install.sh (Linux, macOS) and install.ps1 (Windows)
 #
 # The build jobs hold no secrets. Only the `windows` job does, and it is the one that publishes: it
 # waits for every other build, so a release is all of these assets or none of them.
@@ -313,6 +314,19 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
+      # winget-pkgs PR, stable tags only, when WINGET_TOKEN (a classic PAT with public_repo, for a fork of
+      # microsoft/winget-pkgs under the token's account) is set. Without it: a notice, and the manifests stay
+      # an artifact to submit by hand (docs/release/package-managers.md). Runs after the release is published
+      # (below), because winget validation downloads the installer from its release URL.
+      - name: SHA256SUMS for the package managers
+        if: needs.version.outputs.prerelease != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-sums
+          path: releases/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 90
+
       # The self-hosted Windows runner has no GitHub CLI, so the publish below failed on the first
       # tagged release with "The term 'gh' is not recognized". Fetch a pinned release and check
       # its SHA-256 before putting it on PATH; bump both together.
@@ -355,6 +369,22 @@ jobs:
           [System.IO.File]::WriteAllText($notes, $text.Replace('{{VERSION}}', '${{ needs.version.outputs.version }}'))
           gh release create '${{ github.ref_name }}' @files --repo $env:RELEASES_REPO --title 'BeagleTerm ${{ needs.version.outputs.version }}' --notes-file $notes --generate-notes $pre
 
+      - name: Submit to winget
+        if: needs.version.outputs.prerelease != 'true'
+        shell: pwsh
+        env:
+          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+        run: |
+          if (-not $env:WINGET_TOKEN) {
+            "::notice title=winget::WINGET_TOKEN is not set: not submitted. The manifests are this run's winget-manifests artifact; see docs/release/package-managers.md."
+            exit 0
+          }
+          $exe = Join-Path $env:RUNNER_TEMP 'wingetcreate.exe'
+          Invoke-WebRequest https://aka.ms/wingetcreate/latest -OutFile $exe
+          $dir = 'winget/manifests/s/StandardBeagle/BeagleTerm/${{ needs.version.outputs.version }}'
+          & $exe submit --token $env:WINGET_TOKEN --prtitle 'New version: StandardBeagle.BeagleTerm version ${{ needs.version.outputs.version }}' $dir
+          if ($LASTEXITCODE -ne 0) { throw "wingetcreate submit exited $LASTEXITCODE" }
+
   # The published release, installed the way the guide says on clean machines.
   # Hosted runners: skipped while the repository is private; sweep that release by hand.
   smoke-published:
@@ -367,3 +397,37 @@ jobs:
     with:
       tag: ${{ github.ref_name }}
       version: ${{ needs.version.outputs.version }}
+
+  # Homebrew tap and Scoop bucket, stable tags only, after the release is public (both point at its URLs).
+  # Each step skips with a notice when its token is missing; docs/release/package-managers.md has the setup.
+  package-managers:
+    needs: [version, windows]
+    if: ${{ !cancelled() && needs.windows.result == 'success' && needs.version.outputs.publish == 'true' && needs.version.outputs.prerelease != 'true' }}
+    environment: release
+    runs-on: [self-hosted, Linux, X64, buildhost3]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-sums
+          path: sums
+      - name: Manifests
+        run: scripts/package-manifests.sh '${{ needs.version.outputs.version }}' sums/SHA256SUMS packaging
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-manifests-${{ needs.version.outputs.version }}
+          path: packaging/
+          retention-days: 90
+      - name: Push to standardbeagle/homebrew-tap
+        env:
+          TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          scripts/push-package-manifest.sh standardbeagle/homebrew-tap packaging/homebrew/Formula/beagleterm.rb Formula/beagleterm.rb "beagleterm $VERSION" HOMEBREW_TAP_TOKEN
+      - name: Push to standardbeagle/scoop-bucket
+        env:
+          TOKEN: ${{ secrets.SCOOP_BUCKET_TOKEN }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          scripts/push-package-manifest.sh standardbeagle/scoop-bucket packaging/scoop/beagleterm.json bucket/beagleterm.json "beagleterm: Update to version $VERSION" SCOOP_BUCKET_TOKEN
