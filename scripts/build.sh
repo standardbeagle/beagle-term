@@ -86,6 +86,14 @@ payload_hash() {
     local dir="$1"
     local server_dll="$REPO_ROOT/src/BeagleTerm.SessionServer/bin/$CONFIGURATION/net10.0/BeagleTerm.SessionServer.dll"
     if [ ! -f "$server_dll" ]; then
+        # The app publish no longer builds it as a side effect (-p:SkipSessionServer=true, below),
+        # so build the hashing tool itself: RID-less, into its own bin/<cfg>/net10.0/, which no
+        # payload or app publish copies from.
+        dotnet build "$REPO_ROOT/src/BeagleTerm.SessionServer/BeagleTerm.SessionServer.csproj" \
+            -c "$CONFIGURATION" -p:SkipFrontend=true --nologo -v:q \
+            ${VERSION_ARGS[@]+"${VERSION_ARGS[@]}"} >&2 || exit 1
+    fi
+    if [ ! -f "$server_dll" ]; then
         echo "ERROR: $server_dll not built — cannot compute the deploy hash, and shipping a wrong one silently defeats redeploy-on-change." >&2
         exit 1
     fi
@@ -137,11 +145,19 @@ for rid in "${RIDS[@]}"; do
     # build's files survive and get shipped. That is how six-month-old session servers
     # ended up inside a fresh package.
     rm -rf "$outdir"
+    # SkipSessionServer: this script publishes every session-server payload itself (below). Without
+    # it the app project's PublishSessionServer target runs a nested, UNVERSIONED `dotnet publish
+    # -r linux-x64` of the session server, which rebuilds Core/Services/Capabilities into the very
+    # bin/<cfg>/net10.0/linux-x64/ this linux-x64 publish copies from: the package shipped a 1.0.0.0
+    # BeagleTerm.Core.dll under a deps.json naming 1.2.0.0, and its session server could not start
+    # (v1.2.0-beta.1, caught by verify-package). Other RIDs build into other directories and never
+    # showed it; a version-less dry run (0.0.0) cannot show it either.
     dotnet publish "$PROJECT" \
         -c "$CONFIGURATION" \
         -r "$rid" \
         -o "$outdir" \
         -p:SkipFrontend=true \
+        -p:SkipSessionServer=true \
         --no-restore ${VERSION_ARGS[@]+"${VERSION_ARGS[@]}"}
 
     # LOCAL session server, alongside the app binary.
