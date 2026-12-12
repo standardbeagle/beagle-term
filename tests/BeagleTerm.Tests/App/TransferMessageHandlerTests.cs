@@ -715,6 +715,167 @@ public class TransferMessageHandlerTests
         Assert.Contains("traversal", error.Payload.GetProperty("error").GetString());
     }
 
+    // ---- transfer:downloadTree ----
+
+    private List<string> UseDownloadsDir(string downloads, ISessionContext? context = null)
+    {
+        var opened = new List<string>();
+        var ctx = context ?? new LocalFileContext();
+        var handler = new TransferMessageHandler(_sender, _ => ctx, downloads) { OpenFolder = opened.Add };
+        handler.Register((type, h) => _routes[type] = h);
+        return opened;
+    }
+
+    private static string MakeRemoteTree(string root)
+    {
+        var src = Path.Combine(root, "host", "proj");
+        Directory.CreateDirectory(Path.Combine(src, "nested", "deeper"));
+        Directory.CreateDirectory(Path.Combine(src, "empty"));
+        File.WriteAllText(Path.Combine(src, "a.txt"), "A");
+        File.WriteAllText(Path.Combine(src, "nested", "deeper", "b c.txt"), "BB");
+        return src;
+    }
+
+    [Fact]
+    public async Task DownloadTree_LandsInDownloads_UnderItsName_ThenUnderTheNextFreeOne()
+    {
+        var root = Path.Combine(TestTemp.Root, $"beagle-dltree-{Guid.NewGuid():N}");
+        var downloads = Path.Combine(root, "Downloads");
+        var src = MakeRemoteTree(root);
+        var opened = UseDownloadsDir(downloads);
+        try
+        {
+            await Dispatch("transfer:downloadTree", new { path = src + "/", sessionManagerId = "sm-1", correlationId = "dl-1" });
+            var msgs = GetMessages();
+            var error = msgs.FirstOrDefault(m => m.Type == "transfer:error");
+            Assert.True(error.Type is null, $"unexpected transfer:error: {error.Payload}");
+
+            var started = msgs.First(m => m.Type == "transfer:started");
+            Assert.Equal("dl-1", started.Payload.GetProperty("correlationId").GetString());
+            foreach (var key in new[] { "direction", "operation" })
+                Assert.Equal("download", started.Payload.GetProperty(key).GetString());
+            foreach (var key in new[] { "fileName", "filename" })
+                Assert.Equal("proj", started.Payload.GetProperty(key).GetString());
+            Assert.Equal("transfer:downloadTree", started.Payload.GetProperty("retry").GetProperty("type").GetString());
+
+            var complete = msgs.First(m => m.Type == "transfer:complete");
+            var landed = Path.Combine(downloads, "proj");
+            Assert.Equal(landed, complete.Payload.GetProperty("localPath").GetString());
+            Assert.Equal(2, complete.Payload.GetProperty("filesTransferred").GetInt32());
+            Assert.True(complete.Payload.GetProperty("folder").GetBoolean());
+            Assert.Equal("copy", complete.Payload.GetProperty("method").GetString());
+            Assert.Equal("A", File.ReadAllText(Path.Combine(landed, "a.txt")));
+            Assert.Equal("BB", File.ReadAllText(Path.Combine(landed, "nested", "deeper", "b c.txt")));
+            Assert.True(Directory.Exists(Path.Combine(landed, "empty")));
+
+            // Again: never merged into the first, never overwriting it.
+            File.WriteAllText(Path.Combine(landed, "a.txt"), "edited");
+            await Dispatch("transfer:downloadTree", new { path = src });
+            Assert.Equal(Path.Combine(downloads, "proj (2)"),
+                GetMessages().Last(m => m.Type == "transfer:complete").Payload.GetProperty("localPath").GetString());
+            Assert.Equal("edited", File.ReadAllText(Path.Combine(landed, "a.txt")));
+            Assert.Equal(new[] { "proj", "proj (2)" }, Directory.GetDirectories(downloads).Select(p => Path.GetFileName(p)!).Order());
+
+            // Open folder: by transfer id, only for a folder this handler made.
+            var id = complete.Payload.GetProperty("transferId").GetString();
+            await Dispatch("transfer:openFolder", new { transferId = id, correlationId = "open-1" });
+            Assert.Equal(new[] { landed }, opened);
+            await Dispatch("transfer:openFolder", new { transferId = "made-up", correlationId = "open-2" });
+            Assert.Single(opened);
+            Assert.Contains(GetMessages(), m => m.Type.StartsWith("transfer:openFolder") &&
+                m.Payload.TryGetProperty("error", out _));
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task DownloadTree_CancelledFromItsStartedMessage_LeavesNothingBehind()
+    {
+        var root = Path.Combine(TestTemp.Root, $"beagle-dltree-cancel-{Guid.NewGuid():N}");
+        var downloads = Path.Combine(root, "Downloads");
+        var src = MakeRemoteTree(root);
+        UseDownloadsDir(downloads);
+        try
+        {
+            _transport.OnSend = raw =>
+            {
+                using var doc = JsonDocument.Parse(raw);
+                if (doc.RootElement.GetProperty("type").GetString() != "transfer:started") return;
+                var id = doc.RootElement.GetProperty("payload").GetProperty("transferId").GetString();
+                _routes["transfer:cancel"](JsonDocument.Parse(
+                    JsonSerializer.Serialize(new { transferId = id })).RootElement.Clone());
+            };
+
+            await Dispatch("transfer:downloadTree", new { path = src }).WaitAsync(TestTimeouts.Hang);
+
+            var error = Assert.Single(GetMessages(), m => m.Type == "transfer:error");
+            Assert.Equal("Transfer cancelled", error.Payload.GetProperty("error").GetString());
+            Assert.Equal("download", error.Payload.GetProperty("direction").GetString());
+            Assert.DoesNotContain(GetMessages(), m => m.Type == "transfer:complete");
+            Assert.Empty(Directory.GetFileSystemEntries(downloads));
+        }
+        finally
+        {
+            _transport.OnSend = null;
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>A transport that fails mid-tree: the half-written staging folder goes, the message is the fixed one.</summary>
+    [Fact]
+    public async Task DownloadTree_FailureMidTree_RemovesTheStaging_AndSaysWhyWithoutInternals()
+    {
+        var root = Path.Combine(TestTemp.Root, $"beagle-dltree-fail-{Guid.NewGuid():N}");
+        var downloads = Path.Combine(root, "Downloads");
+        UseDownloadsDir(downloads, new LocalFileContext
+        {
+            DownloadOverride = target =>
+            {
+                Directory.CreateDirectory(Path.Combine(target.StagingDir, "half"));
+                File.WriteAllText(Path.Combine(target.StagingDir, "half", "written.txt"), "partial");
+                throw new BeagleTerm.Pty.Transport.TreeDownloadException(BeagleTerm.Pty.Transport.TreeDownloadFailure.UnsafeEntry);
+            }
+        });
+        try
+        {
+            await Dispatch("transfer:downloadTree", new { path = "/srv/secret-host-path/proj" });
+
+            var error = Assert.Single(GetMessages(), m => m.Type == "transfer:error");
+            var text = error.Payload.GetProperty("error").GetString()!;
+            Assert.Equal(new BeagleTerm.Pty.Transport.TreeDownloadException(
+                BeagleTerm.Pty.Transport.TreeDownloadFailure.UnsafeEntry).Message, text);
+            Assert.DoesNotContain("secret-host-path", text);
+            Assert.Empty(Directory.GetFileSystemEntries(downloads));
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData("relative/dir", "absolute")]
+    [InlineData("/srv/../etc", "traversal")]
+    [InlineData("/", "root")]
+    public async Task DownloadTree_RefusesBadPathsBeforeStarting(string path, string expected)
+    {
+        await Dispatch("transfer:downloadTree", new { path });
+        var error = Assert.Single(GetMessages(), m => m.Type == "transfer:error");
+        Assert.Contains(expected, error.Payload.GetProperty("error").GetString());
+        Assert.DoesNotContain(GetMessages(), m => m.Type == "transfer:started");
+    }
+
+    [Theory]
+    [InlineData("/srv/proj/", "/srv/proj")]
+    [InlineData("/", "/")]
+    [InlineData(@"C:\", @"C:\")]
+    [InlineData(@"C:\Users\me\", @"C:\Users\me")]
+    public void TrimRemoteSeparators_KeepsABareRoot(string path, string expected)
+        => Assert.Equal(expected, TransferMessageHandler.TrimRemoteSeparators(path));
+
     [Fact]
     public async Task Cancel_UnknownTransferId_DoesNotThrow()
     {
@@ -765,6 +926,16 @@ public class TransferMessageHandlerTests
             await File.WriteAllBytesAsync(path, content, ct);
             return (true, path, null);
         }
+
+        public Task<BeagleTerm.Pty.Transport.TreeDownloadResult> DownloadTreeAsync(string remotePath,
+            BeagleTerm.Pty.Transport.TreeDownloadTarget target,
+            IProgress<BeagleTerm.Pty.Transport.TreeDownloadProgress>? progress, CancellationToken ct = default)
+            => DownloadOverride is { } fail
+                ? Task.FromResult(fail(target))
+                : BeagleTerm.Pty.Transport.LocalTreeDownload.CopyAsync(remotePath, target, progress, ct);
+
+        /// <summary>Replaces the copy (a transport that fails mid-tree, say).</summary>
+        public Func<BeagleTerm.Pty.Transport.TreeDownloadTarget, BeagleTerm.Pty.Transport.TreeDownloadResult>? DownloadOverride { get; init; }
 
         // What a local bridge does: copy. The handler must not care which.
         public Task<BeagleTerm.Pty.Transport.TreeUploadResult> UploadTreeAsync(

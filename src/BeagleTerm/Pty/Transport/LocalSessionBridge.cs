@@ -16,8 +16,17 @@ namespace BeagleTerm.Pty.Transport;
 /// a fresh one, and Dispose detaches WITHOUT killing it. Falls back gracefully if the server binary
 /// cannot be found or started.
 /// </summary>
-internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader
+internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader, ITreeDownloader
 {
+    /// <summary>
+    /// The local host is this machine: a folder download is a recursive copy that keeps symbolic
+    /// links as links (<see cref="LocalTreeDownload"/>). Off the dispatch thread: the walk is synchronous I/O.
+    /// </summary>
+    public Task<TreeDownloadResult> DownloadTreeAsync(
+        string remotePath, TreeDownloadTarget target,
+        IProgress<TreeDownloadProgress>? progress, CancellationToken ct)
+        => Task.Run(() => LocalTreeDownload.CopyAsync(remotePath, target, progress, ct), ct);
+
     /// <summary>
     /// The local host is this machine: a dropped tree is copied, no transport involved. The
     /// same contract the remote transports implement, so the handler asking is transport-blind.
