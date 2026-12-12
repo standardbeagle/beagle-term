@@ -2,8 +2,8 @@
 //
 // Visual swap points: the logo and icon files are the repository's own (assets/icon/, the green-glow
 // Standard Beagle mark), referenced by path and never copied, so a new mark there is picked up by the next
-// build. The colours are the variables in src/brand/brand.css. The social preview image is rendered from
-// these files by `npm run og` (public/og/beagle-term.png).
+// build. The colours are the variables in src/brand/brand.css. The social preview image is public/og/beagle-term.png,
+// rendered from src/brand/social-card.svg (both from the brand PR, #250).
 export const brand = {
   name: 'BeagleTerm',
   description:

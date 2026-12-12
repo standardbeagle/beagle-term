@@ -12,7 +12,6 @@
     "preview": "astro preview",
     "check": "astro check",
     "check:old-urls": "node scripts/check-old-urls.mjs",
-    "og": "node scripts/make-og.mjs",
     "audit": "bash scripts/audit.sh"
   },
   "dependencies": {
