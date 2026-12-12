@@ -2,6 +2,7 @@
 import { fileURLToPath } from 'node:url';
 import { copyFile, access } from 'node:fs/promises';
 import { defineConfig } from 'astro/config';
+import { unified } from '@astrojs/markdown-remark';
 import starlight from '@astrojs/starlight';
 import starlightLinksValidator from 'starlight-links-validator';
 import remarkRepoDocs from './plugins/remark-repo-docs.mjs';
@@ -40,7 +41,10 @@ export default defineConfig({
   trailingSlash: 'ignore',
   redirects,
   markdown: {
-    remarkPlugins: [
+    // Astro 7's default Markdown processor is Sätteri; the docs need a remark plugin, so they use the
+    // unified processor. MDX inherits it.
+    processor: unified({
+      remarkPlugins: [
       [
         remarkRepoDocs,
         {
@@ -51,6 +55,7 @@ export default defineConfig({
         },
       ],
     ],
+    }),
   },
   integrations: [
     starlight({
@@ -132,14 +137,14 @@ export default defineConfig({
           collapsed: true,
           items: [
             { label: 'Introduction', link: '/docs/' },
-            { label: 'Getting started', collapsed: true, autogenerate: { directory: 'docs/getting-started' } },
-            { label: 'Features', collapsed: true, autogenerate: { directory: 'docs/features' } },
-            { label: 'Guides', collapsed: true, autogenerate: { directory: 'docs/guides' } },
-            { label: 'Plugins', collapsed: true, autogenerate: { directory: 'docs/plugins' } },
-            { label: 'API', collapsed: true, autogenerate: { directory: 'docs/api' } },
-            { label: 'Protocols', collapsed: true, autogenerate: { directory: 'docs/protocols' } },
-            { label: 'Architecture', collapsed: true, autogenerate: { directory: 'docs/architecture' } },
-            { label: 'Stories', collapsed: true, autogenerate: { directory: 'docs/stories' } },
+            { label: 'Getting started', collapsed: true, items: [{ autogenerate: { directory: 'docs/getting-started' } }] },
+            { label: 'Features', collapsed: true, items: [{ autogenerate: { directory: 'docs/features' } }] },
+            { label: 'Guides', collapsed: true, items: [{ autogenerate: { directory: 'docs/guides' } }] },
+            { label: 'Plugins', collapsed: true, items: [{ autogenerate: { directory: 'docs/plugins' } }] },
+            { label: 'API', collapsed: true, items: [{ autogenerate: { directory: 'docs/api' } }] },
+            { label: 'Protocols', collapsed: true, items: [{ autogenerate: { directory: 'docs/protocols' } }] },
+            { label: 'Architecture', collapsed: true, items: [{ autogenerate: { directory: 'docs/architecture' } }] },
+            { label: 'Stories', collapsed: true, items: [{ autogenerate: { directory: 'docs/stories' } }] },
             {
               label: 'Operations',
               collapsed: true,
