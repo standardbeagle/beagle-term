@@ -58,7 +58,13 @@ export interface TerminalActivity {
   /** When this state began, as this page saw it (epoch ms). */
   since: number;
   /** The project it was started in, as its host's daemon names it (`process:listActivity`); null when none or not said. */
-  project: { key: string; name: string } | null;
+  project: { key: string; name: string; branch?: string | null } | null;
+  /** Where a terminal in no project works, as its daemon labels the folder (`~/notes`, `scratch/notes`); listing only. */
+  folder?: string | null;
+  /** Its tmux pane (`%3`), when it is one; listing only. */
+  pane?: string | null;
+  /** Epoch ms it started, when the listing said. */
+  startedAt?: number | null;
   /** The program the daemon says runs in it (`node`, `bash`), when said: what a card is called when nothing else names it. */
   program?: string | null;
 }
@@ -285,15 +291,27 @@ export function parseActivity(raw: unknown, now: number, prev?: TerminalActivity
     since: prev && prev.state === state ? prev.since : now,
     // Only the listing says it; a push keeps what the listing said.
     project: projectOf(p.project) ?? prev?.project ?? null,
+    folder: str(p.folder) ?? prev?.folder ?? null,
+    pane: str(p.pane) ?? prev?.pane ?? null,
+    startedAt: (str(p.startedAt) ? time(str(p.startedAt)) || null : null) ?? prev?.startedAt ?? null,
     program: typeof p.name === 'string' && p.name ? p.name : (prev?.program ?? null)
   };
 }
 
-function projectOf(v: unknown): { key: string; name: string } | null {
+function projectOf(v: unknown): { key: string; name: string; branch: string | null } | null {
   if (!v || typeof v !== 'object') return null;
   const r = v as Record<string, unknown>;
   if (typeof r.key !== 'string' || !r.key) return null;
-  return { key: r.key, name: typeof r.name === 'string' && r.name ? r.name : r.key };
+  return {
+    key: r.key,
+    name: typeof r.name === 'string' && r.name ? r.name : r.key,
+    branch: typeof r.branch === 'string' && r.branch ? r.branch : null
+  };
+}
+
+/** Whether a row carries what a card leads with (a listing said where it works); a push alone never does. */
+export function hasPlaceFacts(a: TerminalActivity): boolean {
+  return a.project !== null || !!a.folder;
 }
 
 /** What a terminal row is called: what it said it is about, else the agent, else "Terminal". */

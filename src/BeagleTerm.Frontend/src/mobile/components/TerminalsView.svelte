@@ -59,7 +59,7 @@
             {/if}
           </h3>
           {#each g.cards as card (card.processId)}
-            <TerminalCard {card} now={store.now} preview={store.preview(card.processId)} onopen={(id) => store.open(id)} />
+            <TerminalCard {card} now={store.now} look={store.look(card.processId)} preview={store.preview(card.processId)} onopen={(id) => store.open(id)} />
           {/each}
           {#if !g.cards.length}
             <button type="button" class="new" disabled={starting !== null || !host.reachable} onclick={() => void start(g)}

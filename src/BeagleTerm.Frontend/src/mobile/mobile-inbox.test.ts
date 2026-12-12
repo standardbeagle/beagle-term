@@ -215,8 +215,8 @@ describe('mobile inbox store', () => {
     store.start();
     await vi.advanceTimersByTimeAsync(0);
     expect(listings).toBe(1);
-    expect(store.place('p-tile')).toEqual({ name: 'pwsh', desktop: 'web-client' });
-    expect(store.place('p-inline')).toEqual({ name: 'claude', desktop: 'web-client' });
+    expect(store.place('p-tile')).toEqual({ name: 'pwsh', given: null, desktop: 'web-client' });
+    expect(store.place('p-inline')).toMatchObject({ name: 'claude', desktop: 'web-client' });
 
     // A terminal the listing did not name: listed again once, however often it reports.
     for (let i = 0; i < 5; i++) t.emit('process:activity', { processId: 'p-unplaced', state: i % 2 ? 'working' : 'idle', agent: 'claude' });
@@ -668,7 +668,7 @@ describe('every terminal, grouped by project', () => {
     expect(await store.newTerminal({ key: 'repo:/w/web', name: 'web', hostKey: 'local', via: null })).toBeNull();
     expect(t.sent.find((s) => s.method === 'process:spawnInProject')?.payload).toEqual({ project: 'repo:/w/web' });
     expect(store.opened?.processId).toBe('p-started');
-    expect(store.opened?.project).toEqual({ key: 'repo:/w/web', name: 'web' });
+    expect(store.opened?.project).toEqual({ key: 'repo:/w/web', name: 'web', branch: null });
     store.stop();
   });
 
