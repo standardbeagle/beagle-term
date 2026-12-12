@@ -79,7 +79,33 @@ async function openTile(page: Page, script: string, ready: string): Promise<Loca
   return terminals(page).last();
 }
 
-const card = (page: Page, id: string) => page.locator(`[data-testid="surface-${id}"]`);
+
+/**
+ * The window's questions queue (the "? N questions" pill): every question waiting on the user, from every terminal,
+ * drawn one at a time. A question asked by a pane that is not in front is answered here, as the user would.
+ * `find` opens it on the question whose text has `text` and returns the queue, or null (closing it) when none has.
+ */
+async function findQuestion(p: Page, text: string): Promise<Locator | null> {
+  const pill = p.getByTestId('questions-pill');
+  if ((await pill.count()) === 0) return null;
+  const queue = p.getByTestId('question-queue');
+  if (!(await queue.isVisible())) await pill.click();
+  await expect(queue).toBeVisible({ timeout: 10_000 });
+  const total = Number(/of (\d+)/.exec(await queue.getByTestId('question-queue-position').innerText())?.[1] ?? '1');
+  for (let i = 0; i < total; i++) {
+    if ((await queue.innerText()).includes(text)) return queue;
+    if (i < total - 1) await queue.getByRole('button', { name: 'Next question' }).click();
+  }
+  await queue.getByTestId('question-queue-close').click();
+  return null;
+}
+
+/** Whether `p`'s questions queue holds a question with `text` (it is left closed). */
+async function asks(p: Page, text: string): Promise<boolean> {
+  const q = await findQuestion(p, text).catch(() => null);
+  if (q) await q.getByTestId('question-queue-close').click().catch(() => {});
+  return q !== null;
+}
 const phoneRow = (phone: Page, section: 'needs' | 'done', surfaceId: string) =>
   phone.getByTestId(`mobile-section-${section}`).locator(`[data-testid="mobile-row"][data-surface-id="${surfaceId}"]`);
 const phoneConsent = (phone: Page) => phone.locator('[data-testid="mobile-row"][data-kind="consent"]');
@@ -122,14 +148,16 @@ test.describe('shared attention', () => {
       const out1 = join(dir, 'answer-1.txt');
       await typeIn(page, asker, `& $bc surface ask ${q1} 'Ship the migration ${token}?' --title 'Review ${token}' `
         + `--wait 180 | Set-Content ${psQuote(out1)}`);
-      // The card belongs to the asker's pane, which need not be the tile in front: it is drawn, maybe out of view.
-      await expect(card(page, q1), 'the question was not drawn in window A').toHaveCount(1, { timeout: 45_000 });
-      await expect(card(windowB, q1), 'the question never reached window B').toHaveCount(1, { timeout: 30_000 });
+      const ask1 = `Ship the migration ${token}?`;
+      await expect.poll(() => asks(page, ask1), { timeout: 45_000, message: 'the question was not asked in window A' }).toBe(true);
+      await expect.poll(() => asks(windowB, ask1), { timeout: 30_000, message: 'the question never reached window B' }).toBe(true);
       await expect(phoneRow(phone, 'needs', q1), 'the question never reached the phone').toBeVisible({ timeout: 30_000 });
       await shoot(windowB, 'q1-asked-window-b');
 
-      await card(page, q1).getByRole('button', { name: 'Approve' }).dispatchEvent('click');
-      await expect(card(windowB, q1), 'answered in A, still shown in B').toHaveCount(0, { timeout: CLEARS_WITHIN });
+      const inA = await findQuestion(page, ask1);
+      expect(inA, 'the question is not in window A\'s queue').not.toBeNull();
+      await inA!.getByRole('button', { name: 'Approve' }).click();
+      await expect.poll(() => asks(windowB, ask1), { timeout: 5_000, message: 'answered in A, still asked in B' }).toBe(false);
       await expect(phoneRow(phone, 'needs', q1), 'answered in A, still under Needs you on the phone')
         .toHaveCount(0, { timeout: CLEARS_WITHIN });
       await expect(phoneRow(phone, 'done', q1)).toBeVisible({ timeout: 5_000 });
@@ -141,31 +169,33 @@ test.describe('shared attention', () => {
       const out2 = join(dir, 'answer-2.txt');
       await typeIn(page, asker, `& $bc surface ask ${q2} 'Rotate the keys ${token}?' --title 'Keys ${token}' `
         + `--wait 180 | Set-Content ${psQuote(out2)}`);
-      await expect(card(page, q2)).toHaveCount(1, { timeout: 45_000 });
-      await expect(card(windowB, q2)).toHaveCount(1, { timeout: 30_000 });
+      const ask2 = `Rotate the keys ${token}?`;
+      await expect.poll(() => asks(page, ask2), { timeout: 45_000 }).toBe(true);
+      await expect.poll(() => asks(windowB, ask2), { timeout: 30_000 }).toBe(true);
       const asking = phoneRow(phone, 'needs', q2);
       await expect(asking).toBeVisible({ timeout: 30_000 });
       await asking.getByRole('button', { name: 'Approve' }).tap();
-      await expect(card(page, q2), 'answered on the phone, still shown in A').toHaveCount(0, { timeout: CLEARS_WITHIN });
-      await expect(card(windowB, q2), 'answered on the phone, still shown in B').toHaveCount(0, { timeout: CLEARS_WITHIN });
+      await expect.poll(() => asks(page, ask2), { timeout: 5_000, message: 'answered on the phone, still asked in A' }).toBe(false);
+      await expect.poll(() => asks(windowB, ask2), { timeout: 5_000, message: 'answered on the phone, still asked in B' }).toBe(false);
       await expect.poll(() => readText(out2), { timeout: 60_000 }).toBe('approve');
 
       // ---- 3. a consent prompt, allowed in window B ------------------------------------------------
       const consentOut = join(dir, 'consent.txt');
       await typeIn(page, asker, `& $bc term send ${heldId} --force user -- 'echo consented-${token}' 2>&1 `
         + `| Set-Content ${psQuote(consentOut)}`);
-      const consentA = page.locator('[data-testid^="surface-beagle-consent-"]');
-      const consentB = windowB.locator('[data-testid^="surface-beagle-consent-"]');
-      await expect(consentA, 'the consent prompt was not drawn in window A').toHaveCount(1, { timeout: 45_000 });
-      await expect(consentB, 'the consent prompt never reached window B').toHaveCount(1, { timeout: 30_000 });
-      await expect(phoneConsent(phone), 'the consent prompt never reached the phone').toHaveCount(1, { timeout: 30_000 });
+      // A consent says who wants to act on "this terminal ..., which you hold" (and expires within a minute, so
+      // none is left from an earlier test).
+      const consentText = 'which you hold';
+      await expect(phoneConsent(phone), 'the consent prompt never reached the phone').toHaveCount(1, { timeout: 45_000 });
       await shoot(phone, 'consent-asked-phone');
+      await expect.poll(() => asks(page, consentText), { timeout: 30_000, message: 'the consent prompt was not asked in window A' }).toBe(true);
+      const inB = await findQuestion(windowB, consentText);
+      expect(inB, 'the consent prompt never reached window B').not.toBeNull();
+      await shoot(windowB, 'consent-asked-window-b');
 
-      // Window B may not show the held terminal's desktop in front: answer from wherever it is drawn.
-      await consentB.getByRole('button', { name: 'Allow' }).dispatchEvent('click');
-      await expect(consentA, 'allowed in B, still asking in A').toHaveCount(0, { timeout: CLEARS_WITHIN });
+      await inB!.getByRole('button', { name: 'Allow' }).click();
       await expect(phoneConsent(phone), 'allowed in B, still asking on the phone').toHaveCount(0, { timeout: CLEARS_WITHIN });
-      await expect(consentB).toHaveCount(0, { timeout: CLEARS_WITHIN });
+      await expect.poll(() => asks(page, consentText), { timeout: 5_000, message: 'allowed in B, still asking in A' }).toBe(false);
       // The asker tile has the focus; the held one (the first tile) is drawn once it is in front.
       await processTabs(page).filter({ hasNotText: 'PowerShell' }).first().click();
       await expect.poll(() => screens(page), { timeout: 30_000, message: 'the allowed input never reached the held terminal' })
