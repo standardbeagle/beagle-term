@@ -794,7 +794,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         var surface = managed.CurrentSurface();
         // The listing has read the project for this folder already: the name uses that read, never a second one.
         var name = TerminalNameOf(managed, projects is null ? null
-            : (project?.Name, project is null ? TerminalPlaceFacts.FolderLabel(cwd, HomeDirectory) : null));
+            : (project?.Key, project?.Name, project is null ? TerminalPlaceFacts.FolderLabel(cwd, HomeDirectory) : null));
         return new
         {
             processId = m.Id,

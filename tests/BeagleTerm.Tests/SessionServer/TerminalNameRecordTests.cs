@@ -120,6 +120,22 @@ public class TerminalNameRecordTests : IDisposable
     }
 
     [Fact]
+    public void APush_KnowsTheProject_WithoutAListing()
+    {
+        // A terminal started after the window's listing is in no listing: the push carries its project (ProjectOf).
+        var daemon = Daemon();
+        var p = Claude("p1");
+        p.LaunchCwd = "/w/beagle-term";
+        daemon.SeedProcessForTest(p);
+        Assert.Equal(("k", "beagle-term"), daemon.ProjectOf(p));
+
+        var loose = Claude("p2");
+        loose.LaunchCwd = "/tmp/scratch";
+        daemon.SeedProcessForTest(loose);
+        Assert.Null(daemon.ProjectOf(loose));
+    }
+
+    [Fact]
     public async Task ARename_NamesItEverywhere_AndBlankGivesItBack()
     {
         var daemon = Daemon();

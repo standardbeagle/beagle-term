@@ -69,7 +69,8 @@ async function startAndDock(page: Page, base: string, agent: 'claude' | 'codex',
   // Forward slashes: a command line is read bash-style, and a backslash there is an escape.
   const exe = (isWindows ? join(base, `${agent}.cmd`) : join(base, agent)).replace(/\\/g, '/');
   await runCommand(page, `/x ${exe}`);
-  const block = page.locator(ACTIVE).filter({ hasText: `${agent}` }).filter({ hasText: '/x' }).last();
+  // The header leads with the daemon's name for it (its title, `<agent>-task`); the `/x` command line is its tooltip.
+  const block = page.locator(ACTIVE).filter({ hasText: `${agent}` }).filter({ has: page.locator('[data-testid="pane-dock"]') }).last();
   await expect(block.locator('[data-testid="pane-dock"]')).toBeVisible({ timeout: 30_000 });
   await block.locator('[data-testid="pane-dock"]').click();
 }

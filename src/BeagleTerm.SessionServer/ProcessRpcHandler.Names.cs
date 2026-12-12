@@ -29,6 +29,7 @@ internal sealed partial class ProcessRpcHandler
 
     private sealed class PlaceBox
     {
+        public string? ProjectKey;
         public string? Project;
         public string? Folder;
         public long ReadAt;
@@ -44,7 +45,7 @@ internal sealed partial class ProcessRpcHandler
     /// </summary>
     /// <param name="place">The project / folder a caller has just read for this terminal (the listing reads each folder
     /// once per call): used, and kept for the pushes after it, instead of reading it again.</param>
-    internal TerminalNaming.Result TerminalNameOf(ManagedProcess managed, (string? Project, string? Folder)? place = null)
+    internal TerminalNaming.Result TerminalNameOf(ManagedProcess managed, (string? ProjectKey, string? Project, string? Folder)? place = null)
     {
         var m = managed.Model;
         // The row first: every rename lands there (the window's own, and process.rename's through RowsRenamed), so it
@@ -66,7 +67,7 @@ internal sealed partial class ProcessRpcHandler
             key = TerminalNameMemory.KeyOf(managed.CurrentResume, [m.Command, .. m.Args]);
             remembered = NameMemory.TitleFor(key);
         }
-        var (project, folder) = place is { } known ? Remember(managed, known) : PlaceOf(managed);
+        var (_, project, folder) = place is { } known ? Remember(managed, known) : PlaceOf(managed);
         var result = TerminalNaming.Resolve(new TerminalNaming.Facts(given, title, remembered, agent, project, folder, m.Command, m.Args));
         // Only the live title is remembered: a remembered one is already there, and a given name is not the agent's.
         if (key is not null && result.Source == TerminalNaming.SourceTitle && TerminalNaming.CleanTitle(title, TerminalNaming.ProgramOf(m.Command), agent) is { } live)
@@ -74,11 +75,12 @@ internal sealed partial class ProcessRpcHandler
         return result;
     }
 
-    private (string? Project, string? Folder) Remember(ManagedProcess managed, (string? Project, string? Folder) place)
+    private (string? ProjectKey, string? Project, string? Folder) Remember(ManagedProcess managed, (string? ProjectKey, string? Project, string? Folder) place)
     {
         var box = _places.GetValue(managed, _ => new PlaceBox { ReadAt = long.MinValue });
         lock (box)
         {
+            box.ProjectKey = place.ProjectKey;
             box.Project = place.Project;
             box.Folder = place.Folder;
             box.ReadAt = Environment.TickCount64;
@@ -86,26 +88,34 @@ internal sealed partial class ProcessRpcHandler
         return place;
     }
 
+    /// <summary>
+    /// The project the terminal was started in, as the name read it (key and name), or null: what a push carries so a
+    /// window learns it without waiting for a listing (a terminal started after the window's listing is in none).
+    /// </summary>
+    internal (string Key, string Name)? ProjectOf(ManagedProcess managed) =>
+        PlaceOf(managed) is { ProjectKey: { } key, Project: { } name } ? (key, name) : null;
+
     /// <summary>The project the terminal was started in, else its folder label; read once a minute at most.</summary>
-    private (string? Project, string? Folder) PlaceOf(ManagedProcess managed)
+    private (string? ProjectKey, string? Project, string? Folder) PlaceOf(ManagedProcess managed)
     {
         var box = _places.GetValue(managed, _ => new PlaceBox { ReadAt = long.MinValue });
         var now = Environment.TickCount64;
         lock (box)
         {
-            if (box.ReadAt != long.MinValue && now - box.ReadAt < (long)PlaceReuse.TotalMilliseconds) return (box.Project, box.Folder);
+            if (box.ReadAt != long.MinValue && now - box.ReadAt < (long)PlaceReuse.TotalMilliseconds) return (box.ProjectKey, box.Project, box.Folder);
             var cwd = managed.LaunchCwd is { Length: > 0 } launch ? launch
                 : _panes.TryGet(managed.Model.Id, out var pane) ? pane.Cwd : null;
-            string? project = null;
+            (string Key, string Name)? project = null;
             if (ProjectOfCwd is not null && cwd is { Length: > 0 })
             {
-                try { project = ProjectOfCwd(cwd)?.Name; }
+                try { project = ProjectOfCwd(cwd); }
                 catch (Exception ex) { ServerLog.Log($"terminal name: project read failed ({ex.GetType().Name})"); }
             }
-            box.Project = project;
+            box.ProjectKey = project?.Key;
+            box.Project = project?.Name;
             box.Folder = project is null ? TerminalPlaceFacts.FolderLabel(cwd, HomeDirectory) : null;
             box.ReadAt = now;
-            return (box.Project, box.Folder);
+            return (box.ProjectKey, box.Project, box.Folder);
         }
     }
 
