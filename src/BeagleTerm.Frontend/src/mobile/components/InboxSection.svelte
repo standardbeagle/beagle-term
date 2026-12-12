@@ -261,7 +261,7 @@
   {#if helpOpen}
     <dl class="keys" data-testid="mobile-keys-list">
       {#each PANEL_BINDINGS as b (b.keys)}<dt><kbd>{b.keys}</kbd></dt><dd>{b.description}</dd>{/each}
-      <dt>Swipe</dt><dd>Left / right: next / previous. Up: skip a question, dismiss a notice</dd>
+      <dt>Swipe</dt><dd>Left / right: next / previous. Up from a title: skip a question, dismiss a notice</dd>
     </dl>
   {/if}
   {#if paged && rows.length > 1 && !hintSeen}

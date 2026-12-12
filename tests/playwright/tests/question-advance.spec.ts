@@ -324,15 +324,20 @@ test.describe('question panels on the phone', () => {
       await expect(phone.getByTestId('mobile-swipe-hint'), 'the hint is one-time').toHaveCount(0);
       await phone.screenshot({ path: testInfo.outputPath('phone-round.png') });
 
-      // A slow vertical drag is a scroll: nothing moves, nothing is skipped.
-      g = await grip(currentRow(phone));
-      await drag(phone, g, { x: g.x, y: g.y - 120 }, 900, 20);
+      // A vertical drag on a card's body is the page's scroll: nothing pages, nothing is skipped, the list scrolls.
+      const main = phone.locator('main');
+      const canScroll = await main.evaluate((m) => m.scrollHeight > m.clientHeight + 40);
+      await main.evaluate((m) => m.scrollTo(0, 0));
+      const body = (await currentRow(phone).boundingBox())!;
+      const from = { x: body.x + 6, y: body.y + body.height - 8 };
+      await drag(phone, from, { x: from.x, y: from.y - 160 }, 300, 12);
       await expect(pos).toHaveText(before);
       await expect(needs(phone).locator('[data-skipped]')).toHaveCount(0);
+      if (canScroll) await expect.poll(() => main.evaluate((m) => m.scrollTop), { message: 'the drag did not scroll' }).toBeGreaterThan(0);
 
-      // Swipe up on a question: skipped, not answered — still in Needs you.
+      // Swipe up from a question's title (its grip): skipped, not answered — still in Needs you.
       const s1 = rowFor(phone, `S1 ${t}`);
-      await phone.evaluate(() => document.querySelector('main')?.scrollTo(0, 0));
+      await main.evaluate((m) => m.scrollTo(0, 0));
       g = await grip(s1);
       await drag(phone, g, { x: g.x, y: g.y - 140 }, 80, 4);
       await expect(s1).toHaveAttribute('data-skipped', /.*/, { timeout: 5_000 });

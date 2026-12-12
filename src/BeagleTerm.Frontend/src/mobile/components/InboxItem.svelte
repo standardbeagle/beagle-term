@@ -217,7 +217,7 @@
 
   {#if consent}
     <div class="meta-id"><CardHeader {identity} disambiguator={tell} trailing={when} /></div>
-    <h3 class="headline">{consent.title ?? 'Allow another client to use this terminal?'}</h3>
+    <h3 class="headline" data-swipe-handle={onswipe ? '' : undefined}>{consent.title ?? 'Allow another client to use this terminal?'}</h3>
     {#if consent.markdown}
       <RichBody class="body" markdown={consent.markdown} maxDiagrams={0} />
     {/if}
@@ -234,7 +234,7 @@
     {/if}
   {:else if post}
     <div class="meta-id"><CardHeader {identity} disambiguator={tell} trailing={when} /></div>
-    <h3 class="headline">{postHeadline(post)}</h3>
+    <h3 class="headline" data-swipe-handle={onswipe ? '' : undefined}>{postHeadline(post)}</h3>
 
     {#if row.section === 'needs'}
       {#if markdown && markdown.trim() !== postHeadline(post)}
@@ -294,7 +294,7 @@
     {/if}
   {:else if activity}
     <div class="meta-id"><CardHeader {identity} disambiguator={tell} trailing={when} /></div>
-    <h3 class="headline">{terminalWord}</h3>
+    <h3 class="headline" data-swipe-handle={onswipe ? '' : undefined}>{terminalWord}</h3>
     {#if task}<p class="task" data-testid="mobile-card-task">{task}</p>{/if}
     {#if row.kind === 'outcome' && activity.outcome?.said}
       <p class="said">{activity.outcome.said}</p>
@@ -338,6 +338,12 @@
 <style>
   .item[data-current] {
     border-color: var(--accent, var(--intent-info));
+  }
+
+  /* A panel's title is its grip: a drag that starts there is the swipe's in every direction (up skips or
+     dismisses), so the page cannot take it as a scroll. Anywhere else on the card a vertical drag scrolls. */
+  .item :global([data-swipe-handle]) {
+    touch-action: none;
   }
 
   .item :global(button:focus-visible),

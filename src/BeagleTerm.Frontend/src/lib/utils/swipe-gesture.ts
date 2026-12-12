@@ -9,7 +9,9 @@
  * carries `touch-action: pan-y`, so the browser keeps vertical scrolling and a long panel scrolls as
  * it always did. An upward swipe is ours only when it is a flick AND the page did not scroll under it:
  * a flick that scrolled the list was a scroll. (The browser cancels the pointer once it pans, so the
- * upward flick is read from the touch's own start and end, which it does not cancel.) While dragging sideways the panel follows the finger; released short of the threshold it
+ * upward flick is read from the touch's own start and end, which it does not cancel.) On a long list
+ * that means an upward flick on the body of a card scrolls; the card's grip (`[data-swipe-handle]`,
+ * the panel's title, `touch-action: none`) is where a drag in any direction is always the swipe's. While dragging sideways the panel follows the finger; released short of the threshold it
  * springs back. Never from an option, a button, a link or a text field, and never while text is
  * selected. With `prefers-reduced-motion` nothing slides: the swap is instant.
  *
@@ -94,7 +96,8 @@ export function hapticTick(): void {
 /** Svelte action: swipe a panel left / right / up. */
 export function swipePanel(node: HTMLElement, options: SwipePanelOptions) {
   let opts = options;
-  let drag: { id: number; x: number; y: number; t: number; axis: SwipeAxis } | null = null;
+  let drag: { id: number; x: number; y: number; t: number; axis: SwipeAxis; handle: boolean } | null = null;
+  const onHandle = (target: EventTarget | null): boolean => !!(target as Element | null)?.closest?.('[data-swipe-handle]');
 
   const settle = (animate: boolean) => {
     if (animate && !reducedMotion()) {
@@ -110,7 +113,7 @@ export function swipePanel(node: HTMLElement, options: SwipePanelOptions) {
 
   const down = (e: PointerEvent) => {
     if (drag || e.pointerType === 'mouse' || blocked(e.target)) return;
-    drag = { id: e.pointerId, x: e.clientX, y: e.clientY, t: e.timeStamp || performance.now(), axis: 'pending' };
+    drag = { id: e.pointerId, x: e.clientX, y: e.clientY, t: e.timeStamp || performance.now(), axis: 'pending', handle: onHandle(e.target) };
   };
   const move = (e: PointerEvent) => {
     if (!drag || e.pointerId !== drag.id) return;
@@ -127,8 +130,9 @@ export function swipePanel(node: HTMLElement, options: SwipePanelOptions) {
     drag = null;
     const dx = e.clientX - d.x;
     const axis = d.axis === 'pending' ? swipeAxis(dx, e.clientY - d.y) : d.axis;
-    // Vertical is the touch handler's (below): the pointer may or may not have been cancelled.
-    const dir = axis === 'x'
+    // Vertical is the touch handler's (below) — the pointer may or may not have been cancelled — except from
+    // the grip, where nothing scrolls and the pointer sees the whole drag.
+    const dir = axis === 'x' || (axis === 'y' && d.handle)
       ? classifySwipe({ dx, dy: e.clientY - d.y, ms: (e.timeStamp || performance.now()) - d.t, width: node.offsetWidth, axis })
       : null;
     if (!dir || selecting()) {
@@ -157,7 +161,8 @@ export function swipePanel(node: HTMLElement, options: SwipePanelOptions) {
     return document.scrollingElement;
   };
   const touchStart = (e: TouchEvent) => {
-    if (e.touches.length !== 1 || blocked(e.target)) {
+    // From the grip the pointer handler reads the whole drag.
+    if (e.touches.length !== 1 || blocked(e.target) || onHandle(e.target)) {
       touch = null;
       return;
     }
