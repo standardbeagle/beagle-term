@@ -171,7 +171,7 @@ test('Stop on a running terminal block ends its process and the tab takes comman
   // An inline terminal runs until its program exits — a PTY is "Running..." by nature. Stop on
   // its block is the user's way to end it: the process is killed and the block closes.
   const index = await activeBlocks(page).count();
-  await textarea(page).fill('/x pwsh -NoLogo');
+  await textarea(page).fill('/x pwsh -NoLogo -NoProfile');
   await textarea(page).press('Enter');
   const block = activeBlocks(page).nth(index);
   await expect(block.locator('.xterm'), 'the terminal never started').toBeVisible({ timeout: 30_000 });

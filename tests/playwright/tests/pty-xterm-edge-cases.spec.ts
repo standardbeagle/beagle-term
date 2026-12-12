@@ -104,7 +104,7 @@ test.describe('Local PTY edge cases', () => {
     test.setTimeout(120_000);
     const page = localPage;
 
-    await openPty(page, '/x pwsh', 'PS');
+    await openPty(page, '/x pwsh -NoProfile', 'PS');
 
     // A PTY renders INLINE (`uniform-pty-behavior`), so the composer stays usable beside it.
     await expect.soft(ptyHeader(page), 'PTY header visible').toBeVisible({ timeout: 20_000 });
