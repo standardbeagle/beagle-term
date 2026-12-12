@@ -104,6 +104,8 @@ const count = () => q('[data-testid="agent-carousel-count"]')?.textContent?.trim
 const slideTitle = () => q('[data-testid="agent-carousel-slide"]')?.getAttribute('aria-label');
 
 beforeEach(() => {
+  // jsdom has no ResizeObserver; the carousel measures its card with one (bind:clientHeight).
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
   mockTryRequest.mockReset();
   mockTryRequest.mockResolvedValue({ ok: true, value: {} });
   posts.reset();
@@ -116,6 +118,7 @@ afterEach(() => {
   for (const m of mounted.splice(0)) unmount(m);
   host?.remove();
   host = null;
+  vi.unstubAllGlobals();
 });
 
 describe('AgentCarousel', () => {
