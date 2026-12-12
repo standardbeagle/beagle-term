@@ -24,7 +24,7 @@ const type = src?.endsWith('.webm') ? 'video/webm' : 'video/mp4';
         </video>
       ) : (
         <>
-          <span class="demo-badge">Demo video coming soon</span>
+          <span class="demo-badge">Illustration · video coming soon</span>
           <picture>
             {posterNarrow && <source media="(max-width: 760px)" srcset={posterNarrow} width="720" height="720" />}
             <img src={poster} width="1280" height="720" alt={posterAlt ?? title} loading="lazy" decoding="async" />

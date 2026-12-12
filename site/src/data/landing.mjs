@@ -21,13 +21,13 @@ export const landing = {
     secondary: { label: 'Read the guide', href: '/guide/' },
     platforms: 'Windows 11 x64 · Linux x64 · macOS preview · Apache-2.0',
     // One line on how it differs, with the comparison as its proof.
-    differs: 'Like tmux, but for the whole window: tabs, layout, rich output and agent chats persist, and remote hosts need no setup.',
+    differs: 'Like tmux, but for the whole window: tabs, layout, rich output and agent chats persist, and BeagleTerm installs its session server on WSL and SSH hosts for you.',
     compare: { label: 'How it compares', href: '/guide/compare/overview/' },
   },
 
   demo: {
     heading: 'See BeagleTerm at work',
-    caption: 'A walkthrough video is on its way. Until then, [the guide](/guide/) shows each feature step by step.',
+    caption: 'An illustration: the dock shows a build still running while an agent waits for your answer. A recorded walkthrough is on its way; until then, [the user guide](/guide/) shows each feature step by step.',
     // Set `src` (an .mp4/.webm under public/, or a URL) when the demo-video harness publishes one.
     src: undefined,
     title: 'BeagleTerm demo: sessions that survive closing the window',
@@ -90,7 +90,8 @@ export const landing = {
       { title: 'Install BeagleTerm', body: 'Choose the installer or archive for your platform.', href: '/guide/install/', primary: true },
       { title: 'User guide', body: 'Install, your first session, every feature, and how BeagleTerm compares.', href: '/guide/' },
       { title: 'Developer docs', body: 'Architecture, protocols, the plugin and message APIs, and the session server.', href: '/docs/' },
-      { title: 'Source and releases', body: 'Code, issues, and every release with its notes.', href: 'repo' },
+      { title: 'Source on GitHub', body: 'Code, issues and contributing.', href: 'repo' },
+      { title: 'Releases', body: 'Every release with its notes and downloads.', href: 'releases' },
     ],
   },
 };

@@ -84,8 +84,8 @@ const jsonLd = [
         <span>{brand.name}</span>
       </a>
       <ul class="nav-links">
-        <li><a href={href('/guide/')}>Guide</a></li>
-        <li><a href={href('/docs/')}>Docs</a></li>
+        <li><a href={href('/guide/')}>User guide</a></li>
+        <li><a href={href('/docs/')}>Dev docs</a></li>
         <li><a href={brand.repoUrl} rel="noopener">GitHub</a></li>
         <li><a class="btn btn-primary btn-sm" href={href(hero.primary.href)}>Install</a></li>
       </ul>
@@ -96,7 +96,7 @@ const jsonLd = [
     <section class="hero wrap" aria-labelledby="hero-heading">
       <div class="hero-copy">
         <h1 id="hero-heading">
-          <span class="eyebrow">{hero.eyebrow}</span>
+          <span class="eyebrow">{hero.eyebrow}<span class="sr-only">: </span></span>
           {hero.heading}
         </h1>
         <p class="pitch">{hero.pitch}</p>
