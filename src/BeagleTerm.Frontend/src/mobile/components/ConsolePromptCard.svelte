@@ -176,8 +176,8 @@
     padding: 10px 12px;
     border-radius: 10px;
     border: 1px solid var(--border);
-    background: var(--surface);
-    color: var(--text);
+    background: var(--surface-base);
+    color: var(--text-primary);
   }
 
   .label {
@@ -208,8 +208,8 @@
     padding: 0 14px;
     border-radius: 10px;
     border: 1px solid var(--border);
-    background: var(--surface);
-    color: var(--text);
+    background: var(--surface-base);
+    color: var(--text-primary);
     font: inherit;
   }
 
