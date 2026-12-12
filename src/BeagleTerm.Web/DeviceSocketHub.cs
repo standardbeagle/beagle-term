@@ -105,6 +105,12 @@ internal sealed class DeviceSocketHub : IMessageTransport, IDisposable
     /// </summary>
     public Action<string, string>? Observer { get; set; }
 
+    /// <summary>
+    /// The first frame every socket is sent, before anything the router says (<c>web:hello</c>: the build this host
+    /// serves, <see cref="MobileBuild"/>); null sends nothing. Must be quick and is never allowed to throw.
+    /// </summary>
+    public Func<string?>? Hello { get; set; }
+
     public Task StartAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
 
     public Task StopAsync()
@@ -148,6 +154,14 @@ internal sealed class DeviceSocketHub : IMessageTransport, IDisposable
     public async Task RunAsync(WebSocket socket, DeviceSession session, CancellationToken ct)
     {
         var client = new Client(Guid.NewGuid().ToString("N"), session, socket);
+        try
+        {
+            if (Hello?.Invoke() is { } hello) client.Outbound.Writer.TryWrite(hello);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            DiagnosticLog.Log($"[WebSockets] hello failed: {ex.GetType().Name}");
+        }
         _clients[client.Id] = client;
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, client.Closing.Token, _stopping.Token);
         var remaining = session.ExpiresAt - _time.GetUtcNow();

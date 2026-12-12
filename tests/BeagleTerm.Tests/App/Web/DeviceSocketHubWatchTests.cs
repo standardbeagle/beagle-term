@@ -115,6 +115,24 @@ public sealed class DeviceSocketHubWatchTests : IDisposable
         _hub.Send(Frame("screen:watch:result", new { correlationId, watchId, sessionManagerId = "sm-1", processId = "p1" }));
 
     [Fact]
+    public async Task EverySocket_IsSentTheHelloFirst()
+    {
+        _hub.Hello = () => Frame("web:hello", new { build = "/assets/mobile-x.js" });
+        _hub.Send(Frame("post:changed", new { }));   // before anyone is connected: nobody gets it
+        var (a, _) = Connect("dev-a");
+        _hub.Send(Frame("post:changed", new { }));
+        var first = await a.NextAsync(_ => true);
+        Assert.Equal("web:hello", first.GetProperty("type").GetString());
+        Assert.Equal("/assets/mobile-x.js", first.GetProperty("payload").GetProperty("build").GetString());
+        Assert.Equal("post:changed", (await a.NextAsync(_ => true)).GetProperty("type").GetString());
+
+        _hub.Hello = () => throw new InvalidOperationException("boom");
+        var (b, _) = Connect("dev-b");
+        _hub.Send(Frame("post:changed", new { }));
+        Assert.Equal("post:changed", (await b.NextAsync(_ => true)).GetProperty("type").GetString());
+    }
+
+    [Fact]
     public async Task AWatch_IsHeldByTheSocketThatAsked_AndItsFramesGoThereAlone()
     {
         var (a, _) = Connect("dev-a");

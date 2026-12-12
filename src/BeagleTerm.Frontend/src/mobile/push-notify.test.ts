@@ -170,3 +170,32 @@ describe('the service worker: a newer build', () => {
     expect(w.skipWaiting.mock.calls.length).toBe(before + 1);
   });
 });
+
+describe('the service worker never serves a stale shell', () => {
+  it('intercepts no fetch, takes over at once, and clears any cache an older build left', async () => {
+    const listeners: Record<string, (e: never) => void> = {};
+    const deleted: string[] = [];
+    const claim = vi.fn(async () => {});
+    const skipWaiting = vi.fn(async () => {});
+    const scope = {
+      clients: { matchAll: vi.fn(), openWindow: vi.fn(), claim },
+      registration: { showNotification: vi.fn() },
+      caches: { keys: async () => ['old-shell', 'old-assets'], delete: async (n: string) => (deleted.push(n), true) },
+      skipWaiting,
+      addEventListener: (type: string, l: (e: never) => void) => {
+        listeners[type] = l;
+      }
+    } as unknown as WorkerScopeLike;
+    installServiceWorker(scope);
+
+    // No fetch listener: navigations and bundles go to the network, which sends them no-store.
+    expect(listeners.fetch).toBeUndefined();
+    (listeners.install as (e: unknown) => void)({ waitUntil: () => {} });
+    expect(skipWaiting).toHaveBeenCalled();
+    const waits: Promise<unknown>[] = [];
+    (listeners.activate as (e: unknown) => void)({ waitUntil: (p: Promise<unknown>) => void waits.push(p) });
+    await Promise.all(waits);
+    expect(claim).toHaveBeenCalled();
+    expect(deleted).toEqual(['old-shell', 'old-assets']);
+  });
+});

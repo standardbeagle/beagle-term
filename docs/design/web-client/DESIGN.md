@@ -367,6 +367,36 @@ could not pair with it. User decision (2026-12-10): **the window pairs it remote
 - **Deferred**: closing a notification when its item is answered elsewhere (needs a second push). (WebAuthn for
   consent cards landed afterwards; see Approvals below.)
 
+### Updates (the phone app keeps itself current)
+
+- **A build is the entry script's path** (`/assets/mobile-<hash>.js`, named by Vite from the entry bundle's content).
+  The page reads its own off its `<script type="module">`; the web host reads the one it serves off `mobile.html`
+  (`MobileBuild`, re-read when the file's stamp changes, so a deploy that swaps files under a running host is seen).
+  The host says it at `/m/version` (`{build, builtAt}`, `no-store` like every response) and as the first frame on
+  every device socket (`web:hello`). A host without `/m/version` (the dev server) is asked for its shell, and the same
+  path is read from it. Settings shows the page's build (hash and time) and, when they differ, the host's.
+- **When the page asks** (`app-update.ts`): every socket (re)connect — a deploy restarts the web host, so every deploy
+  is one — the hello itself, a return to the screen (at most every 10 s), every 15 min while on screen, and Refresh.
+  Each ask also runs `registration.update()`.
+- **When it moves: only when nothing can be lost.** At once when idle: no text in any field, no password field, no
+  picked file unsent, no hold (`update-holds.ts`: an upload, a WebAuthn sheet), and while on screen no text field
+  focused. Otherwise a dot on Refresh, and it moves when typing stops, a hold ends, or the page is hidden or shown. A
+  draft always wins. The list, the open terminal and the scroll position are kept across the reload. No prompt, no
+  modal: "Updated" shows for 8 s on the new page; a tap on it opens "What's new".
+- **No loops.** The reload records `{from, to}`. A page that comes back still on `from` while the host says `to` (a
+  stale cache between) waits 10 min before trying again by itself and shows "Update pending"; Refresh is never held
+  by that and reloads to a fresh URL (`?v=…`, removed from the address once loaded).
+- **What's new.** The Vite build writes `changelog.json` beside the pages (`src/changelog-build/changelog-gen.ts`): the
+  first-parent history, newest first, at most 200 entries of `{commit, date, title, pr}`. A merged PR is its title
+  (the merge commit body's first line) and number, a squash merge its subject; never a body, an author or a branch
+  name. Each bundle carries its own commit (`__BEAGLE_COMMIT__`). The phone remembers the commit it last ran; a launch
+  on another one records the move (`changelog.ts`, whichever way it happened), and a dot on Settings stays until the
+  user opens "What's new" — from the "Updated" chip or Settings › App version. The sheet lists the entries after the
+  old commit up to the new one, New and Fixes first, chores/tests/CI/docs folded under Other; an old commit not in
+  the list gives the latest 20 with a note. `verify-package.ps1` requires `wwwroot/changelog.json`.
+- **The worker never serves a page.** It has no `fetch` listener, so every navigation and bundle goes to the network;
+  it skips waiting on install, claims pages on activate, and empties CacheStorage of anything an older build left.
+
 ### Approvals (consent cards with WebAuthn)
 
 - **Two halves, both required.** The web host verifies; the session server insists. `WebApprovals`

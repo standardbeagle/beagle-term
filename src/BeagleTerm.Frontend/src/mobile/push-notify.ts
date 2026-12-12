@@ -137,6 +137,8 @@ export interface WorkerScopeLike {
   clients: ClientsLike;
   registration: { showNotification(title: string, options: NotificationSpec['options']): Promise<void> };
   navigator?: { setAppBadge?(count?: number): Promise<void>; clearAppBadge?(): Promise<void> };
+  /** CacheStorage: this worker keeps nothing in it, and clears whatever an older build may have left there. */
+  caches?: { keys(): Promise<string[]>; delete(name: string): Promise<boolean> };
   skipWaiting(): Promise<void>;
   addEventListener(type: 'install' | 'activate', listener: (e: ExtendableEventLike) => void): void;
   addEventListener(type: 'push', listener: (e: PushEventLike) => void): void;
@@ -187,12 +189,27 @@ function jsonOf(e: PushEventLike): unknown {
   }
 }
 
-/** Wires the worker's events. Nothing is cached and no fetch is intercepted: the host serves every page fresh. */
+/** Empties CacheStorage: nothing in it is this worker's, so anything there can only be a stale page or bundle. */
+export async function clearCaches(scope: WorkerScopeLike): Promise<void> {
+  try {
+    const names = (await scope.caches?.keys()) ?? [];
+    await Promise.all(names.map((n) => scope.caches!.delete(n)));
+  } catch {
+    // Nothing to clear, or it could not be read: there is still nothing this worker serves from it.
+  }
+}
+
+/**
+ * Wires the worker's events. Nothing is cached and no fetch is intercepted (there is deliberately no `fetch`
+ * listener): every navigation and every bundle goes to the network, where the host sends them `no-store`, so the
+ * worker can never serve a stale shell (`app-update.ts`). A new worker takes over at once — it skips waiting on
+ * install and claims open pages on activate — and clears any cache an older build left.
+ */
 export function installServiceWorker(scope: WorkerScopeLike): void {
   scope.addEventListener('install', () => {
     void scope.skipWaiting();
   });
-  scope.addEventListener('activate', (e) => e.waitUntil(scope.clients.claim()));
+  scope.addEventListener('activate', (e) => e.waitUntil(Promise.all([scope.clients.claim(), clearCaches(scope)])));
   scope.addEventListener('push', (e) => e.waitUntil(showPush(scope, jsonOf(e))));
   scope.addEventListener('notificationclick', (e) => {
     e.notification.close();

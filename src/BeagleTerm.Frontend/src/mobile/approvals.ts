@@ -14,6 +14,8 @@
  * the call that used it. A remote host's consent card is never answered from the phone (`remote-host`).
  */
 
+import { holdUpdates } from './update-holds';
+
 /** What the page needs of the browser: a seam, so vitest runs it without one. */
 export interface ApprovalsEnv {
   fetch: (url: string, init?: RequestInit) => Promise<Response>;
@@ -141,7 +143,7 @@ export function createApprovals(env: ApprovalsEnv = browserApprovalsEnv()): Appr
     }
   }
 
-  return {
+  const approvals: Approvals = {
     async status() {
       const r = await api(env, '/api/webauthn');
       const registered = r.ok && r.body.registered === true;
@@ -236,6 +238,19 @@ export function createApprovals(env: ApprovalsEnv = browserApprovalsEnv()): Appr
         signature: b64url(response.signature)
       });
       return done.ok ? null : answerWords(errorOf(done));
+    }
+  };
+  // A Face ID / fingerprint sheet in flight holds an automatic update off (`app-update.ts`).
+  return { ...approvals, register: held(approvals.register), answer: held(approvals.answer) };
+}
+
+function held<A extends unknown[], R>(fn: (...args: A) => Promise<R>): (...args: A) => Promise<R> {
+  return async (...args) => {
+    const release = holdUpdates();
+    try {
+      return await fn(...args);
+    } finally {
+      release();
     }
   };
 }

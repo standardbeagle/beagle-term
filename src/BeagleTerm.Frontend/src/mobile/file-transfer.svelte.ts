@@ -23,6 +23,7 @@ import {
   type TryRequest
 } from '$lib/utils/host-file-transfer';
 import type { MobileTransport } from './transport';
+import { holdUpdates } from './update-holds';
 
 /** The device scope for file transfer (the web host's `DeviceGate.Files`). */
 export const FILES_SCOPE = 'files';
@@ -79,8 +80,15 @@ export function createFileTransfer(
     const sm = target().sessionManagerId;
     return sm ? { sessionManagerId: sm } : {};
   };
+  // A transfer in flight holds an automatic update off (`app-update.ts`): a reload would cut it short.
+  let releaseHold: (() => void) | null = null;
   const set = (next: FileTransferStatus | null) => {
     status = next;
+    if (next?.kind === 'busy') releaseHold ??= holdUpdates();
+    else {
+      releaseHold?.();
+      releaseHold = null;
+    }
     flushSync();
   };
   const allowed = (): boolean => {
