@@ -8,8 +8,8 @@
  *
  * Sources (hand-maintained; each carries its design notes in a comment):
  *   assets/icon/beagle-term.svg           full mark on the tube-black tile, 128 px and up
- *   assets/icon/beagle-term-mid.svg       heavier stroke, tighter bloom, 40-64 px
- *   assets/icon/beagle-term-small.svg     single-stroke "SB", 16-32 px
+ *   assets/icon/beagle-term-mid.svg       simplified beagle, heavier beam, 40-64 px
+ *   assets/icon/beagle-term-small.svg     the beagle alone, 16-32 px
  *   assets/icon/beagle-term-maskable.svg  full bleed, mark in the safe zone: web app + iOS icons
  *   assets/icon/sb-mark.svg               the mark on transparent (websites, other projects)
  *   assets/icon/sb-lockup.svg             mark + "STANDARD BEAGLE", for dark backgrounds
@@ -75,7 +75,7 @@ const variantFor = (size) => (size <= 32 ? 'small' : size <= 64 ? 'mid' : 'full'
 
 /** Every .ico entry. 20 and 40 are the 125% DPI small and large icons Windows asks for. */
 const ICO_SIZES = [16, 20, 24, 32, 40, 48, 64, 128, 256];
-const FAVICON_SIZES = [16, 24, 32, 48];
+const FAVICON_SIZES = [16, 24, 32];
 
 const svgText = {};
 for (const [k, f] of Object.entries(SRC)) svgText[k] = await readFile(f, 'utf8');
