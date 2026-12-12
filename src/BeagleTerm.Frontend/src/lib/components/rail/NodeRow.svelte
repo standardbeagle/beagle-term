@@ -191,6 +191,9 @@
 
   const phrases = $derived.by<MetaPhrase[]>(() => {
     const out: MetaPhrase[] = [];
+    // Where it works first (project · branch, or its folder), then its state: the row's own line says what it is about,
+    // and its host only when that is another computer than its desktop's (rail-nodes).
+    if (who && whoLine && !failure.length) out.push({ key: 'who', text: whoLine, title: whoLine, elide: true });
     const word = inBackground ? IN_BACKGROUND_WORD : stalled ? STALLED_WORD : STATUS_WORD[node.status];
     if (word) out.push({ key: 'state', text: word, tone: LEAF_TONE[node.status] });
     const why = lostReason(node);
@@ -200,7 +203,7 @@
     // for a terminal that is not running the directory is shown nowhere else in the rail.
     if (where) out.push({ key: 'cwd', text: where.text, title: where.raw, elide: true });
     if (who) {
-      if (whoLine) out.push({ key: 'who', text: whoLine, title: whoLine, elide: true });
+      if (whoLine && failure.length) out.push({ key: 'who', text: whoLine, title: whoLine, elide: true });
     } else if (placeName) out.push({ key: 'detail', text: node.title, title: node.title, elide: true });
     else if (node.detail) out.push({ key: 'detail', text: node.detail, title: node.detail, elide: true });
     if (crumb) out.push({ key: 'crumb', text: crumb, title: crumb });

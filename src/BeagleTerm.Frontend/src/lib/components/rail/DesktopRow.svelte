@@ -11,6 +11,8 @@
     color?: string;
     /** The host's server being (or just) upgraded live: a status on the tag, never a message. */
     upgrade?: LiveUpgradeStatus | null;
+    /** The name adds nothing to the row (the desktop is named after it, or it is this computer): the tag is its dot. */
+    quiet?: boolean;
   }
 </script>
 
@@ -344,7 +346,7 @@
 
 {#snippet hostLead()}
   {#if host}
-    <HostTag label={host.label} title={host.title} state={host.state} color={host.color} upgrade={host.upgrade} />
+    <HostTag label={host.label} title={host.title} state={host.state} color={host.color} upgrade={host.upgrade} quiet={host.quiet} />
   {:else if localUpgrade}
     <!-- This computer's own server upgraded live: the same status, on a local desktop that has no host tag. -->
     <span class="local-upgrade" data-upgrade={localUpgrade.phase} title={upgradeTooltip(localUpgrade)} data-testid="local-upgrade">

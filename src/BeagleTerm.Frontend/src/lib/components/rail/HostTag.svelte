@@ -34,15 +34,22 @@
      * the upgrade's own reconnect would otherwise show.
      */
     upgrade?: LiveUpgradeStatus | null;
+    /**
+     * The name says nothing the row does not already (a desktop named after its host, this computer, a host known only
+     * by its system name): while it is connected and not upgrading the tag is its status dot alone, the name in the
+     * tooltip and for a screen reader. A host that is down or upgrading always shows its whole tag.
+     */
+    quiet?: boolean;
   }
 
-  let { label, title, state, color, upgrade = null }: Props = $props();
+  let { label, title, state, color, upgrade = null, quiet = false }: Props = $props();
 
   const condition = $derived(upgrade ? 'ok' : hostTagCondition(state));
+  const hushed = $derived(quiet && condition === 'ok' && !upgrade);
   const tip = $derived(upgrade ? `${title ?? label} · ${upgradeTooltip(upgrade)}` : (title ?? label));
 </script>
 
-<span class="host connection-badge" data-c={condition} data-upgrade={upgrade?.phase} title={tip} style:--hc={color}>
+<span class="host connection-badge" class:quiet={hushed} data-c={condition} data-upgrade={upgrade?.phase} data-quiet={hushed || undefined} title={tip} style:--hc={color}>
   {#if upgrade?.phase === 'upgrading'}
     <i class="spin" aria-hidden="true"></i>
   {:else if condition === 'ok'}
@@ -50,7 +57,7 @@
   {:else}
     <RailIcon name="retry" size={10} />
   {/if}
-  <b>{label}</b>
+  <b class:sr={hushed}>{label}</b>
   {#if upgrade}<em class="upgrade" data-testid="host-upgrade">{upgradeLabel(upgrade)}</em>{/if}
 </span>
 
@@ -68,6 +75,21 @@
     min-width: 0;
     vertical-align: middle;
     box-sizing: border-box;
+  }
+
+  /* Quiet: the status dot alone; the name stays for assistive tech and the tooltip. */
+  .host.quiet {
+    border-color: transparent;
+    padding: 0 2px;
+  }
+
+  .host b.sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
 
   /* A host name is cut only when it alone is wider than the rail; the tooltip has it whole. */
