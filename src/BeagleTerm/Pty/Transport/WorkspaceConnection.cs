@@ -799,7 +799,7 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader, I
         wrapped = new ConnectionFailedException(reason,
             detail: $"Workspace connection failed during {phase}: {ex.Message}",
             inner: ex, stage: phase, host: host,
-            hint: reason == ConnectionFailureReason.AuthFailed ? SshAuthOutcome.Describe(ex) : null);
+            hint: reason == ConnectionFailureReason.AuthFailed ? SshAuthOutcome.DescribeWithAdvice(ex) : null);
         return true;
     }
 
@@ -1737,7 +1737,7 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader, I
             throw new ConnectionFailedException(MapPhaseToReason(stage, ex),
                 detail: $"Workspace connection failed during {stage}: {ex.Message}",
                 inner: ex, stage: stage, host: Host,
-                hint: MapPhaseToReason(stage, ex) == ConnectionFailureReason.AuthFailed ? SshAuthOutcome.Describe(ex) : null);
+                hint: MapPhaseToReason(stage, ex) == ConnectionFailureReason.AuthFailed ? SshAuthOutcome.DescribeWithAdvice(ex) : null);
         }
     }
 

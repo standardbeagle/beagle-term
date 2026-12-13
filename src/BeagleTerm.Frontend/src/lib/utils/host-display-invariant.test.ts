@@ -51,6 +51,8 @@ const ALLOWED: Record<string, string> = {
     'configuration: the URI the picker is about to connect to, shown beside its name',
   'lib/components/ConnectionPicker.svelte::profile.hostname':
     'configuration: the address a saved profile is set up with',
+  'lib/components/ConnectionPicker.svelte::h.uri':
+    'configuration: the URI a suggested host (ssh config, known_hosts, WSL) connects with, in its tooltip',
   'lib/components/GotoOverlay.svelte::e.host ? ` · ${e.host}` : \'\'':
     'already the rule: goto entries take `host` from getHostname (goto-lookups.ts)',
   'lib/components/GotoOverlay.svelte::project.hostLabel ? ` · ${project.hostLabel}` : \'\'':
