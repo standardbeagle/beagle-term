@@ -494,6 +494,13 @@ public sealed class MessageRouter : IDisposable
         var credentialPrompt = new CredentialPromptService(
             _dispatcher.Sender, CredentialPromptState.Shared);
         WorkspaceConnectionManager.Default.PasswordProviderFor = credentialPrompt.CreateCancellablePasswordProvider;
+        // "Remember this password" on an SSH login prompt keeps it in this computer's vault, so a
+        // window that has no local vault of its own (a remote window) offers nothing to remember.
+        if (!_options.RemoteWindow)
+        {
+            WorkspaceConnectionManager.Default.QuestionProviderFor = credentialPrompt.CreateQuestionProvider;
+            SshLoginPasswords.Vault = VaultBridgeAsync;
+        }
 
         // A bare ssh:// PTY builds its transport straight from TransportFactory, outside any
         // connection manager, so it had no provider at all: password and encrypted-key auth
@@ -523,8 +530,9 @@ public sealed class MessageRouter : IDisposable
         {
             var requestId = p.TryGetProperty("requestId", out var rid) ? rid.GetString() : null;
             var credential = p.TryGetProperty("credential", out var cred) ? cred.GetString() : null;
+            var remember = p.TryGetProperty("remember", out var rem) && rem.ValueKind == JsonValueKind.True;
             if (requestId is not null)
-                credentialPrompt.HandleResponse(requestId, credential);
+                credentialPrompt.HandleResponse(requestId, credential, remember);
             return Task.CompletedTask;
         });
 

@@ -318,13 +318,48 @@ internal sealed class ProfileMessageHandler : IMessageHandler
 
     // -- Connection History ----------------------------------------------------
 
+    /// <summary>
+    /// What a Recent row says: an ssh config alias, <c>user@host</c> or the host
+    /// (<see cref="WorkspaceTransportConfig.ShortLabel"/>), a WSL distro's name. Never the raw URI;
+    /// null when the entry names no host (the row then says its kind).
+    /// </summary>
+    internal static string? RecentLabel(string? sourceUri, string? sshConfigPath = null)
+    {
+        if (string.IsNullOrWhiteSpace(sourceUri)) return null;
+        try
+        {
+            var config = sshConfigPath is null ? TransportConfig.Parse(sourceUri) : TransportConfig.Parse(sourceUri, sshConfigPath);
+            return config switch
+            {
+                WorkspaceTransportConfig ws => ws.ShortLabel,
+                WslTransportConfig wsl => wsl.Distro is { Length: > 0 } d ? $"WSL {d}" : "WSL",
+                { } other => other.HostLabel,
+                null => null,
+            };
+        }
+        catch (Exception ex) when (ex is ArgumentException or FormatException or IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
     private void HandleHistoryRecent(JsonElement payload)
     {
         var ids = RequestIds.From(payload);
         try
         {
             var limit = payload.TryGetProperty("limit", out var limEl) ? limEl.GetInt32() : 50;
-            var entries = _store.GetRecentHistory(limit);
+            var entries = _store.GetRecentHistory(limit).Select(e => new
+            {
+                e.Id,
+                e.ConnectionProfileId,
+                e.SourceKind,
+                e.SourceUri,
+                e.Cwd,
+                e.Command,
+                e.UsedAt,
+                Label = RecentLabel(e.SourceUri),
+            }).ToList();
             _sender.ReplyAs("history:recent:result", ids, new Dictionary<string, object?> { ["entries"] = entries });
         }
         catch (Exception ex)

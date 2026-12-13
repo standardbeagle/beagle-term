@@ -73,6 +73,50 @@ public sealed class SecretRpcHandlerTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task ALoginCredential_IsGivenOnlyForItsOwnLogin_AndNeverLentToAHost()
+    {
+        var cache = new SecretLeaseCache();
+        var handler = new SecretRpcHandler(SecretVault.Open(_dir, new OwnerOnlyFileKeyProtector()), cache);
+        const string login = "ssh-login:beagle@buildhost3:22";
+        await Call(handler, "secret.put", new
+        {
+            name = "SSH_PASSWORD_BEAGLE_BUILDHOST3_22_ABC123", value = Canary, delivery = "on-request",
+            scopes = new[] { "host:" + login },
+        });
+        await Call(handler, "secret.put", new { name = "EVERYWHERE", value = "x", scopes = new[] { "hosts:*" } });
+
+        var given = await Call(handler, "secret.credential", new { name = "SSH_PASSWORD_BEAGLE_BUILDHOST3_22_ABC123", keys = new[] { login } });
+        Assert.Equal(Canary, given.GetProperty("result").GetProperty("value").GetString());
+
+        // Another login, or a secret reaching it only through hosts:*, gets nothing.
+        var other = await Call(handler, "secret.credential", new { name = "SSH_PASSWORD_BEAGLE_BUILDHOST3_22_ABC123", keys = new[] { "ssh-login:root@buildhost3:22" } });
+        Assert.Equal(JsonValueKind.Null, other.GetProperty("result").GetProperty("value").ValueKind);
+        var wildcard = await Call(handler, "secret.credential", new { name = "EVERYWHERE", keys = new[] { login } });
+        Assert.Equal(JsonValueKind.Null, wildcard.GetProperty("result").GetProperty("value").ValueKind);
+
+        // The host it logs in to is never lent it: its connection key is not the login identity.
+        var leases = await Call(handler, "secret.leasesFor", new { connectionKey = "beagle@buildhost3:22" });
+        Assert.DoesNotContain(Canary, leases.GetRawText());
+        Assert.DoesNotContain(Canary, cache.AutoEnvironment().Values);
+    }
+
+    [Fact]
+    public async Task ALoginCredential_IsNeverGivenToATerminal()
+    {
+        var handler = new SecretRpcHandler(SecretVault.Open(_dir, new OwnerOnlyFileKeyProtector()), new SecretLeaseCache());
+        const string login = "ssh-login:beagle@buildhost3:22";
+        await Call(handler, "secret.put", new { name = "SSH_PASSWORD_X", value = Canary, scopes = new[] { "host:" + login } });
+        var token = ProcessTokens.Issue("proc-under-test");
+        try
+        {
+            var reply = await Call(handler, "secret.credential", new { name = "SSH_PASSWORD_X", keys = new[] { login }, callerToken = token });
+            Assert.Equal("not-you", reply.GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
+            Assert.DoesNotContain(Canary, reply.GetRawText());
+        }
+        finally { ProcessTokens.Revoke("proc-under-test"); }
+    }
+
+    [Fact]
     public async Task BadInput_IsRefused_WithoutEchoingIt()
     {
         var handler = new SecretRpcHandler(SecretVault.Open(_dir, new OwnerOnlyFileKeyProtector()), new SecretLeaseCache());

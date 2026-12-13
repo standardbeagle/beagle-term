@@ -365,6 +365,65 @@ internal sealed class CredentialPrompter
     internal TimeSpan PromptTimeout => TimeSpan.FromMilliseconds(_promptTimeoutMs);
 
     /// <summary>
+    /// The provider that can also offer "Remember this password" and say whether it was ticked
+    /// (<see cref="CredentialPromptService.CreateQuestionProvider"/>). Null: a plain prompt, nothing
+    /// offered, and <see cref="AskAsync"/> answers with Remember false.
+    /// </summary>
+    internal Func<CredentialQuestion, CancellationToken, Task<CredentialAnswer>>? QuestionProvider { get; set; }
+
+    /// <summary>This connect's remembered login password, when one can be kept (<see cref="SshLoginPasswords"/>).</summary>
+    internal SshLoginPasswordSession? LoginPasswords { get; set; }
+
+    /// <summary>
+    /// Nobody to ask (the Connection Doctor's login): a remembered password is offered, and a login
+    /// it does not open fails as it would with no prompter, never with a question.
+    /// </summary>
+    internal bool RecallOnly { get; init; }
+
+    /// <summary>A prompter that only offers the password remembered for this login; null when none can be.</summary>
+    internal static CredentialPrompter? RecallOnlyFor(string? connectionKey) =>
+        SshLoginPasswords.SessionFor(connectionKey) is { } memory
+            ? new CredentialPrompter((_, _) => Task.FromResult<string>(null!), DefaultPromptTimeoutMs, null, null)
+            {
+                RecallOnly = true,
+                LoginPasswords = memory,
+            }
+            : null;
+
+    /// <summary>
+    /// <see cref="PromptAsync"/> for a question that may offer to remember its answer: the same
+    /// budget, the same suspended machine clocks.
+    /// </summary>
+    internal async Task<CredentialAnswer> AskAsync(CredentialQuestion question, CancellationToken machineCt)
+    {
+        if (QuestionProvider is not { } ask || !question.OfferRemember)
+            return new CredentialAnswer(await PromptAsync(question.Prompt, machineCt).ConfigureAwait(false), false);
+
+        var suspensions = new List<IDisposable>(_machineDeadlines.Count);
+        foreach (var deadline in _machineDeadlines)
+            suspensions.Add(deadline.Suspend());
+        try
+        {
+            using var promptCts = CancellationTokenSource.CreateLinkedTokenSource(machineCt);
+            promptCts.CancelAfter(_promptTimeoutMs);
+            try
+            {
+                return await ask(question, promptCts.Token).WaitAsync(promptCts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (promptCts.IsCancellationRequested
+                                                     && !machineCt.IsCancellationRequested)
+            {
+                throw new CredentialPromptTimeoutException(question.Prompt, _promptTimeoutMs);
+            }
+        }
+        finally
+        {
+            for (var i = suspensions.Count - 1; i >= 0; i--)
+                suspensions[i].Dispose();
+        }
+    }
+
+    /// <summary>
     /// Builds a prompter from whichever provider shape the caller set — the token-aware one wins
     /// when both are present — or null when there is no provider at all (key-only auth).
     /// </summary>
@@ -697,8 +756,25 @@ internal static class SshSettingsBuilder
             // Tmds.Ssh's token is linked to the caller's ConnectAsync token, so a cancelled connect
             // still cancels the prompt. The prompter suspends the caller's machine deadline for
             // the duration and applies the human budget instead.
+            // A remembered password (SshLoginPasswords) answers the FIRST attempt without a dialog.
+            // A second call means the server refused what was just sent, so the person is asked,
+            // told when it was the saved password that was refused, and offered to remember the
+            // new one. The saved one is never deleted here: a refused password is not proof it is
+            // wrong forever, and the person replaces it by ticking Remember on the new one.
+            var memory = prompter.LoginPasswords;
             settings.PasswordPrompt = async (ctx, ct) =>
-                await prompter.PromptAsync($"Password for {display}:", ct).ConfigureAwait(false);
+            {
+                if (memory is not null && ctx.Attempt == 1
+                    && await memory.RecallAsync(ct).ConfigureAwait(false) is { } saved)
+                    return saved;
+                if (prompter.RecallOnly)
+                    return null; // Tmds: Skipped on the first attempt, Failure after it.
+                var answer = await prompter.AskAsync(new CredentialQuestion(
+                    SshLoginPasswords.PromptFor(display, memory?.SavedPasswordTried == true),
+                    OfferRemember: memory is not null), ct).ConfigureAwait(false);
+                memory?.Answered(answer);
+                return answer.Value;
+            };
 
             // On this path the prompt runs INSIDE Tmds.Ssh's ConnectAsync, under the library's own
             // connect ceiling — which would cut the person off at 15s exactly as our machine
@@ -772,6 +848,12 @@ internal static class SshSettingsBuilder
         if (identityFiles is { Count: > 0 })
         {
             options[SshConfigOption.IdentityFile] = new SshConfigOptionValue(identityFiles);
+        }
+        else if (Environment.GetEnvironmentVariable(SshLoginKey.TestKeyEnvironmentVariable) is { Length: > 0 })
+        {
+            // Test only: the isolated stand-in for ~/.ssh/id_ed25519 (SshLoginKey), so a login that
+            // names no key offers the one "Set up key login" made, as the real default path would.
+            options[SshConfigOption.IdentityFile] = new SshConfigOptionValue(new[] { SshLoginKey.PrivateKeyPath });
         }
 
         // The profile's policy is a policy, not a hint: each method rules the others out, the way

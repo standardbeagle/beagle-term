@@ -31,6 +31,8 @@ export interface ConnectionHistoryEntry {
   connectionProfileId?: string;
   sourceKind: string;
   sourceUri?: string;
+  /** What the row names the host by, from the backend: an ssh config alias, user@host or host. Never the URI. */
+  label?: string | null;
   cwd?: string;
   command?: string;
   usedAt: string;
