@@ -138,7 +138,7 @@
   .host {
     margin: 0 0 8px;
     font-size: 0.9em;
-    color: var(--text-secondary, var(--text-primary));
+    color: var(--text-muted);
   }
 
   .host-name {
