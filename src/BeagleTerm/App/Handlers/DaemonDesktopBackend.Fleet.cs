@@ -1,12 +1,16 @@
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using BeagleTerm.Pty.Transport;
 
 namespace BeagleTerm.App.Handlers;
 
 /// <summary>
-/// The window's half of the fleet's leases (docs/features/fleet-leases.md). The table lives in the
-/// LOCAL daemon; a WSL/SSH daemon cannot reach it, so it hands its agents' requests to this window as
-/// <c>fleet.forwardRequested</c>, and this performs them on the local daemon on that agent's behalf.
+/// The window's half of the fleet's leases (docs/features/fleet-leases.md). The table lives in ONE
+/// daemon, its home: the inventory's hub when <c>machines.kdl</c> names one (it says so in
+/// <c>fleet.home</c>), else this computer's LOCAL daemon. Any other daemon cannot reach it, so it hands
+/// its agents' requests to this window as <c>fleet.forwardRequested</c>, and this performs them on the
+/// home on that agent's behalf. The window decides nothing about leases: it carries requests to the
+/// daemon that does, and the dock reads the table there.
 /// </summary>
 internal sealed partial class DaemonDesktopBackend
 {
@@ -22,15 +26,76 @@ internal sealed partial class DaemonDesktopBackend
          "force-required", "no-tman", "not-here", "refused", "cancelled", "no-incident"];
 
     internal const string FleetSubscriptionId = "window-fleet";
+    private static readonly TimeSpan FleetHomeProbeBudget = TimeSpan.FromSeconds(5);
+
+    /// <summary>Per bridge: whether its daemon is the inventory's declared home (a probe that did not answer is not kept).</summary>
+    private readonly ConditionalWeakTable<ISessionBridge, Task<bool>> _fleetHomeProbes = new();
+
+    /// <summary>How this window names its own computer as the host of a lease it relays from its local daemon.</summary>
+    internal static string FleetWindowHost => "window-" + Environment.MachineName.ToLowerInvariant();
+
+    /// <summary>
+    /// The daemon that owns the lease table, as the daemons say: a connected one that the inventory
+    /// declares the home (this computer's own first), else this computer's local daemon — the owner
+    /// when no hub is named. An older daemon (no <c>fleet.home</c>) is never the declared home.
+    /// </summary>
+    internal async Task<ISessionBridge> FleetHomeAsync(CancellationToken ct)
+    {
+        var local = await _acquire(null, ct).ConfigureAwait(false);
+        if (await IsDeclaredFleetHomeAsync(local).ConfigureAwait(false)) return local;
+        List<ISessionBridge> remotes;
+        lock (_liveGate) remotes = _live.Where(kv => kv.Key != LocalKey).Select(kv => kv.Value.Bridge).ToList();
+        var probes = remotes.Select(async b => (Bridge: b, Home: await IsDeclaredFleetHomeAsync(b).ConfigureAwait(false))).ToList();
+        foreach (var r in await Task.WhenAll(probes).ConfigureAwait(false))
+            if (r.Home) return r.Bridge;
+        return local;
+    }
+
+    /// <summary>Asked once per bridge; a probe that did not answer (a daemon still deciding, a slow link) is asked again next time.</summary>
+    private Task<bool> IsDeclaredFleetHomeAsync(ISessionBridge bridge) => _fleetHomeProbes.GetValue(bridge, ProbeFleetHomeAsync);
+
+    private async Task<bool> ProbeFleetHomeAsync(ISessionBridge bridge)
+    {
+        await Task.Yield(); // so a failure below forgets a probe the table already holds
+        try
+        {
+            using var cts = new CancellationTokenSource(FleetHomeProbeBudget);
+            var r = await bridge.SendRequestAsync("fleet.home", new { }, cts.Token).ConfigureAwait(false);
+            if (r.IsError || r.Result is not { ValueKind: JsonValueKind.Object } o) return false;
+            var decided = !o.TryGetProperty("decided", out var d) || d.ValueKind != JsonValueKind.False;
+            var declared = o.TryGetProperty("declared", out var dc) && dc.ValueKind == JsonValueKind.True;
+            if (!decided) _fleetHomeProbes.Remove(bridge);
+            return declared;
+        }
+        catch (Exception ex)
+        {
+            _fleetHomeProbes.Remove(bridge);
+            DiagnosticLog.Log($"[DaemonDesktopBackend] fleet.home probe failed: {ex.GetType().Name}");
+            return false;
+        }
+    }
     private static readonly TimeSpan FleetDebounce = TimeSpan.FromMilliseconds(150);
     private int _fleetScheduled;
 
     /// <summary>
-    /// Asks the local daemon for its <c>fleet.*</c> events, so the dock's leases change as they do
-    /// (<c>fleet:changed</c>; the page asks <c>fleet:status</c> again). Only the local daemon owns a table.
+    /// Asks the lease table's home for its <c>fleet.*</c> events, so the dock's leases change as they do
+    /// (<c>fleet:changed</c>; the page asks <c>fleet:status</c> again): the local daemon always (its own
+    /// table, and the Fleet panel's snapshot), a remote one when it is the declared home.
     /// </summary>
-    private async Task SubscribeFleetAsync(ISessionBridge bridge)
+    private async Task SubscribeFleetAsync(string? host, ISessionBridge bridge)
     {
+        if (host is not null && host != LocalKey)
+        {
+            if (!await IsDeclaredFleetHomeAsync(bridge).ConfigureAwait(false)) return;
+            var home = await bridge.SendRequestAsync("events.subscribe", new
+            {
+                subscriptionId = FleetSubscriptionId,
+                types = new[] { "fleet.*" },
+            }).ConfigureAwait(false);
+            if (home.IsError) DiagnosticLog.Log($"[DaemonDesktopBackend] fleet events refused by the home daemon: {home.Error?.Code}");
+            else OnFleetEvent();
+            return;
+        }
         var r = await bridge.SendRequestAsync("events.subscribe", new
         {
             subscriptionId = FleetSubscriptionId,
@@ -88,9 +153,10 @@ internal sealed partial class DaemonDesktopBackend
     }
 
     /// <summary>
-    /// Performs a remote daemon's forwarded fleet request on the local daemon, as the process that
-    /// daemon proved (<c>onBehalfOf</c>, with the host the request ARRIVED on — never one it names),
-    /// and answers <c>fleet.forwardResult</c> on the bridge it came from.
+    /// Performs a daemon's forwarded fleet request on the table's home (<see cref="FleetHomeAsync"/>), as
+    /// the process that daemon proved (<c>onBehalfOf</c>, with the host the request ARRIVED on — never one
+    /// it names; this computer's local daemon is <see cref="FleetWindowHost"/>), and answers
+    /// <c>fleet.forwardResult</c> on the bridge it came from.
     /// </summary>
     private async Task PerformFleetForwardAsync(string? host, ISessionBridge from, JsonElement p)
     {
@@ -102,8 +168,8 @@ internal sealed partial class DaemonDesktopBackend
         try
         {
             var method = Str(p, "method");
-            var hostKey = WindowHostKey(host);
-            if (host is null || host == LocalKey || string.IsNullOrEmpty(hostKey)) reason = "failed"; // the local daemon owns the table
+            var hostKey = host is null || host == LocalKey ? FleetWindowHost : WindowHostKey(host);
+            if (string.IsNullOrEmpty(hostKey)) reason = "failed";
             else if (method is null || !FleetForwardable.Contains(method)) reason = "bad-request";
             else
             {
@@ -119,17 +185,19 @@ internal sealed partial class DaemonDesktopBackend
                     ? TimeSpan.FromMilliseconds(Math.Min(ms, 120_000))
                     : TimeSpan.FromSeconds(30);
                 using var cts = new CancellationTokenSource(budget);
-                ISessionBridge local;
-                try { local = await _acquire(null, cts.Token).ConfigureAwait(false); }
+                ISessionBridge? home;
+                try { home = await FleetHomeAsync(cts.Token).ConfigureAwait(false); }
                 catch (Exception ex)
                 {
-                    DiagnosticLog.Log($"[DaemonDesktopBackend] fleet forward: local daemon unreachable: {ex.GetType().Name}");
-                    local = null!;
+                    DiagnosticLog.Log($"[DaemonDesktopBackend] fleet forward: the lease table's daemon is unreachable: {ex.GetType().Name}");
+                    home = null;
                     reason = "unreachable";
                 }
-                if (local is not null)
+                // A daemon that forwards does not own the table: never hand its request back to it.
+                if (home is not null && ReferenceEquals(home, from)) { home = null; reason = "unreachable"; }
+                if (home is not null)
                 {
-                    var r = await local.SendRequestAsync(method, args, cts.Token).ConfigureAwait(false);
+                    var r = await home.SendRequestAsync(method, args, cts.Token).ConfigureAwait(false);
                     if (r.Error is { } error)
                     {
                         var why = error.Data is { ValueKind: JsonValueKind.Object } d && d.TryGetProperty("reason", out var w)
