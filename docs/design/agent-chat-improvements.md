@@ -500,6 +500,37 @@ Sources were read on 2026-12-12 unless a date is given.
 **Testing**: one E2E spec per adapter against a fake ACP agent and a fake claude, plus a manual smoke
 test with the real copilot, agy and opencode.
 
+**Shipped (D2a, ACP only).** `/claude` is D2b.
+- **Core**: `ChatQueueService` (`src/BeagleTerm.SessionServer/ChatQueue/`) owns every decision. An agent
+  plugs in through `IChatQueueAgent`: turn running, question pending, start a turn, interrupt. ACP's
+  adapter is `AcpChatQueueAgent`. The agent's facts arrive through `On…` methods. The user's ops arrive
+  through `ApplyAsync`.
+- **RPC**: named `acp.queue {sessionId, op, text?, itemId?}`, not `chat.queue`. It rides the ACP
+  conversation chain. The ops are `add`, `interrupt`, `sendNow`, `remove`, `edit`, `resume`, `resend`
+  and `discard`. The reply carries the queue.
+- **Notifications**: each change goes to the chat's holder as an unjournaled `acp.queue` notification
+  (`{sessionId, queue, sent?}`, through `AgentSurface.SendUnjournaled`). `sent` is the prompt just handed
+  to the agent; the window shows it as the user's message. The queue also rides `acp.attached`.
+  `acp.created` says `queues: true`. A chat with no daemon behind it (`LocalAcpChannel`) has no queue,
+  so it keeps the old closed composer.
+- **Turn outcomes**: ACP turns now end `cancelled` when `stopReason` says so, or when the prompt fails
+  after an Abort. They used to end `done`. Interrupt & send fires on `cancelled` or `done`; it also
+  accepts a turn that finished before the cancel landed. Without a turn end within 15 s, the queue
+  pauses.
+- **Permission prompts**: a permission prompt is a sticky pause, which the user Resumes (the
+  conservative reading). The idle a resumed `session/load` announces raises no completed-turn count,
+  so it does not drain the queue.
+- **Disconnect**: does not pause. A detached chat keeps draining, because the agent belongs to the
+  daemon.
+- **Upgrades**: any shutdown or upgrade plan (`ShutdownPlanner.HasPlan`) holds the queue at turn end.
+  It is not a pause. The plan is polled every 2 s while a queue is held, so the planner needs no new
+  event.
+- **Restarts**: a queue read back after a restart starts paused ("Restored after a restart"), and an
+  item found `dispatching` becomes `uncertain`. `acp.create {adoptQueueOf}` moves a recovered chat's
+  queue to its restart: it drains if `session/load` was proven (`AcpService.ContextRestoredOf`),
+  otherwise it pauses ("fresh conversation"). Only a chat whose agent is gone gives up its queue.
+- **Limits**: 50 items and 100 000 characters per item.
+
 ### 6.2 Upgrades: classify, defer, come back ready (D3 decided)
 
 **A. Classify each chat** (`LiveUpgradePolicy`, stamped on the preview). The first matching class applies:

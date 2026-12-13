@@ -48,6 +48,8 @@ internal sealed class RemoteAcpChannel : IAcpChannel, IDisposable
             ["acp.configOptions"] = "acp:configOptions",
             ["acp.update"] = "acp:update",
             ["acp.attached"] = "acp:attached",
+            // The prompt queue changed (design §6.1): the whole queue, and the item just sent, if one was.
+            ["acp.queue"] = "acp:queue",
             // Another client named this bridge in a takeover and the host handed it the chat.
             ["acp.displaced"] = "acp:displaced",
         };
@@ -110,7 +112,7 @@ internal sealed class RemoteAcpChannel : IAcpChannel, IDisposable
 
         await _context.Agents.CreateAcpSessionAsync(
             request.SessionId, request.CorrelationId, request.Command, cwd, request.InitialPrompt, ct,
-            request.ResumeAgentSessionId)
+            request.ResumeAgentSessionId, request.AdoptQueueOf)
             .ConfigureAwait(false);
     }
 
@@ -181,6 +183,10 @@ internal sealed class RemoteAcpChannel : IAcpChannel, IDisposable
     public Task SetConfigOptionAsync(
         string sessionId, string optionId, string value, CancellationToken ct = default)
         => _context.Agents.SetAcpConfigOptionAsync(sessionId, optionId, value, ct);
+
+    public Task<JsonElement?> QueueAsync(
+        string sessionId, string op, string? text, string? itemId, CancellationToken ct = default)
+        => _context.Agents.AcpQueueAsync(sessionId, op, text, itemId, ct);
 
     public void Dispose()
     {

@@ -19,6 +19,8 @@
   import { parseResumeRecord } from '$lib/utils/process-resume';
   import { chatRestart } from '$lib/stores/resume-records';
   import type { AiChatInit } from '$lib/stores/ai-chat.svelte';
+  import ChatQueue from '$lib/components/ai/ChatQueue.svelte';
+  import { EMPTY_QUEUE, parseChatQueue, parseSentItem, sendQueueOp, type ChatQueueOp } from '$lib/stores/chat-queue';
 
   interface Props {
     session: AiChatSession;
@@ -289,9 +291,12 @@
     attachSilenceMs: ATTACH_SILENCE_MS,
     sendCreate() {
       reattachFailure = null;
+      // A restart of a recovered chat takes over that chat's prompt queue (the daemon moves it).
+      const adoptQueueOf = typeof session.init?.restartOf === 'string' && session.init.restartOf
+        ? session.init.restartOf : undefined;
       send('acp:create', {
         command, initialPrompt, cwd, correlationId: session.correlationId, sessionManagerId,
-        resumeAgentSessionId
+        resumeAgentSessionId, ...(adoptQueueOf ? { adoptQueueOf } : {})
       });
       return session.correlationId;
     },
@@ -347,13 +352,14 @@
   function setup(sess: AiChatSession, helpers: AiChatHelpers): () => void {
     // The session whose turn state a close forgets. Plain: a teardown reads pre-batch signals.
     let boundTurnKey: string | null = sess.sessionId ?? null;
-    const unsubCreated = lifecycle.on<{ sessionId: string; correlationId?: string; continued?: string }>('acp:created', (payload) => {
+    const unsubCreated = lifecycle.on<{ sessionId: string; correlationId?: string; continued?: string; queues?: boolean }>('acp:created', (payload) => {
       // Binds only on the answer to the attempt in flight, once. Already bound: this is the answer
       // to a retried attach whose first answer arrived after all — binding again would re-record
       // the attachment and re-run the initial prompt. The recovered transcript this chat replaced
       // is closed in the same step this chat's own record is written below, so a reload never
       // restores both.
       if (!lifecycle.bind(payload.correlationId, payload.sessionId)) return;
+      if (payload.queues === true) kept.queueSupported = true;
       bindCreated(payload.sessionId);
       showContinued(sess, payload);
     });
@@ -524,9 +530,14 @@
       resume?: unknown;
       turnState?: unknown;
       continuable?: unknown;
+      queue?: unknown;
     }>('acp:attached', (payload) => {
       if (payload.sessionId !== sess.sessionId) return;
       lifecycle.endReplay();
+      // The prompt queue as the daemon holds it now. A host that sends none has none (an older daemon).
+      const attachedQueue = parseChatQueue(payload.queue);
+      kept.queueSupported = attachedQueue !== null;
+      kept.queue = attachedQueue ?? EMPTY_QUEUE;
       // The attach's snapshot (B11), after the replay. None (a recovered conversation, an older
       // daemon): the turn is unresolved.
       agentTurns.apply(payload.sessionId, 'snapshot', readTurnState(payload) ?? null);
@@ -578,6 +589,26 @@
           sess.updateStatus(payload.busy ? 'Responding...' : 'Ready', sess.lastResponse);
         }
       });
+    });
+
+    // The daemon's prompt queue changed (design §6.1). `sent` is the prompt it just handed to the agent:
+    // shown here as the user's message, the same moment a typed one would be.
+    const unsubQueue = lifecycle.on<{ sessionId: string; queue?: unknown; sent?: unknown }>('acp:queue', (payload) => {
+      if (payload.sessionId !== sess.sessionId) return;
+      const queue = parseChatQueue(payload.queue);
+      const sent = lifecycle.replaying ? null : parseSentItem(payload.sent);
+      if (queue) {
+        kept.queueSupported = true;
+        kept.queue = queue;
+      }
+      if (sent) {
+        sess.beginTurn();
+        sess.messages = [...sess.messages, { id: crypto.randomUUID(), role: 'user', content: sent.text, timestamp: new Date() }];
+        sess.isProcessing = true;
+        sess.updateStatus('Thinking...', sess.lastResponse);
+      }
+      // Mutated from a WS handler: paint now (rule flush-sync — mutate first, then an empty flushSync).
+      flushSync();
     });
 
     const unsubConfigOptions = lifecycle.on<{ sessionId: string; options: AcpConfigOption[] }>(
@@ -823,6 +854,7 @@
       unsubAttached();
       unsubCreated();
       unsubConfigOptions();
+      unsubQueue();
       unsubDelta();
       unsubReasoning();
       unsubIdle();
@@ -848,6 +880,28 @@
   function handleSendMessage(sess: AiChatSession, content: string) {
     send('acp:input', { sessionId: sess.sessionId, content });
   }
+
+  /** One op on the daemon's queue; its answer is the queue after it, or a refusal shown under the chips. */
+  async function queueOp(op: ChatQueueOp): Promise<boolean> {
+    const sessionId = session.sessionId;
+    if (!sessionId) return false;
+    const outcome = await sendQueueOp(sessionId, op);
+    if (session.sessionId !== sessionId) return outcome.ok;
+    if (!outcome.ok) {
+      kept.queueError = outcome.error.message;
+      return false;
+    }
+    kept.queueError = null;
+    const queue = parseChatQueue(outcome.value?.queue);
+    if (queue) kept.queue = queue;
+    return true;
+  }
+
+  /** Enter while a turn runs (queue), or Ctrl+Enter (Interrupt & send). A refused one goes back in the composer. */
+  async function handleQueueMessage(sess: AiChatSession, content: string, interrupt: boolean) {
+    const ok = await queueOp({ op: interrupt ? 'interrupt' : 'add', text: content });
+    if (!ok && !sess.inputValue) sess.inputValue = content;
+  }
 </script>
 
 <AiChat
@@ -859,6 +913,7 @@
   provider={providerConfig}
   onSetup={setup}
   onSendMessage={handleSendMessage}
+  onQueueMessage={kept.queueSupported ? handleQueueMessage : undefined}
   onAbortRequest={abortResponse}
   {onStopSettled}
   {onClose}
@@ -917,6 +972,8 @@
     <!-- Session-level only: the plan and the silence warning. The tool calls themselves are
          inline in the transcript above, beside the text they produced. -->
     <AcpActivity {activity} processing={session.isProcessing} />
+
+    <ChatQueue queue={kept.queue} error={kept.queueError} onOp={(op) => { void queueOp(op); }} />
 
     {#if kept.reasoningContent}
       <button type="button" class="reasoning-toggle" onclick={() => showReasoning = !showReasoning}>

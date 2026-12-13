@@ -168,7 +168,7 @@ internal sealed class BridgeAiContext : ISessionAgents
 
     public async Task CreateAcpSessionAsync(
         string sessionId, string? correlationId, string? command, string? cwd, string? initialPrompt,
-        CancellationToken ct = default, string? resumeAgentSessionId = null)
+        CancellationToken ct = default, string? resumeAgentSessionId = null, string? adoptQueueOf = null)
     {
         var bridge = await _getBridge(ct);
         var response = await bridge.SendRequestAsync("acp.create", new
@@ -178,7 +178,8 @@ internal sealed class BridgeAiContext : ISessionAgents
             command,
             cwd,
             initialPrompt,
-            resumeAgentSessionId
+            resumeAgentSessionId,
+            adoptQueueOf
         }, ct);
 
         // The daemon's error text is already allowlisted (RpcErrorScrub, or an
@@ -280,5 +281,16 @@ internal sealed class BridgeAiContext : ISessionAgents
 
         if (response.IsError)
             throw new BeagleTerm.Acp.AcpUserFacingException(response.Error!.Message);
+    }
+
+    public async Task<JsonElement?> AcpQueueAsync(
+        string sessionId, string op, string? text, string? itemId, CancellationToken ct = default)
+    {
+        var bridge = await _getBridge(ct);
+        var response = await bridge.SendRequestAsync("acp.queue", new { sessionId, op, text, itemId }, ct);
+        // The daemon's refusals are composed for the user ("That prompt is no longer in the queue").
+        if (response.IsError)
+            throw new BeagleTerm.Acp.AcpUserFacingException(response.Error!.Message);
+        return response.Result;
     }
 }

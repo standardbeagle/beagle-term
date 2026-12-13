@@ -347,7 +347,7 @@ internal static class DispatchOrdering
         // Agent conversations.
         Add(Conversation("acp"),
             "acp.create", "acp.input", "acp.close", "acp.abort", "acp.permissionResponse",
-            "acp.setConfigOption", "acp.list", "acp.attach", "acp.detach");
+            "acp.setConfigOption", "acp.queue", "acp.list", "acp.attach", "acp.detach");
         Add(Conversation("ai"), "ai.create", "ai.input", "ai.close", "ai.list", "ai.attach", "ai.detach");
         Add(Conversation("copilot"),
             "copilot.create", "copilot.send", "copilot.abort", "copilot.kill", "copilot.listModels",

@@ -52,7 +52,7 @@ public interface ISessionAgents
 
     Task CreateAcpSessionAsync(
         string sessionId, string? correlationId, string? command, string? cwd, string? initialPrompt,
-        CancellationToken ct = default, string? resumeAgentSessionId = null);
+        CancellationToken ct = default, string? resumeAgentSessionId = null, string? adoptQueueOf = null);
 
     /// <summary>The ACP sessions the host holds, attached or detached (the raw <c>acp.list</c> result).</summary>
     Task<JsonElement?> ListAcpSessionsAsync(CancellationToken ct = default);
@@ -73,4 +73,8 @@ public interface ISessionAgents
     /// <summary>Changes a negotiated agent setting (model, mode, effort).</summary>
     Task SetAcpConfigOptionAsync(
         string sessionId, string optionId, string value, CancellationToken ct = default);
+
+    /// <summary>One op on a chat's prompt queue (<c>acp.queue</c>); the raw result (<c>{ sessionId, queue }</c>).</summary>
+    Task<JsonElement?> AcpQueueAsync(
+        string sessionId, string op, string? text, string? itemId, CancellationToken ct = default);
 }
