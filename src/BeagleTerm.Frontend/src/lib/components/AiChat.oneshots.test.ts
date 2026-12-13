@@ -99,12 +99,13 @@ describe('one-shot templates in an agent chat', () => {
     const session = live();
     const el = mountChat(session, { onSendMessage });
     await tick();
-    session.inputValue = '/summarize';
+    // The trailing space is what picking it from the menu leaves (the menu takes a bare Enter).
+    session.inputValue = '/summarize ';
     await tick();
     enter(el.querySelector('textarea')!);
     await tick();
     expect(onSendMessage).not.toHaveBeenCalled();
-    expect(session.inputValue).toBe('/summarize');
+    expect(session.inputValue).toBe('/summarize ');
     expect(session.status).toMatch(/after \/summarize/);
   });
 
