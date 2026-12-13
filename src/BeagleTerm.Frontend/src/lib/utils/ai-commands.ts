@@ -16,7 +16,7 @@ const BUILTIN_SLASH_COMMANDS: { name: string; usage?: string; description: strin
 	{ name: '/x', usage: '[cmd]', description: 'Open shell (PTY) session' },
 	{ name: '/tile', usage: '[cmd]', description: 'Open a command in its own desktop tab (survives reload)' },
 	{ name: '/claude', usage: '[prompt]', description: 'Open Claude CLI chat' },
-	{ name: '/acp', usage: '[agent]', description: 'Open an ACP agent chat (copilot, agy, opencode, codex, cursor, or any ACP CLI)' },
+	{ name: '/acp', usage: '[agent]', description: 'Open an ACP agent chat (copilot, agy, opencode, codex, cursor, or any ACP CLI); bare /acp opens a picker' },
 	{ name: '/edit', usage: '<file>', description: 'Edit file in terminal editor' },
 	{ name: '/view', usage: '<file>', description: 'View file inline (text, image, media, PDF)' },
 	{ name: '/db', usage: '<file>', description: 'Browse a SQLite database (read-only)' },

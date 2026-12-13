@@ -137,6 +137,66 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
         Register("acp.list", RpcWork.Plumbing, HandleList);
         Register("acp.attach", RpcWork.Plumbing, HandleAttach);
         Register("acp.detach", RpcWork.Plumbing, (c, r, ct) => AgentSessionAttach.DetachAsync(_journal, c, r, ct));
+        Register("acp.agents", RpcWork.Plumbing, HandleAgents);
+    }
+
+    /// <summary>
+    /// The agent each project last started on this host (D10). Null keeps nothing (a test handler that does not wire
+    /// it); the daemon gives it <c>acp-agents.db</c> beside <c>projects.db</c>.
+    /// </summary>
+    internal AcpLastAgentStore? LastAgents { get; set; }
+
+    /// <summary>
+    /// The project key a directory on this host is in (the project registry's key), or null when it cannot be read.
+    /// Wired by the daemon to its repository identity cache; null in a test handler that does not need it.
+    /// </summary>
+    internal Func<string?, string?>? ProjectKeyOf { get; set; }
+
+    private string? ProjectKeyFor(string? cwd)
+    {
+        if (string.IsNullOrWhiteSpace(cwd) || ProjectKeyOf is not { } keyOf) return null;
+        try { return keyOf(cwd); }
+        catch (Exception ex)
+        {
+            RpcErrorScrub.LogFault("acp project key", ex);
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Remembers the agent a chat that has just started is, as its project's last agent. A CLI the registry does not
+    /// know is not recorded (a picker cannot offer it). Never fails the create: a lost record costs one keypress.
+    /// </summary>
+    internal void RecordLastAgent(string cwd, string? command)
+    {
+        if (LastAgents is not { } store) return;
+        try
+        {
+            if (AcpAgentChoice.RecordableId(command) is { } id) store.Record(ProjectKeyFor(cwd), id);
+        }
+        catch (Exception ex) { RpcErrorScrub.LogFault("acp last agent", ex); }
+    }
+
+    /// <summary>The agent the project <paramref name="cwd"/> is in last started here, or null.</summary>
+    internal string? LastAgentFor(string? cwd) => LastAgents?.Get(ProjectKeyFor(cwd));
+
+    /// <summary>
+    /// <c>acp.agents {cwd}</c>: what bare <c>/acp</c> does in <paramref name="cwd"/>'s project on this host — start
+    /// <c>BEAGLE_ACP_COMMAND</c> (<c>useEnvCommand</c>), or offer the registry's agents with the project's last one
+    /// preselected (<see cref="AcpAgentChoice.Menu"/>). A read of the registry and the store; no stream, no chain.
+    /// </summary>
+    private async Task HandleAgents(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (request.IsNotification) return;
+        var cwd = request.GetStringParam("cwd");
+        var menu = AcpAgentChoice.Menu(LastAgentFor(cwd), AcpAgentChoice.EnvCommand());
+        await client.WriteResponseAsync(request.Id, new
+        {
+            agents = menu.Agents.Select(a => new { id = a.Id, displayName = a.DisplayName, installHint = a.InstallHint }),
+            lastAgentId = menu.LastAgentId,
+            preselect = menu.Preselect,
+            useEnvCommand = menu.UseEnvCommand,
+        }, ct);
     }
 
     /// <summary>What a stop or replace cuts off, kept for the daemon that comes next (<see cref="Shutdown.ShutdownLedger"/>).</summary>
@@ -241,6 +301,11 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
             return;
         }
 
+        // A create that names no agent (`beaglectl chat open` without --agent) starts what bare `/acp` would
+        // preselect: BEAGLE_ACP_COMMAND when set (the service reads it), else this project's last agent (D10).
+        if (string.IsNullOrWhiteSpace(command))
+            command = AcpAgentChoice.BareCommand(LastAgentFor(cwd), AcpAgentChoice.EnvCommand());
+
         // Dispatch chains are per client; another client can create the same id concurrently.
         if (!_creating.TryAdd(sessionId, 0))
         {
@@ -280,6 +345,7 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
             // The agent's own id, kept with the transcript so a recovered entry can be resumed.
             _journal.CommitCreate(registration, _acp.AgentSessionIdOf(sessionId));
             committed = true;
+            RecordLastAgent(cwd, command);
 
             // Commit, not response delivery, is the lifetime boundary. Even a cancelled reply
             // must finish the created gate so a later attach can replay the full handshake.
