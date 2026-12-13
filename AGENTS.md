@@ -128,8 +128,11 @@ and daemon behaviour, and the SSH/Docker specs, whose fixtures are Linux contain
 Linux fleet runners; `windows: <why>` specs (WSL, ConPTY, a `win32` branch, the local Windows shell) run on the
 Windows E2E boxes, which can run everything and do nightly. Off Windows, `tman e2e` hands over to
 `scripts/run-e2e-linux.ps1`, which runs only the linux tier, on its own ports and app directories, one stack
-per machine. A new spec needs an entry: Fast Checks runs `node tests/playwright/scripts/check-e2e-platforms.mjs`,
-which also refuses a `linux` spec that drives WSL. dev-setup's `bt-e2e --where auto` splits a run by this file.
+per machine. Give a new spec an entry. One without an entry runs on Windows only, and Fast Checks
+(`node tests/playwright/scripts/check-e2e-platforms.mjs`) warns about it and about an entry whose spec is
+gone. It fails a malformed value or a `linux` spec that drives WSL. The first two used to fail, which turned
+main red after merges (#309, #320): a PR whose checks ran on an older base was green, then red beside the next.
+dev-setup's `bt-e2e --where auto` splits a run by this file.
 **A green run whose fixtures were not up is not a full verdict.** When Docker does not answer in WSL the SSH and
 Docker-PTY specs skip, and the run can still exit 0: that was 134 of 148 runs on the Windows E2E boxes in one week
 (2026-12-05..12). `run.json` records `fixtures`, and the run's last line says `FIXTURES <state>` unless they were
