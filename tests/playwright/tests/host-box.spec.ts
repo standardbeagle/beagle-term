@@ -177,6 +177,13 @@ test.describe('Connection test and a typed host’s first key', () => {
     ready = await checkSshFixture();
   });
 
+  // The first test leaves a desktop on the typed host, which every later page would restore and
+  // reconnect: remove it, and bring the worker page back up as its fixture did.
+  test.afterAll(async ({ localPage }) => {
+    await closeAllSessions();
+    await waitForSession(localPage, '/?auto-session');
+  });
+
   const doctor = (page: Page) => page.locator('[data-testid="rail-doctor"]');
   const row = (page: Page, label: string) =>
     doctor(page).locator('.check-row', { has: page.locator('.check-stage', { hasText: label }) });
