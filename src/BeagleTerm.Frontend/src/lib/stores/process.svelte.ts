@@ -8,6 +8,7 @@ import type { ProcessModel, ProcessModelState, ProcessKind } from '$lib/types/se
 import { tryTransition } from '$lib/types/session-models';
 import { base64ToBytes } from '$lib/utils/base64';
 import { cellPixelFields } from '$lib/terminal/cell-pixels';
+import { autoContinueFields } from '$lib/stores/auto-continue.svelte';
 
 interface ProcessCreatedPayload {
   correlationId: string;
@@ -338,7 +339,7 @@ function createProcessStore() {
       pendingSpawns.delete(correlationId);
     }));
     send('process:spawn', { sessionManagerId, command, args, cols, rows, correlationId, usePty, cwd,
-      ...(respawnOf ? { respawnOf } : {}), ...(placement ? { placement } : {}), ...(continueOf ? { continueOf } : {}),
+      ...(respawnOf ? { respawnOf } : {}), ...(placement ? { placement } : {}), ...(continueOf ? { continueOf, ...autoContinueFields() } : {}),
       ...cellPixelFields() });
     return correlationId;
   }

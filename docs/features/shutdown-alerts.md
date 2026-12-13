@@ -179,6 +179,15 @@ logged with its reason. `BEAGLE_AUTO_RESTART=off` stops all of it.
   (`ChatContinuation`, `*.created {continued}`). A chat that was done stays recovered until the user acts. `/claude`
   (a pipes process) gets the same: the restart names the old process (`continueOf`) and `process:spawned` carries
   `continue.text`, which the chat sends once.
+- **Only a proven resume is continued.** The continuation goes only to a conversation the agent took back: ACP after
+  `session/load` answered (`AcpService.ContextRestoredOf`; `acp.created {contextRestored}` says which — `false` is a
+  fresh session in place of the one asked for, and the chat says so above its first message), `/claude` once the CLI
+  resumed with `--resume` has announced itself (its init; a CLI that refuses the id exits first and the chat starts
+  fresh with the same notice). A fresh conversation told to "continue what you were doing" has nothing to continue
+  and invents something. The record is taken either way. The user's setting (Settings > Shell > Agent chats >
+  "Continue after an upgrade", `settings.agents.autoContinue`) is a fact on the restart, `autoContinue: false` on
+  `acp.create` / `process.spawn`: the record is still taken and the chat still resumed (a claude in a shell is still
+  typed back), but nothing is sent or typed to continue it.
 - **Claude inside a shell tile.** A Claude the user started at a bash prompt has no resume record of its own. At the
   announcement the daemon finds it under the shell and its conversation - the id in its argv, else the newest
   conversation of the directory it runs in (`Shutdown/ShellAgentResume.cs`) - and records `claude … --resume <id>`. The
