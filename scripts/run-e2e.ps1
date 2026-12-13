@@ -962,6 +962,9 @@ function Test-WslDocker {
     }
 }
 
+# What marks a spec as one that drives the Docker fixtures: a fixture helper from fixtures/index.ts, a fixture
+# host alias, or a remote URI of a kind only the fixtures serve. Over-matching costs a setup; missing one skips tests.
+$script:fixtureMarkers = 'checkSshFixture|checkDockerFixture|checkNoDotnetFixture|checkWorkspaceServer|setupSshWorkspaceSession|setupDockerSession|gotoWorkspaceApp|gotoDockerApp|startSshTarpit|beagle-test-ssh|workspace://|docker://|ssh://'
 function Initialize-Fixtures {
     # ONCE per run, here, instead of once per playwright process in global-setup. Setup
     # rebuilds and restarts the SSH containers and redeploys the workspace server into each,
@@ -979,6 +982,17 @@ function Initialize-Fixtures {
         return $false
     }
     $env:BEAGLE_SKIP_FIXTURE_SETUP = 'true'   # for every playwright process this run starts
+
+    # Only when a spec of this run drives them. Setup rebuilds eight containers and deploys the session
+    # server into six: most of a targeted run's setup minutes, paid by runs of `dock` or `split-panes`
+    # that never open an SSH or Docker session. A spec that does names a fixture helper or a remote URI.
+    $needs = @($specs | Where-Object {
+        (Get-Content (Join-Path $playwrightDir $_) -Raw -ErrorAction SilentlyContinue) -match $script:fixtureMarkers })
+    if (-not $needs) {
+        $script:fixtureState = 'not needed: no selected spec uses the SSH or Docker fixtures'
+        Write-Host "[e2e] fixtures not set up: no selected spec uses them" -ForegroundColor DarkGray
+        return $false
+    }
 
     if (-not (Test-WslDocker)) {
         $script:fixtureState = "unavailable: Docker did not answer in the default WSL distro within $($script:dockerProbeSeconds)s"
