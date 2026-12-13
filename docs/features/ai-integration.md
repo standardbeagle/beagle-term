@@ -64,6 +64,30 @@ install it and sign in. For Copilot CLI that is `npm install -g @github/copilot`
 `winget install GitHub.Copilot`, or `brew install --cask copilot-cli`), then running `copilot`
 once and signing in with `/login`.
 
+### Model, mode and approval settings
+
+The chat header shows the settings the agent itself reports over ACP, with the agent's own names
+and values. BeagleTerm keeps no list of models; it shows whatever the agent offers on that host.
+Agents that report nothing get no controls. What each built-in agent offered when it was last
+checked (2026-12-12):
+
+| Agent | Settings in the header |
+|-------|------------------------|
+| Copilot CLI | Model, Mode (Agent / Plan / Autopilot), Reasoning effort, Allow all (off / auto / on) |
+| Antigravity | Model, Thinking level, Mode (Default / Accept edits / Plan) |
+| opencode | Model, Effort, Mode (build / plan) |
+| Codex | Mode (read-only / workspace-write / agent / full access), Collaboration mode (default / plan), Model, Reasoning effort, Fast mode (a toggle) |
+
+"Always allow for this session" is the agent's own choice too. When the agent offers it on a
+permission prompt, it appears as a button on that prompt. Otherwise the agent's approval setting
+above does the same job: Copilot's Allow all, Antigravity's Accept edits, or Codex's full access.
+BeagleTerm never adds a grant the agent did not offer.
+
+The header follows the agent: a mode the agent changes on its own (its `/plan` command, for
+example) shows the new value. An agent that reports its mode or model only through the older ACP
+`modes` and `models` blocks gets the same controls, changed with `session/set_mode` and
+`session/set_model`.
+
 ### One-shot commands
 
 Every agent chat, `/claude` and `/acp` with any agent, understands six commands that BeagleTerm

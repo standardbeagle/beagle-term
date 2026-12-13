@@ -1,9 +1,8 @@
 <script lang="ts">
   import { flushSync, untrack } from 'svelte';
-  import ProviderModelSelect from './ProviderModelSelect.svelte';
+  import AcpSettingControls from './AcpSettingControls.svelte';
   import AcpActivity from './AcpActivity.svelte';
   import { acpChatStateOf, type AcpConfigOption, type AcpPermissionOption } from '$lib/stores/acp-chat-state.svelte';
-  import { isTwoStageSetting } from '$lib/utils/provider-model';
   import { contextRestored, continuedPrompt, freshConversationNotice, shouldAutoResume } from '$lib/utils/auto-resume';
   import { autoContinueFields } from '$lib/stores/auto-continue.svelte';
   import { send, onConnectionChange } from '$lib/stores/messages';
@@ -876,45 +875,13 @@
   {onInsertCommand}
 >
   {#snippet headerRightExtra()}
-    <!--
-      Agent settings come from the agent itself, in the session/new result — there is no
-      config file the app reads. Rendering them generically means whatever an agent exposes
-      (opencode: model / mode / effort) appears without this component knowing the names.
-    -->
-    {#each kept.configOptions as opt (opt.id)}
-      {#if opt.options?.length}
-        {#if isTwoStageSetting(opt.options)}
-          <!--
-            provider/model values, or simply too many to scan. A <select> forces the user to read
-            a flat list whose left half repeats and whose right half is the part they came for.
-          -->
-          <!-- History is namespaced by AGENT and setting: opencode's models are not gemini's,
-               and its model list is not its mode list. `agentLabel` is the CLI the pipe is
-               attached to, which is what makes two agents' catalogues distinct. -->
-          <ProviderModelSelect
-            label={opt.name ?? opt.id}
-            choices={opt.options}
-            value={opt.currentValue ?? ''}
-            disabled={!session.isConnected}
-            historyKey={`acp:${agentLabel || 'default'}/${opt.id}`}
-            onselect={(value) => setConfigOption(opt.id, value)}
-          />
-        {:else}
-          <label class="acp-config" title={opt.name ?? opt.id}>
-            <span class="acp-config-label">{opt.name ?? opt.id}</span>
-            <select
-              value={opt.currentValue ?? ''}
-              disabled={!session.isConnected}
-              onchange={(e) => setConfigOption(opt.id, (e.currentTarget as HTMLSelectElement).value)}
-            >
-              {#each opt.options as choice (choice.value)}
-                <option value={choice.value}>{choice.name ?? choice.value}</option>
-              {/each}
-            </select>
-          </label>
-        {/if}
-      {/if}
-    {/each}
+    <!-- The agent's own settings (model, mode, thinking, approval preset), as it reports them. -->
+    <AcpSettingControls
+      options={kept.configOptions}
+      {agentLabel}
+      disabled={!session.isConnected}
+      onchange={setConfigOption}
+    />
 
     <!-- Stop is the shell's (AiChat), with its confirmation deadline — see onAbortRequest. -->
   {/snippet}
@@ -1032,29 +999,4 @@
   .acp-permission-failure { font-size: 0.8em; color: var(--intent-error); }
   .acp-option-btn:hover { filter: brightness(1.1); }
 
-  .acp-config {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.25rem;
-    font-size: 0.75rem;
-    color: var(--text-muted);
-  }
-
-  .acp-config-label {
-    opacity: 0.7;
-  }
-
-  .acp-config select {
-    background: var(--bg-tertiary);
-    color: var(--text-primary);
-    border: 1px solid var(--border-color);
-    border-radius: 3px;
-    padding: 0.1rem 0.2rem;
-    font-size: 0.75rem;
-    max-width: 12rem;
-  }
-
-  .acp-config select:disabled {
-    opacity: 0.5;
-  }
 </style>
