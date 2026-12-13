@@ -156,6 +156,19 @@ It also survives live upgrades, has a daemon place and attention state, appears 
 | Errors and stderr | visible | ? | Not verified how agent stderr reaches the chat | Show the agent's last stderr lines when it exits or fails | P2 |
 | Phone `/m/` | read-only watch | ❌ | Chats are not rendered | Read-only chat at P1; answering permissions from the phone at P2 | P1 / P2 |
 
+**Shipped (D10).** Bare `/acp` asks the session's host (`acp.agents {cwd}`, unordered). The daemon answers from
+`AcpAgentChoice` (`BeagleTerm.Core/Acp`): `useEnvCommand` when `BEAGLE_ACP_COMMAND` is set, and the frontend
+then opens the chat with no picker. Otherwise it returns the registry's offered agents, the project's
+`lastAgentId`, and a `preselect` (the last agent when offered, else opencode). `AcpAgentPicker.svelte` renders
+that: Enter starts the preselected agent, arrows and typing filter, Esc cancels, and each row shows the
+display name and install hint. The last agent is the daemon's fact. `AcpRpcHandler` records the registry
+id a chat resolved to once its create commits. The key is the project registry's key for the chat's cwd.
+The record lives in `acp-agents.db` beside `projects.db` (`AcpLastAgentStore`: bounded at 2000 projects,
+least recently used goes first, in memory if the file cannot be opened). A create that names no agent
+(`beaglectl chat open` without `--agent`) starts what the picker would preselect. `/acp <name>` and
+`/acp <cli> args…` are unchanged. Not built: install state (greyed agents, starting the only installed
+agent automatically), which is P1.
+
 ### 4.2 `/claude` versus claude in a PTY
 
 | Row | PTY | `/claude` | Gap (code) | Fix | Pri |
@@ -624,7 +637,7 @@ timeout).
 | D7 | ACP agents get BeagleTerm's environment, token and `beaglectl mcp` | Yes, the same as `/claude` and terminals, without `auto` secrets |
 | D8 | Fallback for what a chat cannot do | `/claude` hands over to a terminal and back. ACP gets a plain terminal beside the chat, and a per-agent handover once tested |
 | D9 | Sign-in when an agent is logged out | Detect it and say what to run (P0), then a login terminal beside the chat (P1) |
-| D10 | How bare `/acp` picks an agent | `BEAGLE_ACP_COMMAND` if set, else a picker with this project's last agent preselected. `/acp <name>` skips the picker |
+| D10 | How bare `/acp` picks an agent | `BEAGLE_ACP_COMMAND` if set, else a picker with this project's last agent preselected. `/acp <name>` skips the picker. **Shipped (D10):** see the note under §4.1 |
 | D11 | Moving ACP agents across upgrades | Decide after the `/claude` soak and an ACP spike |
 | D12 | Auto-continue after the user cuts a working chat | On, only after a verified load, with a setting to turn it off |
 | D13 | Where the highlights live | A strip pinned at the top of the chat, collapsed to one line, and on the phone (rail and carousel later) |

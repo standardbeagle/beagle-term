@@ -348,6 +348,9 @@ internal static class DispatchOrdering
         Add(Conversation("acp"),
             "acp.create", "acp.input", "acp.close", "acp.abort", "acp.permissionResponse",
             "acp.setConfigOption", "acp.list", "acp.attach", "acp.detach");
+        // What bare /acp offers in a project (D10): a read of the registry and the last-agent store, which locks for
+        // itself. It names no conversation, so it must never queue behind one.
+        Add(Unordered, "acp.agents");
         Add(Conversation("ai"), "ai.create", "ai.input", "ai.close", "ai.list", "ai.attach", "ai.detach");
         // The legacy Copilot SDK transcript reader: one read-only file load, no stream of its own.
         Add(Unordered, "copilot.transcript");
