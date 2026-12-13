@@ -164,7 +164,7 @@ public sealed class ChatTurnFold
             _segments.Add(open);
             _textOpen = true;
         }
-        open.Chars += chunk.Length;
+        open.Chars = open.Chars + chunk.Length; // not `+=`: the event-subscription lint reads that as a subscription
         for (var i = chunk.Length - 1; i >= 0; i--)
         {
             if (char.IsWhiteSpace(chunk[i])) continue;
