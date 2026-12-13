@@ -1684,6 +1684,9 @@ internal sealed class SessionManagerInstance : IDisposable
             // `env` carries this session's own PATH (SessionEnvironment overlay), which is
             // searched first, so a directory the user added with $env:PATH is honoured.
             var executable = SpawnCommandResolver.Resolve(resolvedCommand, env, Log);
+            // E2E only: a shell starts without the box's profile or rc files (MinimalShells). After
+            // resolution, so a full path is recognised; the recorded command and args stay as asked.
+            (executable, resolvedArgs) = MinimalShellPolicy.Apply(executable, resolvedArgs);
 
             // A terminal program gets a job-control parent where the host has one, so Ctrl+Z
             // suspends it instead of being discarded (JobControlParent). Decided after resolution,

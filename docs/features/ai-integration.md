@@ -64,6 +64,14 @@ install it and sign in. For Copilot CLI that is `npm install -g @github/copilot`
 `winget install GitHub.Copilot`, or `brew install --cask copilot-cli`), then running `copilot`
 once and signing in with `/login`.
 
+### One-shot commands
+
+Every agent chat, `/claude` and `/acp` with any agent, understands six commands that BeagleTerm
+expands into a prompt: `/summarize`, `/explain`, `/fix`, `/translate`, `/rewrite` and `/extract`,
+each followed by the text to work on (`/translate to Python: ...`). The chat shows what you typed
+and the agent gets the full request. They appear in the slash menu beside the agent's own
+commands. If the agent has its own command with the same name, the agent's command is used instead.
+
 ### Sessions survive the GUI
 
 Agent chats live in the session server, not in the window. Reloading the GUI or losing a VPN

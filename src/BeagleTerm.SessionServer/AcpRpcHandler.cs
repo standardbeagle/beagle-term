@@ -1,5 +1,6 @@
 using BeagleTerm.Agents;
 using System.Collections.Concurrent;
+using System.Text.Json;
 using BeagleTerm.Acp;
 using BeagleTerm.Terminal;
 using BeagleTerm.Utilities;
@@ -224,10 +225,18 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
         var command = request.GetStringParam("command");
         var initialPrompt = request.GetStringParam("initialPrompt");
         // A resume of a conversation a replace cut off mid-turn: the continuation is its first prompt (ShutdownLedger).
-        var continued = string.IsNullOrWhiteSpace(initialPrompt)
+        // Taken now (once: the record is this chat's), sent only after the agent has PROVEN it took the
+        // conversation (session/load answered) — a fresh session told to "continue what you were doing" has
+        // nothing to continue — and never when the user turned auto-continue off (`autoContinue: false`).
+        var continuation = string.IsNullOrWhiteSpace(initialPrompt)
             ? Shutdown.ChatContinuation.Take(Ledger, Shutdown.LedgerKinds.Acp, request.GetStringParam("resumeAgentSessionId"))
             : null;
-        if (continued is not null) initialPrompt = continued;
+        if (continuation is not null && request.GetParam("autoContinue") is { ValueKind: JsonValueKind.False })
+        {
+            ServerLog.Log("ACP continuation not sent: auto-continue is off for this window");
+            continuation = null;
+        }
+        string? continued = null;
 
         // Required, like sessionId. Only the caller knows which session this agent belongs to, so
         // only the caller can name its directory; this daemon's own cwd is whatever launched it,
@@ -281,6 +290,14 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
             _journal.CommitCreate(registration, _acp.AgentSessionIdOf(sessionId));
             committed = true;
 
+            // null: nothing was asked to resume. false: a fresh conversation in place of the one asked for.
+            var contextRestored = string.IsNullOrEmpty(resumeAgentSessionId) ? (bool?)null : _acp.ContextRestoredOf(sessionId) == true;
+            if (continuation is not null)
+            {
+                if (contextRestored == true) initialPrompt = continued = continuation;
+                else ServerLog.Log($"ACP continuation not sent: the agent did not resume the conversation (session {sessionId})");
+            }
+
             // Commit, not response delivery, is the lifetime boundary. Even a cancelled reply
             // must finish the created gate so a later attach can replay the full handshake.
             try { await client.WriteResponseAsync(request.Id, new { sessionId, correlationId }, ct); }
@@ -290,7 +307,7 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
                 RpcErrorScrub.LogFault("acp.create response", ex);
             }
             if (client.IsFaulted) _journal.Detach(sessionId, client.Id);
-            _surface.Send(sessionId, "acp.created", new { sessionId, correlationId, continued });
+            _surface.Send(sessionId, "acp.created", new { sessionId, correlationId, continued, contextRestored });
             ServerLog.Log($"ACP session created: id={sessionId} owner={client.Id[..Math.Min(8, client.Id.Length)]}");
 
             // Release anything the agent reported during session/new — its model, mode and
