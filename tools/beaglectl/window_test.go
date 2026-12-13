@@ -110,15 +110,12 @@ func TestParseWindowCLI_PrimaryFlagsAndAbsolutePaths(t *testing.T) {
 func TestWindowArgs_PanelRepoIsAbsolutisedAndRemoteRefusesRelative(t *testing.T) {
 	cwd := t.TempDir()
 	v := findWindowVerb("panel", "open")
-	args, err := windowArgs(v, map[string]any{"kind": "gitStatus", "repo": ".", "host": "ignored", "bogus": 1}, cwd)
+	args, err := windowArgs(v, map[string]any{"kind": "gitStatus", "repo": "."}, cwd)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if args["repo"] != cwd {
 		t.Fatalf("repo = %v want %v", args["repo"], cwd)
-	}
-	if args["host"] != nil || args["bogus"] != nil {
-		t.Fatalf("only the verb's fields are sent: %v", args)
 	}
 	// With --host there is no meaningful cwd: a relative path is an error, never resolved here.
 	if _, err := windowArgs(v, map[string]any{"kind": "gitStatus", "repo": "src"}, ""); err == nil {
@@ -359,5 +356,72 @@ func TestBrowserCall_DoesNotFallBackOnAWindowsRefusal(t *testing.T) {
 	}
 	if called.Load() {
 		t.Fatal("the control socket must not be asked after a window refused")
+	}
+}
+
+// An argument a verb does not take is refused, naming what it does take. It used to be dropped
+// silently: `ui chat open {kind:"acp", agent:"agy"}` sent to a beaglectl from before `agent` existed
+// opened the default agent, because `agent` never left this process.
+func TestWindowArgs_UnknownArgumentIsRefusedNotDropped(t *testing.T) {
+	cwd := t.TempDir()
+	_, err := windowArgs(findWindowVerb("panel", "open"), map[string]any{"kind": "gitStatus", "repo": ".", "host": "wsl://x", "bogus": 1}, cwd)
+	if err == nil || !strings.Contains(err.Error(), "panel open does not take bogus, host") || !strings.Contains(err.Error(), "it takes kind") {
+		t.Fatalf("unknown args must be refused by name, got %v", err)
+	}
+	// The case that hid this: a chat verb that did not know `agent` (simulated by its old field list).
+	old := windowVerb{domain: "chat", name: "open", fields: []string{"kind", "process", "desktop"}, require: []string{"kind"}}
+	if _, err := windowArgs(&old, map[string]any{"kind": "acp", "agent": "agy"}, cwd); err == nil || !strings.Contains(err.Error(), "does not take agent") {
+		t.Fatalf("an agent this build does not know must be refused, not dropped: %v", err)
+	}
+	for _, agent := range []string{"copilot", "agy", "opencode", "codex", "cursor", "agy acp"} {
+		got, err := windowArgs(findWindowVerb("chat", "open"), map[string]any{"kind": "acp", "agent": agent, "process": "p1"}, cwd)
+		if err != nil || got["agent"] != agent {
+			t.Fatalf("chat open passes agent %q through: %v %v", agent, got, err)
+		}
+	}
+}
+
+func TestBrowserArgs_UnknownArgumentIsRefused(t *testing.T) {
+	v := findBrowserVerb("snapshot")
+	if v == nil {
+		t.Skip("no browser snapshot verb")
+	}
+	if _, panel, err := browserArgs(v, map[string]any{"panel": "b1"}); err != nil || panel != "b1" {
+		t.Fatalf("panel is accepted: %q %v", panel, err)
+	}
+	if _, _, err := browserArgs(v, map[string]any{"bogus": true}); err == nil || !strings.Contains(err.Error(), "does not take bogus") {
+		t.Fatalf("an unknown browser arg must be refused: %v", err)
+	}
+}
+
+// A long-lived MCP server outlives its install: once an upgrade replaces the file it was started
+// from, a refusal says so and names the fix.
+func TestStaleBinary_ReplacedFileIsDetected(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "beaglectl")
+	if err := os.WriteFile(p, []byte("old"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	started, err := os.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exeReplacedAt(p, started) {
+		t.Fatal("an unchanged file is not replaced")
+	}
+	if err := os.Rename(p, p+".previous"); err != nil {
+		t.Fatal(err)
+	}
+	if !exeReplacedAt(p, started) {
+		t.Fatal("a moved-away install is replaced")
+	}
+	if err := os.WriteFile(p, []byte("newer build"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if !exeReplacedAt(p, started) {
+		t.Fatal("a new file at the path is a replacement")
+	}
+	if exeReplacedAt("", nil) {
+		t.Fatal("an unknown start is never reported stale")
 	}
 }

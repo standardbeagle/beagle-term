@@ -463,7 +463,10 @@ export function createWindowCommandDomains(deps: WindowCommandDeps): Record<stri
       deps.overlays.handlePtyRequest(overlay, { type, args: [], command, sessionManagerId }, { focus: false });
       const slot = overlay.allChats().find((s) => !before.has(s.id));
       if (!slot) throw new WindowCommandError('failed', 'the chat did not open');
-      return { id: slot.id, kind, desktop: desktop.id };
+      // Say which agent started, so a caller can see its choice arrived: an `agent` lost on the way
+      // (an older beaglectl dropped arguments it did not know) used to open the default agent with
+      // nothing in the reply to tell the two apart.
+      return { id: slot.id, kind, desktop: desktop.id, ...(type === 'acp' ? { agent: command ?? 'default' } : {}) };
     },
     list(args) {
       return {

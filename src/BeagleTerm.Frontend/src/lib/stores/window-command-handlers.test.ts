@@ -316,6 +316,26 @@ describe('chat', () => {
     expect(await t.call('chat', 'open', { kind: 'gpt' })).toMatchObject({ ok: false, reason: 'invalid' });
   });
 
+  // Every built-in ACP agent, and a full command line, reaches the chat as its command: an agent
+  // named through the window API must start that agent, never the default one.
+  it.each(['copilot', 'agy', 'opencode', 'codex', 'cursor', 'agy acp'])('opens the acp agent %s it was asked for', async (agent) => {
+    const t = setup();
+    expect(await t.call('chat', 'open', { kind: 'acp', agent })).toMatchObject({
+      ok: true, result: { id: 'slot-1', kind: 'acp', agent }
+    });
+    expect(t.deps.overlays.handlePtyRequest).toHaveBeenCalledWith(t.overlays.get('d1'),
+      expect.objectContaining({ type: 'acp', command: agent }), { focus: false });
+  });
+
+  it('says when no agent was named and the default one starts', async () => {
+    const t = setup();
+    expect(await t.call('chat', 'open', { kind: 'acp' })).toMatchObject({ ok: true, result: { agent: 'default' } });
+    expect(t.deps.overlays.handlePtyRequest).toHaveBeenCalledWith(t.overlays.get('d1'),
+      expect.objectContaining({ type: 'acp', command: undefined }), { focus: false });
+    // `command` is the older name of `agent`.
+    expect(await t.call('chat', 'open', { kind: 'acp', command: 'agy' })).toMatchObject({ ok: true, result: { agent: 'agy' } });
+  });
+
   it('no longer opens a copilot chat: Copilot CLI is the acp agent `copilot`', async () => {
     const t = setup();
     expect(await t.call('chat', 'open', { kind: 'copilot' })).toMatchObject({ ok: false, reason: 'invalid' });
