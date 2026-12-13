@@ -18,6 +18,9 @@
 
 import { test, expect, type Page, type Locator } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
+import { readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { closeAllSessions, textarea, tabs, addDesktop } from '../fixtures';
 
 const active = '.desktop-content:not(.hidden)';
@@ -79,6 +82,7 @@ test.describe('chat open names its agent', () => {
       };
     });
     const page = await context.newPage();
+    const results = join(tmpdir(), `chat-open-${token}.txt`);
 
     try {
       await closeAllSessions();
@@ -107,26 +111,30 @@ test.describe('chat open names its agent', () => {
       const term = terminals(page).first();
 
       // ---- each built-in agent, named through the window API ----------------------------------
-      for (const [i, agent] of AGENTS.entries()) {
-        await typeIn(page, term,
-          `$r = & $bc chat open acp --agent ${agent} | ConvertFrom-Json; "${agent}=$LASTEXITCODE agent=$($r.agent)"`);
-        await expect.poll(() => allText(page), { timeout: 30_000, message: `beaglectl chat open --agent ${agent} failed` })
-          .toContain(`${agent}=0 agent=${agent}`);
-        await expect.poll(() => acpCreates(page), { timeout: 30_000, message: `the chat for ${agent} never asked for its agent` })
-          .toHaveLength(i + 1);
-        expect((await acpCreates(page))[i], `chat open --agent ${agent} started another agent`).toBe(agent);
-      }
-
-      // ---- an argument this build does not know is refused, not dropped --------------------------
-      await typeIn(page, term, `& $bc chat open acp --agnet agy 2>&1 | Out-String | Write-Output; "typo=$LASTEXITCODE"`);
-      await expect.poll(() => allText(page), { timeout: 30_000 }).toMatch(/typo=[1-9]/);
-      expect(await acpCreates(page), 'a refused call must open no chat').toHaveLength(AGENTS.length);
+      // One command line for all of them: the first chat opened becomes the desktop's foreground and
+      // covers the terminal, so nothing more can be typed into it. Results go to a file read here.
+      const list = AGENTS.map((a) => `'${a}'`).join(',');
+      await typeIn(page, term,
+        `foreach ($a in ${list}) { $r = & $bc chat open acp --agent $a | ConvertFrom-Json; "$a=$LASTEXITCODE agent=$($r.agent)" | Add-Content '${results}' }; `
+        + `$null = & $bc chat open acp --agnet agy 2>&1; "typo=$LASTEXITCODE" | Add-Content '${results}'`);
+      await expect.poll(() => readFile(results, 'utf8').catch(() => ''), { timeout: 90_000, message: 'beaglectl chat open did not finish' })
+        .toMatch(/typo=/);
+      const lines = (await readFile(results, 'utf8')).split(/\r?\n/).filter(Boolean);
+      expect(lines, 'every chat open must succeed and name the agent it started').toEqual([
+        ...AGENTS.map((a) => `${a}=0 agent=${a}`),
+        expect.stringMatching(/^typo=[1-9]/)
+      ]);
+      // What each chat asked the backend for: the agent named, in order, and nothing for the typo.
+      await expect.poll(() => acpCreates(page), { timeout: 30_000, message: 'a chat never asked for its agent' })
+        .toHaveLength(AGENTS.length);
+      expect(await acpCreates(page), 'chat open --agent started another agent').toEqual(AGENTS);
 
       // ---- the other desktop gained nothing ----------------------------------------------------
       await tabs(page).nth(otherTab).click();
       await expect(tabs(page).nth(otherTab)).toHaveClass(/active/, { timeout: 10_000 });
       await expect(page.locator(`${active} .ai-chat`)).toHaveCount(0);
     } finally {
+      await rm(results, { force: true });
       await context.close();
       await closeAllSessions();
     }
