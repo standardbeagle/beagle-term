@@ -140,7 +140,9 @@
   .overlay {
     position: fixed;
     inset: 0;
-    z-index: 2000;
+    /* Above every panel that can ask a question: the Connection Doctor (9000) asks for the
+       password when it adds a login key, and a dialog under it could not be answered. */
+    z-index: 10100;
     display: flex;
     align-items: center;
     justify-content: center;
