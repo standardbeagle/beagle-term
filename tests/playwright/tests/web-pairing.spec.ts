@@ -13,6 +13,7 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { devices, type Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
+import { openSettings } from '../fixtures';
 
 const repo = path.resolve(__dirname, '../../..');
 const webDll = ['Debug', 'Release']
@@ -51,7 +52,7 @@ test.afterAll(async () => {
 });
 
 async function openRemoteAccess(page: Page) {
-  await page.locator('.settings-btn').click();
+  await openSettings(page);
   await page.getByRole('button', { name: /Remote access/ }).click();
   await expect(page.getByTestId('remote-status')).toContainText('Running', { timeout: 15_000 });
 }
