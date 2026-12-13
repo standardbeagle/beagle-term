@@ -40,6 +40,7 @@
   import { aggregatePhrases, EMPTY_AGGREGATE, type NodeAggregate } from '$lib/utils/rail-nodes';
   import Monogram from './Monogram.svelte';
   import HostTag from './HostTag.svelte';
+  import UpgradeNow from './UpgradeNow.svelte';
   import { upgradeLabel, upgradeTooltip } from '$lib/utils/live-upgrade';
   import MetaLine, { type MetaPhrase } from './MetaLine.svelte';
   import RailIcon from './rail-icons.svelte';
@@ -351,6 +352,7 @@
     <!-- This computer's own server upgraded live: the same status, on a local desktop that has no host tag. -->
     <span class="local-upgrade" data-upgrade={localUpgrade.phase} title={upgradeTooltip(localUpgrade)} data-testid="local-upgrade">
       {upgradeLabel(localUpgrade)}
+      {#if localUpgrade.phase === 'pending'}<UpgradeNow connectionKey={localUpgrade.connectionKey} />{/if}
     </span>
   {/if}
 {/snippet}

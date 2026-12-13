@@ -46,8 +46,16 @@ internal sealed class DaemonShutdownHost(
             try { agent = managed.DetectedAgent; }
             catch (Exception) { agent = null; }
             var line = managed.Model.Args.Count > 0 ? managed.Model.Command + " " + string.Join(' ', managed.Model.Args) : managed.Model.Command;
+            // A /claude chat is a pipes process running claude: no screen, a conversation. It resumes when the CLI has
+            // told us its session id (its resume record, ManagedProcess.BindClaudeResume).
+            var chat = agent == "claude" && !managed.HasScreen;
             rows.Add(new ShutdownTerminal(id, pane, processes.NameOf(id) ?? managed.Model.Name, state, Tilde(cwd),
-                agent, line, managed.RunOnce) { Record = LedgerRecord(managed, state, agent, line, now) });
+                agent, line, managed.RunOnce)
+            {
+                Record = LedgerRecord(managed, state, agent, line, now),
+                Chat = chat,
+                Resumable = chat && managed.CurrentResume is not null,
+            });
         }
         return rows;
     }

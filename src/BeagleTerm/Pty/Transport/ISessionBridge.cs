@@ -222,6 +222,12 @@ public enum LiveUpgradePhase
 
     /// <summary>It did not happen (the old server kept serving). The error path and, when it needs one, the question say why.</summary>
     Failed,
+
+    /// <summary>
+    /// It waits for agent chats to finish their turns (<see cref="Utilities.LiveUpgradePolicy.Defers"/>): the badge says
+    /// "upgrade pending" and the detail what it waits for. Ended by Upgrading, or by Failed when it did not go ahead.
+    /// </summary>
+    Pending,
 }
 
 /// <summary>An automatic live upgrade's progress for one key, with the version change for the badge's tooltip.</summary>
@@ -240,6 +246,7 @@ public sealed class LiveUpgradeStatusEventArgs(string connectionKey, LiveUpgrade
     {
         LiveUpgradePhase.Upgrading => "upgrading",
         LiveUpgradePhase.Upgraded => "upgraded",
+        LiveUpgradePhase.Pending => "pending",
         _ => "failed",
     };
 }

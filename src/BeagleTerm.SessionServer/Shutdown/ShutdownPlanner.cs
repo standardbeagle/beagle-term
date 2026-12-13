@@ -14,7 +14,16 @@ internal sealed record ShutdownTerminal(string ProcessId, string? PaneId, string
     /// <summary>The ledger's record of it, when the host knows more than these fields (an operation's spawn, a shell's agent).</summary>
     public LedgerTerminal? Record { get; init; }
 
-    public LedgerTerminal ForLedger() => Record ?? new(ProcessId, State, Agent, CommandLine, RunOnce);
+    /// <summary>
+    /// It is an agent CHAT, not a terminal a person types into: a <c>/claude</c> pipes process. A live upgrade sorts it
+    /// with the other chats (<see cref="BeagleTerm.Utilities.LiveUpgradePolicy.ClassifyChat"/>) instead of counting it.
+    /// </summary>
+    public bool Chat { get; init; }
+
+    /// <summary>For a <see cref="Chat"/>: its conversation can be resumed (a recorded resume identity).</summary>
+    public bool Resumable { get; init; }
+
+    public LedgerTerminal ForLedger() => (Record ?? new(ProcessId, State, Agent, CommandLine, RunOnce)) with { Chat = Chat, Resumable = Resumable };
 
     /// <summary>Only a working terminal has something a stop would cut short; idle, needs-input and unknown do not.</summary>
     public bool IsWorking => State == ActivityClassifier.Working;
@@ -120,14 +129,14 @@ internal sealed record ShutdownNotice(string Id, string State, string Action, st
 /// (<see cref="IShutdownHost.LiveUpgrade"/>). When both hold the plan is live: it waits only for what will not move.
 /// </param>
 internal sealed record ShutdownRequest(string Action, string Reason, TimeSpan Grace, bool WhenIdle, bool Immediately,
-    string? ReplaceWith, string RequestedBy, bool UntilIdle = false, bool LiveUpgrade = false);
+    string? ReplaceWith, string RequestedBy, bool UntilIdle = false, bool LiveUpgrade = false, TimeSpan? AskAfter = null);
 
 /// <summary>A plan as a client reads it.</summary>
 /// <remarks>An until-idle plan has no deadline: <see cref="Deadline"/> and <see cref="RemainingMs"/> are -1 and the wire omits them.</remarks>
 internal sealed record ShutdownPlanView(string Id, string Action, string Reason, string RequestedBy, string State,
     string? Trigger, long StartedAt, long Deadline, long RemainingMs, int GraceSeconds, bool WhenIdle, string? ReplaceWith,
     int Working, bool Ready, IReadOnlyList<ShutdownTerminal> Terminals, bool UntilIdle = false, int NeedsInput = 0,
-    int Refused = 0, bool Live = false, int Moving = 0)
+    int Refused = 0, bool Live = false, int Moving = 0, bool Overdue = false)
 {
     /// <summary>
     /// A pending until-idle plan drains: new work is refused until it proceeds or is cancelled (<see cref="DrainPolicy"/>).
@@ -158,6 +167,8 @@ internal sealed record ShutdownPlanView(string Id, string Action, string Reason,
         // A live upgrade: `terminals`, `working` and `needsInput` are what it cuts off; `moving` keep running.
         liveUpgrade = Live,
         moving = Moving,
+        // An until-idle plan the requester asked to hear back from (askAfterSeconds): the wait has gone on that long.
+        overdue = Overdue,
         update,
         instanceId = SessionServer.InstanceId,
         terminals = Terminals.Select(t => t.Wire()).ToArray(),
@@ -206,6 +217,13 @@ internal sealed record ShutdownPreview(IReadOnlyList<ShutdownTerminal> Terminals
     /// <summary>PowerShell sessions whose runspace a live upgrade rebuilds.</summary>
     public int Shells { get; init; }
 
+    /// <summary>
+    /// The chats a live upgrade cuts, sorted (<see cref="BeagleTerm.Utilities.LiveUpgradePolicy.ClassifyChat"/>): ACP chats
+    /// and <c>/claude</c> pipes processes that do not move. Those are then NOT in <see cref="Total"/> and its counts, which
+    /// are the other terminals cut. Null for a preview that is not a live upgrade.
+    /// </summary>
+    public BeagleTerm.Utilities.ChatClassCounts? ChatClasses { get; init; }
+
     /// <summary>Nothing would be cut short or lose a question: replacing at once needs no warning.</summary>
     public bool Quiet => Working == 0 && NeedsInput == 0 && (!Live || Commands == 0);
 
@@ -216,11 +234,18 @@ internal sealed record ShutdownPreview(IReadOnlyList<ShutdownTerminal> Terminals
     /// The upgrade impacts nothing: live, and nothing at all cut off (<see cref="BeagleTerm.Utilities.LiveUpgradePolicy.IsNoImpact"/>,
     /// the one rule). The window upgrades such a server without asking and without a message.
     /// </summary>
-    public bool NoImpact => BeagleTerm.Utilities.LiveUpgradePolicy.IsNoImpact(Live, Total, Working, NeedsInput, Commands, Chats);
+    public bool NoImpact => ChatClasses is { } classes
+        ? BeagleTerm.Utilities.LiveUpgradePolicy.IsNoImpact(Live, Total, Working, NeedsInput, Commands, classes)
+        : BeagleTerm.Utilities.LiveUpgradePolicy.IsNoImpact(Live, Total, Working, NeedsInput, Commands, Chats);
+
+    /// <summary>The upgrade waits for working chats rather than asking (<see cref="BeagleTerm.Utilities.LiveUpgradePolicy.Defers"/>).</summary>
+    public bool Defer => ChatClasses is { } classes && BeagleTerm.Utilities.LiveUpgradePolicy.Defers(Live, Total, Commands, classes);
 
     public object Wire() => new
     {
         noImpact = NoImpact,
+        defer = Defer,
+        chatClasses = ChatClasses is { } cc ? new { defers = cc.Defers, resumes = cc.Resumes, asks = cc.Asks } : null,
         recommendLater = BeagleTerm.Utilities.LiveUpgradePolicy.RecommendLater(Working, NeedsInput, Commands),
         cuts = Cuts.Select(c => new { kind = c.Kind, agent = c.Agent, count = c.Count, working = c.Working, needsInput = c.NeedsInput }).ToArray(),
         liveUpgrade = Live,
@@ -312,6 +337,7 @@ internal sealed class ShutdownPlanner : IDisposable
         public bool UntilIdle;
         /// <summary>A live upgrade (<see cref="ShutdownRequest.LiveUpgrade"/> and the daemon can): waits only for what will not move.</summary>
         public bool Live;
+        public TimeSpan? AskAfter;
         public string? ReplaceWith;
         public string State = StatePending;
         public string? Trigger;
@@ -355,7 +381,20 @@ internal sealed class ShutdownPlanner : IDisposable
             if (plan is null || plan.State != StatePending || !plan.UntilIdle || plan.Live) return null;
         }
         var terminals = _host.Terminals();
-        return new DrainState(plan.Id, plan.Action, terminals.Count(t => t.IsWorking), terminals.Count(t => t.NeedsInput));
+        var chats = BusyChats();
+        return new DrainState(plan.Id, plan.Action, terminals.Count(t => t.IsWorking) + chats.Working,
+            terminals.Count(t => t.NeedsInput) + chats.NeedsInput);
+    }
+
+    /// <summary>
+    /// The agent chats that are not terminals (ACP) in the middle of a turn: what an until-idle plan waits out besides its
+    /// terminals. A replace "when idle" used to cut them mid-turn, since only terminals were looked at.
+    /// </summary>
+    private (int Working, int NeedsInput, string Signature) BusyChats()
+    {
+        var chats = OtherWork().Where(w => w.Kind is LedgerKinds.Acp or LedgerKinds.Copilot).ToList();
+        return (chats.Count(c => c.State == ActivityClassifier.Working), chats.Count(c => c.State == ActivityClassifier.NeedsInput),
+            string.Join(',', chats.OrderBy(c => c.ProcessId, StringComparer.Ordinal).Select(c => c.ProcessId + ":" + c.State)));
     }
 
     /// <summary>Counts one new-work request refused while draining, for the plan's view (<c>refused</c>).</summary>
@@ -376,8 +415,9 @@ internal sealed class ShutdownPlanner : IDisposable
         bool untilIdle, whenIdle;
         lock (_gate) { untilIdle = plan.UntilIdle; whenIdle = plan.WhenIdle; }
         terminals = Waited(plan, terminals);
-        if (untilIdle) return !terminals.Any(t => t.IsBusy);
-        return whenIdle && !terminals.Any(t => t.IsWorking);
+        var chats = BusyChats();
+        if (untilIdle) return !terminals.Any(t => t.IsBusy) && chats.Working + chats.NeedsInput == 0;
+        return whenIdle && !terminals.Any(t => t.IsWorking) && chats.Working == 0;
     }
 
     /// <summary>
@@ -416,7 +456,9 @@ internal sealed class ShutdownPlanner : IDisposable
             var readiness = SafeReadiness();
             live = readiness;
         }
-        var terminals = live is { Available: true } r ? all.Where(t => !r.Moves(t)).ToList() : all;
+        var cut = live is { Available: true } r ? all.Where(t => !r.Moves(t)).ToList() : all;
+        // A live upgrade sorts the chats it cuts instead of counting them as terminals.
+        var terminals = live is { Available: true } ? cut.Where(t => !t.Chat).ToList() : cut;
         var ordered = terminals
             .OrderByDescending(t => t.IsWorking).ThenByDescending(t => t.NeedsInput).ThenBy(t => t.Name, StringComparer.Ordinal)
             .Take(MaxTerminalsListed).ToArray();
@@ -431,16 +473,35 @@ internal sealed class ShutdownPlanner : IDisposable
         if (!live.Available) return preview with { LiveUnavailable = live.Reason ?? "this session server cannot upgrade live" };
         var other = OtherWork();
         var commands = other.Count(w => w.Kind == LedgerKinds.Exec);
-        var chats = other.Count(w => w.Kind is LedgerKinds.Acp or LedgerKinds.Copilot);
+        var classes = ClassesOf(cut.Where(t => t.Chat).Select(t => (t.State, t.Resumable))
+            .Concat(other.Where(w => w.Kind is LedgerKinds.Acp or LedgerKinds.Copilot).Select(w => (w.State, w.Resumable))));
         return preview with
         {
             Live = true,
-            Moving = all.Count - terminals.Count,
+            Moving = all.Count - cut.Count,
             Commands = commands,
-            Chats = chats,
+            Chats = classes.Total,
+            ChatClasses = classes,
             Shells = live.Shells,
-            Cuts = CutsOf(terminals, commands, chats),
+            Cuts = CutsOf(terminals, commands, classes.Total),
         };
+    }
+
+    /// <summary>The cut chats, each sorted by the one rule (none of them moves: what moves is not cut).</summary>
+    internal static BeagleTerm.Utilities.ChatClassCounts ClassesOf(IEnumerable<(string State, bool Resumable)> chats)
+    {
+        int defers = 0, resumes = 0, asks = 0;
+        foreach (var (state, resumable) in chats)
+        {
+            var busy = state is ActivityClassifier.Working or ActivityClassifier.NeedsInput;
+            switch (BeagleTerm.Utilities.LiveUpgradePolicy.ClassifyChat(moves: false, busy, resumable))
+            {
+                case BeagleTerm.Utilities.ChatUpgradeClass.Defers: defers++; break;
+                case BeagleTerm.Utilities.ChatUpgradeClass.Resumes: resumes++; break;
+                default: asks++; break;
+            }
+        }
+        return new(defers, resumes, asks);
     }
 
     /// <summary>
@@ -495,6 +556,7 @@ internal sealed class ShutdownPlanner : IDisposable
                     WhenIdle = request.WhenIdle,
                     UntilIdle = request.UntilIdle && !request.Immediately,
                     Live = request.LiveUpgrade && request.Action == ActionReplace && SafeReadiness().Available,
+                    AskAfter = request.UntilIdle && request.AskAfter is { } after && after > TimeSpan.Zero ? Clamp(after) : null,
                     ReplaceWith = request.ReplaceWith is { } w ? Clean(w) : null,
                 };
                 created = true;
@@ -522,7 +584,7 @@ internal sealed class ShutdownPlanner : IDisposable
             // An until-idle plan has no deadline, so a zero grace means nothing to it.
             var trigger = request.Immediately ? "immediately"
                 : !plan.UntilIdle && grace <= TimeSpan.Zero ? "deadline"
-                : Waited(plan, terminals).Count == 0 ? "nothing-running"
+                : Waited(plan, terminals).Count == 0 && BusyChats() is { Working: 0, NeedsInput: 0 } ? "nothing-running"
                 : IsIdle(plan, terminals) ? "idle"
                 : null;
             if (trigger is not null) finalStop = Proceed(plan, trigger);
@@ -727,7 +789,8 @@ internal sealed class ShutdownPlanner : IDisposable
                 await RunAsync(Proceed(plan, "idle")).ConfigureAwait(false);
                 return;
             }
-            var signature = string.Join(',', terminals.OrderBy(t => t.ProcessId, StringComparer.Ordinal).Select(t => t.ProcessId + ":" + t.State));
+            var signature = string.Join(',', terminals.OrderBy(t => t.ProcessId, StringComparer.Ordinal).Select(t => t.ProcessId + ":" + t.State))
+                + "|" + BusyChats().Signature;
             bool changed;
             lock (_gate) { changed = signature != plan.LastSignature; plan.LastSignature = signature; }
             if (changed) Update(plan, terminals);
@@ -800,8 +863,15 @@ internal sealed class ShutdownPlanner : IDisposable
         try
         {
             if (_ledger is not null && TryOtherWork() is { } other)
-                _ledger.Settle(_host.Terminals().Select(t => t.ProcessId).Concat(other.Select(w => w.ProcessId))
+            {
+                var terminals = _host.Terminals();
+                _ledger.Settle(terminals.Select(t => t.ProcessId).Concat(other.Select(w => w.ProcessId))
                     .ToHashSet(StringComparer.Ordinal));
+                // A chat is never told to park, so the state it had at the announcement says nothing about the cut: one
+                // that finished its turn during the wait is idle now and must not be told to continue.
+                _ledger.Restate(terminals.Where(t => t.Chat).Select(t => t.ForLedger())
+                    .Concat(other.Where(w => w.Kind is LedgerKinds.Acp or LedgerKinds.Copilot)).ToList());
+            }
         }
         catch (Exception ex) { ServerLog.Log($"shutdown plan {plan.Id}: ledger not settled: {ex.GetType().Name}"); }
         var data = new { id = plan.Id, action = plan.Action, reason = plan.Reason, trigger, instanceId = SessionServer.InstanceId };
@@ -837,11 +907,13 @@ internal sealed class ShutdownPlanner : IDisposable
     {
         var all = terminals.Count;
         terminals = Waited(plan, terminals);
+        var chats = BusyChats();
         lock (_gate)
         {
-            var working = terminals.Count(t => t.IsWorking);
-            var needsInput = terminals.Count(t => t.NeedsInput);
+            var working = terminals.Count(t => t.IsWorking) + chats.Working;
+            var needsInput = terminals.Count(t => t.NeedsInput) + chats.NeedsInput;
             var untilIdle = plan.UntilIdle;
+            var overdue = untilIdle && plan.State == StatePending && plan.AskAfter is { } after && now - plan.StartedAt >= after;
             var remaining = untilIdle ? -1 : Math.Max(0, (long)(plan.Deadline - now).TotalMilliseconds);
             return new ShutdownPlanView(plan.Id, plan.Action, plan.Reason, plan.RequestedBy, plan.State, plan.Trigger,
                 plan.StartedAt.ToUnixTimeMilliseconds(), untilIdle ? -1 : plan.Deadline.ToUnixTimeMilliseconds(), remaining,
@@ -849,7 +921,7 @@ internal sealed class ShutdownPlanner : IDisposable
                 untilIdle ? working + needsInput == 0 : working == 0,
                 terminals.OrderByDescending(t => t.IsWorking).ThenByDescending(t => t.NeedsInput).ThenBy(t => t.Name, StringComparer.Ordinal)
                     .Take(MaxTerminalsListed).ToArray(),
-                untilIdle, needsInput, plan.Refused, plan.Live, plan.Live ? all - terminals.Count : 0);
+                untilIdle, needsInput, plan.Refused, plan.Live, plan.Live ? all - terminals.Count : 0, overdue);
         }
     }
 

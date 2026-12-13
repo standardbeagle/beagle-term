@@ -1308,6 +1308,9 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
             {
                 Kind = Shutdown.LedgerKinds.Copilot,
                 ConversationKey = Shutdown.LedgerKinds.Conversation(Shutdown.LedgerKinds.Copilot, s.AgentSessionId ?? s.SessionId),
+                Chat = true,
+                // The SDK resumes any conversation by id (ResumeSessionAsync).
+                Resumable = true,
             });
         }
         return rows;

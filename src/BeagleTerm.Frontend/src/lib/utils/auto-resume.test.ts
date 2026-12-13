@@ -12,6 +12,14 @@ describe('auto-resume', () => {
     expect(shouldAutoResume(null, true)).toBe(false);
   });
 
+  it('an idle chat an upgrade cut comes back ready when its conversation resumes, and never starts over by itself', () => {
+    expect(shouldAutoResume({ restart: true, continue: false, ready: true, why: 'agent-was-idle' }, true)).toBe(true);
+    // The window has no resume record for it after all: the user decides.
+    expect(shouldAutoResume({ restart: true, continue: false, ready: true }, false)).toBe(false);
+    // Auto-restart off: nothing comes back by itself.
+    expect(shouldAutoResume({ restart: false, continue: false, ready: true }, true)).toBe(false);
+  });
+
   it('reads the continuation a resumed chat was created with', () => {
     expect(continuedPrompt({ sessionId: 's', continued: 'Continue what you were doing.' })).toBe('Continue what you were doing.');
     expect(continuedPrompt({ sessionId: 's' })).toBeNull();
