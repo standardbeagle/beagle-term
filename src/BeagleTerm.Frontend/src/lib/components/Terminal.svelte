@@ -1029,11 +1029,21 @@ import type { Execution } from '$lib/types';
   /** The layout as drawn: unpinned splits sized from focus and states. */
   /** Pages: a glance parks a page and shows only its address, so they keep a live size (pane-sizing). */
   const livePanes = $derived(new Set(paneIds.filter((id) => isBrowser(id))));
-  const drawnLayout = $derived(autoSizeLayout(paneLayout, { focus: foregroundId, states: paneStates, area: paneArea, live: livePanes }));
+  /**
+   * The focus the sizes read. A press focuses its pane at once (onpointerdown), but the sizes keep the focus the press
+   * began under until it is released: resized under the pointer, the press and its release land on different elements
+   * and the click never happens — "Back to chat" in an unfocused chat moved 44px between them and did nothing.
+   */
+  let pressFocus = $state<{ focus: string | null } | null>(null);
+  const sizingFocus = $derived(pressFocus ? pressFocus.focus : foregroundId);
+  // Released after the input's whole sequence (pointerup, mouseup, click) has been dispatched: a resize between them
+  // would move the click's target just the same.
+  const releasePress = () => { pressFocus = null; };
+  const drawnLayout = $derived(autoSizeLayout(paneLayout, { focus: sizingFocus, states: paneStates, area: paneArea, live: livePanes }));
   const paneBoxes = $derived(new Map(rects(drawnLayout).map((r) => [r.id, r])));
   const paneHandles = $derived(handles(drawnLayout));
   /** Live xterm, the daemon's screen as text, or a strip — by the size each pane is drawn at. */
-  const paneModeOf = $derived(paneModes(drawnLayout, paneArea, foregroundId));
+  const paneModeOf = $derived(paneModes(drawnLayout, paneArea, sizingFocus));
   const modeOf = (processId: string): PaneMode => paneModeOf.get(processId) ?? 'live';
 
   /** What a glance shows: a terminal's daemon screen, else the transcript's or the chat's last line. */
@@ -1951,6 +1961,13 @@ import type { Execution } from '$lib/types';
 
   // groupOutputs moved to ExecutionBlock.svelte
 </script>
+
+<svelte:window
+  onpointerdowncapture={() => { pressFocus = { focus: foregroundId }; }}
+  onpointerupcapture={() => setTimeout(releasePress)}
+  onpointercancelcapture={releasePress}
+  onblur={releasePress}
+/>
 
     <!-- A pane's header, herdr desktop's way: its name, and on hover or focus its layout buttons.
          It is the pane's handle: dragged, it goes onto another pane, the dock or a desktop
