@@ -1,7 +1,7 @@
 /**
  * What an attention signal SAYS — one wording for every producer.
  *
- * Three things raise attention: the agent chats (`/claude`, `/acp`, `/copilot`), terminals running an
+ * Three things raise attention: the agent chats (`/claude`, `/acp`), terminals running an
  * agent CLI (`claude` typed at the command bar, a tile, a docked card), and blocked backend
  * notifications. Each used to word its own: a chat said "Ready", a terminal said "claude finished",
  * and every OS notification was titled "… needs input" even when it reported a finished turn. The

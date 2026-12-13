@@ -74,7 +74,7 @@
     ownerProcessId?: string;
     /**
      * A surviving pipes process to REATTACH to instead of spawning a new CLI. Set by the restore
-     * path. Unlike ACP/Copilot there is no agent journal behind this: the daemon replays the
+     * path. Unlike ACP there is no agent journal behind this: the daemon replays the
      * process's output ring, which for a pipes process is the JSONL stream itself, and the
      * ordinary parser rebuilds the conversation from it.
      */
@@ -425,7 +425,7 @@
     replayQuietTimer = setTimeout(() => endReplay(true), REPLAY_QUIET_MS);
   }
 
-  /** Silence budget for a reattach — see the same constant in AcpChat/CopilotChat. */
+  /** Silence budget for a reattach — see the same constant in AcpChat. */
   const ATTACH_SILENCE_MS = 20_000;
 
   /** Silence budget for a spawn. Heartbeat ticks restart it, so only genuine silence expires it. */

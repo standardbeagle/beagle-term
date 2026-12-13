@@ -470,7 +470,7 @@
       flushSync(() => {
         sess.isProcessing = false;
         helpers.setActiveTool(null);
-        // Nothing the finished turn asked can be answered now (the same rule as Copilot's idle).
+        // Nothing the finished turn asked can be answered now.
         kept.pendingPermission = null;
         // The turn is over, so any outstanding block is over with it. A stale flag would
         // otherwise suppress the silence warning for the whole of the NEXT turn.

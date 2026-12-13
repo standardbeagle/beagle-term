@@ -249,7 +249,7 @@ public sealed class ResumeRestTests : IDisposable
     /// </summary>
     [Theory]
     [InlineData(LedgerKinds.Acp, ActivityClassifier.Working, true)]
-    [InlineData(LedgerKinds.Copilot, ActivityClassifier.NeedsInput, true)]
+    [InlineData(LedgerKinds.Acp, ActivityClassifier.NeedsInput, true)]
     [InlineData(LedgerKinds.Acp, ActivityClassifier.Idle, false)]
     public void AChat_IsContinuedOnlyWhenItWasUnfinished(string kind, string state, bool continued)
     {
@@ -274,7 +274,7 @@ public sealed class ResumeRestTests : IDisposable
         Daemon("old").Record(ShutdownPlanner.ActionReplace, [Chat(LedgerKinds.Acp, "chat-1", ActivityClassifier.Working, "conv-1")]);
         var next = Daemon("new");
         Assert.Null(ChatContinuation.Take(next, LedgerKinds.Acp, "conv-2"));
-        Assert.Null(ChatContinuation.Take(next, LedgerKinds.Copilot, "conv-1"));
+        Assert.Null(ChatContinuation.Take(next, "claude", "conv-1"));
         Assert.NotNull(next.Peek(LedgerKinds.ChatId(LedgerKinds.Acp, "chat-1")));
     }
 

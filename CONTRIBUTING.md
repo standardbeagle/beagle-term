@@ -31,7 +31,7 @@ Use conventional commit prefixes (`feat`, `fix`, `docs`, `test`). Keep unrelated
 
 ## Documentation
 
-The user guide lives in `site/guide/` (Astro Starlight); the developer docs site in `site/devdocs/` (Docusaurus) renders `docs/`. Every claim about behaviour must match the code; link or name the source when you add one.
+The documentation site is `site/` (Astro Starlight): the user guide lives in `site/src/content/docs/guide/`, and the developer docs section renders `docs/` (except `docs/design/` and `docs/marketing/`). A page that moves gets its old path in `site/redirects.mjs`. Every claim about behaviour must match the code; link or name the source when you add one.
 
 ## CI runners
 

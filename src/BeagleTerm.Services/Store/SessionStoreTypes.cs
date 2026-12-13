@@ -228,7 +228,7 @@ public sealed record DesktopAttachment
 
     /// <summary>
     /// What kind of thing this row names: <c>pty</c> (the original and the default, so every
-    /// pre-existing row keeps its meaning), an agent surface — <c>acp</c>, <c>copilot</c> — or
+    /// pre-existing row keeps its meaning), an agent surface — <c>acp</c>, <c>claude</c>, the legacy <c>copilot</c> — or
     /// <c>widget</c> for a panel binding. Restore dispatches on it; a row sent down the wrong
     /// path is looked up in an id-space that does not contain it, comes back "not found", and is
     /// silently forgotten.
@@ -261,7 +261,10 @@ public static class DesktopAttachmentKinds
     public const string Pty = "pty";
     /// <summary>An ACP agent chat, restored through <c>acp:attach</c>.</summary>
     public const string Acp = "acp";
-    /// <summary>A Copilot chat, restored through the Copilot surface.</summary>
+    /// <summary>
+    /// A GitHub Copilot SDK chat — legacy. The SDK is gone (Copilot CLI is an ACP agent now); a recorded one restores
+    /// read-only over its transcript (<c>copilot.transcript</c>) and has nothing running to stop.
+    /// </summary>
     public const string Copilot = "copilot";
     /// <summary>
     /// A Claude chat. Unlike the other agent chats it has no journal of its own — it rides a

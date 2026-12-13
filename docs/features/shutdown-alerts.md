@@ -75,7 +75,7 @@ An `untilIdle` replace is one flow in three phases, with the plan id carried thr
   of methods or families, and a handler that later moves to a plugin declares its own); `DrainPolicyTests` pins the
   methods that create work and fails a registration named like it spawns, creates or starts something that is declared
   plumbing without a stated reason. New work today is `process.spawn`, `process.run`, `session.create`,
-  `pane.split|newWindow|respawn`, `acp|ai|copilot.create`, and an `sm.connect` that would make a new manager
+  `pane.split|newWindow|respawn`, `acp|ai.create`, and an `sm.connect` that would make a new manager
   (`RpcWork.NewSessionManager`; a reattach to an indexed one is plumbing). The refusal is JSON-RPC error
   `-32050` with `data {reason:"draining", planId, action, working, needsInput, daemonInstanceId}`; its message tells an
   in-terminal caller (tmux, beaglectl, MCP) to retry after the update — those are refused, never held, because holding
@@ -173,7 +173,7 @@ logged with its reason. `BEAGLE_AUTO_RESTART=off` stops all of it.
   (`sm:exec {rerunOf}`), the daemon takes the record (a second window is refused, `rerun-gone`) and writes a
   `rerun-after-restart` System entry naming the run it replaces, and the block opens with "Run again automatically".
   Never re-run: an interactive command (its terminal had user input, or was waiting on the user) or a no-rerun one.
-- **Agent chats.** `/acp` and `/copilot` chats are recorded with their turn state and conversation id. A recovered chat
+- **Agent chats.** `/acp` chats are recorded with their turn state and conversation id. A recovered chat
   whose verdict says `continue` (it was mid-turn or waiting on the user) resumes by itself through the chat's Resume,
   and the create that resumes the conversation takes the record and sends the continuation as its first prompt
   (`ChatContinuation`, `*.created {continued}`). A chat that was done stays recovered until the user acts. `/claude`

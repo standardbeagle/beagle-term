@@ -62,7 +62,7 @@ export function resetAgentLaunches() {
  * attachment's `payload` ({@link AgentLaunch}); no payload is sent when neither is known.
  */
 export function recordAgentAttachment(
-  desktopId: string, id: string, kind: 'acp' | 'copilot' | 'claude',
+  desktopId: string, id: string, kind: 'acp' | 'claude',
   command: string, ownerProcessId: string | undefined, sessionManagerId: string | undefined,
   launchCwd?: string
 ) {

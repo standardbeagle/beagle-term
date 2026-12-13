@@ -10,16 +10,15 @@ using BeagleTerm.Tests.Helpers;
 namespace BeagleTerm.Tests.Sessions;
 
 /// <summary>
-/// <c>acp.detach</c>, <c>copilot.detach</c> and <c>ai.detach</c> are one handler
+/// <c>acp.detach</c> and <c>ai.detach</c> are one handler
 /// (<see cref="AgentSessionAttach.DetachAsync"/>): each releases the caller's ownership and leaves
-/// the session in the journal for the next attach. Copilot's and AI's copies detached the entry
+/// the session in the journal for the next attach. The per-surface copies detached the entry
 /// alone, missing a create still reserved under the id.
 /// </summary>
 public sealed class AgentDetachTests
 {
     [Theory]
     [InlineData("acp")]
-    [InlineData("copilot")]
     [InlineData("ai")]
     public async Task Detach_ReleasesOwnership_AndKeepsTheSession(string surface)
     {
@@ -28,7 +27,6 @@ public sealed class AgentDetachTests
         RpcHandlerBase handler = surface switch
         {
             "acp" => new AcpRpcHandler(clients),
-            "copilot" => new CopilotRpcHandler(clients),
             _ => new AiRpcHandler(aiManager, clients),
         };
         try

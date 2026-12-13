@@ -16,7 +16,7 @@ You are working on BeagleTerm's Svelte 5 frontend. Before making changes, review
 - `src/lib/stores/desktop.svelte.ts` — desktops, processes, execution history (~862 lines;
   still the largest store — extract to a peer sub-store rather than growing it)
 - `src/lib/stores/pty.svelte.ts` — PTY sessions, xterm, rich/raw mode
-- `src/lib/stores/ai-chat.svelte.ts` — Claude/Copilot session lifecycle
+- `src/lib/stores/ai-chat.svelte.ts` — agent chat (Claude, ACP) session lifecycle
 - `src/lib/stores/session-manager.svelte.ts` — session manager connections
 - `src/lib/stores/connection.svelte.ts` — connection state tracking
 - `src/lib/stores/execution-actions.svelte.ts` — execute commands, render state

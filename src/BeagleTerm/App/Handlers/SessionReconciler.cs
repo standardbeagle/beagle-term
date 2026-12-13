@@ -235,7 +235,7 @@ internal static class SessionReconciler
 
     /// <summary>
     /// Restore's verification of recorded agent chats against an agent journal's list
-    /// (<c>acp.list</c> / <c>copilot.list</c>: <c>{ sessions: [{ sessionId, exited? }], daemonInstanceId? }</c>).
+    /// (<c>acp.list</c>: <c>{ sessions: [{ sessionId, exited? }], daemonInstanceId? }</c>).
     /// </summary>
     public static IReadOnlyDictionary<string, ReconcileVerdict> FromAgentList(
         JsonElement result, IReadOnlyCollection<RecordedSession> records, string? fallbackDaemonInstanceId = null)

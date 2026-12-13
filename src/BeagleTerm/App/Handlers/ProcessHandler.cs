@@ -119,6 +119,8 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         // process.list RPCs are untouched — this removes the GUI relay, not the capability.
         register("process:attach", HandleProcessAttachAsync);
         register("process:transcript", HandleProcessTranscriptAsync);
+        // The one Copilot message left: a recorded Copilot SDK chat read back, read-only (LegacyCopilotTranscripts).
+        register("copilot:transcript", HandleCopilotTranscriptAsync);
         register("process:preview", HandleProcessPreviewAsync);
         register("process:resolve-path", HandleResolvePathAsync);
         register("process:settle-outcome", HandleSettleOutcomeAsync);
@@ -894,6 +896,44 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         if (!reply.TryGetResult(out var result))
         {
             scope.Error(BridgeRefusals.NoResult("process.transcript"));
+            return;
+        }
+
+        scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["sessionManagerId"] = sessionManagerId,
+            ["result"] = result.Clone(),
+        });
+    }
+
+    /// <summary>
+    /// A recorded GitHub Copilot SDK chat's transcript, read back from the host that ran it — the SDK is gone, so this
+    /// is all that restores one: read-only, offering an ACP chat instead. Request / reply like <c>process:transcript</c>
+    /// (<c>copilot:transcript:result</c> / <c>:error</c>). Never deletes: a transcript is core data.
+    /// </summary>
+    private async Task HandleCopilotTranscriptAsync(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var sessionManagerId = SessionManagerIdOf(ids);
+        var scope = ReplyScope.ForMethod(_sender, "copilot:transcript", ids);
+
+        if (ids.SessionId is not { Length: > 0 } sessionId)
+        {
+            scope.Error("Missing required 'sessionId' parameter");
+            return;
+        }
+
+        var reply = await _pipeline.SendAsync(sessionManagerId, "copilot.transcript",
+            new Dictionary<string, object?> { ["sessionId"] = sessionId }, scope);
+        if (reply.Answered) return;
+        if (reply.IsRefused)
+        {
+            scope.Error(reply.Refusal!.Message ?? "copilot.transcript failed");
+            return;
+        }
+        if (!reply.TryGetResult(out var result))
+        {
+            scope.Error(BridgeRefusals.NoResult("copilot.transcript"));
             return;
         }
 

@@ -1,7 +1,7 @@
 <!-- Release notes template. The release job replaces {{VERSION}} and {{WIN}} (`win`, or `beta-win` for a
      prerelease: the Windows asset names carry the channel), drops the <macos> blocks when the release has no
      macOS archives, and puts this above the generated notes. Keep the platform labels in step with
-     site/guide/src/content/docs/install.md. -->
+     site/src/content/docs/guide/install.md. -->
 ## Install
 
 One line, no admin rights, no prerequisites:

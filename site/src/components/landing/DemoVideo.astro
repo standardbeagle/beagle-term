@@ -1,0 +1,37 @@
+---
+// The demo video slot. With `src` it is a native <video> that loads nothing until played (preload="none");
+// without one it shows the poster with a "coming soon" label, at the same size, so swapping the video in
+// changes no layout.
+interface Props {
+  src?: string;
+  poster: string;
+  /** A taller crop of the poster for narrow screens, so its text stays legible on a phone. */
+  posterNarrow?: string;
+  /** What the poster shows, for the placeholder image's alt text. */
+  posterAlt?: string;
+  title: string;
+  caption?: string;
+}
+const { src, poster, posterNarrow, posterAlt, title, caption } = Astro.props;
+const type = src?.endsWith('.webm') ? 'video/webm' : 'video/mp4';
+---
+<figure class:list={['demo', { 'demo-placeholder': !src }]}>
+  <div class="demo-frame">
+    {
+      src ? (
+        <video controls preload="none" playsinline poster={poster} width="1280" height="720" aria-label={title}>
+          <source src={src} type={type} />
+        </video>
+      ) : (
+        <>
+          <span class="demo-badge">Illustration · video coming soon</span>
+          <picture>
+            {posterNarrow && <source media="(max-width: 760px)" srcset={posterNarrow} width="720" height="720" />}
+            <img src={poster} width="1280" height="720" alt={posterAlt ?? title} loading="lazy" decoding="async" />
+          </picture>
+        </>
+      )
+    }
+  </div>
+  {caption && <figcaption set:html={caption} />}
+</figure>

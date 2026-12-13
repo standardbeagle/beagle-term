@@ -14,8 +14,6 @@ internal static class LedgerKinds
     public const string Exec = "exec";
     /// <summary>An ACP agent chat. Id <c>acp:&lt;sessionId&gt;</c>; found again by its agent's conversation (<see cref="LedgerTerminal.ConversationKey"/>).</summary>
     public const string Acp = "acp";
-    /// <summary>A Copilot chat. Id <c>copilot:&lt;sessionId&gt;</c>; found again by the SDK's conversation id.</summary>
-    public const string Copilot = "copilot";
 
     public static string ExecId(string executionId) => "exec:" + executionId;
     public static string ChatId(string kind, string sessionId) => kind + ":" + sessionId;
@@ -407,8 +405,7 @@ internal sealed class ShutdownLedger
         PeekExec(executionId) is { Restart: true } ? Take(LedgerKinds.ExecId(executionId)) : null;
 
     /// <summary>
-    /// A resumed agent chat names its conversation (<c>acp.create {resumeAgentSessionId}</c>, <c>copilot.create
-    /// {resumeSessionId}</c>): the record a previous daemon kept for that conversation is taken, once. Null when none.
+    /// A resumed agent chat names its conversation (<c>acp.create {resumeAgentSessionId}</c>): the record a previous daemon kept for that conversation is taken, once. Null when none.
     /// </summary>
     public LedgerDecision? TakeConversation(string conversationKey)
     {
@@ -542,8 +539,8 @@ internal sealed class ShutdownLedger
 }
 
 /// <summary>
-/// The continuation of an agent chat a stop or replace cut off (<c>/acp</c>, <c>/copilot</c>). The window brings a
-/// recovered chat back through its Resume (<c>acp.create {resumeAgentSessionId}</c>, <c>copilot.create {resumeSessionId}</c>),
+/// The continuation of an agent chat a stop or replace cut off (<c>/acp</c>). The window brings a
+/// recovered chat back through its Resume (<c>acp.create {resumeAgentSessionId}</c>),
 /// and the resume names the conversation the ledger recorded the chat under: the record is taken there, once, and a
 /// chat that was working or waiting on the user gets the continuation as its first prompt — sent by the daemon once
 /// the resumed session is up, which is when it is idle. A chat that was done is resumed and left alone.

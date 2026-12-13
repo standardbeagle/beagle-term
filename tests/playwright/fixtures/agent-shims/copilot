@@ -1,0 +1,7 @@
+#!/bin/sh
+# E2E stand-in for the GitHub Copilot CLI as an ACP agent. `/acp copilot` launches
+# `copilot --acp --stdio` (AcpAgentRegistry); this answers as the deterministic mock ACP agent and
+# ignores those flags. Only on the backend's PATH when the runner puts it there
+# (BEAGLE_E2E_AGENT_SHIMS) — never install it anywhere a real user's PATH would find it.
+dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+exec node "$dir/../../../BeagleTerm.Tests/Fixtures/mock-acp.js"

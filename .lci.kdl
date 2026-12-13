@@ -27,4 +27,4 @@ search {
 
 include "**/*.cs" "**/*.ts" "**/*.svelte" "**/*.ps1" "**/*.psm1" "**/*.sh" "**/*.md"
 
-exclude "**/node_modules/**" "**/bin/**" "**/obj/**" "**/dist/**" "**/publish/**" "**/artifacts/**" "**/build/**" "**/test-results/**" "**/playwright-report/**" "**/wwwroot/**" "**/*.min.js" "**/*.map" "**/*.log" "**/*.stackdump" "**/site/devdocs/**" "**/docs/solutions/**"
+exclude "**/node_modules/**" "**/bin/**" "**/obj/**" "**/dist/**" "**/publish/**" "**/artifacts/**" "**/build/**" "**/test-results/**" "**/playwright-report/**" "**/wwwroot/**" "**/*.min.js" "**/*.map" "**/*.log" "**/*.stackdump" "**/docs/solutions/**"
