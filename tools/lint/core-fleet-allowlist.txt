@@ -118,3 +118,6 @@ src/BeagleTerm.Frontend/src/App.svelte::class="status-btn fleet-btn"  # phase 1/
 src/BeagleTerm.Frontend/src/App.svelte::data-testid="status-fleet"  # phase 1/4: UI contribution points; the slot wait becomes the generic admission strip
 src/BeagleTerm.Frontend/src/App.svelte::onclick={() => railStore.showLens('fleet')}  # phase 1/4: UI contribution points; the slot wait becomes the generic admission strip
 src/BeagleTerm.Frontend/src/App.svelte::title="Fleet: shared machines, their load, and what agents hold or wait for"  # phase 1/4: UI contribution points; the slot wait becomes the generic admission strip
+tools/beaglectl/fleet_child_linux.go::*  # phase 2: beaglectl verbs, MCP tools and skills become the plugin's
+tools/beaglectl/fleet_child_linux_test.go::*  # phase 2: beaglectl verbs, MCP tools and skills become the plugin's
+tools/beaglectl/fleet_child_other.go::*  # phase 2: beaglectl verbs, MCP tools and skills become the plugin's
