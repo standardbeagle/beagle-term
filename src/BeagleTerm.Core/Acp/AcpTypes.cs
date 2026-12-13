@@ -30,10 +30,44 @@ public sealed class AcpAuthMethod
 /// user. Never a host path the client did not name, never an inner exception's message.
 /// </para>
 /// </summary>
-public sealed class AcpUserFacingException : Exception
+public class AcpUserFacingException : Exception
 {
     public AcpUserFacingException(string message) : base(message) { }
     public AcpUserFacingException(string message, Exception? inner) : base(message, inner) { }
+}
+
+/// <summary>
+/// The agent answered one of our requests with a JSON-RPC error. The message keeps the
+/// <c>"ACP error: "</c> prefix every existing reader matches on; <see cref="Code"/> is what
+/// <see cref="AcpSignIn"/> reads to recognise ACP's auth-required error (-32000).
+/// </summary>
+public sealed class AcpRpcErrorException : InvalidOperationException
+{
+    public AcpRpcErrorException(int? code, string? agentMessage)
+        : base($"ACP error: {agentMessage}")
+    {
+        Code = code;
+        AgentMessage = agentMessage;
+    }
+
+    /// <summary>The JSON-RPC error code, or null when the agent sent none (or not a number).</summary>
+    public int? Code { get; }
+
+    /// <summary>The agent's own message, unprefixed. Used to classify, never echoed by itself.</summary>
+    public string? AgentMessage { get; }
+}
+
+/// <summary>
+/// The agent is signed out (D9). User-facing like its base — the message is composed by
+/// <see cref="AcpSignIn"/> from the registry and the agent's own method names — and typed, so a
+/// caller can surface <see cref="SignIn"/> as a state rather than as an error string.
+/// </summary>
+public sealed class AcpSignedOutException : AcpUserFacingException
+{
+    public AcpSignedOutException(AcpSignInRequired signIn, Exception? inner = null)
+        : base(signIn.Message, inner) => SignIn = signIn;
+
+    public AcpSignInRequired SignIn { get; }
 }
 
 /// <summary>
