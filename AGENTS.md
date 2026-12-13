@@ -128,8 +128,11 @@ and daemon behaviour, and the SSH/Docker specs, whose fixtures are Linux contain
 Linux fleet runners; `windows: <why>` specs (WSL, ConPTY, a `win32` branch, the local Windows shell) run on the
 Windows E2E boxes, which can run everything and do nightly. Off Windows, `tman e2e` hands over to
 `scripts/run-e2e-linux.ps1`, which runs only the linux tier, on its own ports and app directories, one stack
-per machine. A new spec needs an entry: Fast Checks runs `node tests/playwright/scripts/check-e2e-platforms.mjs`,
-which also refuses a `linux` spec that drives WSL. dev-setup's `bt-e2e --where auto` splits a run by this file.
+per machine. Give a new spec an entry. One without an entry runs on Windows only, and Fast Checks
+(`node tests/playwright/scripts/check-e2e-platforms.mjs`) warns about it and about an entry whose spec is
+gone. It fails a malformed value or a `linux` spec that drives WSL. The first two used to fail, which turned
+main red after merges (#309, #320): a PR whose checks ran on an older base was green, then red beside the next.
+dev-setup's `bt-e2e --where auto` splits a run by this file.
 **A green run whose fixtures were not up is not a full verdict.** When Docker does not answer in WSL the SSH and
 Docker-PTY specs skip, and the run can still exit 0: that was 134 of 148 runs on the Windows E2E boxes in one week
 (2026-12-05..12). `run.json` records `fixtures`, and the run's last line says `FIXTURES <state>` unless they were
@@ -501,6 +504,21 @@ renderer?" dialog is offered only to a session that started classic with no save
 default never sees it; nothing suppresses it by variable (its count is `fullscreenUpsellSeenCount` in
 `~/.claude.json`, three launches or "Not now"), and we write no config, so `classic` may still see it. So a claude block has no xterm scrollbar by design: its
 history is Claude's own (wheel, PgUp/PgDn, Ctrl+O transcript; `[` there writes it to scrollback).
+
+## CI
+
+**The Windows jobs run on a pull request only when it is about to merge.** The self-hosted Windows
+runners are also the E2E boxes, and running `test` (dotnet-tests.yml) and `smoke (windows-latest)`
+(e2e.yml) on every push queued them for hours. On a pull request they run when it is labelled
+**`merge-ready`** (the merge loop adds it; a later push to a labelled PR runs them again) or when it
+changes Windows-specific code — `scripts/ci/windows-checks-needed.sh` holds the rule (paths such as
+`*Windows*`, `*ConPty*`, `*.ps1`, `LocalSessionBridge`, Photino/WebView2, the workflows; diff hunks
+naming `OperatingSystem.IsWindows` and the like), read from the BASE commit, erring toward running.
+Pushes to main, dispatches and fork PRs (GitHub-hosted Windows) always run them; Linux checks always
+run. Deferred, no check is named `test` (the skipped job shows its name expression), so the required
+`test` stays pending, and the smoke's Windows leg is absent. Read `windows-gate (dotnet)` / `windows-gate (e2e)`:
+success = ran on this head and passed (or nothing to test), skipped = deferred, failure = failed.
+Adding any other label to a `merge-ready` PR re-runs them.
 
 ## Architecture
 
