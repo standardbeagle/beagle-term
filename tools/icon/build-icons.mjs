@@ -11,6 +11,7 @@
  *   assets/icon/beagle-term-mid.svg       simplified beagle, heavier beam, 64 px
  *   assets/icon/beagle-term-small.svg     the beagle alone, 24-48 px
  *   assets/icon/beagle-term-tiny.svg      the beagle on the 16 px pixel grid, 16-20 px
+ *   assets/icon/beagle-term-mark-small.svg  the whole mark (S, B and beagle) for the .ico's 16-48 px
  *   assets/icon/beagle-term-maskable.svg  full bleed, mark in the safe zone: the maskable 512
  *   assets/icon/beagle-term-touch.svg     full bleed, mark at desktop size: iOS 180 and the 192
  *   assets/icon/sb-mark.svg               the mark on transparent (websites, other projects)
@@ -68,6 +69,7 @@ const SRC = {
   mid: r('assets/icon/beagle-term-mid.svg'),
   small: r('assets/icon/beagle-term-small.svg'),
   tiny: r('assets/icon/beagle-term-tiny.svg'),
+  markSmall: r('assets/icon/beagle-term-mark-small.svg'),
   maskable: r('assets/icon/beagle-term-maskable.svg'),
   touch: r('assets/icon/beagle-term-touch.svg'),
   lockup: r('assets/icon/sb-lockup.svg'),
@@ -76,6 +78,13 @@ const SRC = {
 
 /** Which drawing serves a square app-icon size. */
 const variantFor = (size) => (size <= 20 ? 'tiny' : size <= 48 ? 'small' : size <= 64 ? 'mid' : 'full');
+
+/**
+ * Which drawing serves an .ico entry. The Windows icon is the whole mark, letters included, at
+ * every size (title bar and tray at 16-32, taskbar and Alt+Tab at 24-48, Explorer and the Start
+ * menu above), so the small entries come from the letters-and-beagle drawing, not the beagle alone.
+ */
+const icoVariantFor = (size) => (size <= 48 ? 'markSmall' : variantFor(size));
 
 /** Every .ico entry. 20 and 40 are the 125% DPI small and large icons Windows asks for. */
 const ICO_SIZES = [16, 20, 24, 32, 40, 48, 64, 128, 256];
@@ -144,7 +153,7 @@ const sq = async (size, variant = variantFor(size)) => {
 // --- Windows app icon (exe, window title bar, tray, taskbar, Velopack installer) -----------
 const icoOf = async (sizes) => {
   const images = [];
-  for (const size of sizes) images.push({ size, data: await sq(size) });
+  for (const size of sizes) images.push({ size, data: await sq(size, icoVariantFor(size)) });
   return buildIco(images);
 };
 const ico = await icoOf(ICO_SIZES);

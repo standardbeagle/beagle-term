@@ -3,7 +3,7 @@
  * remembered, and deleting it puts the app back on System. Stored in this browser profile's localStorage.
  */
 import { test, expect } from '../fixtures/shared';
-import { resetAppState } from '../fixtures';
+import { openSettings, resetAppState } from '../fixtures';
 
 test.describe.configure({ mode: 'serial' });
 
@@ -14,7 +14,7 @@ test.beforeEach(async ({ localPage }) => {
 const GHOSTTY = ['background = 102030', 'foreground = f0e0d0', 'palette = 1=#aa0000'].join('\n');
 
 test('importing a Ghostty theme applies its terminal colours and can be removed', async ({ localPage: page }) => {
-  await page.locator('.settings-btn').click();
+  await openSettings(page);
   await page.getByRole('button', { name: /Appearance/ }).click();
 
   // The visible "Import from file…" button opens this hidden input.

@@ -203,6 +203,6 @@
     color: inherit;
     cursor: pointer;
   }
-  button.primary { background: var(--accent, #0b6bcb); color: #fff; border-color: transparent; }
+  button.primary { background: var(--accent, #0b6bcb); color: var(--text-on-accent); border-color: transparent; }
   button:disabled { opacity: 0.6; cursor: default; }
 </style>
