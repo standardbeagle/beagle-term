@@ -523,7 +523,8 @@ treated identically.
 
 | Type | Payload | Description |
 |------|---------|-------------|
-| `auth:required` | `{ requestId: string, prompt: string }` | Password / key passphrase needed for an SSH or workspace connect |
+| `auth:required` | `{ requestId: string, prompt: string, connectionKey: string \| null, hostLabel: string \| null }` | Password / key passphrase needed for an SSH or workspace connect. Each request gets its own dialog and an empty field; the answer goes back under this `requestId` only |
+| `auth:expired` | `{ requestId: string }` | The backend stopped waiting for that `auth:required` (the connect's budget fired, or it was cancelled); the dialog is taken down with whatever was typed in it, and a later answer for that `requestId` is never sent |
 | `auth:confirm-required` | `{ requestId: string, connectionKey: string, localVersion: string, remoteVersion: string, question: string, timeoutMs: number, prompt: string }` | The remote session server on `connectionKey` is a different build and is currently serving; replacing it restarts the daemon and ends every terminal and agent chat it holds. Answered with `auth:response` — `credential` `"yes"` (also `"true"` / `"1"`) to replace, anything else to keep. An unanswered question keeps the running daemon; an explicit answer is remembered per (connection key, question, remote build) — a "no" for 10 minutes, a "yes" until the host moves to another build — so a reconnect storm asks once but two windows cannot replace each other's daemon under one cached approval; a timeout or dismissal is not remembered. `connectionKey` names the port for SSH. `timeoutMs` is the backend's own budget, which the dialog counts down from |
 | `auth:confirm-expired` | `{ requestId: string, connectionKey: string }` | The backend stopped waiting for `auth:confirm-required` (timeout or cancel) and went ahead with the running server; the dialog is taken down and a later answer for that `requestId` is ignored |
 
