@@ -1112,8 +1112,12 @@ if (-not ((Test-Path $playwrightBin) -or (Test-Path "$playwrightBin.cmd"))) {
 try {
 # A resume is a new process with a new root: what the run it resumes left is swept as its own.
 Enter-RunTemp "e2e-$($run.runId)"
+$fixtureStart = Get-Date
 [void](Initialize-Fixtures)
 $run | Add-Member -NotePropertyName fixtures -NotePropertyValue $script:fixtureState -Force
+# How long the fixtures took to set up (0 when no spec needed them): the journal's own measure of setup cost.
+$run | Add-Member -NotePropertyName fixtureSeconds -NotePropertyValue ([math]::Round(((Get-Date) - $fixtureStart).TotalSeconds)) -Force
+Write-Host ("[e2e] fixtures {0} in {1:n0}s" -f $script:fixtureState, $run.fixtureSeconds) -ForegroundColor DarkGray
 Write-Run $runDir $run
 
 Set-Location $playwrightDir
