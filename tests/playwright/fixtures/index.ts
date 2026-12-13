@@ -1007,6 +1007,11 @@ export async function closeDockedProcesses(page: Page): Promise<void> {
       await statusMenu(page, "dock");
       await expect(rail).toBeVisible({ timeout: 5_000 });
     }
+    // A collapsed strip's cards have no × to click: expand it first.
+    if (await rail.evaluate((el) => el.classList.contains("collapsed")).catch(() => false)) {
+      await rail.locator(".dock-collapse").click();
+      await expect.poll(() => rail.evaluate((el) => el.classList.contains("collapsed")), { timeout: 5_000 }).toBe(false);
+    }
     // Ended from its own card (Shut down, or Clear for one that has exited). It used to be restored
     // and then the tab in front closed — but a docked terminal is restored INTO its shell's
     // transcript now (inline-pty-dock mergeTile), so the tab in front was the shell itself.
