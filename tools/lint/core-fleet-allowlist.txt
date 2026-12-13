@@ -91,6 +91,7 @@ tools/beaglectl/client.go::var callerTokenMethods = []string{"msg.", "surface.",
 tools/beaglectl/fleet_alloc.go::*  # phase 2: beaglectl verbs, MCP tools and skills become the plugin's
 tools/beaglectl/fleet_alloc_test.go::*  # phase 2: beaglectl verbs, MCP tools and skills become the plugin's
 tools/beaglectl/fleet.go::*  # phase 2: beaglectl verbs, MCP tools and skills become the plugin's
+tools/beaglectl/fleet_redial_test.go::*  # phase 2: beaglectl verbs, MCP tools and skills become the plugin's
 tools/beaglectl/fleet_mcp.go::*  # phase 2: beaglectl verbs, MCP tools and skills become the plugin's
 tools/beaglectl/fleet_test.go::*  # phase 2: beaglectl verbs, MCP tools and skills become the plugin's
 tools/beaglectl/main.go::beaglectl fleet lease|renew|release|status|resources Take turns on shared machines (E2E boxes): wait for one,  # phase 2: beaglectl verbs, MCP tools and skills become the plugin's
