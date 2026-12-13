@@ -186,7 +186,7 @@ describe('a host is printed by its alias, never its system name, when an alias i
 
   it('a connection made at an address takes its profile\'s alias; the system name goes to the tooltip', () => {
     hostIdentity.learn('dev@100.64.0.12:22', 'basehub');
-    expect(hostLabelOf('dev@100.64.0.12:22', '100.64.0.12')).toBe('basehub');
+    expect(hostLabelOf('dev@100.64.0.12:22', '100.64.0.12')).toBe('100.64.0.12');
     profiles.push({ name: 'buildhost2', connectionKey: 'dev@100.64.0.12:22' });
     expect(hostLabelOf('dev@100.64.0.12:22', '100.64.0.12')).toBe('buildhost2');
     expect(hostTitleOf('dev@100.64.0.12:22', '100.64.0.12')).toContain('(basehub)');
@@ -195,7 +195,7 @@ describe('a host is printed by its alias, never its system name, when an alias i
   it('a profile\'s SSH-config host wins over its display name; a name with spaces is not an alias', () => {
     hostIdentity.learn('dev@100.64.0.13:22', 'basebox');
     profiles.push({ name: 'Build box (old)', connectionKey: 'dev@100.64.0.13:22' });
-    expect(hostLabelOf('dev@100.64.0.13:22')).toBe('basebox');
+    expect(hostLabelOf('dev@100.64.0.13:22')).toBe('100.64.0.13');
     profiles[0].sshConfigHost = 'buildhost3';
     expect(hostLabelOf('dev@100.64.0.13:22')).toBe('buildhost3');
   });

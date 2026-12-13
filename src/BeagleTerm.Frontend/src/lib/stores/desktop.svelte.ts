@@ -61,6 +61,7 @@ import { exitResumeHint } from './exit-resume-hints.svelte';
 import { tileArgv } from '$lib/utils/desktop-pty-tile';
 import { claudeSessionIdIn, recordArgv, type RestartChoice, type RestartRecord, type RestartResult, type ResumeCommand } from '$lib/utils/process-resume';
 import { restartInlinePty, resumeInlinePty, RESTART_OWNER_GONE } from './inline-pty-restart';
+import { placeJson, samePlace, type ProcessPlace } from '$lib/utils/process-place';
 import { restartNeedsChoice, suggestRestartCwd } from './restart-cwd';
 import { spawnedLaunch, type SpawnedLaunch } from './launch';
 import { settingsStore } from './settings.svelte';
@@ -406,7 +407,9 @@ function createDesktopStore() {
       // A desktop-level PTY's argv, so a restart relaunches it with the same arguments.
       args: p.args,
       // Where the name came from; omitted (an older process) leaves what the row holds.
-      nameSource: p.nameSource
+      nameSource: p.nameSource,
+      // Where it was last seen working; omitted leaves what the row holds.
+      ...(p.lastPlace ? { place: placeJson(p.lastPlace) } : {})
     };
   }
 
@@ -446,6 +449,20 @@ function createDesktopStore() {
     if (owner.detached) membership.updateDetached(owner.desktopId, processId, bind);
     else updateProcess(owner.desktopId, processId, bind);
     send('desktop:updateProcess', { processId, daemonProcessId, daemonInstanceId, sessionKey, ...(startCwd ? { cwd: startCwd } : {}) });
+  }
+
+  /**
+   * Records where a process was last seen working (`process-places.svelte.ts` decides when), in the
+   * page and on its layout row, so it keeps its project while its host cannot be reached. Nothing
+   * is sent when the place is the one already recorded.
+   */
+  function rememberPlace(processId: string, place: ProcessPlace) {
+    const owner = membership.ownerOf(processId);
+    if (!owner?.process || samePlace(owner.process.lastPlace, place)) return;
+    const set = (p: DesktopProcess) => ({ ...p, lastPlace: place });
+    if (owner.detached) membership.updateDetached(owner.desktopId, processId, set);
+    else updateProcess(owner.desktopId, processId, set);
+    send('desktop:updateProcess', { processId, place: placeJson(place) });
   }
 
   /**
@@ -2245,6 +2262,7 @@ function createDesktopStore() {
   return {
     rerunCheck,
     findProcessBySessionManagerId,
+    rememberPlace,
     get desktops() { return desktops; },
     get activeDesktopId() { return activeDesktopId; },
     get activeDesktop() { return activeDesktop; },
