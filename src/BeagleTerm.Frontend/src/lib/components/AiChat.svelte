@@ -1,6 +1,7 @@
 <script lang="ts">
   import { getChatPaneControls } from './chat-pane-context';
   import { hasCompactCommand } from '$lib/utils/chat-compaction';
+  import { expandOneShot, oneShotCommands } from '$lib/utils/chat-one-shots';
   import { onMount, tick, untrack, flushSync } from 'svelte';
   import { handleMarkdownClick } from '$lib/utils/markdown-actions';
   import { linkifyPaths, pathLinkFromEvent, resolveAgentPath } from '$lib/utils/agent-path-links';
@@ -397,6 +398,12 @@
     if (content && runLocalCommand(content)) return;
     if (!content || !session.sessionId) return;
     if (session.isProcessing && !inputEnabledDuringProcessing) return;
+    const oneShot = expandOneShot(content, slashCommands);
+    if (oneShot?.kind === 'empty') {
+      // Nothing to work on: say so where the user is typing, and keep what they typed.
+      session.updateStatus(oneShot.message, session.lastResponse);
+      return;
+    }
 
     // A new turn: from here the agent's output is about THIS prompt, not a stopped one.
     session.beginTurn();
@@ -411,7 +418,8 @@
     session.inputValue = '';
     session.isProcessing = true;
     session.updateStatus('Thinking...', session.lastResponse);
-    onSendMessage(session, content);
+    // A one-shot template (/summarize, /explain, ...) is shown as typed and sent expanded.
+    onSendMessage(session, oneShot?.kind === 'prompt' ? oneShot.prompt : content);
   }
 
   function handleKeyDownInner(event: KeyboardEvent) {
@@ -596,9 +604,12 @@
     return m ? m[1].toLowerCase() : null;
   });
 
+  // The agent's own commands, then BeagleTerm's one-shot templates it does not answer itself.
+  const allSlashCommands = $derived([...slashCommands, ...oneShotCommands(slashCommands)]);
+
   const slashMatches = $derived.by(() => {
-    if (slashQuery === null || slashCommands.length === 0) return [];
-    return slashCommands
+    if (slashQuery === null || allSlashCommands.length === 0) return [];
+    return allSlashCommands
       .filter((c) => c.name.toLowerCase().includes(slashQuery))
       .sort((a, b) => {
         const ap = a.name.toLowerCase().startsWith(slashQuery) ? 0 : 1;

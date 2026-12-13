@@ -107,6 +107,14 @@ shows a zero for a number nobody reported. Context fill and cost come from ACP `
 Token counts come from each turn's result, which opencode, Codex and Antigravity include. Copilot
 CLI reports context fill but no token counts, so it shows none. Only opencode reports a cost.
 
+### One-shot commands
+
+Every agent chat, `/claude` and `/acp` with any agent, understands six commands that BeagleTerm
+expands into a prompt: `/summarize`, `/explain`, `/fix`, `/translate`, `/rewrite` and `/extract`,
+each followed by the text to work on (`/translate to Python: ...`). The chat shows what you typed
+and the agent gets the full request. They appear in the slash menu beside the agent's own
+commands. If the agent has its own command with the same name, the agent's command is used instead.
+
 ### Sessions survive the GUI
 
 Agent chats live in the session server, not in the window. Reloading the GUI or losing a VPN
