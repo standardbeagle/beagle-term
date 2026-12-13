@@ -315,7 +315,7 @@ public sealed class FleetAllocationRpcTests : IDisposable
 
     private static object HomeStatus(string leaseId) => new
     {
-        owner = "beagle-Inspiron-5502",
+        owner = "basehub-box",
         resources = new[] { new { name = "basebox-win", kind = "win-e2e", capacity = 1 } },
         leases = new[]
         {
@@ -337,16 +337,16 @@ public sealed class FleetAllocationRpcTests : IDisposable
         Assert.DoesNotContain(alloc.Snapshot().Allocations, a => a.Source == "lease");
 
         // Only a window may hand rows over.
-        Assert.Equal("no-identity", Reason(await Call(h, NewPeer(), "fleet.leaseRows", new { hub = "beagle-inspiron", status = HomeStatus("lease-x"), callerToken = Terminal() })));
+        Assert.Equal("no-identity", Reason(await Call(h, NewPeer(), "fleet.leaseRows", new { hub = "basehub", status = HomeStatus("lease-x"), callerToken = Terminal() })));
 
         var window = NewWindow();
-        var used = await Call(h, window, "fleet.leaseRows", new { hub = "beagle-inspiron", status = HomeStatus("lease-1") });
+        var used = await Call(h, window, "fleet.leaseRows", new { hub = "basehub", status = HomeStatus("lease-1") });
         Assert.True(used.GetProperty("result").GetProperty("used").GetBoolean());
         var lease = Assert.Single(alloc.Snapshot().Allocations, a => a.Source == "lease");
         Assert.Equal("lease-1", lease.Id);
         Assert.Equal("basebox-win", lease.Machine);
         // The hub's own terminal is the hub's, not this machine's.
-        Assert.Equal("beagle-inspiron", lease.Owner!.Host);
+        Assert.Equal("basehub", lease.Owner!.Host);
         Assert.Equal("p-on-hub", lease.Owner.ProcessId);
 
         // The window that carried them leaves: nobody keeps them current, so they go.
