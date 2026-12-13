@@ -157,7 +157,18 @@ internal sealed class RemoteHostLayout
     /// </para>
     /// </summary>
     public string WithInstance(string command) =>
-        $"env {BeagleTermPaths.InstanceVariable}={Instance} {MallocArenaMax} {DaemonLaunchEnvironment.DisableDebugger} {command}";
+        WithInstance(command, Environment.GetEnvironmentVariable(MinimalShells.Variable));
+
+    /// <summary>
+    /// <see cref="WithInstance(string)"/> with this GUI's <see cref="MinimalShells.Variable"/> passed in.
+    /// An E2E backend's remote daemons start their shells minimal too, so a WSL or SSH fixture's
+    /// <c>~/.bashrc</c> is no more part of a run than the local box's profile; the daemon itself
+    /// still ignores it on the default instance, and so does this prefix.
+    /// </summary>
+    internal string WithInstance(string command, string? minimalShellsFlag) =>
+        MinimalShells.LaunchAssignment(minimalShellsFlag, IsDefault) is { } minimal
+            ? $"env {BeagleTermPaths.InstanceVariable}={Instance} {MallocArenaMax} {DaemonLaunchEnvironment.DisableDebugger} {minimal} {command}"
+            : $"env {BeagleTermPaths.InstanceVariable}={Instance} {MallocArenaMax} {DaemonLaunchEnvironment.DisableDebugger} {command}";
 
     /// <summary>The glibc arena cap every remote daemon and relay is launched with.</summary>
     public const string MallocArenaMax = "MALLOC_ARENA_MAX=2";
