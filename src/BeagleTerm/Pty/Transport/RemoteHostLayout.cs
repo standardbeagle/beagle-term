@@ -237,7 +237,7 @@ internal sealed class RemoteHostLayout
     /// <item>A runtime root from <c>BEAGLE_RUNTIME_DIR</c>, else the last <c>runtime =</c> line of
     /// <c>${BEAGLE_PATHS_FILE:-~/.config/beagleterm/paths.conf}</c> — the host's own file, since the
     /// daemon reads that one. Used as given, the instance one level down, never fallen back from.</item>
-    /// <item>Otherwise <c>$XDG_RUNTIME_DIR/beagle-term{suffix}</c>, else <c>${TMPDIR:-/tmp}/beagle-term-&lt;user&gt;{suffix}</c>
+    /// <item>Otherwise <c>$XDG_RUNTIME_DIR/beagle-term{suffix}</c> when that directory exists, else <c>${TMPDIR:-/tmp}/beagle-term-&lt;user&gt;{suffix}</c>
     /// (the daemon's <c>Path.GetTempPath()</c> honours <c>TMPDIR</c>; this used to say <c>/tmp</c>).</item>
     /// <item>The digest socket name, the compact instance directory, then the <c>bt-&lt;8 hex&gt;</c>
     /// short folder, whose digest is over the HOST's user name and so is computed there with
@@ -261,21 +261,41 @@ internal sealed class RemoteHostLayout
             (suffix.Length == 0 ? "" :
                 $"; {fits} || {{ _BD=\"$_RT/{compact[1..]}\"; SOCK=\"$_BD/{shortName}.sock\"; }}");
 
-        var defaults =
-            "_T=\"${TMPDIR:-/tmp}\"; _T=\"${_T%/}\"; " +
-            $"_BD=\"${{XDG_RUNTIME_DIR:+${{XDG_RUNTIME_DIR}}/beagle-term{suffix}}}\"; " +
+        // $_X is XDG_RUNTIME_DIR only when that directory EXISTS — SocketPathBuilder.CurrentInputs'
+        // rule, and beaglectl's. A bare "is it set" test disagreed with the daemon wherever the
+        // variable names a directory that is not there yet: WSL exports
+        // XDG_RUNTIME_DIR=/mnt/wslg/runtime-dir before WSLg has mounted it, so on a freshly booted
+        // distro the daemon bound /tmp/beagle-term-<user>-<instance> while the start script watched
+        // the WSLg path, decided the daemon "never bound its socket" and stopped it.
+        //
+        // The rule is decided once, by the daemon, at its start, and WSLg's directory can appear
+        // seconds later: a daemon that bound the temp directory is then not where a script run now
+        // computes. So when the XDG answer has no socket, the temp-directory answer is tried, and
+        // kept when a socket is there (SocketPathBuilder.ClientCandidates, the same fallback for the
+        // --attach relay). Without it the relay found nothing, the connect "restarted" the daemon
+        // and a second one came up beside the first.
+        var pick =
+            $"_BD=\"${{_X:+$_X/beagle-term{suffix}}}\"; " +
             $"_BD=\"${{_BD:-$_T/beagle-term-$(id -un){suffix}}}\"; " +
             $"SOCK=\"$_BD/{SocketName}.sock\"; " +
             $"{fits} || SOCK=\"$_BD/{shortName}.sock\"" +
             (suffix.Length == 0 ? "" :
                 $"; {fits} || {{ " +
-                $"_BD=\"${{XDG_RUNTIME_DIR:+${{XDG_RUNTIME_DIR}}/beagle-term{compact}}}\"; " +
+                $"_BD=\"${{_X:+$_X/beagle-term{compact}}}\"; " +
                 $"_BD=\"${{_BD:-$_T/beagle-term-$(id -un){compact}}}\"; " +
                 $"SOCK=\"$_BD/{shortName}.sock\"; }}") +
             $"; {fits} || {{ " +
-            "_P=\"${XDG_RUNTIME_DIR:-$_T}\"; " +
+            "_P=\"${_X:-$_T}\"; " +
             $"_BD=\"$_P/bt-$(printf '%s' \"$(id -un){suffix}\" | sha256sum | cut -c1-8)\"; " +
             $"SOCK=\"$_BD/{shortName}.sock\"; }}";
+
+        var defaults =
+            "_T=\"${TMPDIR:-/tmp}\"; _T=\"${_T%/}\"; " +
+            "_X=\"${XDG_RUNTIME_DIR:-}\"; [ -n \"$_X\" ] && [ -d \"$_X\" ] || _X=; " +
+            pick + "; " +
+            "if [ -n \"$_X\" ] && [ ! -S \"$SOCK\" ]; then " +
+            "_S1=\"$SOCK\"; _B1=\"$_BD\"; _X1=\"$_X\"; _X=; " + pick + "; " +
+            "[ -S \"$SOCK\" ] || { SOCK=\"$_S1\"; _BD=\"$_B1\"; }; _X=\"$_X1\"; fi";
 
         return
             $"_RT=\"${{{runtimeVar}:-}}\"; " +

@@ -107,7 +107,7 @@ internal sealed partial class DaemonDesktopBackend : IDisposable
             });
             ScheduleDirectory();
             await SubscribeUnplacedAsync(host, bridge).ConfigureAwait(false);
-            if (host is null || host == LocalKey) await SubscribeFleetAsync(bridge).ConfigureAwait(false);
+            await SubscribeFleetAsync(host, bridge).ConfigureAwait(false);
         }
         catch (Exception ex)
         {

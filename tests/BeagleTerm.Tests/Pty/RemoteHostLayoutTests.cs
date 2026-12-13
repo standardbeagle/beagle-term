@@ -17,10 +17,11 @@ namespace BeagleTerm.Tests.Pty;
 public class RemoteHostLayoutTests
 {
     // The historical layout, now the unconfigured branch: same directories, with the temp root
-    // read from TMPDIR (default /tmp) as the daemon's Path.GetTempPath() does. Behaviour against a
+    // read from TMPDIR (default /tmp) as the daemon's Path.GetTempPath() does, and XDG_RUNTIME_DIR
+    // ($_X) used only when its directory exists, as SocketPathBuilder does. Behaviour against a
     // real shell is pinned by RemoteHostLayoutShellTests.
     private const string HistoricPrologue =
-        "_BD=\"${XDG_RUNTIME_DIR:+${XDG_RUNTIME_DIR}/beagle-term}\"; " +
+        "_BD=\"${_X:+$_X/beagle-term}\"; " +
         "_BD=\"${_BD:-$_T/beagle-term-$(id -un)}\"; " +
         "SOCK=\"$_BD/session-server.sock\"";
 
@@ -63,7 +64,7 @@ public class RemoteHostLayoutTests
         Assert.Equal("dev", layout.Instance);
         Assert.Equal(".beagle-term-dev", layout.ServerDirName);
         Assert.Equal("_LOCK=\"$HOME/.beagle-term-dev.deploy.lock\"", layout.DeployLockPathScript);
-        Assert.Contains("${XDG_RUNTIME_DIR}/beagle-term-dev}", layout.SocketPathPrologue);
+        Assert.Contains("$_X/beagle-term-dev}", layout.SocketPathPrologue);
         Assert.Contains("$_T/beagle-term-$(id -un)-dev}", layout.SocketPathPrologue);
         Assert.Contains("_BD=\"$_RT/dev\"", layout.SocketPathPrologue);
         Assert.Contains("-dev.log", layout.DaemonLogPath);
