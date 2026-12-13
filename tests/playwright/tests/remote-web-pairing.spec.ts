@@ -14,7 +14,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import path from 'node:path';
 import type { BrowserContext, Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
-import { waitForSession, closeAllSessions, getDefaultWslDistro, checkWslFixture, isWindows } from '../fixtures';
+import { waitForSession, closeAllSessions, getDefaultWslDistro, checkWslFixture, isWindows, openSettings } from '../fixtures';
 
 const script = path.resolve(__dirname, '../fixtures/wsl/fake-web-host.ps1');
 const origin = 'https://fake-web-host.e2e-tailnet.ts.net:8443';
@@ -77,7 +77,7 @@ test('the window lists a web host on the WSL computer, shows its code, and answe
   await heard('registered');
 
   // Settings → Remote access lists it, by the WSL computer's name and the address a phone reaches it at.
-  await desktop.locator('.settings-btn').click();
+  await openSettings(desktop);
   await desktop.getByRole('button', { name: /Remote access/ }).click();
   const row = desktop.getByTestId('remote-other-host').filter({ hasText: origin.replace('https://', '') });
   await expect(row).toBeVisible({ timeout: 30_000 });

@@ -1,5 +1,5 @@
 /**
- * The ways of leaving the window, in one list: the status bar's Exit… menu and Go to (Ctrl+Alt+G) both
+ * The ways of leaving the window, in one list: the app menu (≡, app-menu.ts) and Go to (Ctrl+Alt+G) both
  * read it, so a name, a description or a confirmation is written once. The acts themselves belong to
  * the host that owns the window (App: `app:exit`, `app:closeAll`, a reload).
  */
