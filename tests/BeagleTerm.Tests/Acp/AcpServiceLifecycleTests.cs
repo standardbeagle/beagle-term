@@ -334,7 +334,7 @@ public class AcpServiceLifecycleTests
         await idle.Task.WaitAsync(Timeout);
         await turn.WaitAsync(Timeout);
         lock (deltas)
-            Assert.Contains(deltas, d => d.Contains("\"action\":\"accept\"") && d.Contains("\"color\":\"Blue\""));
+            Assert.Contains(deltas, d => d.Contains("""QUESTION: {"action":"accept","content":{"color":"Blue"}}""", StringComparison.Ordinal));
     }
 
     /// <summary>Stop answers an open question "cancel", so the agent's turn can end.</summary>
@@ -361,7 +361,39 @@ public class AcpServiceLifecycleTests
         await idle.Task.WaitAsync(Timeout);
         await turn.WaitAsync(Timeout);
         lock (deltas)
-            Assert.Contains(deltas, d => d.Contains("\"action\":\"cancel\""));
+            Assert.Contains(deltas, d => d.Contains("""QUESTION: {"action":"cancel"}""", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// Declining a question sends the protocol's bare decline — no content, and not wrapped in a
+    /// permission outcome.
+    /// </summary>
+    [SkippableFact]
+    public async Task AgentQuestion_Declined_ReachesTheAgentAsDecline()
+    {
+        var command = ResolveMockCommand();
+        Skip.If(command is null, "Node or space-free mock-acp.js path unavailable");
+
+        await using var svc = new AcpService();
+        var asked = new TaskCompletionSource<string>();
+        var idle = new TaskCompletionSource();
+        var deltas = new List<string>();
+        svc.PermissionRequested += (_, json) => asked.TrySetResult(json);
+        svc.DeltaReceived += (_, content) => { lock (deltas) deltas.Add(content); };
+        svc.SessionIdle += (_, _) => idle.TrySetResult();
+
+        await svc.CreateSessionAsync(null, Cwd, command, "acp-qd", sendInitialPrompt: false).WaitAsync(Timeout);
+        var turn = svc.SendMessageAsync("acp-qd", "/question");
+
+        using var request = System.Text.Json.JsonDocument.Parse(await asked.Task.WaitAsync(Timeout));
+        var requestId = request.RootElement.GetProperty("requestId").GetString()!;
+        var content = System.Text.Json.JsonDocument.Parse("{\"color\":\"Blue\"}").RootElement;
+        Assert.True(svc.RespondPermission("acp-qd", requestId, null, cancelled: false, new AcpQuestionAnswer("decline", content)));
+
+        await idle.Task.WaitAsync(Timeout);
+        await turn.WaitAsync(Timeout);
+        lock (deltas)
+            Assert.Contains(deltas, d => d.Contains("""QUESTION: {"action":"decline"}""", StringComparison.Ordinal));
     }
 
     [SkippableFact]

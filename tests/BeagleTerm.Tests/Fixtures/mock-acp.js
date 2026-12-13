@@ -228,9 +228,14 @@ function handle(msg) {
             required: ['color'],
           },
         }).then((answer) => {
+          // Echo the client's reply exactly as it came over the wire — the JSON-RPC result,
+          // `{action, content?}` per ACP's CreateElicitationResponse — not request()'s own
+          // `{outcome, result}` wrapper (which the permission probe's "PERMISSION: ok" reads).
+          // An error reply is echoed as the error.
+          const echoed = answer.outcome === 'ok' ? answer.result : { error: answer.error };
           notify('session/update', {
             sessionId,
-            update: { sessionUpdate: 'agent_message_chunk', content: { text: 'QUESTION: ' + JSON.stringify(answer) } },
+            update: { sessionUpdate: 'agent_message_chunk', content: { text: 'QUESTION: ' + JSON.stringify(echoed) } },
           });
           reply(id, { stopReason: 'end_turn' });
         });
