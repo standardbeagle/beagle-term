@@ -28,6 +28,12 @@ public sealed record ConnectionProfile
     public string? Color { get; init; }
     public string? Icon { get; init; }
     public int SortOrder { get; init; }
+    /// <summary>
+    /// The host is always listed in the rail, in profile order, connected or not and whether or not
+    /// a desktop is open on it. Connecting stays the user's act: a pinned host is never connected
+    /// on its own.
+    /// </summary>
+    public bool AlwaysShow { get; init; }
     public DateTime CreatedAt { get; init; }
     public DateTime UpdatedAt { get; init; }
 }

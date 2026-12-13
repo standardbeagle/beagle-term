@@ -113,6 +113,17 @@
    */
   const isImported = $derived(!!selectedProfile?.sshConfigHost);
 
+  // "Always show": the profile's host stays in the rail whatever is open or connected (profile:pin).
+  let pinning = $state(false);
+  let pinError = $state<string | null>(null);
+  async function togglePin(id: string, alwaysShow: boolean) {
+    pinning = true;
+    pinError = null;
+    const outcome = await sessionStore.setAlwaysShow(id, alwaysShow);
+    pinning = false;
+    if (!outcome.ok && outcome.error.code !== 'aborted') pinError = outcome.error.message;
+  }
+
   /** The kinds the Kind select offers: an existing profile keeps showing its own kind. */
   const kindChoices = $derived(
     creatableKinds.includes(formKind) ? creatableKinds : [...creatableKinds, formKind]
@@ -739,6 +750,21 @@
           />
         </fieldset>
 
+        {#if selectedProfile?.connectionKey}
+          <!-- Its own act, saved at once and outside the form: pinning is the user's choice for any
+               profile, an imported one included, and is not part of an edit. -->
+          <label class="form-check pin-check" data-testid="profile-always-show">
+            <input
+              type="checkbox"
+              checked={!!selectedProfile.alwaysShow}
+              disabled={pinning}
+              onchange={(e) => void togglePin(selectedProfile.id, (e.currentTarget as HTMLInputElement).checked)}
+            />
+            Always show in the sidebar, connected or not
+          </label>
+          {#if pinError}<div class="form-hint--warn" role="alert">{pinError}</div>{/if}
+        {/if}
+
         {#if testResult}
           <div
             class="test-result"
@@ -1122,6 +1148,10 @@
     align-items: center;
     gap: 6px;
     font-size: 12px;
+  }
+
+  .pin-check {
+    margin: 10px 0 2px;
   }
 
   .form-check.insecure {

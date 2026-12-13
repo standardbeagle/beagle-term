@@ -8,6 +8,7 @@ vi.mock('$lib/stores/connection.svelte', () => ({
 vi.mock('$lib/stores/desktop.svelte', () => ({ desktopStore: { desktops: [] } }));
 vi.mock('$lib/stores/session-manager.svelte', () => ({ sessionManagerStore: { sessionManagers: new Map() } }));
 vi.mock('$lib/stores/host-desktops.svelte', () => ({ hostDesktopsStore: { listings: {} } }));
+vi.mock('$lib/stores/pinned-hosts.svelte', () => ({ pinnedHosts: { list: () => [] } }));
 vi.mock('$lib/stores/shutdown-alerts.svelte', () => ({ shutdownAlerts: { get: () => undefined } }));
 vi.mock('./connection-summary', () => ({
   hostLabelOf: (k: string, l?: string) => l ?? k,
@@ -94,5 +95,42 @@ describe('buildHostRows', () => {
       { ...base, key: 'a', label: 'alpha' }
     ]);
     expect(rows.map((r) => r.key)).toEqual(['local', 'a', 'z']);
+  });
+});
+
+describe('configured hosts (always show)', () => {
+  const pinned = (order: number, f: Partial<HostRowFacts> = {}): HostRowFacts =>
+    ({ ...base, key: `me@m${order}:22`, label: `m${order}`, state: undefined, pinnedOrder: order, ...f });
+
+  it('lists a configured host nothing is connected to as not connected, with Connect and New desktop', () => {
+    const row = buildHostRow(pinned(0));
+    expect(row).toMatchObject({ pinned: true, idle: true, phrases: ['not connected'], canCreate: true });
+    expect(row.acts).toEqual([{ act: 'connect', label: 'Connect' }]);
+  });
+
+  it('is not connected after a disconnect with nothing open, but a drop with sessions kept is still unreachable', () => {
+    expect(buildHostRow(pinned(0, { state: 'disconnected' })).idle).toBe(true);
+    const down = buildHostRow(pinned(0, { state: 'disconnected', sessions: 2, openDesktops: 1 }));
+    expect(down.idle).toBe(false);
+    expect(down.phrases).toEqual(['unreachable', '2 sessions kept']);
+    expect(buildHostRow(pinned(0, { state: 'failed' })).idle).toBe(false);
+  });
+
+  it('a connected configured host reads as any connected host', () => {
+    const row = buildHostRow(pinned(0, { state: 'connected', listing: 'ok', notOpen: 0 }));
+    expect(row.idle).toBe(false);
+    expect(row.phrases).toEqual(['no desktops']);
+  });
+
+  it('orders local, then configured hosts in configured order, then the rest by name', () => {
+    const rows = buildHostRows([
+      { ...base, key: 'z@zeta:22', label: 'zeta' },
+      pinned(2, { label: 'aaa' }),
+      { ...base, key: 'local', label: 'This PC', state: undefined },
+      pinned(0, { label: 'yyy' }),
+      { ...base, key: 'a@alpha:22', label: 'alpha' },
+      pinned(1, { label: 'mmm', state: 'connected' })
+    ]);
+    expect(rows.map((r) => r.label)).toEqual(['This PC', 'yyy', 'mmm', 'aaa', 'alpha', 'zeta']);
   });
 });

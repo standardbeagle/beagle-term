@@ -175,7 +175,8 @@ const NOTE_VERB: Record<HostActName, string> = {
   cancel: 'cancel',
   diagnose: 'diagnose',
   'new-desktop': 'open a new desktop there',
-  disconnect: 'disconnect'
+  disconnect: 'disconnect',
+  connect: 'connect'
 };
 
 function nodeCandidate(desktop: FilterOpenDesktop, n: RailNode): Candidate {

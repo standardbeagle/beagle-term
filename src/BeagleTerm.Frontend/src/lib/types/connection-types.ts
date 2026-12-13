@@ -24,6 +24,10 @@ export interface ConnectionProfile {
    * for a profile with no session server (local, docker). Never derive it here.
    */
   connectionKey?: string;
+  /** The URI its connection is made by, from the backend; absent with `connectionKey`. */
+  uri?: string;
+  /** Its host is always listed in the rail, connected or not (`profile:pin`). */
+  alwaysShow?: boolean;
 }
 
 export interface ConnectionHistoryEntry {

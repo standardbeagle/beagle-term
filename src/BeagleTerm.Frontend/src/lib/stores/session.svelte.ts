@@ -2,6 +2,7 @@ import { on } from '$lib/stores/messages';
 import { tryRequest, RpcError } from '$lib/stores/rpc';
 import { flushSync } from 'svelte';
 import { hostAliases } from '$lib/stores/host-aliases.svelte';
+import { pinnedHosts } from '$lib/stores/pinned-hosts.svelte';
 import { desktopStore } from '$lib/stores/desktop.svelte';
 import { notificationStore } from '$lib/stores/notifications.svelte';
 import type {
@@ -62,6 +63,10 @@ function createSessionStore() {
   let profiles = $state<ConnectionProfile[]>([]);
   // The names profiles give their hosts feed the one host-name rule (host-name.ts).
   hostAliases.source(() => profiles);
+  // The profiles the user pinned: their hosts are always in the rail, in profile order.
+  pinnedHosts.register('profiles', () => profiles
+    .filter((p) => p.alwaysShow && p.connectionKey && p.uri)
+    .map((p) => ({ uri: p.uri!, key: p.connectionKey!, label: p.name })), { rank: 0 });
   let recentConnections = $state<ConnectionHistoryEntry[]>([]);
   let unsubscribes: (() => void)[] = [];
 
@@ -108,6 +113,20 @@ function createSessionStore() {
     opts: ProfileOpOptions = {}
   ): Promise<ProfileOpOutcome<ConnectionProfile>> {
     const outcome = await tryRequest<ProfileUpdatedPayload>('profile:update', { id, profile }, {
+      resultTypes: ['profile:updated'],
+      errorTypes: PROFILE_ERROR,
+      signal: opts.signal
+    });
+    if (!outcome.ok) return outcome;
+    return { ok: true, value: outcome.value.profile };
+  }
+
+  /**
+   * Pins (or unpins) a profile's host in the rail. Its own request because an imported profile
+   * refuses `profile:update`; the list is updated by the `profile:updated` subscription.
+   */
+  async function setAlwaysShow(id: string, alwaysShow: boolean, opts: ProfileOpOptions = {}): Promise<ProfileOpOutcome<ConnectionProfile>> {
+    const outcome = await tryRequest<ProfileUpdatedPayload>('profile:pin', { id, alwaysShow }, {
       resultTypes: ['profile:updated'],
       errorTypes: PROFILE_ERROR,
       signal: opts.signal
@@ -310,6 +329,7 @@ function createSessionStore() {
     loadProfiles,
     createProfile,
     updateProfile,
+    setAlwaysShow,
     deleteProfile,
     importSshConfig,
     detectWslDistros,
