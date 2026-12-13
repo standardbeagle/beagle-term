@@ -22,7 +22,7 @@ import { test, expect, type Page, type Locator } from '@playwright/test';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { randomUUID } from 'node:crypto';
-import { closeAllSessions, textarea, tabs, addDesktop } from '../fixtures';
+import { closeAllSessions, textarea, tabs, addDesktop, openSettings } from '../fixtures';
 
 const active = '.desktop-content:not(.hidden)';
 const processTabs = (page: Page) => page.locator('.children[data-active] [data-testid="process-row"]');
@@ -63,7 +63,7 @@ const openedExternally = (page: Page) =>
 
 /** Settings > General > "Open web pages in": choose one and close Settings. */
 async function chooseOpenPagesIn(page: Page, label: 'System browser' | 'BeagleTerm browser'): Promise<void> {
-  await page.locator('.settings-btn').click();
+  await openSettings(page);
   await page.getByRole('button', { name: /General/ }).click();
   const choice = page.getByRole('radiogroup', { name: 'Open web pages in' }).getByRole('radio', { name: label });
   await choice.click();
