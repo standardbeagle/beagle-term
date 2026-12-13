@@ -56,7 +56,11 @@
   async function resolveNow(text: string): Promise<HostResolution | null> {
     resolveAbort?.abort();
     const abort = (resolveAbort = new AbortController());
-    const outcome = await tryRequest<HostResolution>('connections:resolve', { input: text }, { signal: abort.signal });
+    const outcome = await tryRequest<HostResolution>('connections:resolve', { input: text }, {
+      signal: abort.signal,
+      // `error` is the answer here (why the text cannot be connected to), not a failed request.
+      errorField: false
+    });
     if (abort.signal.aborted) return null;
     resolveAbort = null;
     if (!outcome.ok) return null;

@@ -96,7 +96,11 @@
     resolveTimer = setTimeout(async () => {
       resolveTimer = null;
       const abort = (resolveAbort = new AbortController());
-      const outcome = await tryRequest<HostResolution>('connections:resolve', { input: text }, { signal: abort.signal });
+      const outcome = await tryRequest<HostResolution>('connections:resolve', { input: text }, {
+      signal: abort.signal,
+      // `error` is the answer here (why the text cannot be connected to), not a failed request.
+      errorField: false
+    });
       if (abort.signal.aborted || !outcome.ok || filter.trim() !== text) return;
       typedHost = isConnectable(outcome.value) ? outcome.value : null;
     }, 120);
