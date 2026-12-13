@@ -222,8 +222,8 @@
     font-family: var(--font-mono, monospace);
   }
   .build-chip.accent {
-    color: var(--accent-color, var(--ansi-yellow));
-    border-color: var(--accent-color, var(--ansi-yellow));
+    color: var(--accent);
+    border-color: var(--accent);
     font-weight: 600;
   }
   .build-panel {

@@ -48,7 +48,7 @@ internal sealed class BuildStatusHandler : IMessageHandler
             using var cts = new CancellationTokenSource(DaemonBudget);
             daemon = await _askDaemon(cts.Token).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is OperationCanceledException or IOException or InvalidOperationException or JsonException)
+        catch (Exception ex) when (ex is OperationCanceledException or TimeoutException or IOException or InvalidOperationException or JsonException)
         {
             DiagnosticLog.Log($"[build:status] the local daemon did not answer: {ex.GetType().Name}");
         }
