@@ -1117,7 +1117,7 @@ $fixtureStart = Get-Date
 $run | Add-Member -NotePropertyName fixtures -NotePropertyValue $script:fixtureState -Force
 # How long the fixtures took to set up (0 when no spec needed them): the journal's own measure of setup cost.
 $run | Add-Member -NotePropertyName fixtureSeconds -NotePropertyValue ([math]::Round(((Get-Date) - $fixtureStart).TotalSeconds)) -Force
-Write-Host ("[e2e] fixtures {0} in {1:n0}s" -f $script:fixtureState, $run.fixtureSeconds) -ForegroundColor DarkGray
+if ($run.fixtureSeconds -gt 0) { Write-Host ("[e2e] fixture setup took {0:n0}s" -f $run.fixtureSeconds) -ForegroundColor DarkGray }
 Write-Run $runDir $run
 
 Set-Location $playwrightDir
@@ -1247,7 +1247,8 @@ Write-Run $runDir $run
 
 $sum = { param($field) ($done.Values | ForEach-Object { [int]$_.$field } | Measure-Object -Sum).Sum }
 Write-Host "[e2e] run $($run.runId) finished: passed $(& $sum 'passed') failed $(& $sum 'failed') skipped $(& $sum 'skipped') across $totalBatches batches" -ForegroundColor $(if ($failedBatches) { 'Red' } else { 'Green' })
-if ($script:fixtureState -ne 'up') {
+# 'not needed' is no gap in the verdict: no selected spec drives the fixtures.
+if ($script:fixtureState -ne 'up' -and $script:fixtureState -notlike 'not needed*') {
     Write-Host "[e2e] FIXTURES $($script:fixtureState): the SSH and Docker-PTY specs did not run, so this verdict does not cover them" -ForegroundColor Yellow
 }
 if ($failedBatches) {
