@@ -386,6 +386,42 @@ public class CredentialPromptServiceTests
     }
 
     [Fact]
+    public async Task ACredentialQuestionNobodyAnswered_TellsThePageToTakeItsDialogDown()
+    {
+        // The connect gave up (its budget fired) and nothing told the page, so the dialog stayed up
+        // taking a password for a request nothing was listening for.
+        var (service, transport) = Create();
+        using var budget = new CancellationTokenSource();
+        var pending = service.CreateCancellablePasswordProvider(new CredentialHost("u@a:22", "a"))(
+            "Password for u@a:", budget.Token);
+        var requestId = Assert.Single(transport.PayloadsOfType("auth:required"))
+            .GetProperty("requestId").GetString()!;
+
+        budget.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending.WaitAsync(TestTimeouts.Hang));
+
+        var expired = Assert.Single(transport.PayloadsOfType("auth:expired"));
+        Assert.Equal(requestId, expired.GetProperty("requestId").GetString());
+        // Only the id: the notice never carries the question's text or any answer.
+        Assert.Single(expired.EnumerateObject());
+    }
+
+    [Fact]
+    public async Task AnAnsweredOrDismissedCredentialQuestion_IsNotReportedExpired()
+    {
+        var (service, transport) = Create();
+        var answered = service.PromptAsync("Password for u@a:");
+        service.HandleResponse(transport.PayloadsOfType("auth:required")[0].GetProperty("requestId").GetString()!, "x");
+        await answered.WaitAsync(TestTimeouts.Hang);
+
+        var dismissed = service.PromptAsync("Password for u@b:");
+        service.HandleCancel(transport.PayloadsOfType("auth:required")[1].GetProperty("requestId").GetString()!);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => dismissed.WaitAsync(TestTimeouts.Hang));
+
+        Assert.Empty(transport.PayloadsOfType("auth:expired"));
+    }
+
+    [Fact]
     public void AHostsCredentialIdentity_IsItsConfigsConnectionKeyAndLabel()
     {
         var config = new WorkspaceTransportConfig { Hostname = "devbox", Port = 2232, Username = "u" };
