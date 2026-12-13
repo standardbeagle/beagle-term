@@ -57,7 +57,7 @@
 
   {#if elicitation.mode === 'url'}
     <div class="acp-question-url">
-      <span>The agent asks you to open a page on <strong>{elicitation.host}</strong>:</span>
+      <span>The agent asks you to open a page on <strong>{elicitation.site}</strong>:</span>
       <code class="acp-question-link" title={elicitation.url}>{elicitation.url}</code>
     </div>
     <div class="acp-question-actions">

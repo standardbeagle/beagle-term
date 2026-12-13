@@ -44,7 +44,7 @@ public class AcpQuestionsTests
         var e = Json(payload!).GetProperty("elicitation");
         Assert.Equal("url", e.GetProperty("mode").GetString());
         Assert.Equal("https://example.com/device?code=1", e.GetProperty("url").GetString());
-        Assert.Equal("example.com", e.GetProperty("host").GetString());
+        Assert.Equal("example.com", e.GetProperty("site").GetString());
     }
 
     [Theory]

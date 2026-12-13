@@ -75,7 +75,7 @@ describe('acp-elicitation', () => {
     expect(readElicitation({ kind: 'permission' })).toBeNull();
     expect(readElicitation({ kind: 'elicitation', elicitation: { mode: 'sideways' } })).toBeNull();
     expect(readElicitation({
-      kind: 'elicitation', elicitation: { mode: 'url', message: 'Sign in', url: 'https://x.test/a', host: 'x.test' }
-    })).toEqual({ mode: 'url', message: 'Sign in', requestedSchema: undefined, url: 'https://x.test/a', host: 'x.test' });
+      kind: 'elicitation', elicitation: { mode: 'url', message: 'Sign in', url: 'https://x.test/a', site: 'x.test' }
+    })).toEqual({ mode: 'url', message: 'Sign in', requestedSchema: undefined, url: 'https://x.test/a', site: 'x.test' });
   });
 });
