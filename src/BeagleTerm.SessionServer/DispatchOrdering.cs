@@ -251,7 +251,7 @@ internal static class DispatchOrdering
         // The fleet's leases: one table under its own lock, no stream to order; a renew long-polls,
         // so it must never queue anything behind it.
         Add(Unordered, "fleet.lease", "fleet.renew", "fleet.release", "fleet.status", "fleet.resources",
-            "fleet.addResource", "fleet.removeResource", "fleet.forwardResult",
+            "fleet.addResource", "fleet.removeResource", "fleet.forwardResult", "fleet.home",
             // Fleet allocation: a snapshot read, a subscription, and holds under FleetHolds' own lock;
             // a reserve may wait for tman's admission, so it must queue nothing behind it.
             "fleet.allocation", "fleet.subscribe", "fleet.unsubscribe", "fleet.reserve", "fleet.unreserve", "fleet.cancel",

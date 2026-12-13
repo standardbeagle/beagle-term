@@ -137,6 +137,15 @@ public static class SocketPathBuilder
     public static string ShortSocketName(string socketName) => ShortDigest(socketName);
 
     /// <summary>
+    /// How a remote daemon announces the socket it bound, on its startup output:
+    /// <c>{prefix}&lt;path&gt; (pid &lt;n&gt;)</c>. The host's start script
+    /// (<c>RemoteConnectionBase.DaemonStartScript</c>) reads the path back as the daemon's own word on
+    /// where it is listening, so a daemon that bound somewhere the script did not compute is never
+    /// mistaken for one that did not bind. Change both together.
+    /// </summary>
+    public const string DaemonListeningPrefix = "beagle-session-server listening on ";
+
+    /// <summary>
     /// Builds the full path for a named Unix domain socket.
     ///
     /// <para>
@@ -174,6 +183,39 @@ public static class SocketPathBuilder
     }
 
     private static bool Fits(string path) => Encoding.UTF8.GetByteCount(path) <= MaxSocketPathBytes;
+
+    /// <summary>
+    /// Where a CLIENT looks for a daemon's socket, in order: where a daemon starting now would bind
+    /// (<see cref="Build(string, SocketInputs)"/>), then — when that used the XDG runtime directory —
+    /// where it binds without one. A daemon decides once, at its start, and the runtime directory can
+    /// appear after it: WSL exports <c>XDG_RUNTIME_DIR=/mnt/wslg/runtime-dir</c> before WSLg has
+    /// mounted it, so a daemon started on a freshly booted distro binds under the temp directory and
+    /// a relay started seconds later, with the directory now there, looked only under it ("Socket
+    /// not found"). The host prologue (<c>RemoteHostLayout</c>) falls back the same way.
+    /// </summary>
+    public static IReadOnlyList<string> ClientCandidates(string socketName, SocketInputs inputs)
+    {
+        var list = new List<string> { Build(socketName, inputs) };
+        if (inputs.XdgRuntimeDir is not null && inputs.RuntimeRoot is null)
+        {
+            try { list.Add(Build(socketName, inputs with { XdgRuntimeDir = null })); }
+            catch (SocketPathTooLongException) { /* no fallback that fits: the primary is all there is */ }
+        }
+        return list.Distinct(StringComparer.Ordinal).ToList();
+    }
+
+    /// <summary>
+    /// The first of <see cref="ClientCandidates"/> that exists, else the first: a client's socket path
+    /// for this process's settings.
+    /// </summary>
+    public static string ForClient(string socketName) => ForClient(socketName, CurrentInputs(PathSettings.Current));
+
+    /// <summary><see cref="ForClient(string)"/> for given inputs.</summary>
+    public static string ForClient(string socketName, SocketInputs inputs)
+    {
+        var candidates = ClientCandidates(socketName, inputs);
+        return candidates.FirstOrDefault(File.Exists) ?? candidates[0];
+    }
 
     /// <summary>
     /// Every directory a socket can be in, in the order <see cref="Build"/> tries them: the natural
