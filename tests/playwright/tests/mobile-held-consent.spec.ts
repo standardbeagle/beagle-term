@@ -148,7 +148,10 @@ test('the phone is asked once per terminal to type while the desktop has it open
     let asked = 0;
 
     // ---- the first entry: the desktop window holds it, so the phone asks ------------------------------------
-    await view.getByTestId('terminal-answer').first().tap();
+    // Bounded before the tap: a tap on an answer that never renders waits for the whole test timeout (no actionTimeout).
+    const answer = view.getByTestId('terminal-answer').first();
+    await expect(answer, 'the phone offered no quick answer for the menu on screen').toBeVisible({ timeout: 15_000 });
+    await answer.tap();
     await expect(status()).toHaveAttribute('data-kind', 'refused', { timeout: 15_000 });
     await expect(typeAnyway()).toBeVisible();
     asked++;
