@@ -33,7 +33,7 @@ function Select-E2eSpecs([string[]]$All, [string]$Patterns) {
 # runner sets them up only when one does.
 function Test-E2eUsesFixtures([string]$SpecPath) {
     (Get-Content $SpecPath -Raw -ErrorAction SilentlyContinue) -match
-        'checkSshFixture|checkDockerFixture|checkNoDotnetFixture|beagle-test-ssh|workspace://|docker://|ssh://'
+        'checkSshFixture|checkDockerFixture|checkNoDotnetFixture|checkWorkspaceServer|setupSshWorkspaceSession|setupDockerSession|gotoWorkspaceApp|gotoDockerApp|startSshTarpit|beagle-test-ssh|workspace://|docker://|ssh://'
 }
 
 # The failed tests in a playwright JSON report: file, title, duration and first line of the error.
