@@ -343,7 +343,12 @@ function New-BatchPlan([string[]]$Specs, [int]$Size, [int]$Lanes) {
 # through the alias as-is paid a `dotnet restore` plus a `dotnet watch` build every time — 25-46s
 # of each restart, most of the "~20-30s" above. Once a built backend has come up healthy, the
 # rest start that same build (-NoBuild), and health is polled every second, not every five.
-$script:backendBuilt = $false
+#
+# BEAGLE_E2E_PREBUILT=1 says the caller has just built this tree (`tman build-e2e`, the E2E runner on
+# the Windows boxes), so even the first start is -NoBuild: a second build of the same tree found
+# nothing to do and still cost a restore and an MSBuild pass. A start that finds no build on disk
+# fails rather than builds, and the run stops on it, as for any backend that will not come up.
+$script:backendBuilt = $env:BEAGLE_E2E_PREBUILT -eq '1'
 function Restart-Backend {
     param([string]$Why)
     $runArgs = @('run', '--name', 'backend', '--replace', '--alias', 'backend-e2e')
