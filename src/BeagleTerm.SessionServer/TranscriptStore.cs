@@ -33,7 +33,7 @@ internal sealed record TranscriptHeader
     public string? ResumeKind { get; init; }
     /// <summary>A resume record BeagleTerm built rather than the program reported. Null otherwise.</summary>
     public bool? Synthesized { get; init; }
-    /// <summary>A Copilot resume record's model. Null otherwise.</summary>
+    /// <summary>A resume record's model (written only by the removed Copilot SDK surface). Null otherwise.</summary>
     public string? Model { get; init; }
     public DateTime Created { get; init; } = DateTime.UtcNow;
 }

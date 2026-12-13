@@ -6,7 +6,6 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <RuntimeIdentifiers>win-x64;linux-x64;osx-x64;osx-arm64</RuntimeIdentifiers>
-    <CopilotSkipCliDownload>true</CopilotSkipCliDownload>
     <!-- Embeds the icon in the exe: Explorer, the taskbar, Alt+Tab and the Start Menu
          shortcut all read it from there. Rebuild with `node tools/icon/build-icons.mjs`
          after editing assets/icon/*.svg — the .ico is generated, not hand-edited. -->
@@ -43,7 +42,6 @@
     <PackageReference Include="Porta.Pty" Version="2.2.4" />
     <PackageReference Include="Tmds.Ssh" Version="0.19.*" />
     <PackageReference Include="Docker.DotNet" Version="3.*" />
-    <PackageReference Include="GitHub.Copilot.SDK" Version="0.1.*" />
   </ItemGroup>
 
   <!-- Photino.Native 4.0.22 leaks a UTF-16 copy of every message the window posts to the page; the

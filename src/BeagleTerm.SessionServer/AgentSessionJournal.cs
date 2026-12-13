@@ -40,8 +40,7 @@ internal static class AgentTranscriptLimits
 /// <param name="RecoveredFromDaemonInstanceId">The daemon that wrote it, when it said.</param>
 /// <param name="TranscriptKept">The journal's verdict on an ended chat: true when the agent is gone
 /// and its conversation is kept on disk (recovered, or exited with a persisting store). Such a chat
-/// reopens read-only; an exit never forgets it — only the user's Close (<c>acp.close</c>,
-/// <c>copilot.kill</c>) does. The GUI restores on this rather than deciding per surface.</param>
+/// reopens read-only; an exit never forgets it — only the user's Close (<c>acp.close</c>) does. The GUI restores on this rather than deciding per surface.</param>
 internal readonly record struct AgentSessionSummary(
     string SessionId,
     string? Command,
@@ -59,7 +58,7 @@ internal readonly record struct AgentSessionSummary(
 
 /// <summary>
 /// Detach/attach bookkeeping and transcript buffering for agent chat sessions — ACP, Claude
-/// (<c>ai.*</c>) and Copilot alike.
+/// (<c>ai.*</c>) alike.
 ///
 /// <para>
 /// It exists because those three surfaces had the opposite of the tmux contract
@@ -80,10 +79,9 @@ internal readonly record struct AgentSessionSummary(
 /// <para>
 /// <b>How far each surface is actually wired.</b> All three get the survival half: a disconnect
 /// detaches rather than kills, and that is covered by <c>AgentSessionJournalTests</c> and, for
-/// ACP, end to end by <c>AcpReconnectSurvivalTests</c>. ACP and Copilot get the RESTORE half —
+/// ACP, end to end by <c>AcpReconnectSurvivalTests</c>. ACP gets the RESTORE half —
 /// the GUI records the desktop linkage on created and sends <c>acp:list</c> / <c>acp:attach</c>
-/// and <c>copilot:list</c> / <c>copilot:attach</c> on desktop restore, one verification per
-/// surface because each has its own journal. <c>ai.*</c> has no production caller, so nothing
+/// on desktop restore. <c>ai.*</c> has no production caller, so nothing
 /// restores it — and nothing calls any <c>*.detach</c> from outside this project: a client
 /// disconnect is what detaches. Do not read "the journal handles all three" as "all three
 /// reconnect".
@@ -103,7 +101,7 @@ internal sealed class AgentSessionJournal
     // Protected by _entries, together with replacement and ownership transitions.
     private readonly Dictionary<string, AgentSessionEntry?> _reservedCreates = new();
 
-    /// <param name="kind">Surface name for logs, e.g. <c>acp</c>, <c>ai</c>, <c>copilot</c>.</param>
+    /// <param name="kind">Surface name for logs, e.g. <c>acp</c>, <c>ai</c>.</param>
     /// <param name="store">
     /// Where transcripts are mirrored so they outlive this daemon; null keeps them memory-only.
     /// The kind doubles as the store's namespace.
@@ -128,14 +126,12 @@ internal sealed class AgentSessionJournal
     /// </summary>
     private ResumeCommand? ResumeRecordFor(AgentSessionEntry entry, string? agentSessionId) =>
         string.IsNullOrEmpty(agentSessionId) || !ResumeKinds.IsAgent(_kind) || !ResumePolicy.Allowed ? null
-            : _kind == ResumeKinds.Copilot
-                ? ResumeCommand.Agent(_kind, agentSessionId, entry.Cwd, model: entry.Command)
-                : ResumeCommand.Agent(_kind, agentSessionId, entry.Cwd, command: entry.Command);
+            : ResumeCommand.Agent(_kind, agentSessionId, entry.Cwd, command: entry.Command);
 
-    // ACP and Copilot reserve a memory-only entry until the handshake succeeds. A failed
+    // ACP reserves a memory-only entry until the handshake succeeds. A failed
     // create/resume must not reset the recovered transcript on disk or discard its original entry.
     // allowExited: an entry whose agent EXITED on this daemon (not only a recovered one) may be
-    // replaced too — Copilot's contract, where reusing an exited chat's id is a restart. The
+    // replaced too — reusing an exited chat's id is a restart. The
     // replaced entry is restored by RollbackCreate if the create fails, so a missing or
     // unauthenticated CLI no longer costs the user the conversation it was meant to continue.
     internal AgentSessionEntry? ReserveCreate(string sessionId, string ownerClientId,
@@ -872,7 +868,7 @@ internal sealed class AgentSessionEntry
             if (store is not null)
             {
                 // Continue, never Reset: a create under a recovered or exited chat's id (a restart,
-                // Copilot's reuse of an exited id) is the same conversation carried on, and a
+                // a reuse of an exited id) is the same conversation carried on, and a
                 // reset replaced the recorded transcript with this entry's few new lines.
                 store.Continue(kind, SessionId, new TranscriptHeader
                 {
@@ -1075,7 +1071,7 @@ internal sealed class AgentSessionEntry
 
 /// <summary>
 /// The attach half of the tmux contract for agent chats, shared by every agent RPC surface so
-/// <c>acp.attach</c>, <c>ai.attach</c> and <c>copilot.attach</c> cannot drift in ordering or in
+/// <c>acp.attach</c> and <c>ai.attach</c> cannot drift in ordering or in
 /// how they treat a client that dies mid-replay.
 /// </summary>
 internal static class AgentSessionAttach
@@ -1083,7 +1079,7 @@ internal static class AgentSessionAttach
     /// <summary>
     /// <c>*.detach</c> for every surface: gives up ownership without closing the agent. Goes through
     /// <see cref="AgentSessionJournal.Detach"/>, which also releases a create still reserved under
-    /// the id. Copilot's and AI's copies detached the entry alone, outside the journal's lock.
+    /// the id. The per-surface copies detached the entry alone, outside the journal's lock.
     /// </summary>
     public static Task DetachAsync(AgentSessionJournal journal, ServerClient client,
         BeagleTerm.Terminal.JsonRpcRequest request, CancellationToken ct)
@@ -1130,7 +1126,7 @@ internal static class AgentSessionAttach
     /// <summary>
     /// Hands <paramref name="client"/> the notifications it missed, oldest first, then closes the
     /// replay window so live events resume. The client-id form, for <c>ai.attach</c> (no production
-    /// caller, left as it was); <c>acp.attach</c> / <c>copilot.attach</c> replay through
+    /// caller, left as it was); <c>acp.attach</c> replays through
     /// <see cref="AgentSurface.AttachAsync"/>, which keeps the window open for its closing statement.
     /// </summary>
     public static async Task ReplayAsync(

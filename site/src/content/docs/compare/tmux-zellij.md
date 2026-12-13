@@ -43,9 +43,9 @@ BeagleTerm's limits sit in the same table as its strengths. For local Windows se
 BeagleTerm follows the tmux model: a session server owns every local, `/wsl`, and `/workspace` terminal, agent chat, desktop layout, and command history, and the window attaches and detaches. Raw `/ssh` and `/docker` tabs are outside it.
 
 - **Close the window or close a tab (`Ctrl+W`):** the process keeps running. Reopen BeagleTerm, or pick the tab from the sidebar's **Closed here** list, and the session server repaints the current screen instead of replaying the whole output history.
-- **Upgrade the session server on Linux:** the old server hands live terminals to the new one, so programs in them keep running. Agent chats (`/claude`, `/pilot`, `/acp`) and PowerShell consoles restart, and their transcripts stay.
+- **Upgrade the session server on Linux:** the old server hands live terminals to the new one, so programs in them keep running. Agent chats (`/claude`, `/acp`) and PowerShell consoles restart, and their transcripts stay.
 - **Restart the session server:** its running processes end. History, transcripts, and layout stay on disk. On Windows, an app update restarts the local session server.
-- **Reopen an agent chat after a restart:** the transcript opens read-only. Choose **Resume** where the provider supports it (Claude Code, GitHub Copilot, or an ACP agent that advertises `loadSession`), or **Start over** for a new conversation.
+- **Reopen an agent chat after a restart:** the transcript opens read-only. Choose **Resume** where the provider supports it (Claude Code, or an ACP agent that advertises `loadSession`), or **Start over** for a new conversation.
 - **Transcripts:** never deleted by age or size. When the live file reaches 8 MB, older lines move to `.archive`.
 - **Zellij, for comparison:** sessions persist across compatible Zellij upgrades; after a quit or crash, session resurrection re-runs commands rather than keeping the live process (`2026-12-12`).
 

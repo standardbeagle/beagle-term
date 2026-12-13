@@ -1,31 +1,30 @@
 ---
 title: Run your first coding agent
-description: Start Claude Code, GitHub Copilot or an ACP agent as a chat the session server owns, answer its permission prompt, and close the window without losing the chat.
+description: Start Claude Code or an ACP agent (GitHub Copilot CLI, Antigravity, opencode, Codex, Cursor) as a chat the session server owns, answer its permission prompt, and close the window without losing the chat.
 head:
   - tag: title
     content: Run your first coding agent in a persistent BeagleTerm chat
 ---
 
-Run your first coding agent in BeagleTerm with `/claude`, `/pilot`, or `/acp`. The chat runs in the session server, not the window, so you can close BeagleTerm while the agent works. Reopen it to see the agent's output replayed and answer anything it asked.
+Run your first coding agent in BeagleTerm with `/claude` or `/acp`. The chat runs in the session server, not the window, so you can close BeagleTerm while the agent works. Reopen it to see the agent's output replayed and answer anything it asked.
 
 ## Before you start
 
 BeagleTerm hosts coding agents you bring; it includes no AI model and no account of its own.
 
-1. Install the agent CLI (`claude`, `copilot`, or an ACP agent such as `opencode`, `gemini`, or `goose`) and sign in on the machine that will run the session. For a WSL or SSH workspace, that is the Linux x64 host where your code lives, not the desktop client.
+1. Install the agent CLI (`claude`, or an ACP agent such as `copilot`, `agy`, `opencode`, `codex-acp`, or Cursor's `agent`) and sign in on the machine that will run the session. For a WSL or SSH workspace, that is the Linux x64 host where your code lives, not the desktop client.
 2. Make sure the CLI binary is reachable from the session server's `PATH`. On Linux and WSL hosts, the session server asks your interactive shell once for its `PATH`, so entries added in `~/.bashrc` count. On Windows it reads the current User and Machine `PATH`. Check from a BeagleTerm tab with `claude --version` (or your agent's binary).
 
-If your Copilot binary lives outside the session server's `PATH`, set `BEAGLE_COPILOT_PATH`. To choose the default agent for bare `/acp`, set `BEAGLE_ACP_COMMAND`.
+To choose the default agent for bare `/acp`, set `BEAGLE_ACP_COMMAND`.
 
-## Start a chat with `/claude`, `/pilot`, or `/acp`
+## Start a chat with `/claude` or `/acp`
 
 Type a slash command in a local tab, a `/wsl` tab, or an SSH workspace opened with `/workspace user@host`. Raw `/ssh` and `/docker` connections have no session server, so they cannot hold a chat.
 
 | Command | What it opens |
 | --- | --- |
 | `/claude [prompt]` | Claude Code CLI driven over its streaming JSON protocol. |
-| `/pilot [prompt]` | GitHub Copilot chat through the Copilot SDK. (There is no `/copilot` command.) |
-| `/acp [agent]` | Any Agent Client Protocol agent, such as `opencode`, `gemini` (`--experimental-acp`), or `goose`. Bare `/acp` uses `BEAGLE_ACP_COMMAND`, else `opencode`. |
+| `/acp [agent]` | An Agent Client Protocol agent. Built in: `/acp copilot` (GitHub Copilot CLI), `/acp agy` (Antigravity), `/acp opencode`, `/acp codex` (through `codex-acp`), `/acp cursor` (Cursor CLI); any other ACP command runs as written. Bare `/acp` uses `BEAGLE_ACP_COMMAND`, else `opencode`. |
 
 For example, open a repository tab and run:
 
@@ -54,7 +53,7 @@ beaglectl hooks install claude
 
 ## Find and answer a permission prompt
 
-When the agent asks to run a tool or edit a file, a permission prompt appears in the chat. In a `/claude` chat it is a **Permission Request** card with **Approve** and **Deny**. In `/pilot` the buttons are **Allow**, **Deny**, and **Deny and stop**. An ACP agent shows the options it sent.
+When the agent asks to run a tool or edit a file, a permission prompt appears in the chat. In a `/claude` chat it is a **Permission Request** card with **Approve** and **Deny**. An ACP agent shows the options it sent.
 
 <!-- SCREENSHOT: agent-chat-permission-prompt.png | Agent chat panel showing a Permission Request card with Tool, Path, Deny, and Approve buttons, 1280x800, active Claude Code session -->
 
@@ -66,7 +65,7 @@ If you switch to another desktop or park the process in the dock (`Ctrl+Shift+D`
 
 <!-- SCREENSHOT: dock-card-needs-input.png | Right-hand dock showing a docked agent card with its activity ring in needs-input state and a live miniature of its output, 1280x800 -->
 
-To answer agent questions and Inbox cards away from your desk, [pair a phone over Tailscale](../features/phone-access/). A permission prompt inside a `/claude`, `/pilot`, or `/acp` chat is the exception: you answer it in the chat panel on the desktop, not from the phone.
+To answer agent questions and Inbox cards away from your desk, [pair a phone over Tailscale](../features/phone-access/). A permission prompt inside a `/claude` or `/acp` chat is the exception: you answer it in the chat panel on the desktop, not from the phone.
 
 ## Close the window and reattach to the agent
 
@@ -79,7 +78,7 @@ The chat reattaches with its buffered output replayed and the agent still runnin
 
 - **Closing the chat** with its close button stops the agent process.
 - **A session-server restart** stops running processes. The chat reopens read-only with its saved transcript.
-- **Resume or Start over:** after a restart the button reads **Resume** when the conversation can continue (Claude Code, GitHub Copilot, and ACP agents that advertise `loadSession`) and **Start over** otherwise. If the provider refuses to resume, BeagleTerm starts a fresh session instead.
+- **Resume or Start over:** after a restart the button reads **Resume** when the conversation can continue (Claude Code and ACP agents that advertise `loadSession`) and **Start over** otherwise. If the provider refuses to resume, BeagleTerm starts a fresh session instead.
 
 See [how persistence and resume work](../features/persistence/).
 

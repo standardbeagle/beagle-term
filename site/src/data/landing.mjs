@@ -58,7 +58,7 @@ export const landing = {
       },
       {
         title: 'Coding agents you bring',
-        body: 'Start Claude Code with `/claude`, GitHub Copilot with `/pilot`, or an ACP agent such as Gemini CLI or opencode with `/acp`. Codex and other agent CLIs run at a shell prompt, and their state is tracked. BeagleTerm has no model of its own; bring your CLI and account.',
+        body: 'Start Claude Code with `/claude`, or an ACP agent with `/acp`: GitHub Copilot CLI, Antigravity, opencode, Codex or Cursor. Other agent CLIs run at a shell prompt, and their state is tracked. BeagleTerm has no model of its own; bring your CLI and account.',
         href: '/guide/features/coding-agents/',
       },
       {

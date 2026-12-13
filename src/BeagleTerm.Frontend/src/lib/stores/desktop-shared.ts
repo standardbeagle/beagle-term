@@ -453,7 +453,7 @@ export interface DesktopContext {
   // (Svelte context) and this store has no access to it. Restore publishes; the manager takes.
   // `take` clears the entries, so a chat is reopened once even though the manager's effect
   // reruns whenever the desktop list changes. A LIST, because the surfaces are independent: a
-  // desktop holding both an ACP chat and a Copilot chat gets both back, one restore per kind.
+  // desktop holding both an ACP chat and a Claude chat gets both back, one restore per kind.
   setPendingAgentRestore(desktopId: string, restore: PendingAgentRestore): void;
   takePendingAgentRestores(desktopId: string): PendingAgentRestore[];
 

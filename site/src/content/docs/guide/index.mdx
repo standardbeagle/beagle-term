@@ -14,7 +14,7 @@ BeagleTerm is a desktop terminal whose shells, builds, and coding-agent chats li
 
 - **Persistence.** A session server owns every terminal, agent chat, desktop layout, and command history. Closing a tab detaches it, and closing the window leaves every process running for as long as the session server and its host stay up. See [Persistence](features/persistence/).
 - **Remoting.** `/wsl` and `/workspace user@host` open sessions served by a session server on the WSL distro or SSH host, which must be Linux x64. BeagleTerm uploads the server on first connect and redeploys it when the app changes. See [Remoting](features/remoting/).
-- **Coding agents you bring.** BeagleTerm has no AI model of its own. It runs Claude Code, GitHub Copilot, and ACP agents as server-owned chats, watches agent CLIs started in plain terminals, and collects questions and approvals in the Inbox. See [Your first agent](first-agent/) and [Coding agents](features/coding-agents/).
+- **Coding agents you bring.** BeagleTerm has no AI model of its own. It runs Claude Code and ACP agents (GitHub Copilot CLI, Antigravity, opencode, Codex, Cursor) as server-owned chats, watches agent CLIs started in plain terminals, and collects questions and approvals in the Inbox. See [Your first agent](first-agent/) and [Coding agents](features/coding-agents/).
 
 ## Browse the user guide
 

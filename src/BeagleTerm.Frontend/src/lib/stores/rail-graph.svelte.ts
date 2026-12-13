@@ -209,14 +209,14 @@ class KeyedCells<V> implements CellTarget<V> {
   }
 }
 
-/** A chat's structural name: its prompt, else the agent command or model, else the provider. */
+/** A chat's structural name: its prompt, else the agent command, else the provider. */
 export function chatTitle(slot: ChatSlotLike): string {
   const init = slot.session.init ?? {};
   const prompt = typeof init.initialPrompt === 'string' ? init.initialPrompt.trim() : '';
   if (prompt) return prompt;
-  const named = slot.kind === 'acp' ? init.command : slot.kind === 'copilot' ? init.model : undefined;
+  const named = slot.kind === 'acp' ? init.command : undefined;
   if (typeof named === 'string' && named) return named;
-  return slot.kind === 'claude' ? 'Claude' : slot.kind === 'acp' ? 'ACP agent' : 'Copilot';
+  return slot.kind === 'claude' ? 'Claude' : slot.kind === 'acp' ? 'ACP agent' : 'Copilot (legacy)';
 }
 
 function chatFacts(slot: ChatSlotLike): ChatFacts {

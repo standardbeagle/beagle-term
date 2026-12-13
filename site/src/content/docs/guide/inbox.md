@@ -79,7 +79,7 @@ When a phone has received a Web Push notification for a waiting item, the web ho
 Two prompts cannot be answered from an Inbox card or from another device:
 
 - **SSH credentials:** answer in the connecting window.
-- **Agent chat permissions:** answer in the `/claude`, `/pilot`, or `/acp` chat panel. The `needs-input` state still clears everywhere once answered.
+- **Agent chat permissions:** answer in the `/claude` or `/acp` chat panel. The `needs-input` state still clears everywhere once answered.
 
 ## When attention clears
 

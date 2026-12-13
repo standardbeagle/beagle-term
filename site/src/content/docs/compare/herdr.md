@@ -58,7 +58,7 @@ BeagleTerm's live upgrade shipped for Linux WSL and SSH hosts in v1.2.0-beta.1. 
 Live processes end in both tools when the machine reboots or the server stops.
 
 - **herdr-core 0.1.23** restarts a program in its folder if the program reports how to resume itself (OSC 7577; `pi` does). On Linux and macOS, processes you detach with `nohup` or `setsid` survive closing their pane. On Windows, closing a terminal ends everything it started.
-- **BeagleTerm** keeps console history, layouts, and transcripts on disk and never deletes them by age or size. Agent chats (`/claude`, `/pilot`, `/acp`) reopen read-only, with **Resume** where the provider supports it.
+- **BeagleTerm** keeps console history, layouts, and transcripts on disk and never deletes them by age or size. Agent chats (`/claude`, `/acp`) reopen read-only, with **Resume** where the provider supports it.
 
 ## Coding agents and automation
 
@@ -96,6 +96,6 @@ Checked on 2026-12-12:
 - [BeagleTerm vs Rex](../rex/): comparing BeagleTerm with Superlogical's `libghostty` terminal.
 - [BeagleTerm vs tmux and Zellij](../tmux-zellij/): host-installed multiplexers and BeagleTerm's built-in tmux shim.
 - [What BeagleTerm keeps](../../guide/features/persistence/): what survives closing the window, upgrading, or restarting the session server.
-- [Coding agents in BeagleTerm](../../guide/features/coding-agents/): `/claude`, `/pilot`, `/acp`, hooks, and `beaglectl mcp`.
+- [Coding agents in BeagleTerm](../../guide/features/coding-agents/): `/claude`, `/acp`, hooks, and `beaglectl mcp`.
 - [BeagleTerm's current limits](../../guide/reference/limitations/): the full list.
 - [Install BeagleTerm](../../guide/install/): Windows installer, portable zip, and Linux archive.

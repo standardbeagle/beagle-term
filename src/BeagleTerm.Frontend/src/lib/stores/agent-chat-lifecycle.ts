@@ -1,5 +1,5 @@
 /**
- * The start-and-end lifecycle of one agent chat — `/acp`, `/copilot`, `/claude` — as ONE state
+ * The start-and-end lifecycle of one agent chat — `/acp`, `/claude` — as ONE state
  * machine with a per-protocol adapter.
  *
  * Each chat used to hand-roll the same machine, and the copies drifted: which correlation id a

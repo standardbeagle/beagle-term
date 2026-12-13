@@ -60,7 +60,7 @@ When a Rex server restarts, for an update or a reboot, its sessions, tabs, and p
 
 **BeagleTerm** hands your terminals to the new session server with their processes still running, on Linux WSL and SSH hosts. Agent chats and PowerShell consoles restart. On Windows, an app update still restarts the local session server and ends local processes. herdr shipped a live upgrade first; see [BeagleTerm vs herdr](../herdr/).
 
-After any BeagleTerm restart, history, layouts, and transcripts stay on disk, and `/claude`, `/pilot`, and `/acp` chats reopen read-only, with **Resume** where the provider supports it. See [what BeagleTerm keeps across closes, upgrades, and restarts](../../guide/features/persistence/).
+After any BeagleTerm restart, history, layouts, and transcripts stay on disk, and `/claude` and `/acp` chats reopen read-only, with **Resume** where the provider supports it. See [what BeagleTerm keeps across closes, upgrades, and restarts](../../guide/features/persistence/).
 
 ## Remote hosts, WSL, and phone access
 

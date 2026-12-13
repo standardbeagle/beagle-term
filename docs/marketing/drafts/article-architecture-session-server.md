@@ -32,7 +32,7 @@ Nested full-screen programs come back as well. One demo runs an agent's full-scr
 
 ## 2. A disconnect releases a session; it never closes it
 
-The second problem was agent chats. BeagleTerm runs Claude Code, GitHub Copilot and ACP agents (opencode, gemini, goose) as chats owned by the server. Each chat surface used to keep a map from session id to the client that opened it, and removing a client from the map also closed the agent. So a page reload killed a running agent, while the PTY sessions beside it survived by design.
+The second problem was agent chats. BeagleTerm runs Claude Code and ACP agents (GitHub Copilot CLI, Antigravity, opencode) as chats owned by the server. Each chat surface used to keep a map from session id to the client that opened it, and removing a client from the map also closed the agent. So a page reload killed a running agent, while the PTY sessions beside it survived by design.
 
 The fix was to split two things that had been one field: who owns a session, and how long it lives. A client disconnect now detaches the session. Notifications go into a byte-capped buffer while nobody is attached. A `list` / `attach` pair brings the session back with its transcript replayed. Only sessions whose agent has exited age out, and even then the transcript is kept on disk, on the host that ran the agent.
 

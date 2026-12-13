@@ -78,7 +78,7 @@ _sender.ReplyAs("filetree:listResult", ids, fields);  // 遺名之出口
 
 ## 流：創而後續
 
-會話之創（PTY、Claude、Copilot、ACP）非一問一答。乃一問而後長流。
+會話之創（PTY、Claude、ACP）非一問一答。乃一問而後長流。
 先以 correlationId 繫其 `*:created`。得 sessionId 後。方以 sessionId 濾其流。
 用 `matchesCorrelation(payload, id)`。勿自比。
 

@@ -87,7 +87,7 @@ Try the close-and-reopen test again in this tab: the session server on the remot
 
 ## Next steps
 
-- Start Claude Code, GitHub Copilot, or an ACP agent in a persistent session: [Your first agent](../first-agent/).
+- Start Claude Code or an ACP agent (such as GitHub Copilot CLI) in a persistent session: [Your first agent](../first-agent/).
 - Park long-running terminals in the right-hand dock and watch their state: [Background tasks and the dock](../features/background-and-dock/).
 - Forward listening dev-server ports from an SSH workspace: [Port forwarding](../features/port-forwarding/).
 - Drop files and folders onto a remote host: [File transfer](../features/file-transfer/).

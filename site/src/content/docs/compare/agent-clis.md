@@ -12,7 +12,7 @@ BeagleTerm keeps Claude Code, Codex CLI, and Gemini CLI running after you close 
 - You run one agent at a time in a terminal you already like (or inside tmux) and do not need a desktop Inbox or phone approvals.
 - You use Claude Code desktop with Anthropic's Remote Control on a paid plan and want first-party git worktrees per session or phone hand-off without Tailscale (`2026-12-12`).
 - You work on macOS (BeagleTerm on macOS is an untested preview with no archive in the current beta) or run agents on ARM Linux or macOS remote hosts.
-- You want Codex in a chat window rather than a terminal. In BeagleTerm, Codex CLI runs only in a terminal tile (Gemini CLI can also use the chat window through `/acp`).
+- You want Codex in a chat window rather than a terminal. In BeagleTerm, Codex's chat window is `/acp codex`, through the `codex-acp` adapter; the `codex` CLI itself runs in a terminal tile.
 :::
 
 **Last verified** (re-checked quarterly):
@@ -27,18 +27,21 @@ BeagleTerm keeps Claude Code, Codex CLI, and Gemini CLI running after you close 
 | Agent | At a shell prompt | In a BeagleTerm chat window |
 | --- | --- | --- |
 | Claude Code | `claude` | `/claude` |
-| Codex CLI | `codex` | Terminal only |
-| Gemini CLI | `gemini` | `/acp gemini` |
-| GitHub Copilot | `copilot` | `/pilot` |
+| Codex CLI | `codex` | `/acp codex` (through `codex-acp`) |
+| Gemini CLI | `gemini` | Terminal only (end-of-life; Antigravity's `/acp agy` replaces it) |
+| GitHub Copilot CLI | `copilot` | `/acp copilot` |
+| Antigravity | `agy` | `/acp agy` |
+| opencode | `opencode` | `/acp opencode` |
+| Cursor CLI | `agent` | `/acp cursor` |
 
 ### Setup and limits by agent
 
 | CLI | Upstream facts | Setup in BeagleTerm | BeagleTerm limits |
 | --- | --- | --- | --- |
 | Claude Code (`2.1.319`) | Needs an account (`2026-11-06`). Remote Control: paid plans, one remote session per instance (`2026-12-12`). | `/claude [prompt]`, or `claude` in a tile (the plugin loads automatically). Hooks: `beaglectl hooks install claude`. | `/claude` needs `claude` on the `PATH`, not an alias or function. A session server restart, Windows update, or Linux live upgrade stops the chat; **Resume** continues it. |
-| Codex CLI (`rust-v0.167.0`) | Apache-2.0 (`2026-11-06`). | `codex` in a tile (prompts detected). MCP and skills: `beaglectl agents setup --agent codex`. Hooks: `beaglectl hooks install codex`. | Terminal tile only, no chat window. |
-| Gemini CLI (`0.67.0`) | Check Google's current access requirements and pricing before installing. <!-- VERIFY: Gemini CLI free-tier and Antigravity CLI claim against the upstream README --> | `gemini` in a tile, or `/acp gemini`. MCP and skills: `beaglectl agents setup --agent gemini`. Hooks: `beaglectl hooks install gemini`. | `/acp gemini` depends on Gemini's `--experimental-acp` flag. |
-| GitHub Copilot and ACP agents (`opencode`, `goose`, others) | You install the CLI and provide any account it needs. | `/pilot [prompt]` (Copilot SDK) or `/acp [agent]` (bare `/acp` uses `BEAGLE_ACP_COMMAND`, else `opencode`). MCP and skills: `beaglectl agents setup --agent opencode` (or `copilot`, or `all`). | **Resume** only where the provider supports it (Copilot, ACP agents advertising `loadSession`). A CLI detected at a prompt may not work with `/acp`. |
+| Codex CLI (`rust-v0.167.0`) | Apache-2.0 (`2026-11-06`). | `codex` in a tile (prompts detected). MCP and skills: `beaglectl agents setup --agent codex`. Hooks: `beaglectl hooks install codex`. | The chat window needs the `codex-acp` adapter (`npm install -g @agentclientprotocol/codex-acp`). |
+| Gemini CLI (`0.67.0`) | Check Google's current access requirements and pricing before installing. <!-- VERIFY: Gemini CLI free-tier and Antigravity CLI claim against the upstream README --> | `gemini` in a tile. MCP and skills: `beaglectl agents setup --agent gemini`. Hooks: `beaglectl hooks install gemini`. | No longer offered as a built-in `/acp` agent; your own `/acp gemini` still launches it with `--experimental-acp`. |
+| ACP agents (`copilot`, `agy`, `opencode`, `cursor`, others) | You install the CLI and provide any account it needs. | `/acp [agent]` (bare `/acp` uses `BEAGLE_ACP_COMMAND`, else `opencode`). MCP and skills: `beaglectl agents setup --agent opencode` (or `copilot`, or `all`). | **Resume** only where the provider supports it (ACP agents advertising `loadSession`). A CLI detected at a prompt may not work with `/acp`. |
 
 ## What BeagleTerm adds around the CLIs
 
@@ -61,7 +64,7 @@ BeagleTerm keeps Claude Code, Codex CLI, and Gemini CLI running after you close 
 ## Related pages
 
 - [How BeagleTerm compares](../): overview of all comparisons.
-- [Coding agents in BeagleTerm](../../guide/features/coding-agents/): `/claude`, `/pilot`, `/acp`, hooks, and plugin setup.
+- [Coding agents in BeagleTerm](../../guide/features/coding-agents/): `/claude`, `/acp`, hooks, and plugin setup.
 - [Agents in BeagleTerm](../../guide/features/agents-in-beagleterm/): option cards, interviews, notices, surfaces, and mailboxes.
 - [Background tasks and the dock](../../guide/features/background-and-dock/): activity states, `beaglectl op`, and `beaglectl term`.
 - [Phone access](../../guide/features/phone-access/): setting up `beagle-web` over Tailscale.

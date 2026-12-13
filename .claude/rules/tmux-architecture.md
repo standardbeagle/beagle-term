@@ -22,7 +22,7 @@ BeagleTerm 效 tmux。諸會話之態皆居會話伺。不居 GUI。
 
 - `CleanupClient` — 唯 detach。`DetachIf(clientId)` 校 id。防競。
 - 離時之通知 — 入有界之 transcript。候重附而重播。
-- `*.list` / `*.attach` / `*.detach` — acp、ai、copilot 三面皆備。
+- `*.list` / `*.attach` / `*.detach` — acp、ai 二面皆備。
 - `attach` 先發 `acp.created`（繫新 correlationId）。後重播。前端未繫則棄訊。序為要。
 - 唯 **已歿** 之 agent 隨時而掃（`PruneExited`）。已離而尚存者。永不掃。掃之即此患。
 
@@ -34,16 +34,20 @@ agent、PTY、runspace — 皆當釋。watcher、db 連、file watch — 當滅�
 跑於會話伺者。越 GUI 而存。跑於 GUI 內者。與 GUI 俱歿。
 
 故 `ConnectionKey != "local"` 之類分支。非僅犯 `session-bridge-first` 之律。實奪本地會話之壽。
-`/acp` 於 WSL 存而於本地歿。同一命令。異其果。今 `AcpMessageHandler.ResolveChannel` 與
-`AiChatMessageHandler.ResolveRemoteContext` 皆不驗 local。有 bridge context 即經橋。
+`/acp` 於 WSL 存而於本地歿。同一命令。異其果。今 `AcpMessageHandler.ResolveChannel` 不驗 local。
+有 bridge context 即經橋。
 `LocalAcpChannel`（GUI 內）唯為無橋之退路。降級之道。非對等之選。
 
 ## 遷狀
 
 - 成：PTY 會話居伺。附離之。
-- 成：agent 談（`/acp`、Copilot）越斷線而存。經 `AgentSessionJournal` 附離之。
-- 成：本地 `/acp` 與 Copilot 經 LocalSessionBridge。與遠同壽。
-- 成：桌 → agent 會話之繫（`desktop_attachments.kind`）。重載可復。acp、copilot、claude 三面皆復。
+- 成：agent 談唯二面。`/acp`（經 `AgentSessionJournal` 附離之）與 `/claude`（pipes 程。其環即錄）。
+  皆越斷線而存。`/acp <agent>` 擇其代理：`copilot`、`agy`、`opencode`（默）、`codex`、`cursor`、或任一 ACP 之命。
+- 成：本地 `/acp` 經 LocalSessionBridge。與遠同壽。
+- 成：桌 → agent 會話之繫（`desktop_attachments.kind`）。重載可復。acp、claude 二面皆復。
+- 舊：`kind: 'copilot'` 之繫乃 Copilot SDK（已刪）之遺。不 list 不 attach。唯以 `copilot:transcript`
+  （伺 `copilot.transcript`，唯讀）取其錄。得之 → 唯讀而復。示「Start an ACP chat」。開新 `/acp copilot`。
+  不得 → 報於 `interruptions`。勿默棄。閉之唯忘其繫。錄永不刪。
 - 成：桌 → widget panel 之繫（同表。kind 為 `widget`）。存者乃繫。非其內容。
   panel 之內容乃庫之一瞥。庫必已動。故重載時重取。非復其舊。
 - 成：editor／viewer overlay 之繫（同表。kind 為 `editor`／`viewer`）。editor 之未存草稿

@@ -143,7 +143,7 @@ public class TerminalNameMemoryTests : IDisposable
         var record = new ResumeCommand(["claude", "--dangerously-skip-permissions", "--resume", Session], "/w");
         Assert.Equal("claude:" + Session, TerminalNameMemory.KeyOf(record, ["claude", "-c"]));
         Assert.Null(TerminalNameMemory.KeyOf(null, ["claude", "-c"]));
-        Assert.Equal("copilot:abc", TerminalNameMemory.KeyOf(ResumeCommand.Agent(ResumeKinds.Copilot, "abc", null), null));
+        Assert.Equal("acp:abc", TerminalNameMemory.KeyOf(ResumeCommand.Agent(ResumeKinds.Acp, "abc", null), null));
     }
 
     [Fact]

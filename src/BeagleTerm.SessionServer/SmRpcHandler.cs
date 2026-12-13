@@ -1766,7 +1766,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
     /// <c>transcriptsFor</c>: of the pipes process ids a client recorded, those whose transcript this
     /// daemon still holds. A pipes chat (/claude) that EXITED keeps its transcript — only the user's
     /// Close (<c>process.transcript {forget}</c>) or kill deletes it — so restore reopens it read-only
-    /// instead of forgetting it, the same verdict the ACP and Copilot journals give
+    /// instead of forgetting it, the same verdict the ACP journal gives
     /// (<c>transcriptKept</c>). Null when not asked; bounded at <see cref="MaxTranscriptsFor"/> ids.
     /// </summary>
     private List<string>? KeptPipesTranscripts(JsonRpcRequest request)

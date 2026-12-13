@@ -1,7 +1,7 @@
 <script lang="ts">
   /**
    * An agent chat's running numbers — time working / open, time blocked on you, turns, tokens,
-   * context fill, cost or premium requests, quota and when it resets, tool calls, model. One
+   * context fill, cost, quota and when it resets, tool calls, model. One
    * component for the chat's header row and the dock card (`compact`), reading the session's
    * shared AgentStats, so the two can never show different numbers.
    */

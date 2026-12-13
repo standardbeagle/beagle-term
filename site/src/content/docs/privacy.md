@@ -66,7 +66,7 @@ See [Phone access](../guide/features/phone-access/).
 These features make network connections when you use them:
 
 - **SSH sessions:** `/workspace` and `/ssh` connect directly to the remote hosts you name using your SSH config and keys. See [Remoting](../guide/features/remoting/).
-- **Coding-agent CLIs:** `/claude`, `/pilot`, `/acp`, and bare agent CLIs you run at a prompt talk directly to their own vendors' APIs using the CLI and account you configured. Those requests follow each provider's privacy policy. See [Coding agents](../guide/features/coding-agents/).
+- **Coding-agent CLIs:** `/claude`, `/acp`, and bare agent CLIs you run at a prompt talk directly to their own vendors' APIs using the CLI and account you configured. Those requests follow each provider's privacy policy. See [Coding agents](../guide/features/coding-agents/).
 - **PowerShell modules:** If you install modules from the PowerShell Gallery, PowerShell contacts the gallery directly.
 
 ## The hosted PowerShell SDK

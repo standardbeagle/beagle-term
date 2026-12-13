@@ -45,7 +45,7 @@ Additional connection limits:
 
 - **Grid row actions:** object-grid row actions stay bound to the session that produced the grid and refuse to run if that session is gone. See [Live output](../../features/live-output/).
 - **Unrendered widget kinds:** several planned widget kinds (`sqlResult`, `noSqlResult`, `graphqlResult`, `apiEndpoint`, `dockerContainer`, `logStream`, `markdown`, and `metrics`) have no built-in renderer yet.
-- **No built-in model:** BeagleTerm hosts coding-agent CLIs you install and authenticate yourself. Dedicated chat panels cover `/claude`, `/pilot`, and `/acp`. Codex CLI and Gemini CLI run as terminal programs with prompt detection (Gemini can also run through `/acp`). See [Coding agents](../../features/coding-agents/).
+- **No built-in model:** BeagleTerm hosts coding-agent CLIs you install and authenticate yourself. Dedicated chat panels cover `/claude` and `/acp`. Codex has a chat panel through `/acp codex` (the `codex-acp` adapter); Codex CLI and Gemini CLI also run as terminal programs with prompt detection. See [Coding agents](../../features/coding-agents/).
 - **Agent detection on macOS:** on a macOS client's local sessions, bare agent detection falls back to self-reports (hooks or OSC 7501) rather than reading the host process list.
 - **Dock cards:** terminal dock cards do not show the `stalled` state.
 - **Bash layer coverage:** cross-platform bash runs through PsBash, whose coverage depends on the build. It does not support `[[ ]]`, `shopt`, or functions in rc files. It reads `~/.psbashrc` instead of `.bashrc`, and its `uname` reports a Windows-like value on every host. Run `/x bash` when you need the host's real shell. See [Cross-platform bash](../../features/bash/).

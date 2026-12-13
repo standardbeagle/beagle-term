@@ -20,7 +20,7 @@ import { tryRequest } from '$lib/stores/rpc';
 import { notificationStore } from '$lib/stores/notifications.svelte';
 import { processStore } from '$lib/stores/process.svelte';
 
-export type AgentCloseMethod = 'acp:close' | 'copilot:close';
+export type AgentCloseMethod = 'acp:close';
 
 type Attempt = Promise<{ ok: true } | { ok: false; message: string }>;
 

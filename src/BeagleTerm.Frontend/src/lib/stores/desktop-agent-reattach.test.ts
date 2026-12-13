@@ -68,6 +68,29 @@ function sent(type: string) {
 
 import { desktopStore } from './desktop.svelte';
 import { interruptions } from './interruptions.svelte';
+import { restoreStatus } from './restore-status.svelte';
+
+/**
+ * Answers the `copilot:transcript` request restore sent for `sessionId` (a legacy Copilot SDK chat):
+ * a transcript reply (`found`), or an error.
+ */
+function answerTranscript(sessionId: string, answer: { found: boolean } | { error: string }) {
+  const req = sent('copilot:transcript').find((p) => p.sessionId === sessionId);
+  expect(req, `a copilot:transcript request for ${sessionId}`).toBeDefined();
+  if ('error' in answer) {
+    emit('copilot:transcript:error', { correlationId: req.correlationId, error: answer.error });
+    return;
+  }
+  emit('copilot:transcript:result', {
+    sessionManagerId: req.sessionManagerId,
+    correlationId: req.correlationId,
+    result: {
+      sessionId,
+      found: answer.found,
+      messages: answer.found ? [{ role: 'assistant', content: 'Use Get-ChildItem -Recurse.' }] : []
+    }
+  });
+}
 
 /** Restores one local desktop that had agent-chat attachments recorded against it. */
 function restoreDesktopWithAgents(
@@ -261,33 +284,80 @@ describe('agent chat reattach on restore', () => {
     await settle();
 
     expect(sent('acp:list')).toHaveLength(0);
-    expect(sent('copilot:list')).toHaveLength(0);
+    expect(sent('copilot:transcript')).toHaveLength(0);
   });
 
-  it('verifies a recorded Copilot chat through the Copilot surface, not the ACP one', async () => {
+  it('asks for a legacy Copilot chat\'s transcript — there is no Copilot surface to list or attach', async () => {
     restoreDesktopWithAgents([{ sessionId: 'c-1', kind: 'copilot', command: 'gpt-4.1' }]);
     await settle();
 
-    expect(sent('copilot:list').map((p) => p.sessionManagerId)).toContain('sm-local');
+    expect(sent('copilot:transcript')).toEqual([
+      expect.objectContaining({ sessionManagerId: 'sm-local', sessionId: 'c-1', correlationId: expect.any(String) })
+    ]);
+    expect(sent('copilot:list')).toHaveLength(0);
+    expect(sent('copilot:attach')).toHaveLength(0);
     expect(sent('acp:list')).toHaveLength(0);
   });
 
-  it('queues a surviving Copilot chat with its kind, so restore reopens the right overlay', async () => {
+  it('reopens a legacy Copilot chat whose transcript was found, read-only (recovered)', async () => {
     restoreDesktopWithAgents([{ sessionId: 'c-1', kind: 'copilot', command: 'gpt-4.1' }]);
     await settle();
 
-    emit('copilot:sessions', {
-      sessionManagerId: 'sm-local',
-      sessions: [{ sessionId: 'c-1', exited: false }]
-    });
+    answerTranscript('c-1', { found: true });
+    await settle();
 
     expect(desktopStore.takePendingAgentRestores('d1')).toEqual([{
       sessionId: 'c-1',
       kind: 'copilot',
       command: 'gpt-4.1',
       sessionManagerId: 'sm-local',
-      ownerProcessId: 'proc-ps'
+      ownerProcessId: 'proc-ps',
+      recovered: true
     }]);
+    expect(sent('desktop:forgetAttachment')).toHaveLength(0);
+    expect(interruptions.interruptions).toHaveLength(0);
+  });
+
+  it('reports a legacy Copilot chat with no transcript as lost — never dropped silently', async () => {
+    restoreDesktopWithAgents([{ sessionId: 'c-gone', kind: 'copilot' }]);
+    await settle();
+
+    answerTranscript('c-gone', { found: false });
+    await settle();
+
+    expect(desktopStore.takePendingAgentRestores('d1')).toHaveLength(0);
+    expect(interruptions.reasonFor('c-gone')).toBe('daemon-restarted');
+    expect(interruptions.interruptions[0]).toMatchObject({
+      sessionIds: ['c-gone'], reason: 'daemon-restarted', what: '/copilot agent chat'
+    });
+    // The record is kept until the user dismisses the loss, which retires it.
+    expect(sent('desktop:forgetAttachment')).toHaveLength(0);
+    interruptions.interruptions[0].retire?.('c-gone');
+    expect(sent('desktop:forgetAttachment')).toContainEqual({ id: 'c-gone' });
+  });
+
+  it('keeps a legacy Copilot record whose transcript could not be read, and offers a retry', async () => {
+    restoreStatus.reset();
+    restoreDesktopWithAgents([{ sessionId: 'c-1', kind: 'copilot' }]);
+    await settle();
+
+    answerTranscript('c-1', { error: 'host unreachable' });
+    await settle();
+
+    expect(desktopStore.takePendingAgentRestores('d1')).toHaveLength(0);
+    expect(sent('desktop:forgetAttachment')).toHaveLength(0);
+    expect(interruptions.interruptions).toHaveLength(0);
+    const failure = restoreStatus.verifyFailures.find((f) => f.what === '/copilot agent chats');
+    expect(failure).toMatchObject({ desktopId: 'd1', sessionManagerId: 'sm-local' });
+
+    // Retry asks again, for the same record, and a found answer reopens it.
+    mockSend.mockClear();
+    restoreStatus.retryVerify(failure!.id);
+    expect(sent('copilot:transcript').map((p) => p.sessionId)).toEqual(['c-1']);
+    answerTranscript('c-1', { found: true });
+    await settle();
+    expect(desktopStore.takePendingAgentRestores('d1')).toMatchObject([{ sessionId: 'c-1', kind: 'copilot', recovered: true }]);
+    expect(restoreStatus.verifyFailures.some((f) => f.what === '/copilot agent chats')).toBe(false);
   });
 
   it('restores an ACP chat and a Copilot chat side by side — the surfaces are independent', async () => {
@@ -298,7 +368,8 @@ describe('agent chat reattach on restore', () => {
     await settle();
 
     emit('acp:sessions', { sessionManagerId: 'sm-local', sessions: [{ sessionId: 'a-1' }] });
-    emit('copilot:sessions', { sessionManagerId: 'sm-local', sessions: [{ sessionId: 'c-1' }] });
+    answerTranscript('c-1', { found: true });
+    await settle();
 
     const restores = desktopStore.takePendingAgentRestores('d1');
     expect(restores.map((r) => r.kind).sort()).toEqual(['acp', 'copilot']);
@@ -310,7 +381,7 @@ describe('agent chat reattach on restore', () => {
 
     expect(sent('sm:list-processes').map((p) => p.sessionManagerId)).toContain('sm-local');
     expect(sent('acp:list')).toHaveLength(0);
-    expect(sent('copilot:list')).toHaveLength(0);
+    expect(sent('copilot:transcript')).toHaveLength(0);
   });
 
   it('queues a surviving Claude chat with its kind and process id', async () => {
@@ -489,19 +560,14 @@ describe('agent chat reattach on restore', () => {
       expect(sent('desktop:forgetAttachment')).toContainEqual({ id: 'a-old' });
     });
 
-    it('applies the same split to Copilot and Claude chats', async () => {
+    it('applies the same split to Claude chats', async () => {
       mockGetSessionManager.mockReturnValue({ id: 'sm-local', daemonInstanceId: 'daemon-B' });
       restoreDesktopWithAgents([
-        { sessionId: 'c-lost', kind: 'copilot', command: 'gpt-4.1', daemonInstanceId: 'daemon-A' },
         { sessionId: 'p-lost', kind: 'claude', command: 'claude', daemonInstanceId: 'daemon-A' },
         { sessionId: 'p-exited', kind: 'claude', daemonInstanceId: 'daemon-B' }
       ]);
       await settle();
 
-      emit('copilot:sessions', {
-        sessionManagerId: 'sm-local', daemonInstanceId: 'daemon-B', sessions: [],
-        verdicts: { 'c-lost': { verdict: 'daemon-restarted', daemonInstanceId: 'daemon-B' } }
-      });
       emit('sm:processes', {
         sessionManagerId: 'sm-local', daemonInstanceId: 'daemon-B', processes: [],
         verdicts: {
@@ -511,7 +577,6 @@ describe('agent chat reattach on restore', () => {
       });
 
       expect(sent('desktop:forgetAttachment')).toEqual([{ id: 'p-exited' }]);
-      expect(interruptions.reasonFor('c-lost')).toBe('daemon-restarted');
       expect(interruptions.reasonFor('p-exited')).toBeUndefined();
       // A /claude casualty is not reported as lost: the daemon keeps a pipes process's stream
       // on disk, so the chat is reopened read-only over it (process:transcript) instead. The
@@ -522,14 +587,13 @@ describe('agent chat reattach on restore', () => {
       ]);
     });
 
-    it('reopens all three chats read-only when the daemon says an EXIT kept the transcript', async () => {
+    it('reopens ACP and Claude chats read-only when the daemon says an EXIT kept the transcript', async () => {
       // Same daemon, no restart: the agents exited. The daemon's verdict decides — the journals'
       // `transcriptKept`, the process list's `keptTranscripts` — and only one with nothing kept is
       // forgotten. No chat decides on its own exit any more.
       mockGetSessionManager.mockReturnValue({ id: 'sm-local', daemonInstanceId: 'daemon-B' });
       restoreDesktopWithAgents([
         { sessionId: 'a-done', kind: 'acp', command: 'opencode', daemonInstanceId: 'daemon-B' },
-        { sessionId: 'c-done', kind: 'copilot', command: 'gpt-4.1', daemonInstanceId: 'daemon-B' },
         { sessionId: 'p-done', kind: 'claude', command: 'claude', daemonInstanceId: 'daemon-B' },
         { sessionId: 'p-nothing', kind: 'claude', daemonInstanceId: 'daemon-B' }
       ]);
@@ -539,11 +603,6 @@ describe('agent chat reattach on restore', () => {
         sessionManagerId: 'sm-local', daemonInstanceId: 'daemon-B',
         sessions: [{ sessionId: 'a-done', exited: true, transcriptKept: true }],
         verdicts: { 'a-done': { verdict: 'exited' } }
-      });
-      emit('copilot:sessions', {
-        sessionManagerId: 'sm-local', daemonInstanceId: 'daemon-B',
-        sessions: [{ sessionId: 'c-done', exited: true, transcriptKept: true }],
-        verdicts: { 'c-done': { verdict: 'exited' } }
       });
       emit('sm:processes', {
         sessionManagerId: 'sm-local', daemonInstanceId: 'daemon-B', processes: [],
@@ -555,19 +614,17 @@ describe('agent chat reattach on restore', () => {
       expect(interruptions.interruptions).toHaveLength(0);
       expect(desktopStore.takePendingAgentRestores('d1')).toEqual(expect.arrayContaining([
         { sessionId: 'a-done', kind: 'acp', command: 'opencode', sessionManagerId: 'sm-local', ownerProcessId: 'proc-ps', recovered: true },
-        { sessionId: 'c-done', kind: 'copilot', command: 'gpt-4.1', sessionManagerId: 'sm-local', ownerProcessId: 'proc-ps', recovered: true },
         { sessionId: 'p-done', kind: 'claude', command: 'claude', sessionManagerId: 'sm-local', ownerProcessId: 'proc-ps', recovered: true }
       ]));
     });
 
-    it('reopens an ACP or Copilot chat the host recovered from a previous daemon, read-only', async () => {
+    it('reopens an ACP chat the host recovered from a previous daemon, read-only', async () => {
       // The list marks a session `recovered`: exited (its agent died with the old daemon) but
       // attachable, because the journal read its transcript back from the store. That is a
       // restore, not a loss — no banner, no forget, a pending restore flagged recovered.
       mockGetSessionManager.mockReturnValue({ id: 'sm-local', daemonInstanceId: 'daemon-B' });
       restoreDesktopWithAgents([
-        { sessionId: 'a-rec', kind: 'acp', command: 'opencode', daemonInstanceId: 'daemon-A' },
-        { sessionId: 'c-rec', kind: 'copilot', command: 'gpt-4.1', daemonInstanceId: 'daemon-A' }
+        { sessionId: 'a-rec', kind: 'acp', command: 'opencode', daemonInstanceId: 'daemon-A' }
       ]);
       await settle();
 
@@ -575,20 +632,15 @@ describe('agent chat reattach on restore', () => {
         sessionManagerId: 'sm-local', daemonInstanceId: 'daemon-B',
         sessions: [{ sessionId: 'a-rec', exited: true, recovered: true }]
       });
-      emit('copilot:sessions', {
-        sessionManagerId: 'sm-local', daemonInstanceId: 'daemon-B',
-        sessions: [{ sessionId: 'c-rec', exited: true, recovered: true }]
-      });
 
       expect(sent('desktop:forgetAttachment')).toHaveLength(0);
       expect(interruptions.interruptions).toHaveLength(0);
       expect(desktopStore.takePendingAgentRestores('d1')).toEqual([
-        { sessionId: 'a-rec', kind: 'acp', command: 'opencode', sessionManagerId: 'sm-local', ownerProcessId: 'proc-ps', recovered: true },
-        { sessionId: 'c-rec', kind: 'copilot', command: 'gpt-4.1', sessionManagerId: 'sm-local', ownerProcessId: 'proc-ps', recovered: true }
+        { sessionId: 'a-rec', kind: 'acp', command: 'opencode', sessionManagerId: 'sm-local', ownerProcessId: 'proc-ps', recovered: true }
       ]);
     });
 
-    it.each(['acp', 'copilot'])('keeps a verified recovered %s chat across two reloads on daemon B', async (kind) => {
+    it.each(['acp'])('keeps a verified recovered %s chat across two reloads on daemon B', async (kind) => {
       mockGetSessionManager.mockReturnValue({ id: 'sm-local', daemonInstanceId: 'daemon-B' });
       for (const recordedDaemon of ['daemon-A', 'daemon-B']) {
         restoreDesktopWithAgents([
@@ -611,7 +663,7 @@ describe('agent chat reattach on restore', () => {
       }
     });
 
-    it.each(['acp', 'copilot'])('keeps verified recovered %s records with no recorded daemon identity', async (kind) => {
+    it.each(['acp'])('keeps verified recovered %s records with no recorded daemon identity', async (kind) => {
       restoreDesktopWithAgents([{ sessionId: 'recovered-chat', kind }]);
       await settle();
       emit(`${kind}:sessions`, {
@@ -737,7 +789,7 @@ describe('agent chat reattach on restore', () => {
     });
   });
 
-  it('forgets a dead Copilot chat without touching the live ACP one beside it', async () => {
+  it('a lost legacy Copilot chat does not touch the live ACP one beside it', async () => {
     restoreDesktopWithAgents([
       { sessionId: 'a-1', kind: 'acp' },
       { sessionId: 'c-dead', kind: 'copilot', daemonInstanceId: 'daemon-A' }
@@ -745,12 +797,11 @@ describe('agent chat reattach on restore', () => {
     await settle();
 
     emit('acp:sessions', { sessionManagerId: 'sm-local', sessions: [{ sessionId: 'a-1' }] });
-    emit('copilot:sessions', {
-      sessionManagerId: 'sm-local', daemonInstanceId: 'daemon-A', sessions: [],
-      verdicts: { 'c-dead': { verdict: 'exited' } }
-    });
+    answerTranscript('c-dead', { found: false });
+    await settle();
 
-    expect(sent('desktop:forgetAttachment')).toContainEqual({ id: 'c-dead' });
+    expect(interruptions.reasonFor('c-dead')).toBe('daemon-restarted');
+    expect(interruptions.reasonFor('a-1')).toBeUndefined();
     const restores = desktopStore.takePendingAgentRestores('d1');
     expect(restores.map((r) => r.kind)).toEqual(['acp']);
   });

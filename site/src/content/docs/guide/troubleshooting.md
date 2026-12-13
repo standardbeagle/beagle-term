@@ -72,15 +72,15 @@ Starting an agent chat or command fails with one of these messages:
 
 - `'<name>' was not found on the host's PATH. Install it there, or add its directory to PATH in the shell profile the session server reads (e.g. ~/.bashrc), then try again. A shell alias or function is not a program a terminal can start.`
 - `Could not start Claude: ...`
-- `Failed to start Copilot client. Ensure the GitHub Copilot CLI is installed and authenticated. Error: ...`
+- `GitHub Copilot CLI ('copilot') was not found on the host that runs this session. Install it with ...` (a built-in `/acp` agent names itself and says how to install it)
 - `Failed to start ACP agent: ...`
 - `agent-not-found: <agent> is not installed on this host` (a queued backlog session)
 
 Fix:
 
-1. **Install on the session's host.** In `/wsl` or `/workspace` tabs, `/claude`, `/pilot`, and `/acp` run on that remote host, not on your desktop.
+1. **Install on the session's host.** In `/wsl` or `/workspace` tabs, `/claude` and `/acp` run on that remote host, not on your desktop.
 2. **Add the binary's directory to `PATH`, not an alias.** The session server starts non-interactively and supplements its `PATH` from your shell's `PATH` (Unix) or User/Machine `PATH` (Windows), but aliases and shell functions cannot be spawned. Verify with `command -v claude` (Linux/WSL) or `where.exe claude` (Windows), then add the directory to `PATH` in `~/.bashrc`, or to your user `PATH` in Windows environment variables.
-3. **Name the ACP agent.** Pass `/acp opencode`, `/acp gemini`, or `/acp goose`, or set `BEAGLE_ACP_COMMAND`. See [Coding agents](../features/coding-agents/).
+3. **Name the ACP agent.** Pass `/acp copilot`, `/acp agy`, `/acp opencode`, `/acp codex`, or `/acp cursor`, or set `BEAGLE_ACP_COMMAND`. See [Coding agents](../features/coding-agents/).
 
 ## Diagnose a host with `/doctor`
 

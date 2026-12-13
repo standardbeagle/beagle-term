@@ -49,7 +49,7 @@ internal sealed class NetRpcHandler : RpcHandlerBase
         catch (Exception ex)
         {
             // Opaque public message only — raw detail (host paths, ss/IO internals) stays in
-            // ServerLog, mirroring the File/Process/Copilot handler boundaries.
+            // ServerLog, mirroring the File/Process/ACP handler boundaries.
             if (!request.IsNotification)
                 await RpcErrorScrub.WriteInternalErrorAsync(client, request.Id, "net.listeners", ex,
                     cancellationToken);

@@ -52,6 +52,7 @@ import type {
 import type { OpenSessionRequest } from './process-session';
 import { fallbackForegroundProcessId, endingOf, processPresence, endExecution, type EndReason } from './desktop-shared';
 import { rememberAgentLaunch } from './agent-attachment';
+import { requestCopilotTranscript } from './legacy-copilot';
 import { verdictFor, verifyRecords, type RestoreVerdicts } from './restore-verdict';
 import { readonlyTerminals } from './readonly-terminals.svelte';
 import { isReadonlyRow, READONLY_LOST_DETAIL, readonlyLostText } from '$lib/utils/readonly-terminal';
@@ -174,7 +175,7 @@ export const RESTORE_MAX_ATTEMPTS = 3;
 /** Backoff before each retry, indexed by the attempt just failed. */
 export const RESTORE_RETRY_DELAYS_MS = [500, 1500];
 
-/** Silence budget for one liveness list (`sm:list-processes`, `acp:list`, `copilot:list`). */
+/** Silence budget for one liveness list (`sm:list-processes`, `acp:list`) or legacy transcript read. */
 export const VERIFY_TIMEOUT_MS = 15_000;
 
 /** The live bindings a detached desktop's processes had when their tab went away. */
@@ -1486,15 +1487,15 @@ export function createDesktopRestore(deps: RestoreDeps) {
   ) {
     if (!recorded || recorded.length === 0) return;
 
-    // One verification per surface, because each surface has its own journal on the host and its
-    // own list/attach pair — acp:list answers nothing about a Copilot session. Both follow the
-    // same contract (list, verify, queue the newest), so the mechanism is shared and only the
-    // message names differ. A Claude chat has no journal at all — it rides a pipes process in
-    // the process:* id-space — so it is verified against the session manager's process list.
+    // One verification per surface. ACP chats are verified against the host's ACP journal
+    // (acp:list / acp:attach). A Claude chat has no journal at all — it rides a pipes process in
+    // the process:* id-space — so it is verified against the session manager's process list. A
+    // `copilot` record is a LEGACY Copilot SDK chat: nothing runs behind it any more, so it is
+    // reopened read-only over the transcript its host kept, or reported as lost.
     queueKindRestores(desktopId, ownerProcessId, recorded.filter((r) => (r.kind ?? 'acp') === 'acp'),
-      sessionManagerId, 'acp');
-    queueKindRestores(desktopId, ownerProcessId, recorded.filter((r) => r.kind === 'copilot'),
-      sessionManagerId, 'copilot');
+      sessionManagerId);
+    queueLegacyCopilotRestores(desktopId, ownerProcessId, recorded.filter((r) => r.kind === 'copilot'),
+      sessionManagerId);
     queueClaudeRestores(desktopId, ownerProcessId, recorded.filter((r) => r.kind === 'claude'),
       sessionManagerId);
   }
@@ -1735,14 +1736,67 @@ export function createDesktopRestore(deps: RestoreDeps) {
     });
   }
 
+  /**
+   * Legacy Copilot SDK chats (`kind: 'copilot'` records). BeagleTerm no longer runs the SDK, so
+   * there is no journal to list and nothing to attach: each record's transcript is asked for
+   * (`copilot:transcript`). Found → a recovered, read-only chat over it. Not found → the loss is
+   * reported (never dropped silently), and Dismiss retires the record. A failed read is "could not
+   * verify": the records are kept and the failure offered for retry.
+   */
+  function queueLegacyCopilotRestores(
+    desktopId: string,
+    ownerProcessId: string,
+    records: RecordedAgentSession[],
+    sessionManagerId: string
+  ) {
+    if (records.length === 0) return;
+    const endWork = restoreSettled.begin();
+    void Promise.all(records.map((r) =>
+      requestCopilotTranscript(sessionManagerId, r.sessionId, VERIFY_TIMEOUT_MS).then((outcome) => ({ r, outcome }))
+    )).then((answers) => {
+      try {
+        const failed = answers.filter((a) => !a.outcome.ok);
+        const found = answers.filter((a) => a.outcome.ok && a.outcome.value.found).map((a) => a.r);
+        const lost = answers.filter((a) => a.outcome.ok && !a.outcome.value.found).map((a) => a.r.sessionId);
+        if (failed.length < answers.length) restoreStatus.clearVerifyFailures(sessionManagerId);
+        if (failed.length > 0) {
+          // Could not VERIFY is not gone: the records are kept and the failure offered for retry.
+          const first = failed[0].outcome;
+          restoreStatus.reportVerifyFailure({
+            desktopId,
+            sessionManagerId,
+            what: '/copilot agent chats',
+            message: first.ok ? '' : first.error.message,
+            retry: () => queueLegacyCopilotRestores(desktopId, ownerProcessId, failed.map((a) => a.r), sessionManagerId)
+          });
+        }
+        if (lost.length > 0) {
+          interruptions.report({
+            sessionManagerId,
+            sessionIds: lost,
+            reason: 'daemon-restarted',
+            what: '/copilot agent chat',
+            // Dismissing retires the layout record, or the same loss is reported every reload.
+            retire: (sessionId) => deps.forgetAgentSession(sessionId)
+          });
+        }
+        if (found.length > 0) publishAgentRestores(desktopId, ownerProcessId, 'copilot', sessionManagerId, [], found);
+        // Settled from replies: flush after the writes (flush-sync rule).
+        flushSync();
+      } finally {
+        endWork();
+      }
+    });
+  }
+
   function queueKindRestores(
     desktopId: string,
     ownerProcessId: string,
     records: RecordedAgentSession[],
-    sessionManagerId: string,
-    kind: 'acp' | 'copilot'
+    sessionManagerId: string
   ) {
     if (records.length === 0) return;
+    const kind = 'acp';
 
     listRequest<{
       sessions: Array<{ sessionId: string; exited?: boolean; recovered?: boolean; transcriptKept?: boolean }> | null;
@@ -1760,7 +1814,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
           sessionManagerId,
           what: `/${kind} agent chats`,
           message: outcome.message,
-          retry: () => queueKindRestores(desktopId, ownerProcessId, records, sessionManagerId, kind)
+          retry: () => queueKindRestores(desktopId, ownerProcessId, records, sessionManagerId)
         });
         flushSync();
         return;
@@ -1792,7 +1846,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
           recovered.push(r);
           return true;
         },
-        (again) => queueKindRestores(desktopId, ownerProcessId, again, sessionManagerId, kind));
+        (again) => queueKindRestores(desktopId, ownerProcessId, again, sessionManagerId));
       publishAgentRestores(desktopId, ownerProcessId, kind, sessionManagerId, live, recovered);
       flushSync();
     });

@@ -12,8 +12,8 @@ namespace BeagleTerm.SessionServer;
 ///
 /// <para>
 /// <b>Nothing in the app reaches this today.</b> The docstring here used to claim it manages
-/// "Claude, Copilot" sessions; it manages neither. <c>/pilot</c> goes through
-/// <see cref="CopilotRpcHandler"/> and the Copilot SDK. <c>/claude</c> goes through
+/// "Claude, Copilot" sessions; it manages neither. <c>/acp</c> goes through
+/// <see cref="AcpRpcHandler"/>. <c>/claude</c> goes through
 /// <c>process.spawn</c> and runs on a PTY, because the CLI needs a terminal — see
 /// <c>ClaudeChat.svelte</c>, which speaks <c>process:spawned</c> and <c>processStore.sendInput</c>
 /// and never sends an <c>ai:*</c> message. The whole <c>ai.*</c> surface has no production

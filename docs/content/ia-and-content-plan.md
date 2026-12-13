@@ -597,7 +597,7 @@ linux, beaglectl install.
 - T: `Set up Claude Code in BeagleTerm - your first agent`
 - M: `Start Claude Code, GitHub Copilot or an ACP agent as a chat the session server owns, answer its permission prompt, and reload without losing it. Try it now.`
 - H2: Before you start (the CLI and its account on the machine that runs the session; daemon `PATH`) ·
-  `/claude`, `/pilot`, `/acp` · Or run the CLI at a prompt (it is recognised) · Answer a permission
+  `/claude`, `/acp` · Or run the CLI at a prompt (it is recognised) · Answer a permission
   prompt from the dock or Inbox · Reload and watch it survive · Give the agent BeagleTerm's tools.
 - Media: chat window with a permission prompt; dock card at `needs-input`. Out:
   `/guide/features/coding-agents/`, `/guide/inbox/`, `/guide/agents/plugin/`,
@@ -748,7 +748,7 @@ Start agents permission row) or say "supported agent CLIs".
 
 **`/guide/reference/slash-commands/`** · NEW · P1 · daily user · KW: beagleterm slash commands. T
 `BeagleTerm slash commands - /wsl, /claude and more` · M `Look up every BeagleTerm slash command: open hosts, start agents, move and view files, browse databases, diagnose connections, report problems. One line each.` One anchor per command. Src: fact pack addendum list (/wsl /workspace /ssh
-/docker /doctor /claude /pilot /acp /ai /browser /view /edit /db /upload /download /sync /report
+/docker /doctor /claude /acp /ai /browser /view /edit /db /upload /download /sync /report
 /sessions /rename /kill /fg /bg /detach /attach /await /tile /help) from the frontend. NEEDS SOURCE:
 `/x` (used in the guide but not in that list) and one-line behaviour for `/ai`, `/await`, `/tile`.
 

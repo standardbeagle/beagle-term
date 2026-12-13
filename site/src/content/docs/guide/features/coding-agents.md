@@ -1,32 +1,43 @@
 ---
 title: Coding agents
-description: Run Claude Code, GitHub Copilot and ACP coding agents as chats the session server owns. They survive reloads, wait in your Inbox when they need you, and resume.
+description: Run Claude Code and ACP coding agents (GitHub Copilot CLI, Antigravity, opencode, Codex, Cursor) as chats the session server owns. They survive reloads, wait in your Inbox when they need you, and resume.
 head:
   - tag: title
-    content: Coding agents - Claude Code, Copilot, ACP | BeagleTerm
+    content: Coding agents - Claude Code and ACP agents | BeagleTerm
 ---
 
-Your coding agents keep running when you close the BeagleTerm window, until the session server itself restarts. Start Claude Code with `/claude`, GitHub Copilot with `/pilot`, or an Agent Client Protocol (ACP) agent with `/acp`. The chat runs in the session server, on your machine or on a WSL or SSH host beside your code. Agent CLIs you start at a shell prompt, such as Codex CLI or Gemini CLI, are tracked too. When BeagleTerm sees that an agent needs input, the agent shows in the [Inbox](../../inbox/).
+Your coding agents keep running when you close the BeagleTerm window, until the session server itself restarts. Start Claude Code with `/claude`, or an Agent Client Protocol (ACP) agent with `/acp`: GitHub Copilot CLI, Antigravity, opencode, Codex, Cursor, or any other. The chat runs in the session server, on your machine or on a WSL or SSH host beside your code. Agent CLIs you start at a shell prompt, such as Codex CLI or Gemini CLI, are tracked too. When BeagleTerm sees that an agent needs input, the agent shows in the [Inbox](../../inbox/).
 
 ## Start a chat
 
-Type any of these slash commands in the command bar. Text after `/claude` or `/pilot` becomes the first prompt.
+Type any of these slash commands in the command bar. Text after `/claude` becomes the first prompt.
 
 | Command | Agent | How BeagleTerm runs it |
 | --- | --- | --- |
 | `/claude [prompt]` | Claude Code | Runs the `claude` CLI over its streaming JSON protocol. |
-| `/pilot [prompt]` | GitHub Copilot | Connects through the GitHub Copilot SDK and `copilot` CLI. There is no `/copilot` command. |
-| `/acp [agent [args]]` | Any ACP agent | Starts an ACP CLI, for example `/acp gemini`. For `opencode`, `gemini`, and `goose` it adds the activation flag (`opencode acp`, `gemini --experimental-acp`, `goose acp`). Flags you type pass through unchanged. Bare `/acp` uses `BEAGLE_ACP_COMMAND`, else `opencode`. |
+| `/acp [agent [args]]` | Any ACP agent | Starts an ACP CLI. For the built-in agents below it adds the flags that put it into ACP mode. Flags you type pass through unchanged. Bare `/acp` uses `BEAGLE_ACP_COMMAND`, else `opencode`. |
+
+`/acp` knows five agents by name:
+
+| Agent | Runs |
+| --- | --- |
+| `/acp copilot` | GitHub Copilot CLI: `copilot --acp --stdio` |
+| `/acp agy` | Google Antigravity CLI: `agy acp` |
+| `/acp opencode` | opencode: `opencode acp` (the default) |
+| `/acp codex` | Codex, through the official adapter: `codex-acp` |
+| `/acp cursor` | Cursor CLI: `agent acp` |
+
+Anything else after `/acp` runs as written, so any ACP agent works: `/acp my-agent`, or `/acp my-agent --serve` with its own flags. Gemini CLI is end-of-life (Antigravity replaced it); use `/acp agy`. There is no `/pilot` or `/copilot` command; GitHub Copilot is `/acp copilot`.
 
 Where the CLI must be installed, and what to do when it is not found:
 
 - **Install it where the session runs.** In a `/wsl` tab or an SSH workspace opened with `/workspace user@host`, the chat runs the CLI on that Linux x64 host, not on your desktop machine. Raw `/ssh` connections have no session server and cannot hold a chat.
 - **`PATH`.** On Linux and WSL hosts, the session server asks your interactive shell for `PATH` once and applies it to everything it starts, so entries added in `~/.bashrc` count. On Windows it reads the current User and Machine `PATH`.
-- **Not found?** Run `claude --version` (or your agent's binary) in a BeagleTerm tab on the same host. For `/pilot`, you can name the binary with `BEAGLE_COPILOT_PATH`.
+- **Not found?** For a built-in `/acp` agent, the chat says how to install it and sign in (for Copilot CLI: `npm install -g @github/copilot`, or `winget install GitHub.Copilot` / `brew install --cask copilot-cli`, then run `copilot` and `/login`). Otherwise run `claude --version` (or your agent's binary) in a BeagleTerm tab on the same host.
 
-All three use the same chat panel, with permission prompts and the same [activity states](../../inbox/#the-five-states-and-their-order) as terminals.
+Both use the same chat panel, with permission prompts and the same [activity states](../../inbox/#the-five-states-and-their-order) as terminals.
 
-BeagleTerm also provides one-shot inline text commands (`/summarize`, `/explain`, `/fix`, `/translate`, `/rewrite`, `/extract`), each answered by a GitHub Copilot session in the terminal's output. Type `/` in the command bar to list every registered slash command.
+Type `/` in the command bar to list every registered slash command. A Copilot chat recorded by an older BeagleTerm (which ran the Copilot SDK behind `/pilot`) reopens read-only from its transcript, with a button to start an `/acp copilot` chat.
 
 <!-- SCREENSHOT: coding-agent-chat.png | Claude Code chat panel open beside a terminal with a permission prompt visible and the dock card showing needs-input, 1440x900 -->
 
@@ -67,7 +78,7 @@ For the full escape-sequence and hook specification, see [Telling BeagleTerm wha
 A session-server restart ends running agent processes. Their transcripts stay on disk on the host that ran them. When you reopen the desktop:
 
 - The chat opens read-only with its recorded conversation replayed.
-- Selecting **Resume** continues the provider's conversation in a new process where the provider supports it: Claude Code (via `--resume`), GitHub Copilot, and ACP agents that advertise `loadSession`.
+- Selecting **Resume** continues the provider's conversation in a new process where the provider supports it: Claude Code (via `--resume`) and ACP agents that advertise `loadSession`.
 - Where there is nothing to resume, the button reads **Start over** and starts a fresh conversation. A provider that refuses a resume also falls back to a fresh session.
 
 ## What BeagleTerm does not provide
