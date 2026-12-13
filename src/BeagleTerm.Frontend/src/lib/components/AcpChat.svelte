@@ -2,6 +2,8 @@
   import { flushSync, untrack } from 'svelte';
   import AcpSettingControls from './AcpSettingControls.svelte';
   import AcpActivity from './AcpActivity.svelte';
+  import AcpQuestionCard from './AcpQuestionCard.svelte';
+  import { readElicitation } from '$lib/utils/acp-elicitation';
   import { acpChatStateOf, type AcpConfigOption, type AcpPermissionOption } from '$lib/stores/acp-chat-state.svelte';
   import { continuedPrompt, shouldAutoResume } from '$lib/utils/auto-resume';
   import { send, onConnectionChange } from '$lib/stores/messages';
@@ -186,7 +188,12 @@
     kept.answeredPermission = null;
   }
 
-  function respondPermission(optionId: string | null) {
+  /** The user's answer to the agent's question (elicitation): rides the permission answer path. */
+  function answerQuestion(action: 'accept' | 'decline', content?: Record<string, unknown>) {
+    respondPermission(null, { action, ...(content ? { content } : {}) });
+  }
+
+  function respondPermission(optionId: string | null, answer?: { action: string; content?: Record<string, unknown> }) {
     if (!kept.pendingPermission) return;
     if (!session.sessionId) {
       // Nothing to deliver it to. Say so on the card instead of leaving a dead button.
@@ -195,9 +202,11 @@
     }
     const { failure: _previous, ...prompt } = kept.pendingPermission;
     kept.answeredPermission = prompt;
-    send('acp:permissionResponse', optionId
-      ? { sessionId: session.sessionId, requestId: prompt.requestId, optionId }
-      : { sessionId: session.sessionId, requestId: prompt.requestId, cancelled: true });
+    send('acp:permissionResponse', answer
+      ? { sessionId: session.sessionId, requestId: prompt.requestId, answer }
+      : optionId
+        ? { sessionId: session.sessionId, requestId: prompt.requestId, optionId }
+        : { sessionId: session.sessionId, requestId: prompt.requestId, cancelled: true });
     kept.pendingPermission = null;
     // The agent is unblocked as of now, so its silence clock starts here — not back when it
     // asked. Without this the wait the user just spent deciding would be reported as the
@@ -721,6 +730,8 @@
       if (payload.sessionId !== sess.sessionId) return;
       let req: {
         requestId?: string;
+        kind?: string;
+        elicitation?: unknown;
         options?: AcpPermissionOption[];
         toolCall?: { title?: string; kind?: string } | null;
       };
@@ -743,10 +754,14 @@
         });
         return;
       }
+      // The agent asking a question (elicitation) arrives on this same path: it blocks the turn
+      // the way a permission does, and is journaled, restated and released the same way.
+      const elicitation = readElicitation(req);
       const prompt = {
         requestId: req.requestId,
-        title: req.toolCall?.title ?? 'The agent requests permission',
+        title: req.toolCall?.title ?? (elicitation ? elicitation.message : 'The agent requests permission'),
         options: req.options ?? [],
+        ...(elicitation ? { elicitation } : {}),
       };
       // History: answered long ago, or released. The host says at the end of the replay whether
       // the last one is still open — see acp:attached.
@@ -765,7 +780,7 @@
         // flushSync: permission prompt + status mutated from a WS handler — paint now.
         flushSync(() => {
           kept.pendingPermission = prompt;
-          sess.updateStatus('Permission requested...', sess.lastResponse);
+          sess.updateStatus(elicitation ? 'The agent is asking...' : 'Permission requested...', sess.lastResponse);
           // Stop the silence clock: from here the agent is waiting on the human, and anything
           // it "fails" to produce is the prompt's fault, not the agent's.
           activity.noteAwaitingUser();
@@ -899,7 +914,19 @@
   {/snippet}
 
   {#snippet overlays()}
-    {#if kept.pendingPermission}
+    {#if kept.pendingPermission?.elicitation}
+      <div class="acp-permission">
+        {#key kept.pendingPermission.requestId}
+          <AcpQuestionCard
+            elicitation={kept.pendingPermission.elicitation}
+            failure={kept.pendingPermission.failure}
+            onAnswer={answerQuestion}
+            onCancel={() => respondPermission(null)}
+            onDismiss={dismissPermission}
+          />
+        {/key}
+      </div>
+    {:else if kept.pendingPermission}
       <div class="acp-permission">
         <div class="acp-permission-card">
           <div class="acp-permission-title">{kept.pendingPermission.title}</div>

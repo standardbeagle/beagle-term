@@ -18,6 +18,8 @@ const os = require('os');
 const path = require('path');
 
 let sessionCounter = 0;
+// What the client said it can do at initialize; `/question` asks only a client that can answer.
+let clientCaps = null;
 // cwd as the client declared it in session/new. Echoed back on prompt so a test can assert the
 // agent was started where the user actually is — an agent's cwd selects which project config it
 // loads, and a wrong one fails silently (the agent just answers about the wrong directory).
@@ -102,6 +104,7 @@ function handle(msg) {
       fs.closeSync(1);
       break;
     case 'initialize':
+      clientCaps = (params && params.clientCapabilities) || null;
       reply(id, {
         protocolVersion: 1,
         agentCapabilities: { loadSession: true },
@@ -198,6 +201,39 @@ function handle(msg) {
           update: { sessionUpdate: 'tool_call_update', toolCallId: 'tc-mock-1', status: 'completed' },
         });
         reply(id, { stopReason: 'end_turn' });
+        break;
+      }
+
+      // `/question` is a test probe: ask the user a question mid-turn (elicitation/create, form
+      // mode) the way codex-acp asks its plan-mode questions, and echo the answer. Asked only of a
+      // client that advertised elicitation.form at initialize, as the real agents do.
+      if (text.trim() === '/question') {
+        if (!(clientCaps && clientCaps.elicitation && clientCaps.elicitation.form)) {
+          notify('session/update', {
+            sessionId,
+            update: { sessionUpdate: 'agent_message_chunk', content: { text: 'QUESTION: not asked' } },
+          });
+          reply(id, { stopReason: 'end_turn' });
+          break;
+        }
+        request('elicitation/create', {
+          sessionId,
+          mode: 'form',
+          message: 'Mock needs your input to continue.',
+          requestedSchema: {
+            type: 'object',
+            properties: {
+              color: { type: 'string', title: 'Which color?', oneOf: [{ const: 'Red', title: 'Red' }, { const: 'Blue', title: 'Blue' }] },
+            },
+            required: ['color'],
+          },
+        }).then((answer) => {
+          notify('session/update', {
+            sessionId,
+            update: { sessionUpdate: 'agent_message_chunk', content: { text: 'QUESTION: ' + JSON.stringify(answer) } },
+          });
+          reply(id, { stopReason: 'end_turn' });
+        });
         break;
       }
 

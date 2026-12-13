@@ -175,8 +175,8 @@ internal sealed class RemoteAcpChannel : IAcpChannel, IDisposable
 
     public Task RespondPermissionAsync(
         string sessionId, string requestId, string? optionId, bool cancelled,
-        CancellationToken ct = default)
-        => _context.Agents.RespondAcpPermissionAsync(sessionId, requestId, optionId, cancelled, ct);
+        CancellationToken ct = default, AcpQuestionAnswer? answer = null)
+        => _context.Agents.RespondAcpPermissionAsync(sessionId, requestId, optionId, cancelled, ct, answer);
 
     public Task SetConfigOptionAsync(
         string sessionId, string optionId, string value, CancellationToken ct = default)

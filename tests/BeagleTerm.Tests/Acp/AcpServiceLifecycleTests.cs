@@ -302,6 +302,68 @@ public class AcpServiceLifecycleTests
         await turn.WaitAsync(Timeout);
     }
 
+    /// <summary>
+    /// An agent's question mid-turn (elicitation/create) reaches the client as a pending prompt
+    /// and the user's answer goes back as the protocol's accept with the form content.
+    /// </summary>
+    [SkippableFact]
+    public async Task AgentQuestion_IsAskedAndTheAnswerReachesTheAgent()
+    {
+        var command = ResolveMockCommand();
+        Skip.If(command is null, "Node or space-free mock-acp.js path unavailable");
+
+        await using var svc = new AcpService();
+        var asked = new TaskCompletionSource<string>();
+        var idle = new TaskCompletionSource();
+        var deltas = new List<string>();
+        svc.PermissionRequested += (_, json) => asked.TrySetResult(json);
+        svc.DeltaReceived += (_, content) => { lock (deltas) deltas.Add(content); };
+        svc.SessionIdle += (_, _) => idle.TrySetResult();
+
+        await svc.CreateSessionAsync(null, Cwd, command, "acp-q", sendInitialPrompt: false).WaitAsync(Timeout);
+        var turn = svc.SendMessageAsync("acp-q", "/question");
+
+        using var request = System.Text.Json.JsonDocument.Parse(await asked.Task.WaitAsync(Timeout));
+        Assert.Equal("elicitation", request.RootElement.GetProperty("kind").GetString());
+        var requestId = request.RootElement.GetProperty("requestId").GetString()!;
+        Assert.Equal(new[] { requestId }, svc.PendingPermissionRequestIds("acp-q"));
+
+        var content = System.Text.Json.JsonDocument.Parse("{\"color\":\"Blue\"}").RootElement;
+        Assert.True(svc.RespondPermission("acp-q", requestId, null, cancelled: false, new AcpQuestionAnswer("accept", content)));
+
+        await idle.Task.WaitAsync(Timeout);
+        await turn.WaitAsync(Timeout);
+        lock (deltas)
+            Assert.Contains(deltas, d => d.Contains("\"action\":\"accept\"") && d.Contains("\"color\":\"Blue\""));
+    }
+
+    /// <summary>Stop answers an open question "cancel", so the agent's turn can end.</summary>
+    [SkippableFact]
+    public async Task Abort_AnswersAnOpenQuestionCancel()
+    {
+        var command = ResolveMockCommand();
+        Skip.If(command is null, "Node or space-free mock-acp.js path unavailable");
+
+        await using var svc = new AcpService();
+        var asked = new TaskCompletionSource();
+        var idle = new TaskCompletionSource();
+        var deltas = new List<string>();
+        svc.PermissionRequested += (_, _) => asked.TrySetResult();
+        svc.DeltaReceived += (_, content) => { lock (deltas) deltas.Add(content); };
+        svc.SessionIdle += (_, _) => idle.TrySetResult();
+
+        await svc.CreateSessionAsync(null, Cwd, command, "acp-qc", sendInitialPrompt: false).WaitAsync(Timeout);
+        var turn = svc.SendMessageAsync("acp-qc", "/question");
+        await asked.Task.WaitAsync(Timeout);
+
+        svc.Abort("acp-qc");
+
+        await idle.Task.WaitAsync(Timeout);
+        await turn.WaitAsync(Timeout);
+        lock (deltas)
+            Assert.Contains(deltas, d => d.Contains("\"action\":\"cancel\""));
+    }
+
     [SkippableFact]
     public async Task InitialPrompt_IsDelivered_WhenRequested()
     {

@@ -559,6 +559,8 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
         }
         var optionId = JsonPayload.String(payload, "optionId");
         var cancelled = payload.TryGetProperty("cancelled", out var c) && c.ValueKind == JsonValueKind.True;
+        // The answer to an agent's question (elicitation) rides the same message.
+        var answer = AcpQuestionAnswer.From(payload.TryGetProperty("answer", out var a) ? a : (JsonElement?)null);
 
         if (ChannelFor(sessionId) is not { } channel)
         {
@@ -568,7 +570,7 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
             return;
         }
 
-        try { await channel.RespondPermissionAsync(sessionId, requestId, optionId, cancelled); }
+        try { await channel.RespondPermissionAsync(sessionId, requestId, optionId, cancelled, answer: answer); }
         catch (Exception ex)
         {
             DiagnosticLog.Log($"acp:permissionResponse failed for {sessionId}: {ex.Message}");

@@ -151,9 +151,13 @@ public interface IAcpChannel
 
     Task AbortAsync(string sessionId, CancellationToken ct = default);
 
+    /// <param name="answer">
+    /// The answer to an agent's question (<c>elicitation/create</c>), which rides the permission
+    /// answer path; null for a permission prompt.
+    /// </param>
     Task RespondPermissionAsync(
         string sessionId, string requestId, string? optionId, bool cancelled,
-        CancellationToken ct = default);
+        CancellationToken ct = default, AcpQuestionAnswer? answer = null);
 
     /// <summary>
     /// Changes one of the agent's negotiated config options (model, mode, effort ...).

@@ -316,6 +316,9 @@ public sealed class AcpService : IAsyncDisposable
                     // Boolean config options (codex-acp's fast mode): the agent may send them only
                     // to a client that says it renders them.
                     session = AcpSessionSettings.ClientCapability,
+                    // Questions mid-turn (codex-acp's plan-mode questions, agy's ask_question). An
+                    // agent asks only a client that says it can answer (AcpQuestions).
+                    elicitation = AcpQuestions.ClientCapability,
                 }
             }, handshake.Token).ConfigureAwait(false);
 
@@ -598,10 +601,15 @@ public sealed class AcpService : IAsyncDisposable
     /// already answered, released by an abort, or never issued — so a caller can say so rather
     /// than report success for a click that changed nothing.
     /// </summary>
-    public bool RespondPermission(string sessionId, string requestId, string? optionId, bool cancelled)
+    public bool RespondPermission(
+        string sessionId, string requestId, string? optionId, bool cancelled, AcpQuestionAnswer? answer = null)
     {
         if (!_sessions.TryGetValue(sessionId, out var s)) return false;
         if (!s.PendingPermissions.TryRemove(requestId, out var tcs)) return false;
+
+        // An agent's question (elicitation/create) waits on the same table; its reply has its own shape.
+        if (s.Questions.TryRemove(requestId, out _))
+            return tcs.TrySetResult(AcpQuestions.Reply(answer, cancelled));
 
         object outcome = cancelled || optionId is null
             ? new { outcome = "cancelled" }
@@ -655,7 +663,12 @@ public sealed class AcpService : IAsyncDisposable
     {
         foreach (var requestId in session.PendingPermissions.Keys.ToList())
         {
-            if (session.PendingPermissions.TryRemove(requestId, out var pending))
+            if (!session.PendingPermissions.TryRemove(requestId, out var pending)) continue;
+            // A question is answered "cancel", which the protocol has for exactly this: the user
+            // did not answer and the agent should go on without one.
+            if (session.Questions.TryRemove(requestId, out _))
+                pending.TrySetResult(AcpQuestions.Cancelled);
+            else
                 pending.TrySetException(new OperationCanceledException($"Permission request abandoned: {reason}."));
         }
     }
@@ -799,6 +812,9 @@ public sealed class AcpService : IAsyncDisposable
             case "session/request_permission":
                 return await HandlePermissionRequestAsync(session, prm).ConfigureAwait(false);
 
+            case "elicitation/create":
+                return await HandleQuestionAsync(session, prm).ConfigureAwait(false);
+
             case "fs/read_text_file":
                 return await ReadTextFileAsync(session, prm).ConfigureAwait(false);
 
@@ -878,6 +894,27 @@ public sealed class AcpService : IAsyncDisposable
         var payload = $"{{\"requestId\":{JsonSerializer.Serialize(requestId)},\"options\":{optionsJson},\"toolCall\":{toolCallJson}}}";
         PermissionRequested?.Invoke(session.Id, payload);
 
+        return tcs.Task;
+    }
+
+    /// <summary>
+    /// An agent's question in the middle of a turn. Held among the pending permissions so it is
+    /// journaled, restated on attach, released by Stop and owned like one (see <see cref="AcpQuestions"/>).
+    /// </summary>
+    private Task<object?> HandleQuestionAsync(AcpSession session, JsonElement? prm)
+    {
+        var requestId = Guid.NewGuid().ToString();
+        var (payload, immediate) = AcpQuestions.Prepare(requestId, prm);
+        if (payload is null)
+        {
+            _logger?.Invoke($"[ACP] declined a question the chat cannot show for {session.Id}");
+            return Task.FromResult(immediate);
+        }
+
+        var tcs = new TaskCompletionSource<object?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        session.Questions[requestId] = 0;
+        session.PendingPermissions[requestId] = tcs;
+        PermissionRequested?.Invoke(session.Id, payload);
         return tcs.Task;
     }
 
@@ -973,6 +1010,8 @@ public sealed class AcpService : IAsyncDisposable
         /// <summary>What the agent said at initialize about how to authenticate.</summary>
         public IReadOnlyList<AcpAuthMethod> AuthMethods { get; set; } = [];
         public ConcurrentDictionary<string, TaskCompletionSource<object?>> PendingPermissions { get; } = new();
+        /// <summary>Which of <see cref="PendingPermissions"/> are questions (elicitation/create), not permission prompts.</summary>
+        public ConcurrentDictionary<string, byte> Questions { get; } = new();
 
         public AcpSession(string id, AcpConnection connection, string cwd)
         {
