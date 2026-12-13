@@ -113,6 +113,8 @@ test('hands over to a terminal for /rewind and comes back', async ({ localPage: 
   // The daemon says the terminal exited: Back to chat is enabled.
   await expect(backToChat(page), 'Back to chat after the terminal exited').toBeEnabled({ timeout: 20_000 });
   await recordHandoverFrames(page);
+  const consoleLines: string[] = [];
+  page.on('console', (m) => { if (m.text().includes('claude-handover')) consoleLines.push(m.text()); });
   await backToChat(page).click();
 
   // The chat is back, with its transcript, and the conversation goes on.
@@ -121,7 +123,7 @@ test('hands over to a terminal for /rewind and comes back', async ({ localPage: 
     await expect(chatMessages(page)).toContainText('Continued in a terminal', { timeout: 20_000 });
   } catch (e) {
     // Says which hop lost Back to chat: never sent, sent and unanswered, or answered and not reopened.
-    throw new Error(`${(e as Error).message}\nprocess:handover frames after the click:\n${(await handoverFrames(page)).join('\n') || '(none)'}`);
+    throw new Error(`${(e as Error).message}\nprocess:handover frames after the click:\n${(await handoverFrames(page)).join('\n') || '(none)'}\nconsole:\n${consoleLines.join('\n') || '(none)'}\nchats on the page: ${await page.locator('[data-testid="restart-recovered"]').count()}`);
   }
   await expect(chatMessages(page)).not.toContainText('could not resume the conversation');
   await say(page, 'after-terminal');
