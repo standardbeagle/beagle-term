@@ -16,6 +16,7 @@
 // Everyday:
 //   tman gate                  # THE per-change gate: fast unit tier (~4000 tests, ~55-65s of test phase + build)
 //   tman build                 # supervised solution build
+//   tman build-e2e             # only what E2E runs (scripts/build-e2e.ps1)
 //   tman check                 # svelte-check on the frontend
 //   tman dev                   # backend + frontend singletons (see note below)
 //   tman ls                    # what is running
@@ -65,6 +66,18 @@ alias "build" {
     args "build" "BeagleTerm.sln"
     max-time "12m"
     cores 4
+    mem "2530m"
+}
+
+// What the Playwright suite runs, not the solution: the backend (with its local SessionServer, PtyHost
+// and linux-x64 payloads), plus the web host and production frontend bundle only when a selected spec
+// reads them (scripts/build-e2e.ps1; BEAGLE_E2E_SPECS selects, as for `tman e2e`). The E2E runner
+// (dev-setup bt-e2e) builds this, then starts the build as it is (BEAGLE_E2E_PREBUILT=1).
+alias "build-e2e" {
+    command "pwsh"
+    args "-NoProfile" "-File" "scripts/build-e2e.ps1"
+    max-time "12m"
+    cores 4         // floor: the backend's share of the measured solution build; see "build"
     mem "2530m"
 }
 
