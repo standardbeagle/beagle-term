@@ -84,6 +84,7 @@ Git views and other widget panels, bound to a repository on this host:
 ## Agent chats, overlays and the dock
 
     beaglectl chat open claude                  # acp | copilot | claude
+    beaglectl chat open claude --cwd ../api     # start the agent in another directory (acp, claude)
     beaglectl chat list
     beaglectl chat close <id>
     beaglectl overlay list                      # everything open over a desktop: editor, viewer, panel, chat, browser, dock

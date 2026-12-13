@@ -166,6 +166,13 @@ public interface IAcpChannel
     Task SetConfigOptionAsync(
         string sessionId, string optionId, string value, CancellationToken ct = default);
 
+    /// <summary>
+    /// Where the session's agent works, read now by its host (the daemon's <c>acp.place</c>: cwd, repository,
+    /// branch, git summary) — or null where the host reads no place (the in-process fallback, an older daemon).
+    /// </summary>
+    Task<System.Text.Json.JsonElement?> PlaceAsync(string sessionId, CancellationToken ct = default)
+        => Task.FromResult<System.Text.Json.JsonElement?>(null);
+
     /// <summary>Events from the agent, already shaped for the frontend.</summary>
     event Action<AcpChannelEvent>? Event;
 }

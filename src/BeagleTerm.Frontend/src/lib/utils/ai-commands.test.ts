@@ -433,7 +433,7 @@ describe('/help text', () => {
 		const { slashHelpText, getAllSlashCommands } = await import('./ai-commands');
 		const help = slashHelpText();
 		for (const c of getAllSlashCommands()) expect(help).toContain(c.name);
-		expect(help).toMatch(/\/acp \[agent\]/);
+		expect(help).toMatch(/\/acp \[--cwd <dir>\] \[agent\]/);
 		expect(help).toMatch(/\/browser <url>/);
 		expect(help).toMatch(/\/summarize/);
 	});

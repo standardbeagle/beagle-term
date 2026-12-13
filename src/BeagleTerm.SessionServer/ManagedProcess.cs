@@ -712,6 +712,12 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     // ── Agent turns (B11): pipes processes only ─────────────────────────────────────────────
 
     private readonly AgentTurnState? _turns;
+
+    /// <summary>
+    /// Told when a pipes process's turn ends (B11), on the turn drainer's thread — it must only start work, never
+    /// wait. What a <c>/claude</c> chat's place re-reads on (ProcessRpcHandler.ChatPlace).
+    /// </summary>
+    internal Action<ManagedProcess>? TurnEnded { get; set; }
     private readonly Action<AgentTurnAnnouncement>? _turnSink;
     /// <summary>Built by the read loop once a turnStart has asked for it; touched only there.</summary>
     private ResultLineAssembler? _assembler;
@@ -806,6 +812,12 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// </summary>
     private void SendTurn(AgentTurnAnnouncement a)
     {
+        // A turn's end is when what the agent did to its working tree is worth reading (a chat's place, §6.3).
+        if (a.Kind == AgentTurnKinds.Ended && TurnEnded is { } ended)
+        {
+            try { ended(this); }
+            catch (Exception ex) { ServerLog.Log($"Process {Id} turn-end hook failed: {ex.GetType().Name}"); }
+        }
         var client = _pump.Client;
         if (client is null) return;
 

@@ -33,7 +33,7 @@ namespace BeagleTerm.SessionServer;
 /// has ACCEPTED the prompt; <c>acp.idle</c> and <c>acp.error</c> say when it ended.
 /// </para>
 /// </summary>
-internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
+internal sealed partial class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
 {
     private readonly AcpService _acp;
 
@@ -137,6 +137,7 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
         Register("acp.list", RpcWork.Plumbing, HandleList);
         Register("acp.attach", RpcWork.Plumbing, HandleAttach);
         Register("acp.detach", RpcWork.Plumbing, (c, r, ct) => AgentSessionAttach.DetachAsync(_journal, c, r, ct));
+        RegisterPlace();
     }
 
     /// <summary>What a stop or replace cuts off, kept for the daemon that comes next (<see cref="Shutdown.ShutdownLedger"/>).</summary>
@@ -290,12 +291,13 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
                 RpcErrorScrub.LogFault("acp.create response", ex);
             }
             if (client.IsFaulted) _journal.Detach(sessionId, client.Id);
-            _surface.Send(sessionId, "acp.created", new { sessionId, correlationId, continued });
+            _surface.Send(sessionId, "acp.created", new { sessionId, correlationId, continued, place = PlaceNow(sessionId) });
             ServerLog.Log($"ACP session created: id={sessionId} owner={client.Id[..Math.Min(8, client.Id.Length)]}");
 
             // Release anything the agent reported during session/new — its model, mode and
             // effort options — now that the GUI has a session to attach them to.
             _surface.MarkCreated(sessionId);
+            RefreshPlaceInBackground(sessionId);
 
             if (!string.IsNullOrEmpty(initialPrompt))
             {
@@ -636,7 +638,10 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
                 continuable = v.Summary.Recovered ? Ledger?.Peek(Shutdown.LedgerKinds.ChatId(Shutdown.LedgerKinds.Acp, sessionId))?.Wire() : null,
                 // B11: the snapshot the page baselines this chat's turns on, after the replay.
                 turnState = _acp.TurnState(sessionId)?.ToWire(),
+                // Where the agent works, as it stands (§6.3); a background read follows with git.
+                place = PlaceNow(sessionId),
             }, ct);
+        RefreshPlaceInBackground(sessionId);
     }
 
     /// <summary>

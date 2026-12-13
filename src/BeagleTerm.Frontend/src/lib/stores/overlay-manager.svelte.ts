@@ -49,6 +49,8 @@ export interface PtyRequestEvent {
   host?: string;
   psSessionId?: string;
   sessionManagerId?: string;
+  /** A directory on the session's host the agent starts in (`/acp --cwd`, `/claude --cwd`), resolved by that host. */
+  cwd?: string;
 }
 
 /** Null session used when no desktop is active (brief initialization window). */
@@ -555,7 +557,8 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
       let slot: AgentChatSlot;
       if (event.type === 'claude') {
         slot = overlay.openChat('claude',
-          { args: event.args, initialPrompt: event.initialPrompt, sessionManagerId: event.sessionManagerId },
+          { args: event.args, initialPrompt: event.initialPrompt, sessionManagerId: event.sessionManagerId,
+            ...(event.cwd ? { cwd: event.cwd } : {}) },
           { ownerProcessId });
       } else if (event.type === 'pilot') {
         slot = overlay.openChat('copilot',
@@ -567,7 +570,8 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
         slot = overlay.openChat('acp', {
           command: event.command,
           initialPrompt: event.initialPrompt,
-          sessionManagerId: event.sessionManagerId
+          sessionManagerId: event.sessionManagerId,
+          ...(event.cwd ? { cwd: event.cwd } : {})
         }, { ownerProcessId });
       }
       linkNewChat(desktop?.id, overlay, slot);

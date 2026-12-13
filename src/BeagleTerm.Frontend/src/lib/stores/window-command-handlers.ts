@@ -456,7 +456,11 @@ export function createWindowCommandDomains(deps: WindowCommandDeps): Record<stri
       const overlay = deps.ensureOverlay(desktop.id);
       const before = new Set(overlay.allChats().map((s) => s.id));
       // Exactly what typing `/claude` (or `/pilot`, `/acp <agent>`) in that terminal does.
-      deps.overlays.handlePtyRequest(overlay, { type, args: [], command: str(args.command), sessionManagerId }, { focus: false });
+      // `cwd` (acp, claude): a directory on that host, made absolute by the caller; the host refuses one that is not there.
+      const cwd = str(args.cwd);
+      deps.overlays.handlePtyRequest(overlay, {
+        type, args: [], command: str(args.command), sessionManagerId, ...(cwd ? { cwd } : {})
+      }, { focus: false });
       const slot = overlay.allChats().find((s) => !before.has(s.id));
       if (!slot) throw new WindowCommandError('failed', 'the chat did not open');
       return { id: slot.id, kind, desktop: desktop.id };
