@@ -232,6 +232,9 @@
         <div class="host-header">
           <span class="host-header-name host-down">On {g.label}</span>
           {#if note}<span class="host-count host-down" data-testid="not-open-host-note">· {note}</span>{/if}
+        </div>
+        <!-- The acts on their own line: beside the name they squeezed it out of a narrow rail. -->
+        <div class="host-why host-acts">
           <button
             type="button"
             class="host-reconnect"

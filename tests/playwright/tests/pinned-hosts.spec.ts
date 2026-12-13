@@ -83,6 +83,9 @@ test('a configured host with no desktop still shows, and nothing connects it', a
   const group = page.locator(`[data-testid="not-open-host"][data-connection-key="${key}"]`);
   await expect(group).toBeVisible({ timeout: 10_000 });
   await expect(group).toHaveAttribute('data-pinned', 'true');
+  // The host's name is readable, not squeezed out by its acts on a narrow rail.
+  await expect(group.locator('.host-header-name')).toBeVisible();
+  await expect(group.locator('.host-header-name')).toContainText(NAME);
   await expect(group.locator('[data-testid="not-open-host-note"]')).toContainText('not connected');
   await expect(group.locator('[data-act="connect"]')).toBeEnabled();
   await expect(group.locator('[data-act="new-desktop"]')).toBeEnabled();
