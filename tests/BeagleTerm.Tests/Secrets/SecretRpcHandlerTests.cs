@@ -78,12 +78,14 @@ public sealed class SecretRpcHandlerTests : IAsyncDisposable
         var cache = new SecretLeaseCache();
         var handler = new SecretRpcHandler(SecretVault.Open(_dir, new OwnerOnlyFileKeyProtector()), cache);
         const string login = "ssh-login:beagle@buildhost3:22";
-        await Call(handler, "secret.put", new
+        var put = await Call(handler, "secret.put", new
         {
             name = "SSH_PASSWORD_BEAGLE_BUILDHOST3_22_ABC123", value = Canary, delivery = "on-request",
             scopes = new[] { "host:" + login },
         });
-        await Call(handler, "secret.put", new { name = "EVERYWHERE", value = "x", scopes = new[] { "hosts:*" } });
+        Assert.False(put.TryGetProperty("error", out _), put.ToString());
+        var everywhere = await Call(handler, "secret.put", new { name = "EVERYWHERE", value = "x-value-for-all", scopes = new[] { "hosts:*" } });
+        Assert.False(everywhere.TryGetProperty("error", out _), everywhere.ToString());
 
         var given = await Call(handler, "secret.credential", new { name = "SSH_PASSWORD_BEAGLE_BUILDHOST3_22_ABC123", keys = new[] { login } });
         Assert.True(given.TryGetProperty("result", out _), given.ToString());
@@ -106,7 +108,8 @@ public sealed class SecretRpcHandlerTests : IAsyncDisposable
     {
         var handler = new SecretRpcHandler(SecretVault.Open(_dir, new OwnerOnlyFileKeyProtector()), new SecretLeaseCache());
         const string login = "ssh-login:beagle@buildhost3:22";
-        await Call(handler, "secret.put", new { name = "SSH_PASSWORD_X", value = Canary, scopes = new[] { "host:" + login } });
+        var put = await Call(handler, "secret.put", new { name = "SSH_PASSWORD_X", value = Canary, scopes = new[] { "host:" + login } });
+        Assert.False(put.TryGetProperty("error", out _), put.ToString());
         var token = ProcessTokens.Issue("proc-under-test");
         try
         {

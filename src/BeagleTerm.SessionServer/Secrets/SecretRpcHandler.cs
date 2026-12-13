@@ -256,7 +256,8 @@ internal sealed partial class SecretRpcHandler : RpcHandlerBase
         }
         var value = vault.CredentialValue(name!, keys);
         ServerLog.Log($"[secrets] login credential {name}: {(value is null ? "none" : "given")}");
-        await client.ReplyAsync(request, new { value }, ct);
+        // A dictionary, so "none" is an explicit null rather than an omitted field.
+        await client.ReplyAsync(request, new Dictionary<string, string?> { ["value"] = value }, ct);
     }
 
     // --- The lease cache ------------------------------------------------------------------------
