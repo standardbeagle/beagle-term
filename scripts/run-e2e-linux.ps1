@@ -161,12 +161,12 @@ function Invoke-Run {
     }
     $setupBegan = Get-Date
     foreach ($dir in 'src/BeagleTerm.Frontend', 'tests/playwright') {
-        if (-not (Test-Path (Join-Path $repo "$dir/node_modules"))) {
-            Say "installing $dir"
-            # --ignore-scripts: tests/playwright's install script downloads browsers with no bound; that is the
-            # step below, bounded.
-            & pnpm --dir (Join-Path $repo $dir) install --frozen-lockfile --ignore-scripts 2>&1 | Select-Object -Last 3
-        }
+        # Every run, not only a fresh checkout: a reused worktree's node_modules can be an older lockfile's (a
+        # no-op in seconds when it is current). --ignore-scripts: tests/playwright's install script downloads
+        # browsers with no bound; that is the step below, bounded.
+        & pnpm --dir (Join-Path $repo $dir) install --frozen-lockfile --ignore-scripts 2>&1 | Select-Object -Last 1 |
+            ForEach-Object { Say "$dir`: $_" DarkGray }
+        if ($LASTEXITCODE -ne 0) { $run.reason = "pnpm install in $dir failed (exit $LASTEXITCODE)"; Say $run.reason Red; $script:result = 2; return }
     }
     # The browser this Playwright version drives, once per machine (~/.cache/ms-playwright is shared). Bounded:
     # a download that stalled on build3 (2026-12-13, no byte for 20 min, one socket open) held its booking for
