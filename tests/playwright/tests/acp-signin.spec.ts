@@ -68,9 +68,10 @@ test.describe('/acp signed out (D9)', () => {
     const marker = markerPath();
     await openSignedOut(page, marker);
 
+    // No wait for the shell's prompt: a chat left in front comes back in front, over it, and the
+    // placeholder then says "A chat is in front" (persistence-reload's /claude case does the same).
     await page.goto('/');
-    await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
-    await waitForRestoreSettled(page);
+    await waitForRestoreSettled(page, 60_000);
 
     // Restore reattaches the chat; the daemon journaled the signed-out state, so the replay shows it again.
     await expect(acpChat(page), 'restore did not reopen the signed-out chat').toBeVisible({ timeout: 30_000 });

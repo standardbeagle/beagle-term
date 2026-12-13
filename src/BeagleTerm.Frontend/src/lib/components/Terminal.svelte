@@ -833,6 +833,18 @@ import type { Execution } from '$lib/types';
     });
   }
 
+  /**
+   * The picker's choice: start it on the tab `/acp` was typed in. The target is read BEFORE the picker is cleared —
+   * a `{@const}` in the markup is a derived of `acpPicker`, so a handler that cleared it and then read the const got
+   * null and threw, and Enter closed the picker without starting anything.
+   */
+  function pickAcpAgent(agentId: string): void {
+    const open = acpPicker;
+    if (!open) return;
+    acpPicker = null;
+    launchAcpAt(open.target, agentId);
+  }
+
   function closeAcpPicker(): void {
     acpPicker = null;
     commandInputRef?.focus();
@@ -2249,7 +2261,7 @@ import type { Execution } from '$lib/types';
     {@const picking = acpPicker}
     <AcpAgentPicker
       menu={picking.menu}
-      onPick={(id) => { acpPicker = null; launchAcpAt(picking.target, id); }}
+      onPick={pickAcpAgent}
       onCancel={closeAcpPicker}
     />
   {/if}
