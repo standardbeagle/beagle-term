@@ -45,6 +45,8 @@ public class WindowAuthorityInvariantTests
             (Needs.Local, "releasing another's lease as the user"),
         [Ss + "Fleet/FleetRpcHandler.Allocation.cs::if (client.IsLocalWindow && request.GetParam(\"onBehalfOf\") is null) return (null, true, null);"] =
             (Needs.Local, "reserving or cancelling allocations as the user"),
+        [Ss + "Fleet/FleetRpcHandler.Mirror.cs::if (!client.IsLocalWindow) { await FailAsync(client, request, \"no-identity\", ct); return; }"] =
+            (Needs.Local, "fleet.leaseRows: the desktop window carries the lease table's rows to the panel's daemon; a phone does not"),
         [Ss + "BrowserWatchRpcHandler.cs::if (!client.IsLocalWindow || !_windows.IsLocalWindow(client.Id))"] =
             (Needs.Local, "browser panel telemetry comes from the desktop window that holds the panel"),
         [Ss + "DesktopRpcHandler.Live.cs::() => client.IsLocalWindow))"] =

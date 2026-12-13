@@ -986,16 +986,18 @@ public sealed partial class SessionServer : IAsyncDisposable
     }
 
     /// <summary>
-    /// The fleet's leases (docs/features/fleet-leases.md). The LOCAL daemon — the one beside the
-    /// window — owns the table, with its resources in <c>BeagleTermPaths.FleetResourcesPath</c> (an
-    /// isolated test daemon keeps them in its private root); every other daemon forwards through the
+    /// The fleet's leases (docs/features/fleet-leases.md). The inventory's hub owns the table when it
+    /// names one, else the LOCAL daemon — the one beside the window (<c>FleetHome</c> decides); its
+    /// resources and leases live beside <c>BeagleTermPaths.FleetResourcesPath</c> (an isolated test daemon
+    /// keeps them in its private root, and reads no inventory); every other daemon forwards through the
     /// window. Called from <see cref="WireEvents"/>, so both constructors wire it.
     /// </summary>
     private void WireFleet()
     {
+        var home = _isolatedStateRoot is null ? Fleet.FleetHome.FromInventory(_localMode, BeagleTermPaths.FleetMachinesPath) : Fleet.FleetHome.Fixed(_localMode);
         Fleet.FleetLeaseTable? table = null;
         Fleet.FleetResourceFile? file = null;
-        if (_localMode)
+        if (home.MayOwn)
         {
             file = new Fleet.FleetResourceFile(_isolatedStateRoot is null
                 ? BeagleTermPaths.FleetResourcesPath
@@ -1008,27 +1010,13 @@ public sealed partial class SessionServer : IAsyncDisposable
         Fleet.FleetAllocations? allocations = null;
         if (_isolatedStateRoot is null && !string.Equals(Environment.GetEnvironmentVariable("BEAGLE_FLEET"), "off", StringComparison.OrdinalIgnoreCase))
         {
-            allocations = new Fleet.FleetAllocations(aggregates: table is not null, BeagleTermPaths.FleetMachinesPath)
+            allocations = new Fleet.FleetAllocations(aggregates: _localMode, BeagleTermPaths.FleetMachinesPath)
             {
-                Leases = () => table?.Leases() ?? [],
-                Resources = () => table?.Resources ?? [],
                 Agents = _processHandler.FleetAgentFacts,
             };
-            if (table is not null)
-            {
-                // An inventory machine with role "e2e" is a turn-taking box: seed a lease resource of its
-                // kind, keeping every resource the user added by hand (and not saving the seeded ones).
-                var seedFrom = allocations;
-                _ = seedFrom.InventoryLoaded.ContinueWith(_ =>
-                {
-                    foreach (var m in seedFrom.Machines.Where(m => m.Role == "e2e" && m.Kind is not null))
-                        if (!table.Resources.Any(r => string.Equals(r.Name, m.Name, StringComparison.OrdinalIgnoreCase)))
-                            table.AddResource(new Fleet.FleetResource(m.Name, m.Kind!));
-                }, TaskScheduler.Default);
-            }
         }
         _fleetHandler = new Fleet.FleetRpcHandler(table, file, _desktopHandler.Feed,
-            pid => _processHandler.TryGetLiveProcess(pid, out _), _processHandler.NameOf, allocations: allocations)
+            pid => _processHandler.TryGetLiveProcess(pid, out _), _processHandler.NameOf, allocations: allocations, home: home)
         {
             Bus = _events,
             HolderOf = _processHandler.HolderClientIdOf,

@@ -331,7 +331,9 @@ func (f *fleetCLI) lease(args []string) int {
 		return f.fail("%v", err)
 	}
 
-	params := map[string]any{"target": target, "ttlMs": fleetHeartbeatTTL.Milliseconds()}
+	// whileConnected: this command is the waiter, so its place in line ends shortly after its connection
+	// does (killed, Ctrl+C) instead of keeping a queue position, and then the machine, for a whole TTL.
+	params := map[string]any{"target": target, "ttlMs": fleetHeartbeatTTL.Milliseconds(), "whileConnected": true}
 	if reason != "" {
 		params["reason"] = reason
 	}
@@ -359,7 +361,7 @@ func (f *fleetCLI) lease(args []string) int {
 			lastPos = l.Position
 		}
 		slice := min(left, fleetWaitSlice)
-		raw, err = f.callThroughBlips("fleet.renew", map[string]any{"leaseId": l.ID, "ttlMs": fleetHeartbeatTTL.Milliseconds(), "waitMs": slice.Milliseconds()},
+		raw, err = f.callThroughBlips("fleet.renew", map[string]any{"leaseId": l.ID, "ttlMs": fleetHeartbeatTTL.Milliseconds(), "waitMs": slice.Milliseconds(), "whileConnected": true},
 			deadline, "waiting for "+target)
 		if err != nil {
 			return f.failRPC("waiting for "+target, err)
@@ -424,7 +426,7 @@ func (f *fleetCLI) lease(args []string) int {
 // expired) is asked for again by its machine's name, so the command keeps the machine it is using
 // when nobody else took it in between; it says so either way.
 func (f *fleetCLI) keepAlive(l fleetLease) fleetLease {
-	_, err := f.c.Call("fleet.renew", map[string]any{"leaseId": l.ID, "ttlMs": fleetHeartbeatTTL.Milliseconds()})
+	_, err := f.c.Call("fleet.renew", map[string]any{"leaseId": l.ID, "ttlMs": fleetHeartbeatTTL.Milliseconds(), "whileConnected": true})
 	if err == nil {
 		return l
 	}
@@ -433,7 +435,7 @@ func (f *fleetCLI) keepAlive(l fleetLease) fleetLease {
 		fmt.Fprintf(f.errOut, "beaglectl: fleet: renewing %s failed (%v); trying again in %s\n", l.Resource, err, f.heartbeat)
 		return l
 	}
-	raw, err := f.c.Call("fleet.lease", map[string]any{"target": l.Resource, "reason": l.Reason, "ttlMs": fleetHeartbeatTTL.Milliseconds()})
+	raw, err := f.c.Call("fleet.lease", map[string]any{"target": l.Resource, "reason": l.Reason, "ttlMs": fleetHeartbeatTTL.Milliseconds(), "whileConnected": true})
 	if err != nil {
 		fmt.Fprintf(f.errOut, "beaglectl: fleet: the lease on %s was lost and could not be taken again: %v\n", l.Resource, err)
 		return l
