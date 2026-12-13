@@ -7,6 +7,7 @@
 //   - session/prompt         -> streams one agent_message_chunk ("Echo: <text>")
 //                               then replies to end the turn (this fires SessionIdle)
 //   - session/cancel (notif) -> ignored (from AcpService.Abort)
+//   - "/stream <n> <ms>"     -> streams n chunks <ms> apart (a long, scrolling reply)
 //
 // Exits on stdin end. No network, no real agent, no API key required.
 // Used by both AcpServiceLifecycleTests (C#) and the /acp E2E test
@@ -198,6 +199,27 @@ function handle(msg) {
           update: { sessionUpdate: 'tool_call_update', toolCallId: 'tc-mock-1', status: 'completed' },
         });
         reply(id, { stopReason: 'end_turn' });
+        break;
+      }
+
+      // `/stream <lines> <ms>` is a test probe: stream a long reply as one agent_message_chunk per
+      // line, <ms> apart, then end the turn — a reply long enough to scroll, arriving while the
+      // reader watches (the chat's stick-to-bottom spec).
+      const stream = /^\/stream\s+(\d+)(?:\s+(\d+))?$/.exec(text.trim());
+      if (stream) {
+        const lines = Math.min(Number(stream[1]), 2000);
+        const gap = Math.min(Number(stream[2] || 20), 2000);
+        let n = 0;
+        const next = () => {
+          n++;
+          notify('session/update', {
+            sessionId,
+            update: { sessionUpdate: 'agent_message_chunk', content: { text: 'stream-line-' + n + '\n\n' } },
+          });
+          if (n < lines) setTimeout(next, gap);
+          else reply(id, { stopReason: 'end_turn' });
+        };
+        next();
         break;
       }
 
