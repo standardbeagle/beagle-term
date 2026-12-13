@@ -63,8 +63,21 @@ internal sealed partial class ProcessRpcHandler
     /// spawn naming it finds nothing. Taken before the spawn's reply, which tells a pipes chat (<c>/claude</c>) what to
     /// send to continue: a pipe has no prompt for the daemon to type at, so its window sends it (<see cref="ContinueFor"/>).
     /// </summary>
-    internal Shutdown.LedgerDecision? TakeContinuation(string? continueOf) =>
-        continueOf is null ? null : Ledger?.Take(continueOf);
+    internal Shutdown.LedgerDecision? TakeContinuation(string? continueOf, bool autoContinueOff = false) =>
+        continueOf is null ? null : WithholdWhenOff(Ledger?.Take(continueOf), autoContinueOff);
+
+    /// <summary>
+    /// The user's setting (<c>process.spawn {autoContinue: false}</c>) applied to a taken record: it is still this
+    /// restart's — a claude in a shell is still resumed — but nothing is typed or sent to continue it.
+    /// </summary>
+    internal static Shutdown.LedgerDecision? WithholdWhenOff(Shutdown.LedgerDecision? decision, bool autoContinueOff) =>
+        autoContinueOff && decision is { Continue: true }
+            ? decision with { Continue = false, Why = "auto-continue is off for this window" }
+            : decision;
+
+    /// <summary>The spawn's <c>autoContinue: false</c>: the user turned auto-continue off.</summary>
+    internal static bool AutoContinueOff(JsonRpcRequest request) =>
+        request.GetParam("autoContinue") is { ValueKind: JsonValueKind.False };
 
     /// <summary>The <c>continue</c> a spawn's reply carries for a pipes chat its window must continue; null otherwise.</summary>
     internal static object? ContinueFor(Shutdown.LedgerDecision? decision, bool usePty) =>

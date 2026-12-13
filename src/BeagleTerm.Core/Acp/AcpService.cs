@@ -228,6 +228,15 @@ public sealed class AcpService : IAsyncDisposable
     public string? AgentSessionIdOf(string sessionId)
         => _sessions.TryGetValue(sessionId, out var s) ? s.AcpSessionId : null;
 
+    /// <summary>
+    /// Whether the agent took the conversation a create named (<c>session/load</c> answered), or null when the
+    /// create named none or the session is unknown. False is a fresh conversation in place of the one asked for:
+    /// the agent cannot load (no <c>loadSession</c> at initialize) or refused that id. Only a true here is a
+    /// proven resume, and only a proven resume may be told to continue (it has nothing to continue otherwise).
+    /// </summary>
+    public bool? ContextRestoredOf(string sessionId)
+        => _sessions.TryGetValue(sessionId, out var s) ? s.ContextRestored : null;
+
     /// <param name="resumeAgentSessionId">
     /// An agent session id to resume via <c>session/load</c> instead of starting a new one. Used
     /// only when the agent advertises <c>loadSession</c> at initialize; otherwise a new session is
@@ -384,6 +393,7 @@ public sealed class AcpService : IAsyncDisposable
             if (session.AcpSessionId is null)
                 throw new InvalidOperationException("session/new returned no sessionId");
             resumed = resuming;
+            if (!string.IsNullOrEmpty(resumeAgentSessionId)) session.ContextRestored = resumed;
 
             // The agent's configuration arrives HERE, in the session/new result — there is no
             // config file for this app to read. opencode reports `model` (drawn from the
@@ -1001,6 +1011,8 @@ public sealed class AcpService : IAsyncDisposable
         public AcpConnection Connection { get; }
         public string Cwd { get; }
         public string? AcpSessionId { get; set; }
+        /// <summary>See <see cref="ContextRestoredOf"/>.</summary>
+        public bool? ContextRestored { get; set; }
         /// <summary>1 while a session/prompt is outstanding. See <see cref="StartTurn"/>.</summary>
         public int TurnInFlight;
         /// <summary>The daemon's count of this session's turns (B11).</summary>

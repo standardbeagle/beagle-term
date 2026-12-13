@@ -1135,6 +1135,26 @@ public abstract class RemoteConnectionBase : ISessionBridge
     /// <summary>Printed by <see cref="DaemonStartScript"/> when the socket bound.</summary>
     internal const string DaemonStartedMarker = "RUNNING";
 
+    /// <summary>
+    /// Printed by <see cref="DaemonStartScript"/>, followed by a path, ahead of
+    /// <see cref="DaemonStartedMarker"/> when the daemon announced a bound socket at a path other
+    /// than the one the script computed. The daemon is left running: it is listening.
+    /// </summary>
+    internal const string DaemonBoundAtMarker = "BOUND_AT=";
+
+    /// <summary>The path a <see cref="DaemonBoundAtMarker"/> line names, or null.</summary>
+    internal static string? DaemonStartBoundElsewhere(string? report)
+    {
+        if (string.IsNullOrEmpty(report)) return null;
+        foreach (var line in report.Split('\n'))
+        {
+            var t = line.Trim();
+            if (t.StartsWith(DaemonBoundAtMarker, StringComparison.Ordinal) && t.Length > DaemonBoundAtMarker.Length)
+                return t[DaemonBoundAtMarker.Length..];
+        }
+        return null;
+    }
+
     /// <summary>Printed by <see cref="DaemonStartScript"/>, followed by the log's head, when it did not.</summary>
     internal const string DaemonStartFailedMarker = "FAILED: ";
 
@@ -1188,6 +1208,15 @@ public abstract class RemoteConnectionBase : ISessionBridge
             "printf '%s' \"$_c\" | grep -F -- ' --daemon' >/dev/null 2>&1 || continue; " +
             "_q=${_p#/proc/}; case \"$_PRE\" in *\" $_q \"*) continue;; esac; echo \"$_q\"; done; }; " +
             "_PRE=\" $(echo $(_btd)) \"; " +
+            // _bat: where the daemon SAYS it is listening (its announcement on the startup log,
+            // SocketPathBuilder.DaemonListeningPrefix), when that is a socket and not $SOCK. The
+            // daemon's word outranks this script's computation of it: the two have disagreed
+            // (WSL's XDG_RUNTIME_DIR named a directory WSLg had not made yet) and the start then
+            // stopped a daemon that was serving. Empty when there is no such announcement.
+            "_bat() { _b=$(sed -n " + PosixShell.Quote(
+                "s/^" + Utilities.SocketPathBuilder.DaemonListeningPrefix + "\\(.*\\) (pid [0-9]*)$/\\1/p") +
+            $" \"{log}\" 2>/dev/null | tail -n 1); " +
+            "[ -n \"$_b\" ] && [ \"$_b\" != \"$SOCK\" ] && [ -S \"$_b\" ] && printf '%s' \"$_b\"; return 0; }; " +
             // The previous start's output is kept as .log.1, not deleted: a restart is often the
             // answer to that daemon's failure, and its log is the evidence. One backup, so the
             // pair stays bounded by two daemons' lifetimes of startup output.
@@ -1207,13 +1236,19 @@ public abstract class RemoteConnectionBase : ISessionBridge
             $"while [ $_i -lt {Math.Max(1, waitSeconds) * 4} ]; do " +
             "[ -S \"$SOCK\" ] && break; " +
             // The liveness scan, throttled to every 4th 250ms tick: the daemon THIS start launched.
+            // The announcement is read on the same throttle: a daemon bound elsewhere ends the wait.
+            "if [ $((_i % 4)) -eq 0 ]; then [ -n \"$(_bat)\" ] && break; fi; " +
             "if [ $((_i % 4)) -eq 0 ] && [ -d /proc/self ]; then " +
             "if [ -n \"$(_btd)\" ]; then _ng=0; else _ng=$((_ng+1)); fi; " +
             "[ $_ng -ge 5 ] && break; " +
             "fi; " +
             "_i=$((_i+1)); sleep 0.25; " +
             "done; " +
+            "_BAT=; [ -S \"$SOCK\" ] || _BAT=$(_bat); " +
             $"if [ -S \"$SOCK\" ]; then echo {DaemonStartedMarker}; " +
+            // Bound, at a path other than $SOCK: never stopped. Said, so the GUI can log the
+            // disagreement, then reported as running — the daemon is up and listening.
+            $"elif [ -n \"$_BAT\" ]; then echo \"{DaemonBoundAtMarker}$_BAT\"; echo {DaemonStartedMarker}; " +
             "else " + StopUnboundDaemonScript +
             $"echo \"{DaemonStartFailedMarker}$_NOTE$(head -5 \"{log}\" 2>/dev/null)\"; fi";
     }
