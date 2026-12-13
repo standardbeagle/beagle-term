@@ -1,5 +1,6 @@
 <script lang="ts">
   import { getChatPaneControls } from './chat-pane-context';
+  import { hasCompactCommand } from '$lib/utils/chat-compaction';
   import { onMount, tick, untrack, flushSync } from 'svelte';
   import { handleMarkdownClick } from '$lib/utils/markdown-actions';
   import { linkifyPaths, pathLinkFromEvent, resolveAgentPath } from '$lib/utils/agent-path-links';
@@ -380,6 +381,17 @@
     return false;
   }
 
+  // Compaction is the agent's own: offered only when it advertises `/compact` (Claude, codex-acp,
+  // Copilot CLI and Antigravity do; opencode does not), and performed by sending that command as
+  // the user would. Its progress comes back as a transcript line (chat-compaction.ts).
+  const canCompact = $derived(hasCompactCommand(slashCommands));
+
+  function compact() {
+    if (session.isProcessing || !session.isConnected) return;
+    session.inputValue = '/compact';
+    void sendMessage();
+  }
+
   async function sendMessage() {
     const content = session.inputValue.trim();
     if (content && runLocalCommand(content)) return;
@@ -645,6 +657,16 @@
     <div class="header-right">
       {#if headerRightExtra}
         {@render headerRightExtra()}
+      {/if}
+      {#if canCompact && session.isConnected}
+        <button
+          type="button"
+          class="background-btn"
+          data-testid="chat-compact"
+          disabled={session.isProcessing}
+          onclick={compact}
+          title="Have the agent summarize the conversation so far to free context (its own /compact)"
+        >Compact</button>
       {/if}
       {#if session.isProcessing}
         <button

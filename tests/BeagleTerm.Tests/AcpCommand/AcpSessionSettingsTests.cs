@@ -179,4 +179,11 @@ public class AcpSessionSettingsTests
         Assert.Equal("ok", only.Id);
         Assert.Equal(["v"], only.Options.Select(o => o.Value));
     }
+
+    [Fact]
+    public void ClientCapability_AdvertisesBooleanSettingsAndCompaction()
+    {
+        var json = System.Text.Json.JsonSerializer.Serialize(AcpSessionSettings.ClientCapability);
+        Assert.Equal("{\"configOptions\":{\"boolean\":{}},\"compaction\":{}}", json);
+    }
 }

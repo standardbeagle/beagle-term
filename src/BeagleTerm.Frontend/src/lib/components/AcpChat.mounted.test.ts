@@ -144,7 +144,7 @@ describe('AcpChat permission prompt', () => {
     expect(session.blockedOnUser).toBe(true);
     const blue = [...el.querySelectorAll<HTMLInputElement>('input[type="radio"]')].find((r) => r.value === 'Blue')!;
     blue.checked = true;
-    blue.dispatchEvent(new Event('change'));
+    blue.dispatchEvent(new Event('change', { bubbles: true }));
     await settle();
     el.querySelector<HTMLButtonElement>('[data-testid="acp-question-submit"]')!.click();
     await settle();
@@ -267,6 +267,47 @@ describe('AcpChat Stop', () => {
     await settle();
     expect(session.isProcessing).toBe(false);
     expect(lastMessage(session).content).toContain('did not confirm');
+  });
+});
+
+describe('AcpChat compaction and turn usage', () => {
+  it('writes one line per compaction, started and then settled', async () => {
+    const { session } = await liveChat('acp-1');
+    deliver('acp:update', { sessionId: 'acp-1', kind: 'compaction_update', update: { compactionId: 'c1', status: 'in_progress' } });
+    await settle();
+    deliver('acp:update', { sessionId: 'acp-1', kind: 'compaction_summary_chunk', update: { compactionId: 'c1', content: { type: 'text', text: 'secret summary' } } });
+    deliver('acp:update', { sessionId: 'acp-1', kind: 'compaction_update', update: { compactionId: 'c1', status: 'completed' } });
+    await settle();
+
+    const lines = session.messages.filter((m) => m.id === 'compaction:c1');
+    expect(lines).toHaveLength(1);
+    expect(lines[0].content).toMatch(/^Conversation compacted/);
+    expect(session.messages.some((m) => m.content.includes('secret summary'))).toBe(false);
+  });
+
+  it("adds a turn's token counts to the stats", async () => {
+    const { session } = await liveChat('acp-1');
+    deliver('acp:update', { sessionId: 'acp-1', kind: '_turn_usage', update: { inputTokens: 100, outputTokens: 20, cachedReadTokens: 50 } });
+    await settle();
+    expect(session.stats.inputTokens).toBe(100);
+    expect(session.stats.outputTokens).toBe(20);
+    expect(session.stats.cacheReadTokens).toBe(50);
+  });
+
+  it('offers Compact only when the agent advertises /compact, and sends it', async () => {
+    const { el, session } = await liveChat('acp-1');
+    expect(el.querySelector('[data-testid="chat-compact"]')).toBeNull();
+    deliver('acp:update', {
+      sessionId: 'acp-1', kind: 'available_commands_update',
+      update: { availableCommands: [{ name: 'compact', description: 'Compact the conversation' }] }
+    });
+    await settle();
+    const button = el.querySelector<HTMLButtonElement>('[data-testid="chat-compact"]');
+    expect(button).not.toBeNull();
+    button!.click();
+    await settle();
+    expect(sent('acp:input').at(-1)).toMatchObject({ sessionId: 'acp-1', content: '/compact' });
+    expect(session.messages.at(-1)?.content).toBe('/compact');
   });
 });
 

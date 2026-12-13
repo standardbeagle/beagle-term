@@ -264,7 +264,8 @@ function handle(msg) {
           content: { text: body },
         },
       });
-      reply(id, { stopReason: 'end_turn' });
+      // A turn's token counts ride its result, as opencode / codex-acp / agy send them.
+      reply(id, { stopReason: 'end_turn', usage: { inputTokens: 3, outputTokens: 2, cachedReadTokens: 5, totalTokens: 10 } });
       break;
     }
     default:

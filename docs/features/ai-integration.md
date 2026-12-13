@@ -88,6 +88,25 @@ example) shows the new value. An agent that reports its mode or model only throu
 `modes` and `models` blocks gets the same controls, changed with `session/set_mode` and
 `session/set_model`.
 
+### Questions, compaction and usage
+
+**Questions.** An agent can ask you something in the middle of a turn: Codex in plan mode and
+Antigravity's ask-question tool both do. The question appears where a permission prompt does, as a
+form built from what the agent asks for (choices, text, numbers, yes/no), or as a link to open with
+its host shown. Answer, Decline and Cancel go back to the agent as ACP's accept, decline and
+cancel. Stop answers an open question with cancel. opencode has no question tool over ACP.
+
+**Compaction.** A Compact button appears in the chat header when the agent offers its own
+`/compact` command (Claude, Codex, Copilot CLI and Antigravity do; opencode does not), and sends
+that command. BeagleTerm never compacts or summarizes on its own. While the agent compacts, the
+chat shows one line that says so, and that line is updated when it finishes or fails. Claude
+reports this on its own; ACP agents send it as `compaction_update`.
+
+**Usage.** The stats strip shows what the agent reports and leaves out what it does not. It never
+shows a zero for a number nobody reported. Context fill and cost come from ACP `usage_update`.
+Token counts come from each turn's result, which opencode, Codex and Antigravity include. Copilot
+CLI reports context fill but no token counts, so it shows none. Only opencode reports a cost.
+
 ### Sessions survive the GUI
 
 Agent chats live in the session server, not in the window. Reloading the GUI or losing a VPN

@@ -11,7 +11,8 @@
   import { DISPLACED_MESSAGE } from '$lib/stores/agent-attempt';
   import { createAgentChatLifecycle, watchCreateOn } from '$lib/stores/agent-chat-lifecycle';
   import { summarizeToolArgs } from '$lib/utils/tools';
-  import { recordAcpUsage } from '$lib/utils/acp-usage';
+  import { recordAcpUsage, recordAcpTurnUsage } from '$lib/utils/acp-usage';
+  import { noteCompaction, readAcpCompaction } from '$lib/utils/chat-compaction';
   import AiChat from '$lib/components/AiChat.svelte';
   import type { AiChatProviderConfig, AiChatHelpers } from '$lib/components/AiChat.svelte';
   import { noteHeldDropped, type AiChatSession } from '$lib/stores/ai-chat.svelte';
@@ -612,6 +613,22 @@
           flushSync();
           return;
         }
+        // One turn's token counts, from the agent's session/prompt result (the daemon forwards it
+        // under this name: AcpService.TurnUsageKind). Added to the stats strip's totals.
+        if (payload.kind === '_turn_usage') {
+          recordAcpTurnUsage(sess, payload.update ?? {});
+          flushSync();
+          return;
+        }
+        // The agent compacting its context: one line in the transcript, started and then settled
+        // (chat-compaction.ts). Not a sign of a turn — an agent may compact between turns.
+        if (payload.kind === 'compaction_update') {
+          const report = readAcpCompaction(payload.update ?? {});
+          if (report) flushSync(() => noteCompaction(sess, report));
+          return;
+        }
+        // The summary itself is the agent's working memory, not part of the conversation.
+        if (payload.kind === 'compaction_summary_chunk') return;
         // A stopped turn's tool calls and text are dropped; the agent describing itself is not.
         if (sess.turnAbandoned && TURN_UPDATE_KINDS.has(payload.kind)) return;
         // Streamed tool output is output: the session's own silence clock (what the state ring

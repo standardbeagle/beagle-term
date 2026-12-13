@@ -110,6 +110,13 @@ public sealed class AcpService : IAsyncDisposable
     public event Action<string, string, JsonElement>? SessionUpdateReceived;
 
     /// <summary>
+    /// The <see cref="SessionUpdateReceived"/> kind that carries one turn's token counts (the
+    /// <c>usage</c> of the <c>session/prompt</c> result). Underscored: an extension name, never a
+    /// kind the protocol defines.
+    /// </summary>
+    public const string TurnUsageKind = "_turn_usage";
+
+    /// <summary>
     /// Resolve the agent executable + args from an explicit override, env var, or default.
     /// <para>
     /// A bare command name (<c>/acp opencode</c>) picks up its ACP activation arguments from
@@ -313,8 +320,8 @@ public sealed class AcpService : IAsyncDisposable
                 clientCapabilities = new
                 {
                     fs = new { readTextFile = true, writeTextFile = true },
-                    // Boolean config options (codex-acp's fast mode): the agent may send them only
-                    // to a client that says it renders them.
+                    // Boolean config options (codex-acp's fast mode) and compaction progress: the agent
+                    // sends either only to a client that says it shows them.
                     session = AcpSessionSettings.ClientCapability,
                     // Questions mid-turn (codex-acp's plan-mode questions, agy's ask_question). An
                     // agent asks only a client that says it can answer (AcpQuestions).
@@ -490,11 +497,19 @@ public sealed class AcpService : IAsyncDisposable
         try
         {
             // session/prompt resolves when the turn ends.
-            await s.Connection.RequestAsync("session/prompt", new
+            var result = await s.Connection.RequestAsync("session/prompt", new
             {
                 sessionId = s.AcpSessionId,
                 prompt = new[] { new { type = "text", text = content } }
             }).ConfigureAwait(false);
+
+            // The turn's token counts are in its result (opencode, codex-acp, agy), not in any
+            // update; dropping the result is why /acp showed context and cost but never tokens.
+            // Forwarded as an update of BeagleTerm's own kind so it is journaled and replayed with
+            // the rest, before the idle that ends the turn.
+            if (result.ValueKind == JsonValueKind.Object
+                && result.TryGetProperty("usage", out var usage) && usage.ValueKind == JsonValueKind.Object)
+                SessionUpdateReceived?.Invoke(s.Id, TurnUsageKind, usage.Clone());
         }
         catch (Exception ex)
         {

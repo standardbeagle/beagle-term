@@ -39,7 +39,7 @@ describe('AcpSettingControls', () => {
     const box = target.querySelector<HTMLInputElement>('[data-testid="acp-setting-fast-mode"] input')!;
     expect(box.checked).toBe(false);
     box.checked = true;
-    box.dispatchEvent(new Event('change'));
+    box.dispatchEvent(new Event('change', { bubbles: true }));
     expect(onchange).toHaveBeenCalledWith('fast-mode', 'true');
   });
 

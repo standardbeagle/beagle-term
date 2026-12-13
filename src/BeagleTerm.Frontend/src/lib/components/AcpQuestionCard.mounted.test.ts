@@ -57,7 +57,7 @@ describe('AcpQuestionCard', () => {
     expect(target.textContent).toContain('Which color do you prefer?');
     const blue = [...target.querySelectorAll<HTMLInputElement>('input[type="radio"]')].find((r) => r.value === '2')!;
     blue.checked = true;
-    blue.dispatchEvent(new Event('change'));
+    blue.dispatchEvent(new Event('change', { bubbles: true }));
     flushSync();
     target.querySelector<HTMLButtonElement>('[data-testid="acp-question-submit"]')!.click();
     flushSync();

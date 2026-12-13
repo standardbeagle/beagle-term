@@ -38,11 +38,16 @@ public static class AcpSessionSettings
     public const string SessionModelId = "session-model";
 
     /// <summary>
-    /// What this client tells the agent at <c>initialize</c> about settings: it renders boolean config
-    /// options. An agent must not send a boolean option to a client that did not say so — codex-acp's
-    /// "fast mode" toggle is one, and was invisible before.
+    /// What this client tells the agent at <c>initialize</c> under <c>session</c>: it renders boolean
+    /// config options (an agent must not send one to a client that did not say so — codex-acp's
+    /// "fast mode" toggle is one, and was invisible before), and it shows compaction
+    /// (<c>compaction_update</c>, which an agent sends only to a client that asked for it).
     /// </summary>
-    public static object ClientCapability => new { configOptions = new { boolean = new { } } };
+    public static object ClientCapability => new
+    {
+        configOptions = new { boolean = new { } },
+        compaction = new { },
+    };
 
     /// <summary>
     /// The settings in a <c>session/new</c> or <c>session/load</c> result: its <c>configOptions</c>,
