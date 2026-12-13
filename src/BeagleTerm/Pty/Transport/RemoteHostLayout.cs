@@ -267,9 +267,14 @@ internal sealed class RemoteHostLayout
         // XDG_RUNTIME_DIR=/mnt/wslg/runtime-dir before WSLg has mounted it, so on a freshly booted
         // distro the daemon bound /tmp/beagle-term-<user>-<instance> while the start script watched
         // the WSLg path, decided the daemon "never bound its socket" and stopped it.
-        var defaults =
-            "_T=\"${TMPDIR:-/tmp}\"; _T=\"${_T%/}\"; " +
-            "_X=\"${XDG_RUNTIME_DIR:-}\"; [ -n \"$_X\" ] && [ -d \"$_X\" ] || _X=; " +
+        //
+        // The rule is decided once, by the daemon, at its start, and WSLg's directory can appear
+        // seconds later: a daemon that bound the temp directory is then not where a script run now
+        // computes. So when the XDG answer has no socket, the temp-directory answer is tried, and
+        // kept when a socket is there (SocketPathBuilder.ClientCandidates, the same fallback for the
+        // --attach relay). Without it the relay found nothing, the connect "restarted" the daemon
+        // and a second one came up beside the first.
+        var pick =
             $"_BD=\"${{_X:+$_X/beagle-term{suffix}}}\"; " +
             $"_BD=\"${{_BD:-$_T/beagle-term-$(id -un){suffix}}}\"; " +
             $"SOCK=\"$_BD/{SocketName}.sock\"; " +
@@ -283,6 +288,14 @@ internal sealed class RemoteHostLayout
             "_P=\"${_X:-$_T}\"; " +
             $"_BD=\"$_P/bt-$(printf '%s' \"$(id -un){suffix}\" | sha256sum | cut -c1-8)\"; " +
             $"SOCK=\"$_BD/{shortName}.sock\"; }}";
+
+        var defaults =
+            "_T=\"${TMPDIR:-/tmp}\"; _T=\"${_T%/}\"; " +
+            "_X=\"${XDG_RUNTIME_DIR:-}\"; [ -n \"$_X\" ] && [ -d \"$_X\" ] || _X=; " +
+            pick + "; " +
+            "if [ -n \"$_X\" ] && [ ! -S \"$SOCK\" ]; then " +
+            "_S1=\"$SOCK\"; _B1=\"$_BD\"; _X1=\"$_X\"; _X=; " + pick + "; " +
+            "[ -S \"$SOCK\" ] || { SOCK=\"$_S1\"; _BD=\"$_B1\"; }; _X=\"$_X1\"; fi";
 
         return
             $"_RT=\"${{{runtimeVar}:-}}\"; " +

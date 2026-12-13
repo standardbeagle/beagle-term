@@ -172,6 +172,50 @@ public sealed class RemoteHostLayoutShellTests
         Assert.Equal($"/home/vec/{dir}.deploy.lock", stdout.Result);
     }
 
+    /// <summary>
+    /// The XDG directory appeared after the daemon bound the temp directory (WSLg, on a freshly booted
+    /// distro): the prologue finds the daemon there rather than naming an empty path under XDG —
+    /// which the --attach relay reported as "Socket not found", and the connect answered by starting
+    /// a second daemon. With no socket anywhere it names the XDG path, where a start would bind.
+    /// </summary>
+    [SkippableTheory]
+    [InlineData("default", "beagle-term-e2e")]
+    [InlineData("e2e", "beagle-term-e2e-e2e")]
+    public void Prologue_FindsADaemonThatBoundTheTempDirectoryBeforeXdgExisted(string instance, string tempDirName)
+    {
+        Skip.If(OperatingSystem.IsWindows() || !File.Exists("/bin/sh"), "needs a POSIX sh (WSL variant covers Windows)");
+
+        var root = $"/tmp/btf{Guid.NewGuid().ToString("N")[..6]}";
+        try
+        {
+            var xdg = Directory.CreateDirectory(Path.Combine(root, "xdg")).FullName;
+            var tmp = Directory.CreateDirectory(Path.Combine(root, "t")).FullName;
+            var env = new Dictionary<string, string?>
+            {
+                ["HOME"] = Path.Combine(root, "home"),
+                ["USER_TAG"] = "e2e",
+                ["TMPDIR"] = tmp,
+                ["XDG_RUNTIME_DIR"] = xdg,
+            };
+            var xdgSock = $"{xdg}/{(instance == "default" ? "beagle-term" : "beagle-term-" + instance)}/session-server.sock";
+            Assert.Equal(xdgSock, RunPrologue(instance, env));
+
+            var tempSock = $"{tmp}/{tempDirName}/session-server.sock";
+            Directory.CreateDirectory(Path.GetDirectoryName(tempSock)!);
+            using (var s = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.Unix,
+                       System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Unspecified))
+            {
+                s.Bind(new System.Net.Sockets.UnixDomainSocketEndPoint(tempSock));
+                s.Listen();
+                Assert.Equal(tempSock, RunPrologue(instance, env));
+            }
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { /* best effort */ }
+        }
+    }
+
     /// <summary>The host reads its own paths.conf: last runtime line, quotes stripped, ~ expanded.</summary>
     [SkippableFact]
     public void Prologue_ReadsTheRuntimeKeyFromTheHostsSettingsFile()
