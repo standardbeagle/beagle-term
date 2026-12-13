@@ -20,8 +20,12 @@ import SurfaceCard from './SurfaceCard.svelte';
 import { surfaces } from '$lib/stores/surfaces.svelte';
 import { markdownRenderer } from '$lib/utils/markdown-renderer.svelte';
 import cardSource from './SurfaceCard.svelte?raw';
-// ?raw, not a file URL: under the CI's vitest environment import.meta.url is not a file: URL.
-import globalCss from '../../../styles/global.css?raw';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+
+// From the project root (vitest's cwd): under the vmThreads pool import.meta.url is not a file: URL,
+// and a ?raw import of a .css file comes back empty because the config disables CSS processing.
+const globalCss = readFileSync(resolve(process.cwd(), 'src/styles/global.css'), 'utf8');
 
 // A report an agent posted: sections, a table with long cells, a bulleted list, code spans.
 const REPORT = [
