@@ -227,6 +227,44 @@ function widenForRemoteConnect(connectBudgetMs: number): void {
  * as `<KIND> <uri without scheme>`.
  */
 async function expectActiveTabOn(page: Page, remoteUri: string, timeoutMs: number): Promise<void> {
+  try {
+    await expectActiveTabOnInner(page, remoteUri, timeoutMs);
+  } catch (err) {
+    // The page snapshot shows only the foreground. Say where the auto-session tab went: whether it
+    // exists, on which desktop, whether it has a session, and what is in front.
+    const state = await describeDesktops(page);
+    throw new Error(`${err instanceof Error ? err.message : String(err)}\n[desktops] ${state}`);
+  }
+}
+
+/** The desktop store as one line per desktop: processes with kind, source, session and status, and the foreground. */
+export async function describeDesktops(page: Page): Promise<string> {
+  return page.evaluate(async () => {
+    const ds = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as {
+      desktopStore: {
+        activeDesktopId: string | null;
+        desktops: Array<{
+          id: string; name: string; foregroundProcessId: string | null;
+          processes: Array<{ id: string; type: string; state: string; sessionManagerId?: string; sessionId?: string;
+            connectionStatus?: string; source?: { kind: string; uri?: string } }>;
+        }>;
+      };
+    };
+    const store = ds.desktopStore;
+    return JSON.stringify({
+      active: store.activeDesktopId,
+      desktops: store.desktops.map((d) => ({
+        id: d.id, name: d.name, fg: d.foregroundProcessId,
+        processes: d.processes.map((p) => ({
+          id: p.id, type: p.type, state: p.state, sm: p.sessionManagerId ?? null, session: p.sessionId ?? null,
+          status: p.connectionStatus ?? null, source: p.source?.uri ?? p.source?.kind ?? null,
+        })),
+      })),
+    });
+  }).catch((e: unknown) => `unavailable: ${e instanceof Error ? e.message : String(e)}`);
+}
+
+async function expectActiveTabOnInner(page: Page, remoteUri: string, timeoutMs: number): Promise<void> {
   // The badge is absent for a local session and `<KIND> <host>` otherwise. Its presence is
   // the proof; neither half is matched, because the kind label is the session manager's
   // (`workspace://` connects as `ssh`) and an SSH alias may render resolved.
@@ -633,7 +671,32 @@ async function establishSession(page: Page, url: string): Promise<void> {
   // in that window runs on the local shell and its completion is then dropped by the rebind,
   // leaving the desktop stuck at "Running...". The tab's connection badge only renders once the
   // process is on a non-local session manager, so it is the proof the fixture needs.
-  if (remoteUri) await expectActiveTabOn(page, remoteUri, connectBudget);
+  if (remoteUri) {
+    // While it waits, say where the auto-session tab is (stdout of the test's report): a hook
+    // timeout can end the wait before its own failure would, and then nothing says why.
+    const started = Date.now();
+    const pageLog: string[] = [];
+    const onConsole = (m: { type(): string; text(): string }) => {
+      if (pageLog.length < 400) pageLog.push(`+${((Date.now() - started) / 1000).toFixed(1)}s ${m.type()}: ${m.text().slice(0, 300)}`);
+    };
+    page.on("console", onConsole);
+    const probes = [45_000, 90_000, 135_000].map((ms) =>
+      setTimeout(() => {
+        void describeDesktops(page).then((state) => {
+          console.log(`[establishSession ${remoteUri} +${ms / 1000}s] ${state}`);
+          if (ms === 135_000) console.log(`[establishSession ${remoteUri}] page console so far:\n${pageLog.join("\n")}`);
+        });
+      }, ms));
+    try {
+      await expectActiveTabOn(page, remoteUri, connectBudget);
+    } catch (err) {
+      console.log(`[establishSession ${remoteUri}] page console:\n${pageLog.join("\n")}`);
+      throw err;
+    } finally {
+      probes.forEach(clearTimeout);
+      page.off("console", onConsole);
+    }
+  }
 
   const ta = textarea(page);
 

@@ -666,7 +666,11 @@ export function createDesktopRestore(deps: RestoreDeps) {
         }
         return;
       }
+      const before = ctx.getDesktops().flatMap((d) => d.processes.map((p) => p.id));
       ctx.setDesktops(rendered);
+      const after = new Set(rendered.flatMap((d) => d.processes.map((p) => p.id)));
+      console.debug(`[restore] rendered ${rendered.length} desktop(s); replaced processes not in the layout: ` +
+        `${before.filter((id) => !after.has(id)).join(',') || 'none'}`);
 
       // On restore, prefer the persisted active desktop when it actually has processes
       // — that preserves the user's last-active choice in the common case. Only redirect

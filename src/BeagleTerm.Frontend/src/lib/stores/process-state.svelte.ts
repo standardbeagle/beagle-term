@@ -181,6 +181,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     };
 
     ctx.addProcess(desktopId, stub);
+    console.debug(`[connect-stub] ${processId} added to ${desktopId} for ${uri}`);
 
     // The process id doubles as the session key, exactly as the local paths above do: this tab
     // gets its OWN runspace on the host (its own cwd and variables) and reattaches to that same
@@ -189,6 +190,8 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
       ? sessionManagerStore.createSessionManager(kind, uri, undefined, processId, { profileId: opts.profileId })
       : sessionManagerStore.createSessionManager(kind, uri, undefined, processId);
     connect.then((result) => {
+      console.debug(`[connect-stub] ${processId} connected (${result.sessionManagerId}); ` +
+        `presence=${processPresence(ctx.getDesktops(), desktopId, processId)}`);
       // The stub was killed (or its desktop closed) while the connect was out. Nothing will ever
       // address this session manager again — it is keyed on a process id no record holds — so
       // stop it rather than open a tab for a removed stub or leave its runspace running.
@@ -199,6 +202,8 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
       ctx.updateProcess(desktopId, processId, (p) => ({ ...p, sessionManagerId: result.sessionManagerId, connectionStatus: undefined }));
       deps.openSession(processId, { sessionManagerId: result.sessionManagerId, host: uri });
     }).catch((err: Error) => {
+      console.debug(`[connect-stub] ${processId} connect failed: ${err.message}; ` +
+        `presence=${processPresence(ctx.getDesktops(), desktopId, processId)}`);
       // The user closed the tab while it was connecting: they cancelled it. Its connect then
       // failing (or timing out) is not news, and a "Connection failed" toast for a tab they
       // already dismissed reads as a second, unrelated problem.
