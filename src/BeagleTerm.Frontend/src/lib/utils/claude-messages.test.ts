@@ -7,6 +7,8 @@ import {
 	shouldAutoApprove,
 	detectPermissionMode,
 	buildPermissionResponse,
+	describeGrants,
+	sessionGrantsOf,
 	buildQuestionResponse,
 	buildInterruptRequest,
 	buildControlErrorResponse,
@@ -152,6 +154,40 @@ describe('control responses', () => {
 				response: { behavior: 'allow', updatedInput: { file_path: 'C:\\work\\probe-one.txt', content: 'one' } },
 			},
 		});
+	});
+
+	// Captured from claude 2.x on 2026-12-12: a Bash prompt's own "don't ask again" suggestions.
+	const bashPrompt = {
+		type: 'control_request',
+		request_id: 'b-1',
+		request: {
+			subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'touch probe-file.txt' },
+			permission_suggestions: [
+				{ type: 'addRules', rules: [{ toolName: 'Bash', ruleContent: 'touch probe-file.txt' }], behavior: 'allow', destination: 'localSettings' },
+				{ type: 'addDirectories', directories: ['/work/repo'], destination: 'session' },
+				{ type: 'setMode', mode: 'acceptEdits', destination: 'session' },
+			],
+		},
+	};
+
+	it('reads the CLI\'s suggestions as grants for this session only', () => {
+		const req = parsePermissionRequest(bashPrompt)!;
+		expect(req.sessionGrants).toEqual([
+			{ type: 'addRules', behavior: 'allow', rules: [{ toolName: 'Bash', ruleContent: 'touch probe-file.txt' }], destination: 'session' },
+			{ type: 'addDirectories', directories: ['/work/repo'], destination: 'session' },
+		]);
+		expect(describeGrants(req.sessionGrants!)).toBe('Bash(touch probe-file.txt), files in /work/repo');
+		expect(sessionGrantsOf([{ type: 'addRules', behavior: 'deny', rules: [{ toolName: 'Bash' }] }, { type: 'setMode' }])).toBeUndefined();
+		expect(parsePermissionRequest(writePrompt)!.sessionGrants).toBeUndefined();
+	});
+
+	it('always-allow hands the grants back as updatedPermissions; a plain allow does not', () => {
+		const req = parsePermissionRequest(bashPrompt)!;
+		const always = JSON.parse(buildPermissionResponse(req, true, true)).response.response;
+		expect(always.behavior).toBe('allow');
+		expect(always.updatedPermissions).toEqual(req.sessionGrants);
+		expect(JSON.parse(buildPermissionResponse(req, true)).response.response.updatedPermissions).toBeUndefined();
+		expect(JSON.parse(buildPermissionResponse(req, false, true)).response.response.updatedPermissions).toBeUndefined();
 	});
 
 	it('denies with a reason', () => {

@@ -33,6 +33,12 @@ BeagleTerm runs the Claude CLI and renders its JSON stream as a chat. The CLI mu
 and on the PATH of the machine the session runs on. In a WSL or SSH workspace the CLI runs on
 that host, not on the Windows GUI machine.
 
+**Always allow.** When Claude asks to use a tool and its CLI suggests a rule for it (the rule its
+terminal UI offers as "don't ask again"), the permission prompt shows **Always allow**. It grants
+that rule only until this Claude session ends. BeagleTerm never writes it to
+`.claude/settings.local.json`, which is where the CLI's own suggestion would save it. The CLI's
+suggested mode change is left to the permission-mode picker.
+
 ### ACP agents (`/acp`)
 
 ```powershell
