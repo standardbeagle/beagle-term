@@ -144,7 +144,7 @@ describe('AcpChat permission prompt', () => {
     expect(session.blockedOnUser).toBe(true);
     const blue = [...el.querySelectorAll<HTMLInputElement>('input[type="radio"]')].find((r) => r.value === 'Blue')!;
     blue.checked = true;
-    blue.dispatchEvent(new Event('change'));
+    blue.dispatchEvent(new Event('change', { bubbles: true }));
     await settle();
     el.querySelector<HTMLButtonElement>('[data-testid="acp-question-submit"]')!.click();
     await settle();
