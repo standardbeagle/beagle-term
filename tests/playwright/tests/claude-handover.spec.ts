@@ -66,6 +66,15 @@ async function recordHandoverFrames(p: Page) {
       const t = ev.target as HTMLElement | null;
       if (t?.closest?.('[data-testid="restart-recovered"]')) w.__handoverFrames?.push(`click on Back to chat (disabled=${(t.closest('button') as HTMLButtonElement | null)?.disabled})`);
     }, { capture: true });
+    const describe = (ev: Event) => {
+      const t = ev.target as HTMLElement | null;
+      const b = document.querySelector('[data-testid="restart-recovered"]')?.getBoundingClientRect();
+      const pe = ev as PointerEvent;
+      return `${ev.type} at ${pe.clientX},${pe.clientY} on <${t?.tagName?.toLowerCase()} class="${String(t?.className ?? '').slice(0, 60)}"> button at ${b ? `${Math.round(b.x)},${Math.round(b.y)} ${Math.round(b.width)}x${Math.round(b.height)}` : 'gone'}`;
+    };
+    for (const type of ['pointerdown', 'pointerup', 'click']) {
+      document.addEventListener(type, (ev) => { w.__handoverFrames?.push(describe(ev)); }, { capture: true });
+    }
     if (w.__handoverHooked) return;
     w.__handoverHooked = true;
     const original = WebSocket.prototype.send;
