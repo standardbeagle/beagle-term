@@ -163,8 +163,27 @@ function Invoke-Run {
     foreach ($dir in 'src/BeagleTerm.Frontend', 'tests/playwright') {
         if (-not (Test-Path (Join-Path $repo "$dir/node_modules"))) {
             Say "installing $dir"
-            & pnpm --dir (Join-Path $repo $dir) install --frozen-lockfile 2>&1 | Select-Object -Last 3
+            # --ignore-scripts: tests/playwright's install script downloads browsers with no bound; that is the
+            # step below, bounded.
+            & pnpm --dir (Join-Path $repo $dir) install --frozen-lockfile --ignore-scripts 2>&1 | Select-Object -Last 3
         }
+    }
+    # The browser this Playwright version drives, once per machine (~/.cache/ms-playwright is shared). Bounded:
+    # a download that stalled on build3 (2026-12-13, no byte for 20 min, one socket open) held its booking for
+    # nothing. A miss here stops the run (2) and says so; nothing is retried behind the caller's back.
+    $pwCli = Join-Path $playwrightDir 'node_modules/@playwright/test/cli.js'
+    $browserMin = if ($env:BEAGLE_E2E_BROWSER_INSTALL_MIN) { [int]$env:BEAGLE_E2E_BROWSER_INSTALL_MIN } else { 5 }
+    $dl = Start-Process node -ArgumentList @($pwCli, 'install', 'chromium-headless-shell') -PassThru -NoNewWindow `
+        -RedirectStandardOutput (Join-Path $root 'browser-install.log') -RedirectStandardError (Join-Path $root 'browser-install.err')
+    if (-not $dl.WaitForExit($browserMin * 60000)) {
+        & pkill -KILL -P $dl.Id 2>$null; & kill -KILL $dl.Id 2>$null   # its downloader is a child process
+        $run.reason = "the Playwright browser download did not finish in $browserMin min (BEAGLE_E2E_BROWSER_INSTALL_MIN)"
+        Say $run.reason Red; $script:result = 2; return
+    }
+    if ($dl.ExitCode -ne 0) {
+        Get-Content (Join-Path $root 'browser-install.err') -Tail 5 -ErrorAction SilentlyContinue | ForEach-Object { "    $_" }
+        $run.reason = "playwright install chromium-headless-shell failed (exit $($dl.ExitCode))"
+        Say $run.reason Red; $script:result = 2; return
     }
 
     # ── Fixtures, once, when a selected spec drives them ──────────────────────────────────
