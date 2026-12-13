@@ -122,9 +122,18 @@ Remove-Item $stampPath -Force -ErrorAction SilentlyContinue
 $started = Get-Date
 $buildArgs = if ($bundle) { @('build', 'src/BeagleTerm.Web/BeagleTerm.Web.csproj', '--nologo') }
              else { @('build', 'src/BeagleTerm/BeagleTerm.csproj', '--nologo', '-p:SkipFrontend=true') }
-Write-Host "[build-e2e] dotnet $($buildArgs -join ' ')"
-& dotnet @buildArgs
+# The session server is built by BeagleTerm.csproj's MSBuild tasks (BuildLocalSessionServer, PublishSessionServer),
+# not by a ProjectReference, so building the app never restores it: a fresh checkout failed with NETSDK1004
+# (no project.assets.json) where a solution build had always restored it first. Its RuntimeIdentifiers cover
+# every payload RID, so this plain restore is what the publishes need too. A no-op when nothing changed.
+Write-Host "[build-e2e] dotnet restore src/BeagleTerm.SessionServer/BeagleTerm.SessionServer.csproj"
+& dotnet restore src/BeagleTerm.SessionServer/BeagleTerm.SessionServer.csproj --nologo -v:q
 $code = $LASTEXITCODE
+if ($code -eq 0) {
+    Write-Host "[build-e2e] dotnet $($buildArgs -join ' ')"
+    & dotnet @buildArgs
+    $code = $LASTEXITCODE
+}
 # Stamped only on success, and only for a clean tree: a dirty tree's build matches no commit.
 if ($code -eq 0 -and -not @(& git status --porcelain 2>$null)) {
     $outputs = @(Get-Outputs)
