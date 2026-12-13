@@ -206,6 +206,129 @@ public class AcpReconnectSurvivalTests : IAsyncLifetime
         Assert.Equal(providerId, (await store.LoadAsync("acp", "recovered-resume"))!.Header.AgentSessionId);
     }
 
+    // ---- honest resume: a continuation only after a proven session/load ------------------------------------
+
+    /// <summary>A ledger that recorded <paramref name="conversation"/> as cut off mid-turn by a replace, read by this daemon.</summary>
+    private BeagleTerm.SessionServer.Shutdown.ShutdownLedger CutOffMidTurn(string conversation, string dir)
+    {
+        var path = Path.Combine(dir, BeagleTerm.SessionServer.Shutdown.ShutdownLedger.FileName);
+        new BeagleTerm.SessionServer.Shutdown.ShutdownLedger(path, "previous-daemon") { AutoRestart = true, ExtraNoRerun = "" }
+            .Record(BeagleTerm.SessionServer.Shutdown.ShutdownPlanner.ActionReplace,
+            [
+                new BeagleTerm.SessionServer.Shutdown.LedgerTerminal(
+                    BeagleTerm.SessionServer.Shutdown.LedgerKinds.ChatId(BeagleTerm.SessionServer.Shutdown.LedgerKinds.Acp, "cut-chat"),
+                    BeagleTerm.SessionServer.ActivityClassifier.Working, BeagleTerm.SessionServer.Shutdown.LedgerKinds.Acp, null)
+                {
+                    Kind = BeagleTerm.SessionServer.Shutdown.LedgerKinds.Acp,
+                    ConversationKey = BeagleTerm.SessionServer.Shutdown.LedgerKinds.Conversation(BeagleTerm.SessionServer.Shutdown.LedgerKinds.Acp, conversation),
+                },
+            ]);
+        return new BeagleTerm.SessionServer.Shutdown.ShutdownLedger(path, "this-daemon") { AutoRestart = true, ExtraNoRerun = "" };
+    }
+
+    private static async Task ReadUntilDeltaAsync(Conn conn, string text)
+    {
+        if (Deltas(conn.Notifications).Any(d => d.Contains(text, StringComparison.Ordinal))) return;
+        using var timeout = TestTimeouts.HangToken();
+        while (true)
+        {
+            var line = await conn.Reader.ReadLineAsync(timeout.Token);
+            Assert.NotNull(line);
+            var el = JsonDocument.Parse(line!).RootElement.Clone();
+            if (!el.TryGetProperty("method", out _) || IsProgress(el)) continue;
+            conn.Notifications.Add(el);
+            if (Deltas([el]).Any(d => d.Contains(text, StringComparison.Ordinal))) return;
+        }
+    }
+
+    private static JsonElement CreatedOf(IEnumerable<JsonElement> stream) =>
+        stream.First(e => e.GetProperty("method").GetString() == "acp.created").GetProperty("params");
+
+    /// <summary>
+    /// A chat a replace cut off mid-turn whose agent cannot take the conversation back (session/load refused) comes back
+    /// as a fresh session: the daemon says so (<c>contextRestored: false</c>) and does NOT tell the fresh agent to
+    /// "continue what you were doing" — it has nothing to continue, and would invent something.
+    /// </summary>
+    [SkippableFact]
+    public async Task ARefusedResume_IsReportedFresh_AndIsNotToldToContinue()
+    {
+        var command = MockAcpCommand();
+        Skip.If(command is null, "Node or mock-acp.js unavailable");
+        var dir = Path.Combine(Path.GetTempPath(), "beagle-honest-resume", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var handler = GetPrivate<AcpRpcHandler>(_server, "_acpHandler");
+            handler.Ledger = CutOffMidTurn("gone-provider", dir);
+            await using var conn = await ConnectAsync();
+
+            var response = await RequestAsync(conn, "acp.create", new
+            {
+                sessionId = "fresh-instead", command, cwd = AppContext.BaseDirectory,
+                resumeAgentSessionId = "gone-provider", correlationId = "fresh-correlation",
+            });
+
+            Assert.False(response.TryGetProperty("error", out _));
+            var created = CreatedOf(await ReadUntilAsync(conn, "acp.created"));
+            Assert.False(created.GetProperty("contextRestored").GetBoolean());
+            Assert.False(created.TryGetProperty("continued", out var sent) && sent.ValueKind == JsonValueKind.String);
+            // Taken all the same: the record was this chat's, and a later resume must not find it.
+            Assert.Null(handler.Ledger.Peek(BeagleTerm.SessionServer.Shutdown.LedgerKinds.ChatId(BeagleTerm.SessionServer.Shutdown.LedgerKinds.Acp, "cut-chat")));
+        }
+        finally { try { Directory.Delete(dir, recursive: true); } catch { } }
+    }
+
+    /// <summary>
+    /// The same chat whose agent DID take its conversation back is told to continue (the continuation is its first
+    /// prompt, and <c>contextRestored: true</c>) — unless the window says the user turned auto-continue off.
+    /// </summary>
+    [SkippableTheory]
+    [InlineData(null)]
+    [InlineData(false)]
+    public async Task AProvenResume_IsToldToContinue_UnlessTheUserTurnedItOff(bool? autoContinue)
+    {
+        var command = MockAcpCommand();
+        Skip.If(command is null, "Node or mock-acp.js unavailable");
+        var dir = Path.Combine(Path.GetTempPath(), "beagle-honest-resume", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            await using var owner = await ConnectAsync();
+            var source = $"proven-source-{autoContinue}";
+            await RequestAsync(owner, "acp.create", new { sessionId = source, command, cwd = AppContext.BaseDirectory });
+            await RequestAsync(owner, "acp.input", new { sessionId = source, content = "proven-history" });
+            await ReadUntilAsync(owner, "acp.idle");
+            var handler = GetPrivate<AcpRpcHandler>(_server, "_acpHandler");
+            var journal = GetPrivate<AgentSessionJournal>(handler, "_journal");
+            Assert.True(journal.TryGet(source, out var entry));
+            var providerId = entry.AgentSessionId!;
+            handler.Ledger = CutOffMidTurn(providerId, dir);
+            await using var resumed = await ConnectAsync();
+
+            var response = await RequestAsync(resumed, "acp.create", new
+            {
+                sessionId = $"proven-resume-{autoContinue}", command, cwd = AppContext.BaseDirectory,
+                resumeAgentSessionId = providerId, correlationId = "proven-correlation", autoContinue,
+            });
+
+            Assert.False(response.TryGetProperty("error", out _));
+            var created = CreatedOf(await ReadUntilAsync(resumed, "acp.created"));
+            Assert.True(created.GetProperty("contextRestored").GetBoolean());
+            if (autoContinue == false)
+            {
+                Assert.False(created.TryGetProperty("continued", out var sent) && sent.ValueKind == JsonValueKind.String);
+            }
+            else
+            {
+                Assert.Contains("Continue what you were doing", created.GetProperty("continued").GetString());
+                // Sent as the first prompt of the resumed conversation: the mock echoes it in its answer. (The load's own
+                // "history is in" idle comes first, so this reads past it to the echo.)
+                await ReadUntilDeltaAsync(resumed, "Continue what you were doing");
+            }
+        }
+        finally { try { Directory.Delete(dir, recursive: true); } catch { } }
+    }
+
     private async Task<JsonElement> RequestAsync(Conn conn, string method, object? parameters = null)
     {
         var id = Interlocked.Increment(ref _requestId);

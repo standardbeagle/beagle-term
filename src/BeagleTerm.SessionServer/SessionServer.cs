@@ -1012,8 +1012,6 @@ public sealed partial class SessionServer : IAsyncDisposable
         {
             allocations = new Fleet.FleetAllocations(aggregates: _localMode, BeagleTermPaths.FleetMachinesPath)
             {
-                Leases = () => table?.Leases() ?? [],
-                Resources = () => table?.Resources ?? [],
                 Agents = _processHandler.FleetAgentFacts,
             };
         }

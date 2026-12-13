@@ -14,6 +14,7 @@ port-5280 collisions. Raw `dotnet test` / `pnpm dev` skip that sweep.
 ```bash
 tman gate                  # THE per-change gate: ~4000 tests, ~55-65s of test phase + build
 tman build                 # supervised solution build
+tman build-e2e             # only what E2E runs (backend + payloads; web host when a spec needs it)
 tman check                 # svelte-check          tman vitest   # frontend unit tests
 tman ls                    # what is running       tman clean    # reap orphans
 
@@ -124,7 +125,18 @@ is not its launcher's — from an agent, use that rather than a backgrounded she
 **A green run whose fixtures were not up is not a full verdict.** When Docker does not answer in WSL the SSH and
 Docker-PTY specs skip, and the run can still exit 0: that was 134 of 148 runs on the Windows E2E boxes in one week
 (2026-12-05..12). `run.json` records `fixtures`, and the run's last line says `FIXTURES <state>` unless they were
-up; report such a run as "SSH/Docker specs not run". `BEAGLE_E2E_REQUIRE_FIXTURES=1` stops it instead (exit 2).
+up; report such a run as "SSH/Docker specs not run". Fixtures are therefore **required by default**: a run whose
+specs need them (any spec naming `checkSshFixture`, `checkDockerFixture`, `checkNoDotnetFixture`, `beagle-test-ssh`
+or `docker://` — a full run always does) stops with exit 2 and a message saying why when `wsl.exe docker info` does
+not answer, when fixture setup fails, or when `BEAGLE_SKIP_FIXTURE_SETUP=true` and they are not up.
+`BEAGLE_E2E_REQUIRE_FIXTURES=0` is the opt-out for a local run on a machine without Docker in WSL (the specs skip and
+the FIXTURES line says so); `=1` requires them even for a subset that does not need them. What took the Windows
+E2E boxes' fixtures down was WSL, not Docker: those boxes have no interactive logon and are reached over a de-elevated
+ssh token, and a WSL VM started that way gave non-elevated launches no C: (drvfs) mount — first every non-elevated
+`wsl.exe` timed out (`Wsl/Service/0x8007274c`, the VM's `dmesg` saying `Non-Admin namespace has not been initialized`),
+then, after a WSL restart, launches worked but `wslpath` could not reach the checkout — while elevated launches kept
+`/mnt/c` and Docker throughout. The box runner therefore runs the box script elevated. Diagnose with
+`grep ' /mnt/c ' /proc/self/mounts` from a plain `wsl.exe`, not from an ssh session into the VM.
 
 **A backend killed mid-deploy leaves the host's deploy lock held for five minutes.** The lock
 (`~/.beagle-term[-<instance>].deploy.lock` — per instance, so E2E's is `~/.beagle-term-e2e.deploy.lock`;

@@ -343,7 +343,12 @@ function New-BatchPlan([string[]]$Specs, [int]$Size, [int]$Lanes) {
 # through the alias as-is paid a `dotnet restore` plus a `dotnet watch` build every time — 25-46s
 # of each restart, most of the "~20-30s" above. Once a built backend has come up healthy, the
 # rest start that same build (-NoBuild), and health is polled every second, not every five.
-$script:backendBuilt = $false
+#
+# BEAGLE_E2E_PREBUILT=1 says the caller has just built this tree (`tman build-e2e`, the E2E runner on
+# the Windows boxes), so even the first start is -NoBuild: a second build of the same tree found
+# nothing to do and still cost a restore and an MSBuild pass. A start that finds no build on disk
+# fails rather than builds, and the run stops on it, as for any backend that will not come up.
+$script:backendBuilt = $env:BEAGLE_E2E_PREBUILT -eq '1'
 function Restart-Backend {
     param([string]$Why)
     $runArgs = @('run', '--name', 'backend', '--replace', '--alias', 'backend-e2e')
@@ -957,6 +962,34 @@ function Test-WslDocker {
     }
 }
 
+# What makes a spec need the Docker fixtures: a fixture helper from fixtures/index.ts (the SSH auth-matrix
+# probes, the workspace/docker session helpers, the tarpit), a fixture host alias (beagle-test-ssh*), or a
+# remote URI of a kind only the fixtures serve. Without them such a spec skips, and its batch still reads
+# green. Over-matching costs a setup; missing one skips tests. scripts/e2e-platforms.ps1 keeps the same list.
+$fixturePattern = 'checkSshFixture|checkDockerFixture|checkNoDotnetFixture|checkWorkspaceServer|setupSshWorkspaceSession|setupDockerSession|gotoWorkspaceApp|gotoDockerApp|startSshTarpit|beagle-test-ssh|workspace://|docker://|ssh://'
+function Get-FixtureSpecs([string[]]$Specs) {
+    @($Specs | Where-Object {
+        $text = Get-Content (Join-Path $playwrightDir $_) -Raw -ErrorAction SilentlyContinue
+        $text -and $text -match $fixturePattern
+    })
+}
+
+# Fixtures are REQUIRED by default: a run whose specs need them (a full run always does) stops with
+# exit 2 when Docker or the fixtures are not up, rather than finishing green with those specs skipped.
+# BEAGLE_E2E_REQUIRE_FIXTURES=0 is the opt-out for a local run on a machine without Docker in WSL;
+# =1 requires them even for a subset that does not need them.
+function Get-FixturesRequired([string[]]$Specs) {
+    switch ($env:BEAGLE_E2E_REQUIRE_FIXTURES) {
+        '0' { return [pscustomobject]@{ Required = $false; Why = 'BEAGLE_E2E_REQUIRE_FIXTURES=0' } }
+        '1' { return [pscustomobject]@{ Required = $true; Why = 'BEAGLE_E2E_REQUIRE_FIXTURES=1' } }
+    }
+    $need = @(Get-FixtureSpecs $Specs)
+    if ($need.Count -eq 0) { return [pscustomobject]@{ Required = $false; Why = 'no spec in this run needs them' } }
+    $names = @($need | Select-Object -First 3 | ForEach-Object { Split-Path $_ -Leaf })
+    $more = if ($need.Count -gt 3) { " and $($need.Count - 3) more" } else { '' }
+    [pscustomobject]@{ Required = $true; Why = "$($need.Count) spec(s) need them: $($names -join ', ')$more" }
+}
+
 function Initialize-Fixtures {
     # ONCE per run, here, instead of once per playwright process in global-setup. Setup
     # rebuilds and restarts the SSH containers and redeploys the workspace server into each,
@@ -967,20 +1000,36 @@ function Initialize-Fixtures {
     # them still ends "finished" with the SSH and Docker-PTY specs skipped, and for three days of
     # 2026-12 every run on both Windows E2E boxes did exactly that: WSL's Docker had stopped
     # answering, the one yellow line saying so scrolled away, and the journal said nothing.
-    # BEAGLE_E2E_REQUIRE_FIXTURES=1 makes a missing Docker stop the run instead (exit 2).
+    # Required by default (Get-FixturesRequired): a missing Docker stops the run instead (exit 2).
+    $req = Get-FixturesRequired $specs
+    $optOut = 'BEAGLE_E2E_REQUIRE_FIXTURES=0 runs without them (their specs skip)'
     if ($env:BEAGLE_SKIP_FIXTURE_SETUP -eq 'true') {
+        # Set up by someone else: fine when they are answering, a stop when they are required and not.
         Write-Host '[e2e] fixture setup skipped (BEAGLE_SKIP_FIXTURE_SETUP=true)' -ForegroundColor Yellow
         $script:fixtureState = 'skipped: BEAGLE_SKIP_FIXTURE_SETUP=true'
+        if ($req.Required -and -not ((Test-WslDocker) -and (Test-FixturesUp))) {
+            Stop-Run "fixtures are required ($($req.Why)) but BEAGLE_SKIP_FIXTURE_SETUP=true and they are not up. Run ``tman fixtures``, or $optOut"
+        }
         return $false
     }
     $env:BEAGLE_SKIP_FIXTURE_SETUP = 'true'   # for every playwright process this run starts
 
+    # Only when a spec of this run drives them. Setup rebuilds eight containers and deploys the session
+    # server into six: most of a targeted run's setup minutes, paid by runs of `dock` or `split-panes`
+    # that never open an SSH or Docker session. A spec that does names a fixture helper or a remote URI.
+    # BEAGLE_E2E_REQUIRE_FIXTURES=1 sets them up regardless.
+    if (-not $req.Required -and @(Get-FixtureSpecs $specs).Count -eq 0) {
+        $script:fixtureState = 'not needed: no selected spec uses the SSH or Docker fixtures'
+        Write-Host "[e2e] fixtures not set up: no selected spec uses them" -ForegroundColor DarkGray
+        return $false
+    }
+
     if (-not (Test-WslDocker)) {
         $script:fixtureState = "unavailable: Docker did not answer in the default WSL distro within $($script:dockerProbeSeconds)s"
-        if ($env:BEAGLE_E2E_REQUIRE_FIXTURES -eq '1') {
-            Stop-Run "$($script:fixtureState) (BEAGLE_E2E_REQUIRE_FIXTURES=1). Restart WSL's Docker on this box (wsl.exe docker info must answer)"
+        if ($req.Required) {
+            Stop-Run "fixtures are required ($($req.Why)), and $($script:fixtureState). ``wsl.exe docker info`` must answer from this (non-elevated) session: start Docker in the default distro, or $optOut"
         }
-        Write-Host '[e2e] Docker is not available in the default WSL distro: the SSH and Docker-PTY specs will skip' -ForegroundColor Yellow
+        Write-Host "[e2e] Docker is not available in the default WSL distro: the SSH and Docker-PTY specs will skip (fixtures not required: $($req.Why))" -ForegroundColor Yellow
         return $false
     }
     $script:fixtureState = 'up'
@@ -1093,8 +1142,12 @@ if (-not ((Test-Path $playwrightBin) -or (Test-Path "$playwrightBin.cmd"))) {
 try {
 # A resume is a new process with a new root: what the run it resumes left is swept as its own.
 Enter-RunTemp "e2e-$($run.runId)"
+$fixtureStart = Get-Date
 [void](Initialize-Fixtures)
 $run | Add-Member -NotePropertyName fixtures -NotePropertyValue $script:fixtureState -Force
+# How long the fixtures took to set up (0 when no spec needed them): the journal's own measure of setup cost.
+$run | Add-Member -NotePropertyName fixtureSeconds -NotePropertyValue ([math]::Round(((Get-Date) - $fixtureStart).TotalSeconds)) -Force
+if ($run.fixtureSeconds -gt 0) { Write-Host ("[e2e] fixture setup took {0:n0}s" -f $run.fixtureSeconds) -ForegroundColor DarkGray }
 Write-Run $runDir $run
 
 Set-Location $playwrightDir
@@ -1224,7 +1277,8 @@ Write-Run $runDir $run
 
 $sum = { param($field) ($done.Values | ForEach-Object { [int]$_.$field } | Measure-Object -Sum).Sum }
 Write-Host "[e2e] run $($run.runId) finished: passed $(& $sum 'passed') failed $(& $sum 'failed') skipped $(& $sum 'skipped') across $totalBatches batches" -ForegroundColor $(if ($failedBatches) { 'Red' } else { 'Green' })
-if ($script:fixtureState -ne 'up') {
+# 'not needed' is no gap in the verdict: no selected spec drives the fixtures.
+if ($script:fixtureState -ne 'up' -and $script:fixtureState -notlike 'not needed*') {
     Write-Host "[e2e] FIXTURES $($script:fixtureState): the SSH and Docker-PTY specs did not run, so this verdict does not cover them" -ForegroundColor Yellow
 }
 if ($failedBatches) {
