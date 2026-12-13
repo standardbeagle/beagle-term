@@ -124,6 +124,15 @@ internal sealed class BridgeAiContext : ISessionAgents
             throw new BeagleTerm.Acp.AcpUserFacingException(response.Error!.Message);
     }
 
+    public async Task<JsonElement?> PlaceAcpAsync(string sessionId, CancellationToken ct = default)
+    {
+        var bridge = await _getBridge(ct);
+        var response = await bridge.SendRequestAsync("acp.place", new { sessionId }, ct);
+        if (response.IsError)
+            throw new BeagleTerm.Acp.AcpUserFacingException(response.Error!.Message);
+        return response.Result;
+    }
+
     public async Task SetAcpConfigOptionAsync(
         string sessionId, string optionId, string value, CancellationToken ct = default)
     {

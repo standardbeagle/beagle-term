@@ -141,6 +141,7 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
         register("acp:setConfigOption", HandleSetConfigOptionAsync);
         register("acp:list", HandleListAsync);
         register("acp:attach", HandleAttachAsync);
+        register("acp:place", HandlePlaceAsync);
     }
 
     /// <summary>
@@ -626,6 +627,39 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
             // obeying and then answering as the wrong model.
             _sender.ReplyErrorAs("acp:error", RequestIds.From(payload),
                 $"Failed to set {optionId}: {ErrorSanitizer.ForClient(ex)}");
+        }
+    }
+
+    /// <summary>Allowlisted <c>acp:place:error</c> text for a place the host could not read.</summary>
+    internal const string PlaceFailedError = "Could not read where the agent works.";
+
+    /// <summary>
+    /// <c>acp:place {sessionId}</c> → <c>acp:place:result {sessionId, place}</c>: the chat's place read now by the
+    /// host that runs its agent (cwd, repository, branch, git summary). Null where the host reads none.
+    /// </summary>
+    private async Task HandlePlaceAsync(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var sessionId = JsonPayload.String(payload, "sessionId");
+        if (string.IsNullOrEmpty(sessionId))
+        {
+            _sender.ReplyError("acp:place", ids, "acp:place needs a sessionId");
+            return;
+        }
+        if (ChannelFor(sessionId) is not { } channel)
+        {
+            _sender.ReplyError("acp:place", ids, UnboundSessionError);
+            return;
+        }
+        try
+        {
+            var place = await channel.PlaceAsync(sessionId, GuiRequestCancellation.Token);
+            _sender.Reply("acp:place", ids, new Dictionary<string, object?> { ["sessionId"] = sessionId, ["place"] = place });
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[AcpMessageHandler] acp:place failed for {sessionId}: {ex.GetType().Name}");
+            _sender.ReplyError("acp:place", ids, PlaceFailedError);
         }
     }
 

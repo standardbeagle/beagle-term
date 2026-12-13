@@ -188,6 +188,14 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// <summary>The read-only legacy reader of Copilot SDK chat transcripts (<c>copilot.transcript</c>).</summary>
     private readonly LegacyCopilotTranscripts _copilotTranscripts;
     private readonly AcpRpcHandler _acpHandler;
+
+    /// <summary>A chat's place (§6.3): one reader for both chat surfaces, over the daemon's repository cache.</summary>
+    private void WireChatPlaces()
+    {
+        var places = new ChatPlaces((cwd, refresh) => _smHandler.Repos.Get(cwd, refresh), _processHandler.PlaceOfCwd);
+        _acpHandler.Places = places;
+        _processHandler.ChatPlaces = places;
+    }
     private readonly ProcessRpcHandler _processHandler;
     private readonly OperationStore _operations = new();
     private readonly OperationRpcHandler _operationHandler;
@@ -561,6 +569,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _processHandler.Repos = _smHandler.Repos;
         _surfaceHandler.ResolveRepo = cwd => _smHandler.Repos.Get(cwd);
         (_projectHandler, _noticeHandler) = OpenProjects(_isolatedStateRoot, _smHandler.Repos, _processHandler);
+        WireChatPlaces();
         _inboxFollow = WireInboxFollow();
         WireNoticeAnswers();
         // desktop.shutdown ends the work its rows record here through the stop RPCs' own paths.
@@ -671,6 +680,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _processHandler.Repos = _smHandler.Repos;
         _surfaceHandler.ResolveRepo = cwd => _smHandler.Repos.Get(cwd);
         (_projectHandler, _noticeHandler) = OpenProjects(_isolatedStateRoot, _smHandler.Repos, _processHandler);
+        WireChatPlaces();
         _inboxFollow = WireInboxFollow();
         WireNoticeAnswers();
         // desktop.shutdown ends the work its rows record here through the stop RPCs' own paths.

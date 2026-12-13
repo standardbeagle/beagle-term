@@ -48,6 +48,8 @@ internal sealed class RemoteAcpChannel : IAcpChannel, IDisposable
             ["acp.configOptions"] = "acp:configOptions",
             ["acp.update"] = "acp:update",
             ["acp.attached"] = "acp:attached",
+            // Where the agent works changed (a turn's end, a git state that moved): §6.3.
+            ["acp.placeChanged"] = "acp:placeChanged",
             // Another client named this bridge in a takeover and the host handed it the chat.
             ["acp.displaced"] = "acp:displaced",
         };
@@ -181,6 +183,16 @@ internal sealed class RemoteAcpChannel : IAcpChannel, IDisposable
     public Task SetConfigOptionAsync(
         string sessionId, string optionId, string value, CancellationToken ct = default)
         => _context.Agents.SetAcpConfigOptionAsync(sessionId, optionId, value, ct);
+
+    /// <summary>The place the host reads now; the <c>place</c> field of its <c>acp.place</c> answer.</summary>
+    public async Task<JsonElement?> PlaceAsync(string sessionId, CancellationToken ct = default)
+    {
+        var result = await _context.Agents.PlaceAcpAsync(sessionId, ct).ConfigureAwait(false);
+        return result is { ValueKind: JsonValueKind.Object } r && r.TryGetProperty("place", out var place)
+            && place.ValueKind == JsonValueKind.Object
+            ? place.Clone()
+            : null;
+    }
 
     public void Dispose()
     {

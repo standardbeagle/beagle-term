@@ -21,6 +21,8 @@
   import { startPendingAttempt } from '$lib/stores/agent-attempt';
   import type { Snippet } from 'svelte';
   import AgentCarousel from './surfaces/AgentCarousel.svelte';
+  import ChatPlaceChip from './ChatPlaceChip.svelte';
+  import { chatPlaces } from '$lib/stores/chat-places.svelte';
 
   /** Provider display configuration. */
   export interface AiChatProviderConfig {
@@ -138,6 +140,9 @@
 
   // Set when the chat is a desktop process's pane (ChatPaneSlot); absent in any other host.
   const pane = getChatPaneControls();
+
+  // Where the agent works (§6.3), as its daemon says — keyed by the chat's daemon id, so no provider passes it.
+  const place = $derived(chatPlaces.get(session.sessionId));
 
   let inputRef: HTMLTextAreaElement;
   let messagesRef: HTMLDivElement;
@@ -660,6 +665,17 @@
     <div class="header-left">
       <span class="provider-icon">{provider.icon}</span>
       <span class="title">{provider.title}</span>
+      {#if place}
+        <ChatPlaceChip
+          {place}
+          onTerminalHere={pane ? (cwd) => pane.openTerminalBeside(cwd) : undefined}
+          onGitPanel={pane ? (root) => pane.openGitPanel(root) : undefined}
+          onOpenFolder={pane ? (path) => pane.openPath(path) : undefined}
+          onRefresh={() => {
+            if (session.sessionId) void chatPlaces.refresh(session.sessionId, session.init?.sessionManagerId as string | undefined);
+          }}
+        />
+      {/if}
       {#if headerExtra}
         {@render headerExtra()}
       {/if}
@@ -950,6 +966,8 @@
     display: flex;
     align-items: center;
     gap: var(--spacing-sm);
+    /* The place chip shrinks (ellipsis) before the header's controls do. */
+    min-width: 0;
   }
 
   .provider-icon {
