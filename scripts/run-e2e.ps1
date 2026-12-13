@@ -1313,3 +1313,4 @@ exit 0
     if ($lanes -gt 1) { Stop-LaneStacks }
     Exit-RunTemp
 }
+# scratch: CI test, do not merge
