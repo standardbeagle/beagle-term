@@ -26,7 +26,9 @@ on:
       - "nuget.config"
       - ".tman.kdl"
       - ".github/workflows/dotnet-tests.yml"
+  # `labeled`: labelling a pull request merge-ready is what runs the Windows job for it (below).
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
 
 permissions:
@@ -44,6 +46,14 @@ jobs:
   # and a required check that never reports leaves the pull request blocked; a SKIPPED job counts as
   # passed. So the workflow always runs, and the job below is skipped when nothing it checks changed.
   # Fails open: any doubt (API error, 3000+ files, a push or dispatch) runs the checks.
+  #
+  # It also decides whether the Windows job runs at all. The self-hosted Windows runners are also
+  # the E2E boxes, and running them on every push of every pull request queued them for hours. So
+  # on a pull request it runs only when the pull request is labelled `merge-ready` (the merge loop
+  # adds it; a later push to a labelled pull request runs it again) or changes Windows-specific
+  # code (scripts/ci/windows-checks-needed.sh, read from the BASE commit so a pull request cannot
+  # loosen it for itself). A push to main, a dispatch and a fork's pull request (GitHub-hosted
+  # Windows) always run it. See "CI" in AGENTS.md for the check states this produces.
   changes:
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64", "buildhost3"]') }}
     timeout-minutes: 5
@@ -52,6 +62,7 @@ jobs:
       pull-requests: read
     outputs:
       relevant: ${{ steps.files.outputs.relevant }}
+      windows: ${{ steps.windows.outputs.windows }}
     steps:
       - id: files
         shell: bash
@@ -73,9 +84,41 @@ jobs:
           echo "relevant=$relevant" >> "$GITHUB_OUTPUT"
           echo "checks needed: $relevant"
 
+      - name: Windows rule (base commit)
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          sparse-checkout: scripts/ci
+          path: base-rule
+          persist-credentials: false
+
+      - id: windows
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+          FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+          MERGE_READY: ${{ contains(github.event.pull_request.labels.*.name, 'merge-ready') }}
+        run: |
+          rule=base-rule/scripts/ci/windows-checks-needed.sh
+          if [ "$EVENT" != pull_request ]; then out=$'windows=true\nreason=not a pull request'
+          elif [ -f "$rule" ]; then out=$(bash "$rule" "$GITHUB_REPOSITORY" "$PR")
+          else out=$'windows=true\nreason=the base commit has no Windows rule'
+          fi
+          windows=$(sed -n 's/^windows=//p' <<< "$out"); reason=$(sed -n 's/^reason=//p' <<< "$out")
+          [ "$windows" = false ] || windows=true
+          echo "windows=$windows" >> "$GITHUB_OUTPUT"
+          echo "::notice title=Windows jobs::$([ "$windows" = true ] && echo run || echo 'deferred until labelled merge-ready'): $reason"
+
   test:
     needs: changes
-    if: needs.changes.outputs.relevant == 'true'
+    # Deferred (relevant, but no merge-ready label and no Windows-specific change), the job is
+    # skipped under ANOTHER name, so the required check `test` stays "Expected" (pending) rather
+    # than reading as passed, which is what GitHub makes of a skipped required check.
+    name: ${{ (needs.changes.outputs.relevant == 'true' && needs.changes.outputs.windows != 'true') && 'test (deferred until merge-ready)' || 'test' }}
+    if: needs.changes.outputs.relevant == 'true' && needs.changes.outputs.windows == 'true'
     # A fork PR runs on GitHub-hosted Windows; everything else on the self-hosted Windows runner. See "Runners" in CONTRIBUTING.md.
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'windows-latest' || fromJSON('["self-hosted", "Windows", "X64"]') }}
     # A step with no shell: runs pwsh, and GitHub's own pwsh template loads the runner account's profile.
@@ -177,6 +220,25 @@ jobs:
         with:
           name: dotnet-test-results
           path: ${{ github.workspace }}/test-results
+
+  # What the merge loop reads: success = the Windows job ran on this head and passed, or the change
+  # needs no .NET tests; skipped = deferred (not run yet); failure = it failed or was cancelled.
+  windows-gate-dotnet:
+    name: windows-gate (dotnet)
+    needs: [changes, test]
+    if: always() && github.event_name != 'workflow_dispatch' && !(needs.changes.result == 'success' && needs.changes.outputs.relevant == 'true' && needs.changes.outputs.windows != 'true')
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64", "buildhost3"]') }}
+    timeout-minutes: 5
+    steps:
+      - shell: bash
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          RELEVANT: ${{ needs.changes.outputs.relevant }}
+          TEST: ${{ needs.test.result }}
+        run: |
+          echo "changes=$CHANGES relevant=$RELEVANT test=$TEST"
+          [ "$CHANGES" = success ] || exit 1
+          [ "$RELEVANT" != true ] || [ "$TEST" = success ]
 
   # psremote://…?transport=wsman against REAL WinRM. It needs a machine whose remoting
   # configuration may be changed, and a user that can authenticate to it with default
