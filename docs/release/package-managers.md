@@ -71,3 +71,4 @@ gh run download <run-id> -n package-manifests-<version> -D packaging
 - `package-managers` job (stable tags, after the release is public): `scripts/package-manifests.sh` writes the Scoop
   manifest and the Homebrew formula from `SHA256SUMS`; `scripts/push-package-manifest.sh` commits each one into its
   repository with its token. A repository that does not exist yet, or a token that cannot clone it, is a notice too.
+<!-- scratch -->
