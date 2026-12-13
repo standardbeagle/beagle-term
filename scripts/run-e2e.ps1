@@ -24,6 +24,14 @@
 # which breaks forwarding things like `--grep "..."`. With no param block every
 # argument lands in $args untouched.
 
+# Off Windows, the specs that can run here are the linux tier (tests/playwright/e2e-platforms.json), and
+# scripts/run-e2e-linux.ps1 runs them on a stack of its own; this script drives WSL, Docker-in-WSL and the
+# Windows process table throughout. Windows runs every spec.
+if (-not $IsWindows) {
+    & (Join-Path $PSScriptRoot 'run-e2e-linux.ps1') @args
+    exit $LASTEXITCODE
+}
+
 $env:BEAGLE_SKIP_SESSION_SERVER_BUILD = 'true'
 # BEAGLE_FRONTEND_PORT moves this run's frontend off 5273 when another checkout's dev server holds
 # it on a shared box (that server is not ours to stop). The `frontend` alias reads the same
@@ -859,6 +867,17 @@ if ($modes.Contains('resume')) {
     if ($env:BEAGLE_E2E_SPECS) {
         $patterns = @($env:BEAGLE_E2E_SPECS -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
         $specs = @($specs | Where-Object { $name = Split-Path $_ -Leaf; @($patterns | Where-Object { $name -like $_ -or $name -like "$_.spec.ts" }).Count -gt 0 })
+    }
+    # BEAGLE_E2E_TIER=windows|linux keeps the specs tests/playwright/e2e-platforms.json puts there (an unlisted
+    # spec is windows). bt-e2e --where sends the Windows part this way: the tier's ~120 spec names would not fit
+    # in a --specs list, and the box applies the same filter to the same list before any shard split.
+    if ($env:BEAGLE_E2E_TIER) {
+        if ($env:BEAGLE_E2E_TIER -notin 'windows', 'linux') { Write-Host "[e2e] BEAGLE_E2E_TIER='$($env:BEAGLE_E2E_TIER)' is not windows or linux" -ForegroundColor Red; exit 1 }
+        . (Join-Path $PSScriptRoot 'e2e-platforms.ps1')
+        $platforms = Read-E2ePlatforms $playwrightDir
+        $before = $specs.Count
+        $specs = @($specs | Where-Object { (Get-E2eTier $platforms (Split-Path $_ -Leaf)) -eq $env:BEAGLE_E2E_TIER })
+        Write-Host "[e2e] tier $($env:BEAGLE_E2E_TIER): $($specs.Count) of $before selected spec(s)" -ForegroundColor Cyan
     }
     if ($specs.Count -eq 0) { Write-Host '[e2e] no spec files found'; exit 1 }
     # BEAGLE_E2E_SHARD=i/n: this box runs shard i of n (see Select-Shard). After the subset filter,
