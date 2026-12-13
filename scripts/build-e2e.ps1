@@ -28,8 +28,11 @@
 # the commit, the scope (backend, or backend + web host + bundle), the SDK, and every output file
 # with its size and write time, plus a SHA-256 of each assembly this repository builds. The next
 # call skips the build only when ALL of these hold, and says which one failed otherwise:
-#   * HEAD is the stamped commit and the tree is clean (`git status --porcelain`, untracked files
-#     included): the sources are exactly the ones that were built;
+#   * the build's INPUTS at HEAD are the stamped ones, and the tree is clean (`git status --porcelain`,
+#     untracked files included). The inputs are every tracked path except the ones no build reads (tests,
+#     scripts, CI, agent docs; and for a backend-only build the frontend, but for the one file the backend
+#     embeds): a commit that changed only those reuses the build. A path not on that list counts, so a new
+#     input can only cost a build, never serve a stale one;
 #   * the stamped scope covers this one (a backend-only build does not serve a web-pairing run);
 #   * `dotnet --version` is the stamped SDK;
 #   * every recorded output is still there with the same size and write time, none is missing, and
@@ -85,6 +88,22 @@ function Get-Outputs {
         }
     }
 }
+# The build's inputs at HEAD, as one hash: `git ls-tree` of every top-level entry except what no build reads,
+# with the frontend left out of a backend-only build (its sources are vite's; terminal-identity.json is embedded).
+$notInputs = @('tests', 'scripts', '.github', '.claude', '.claude-plugin', 'site', 'examples', 'AGENTS.md', 'CLAUDE.md',
+               'CONTRIBUTING.md', 'CODE_OF_CONDUCT.md', 'SECURITY.md', '.tman.kdl', '.agnt.kdl', '.lci.kdl', 'run.sh', 'run.ps1', 'start-beagle.sh')
+function Get-InputKey([string]$Scope) {
+    $top = @(& git ls-tree HEAD 2>$null | Where-Object { ($_ -split "`t", 2)[1] -notin $notInputs })
+    $srcRows = @()
+    if ($Scope -ne 'web') {
+        $top = @($top | Where-Object { ($_ -split "`t", 2)[1] -ne 'src' })
+        $srcRows = @(& git ls-tree HEAD src/ 2>$null | Where-Object { ($_ -split "`t", 2)[1] -ne 'src/BeagleTerm.Frontend' }) +
+                   @(& git ls-tree HEAD src/BeagleTerm.Frontend/terminal-identity.json 2>$null)
+    }
+    $text = (@($top) + @($srcRows)) -join "`n"
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($text)) | ForEach-Object { $_.ToString('x2') }) } finally { $sha.Dispose() }
+}
 function Get-Sdk { ((& dotnet --version 2>$null) | Select-Object -First 1) }
 
 # Why the stamp does not cover this build, or $null when it does.
@@ -93,7 +112,10 @@ function Test-Stamp {
     if (-not (Test-Path $stampPath)) { return 'no stamp' }
     try { $stamp = Get-Content $stampPath -Raw | ConvertFrom-Json } catch { return 'unreadable stamp' }
     $head = (& git rev-parse HEAD 2>$null)
-    if ($stamp.commit -ne $head) { return "stamp is for $("$($stamp.commit)".Substring(0, [Math]::Min(8, "$($stamp.commit)".Length))), HEAD is $("$head".Substring(0, 8))" }
+    # Keyed on the inputs of the stamped scope: a web build serves a backend run only if the web inputs match.
+    if (-not $stamp.inputs -or $stamp.inputs -ne (Get-InputKey $stamp.scope)) {
+        return "the build's inputs changed since $("$($stamp.commit)".Substring(0, [Math]::Min(8, "$($stamp.commit)".Length))) (HEAD is $("$head".Substring(0, 8)))"
+    }
     $dirty = @(& git status --porcelain 2>$null)
     if ($dirty) { return "the tree is not clean ($($dirty.Count) change(s))" }
     if ($stamp.scope -ne 'web' -and $scope -eq 'web') { return "stamp scope is $($stamp.scope); this run needs the web host and bundle" }
@@ -113,7 +135,7 @@ function Test-Stamp {
 $why = Test-Stamp
 if (-not $why) {
     $stamp = Get-Content $stampPath -Raw | ConvertFrom-Json
-    Write-Host "[build-e2e] up to date: $($stamp.commit.Substring(0, 8)) ($($stamp.scope)) built $($stamp.builtAt); $(@($stamp.outputs).Count) outputs verified, $(@($stamp.outputs | Where-Object sha256).Count) by hash. Not building."
+    Write-Host "[build-e2e] up to date: inputs as built at $($stamp.commit.Substring(0, 8)) ($($stamp.scope)) built $($stamp.builtAt); $(@($stamp.outputs).Count) outputs verified, $(@($stamp.outputs | Where-Object sha256).Count) by hash. Not building."
     exit 0
 }
 Write-Host "[build-e2e] building: $why"
@@ -138,7 +160,7 @@ if ($code -eq 0) {
 if ($code -eq 0 -and -not @(& git status --porcelain 2>$null)) {
     $outputs = @(Get-Outputs)
     New-Item -ItemType Directory -Force -Path (Split-Path $stampPath) | Out-Null
-    [ordered]@{ commit = (& git rev-parse HEAD); scope = $scope; sdk = (Get-Sdk); builtAt = (Get-Date).ToString('o')
+    [ordered]@{ commit = (& git rev-parse HEAD); inputs = (Get-InputKey $scope); scope = $scope; sdk = (Get-Sdk); builtAt = (Get-Date).ToString('o')
                 buildSeconds = [math]::Round(((Get-Date) - $started).TotalSeconds, 1); outputs = $outputs } |
         ConvertTo-Json -Depth 4 -Compress | Set-Content -Path $stampPath -Encoding utf8
 }
