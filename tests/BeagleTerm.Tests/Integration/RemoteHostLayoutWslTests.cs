@@ -156,7 +156,7 @@ public sealed class RemoteHostLayoutWslTests
         var layout = RemoteHostLayout.For(ThrowawayInstance());
 
         var output = await RunInTempHomeAsync(
-            "export XDG_RUNTIME_DIR=\"$HOME/xdg\"; " + layout.SocketPathPrologue + "; mkdir -p \"$_BD\"; " +
+            "export XDG_RUNTIME_DIR=\"$HOME/xdg\"; mkdir -p \"$XDG_RUNTIME_DIR\"; " + layout.SocketPathPrologue + "; mkdir -p \"$_BD\"; " +
             $"D=\"$HOME/{layout.ServerDirName}\"; " + FakeDaemon(SlowExit) +
             "echo $P > \"${SOCK%.sock}.pid\"; : > \"$SOCK\"; " +
             string.Format(Timed, layout.SocketPathPrologue + "; " + RemoteConnectionBase.KillDaemonByPidFileScript) +
@@ -174,7 +174,7 @@ public sealed class RemoteHostLayoutWslTests
 
         // The wait is bounded: a daemon that never exits on SIGTERM costs the cap, never a hang.
         var output = await RunInTempHomeAsync(
-            "export XDG_RUNTIME_DIR=\"$HOME/xdg\"; " + layout.SocketPathPrologue + "; mkdir -p \"$_BD\"; " +
+            "export XDG_RUNTIME_DIR=\"$HOME/xdg\"; mkdir -p \"$XDG_RUNTIME_DIR\"; " + layout.SocketPathPrologue + "; mkdir -p \"$_BD\"; " +
             $"D=\"$HOME/{layout.ServerDirName}\"; " + FakeDaemon("") +
             "echo $P > \"${SOCK%.sock}.pid\"; " +
             string.Format(Timed, layout.SocketPathPrologue + "; " + RemoteConnectionBase.KillDaemonByPidFileScript) +
@@ -199,7 +199,7 @@ public sealed class RemoteHostLayoutWslTests
 
         var output = await RunInTempHomeAsync(
             "command -v python3 >/dev/null 2>&1 || { echo NOPY; exit 0; }; " +
-            "export XDG_RUNTIME_DIR=\"$HOME/xdg\"; " + layout.SocketPathPrologue + "; mkdir -p \"$_BD\"; " +
+            "export XDG_RUNTIME_DIR=\"$HOME/xdg\"; mkdir -p \"$XDG_RUNTIME_DIR\"; " + layout.SocketPathPrologue + "; mkdir -p \"$_BD\"; " +
             "echo \"$SOCK\" > \"$HOME/sockpath\"; " +
             $"D=\"$HOME/{layout.ServerDirName}\"; mkdir -p \"$D\"; " +
             // The fake: binds the socket 0.4s after launch (python3 as its child, so this sh with
@@ -233,7 +233,8 @@ public sealed class RemoteHostLayoutWslTests
 
         var prologue = RemoteHostLayout.For(instance).SocketPathPrologue;
         var output = await RunInTempHomeAsync(
-            $"XDG_RUNTIME_DIR=\"$HOME/{new string('x', Math.Max(1, padding))}\"; " +
+            // Made: the prologue, like the daemon, uses XDG_RUNTIME_DIR only when it exists.
+            $"XDG_RUNTIME_DIR=\"$HOME/{new string('x', Math.Max(1, padding))}\"; mkdir -p \"$XDG_RUNTIME_DIR\"; " +
             "echo \"XDG=$XDG_RUNTIME_DIR\"; " + prologue + "; echo \"SOCK=$SOCK\"");
 
         var xdg = Line(output, "XDG=");

@@ -275,7 +275,7 @@ static async Task<int> RunDaemonAsync(string[] args)
     }
 
     Console.Error.WriteLine(
-        $"beagle-session-server listening on {server.SocketPath} (pid {Environment.ProcessId})");
+        $"{SocketPathBuilder.DaemonListeningPrefix}{server.SocketPath} (pid {Environment.ProcessId})");
 
     // Same prewarm the local daemon does (see RunLocalAsync): the one-time PowerShell SDK cost
     // is paid here, overlapped with the GUI's bridge bring-up, rather than on the user's first
@@ -689,7 +689,9 @@ static int RunStopLocal(string[] args)
 static async Task<int> RunAttachAsync()
 {
     ProcessTitle.Set(ProcessTitle.Attach); // before the first await, on the main thread: see RunDaemonAsync
-    var socketPath = BeagleTerm.Utilities.SocketPathBuilder.Build("session-server");
+    // Where the daemon IS, not where one starting now would be: the XDG runtime dir can appear after
+    // the daemon chose the temp directory (WSLg, on a freshly booted distro).
+    var socketPath = BeagleTerm.Utilities.SocketPathBuilder.ForClient("session-server");
 
     using var cts = new CancellationTokenSource();
 
