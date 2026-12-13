@@ -37,6 +37,6 @@
 
   .upgrade-now:hover,
   .upgrade-now:focus-visible {
-    color: var(--text);
+    color: var(--text-primary);
   }
 </style>
