@@ -774,6 +774,34 @@ describe('multiple agent chats of one kind per desktop', () => {
       expect(overlay.chatsOf('claude')).toHaveLength(1);
     });
 
+    it('asks an open ACP chat to recheck when a re-verify finds its agent only as a recovered transcript', () => {
+      // The hub, 2026-12-13: a live upgrade replaced the daemon under an open, working /acp chat. The reconnect's
+      // re-verify found the chat recovered, saw it already open, and did nothing — so the chat kept a dead agent's
+      // permission prompt up, and eight clicks answered nothing.
+      const overlay = createDesktopOverlayState();
+      const open = overlay.openChat('acp', {});
+      open.session.sessionId = 'acp-live';
+      const before = open.session.recheckRequest;
+
+      expect(applyAgentRestore(overlay, { sessionId: 'acp-live', kind: 'acp', sessionManagerId: 'sm-1', recovered: true })).toBeNull();
+
+      expect(open.session.recheckRequest).toBe(before + 1);
+      expect(open.session.takeRecheck()).toBe(true);
+      // Consumed once: a remount does not re-run it.
+      expect(open.session.takeRecheck()).toBe(false);
+      expect(overlay.chatsOf('acp')).toHaveLength(1);
+    });
+
+    it('leaves an open chat alone when the re-verify finds its agent alive', () => {
+      const overlay = createDesktopOverlayState();
+      const open = overlay.openChat('acp', {});
+      open.session.sessionId = 'acp-live';
+
+      applyAgentRestore(overlay, { sessionId: 'acp-live', kind: 'acp', sessionManagerId: 'sm-1' });
+
+      expect(open.session.takeRecheck()).toBe(false);
+    });
+
     it('adds behind a chat the user opened during restore instead of clobbering it', () => {
       const overlay = createDesktopOverlayState();
       const mine = overlay.openChat('acp', { command: 'opencode', initialPrompt: 'hi' });
