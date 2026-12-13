@@ -83,6 +83,11 @@ public sealed record AcpCreateRequest
     /// by agents that advertise <c>loadSession</c>; otherwise a new session starts.
     /// </summary>
     public string? ResumeAgentSessionId { get; init; }
+    /// <summary>
+    /// The user's auto-continue setting, as a fact for the daemon: false tells it not to send the continuation a
+    /// cut-off chat's resume would otherwise start with. Null leaves it to the daemon's default (on).
+    /// </summary>
+    public bool? AutoContinue { get; init; }
 }
 
 /// <summary>

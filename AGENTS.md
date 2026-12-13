@@ -14,6 +14,7 @@ port-5280 collisions. Raw `dotnet test` / `pnpm dev` skip that sweep.
 ```bash
 tman gate                  # THE per-change gate: ~4000 tests, ~55-65s of test phase + build
 tman build                 # supervised solution build
+tman build-e2e             # only what E2E runs (backend + payloads; web host when a spec needs it)
 tman check                 # svelte-check          tman vitest   # frontend unit tests
 tman ls                    # what is running       tman clean    # reap orphans
 

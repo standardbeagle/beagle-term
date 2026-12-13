@@ -95,7 +95,9 @@
   import { registerAssistSearch } from '$lib/components/assist/assist-search';
   import { registerAppSearch } from '$lib/utils/app-search';
   import { POWER_ACTIONS, type PowerActionId } from '$lib/utils/power-actions';
-  import StatusPowerMenu from '$lib/components/StatusPowerMenu.svelte';
+  import AppMenu from '$lib/components/AppMenu.svelte';
+  import { DOCS_URL, type AppMenuActId } from '$lib/utils/app-menu';
+  import { confirmShutdownDesktop } from '$lib/utils/desktop-shutdown';
   import { defaultOpenTarget } from '$lib/stores/browser-preferences.svelte';
   import { preferences } from '$lib/stores/preferences.svelte';
   import FileTree from '$lib/components/FileTree.svelte';
@@ -213,6 +215,28 @@
     if (id === 'exit') sendMessage('app:exit', {});
     else if (id === 'close-all') sendMessage('app:closeAll', {});
     else if (id === 'reload') location.reload();
+  }
+  /** One of the app menu's acts (app-menu.ts). A confirmed act has been asked by the menu. */
+  function runAppMenuAct(id: AppMenuActId) {
+    const desktop = desktopStore.activeDesktop;
+    switch (id) {
+      case 'settings': settingsDialog.open(); break;
+      case 'shortcuts': keybindingsHelpQuery = ''; showKeybindingsHelp = true; break;
+      case 'help': void tryRequest('browser:openExternal', { url: DOCS_URL }); break;
+      case 'report': reportDialog.show(); break;
+      case 'feedback': feedbackDialog.show(); break;
+      // The rail row's own Close and Shut down, for the desktop on screen.
+      case 'desktop-close': if (desktop) desktopStore.closeDesktop(desktop.id); break;
+      case 'desktop-shutdown':
+        if (desktop) {
+          void confirmShutdownDesktop(
+            { id: desktop.id, name: desktop.name, processCount: desktop.processes.length },
+            { confirm: (m) => confirm(m), shutdown: (d, force) => desktopStore.shutdownDesktop(d, force) }
+          );
+        }
+        break;
+      case 'reload': case 'exit': case 'close-all': runPowerAction(id); break;
+    }
   }
   /** Go to's entry: asks exactly as the menu does before an act that ends work. */
   function powerFromPalette(id: PowerActionId) {
@@ -954,7 +978,11 @@
       onFocusWork={focusWork}
       onLeaveRail={leaveRail}
       onGoto={(q) => openGoto([], q)}
-    />
+    >
+      {#snippet menuButton()}
+        <AppMenu desktopName={desktopStore.activeDesktop?.name} onAct={runAppMenuAct} />
+      {/snippet}
+    </DesktopSidebar>
     </IsolatedRegion>
     <main class="main">
       <!-- Questions waiting on the user, from every terminal and host: the highest-priority line, first. -->
@@ -1109,7 +1137,7 @@
         PROJECTS
       </button>
       <span class="status-separator">|</span>
-      <!-- Everything else the bar used to carry, one click away (status-menu.ts lists it). -->
+      <!-- The panels the bar used to carry, one click away. Settings and leaving are on the app menu (≡, rail). -->
       <span
         class="power-wrap"
         role="presentation"
@@ -1170,31 +1198,12 @@
               onclick={() => { showMoreMenu = false; showEnvVars = !showEnvVars; }}>
               Environment variables <small>ENV</small>
             </button>
-            <button type="button" role="menuitem" class="settings-item" data-testid="status-menu-settings"
-              onclick={() => { showMoreMenu = false; settingsDialog.open(); }}>
-              Settings… <small>Ctrl+,</small>
-            </button>
             <div class="more-info" role="none" data-testid="status-menu-ps-version">
               PowerShell {foregroundEnv?.powerShellVersion ?? '…'}
             </div>
           </div>
         {/if}
       </span>
-      <span class="status-separator">|</span>
-      <!-- Named, not bare glyphs: the label goes on a narrow window (the tablet), the tooltip stays. -->
-      <button
-        type="button"
-        class="status-btn settings-btn"
-        data-testid="status-settings"
-        class:active={settingsDialog.isOpen}
-        onclick={() => settingsDialog.toggle()}
-        title="Settings (Ctrl+,)"
-        aria-label="Settings"
-        aria-keyshortcuts="Control+Comma"
-      >
-        <span class="status-glyph" aria-hidden="true">&#x2699;</span><span class="status-label" aria-hidden="true">Settings</span>
-      </button>
-      <StatusPowerMenu onAction={runPowerAction} />
     {/snippet}
   </StatusBar>
   </IsolatedRegion>
@@ -1544,7 +1553,7 @@
     margin: 0 var(--spacing-xs);
   }
 
-  /* Shared with the components the bar holds (StatusPowerMenu, UpdateButton). */
+  /* Shared with the components the bar holds (UpdateButton). */
   :global(.status-btn) {
     padding: 2px 8px;
     background: transparent;
@@ -1568,9 +1577,4 @@
     border-color: var(--accent-blue);
   }
 
-  :global(.status-btn .status-label) { margin-left: 4px; }
-  /* A narrow window (the tablet) keeps the glyphs; the names are in the tooltip and aria-label. */
-  @media (max-width: 900px) {
-    :global(.status-btn .status-label) { display: none; }
-  }
 </style>
