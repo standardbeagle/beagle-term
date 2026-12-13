@@ -505,6 +505,21 @@ default never sees it; nothing suppresses it by variable (its count is `fullscre
 `~/.claude.json`, three launches or "Not now"), and we write no config, so `classic` may still see it. So a claude block has no xterm scrollbar by design: its
 history is Claude's own (wheel, PgUp/PgDn, Ctrl+O transcript; `[` there writes it to scrollback).
 
+## CI
+
+**The Windows jobs run on a pull request only when it is about to merge.** The self-hosted Windows
+runners are also the E2E boxes, and running `test` (dotnet-tests.yml) and `smoke (windows-latest)`
+(e2e.yml) on every push queued them for hours. On a pull request they run when it is labelled
+**`merge-ready`** (the merge loop adds it; a later push to a labelled PR runs them again) or when it
+changes Windows-specific code — `scripts/ci/windows-checks-needed.sh` holds the rule (paths such as
+`*Windows*`, `*ConPty*`, `*.ps1`, `LocalSessionBridge`, Photino/WebView2, the workflows; diff hunks
+naming `OperatingSystem.IsWindows` and the like), read from the BASE commit, erring toward running.
+Pushes to main, dispatches and fork PRs (GitHub-hosted Windows) always run them; Linux checks always
+run. Deferred, no check is named `test` (the skipped job shows its name expression), so the required
+`test` stays pending, and the smoke's Windows leg is absent. Read `windows-gate (dotnet)` / `windows-gate (e2e)`:
+success = ran on this head and passed (or nothing to test), skipped = deferred, failure = failed.
+Adding any other label to a `merge-ready` PR re-runs them.
+
 ## Architecture
 
 **Session server is the source of truth** (tmux model). It owns PTY sessions, AI chat,
