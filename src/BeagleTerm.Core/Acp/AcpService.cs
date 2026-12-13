@@ -158,6 +158,10 @@ public sealed class AcpService : IAsyncDisposable
     /// character inside double quotes or outside quotes. No expansion of any kind — the text
     /// is never handed to a shell, so there is nothing to inject into.
     /// </summary>
+    /// <summary>A launch as one line for a person (a message, the log): the program, then each argument, quoted when it has a space.</summary>
+    internal static string LaunchLine(string command, IEnumerable<string> args)
+        => string.Join(' ', new[] { command }.Concat(args).Select(a => a.Contains(' ') || a.Length == 0 ? $"\"{a}\"" : a));
+
     public static string[] SplitCommandLine(string spec)
     {
         var tokens = new List<string>();
@@ -277,6 +281,10 @@ public sealed class AcpService : IAsyncDisposable
 
         AcpSession? session = null;
         AcpConnection conn;
+        // What is actually run, as process.spawn logs its own: an agent started in the wrong mode is a launch line away
+        // from being diagnosed, and was invisible (the hub's hung `/acp agy` ran `agy --dangerously-skip-permissions`).
+        _logger?.Invoke($"[ACP] launching {LaunchLine(cmd, args)} for {sessionId}" +
+            (string.IsNullOrEmpty(resumeAgentSessionId) ? "" : " (resuming the agent's own session)"));
         try
         {
             conn = AcpConnection.Launch(cmd, args, workdir, _logger, onExited: _ =>
@@ -401,7 +409,7 @@ public sealed class AcpService : IAsyncDisposable
             {
                 // The command is the user's own text, as in the not-found message above.
                 throw new AcpUserFacingException(
-                    $"The agent command '{cmd}' started but sent nothing for {(int)silence.TotalSeconds} seconds " +
+                    $"The agent command '{LaunchLine(cmd, args)}' started but sent nothing for {(int)silence.TotalSeconds} seconds " +
                     "during the ACP handshake, so it was stopped. Check that it is being run in ACP mode.", ex);
             }
             throw;

@@ -41,7 +41,9 @@ public sealed record AcpAgentLaunch(string Command, string[] Args, AcpAgentDefin
 /// An entry is found by its <see cref="AcpAgentDefinition.Id"/> or by its executable's file name, so <c>/acp
 /// codex</c>, <c>/acp codex-acp</c> and <c>/acp /usr/local/bin/codex-acp</c> are one agent. A command with no entry
 /// launches bare: the correct default for a dedicated ACP adapter, and it keeps an unknown agent usable without a
-/// code change. Arguments a user types are honoured verbatim (<c>/acp my-agent --serve</c>).
+/// code change. Arguments a user types for an unknown agent are honoured verbatim (<c>/acp my-agent --serve</c>);
+/// for a known one they are ADDED to its ACP-mode arguments (<c>/acp agy --dangerously-skip-permissions</c> is
+/// <c>agy acp --dangerously-skip-permissions</c>) — see <see cref="Resolve"/>.
 /// </para>
 /// </summary>
 public static class AcpAgentRegistry
@@ -119,9 +121,16 @@ public static class AcpAgentRegistry
 
     /// <summary>
     /// The launch for a user's agent command: <paramref name="command"/> is its first word, <paramref name="args"/>
-    /// the rest. An agent's id becomes its program; a path or executable name keeps the user's spelling. Arguments
-    /// the user gave are authoritative — the registry's are added only when there are none, so an explicit invocation
-    /// can always override it (<c>/acp opencode acp</c> is never <c>opencode acp acp</c>).
+    /// the rest. An agent's id becomes its program; a path or executable name keeps the user's spelling.
+    /// <para>
+    /// For a known agent the user's arguments are its OPTIONS, and its ACP-mode arguments go in front of them unless
+    /// the user already named ACP mode (<see cref="NamesAcpMode"/>): <c>/acp agy --dangerously-skip-permissions</c>
+    /// launches <c>agy acp --dangerously-skip-permissions</c>, <c>/acp opencode acp</c> stays <c>opencode acp</c>
+    /// (never <c>opencode acp acp</c>), <c>/acp gemini --acp</c> stays as typed. The arguments used to REPLACE the
+    /// ACP-mode ones whenever there were any, so a flag the user runs the agent with every day started it in its
+    /// interactive mode: <c>agy --dangerously-skip-permissions</c> on a pipe never speaks ACP, and the chat sat on its
+    /// handshake for the full silence budget (the hub, 2026-12-13, every <c>/acp agy</c> after a live upgrade).
+    /// </para>
     /// </summary>
     public static AcpAgentLaunch Resolve(string command, string[] args)
     {
@@ -131,7 +140,30 @@ public static class AcpAgentRegistry
         var named = string.Equals(command.Trim(), agent.Id, StringComparison.OrdinalIgnoreCase)
             && !string.Equals(agent.Id, agent.Executable, StringComparison.OrdinalIgnoreCase);
         var program = named ? agent.Executable : command;
-        return new AcpAgentLaunch(program, args.Length > 0 ? args : agent.Args, agent);
+        var launched = args.Length == 0 ? agent.Args
+            : NamesAcpMode(agent, args) ? args
+            : [.. agent.Args, .. args];
+        return new AcpAgentLaunch(program, launched, agent);
+    }
+
+    /// <summary>
+    /// Whether <paramref name="args"/> already put <paramref name="agent"/> in ACP mode: they carry its own ACP-mode
+    /// arguments, or an argument that names ACP itself (<c>acp</c>, <c>--acp</c>, <c>--experimental-acp</c>) — the
+    /// user's own choice of how, honoured as typed. Anything else is an option of the agent's, not a mode.
+    /// </summary>
+    internal static bool NamesAcpMode(AcpAgentDefinition agent, IReadOnlyList<string> args)
+    {
+        if (agent.Args.Length > 0 && agent.Args.All(a => args.Contains(a, StringComparer.OrdinalIgnoreCase)))
+            return true;
+        return args.Any(a =>
+        {
+            var word = a.TrimStart('-');
+            var eq = word.IndexOf('=');
+            if (eq >= 0) word = word[..eq];
+            return word.Equals("acp", StringComparison.OrdinalIgnoreCase)
+                || word.EndsWith("-acp", StringComparison.OrdinalIgnoreCase)
+                || word.StartsWith("acp-", StringComparison.OrdinalIgnoreCase);
+        });
     }
 
     /// <summary>The activation arguments for <paramref name="command"/>, or an empty array (launch bare).</summary>

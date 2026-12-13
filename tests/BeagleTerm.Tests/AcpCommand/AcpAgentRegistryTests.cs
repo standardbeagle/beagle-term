@@ -25,6 +25,29 @@ public class AcpAgentRegistryTests
         Assert.Equal(args, launched);
     }
 
+    /// <summary>
+    /// The hub, 2026-12-13: <c>/acp agy --dangerously-skip-permissions</c> launched <c>agy --dangerously-skip-permissions</c>
+    /// — the user's flag replaced <c>acp</c> — and agy on a pipe started its interactive mode, never answered
+    /// <c>initialize</c>, and the chat failed after 120s of silence. A known agent's flags are options of its ACP mode.
+    /// </summary>
+    [Theory]
+    [InlineData("agy --dangerously-skip-permissions", "agy", new[] { "acp", "--dangerously-skip-permissions" })]
+    [InlineData("/home/me/.local/bin/agy --dangerously-skip-permissions", "/home/me/.local/bin/agy", new[] { "acp", "--dangerously-skip-permissions" })]
+    [InlineData("agy acp --dangerously-skip-permissions", "agy", new[] { "acp", "--dangerously-skip-permissions" })]
+    [InlineData("agy --dangerously-skip-permissions acp", "agy", new[] { "--dangerously-skip-permissions", "acp" })]
+    [InlineData("copilot --model gpt-5", "copilot", new[] { "--acp", "--stdio", "--model", "gpt-5" })]
+    [InlineData("copilot --acp --stdio --model gpt-5", "copilot", new[] { "--acp", "--stdio", "--model", "gpt-5" })]
+    [InlineData("copilot --acp", "copilot", new[] { "--acp" })]                  // the user's own way into ACP mode
+    [InlineData("cursor --force", "agent", new[] { "acp", "--force" })]
+    [InlineData("codex --some-flag", "codex-acp", new[] { "--some-flag" })]      // an adapter has no mode to add
+    [InlineData("gemini --acp", "gemini", new[] { "--acp" })]                    // a newer spelling of the mode, as typed
+    public void AKnownAgentsFlags_AreOptionsOfItsAcpMode_NeverAReplacementForIt(string typed, string program, string[] args)
+    {
+        var (command, launched) = AcpService.ResolveAgentCommand(typed);
+        Assert.Equal(program, command);
+        Assert.Equal(args, launched);
+    }
+
     /// <summary>The agent's own program name is the same agent: `/acp codex-acp`, `/acp agent`.</summary>
     [Theory]
     [InlineData("codex-acp", "codex")]
