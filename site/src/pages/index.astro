@@ -1,0 +1,182 @@
+---
+// https://dev.standardbeagle.com/beagle-term/: the landing page, outside the docs layout. Copy lives in
+// src/data/landing.mjs; brand (name, URLs, logo, colours) in src/brand/.
+import Landing from '../layouts/Landing.astro';
+import DemoVideo from '../components/landing/DemoVideo.astro';
+import { brandUrl } from '../brand/assets';
+import { brand } from '../brand/brand.mjs';
+import { landing } from '../data/landing.mjs';
+
+const logoUrl = brandUrl('logo');
+const markUrl = brandUrl('mark');
+const lockupUrl = brandUrl('lockup');
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const href = (path: string) =>
+  path === 'repo' ? brand.repoUrl : path === 'releases' ? brand.releasesUrl : `${base}${path}`;
+const abs = (path: string) => new URL(href(path), Astro.site).href;
+/** `code` spans and [links](/path/) in the copy, escaped; the copy is our own, but escape anyway. */
+const inline = (text: string) =>
+  text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, label, path) => `<a href="${href(path)}">${label}</a>`);
+
+const { hero, demo, features, more } = landing;
+const pageUrl = new URL(`${base}/`, Astro.site).href;
+const orgId = `${brand.org.url}/#organization`;
+const jsonLd = [
+  {
+    '@context': 'https://schema.org',
+    '@type': 'Organization',
+    '@id': orgId,
+    name: brand.org.name,
+    url: brand.org.url,
+    logo: abs('/og/standard-beagle-logo.png'),
+    sameAs: [brand.org.github, brand.org.hub],
+  },
+  {
+    '@context': 'https://schema.org',
+    '@type': 'SoftwareApplication',
+    '@id': `${pageUrl}#software`,
+    name: brand.name,
+    description: landing.description,
+    url: pageUrl,
+    image: abs('/og/beagle-term.png'),
+    applicationCategory: 'DeveloperApplication',
+    applicationSubCategory: 'Terminal emulator',
+    operatingSystem: 'Windows 11, Linux, macOS (preview)',
+    featureList: features.items.map((f) => f.title),
+    downloadUrl: brand.releasesUrl,
+    installUrl: abs('/guide/install/'),
+    softwareHelp: { '@type': 'CreativeWork', url: abs('/guide/') },
+    license: 'https://www.apache.org/licenses/LICENSE-2.0',
+    isAccessibleForFree: true,
+    offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
+    author: { '@id': orgId },
+    publisher: { '@id': orgId },
+  },
+  {
+    '@context': 'https://schema.org',
+    '@type': 'SoftwareSourceCode',
+    name: `${brand.name} source`,
+    codeRepository: brand.repoUrl,
+    license: 'https://www.apache.org/licenses/LICENSE-2.0',
+    targetProduct: { '@id': `${pageUrl}#software` },
+    author: { '@id': orgId },
+  },
+  {
+    '@context': 'https://schema.org',
+    '@type': 'BreadcrumbList',
+    itemListElement: [
+      { '@type': 'ListItem', position: 1, name: 'Standard Beagle developer tools', item: brand.org.hub },
+      { '@type': 'ListItem', position: 2, name: brand.name, item: pageUrl },
+    ],
+  },
+];
+---
+<Landing title={landing.title} description={landing.description} ogImageAlt={landing.ogImageAlt} jsonLd={jsonLd}>
+  <header class="site-header">
+    <nav class="wrap nav" aria-label="Main">
+      <a class="brand" href={`${base}/`} aria-label={`${brand.name} home`}>
+        <img class="brand-logo" src={logoUrl} width="36" height="36" alt="" />
+        <span>{brand.name}</span>
+      </a>
+      <ul class="nav-links">
+        <li><a href={href('/guide/')}>User guide</a></li>
+        <li><a href={href('/docs/')}>Dev docs</a></li>
+        <li><a href={brand.repoUrl} rel="noopener">GitHub</a></li>
+        <li><a class="btn btn-primary btn-sm" href={href(hero.primary.href)}>Install</a></li>
+      </ul>
+    </nav>
+  </header>
+
+  <main id="main">
+    <section class="hero wrap" aria-labelledby="hero-heading">
+      <div class="hero-copy">
+        <h1 id="hero-heading">
+          <span class="eyebrow">{hero.eyebrow}<span class="sr-only">: </span></span>
+          {hero.heading}
+        </h1>
+        <p class="pitch">{hero.pitch}</p>
+        <p class="differs">
+          {hero.differs} <a href={href(hero.compare.href)}>{hero.compare.label}</a>
+        </p>
+        <div class="cta-row">
+          <a class="btn btn-primary" href={href(hero.primary.href)}>{hero.primary.label}</a>
+          <a class="btn btn-ghost" href={href(hero.secondary.href)}>{hero.secondary.label}</a>
+        </div>
+        <p class="platforms">{hero.platforms}</p>
+      </div>
+      <div class="hero-mark" aria-hidden="true">
+        <picture>
+          {/* Hidden under 760px (CSS), so phones get a 1-pixel stand-in instead of downloading the mark; on
+              wider screens it is the largest thing in the first view, so it is fetched eagerly. */}
+          <source media="(max-width: 760px)" srcset="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==" />
+          <img src={markUrl} width="240" height="240" alt="" fetchpriority="high" />
+        </picture>
+      </div>
+    </section>
+
+    <section class="wrap section" aria-labelledby="demo-heading">
+      <h2 id="demo-heading">{demo.heading}</h2>
+      <DemoVideo
+        src={demo.src}
+        poster={`${base}/media/demo-poster.svg`}
+        posterNarrow={`${base}/media/demo-poster-narrow.svg`}
+        posterAlt="Illustration of the BeagleTerm window: desktop tabs for local, WSL and SSH, a process table, an agent asking a question as option cards, and the dock"
+        title={demo.title}
+        caption={inline(demo.caption)}
+      />
+    </section>
+
+    <section class="wrap section" aria-labelledby="features-heading">
+      <h2 id="features-heading">{features.heading}</h2>
+      <ul class="feature-grid">
+        {
+          features.items.map((f) => (
+            <li class="card">
+              <h3>
+                <a href={href(f.href)}>{f.title}</a>
+              </h3>
+              <p set:html={inline(f.body)} />
+            </li>
+          ))
+        }
+      </ul>
+    </section>
+
+    <section class="wrap section" aria-labelledby="more-heading">
+      <h2 id="more-heading">{more.heading}</h2>
+      <ul class="more-grid">
+        {
+          more.links.map((l) => (
+            <li>
+              <a class:list={['more-link', { 'more-primary': l.primary }]} href={href(l.href)}>
+                <span class="more-title">{l.title}</span>
+                <span class="more-body">{l.body}</span>
+              </a>
+            </li>
+          ))
+        }
+      </ul>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-row">
+      <a class="org" href={brand.org.hub}>
+        <img src={lockupUrl} width="183" height="48" alt={brand.org.name} loading="lazy" />
+      </a>
+      <p>{brand.name} is open source under the Apache License 2.0.</p>
+      <ul class="footer-links">
+        <li><a href={href('/guide/install/')}>Install</a></li>
+        <li><a href={href('/guide/')}>Guide</a></li>
+        <li><a href={href('/docs/')}>Developer docs</a></li>
+        <li><a href={brand.releasesUrl} rel="noopener">Releases</a></li>
+        <li><a href={brand.repoUrl} rel="noopener">GitHub</a></li>
+      </ul>
+    </div>
+  </footer>
+</Landing>

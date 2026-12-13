@@ -1,0 +1,75 @@
+---
+title: BeagleTerm limitations
+description: BeagleTerm limitations today, from platforms and file transfer to persistence, the terminal emulator and updates. Read what it does not do before relying on it.
+head:
+  - tag: title
+    content: "BeagleTerm limitations and known gaps: what it does not do"
+---
+
+BeagleTerm is in beta. This page lists BeagleTerm's limitations: what it does not do today. Read it before you depend on BeagleTerm for daily work.
+
+## Platforms
+
+| Role | Platform | Status today |
+| --- | --- | --- |
+| Desktop client | Windows 11 x64 | Supported. Installer (`Setup.exe`) and portable zip, both self-updating. |
+| Desktop client | Linux x64 | Release archive (`BeagleTerm-linux-x64.tar.gz`). Requires .NET 10 runtime and WebKitGTK 4.1. No self-update. |
+| Desktop client | macOS (Apple silicon and Intel) | Unsigned preview, not yet tested on a Mac. No archive in the current beta, no `.app` bundle or DMG, and no self-update. |
+| Remote host (`/wsl`, `/workspace`) | Linux x64 | Supported. Uses the host's .NET 10 runtime when present, or uploads a self-contained payload. |
+| Remote host (`/wsl`, `/workspace`) | Linux ARM64 (`aarch64`), macOS, Windows | Not supported. ARM64 is detected during host probing, but no session-server payload ships for it. |
+
+Additional connection limits:
+
+- Raw `/ssh` and `/docker` connections run without a session server. Persistence, automatic port forwarding, the file tree, and git panels do not apply to them. See [Remoting](../../features/remoting/).
+- SSH authentication is tested with keys, passwords, and passphrase-protected keys. Keyboard-interactive authentication has not been verified, and SSH agent forwarding is not supported.
+- SSH config directives not implemented by the SSH library (`HostKeyAlias`, `ForwardAgent`) are ignored.
+
+## Files and ports
+
+- **No file share:** no mounted remote file share and no SFTP browser.
+- **No directory download:** `/sync down` is refused. Single-file `/download` works, and `/sync up` or drag-and-drop uploads files and folders. See [File transfer](../../features/file-transfer/).
+- **Links in dropped folders:** symbolic links and reparse points are skipped rather than followed.
+- **File size caps:** `/upload` and session-server file operations (`/view`, `/edit`, and remote file reads and writes) are each capped at 50 MiB per file.
+- **Port forwarding scope:** automatic forwarding covers SSH workspaces (`/workspace`) only, TCP only, and listeners bound to loopback or wildcard addresses (port 22 is excluded). Listeners bound to a specific external address are not forwarded.
+- **Port forwarding lifetime:** forwards end when the BeagleTerm window closes, and there is no field to forward a port that is not already listening. See [Port forwarding](../../features/port-forwarding/).
+
+## Persistence
+
+- **Restarts end processes:** a running process does not survive a session-server restart or a host reboot. The in-app Windows update restart stops the local session server, which ends local sessions.
+- **What a restart keeps:** command history, agent chat transcripts, and desktop layout. Agent chats reopen read-only with **Resume** where the provider supports it, otherwise **Start over**. See [Persistence](../../features/persistence/).
+- **Transcript size:** transcripts are not deleted by age or size. Once a live transcript reaches 8 MB (`BEAGLE_TRANSCRIPT_FILE_BYTES`), its older half moves into a `.archive` file, which keeps growing, so the cap does not bound total disk use. See [Environment variables](../environment/).
+- **Git panels:** only git status, git bisect, and git conflicts panels persist across a restart, and they re-fetch their data on restore. Git graph and git blame panels do not persist.
+- **Raw `/ssh` and `/docker`:** these connections have no session server, so nothing in them persists.
+
+## Interface
+
+- **Grid row actions:** object-grid row actions stay bound to the session that produced the grid and refuse to run if that session is gone. See [Live output](../../features/live-output/).
+- **Unrendered widget kinds:** several planned widget kinds (`sqlResult`, `noSqlResult`, `graphqlResult`, `apiEndpoint`, `dockerContainer`, `logStream`, `markdown`, and `metrics`) have no built-in renderer yet.
+- **No built-in model:** BeagleTerm hosts coding-agent CLIs you install and authenticate yourself. Dedicated chat panels cover `/claude`, `/pilot`, and `/acp`. Codex CLI and Gemini CLI run as terminal programs with prompt detection (Gemini can also run through `/acp`). See [Coding agents](../../features/coding-agents/).
+- **Agent detection on macOS:** on a macOS client's local sessions, bare agent detection falls back to self-reports (hooks or OSC 7501) rather than reading the host process list.
+- **Dock cards:** terminal dock cards do not show the `stalled` state.
+- **Bash layer coverage:** cross-platform bash runs through PsBash, whose coverage depends on the build. It does not support `[[ ]]`, `shopt`, or functions in rc files. It reads `~/.psbashrc` instead of `.bashrc`, and its `uname` reports a Windows-like value on every host. Run `/x bash` when you need the host's real shell. See [Cross-platform bash](../../features/bash/).
+
+## Terminal emulator
+
+BeagleTerm runs two terminal emulators: `xterm.js` draws the window, and a server-side one (vendored `XTerm.NET`) keeps the screen state, so reattaching paints the current screen instead of replaying raw bytes. Known gaps:
+
+- **Inline images (Sixel and iTerm2):** `DCS q` and `OSC 1337;File=...;inline=1` are supported and survive reattach while wholly on screen. Images that have scrolled into scrollback, images placed under a different cell size, or images present before a column resize are not re-emitted on reattach. Payloads over 4 MiB display but are not retained; retention is capped at 64 images or 8 MiB (oldest dropped first).
+- **Other DCS sequences:** `DECRQSS`, `XTGETTCAP`, and tmux passthrough are skipped with no reply.
+- **OSC 52 clipboard:** clipboard writes are discarded, and clipboard queries always reply empty (deliberate, to prevent remote programs from reading your clipboard).
+- **OSC 133 shell integration:** prompt start (`A`) and exit status (`D`) are recorded and survive resize reflow; `B` and `C` are ignored.
+- **OSC 10/11/12 and OSC 4 colour queries:** colour queries return fixed replies (white/black/white) when the program did not set a colour itself. `OSC 4` queries for unchanged palette entries receive no reply.
+- **Kitty keyboard protocol:** flags are tracked across reattach, but the frontend `xterm.js` renderer does not encode keys in the Kitty protocol, so programs still receive legacy key bytes.
+- **OSC 99 notifications:** multi-chunk `d=0` payloads are not joined, so a body chunk replaces the title.
+
+## Distribution
+
+- **No delta updates:** each Windows update downloads a full package of about 190 MB.
+- **No Authenticode signature yet:** Windows SmartScreen warns on first install. The update feed itself is signed with ECDSA P-256 / SHA-256, and every release publishes `SHA256SUMS`. See [Auto-update](../auto-update/) and [Troubleshooting](../../troubleshooting/).
+- **No Apple Developer ID signature or notarization:** macOS preview builds are unsigned and unnotarized. The current beta ships no macOS archive. When a release does, download it with `curl`, because Gatekeeper blocks a browser download until you clear its quarantine flag. See [macOS preview install](../../install/#macos-preview).
+- **No self-update outside Windows:** Linux and macOS installs upgrade by replacing the unpacked directory. See [Install](../../install/).
+- **Not on winget yet:** winget manifests are produced only for stable releases, and there is no stable release yet.
+
+## Last reviewed
+
+Last reviewed on **2026-12-12** against [v1.2.0-beta.1](https://github.com/standardbeagle/beagle-term-releases/releases/tag/v1.2.0-beta.1). If a limit here looks out of date, check the [releases page](https://github.com/standardbeagle/beagle-term-releases/releases) for a newer build. If you hit one that is missing, save a [problem report](../problem-report/) and attach it to an issue.
