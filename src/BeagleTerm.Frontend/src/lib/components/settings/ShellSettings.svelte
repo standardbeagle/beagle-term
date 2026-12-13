@@ -3,6 +3,7 @@
   import SettingGroup from './kit/SettingGroup.svelte';
   import SettingRow from './kit/SettingRow.svelte';
   import RadioList from './kit/RadioList.svelte';
+  import Switch from './kit/Switch.svelte';
 
   // The path is committed on change (blur / Enter), not per keystroke: a half-typed path is not
   // a setting, and every keystroke was a stored write.
@@ -95,6 +96,21 @@
           { value: 'off', label: "Claude Code's own setting", hint: 'Set nothing; Claude Code decides (/tui)' },
         ]}
       />
+    {/snippet}
+  </SettingRow>
+</SettingGroup>
+
+<SettingGroup title="Agent chats">
+  <SettingRow
+    label="Continue after an upgrade"
+    description="When an upgrade or restart of the session server cuts off an agent in the middle of a turn, tell it to continue once its conversation is back. Only after the agent has resumed that conversation; a chat that comes back fresh is never told to continue."
+    modified={!settingsStore.agentAutoContinue}
+    onReset={() => settingsStore.setAgentAutoContinue(true)}
+    defaultText="On"
+  >
+    {#snippet control({ labelId, describedBy })}
+      <Switch checked={settingsStore.agentAutoContinue} labelledBy={labelId} {describedBy}
+        onChange={(on) => settingsStore.setAgentAutoContinue(on)} />
     {/snippet}
   </SettingRow>
 </SettingGroup>

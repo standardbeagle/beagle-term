@@ -290,6 +290,9 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         // A restart of a terminal a stop or replace cut off: the daemon takes its ledger record and decides whether to
         // type the continuation once the agent is back at its prompt (ShutdownLedger). This hop only carries it.
         if (JsonPayload.String(payload, "continueOf") is { Length: > 0 and <= 64 } continueOf) rpcParams["continueOf"] = continueOf;
+        // The user's auto-continue setting, a fact: false keeps the daemon from continuing what it restarts.
+        if (payload.TryGetProperty("autoContinue", out var autoContinue) && autoContinue.ValueKind == JsonValueKind.False)
+            rpcParams["autoContinue"] = false;
 
         var placement = PlacementOf(payload);
         var continued = new DrainContinuation();

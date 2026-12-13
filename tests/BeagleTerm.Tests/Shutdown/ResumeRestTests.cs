@@ -290,6 +290,30 @@ public sealed class ResumeRestTests : IDisposable
         Assert.Null(ProcessRpcHandler.ContinueFor(idle, usePty: false));
     }
 
+    /// <summary>
+    /// The user's auto-continue setting is a fact on the restart (<c>autoContinue: false</c>): the record is still taken
+    /// (a claude in a shell is still resumed), but nothing is sent or typed to continue it. Absent or true changes nothing.
+    /// </summary>
+    [Fact]
+    public void AutoContinueOff_WithholdsTheContinuation_NotTheResume()
+    {
+        var working = new LedgerDecision("p-1", true, true, "agent-was-working", "old", ShutdownPlanner.ActionReplace)
+        { Agent = "claude", ShellResume = ["claude", "--resume", "s-1"] };
+
+        var off = ProcessRpcHandler.WithholdWhenOff(working, autoContinueOff: true)!;
+        Assert.False(off.Continue);
+        Assert.True(off.Restart);
+        Assert.Equal(working.ShellResume, off.ShellResume);
+        Assert.Null(ProcessRpcHandler.ContinueFor(off, usePty: false));
+        Assert.Same(working, ProcessRpcHandler.WithholdWhenOff(working, autoContinueOff: false));
+        Assert.Null(ProcessRpcHandler.WithholdWhenOff(null, autoContinueOff: true));
+
+        static BeagleTerm.Terminal.JsonRpcRequest Req(object p) => BeagleTerm.Terminal.JsonRpcProtocol.TryParseRequest(JsonSerializer.Serialize(new { jsonrpc = "2.0", id = 1, method = "process.spawn", @params = p }))!;
+        Assert.True(ProcessRpcHandler.AutoContinueOff(Req(new { autoContinue = false })));
+        Assert.False(ProcessRpcHandler.AutoContinueOff(Req(new { autoContinue = true })));
+        Assert.False(ProcessRpcHandler.AutoContinueOff(Req(new { command = "claude" })));
+    }
+
     // ---- a Claude inside a shell -----------------------------------------------------------------------------
 
     private string Projects => Path.Combine(_dir, "projects");
