@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using BeagleTerm.App;
 using BeagleTerm.Utilities;
 
 namespace BeagleTerm.Pty.Transport;
