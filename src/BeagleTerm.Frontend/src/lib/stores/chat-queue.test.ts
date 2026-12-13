@@ -8,7 +8,7 @@ vi.mock('$lib/stores/rpc', () => ({
   }
 }));
 
-import { chipLabel, composerSendAction, parseChatQueue, parseSentItem, sendQueueOp } from './chat-queue';
+import { chipLabel, composerSendAction, parseChatQueue, parseSentItem, sameQueueTarget, sendQueueOp } from './chat-queue';
 
 describe('composerSendAction — what Enter does in a chat with a queue', () => {
   it('sends when no turn runs, queues while one does', () => {
@@ -62,12 +62,30 @@ describe('sendQueueOp', () => {
   beforeEach(() => { calls.length = 0; });
 
   it('passes the op as a fact, as one acp:queue request', async () => {
-    await sendQueueOp('s1', { op: 'interrupt', text: 'now' });
-    await sendQueueOp('s1', { op: 'remove', itemId: 'i1' });
+    await sendQueueOp({ kind: 'acp', sessionId: 's1' }, { op: 'interrupt', text: 'now' });
+    await sendQueueOp({ kind: 'acp', sessionId: 's1' }, { op: 'remove', itemId: 'i1' });
     expect(calls).toEqual([
       { method: 'acp:queue', payload: { sessionId: 's1', op: 'interrupt', text: 'now' } },
       { method: 'acp:queue', payload: { sessionId: 's1', op: 'remove', itemId: 'i1' } }
     ]);
+  });
+
+  it('addresses a /claude chat by its process, on its session manager (process:queue)', async () => {
+    await sendQueueOp({ kind: 'process', processId: 'p1', sessionManagerId: 'sm1' }, { op: 'add', text: 'next' });
+    await sendQueueOp({ kind: 'process', processId: 'p1' }, { op: 'resume' });
+    expect(calls).toEqual([
+      { method: 'process:queue', payload: { processId: 'p1', sessionManagerId: 'sm1', op: 'add', text: 'next' } },
+      { method: 'process:queue', payload: { processId: 'p1', op: 'resume' } }
+    ]);
+  });
+});
+
+describe('sameQueueTarget', () => {
+  it('matches the same chat of the same adapter only', () => {
+    expect(sameQueueTarget({ kind: 'acp', sessionId: 'a' }, { kind: 'acp', sessionId: 'a' })).toBe(true);
+    expect(sameQueueTarget({ kind: 'acp', sessionId: 'a' }, { kind: 'acp', sessionId: 'b' })).toBe(false);
+    expect(sameQueueTarget({ kind: 'process', processId: 'a' }, { kind: 'process', processId: 'a', sessionManagerId: 's' })).toBe(true);
+    expect(sameQueueTarget({ kind: 'acp', sessionId: 'a' }, { kind: 'process', processId: 'a' })).toBe(false);
   });
 });
 

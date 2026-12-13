@@ -230,7 +230,9 @@ internal static class DispatchOrdering
         Add(Process,
             "process.transcript", "process.kill", "process.input", "process.resize",
             "process.background", "process.foreground", "process.detach", "process.attach",
-            "process.resume");
+            "process.resume",
+            // A /claude chat's prompt queue (§6.1): its conversation IS the process's stream.
+            "process.queue");
         // The fake tmux's panes (ProcessRpcHandler.Panes). A split creates a terminal and a list reads
         // the registry: neither owns a stream. Changes to one pane stay in order against each other.
         // new-window creates a terminal too, and list-windows reads. Layout commands, break, join and

@@ -96,6 +96,9 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             // B11: a /claude turn began, ended, or became uncertain — the daemon's whole turn state,
             // plus the ring sequence of the output that held the turn's result line (outputSeq).
             ["process.turn"] = "process:turn",
+            // A /claude chat's prompt queue changed (design §6.1): the queue as it stands, and the prompt the daemon
+            // just handed to Claude (`sent`), which the window shows as the user's message.
+            ["process.queue"] = "process:queue",
         }, registry: registry);
         _pipeline = new BridgeRequestPipeline(
             new SessionManagerBridgeResolver(localBridgeManager, transportResolver, registry),
@@ -128,6 +131,7 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         register("process:look", HandleLookAsync);
         register("process:listActivity", HandleListActivityAsync);
         register("process:press-badge", HandlePressBadgeAsync);
+        register("process:queue", HandleQueueAsync);
     }
 
     /// <summary>
@@ -292,6 +296,9 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         // A restart of a terminal a stop or replace cut off: the daemon takes its ledger record and decides whether to
         // type the continuation once the agent is back at its prompt (ShutdownLedger). This hop only carries it.
         if (JsonPayload.String(payload, "continueOf") is { Length: > 0 and <= 64 } continueOf) rpcParams["continueOf"] = continueOf;
+        // A restart of a recovered /claude chat takes over that chat's prompt queue; the daemon decides whether it
+        // drains (its --resume proven) or pauses. This hop only carries it.
+        if (JsonPayload.String(payload, "adoptQueueOf") is { Length: > 0 and <= 64 } adoptQueueOf) rpcParams["adoptQueueOf"] = adoptQueueOf;
 
         var placement = PlacementOf(payload);
         var continued = new DrainContinuation();
@@ -1225,6 +1232,58 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         {
             ["processId"] = processId, ["key"] = key, ["delivered"] = true,
         });
+    }
+
+    /// <summary>Allowlisted <c>process:queue:error</c> text for a queue op the host did not answer.</summary>
+    internal const string QueueFailedError = "The queue could not be changed.";
+
+    /// <summary>The longest prompt relayed; the daemon holds the real bound (<c>ChatQueueService.MaxTextChars</c>).</summary>
+    private const int MaxQueueTextChars = 100_000;
+
+    /// <summary>
+    /// One op on a <c>/claude</c> chat's prompt queue — the window passes the fact (<c>op</c>, <c>text</c>, <c>itemId</c>),
+    /// the daemon decides what is sent and when (design §6.1). Answered <c>process:queue:result</c> with the queue, or
+    /// <c>process:queue:error</c>; later changes arrive as <c>process:queue</c> notifications.
+    /// </summary>
+    private async Task HandleQueueAsync(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var sessionManagerId = SessionManagerIdOf(ids);
+        var scope = ReplyScope.ForMethod(_sender, "process:queue", ids);
+        var processId = ProcessIdOf(payload);
+        var op = JsonPayload.String(payload, "op") is { Length: > 0 and <= 32 } o ? o : null;
+        if (processId is null || op is null)
+        {
+            scope.Error("process:queue needs a processId and an op", "bad-request");
+            return;
+        }
+        var args = new Dictionary<string, object?> { ["processId"] = processId, ["op"] = op };
+        if (JsonPayload.String(payload, "text") is { } text)
+        {
+            if (text.Length > MaxQueueTextChars)
+            {
+                scope.Error($"A queued prompt is limited to {MaxQueueTextChars} characters.", "bad-request");
+                return;
+            }
+            args["text"] = text;
+        }
+        if (JsonPayload.String(payload, "itemId") is { Length: > 0 and <= 64 } itemId) args["itemId"] = itemId;
+
+        var reply = await _pipeline.SendAsync(sessionManagerId, "process.queue", args, scope);
+        if (reply.Answered) return;
+        if (reply.IsRefused)
+        {
+            // The daemon's refusal is composed for the user (ChatQueueRefusedException, allowlisted there); a host
+            // that predates the queue does not know the method.
+            scope.Error(reply.Refusal!.Code == -32601 ? "This host does not keep a prompt queue yet"
+                : reply.Refusal.Message ?? QueueFailedError);
+            return;
+        }
+        var fields = new Dictionary<string, object?>(StringComparer.Ordinal) { ["processId"] = processId };
+        if (reply.TryGetResult(out var result) && result.ValueKind == JsonValueKind.Object
+            && result.TryGetProperty("queue", out var queue))
+            fields["queue"] = queue.Clone();
+        scope.Result(fields);
     }
 
     private static Dictionary<string, object?> Fields(params (string Name, object? Value)[] fields)

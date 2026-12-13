@@ -649,6 +649,15 @@ internal sealed record InputPolicy(
     /// </summary>
     public static readonly InputPolicy AutoContinue = new(true, ActivityGate.IdleOnly, true, false, DraftRule.WaitThenSkip,
         LogName: "input.autoContinue", EnterRetries: TerminalInputWriter.DefaultEnterRetries);
+
+    /// <summary>
+    /// A <c>/claude</c> chat's prompt queue (<see cref="ClaudeChatQueueAgent"/>): the daemon writes a queued prompt
+    /// (or the interrupt of Interrupt &amp; send) into the chat's stdin on the user's behalf. A pipes process has no
+    /// screen, no activity verdict to gate on and no draft; the queue decided the moment (a turn's end), and the
+    /// holder rule was applied to the <c>process.queue</c> op that put the prompt there. Logged, never the text.
+    /// </summary>
+    public static readonly InputPolicy ChatQueue = new(false, ActivityGate.Unchecked, false, false, DraftRule.None,
+        LogName: "input.chatQueue");
 }
 
 /// <summary>What is written: raw base64 bytes, or one line made safe here.</summary>

@@ -500,7 +500,7 @@ Sources were read on 2026-12-12 unless a date is given.
 **Testing**: one E2E spec per adapter against a fake ACP agent and a fake claude, plus a manual smoke
 test with the real copilot, agy and opencode.
 
-**Shipped (D2a, ACP only).** `/claude` is D2b.
+**Shipped (D2a, ACP).**
 - **Core**: `ChatQueueService` (`src/BeagleTerm.SessionServer/ChatQueue/`) owns every decision. An agent
   plugs in through `IChatQueueAgent`: turn running, question pending, start a turn, interrupt. ACP's
   adapter is `AcpChatQueueAgent`. The agent's facts arrive through `On…` methods. The user's ops arrive
@@ -530,6 +530,55 @@ test with the real copilot, agy and opencode.
   queue to its restart: it drains if `session/load` was proven (`AcpService.ContextRestoredOf`),
   otherwise it pauses ("fresh conversation"). Only a chat whose agent is gone gives up its queue.
 - **Limits**: 50 items and 100 000 characters per item.
+
+**Shipped (D2b, `/claude`).** The same `ChatQueueService`, a second adapter, the same chips.
+- **Adapter**: `ClaudeChatQueueAgent` (`ChatQueue/`), over a pipes `ManagedProcess` that runs `claude`.
+  The daemon builds the stream-json user line itself and writes it through `TerminalInputWriter`
+  (`InputPolicy.ChatQueue`) as a turn start, so the B11 turn count is the one that tracks it. Dispatch
+  needs no window. The process's facts come from two observers set before its read loop starts:
+  `TurnObserved` (every `process.turn` announcement) and `StreamWatcher` (`ClaudeStreamFacts`, which
+  reads only a line's top-level fields plus one level into `request` / `response`).
+- **Turn ends**: the stream-json `result` judges the turn through the existing tracking. A normal end
+  drains one item; an error result pauses (Failed); an exit pauses (Exited).
+- **Interrupt & send** writes the same `control_request` `interrupt` the Stop button writes. **Deviation**:
+  a turn the daemon or the user asked to interrupt counts as `cancelled` whatever its `result` says,
+  because the CLI may report an interrupted turn as an error. An exit stays an exit. The 15 s timeout
+  pause is unchanged.
+- **Stop**: the daemon reads the window's own `process.input` before writing it, so an `interrupt` in it
+  pauses the queue (Stopped). /claude has no separate abort RPC, so this is the only place to learn of it.
+- **Permission and questions**: `can_use_tool` covers both a permission and `AskUserQuestion`.
+  **Deviation**: one pauses the queue only if it is still unanswered after a 2 s grace
+  (`ClaudeChatQueueAgent.PermissionGrace`). The window auto-approves some prompts itself according to its
+  permission mode, within milliseconds, and the daemon cannot tell those from the user's. A prompt
+  answered (`control_response` on stdin), withdrawn (`control_cancel_request`) or ended with its turn is
+  no longer pending; Claude cannot end a turn while one is open.
+- **RPC**: `process.queue {processId, op, text?, itemId?}`, on the process's ordering key (the
+  `Process` group in `DispatchOrdering`, beside `process.input`). It has the same ops as `acp.queue`,
+  passes the holder check like `process.input`, and also accepts the id of a recovered chat's kept queue
+  (edit or discard it before a restart). The GUI relays it as `process:queue`; the daemon's refusal
+  text, composed for the user, passes through.
+- **Notifications**: unjournaled `process.queue {processId, queue, sent?}` to the holder and every window,
+  on the process's ordered notification chain, so `sent` arrives before the turn it began. The queue
+  rides the `process.attach` reply, and the `process.transcript` reply of a recovered chat.
+  `process.spawn` answers `queues: true` for a /claude chat.
+- **Storage**: the same `queue` kind, keyed by process id. The header's `command` names the surface
+  (`acp` / `claude`), so each handler reads back only its own files; a file without it is ACP's.
+- **Restarts**: `process.spawn {adoptQueueOf}` takes over a recovered chat's queue once the new CLI's
+  `system/init` arrives. It drains when the init's `session_id` equals the `--resume` id it was spawned
+  with, and otherwise pauses ("fresh conversation"). The window's close of the superseded chat, which
+  follows that init, does not forget a queue an adoption is about to take. A /claude chat carried across
+  a live upgrade (the PTY host) had no restart, so its queue, read back paused, drains again unless an
+  item is uncertain (`ContinueAfterHandoverAsync`).
+- **Frontend**: one store for both adapters (`chat-queue-state.svelte.ts`; `sendQueueOp` takes an ACP or
+  a process target). `ClaudeChat.svelte` renders the same `ChatQueue.svelte`. **The ring count** is a
+  "N queued" badge beside the chat's title, given by both adapters (`AiChat` `queuedCount`). It was
+  missing from D2a.
+- **Tests**: `ClaudeChatQueueAgentTests` (facts, drain, pauses, adoption against a fake pipe);
+  `ClaudeChatQueueIntegrationTests` (an in-process daemon running `mock-claude.js` behind a `claude`
+  wrapper: drain after a result, interrupt and send, a failed turn pauses, draining while detached,
+  restored paused after a restart and adopted by a proven `--resume`); `chat-queue-state.test.ts`;
+  `ClaudeChat.mounted.test.ts`; `tests/playwright/tests/claude-queue.spec.ts`. The mock CLI gained
+  `/slow <ms>` and `/fail`.
 
 ### 6.2 Upgrades: classify, defer, come back ready (D3 decided)
 

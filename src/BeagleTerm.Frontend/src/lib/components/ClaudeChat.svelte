@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { flushSync } from 'svelte';
+  import { flushSync, untrack } from 'svelte';
   import { on, send, onConnectionChange } from '$lib/stores/messages';
   import { tryRequest } from '$lib/stores/rpc';
   import { interruptions } from '$lib/stores/interruptions.svelte';
@@ -51,6 +51,11 @@
   import { parseResumeRecord, parseResumeRecords, type ResumeRecord } from '$lib/utils/process-resume';
   import { chatRestart, recordFits } from '$lib/stores/resume-records';
   import type { AiChatInit } from '$lib/stores/ai-chat.svelte';
+  import ChatQueue from '$lib/components/ai/ChatQueue.svelte';
+  import type { ChatQueueOp, ChatQueueTarget } from '$lib/stores/chat-queue';
+  import {
+    applyAttachedQueue, applyQueueNotification, chatQueueStateOf, runQueueOp
+  } from '$lib/stores/chat-queue-state.svelte';
 
   interface Props {
     session: AiChatSession;
@@ -116,6 +121,13 @@
   let claudeCwd: string | null = null;
   // The shared shell resolves the agent's relative paths, and opens "Terminal here", against this.
   $effect(() => { if (cwd && !session.agentCwd) session.agentCwd = cwd; });
+
+  /**
+   * The daemon's prompt queue for this chat (design §6.1): what is typed while Claude is mid-turn waits in the
+   * daemon, which writes it to the CLI at the turn's end. Kept on the session — a desktop switch remounts this
+   * component — and shared in shape with ACP's (chat-queue-state.svelte.ts).
+   */
+  const queueState = chatQueueStateOf(untrack(() => session));
 
   /** See AcpChat: set once a recovered transcript has been read back. */
   let recoveredNotice = $state<{ message: string; onRestart?: () => void; restartLabel?: string } | null>(null);
@@ -239,10 +251,15 @@
    */
   async function loadRecoveredTranscript(sess: AiChatSession, pid: string, helpers: AiChatHelpers) {
     const outcome = await tryRequest<{
-      result?: { found?: boolean; chunks?: string[]; lastActivity?: string; cwd?: string; resume?: unknown; continuable?: unknown };
+      result?: {
+        found?: boolean; chunks?: string[]; lastActivity?: string; cwd?: string; resume?: unknown; continuable?: unknown;
+        queue?: unknown;
+      };
     }>('process:transcript', { processId: pid, sessionManagerId }, { timeoutMs: 20_000 });
 
     const result = outcome.ok ? outcome.value.result : undefined;
+    // The prompts it had queued, kept for its restart (which takes them over). Shown, editable, never sent from here.
+    if (result?.queue) applyAttachedQueue(queueState, result.queue);
     cutOffProcessId ??= pid;
     if (result?.cwd) { claudeCwd = result.cwd; session.agentCwd = result.cwd; }
     resumeRecord = parseResumeRecord(result?.resume) ?? resumeRecord;
@@ -488,7 +505,10 @@
         undefined,
         undefined,
         // A restart of a CLI a stop or replace cut off: the daemon takes its ledger record (and says how to continue).
-        typeof session.init?.continueOf === 'string' && session.init.continueOf ? session.init.continueOf : undefined
+        typeof session.init?.continueOf === 'string' && session.init.continueOf ? session.init.continueOf : undefined,
+        // A restart of a recovered chat takes over its prompt queue: the daemon moves it once the new CLI says which
+        // conversation it runs, and drains it only if that is the one the --resume named.
+        typeof session.init?.restartOf === 'string' && session.init.restartOf ? session.init.restartOf : undefined
       );
     },
     /**
@@ -1190,7 +1210,25 @@
       // The reply is the attach's snapshot (B11), sent BEFORE the replay; the spinner is corrected
       // from it when the replay ends. No state (an older daemon): the turn is unresolved.
       agentTurns.apply(attachProcessId, 'snapshot', readTurnState(payload) ?? null);
+      // The prompt queue as the daemon holds it now. A host that sends none keeps none (an older daemon).
+      applyAttachedQueue(queueState, (payload as { queue?: unknown }).queue);
       confirmAttached();
+    });
+
+    // The daemon's prompt queue changed (design §6.1). `sent` is the prompt it just wrote to the CLI from the
+    // queue: shown here as the user's message, the moment a typed one would be.
+    const unsubQueue = on<{ processId?: string; queue?: unknown; sent?: unknown }>('process:queue', (payload) => {
+      if (!processId || payload.processId !== processId) return;
+      const sent = applyQueueNotification(queueState, payload);
+      if (sent) {
+        endReplay();
+        sess.beginTurn();
+        sess.messages = [...sess.messages, { id: crypto.randomUUID(), role: 'user', content: sent.text, timestamp: new Date() }];
+        sess.isProcessing = true;
+        sess.updateStatus('Thinking...', sess.lastResponse);
+      }
+      // Mutated from a WS handler: paint now (rule flush-sync — mutate first, then an empty flushSync).
+      flushSync();
     });
 
     // The daemon's /claude turn state (B11): a turn began, ended, or became uncertain. Applied when
@@ -1211,9 +1249,11 @@
       if (change.status === 'disconnected' && processId) agentTurns.invalidate(processId);
     });
 
-    const unsubSpawned = on<{ correlationId: string; processId: string; pid: number; sessionManagerId: string; continue?: { text?: unknown } }>('process:spawned', (payload) => {
+    const unsubSpawned = on<{ correlationId: string; processId: string; pid: number; sessionManagerId: string; continue?: { text?: unknown }; queues?: boolean }>('process:spawned', (payload) => {
       // Binds only on the answer to the spawn in flight (its own correlation id), once.
       if (!lifecycle.bind(payload.correlationId, payload.processId)) return;
+      // The host keeps a prompt queue for this chat (process:queue): Enter queues while a turn runs.
+      queueState.queueSupported = payload.queues === true;
       bindSpawned(payload.processId);
       // A resume of a CLI a replace cut off mid-turn: the daemon took its record and says what to send to continue.
       // Sent as the user's message (the stream-json envelope; the CLI reads stdin from the start), shown as one.
@@ -1416,6 +1456,7 @@
       if (replayQuietTimer !== null) clearTimeout(replayQuietTimer);
       replayQuietTimer = null;
       unsubAttached();
+      unsubQueue();
       unsubTurn();
       unsubInputRefused();
       unsubTurnLink();
@@ -1442,6 +1483,25 @@
     };
   }
 
+  /** This chat's queue, as the daemon addresses it: its process, on its session manager. */
+  function queueTarget(): ChatQueueTarget | null {
+    return processId ? { kind: 'process', processId, ...(sessionManagerId ? { sessionManagerId } : {}) } : null;
+  }
+
+  /** One op on the daemon's queue; its answer is the queue after it, or a refusal shown under the chips. */
+  async function queueOp(op: ChatQueueOp): Promise<boolean> {
+    const target = queueTarget();
+    if (!target) return false;
+    return runQueueOp(queueState, target, op, queueTarget);
+  }
+
+  /** Enter while a turn runs (queue), or Ctrl+Enter (Interrupt & send). A refused one goes back in the composer. */
+  async function handleQueueMessage(sess: AiChatSession, content: string, interrupt: boolean) {
+    if (!recovered) endReplay();
+    const ok = await queueOp({ op: interrupt ? 'interrupt' : 'add', text: content });
+    if (!ok && !sess.inputValue) sess.inputValue = content;
+  }
+
   function handleSendMessage(_sess: AiChatSession, content: string) {
     // The user spoke in this window: whatever the CLI says next answers it, so it is live.
     // (Not for a recovered transcript — there is no CLI to answer; the composer is disabled.)
@@ -1463,6 +1523,8 @@
   provider={providerConfig}
   onSetup={setup}
   onSendMessage={handleSendMessage}
+  onQueueMessage={queueState.queueSupported && !recovered ? handleQueueMessage : undefined}
+  queuedCount={queueState.queue.items.length}
   onAbortRequest={interruptTurn}
   {onClose}
   {onBackground}
@@ -1512,6 +1574,10 @@
         </select>
       </label>
     {/if}
+  {/snippet}
+
+  {#snippet belowMessages()}
+    <ChatQueue queue={queueState.queue} error={queueState.queueError} onOp={(op) => { void queueOp(op); }} />
   {/snippet}
 
   {#snippet overlays()}

@@ -79,6 +79,8 @@ if (resumedId) emitResponse(resumedId, 'Resumed session: ');
 //   /permission  asks to use Write and BLOCKS the turn on the answer -> "PERMISSION: allow|deny"
 //   /ask         asks a question (AskUserQuestion) and blocks       -> "ANSWER: <answer>|(dismissed)"
 //   /hang        starts a turn that never ends on its own (only an interrupt ends it)
+//   /slow <ms>   a turn that ends normally after <ms> milliseconds ("Slow: done"), or by an interrupt
+//   /fail        a turn that ends at once with an error result (is_error: true)
 // An interrupt (`control_request` subtype interrupt) is acknowledged, voids an open prompt with
 // `control_cancel_request`, and ends the turn with a `result` -- the order the real CLI uses.
 const hostPrompts = process.argv.includes('--permission-prompt-tool');
@@ -97,8 +99,11 @@ function emitText(text, stopReason) {
   });
 }
 
+let slowTimer = null;
+
 function emitResult(text) {
   turnOpen = false;
+  if (slowTimer) { clearTimeout(slowTimer); slowTimer = null; }
   emit({ type: 'result', subtype: 'success', is_error: false, duration_ms: 5, num_turns: 1,
     result: text, session_id: sessionId, total_cost_usd: 0, usage: { input_tokens: 1, output_tokens: 1 } });
 }
@@ -170,6 +175,15 @@ function onUserMessage(content) {
     child.stdin.end(spec.stdin || '');
   } else if (content === '/hang') {
     emitText('Working on it...', null);
+  } else if (content.startsWith('/slow ')) {
+    emitText('Slow: start', null);
+    slowTimer = setTimeout(() => { slowTimer = null; emitText('Slow: done'); emitResult('Slow: done'); },
+      Number(content.slice(6)) || 1000);
+  } else if (content === '/fail') {
+    emitText('Failing...', null);
+    turnOpen = false;
+    emit({ type: 'result', subtype: 'error_during_execution', is_error: true, duration_ms: 5, num_turns: 1,
+      session_id: sessionId, total_cost_usd: 0, usage: { input_tokens: 1, output_tokens: 1 } });
   } else {
     emitResponse(content || '(empty)');
     turnOpen = false;

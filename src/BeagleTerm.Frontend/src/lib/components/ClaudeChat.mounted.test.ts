@@ -1059,3 +1059,104 @@ describe('ClaudeChat session controls', () => {
     expect(host!.querySelector('.claude-config')).toBeNull();
   });
 });
+
+describe('ClaudeChat prompt queue (design §6.1, D2b)', () => {
+  function press(text: string, session: AiChatSession, ctrlKey = false) {
+    session.inputValue = text;
+    host!.querySelector('textarea')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey, bubbles: true }));
+  }
+
+  const item = (id: string, text: string) => ({ id, text, state: 'queued', createdAt: 1, interrupt: false });
+  const queue = (...items: object[]) => ({ items, paused: null, heldForUpgrade: false, interrupting: null });
+
+  /** A live chat whose host keeps a queue (`queues` on the spawn answer), mid-turn. */
+  async function queueChat(processId = 'proc-1') {
+    const session = openSession();
+    mountChat(session);
+    await settle();
+    const spawn = sent('process:spawn')[0];
+    deliver('process:spawned', { correlationId: spawn.correlationId, processId, pid: 1, sessionManagerId: 'sm-1', queues: true });
+    output(processId, { type: 'system', subtype: 'init', session_id: 'cli-1', model: 'm' });
+    await settle();
+    press('first', session);
+    await settle();
+    expect(session.isProcessing).toBe(true);
+    mockSend.mockClear();
+    return session;
+  }
+
+  it('Enter mid-turn queues the prompt with the daemon instead of writing it to the CLI', async () => {
+    const session = await queueChat();
+    press('second', session);
+    await settle();
+    expect(sent('process:queue')).toEqual([
+      expect.objectContaining({ processId: 'proc-1', sessionManagerId: 'sm-1', op: 'add', text: 'second' })
+    ]);
+    expect(inputs('proc-1')).toEqual([]);
+    expect(session.inputValue).toBe('');
+  });
+
+  it('Ctrl+Enter is Interrupt & send, decided by the daemon', async () => {
+    const session = await queueChat();
+    press('urgent', session, true);
+    await settle();
+    expect(sent('process:queue')).toEqual([expect.objectContaining({ op: 'interrupt', text: 'urgent' })]);
+    expect(inputs('proc-1')).toEqual([]);
+  });
+
+  it('shows the queue as chips with a count, and a chip op goes to the daemon', async () => {
+    await queueChat();
+    deliver('process:queue', { processId: 'proc-1', queue: queue(item('a', 'later'), item('b', 'after that')) });
+    await settle();
+    const chips = [...host!.querySelectorAll('[data-testid="chat-queue-item"]')];
+    expect(chips.map((c) => c.querySelector('.chip-text')?.textContent)).toEqual(['later', 'after that']);
+    expect(host!.querySelector('[data-testid="chat-queued-count"]')?.textContent).toContain('2 queued');
+
+    (host!.querySelector('button[aria-label="Remove: later"]') as HTMLButtonElement).click();
+    await settle();
+    expect(sent('process:queue')).toEqual([expect.objectContaining({ processId: 'proc-1', op: 'remove', itemId: 'a' })]);
+  });
+
+  it('a prompt the daemon sent from the queue shows as the user\'s message, and the chat works on it', async () => {
+    const session = await queueChat();
+    output('proc-1', { type: 'result', subtype: 'success', is_error: false });
+    await settle();
+    deliver('process:queue', { processId: 'proc-1', queue: queue(), sent: { ...item('a', 'from the queue'), state: 'delivered' } });
+    await settle();
+    expect(session.messages.at(-1)).toMatchObject({ role: 'user', content: 'from the queue' });
+    expect(session.isProcessing).toBe(true);
+    // Another chat's queue is not this one's.
+    deliver('process:queue', { processId: 'proc-2', queue: queue(item('x', 'not mine')) });
+    await settle();
+    expect(host!.querySelectorAll('[data-testid="chat-queue-item"]')).toHaveLength(0);
+  });
+
+  it('a refused op shows the daemon\'s reason, and a refused prompt goes back in the composer', async () => {
+    const session = await queueChat();
+    press('second', session);
+    await settle();
+    const [req] = sent('process:queue');
+    deliver('process:queue:error', { correlationId: req.correlationId, error: 'The queue is full (50 prompts).' });
+    await settle();
+    expect(host!.querySelector('[data-testid="chat-queue-error"]')?.textContent).toContain('The queue is full');
+    expect(session.inputValue).toBe('second');
+  });
+
+  it('a host that keeps no queue (an older daemon) leaves Enter as it was', async () => {
+    const session = await liveChat('proc-1');
+    press('first', session);
+    await settle();
+    mockSend.mockClear();
+    press('second', session);
+    await settle();
+    expect(sent('process:queue')).toEqual([]);
+  });
+
+  it('a restart of a recovered chat asks the daemon to adopt its queue', async () => {
+    const session = createAiChatSession();
+    session.open({ restartOf: 'old-proc' });
+    mountChat(session);
+    await settle();
+    expect(sent('process:spawn')[0]).toMatchObject({ adoptQueueOf: 'old-proc' });
+  });
+});

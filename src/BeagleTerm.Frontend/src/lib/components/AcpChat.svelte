@@ -20,7 +20,8 @@
   import { chatRestart } from '$lib/stores/resume-records';
   import type { AiChatInit } from '$lib/stores/ai-chat.svelte';
   import ChatQueue from '$lib/components/ai/ChatQueue.svelte';
-  import { EMPTY_QUEUE, parseChatQueue, parseSentItem, sendQueueOp, type ChatQueueOp } from '$lib/stores/chat-queue';
+  import type { ChatQueueOp } from '$lib/stores/chat-queue';
+  import { applyAttachedQueue, applyQueueNotification, runQueueOp } from '$lib/stores/chat-queue-state.svelte';
 
   interface Props {
     session: AiChatSession;
@@ -535,9 +536,7 @@
       if (payload.sessionId !== sess.sessionId) return;
       lifecycle.endReplay();
       // The prompt queue as the daemon holds it now. A host that sends none has none (an older daemon).
-      const attachedQueue = parseChatQueue(payload.queue);
-      kept.queueSupported = attachedQueue !== null;
-      kept.queue = attachedQueue ?? EMPTY_QUEUE;
+      applyAttachedQueue(kept.queueState, payload.queue);
       // The attach's snapshot (B11), after the replay. None (a recovered conversation, an older
       // daemon): the turn is unresolved.
       agentTurns.apply(payload.sessionId, 'snapshot', readTurnState(payload) ?? null);
@@ -595,12 +594,8 @@
     // shown here as the user's message, the same moment a typed one would be.
     const unsubQueue = lifecycle.on<{ sessionId: string; queue?: unknown; sent?: unknown }>('acp:queue', (payload) => {
       if (payload.sessionId !== sess.sessionId) return;
-      const queue = parseChatQueue(payload.queue);
-      const sent = lifecycle.replaying ? null : parseSentItem(payload.sent);
-      if (queue) {
-        kept.queueSupported = true;
-        kept.queue = queue;
-      }
+      const announced = applyQueueNotification(kept.queueState, payload);
+      const sent = lifecycle.replaying ? null : announced;
       if (sent) {
         sess.beginTurn();
         sess.messages = [...sess.messages, { id: crypto.randomUUID(), role: 'user', content: sent.text, timestamp: new Date() }];
@@ -885,16 +880,8 @@
   async function queueOp(op: ChatQueueOp): Promise<boolean> {
     const sessionId = session.sessionId;
     if (!sessionId) return false;
-    const outcome = await sendQueueOp(sessionId, op);
-    if (session.sessionId !== sessionId) return outcome.ok;
-    if (!outcome.ok) {
-      kept.queueError = outcome.error.message;
-      return false;
-    }
-    kept.queueError = null;
-    const queue = parseChatQueue(outcome.value?.queue);
-    if (queue) kept.queue = queue;
-    return true;
+    return runQueueOp(kept.queueState, { kind: 'acp', sessionId }, op,
+      () => session.sessionId ? { kind: 'acp', sessionId: session.sessionId } : null);
   }
 
   /** Enter while a turn runs (queue), or Ctrl+Enter (Interrupt & send). A refused one goes back in the composer. */
@@ -914,6 +901,7 @@
   onSetup={setup}
   onSendMessage={handleSendMessage}
   onQueueMessage={kept.queueSupported ? handleQueueMessage : undefined}
+  queuedCount={kept.queue.items.length}
   onAbortRequest={abortResponse}
   {onStopSettled}
   {onClose}

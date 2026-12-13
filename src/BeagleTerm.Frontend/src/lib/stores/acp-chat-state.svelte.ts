@@ -12,7 +12,7 @@
  * (`.claude/rules/no-dom-state`: what must survive a desktop switch belongs in a store.)
  */
 import { createAcpActivity } from './acp-activity.svelte';
-import { EMPTY_QUEUE, type ChatQueueState } from './chat-queue';
+import { createChatQueueState } from './chat-queue-state.svelte';
 import type { AiChatSession } from './ai-chat.svelte';
 
 export interface AcpConfigChoice { value: string; name?: string }
@@ -64,9 +64,7 @@ export function createAcpChatState() {
   let pendingPermission = $state<AcpPermissionPrompt | null>(null);
   let configOptions = $state<AcpConfigOption[]>([]);
   let reasoningContent = $state('');
-  let queue = $state<ChatQueueState>(EMPTY_QUEUE);
-  let queueError = $state<string | null>(null);
-  let queueSupported = $state(false);
+  const queueState = createChatQueueState();
 
   return {
     /** Live view of the agent's work, built from the raw acp:update stream. */
@@ -81,15 +79,17 @@ export function createAcpChatState() {
     set configOptions(v) { configOptions = v; },
     get reasoningContent() { return reasoningContent; },
     set reasoningContent(v) { reasoningContent = v; },
+    /** The daemon's prompt queue for this chat (design §6.1): the store both chat adapters share. */
+    queueState,
     /** The daemon's prompt queue for this chat, as last sent (design §6.1). */
-    get queue() { return queue; },
-    set queue(v) { queue = v; },
+    get queue() { return queueState.queue; },
+    set queue(v) { queueState.queue = v; },
     /** The last queue op the daemon refused, until the next op. */
-    get queueError() { return queueError; },
-    set queueError(v) { queueError = v; },
+    get queueError() { return queueState.queueError; },
+    set queueError(v) { queueState.queueError = v; },
     /** The host keeps a prompt queue for this chat (`queues` on acp:created, `queue` on acp:attached). */
-    get queueSupported() { return queueSupported; },
-    set queueSupported(v) { queueSupported = v; },
+    get queueSupported() { return queueState.queueSupported; },
+    set queueSupported(v) { queueState.queueSupported = v; },
     /** The prompt last answered, until the turn moves on. Plain: handlers only. */
     answeredPermission: null as AcpPermissionPrompt | null,
     /** The last permission request seen in a replay. Plain: handlers only. */
