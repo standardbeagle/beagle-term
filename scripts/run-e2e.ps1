@@ -24,6 +24,14 @@
 # which breaks forwarding things like `--grep "..."`. With no param block every
 # argument lands in $args untouched.
 
+# Off Windows, the specs that can run here are the linux tier (tests/playwright/e2e-platforms.json), and
+# scripts/run-e2e-linux.ps1 runs them on a stack of its own; this script drives WSL, Docker-in-WSL and the
+# Windows process table throughout. Windows runs every spec.
+if (-not $IsWindows) {
+    & (Join-Path $PSScriptRoot 'run-e2e-linux.ps1') @args
+    exit $LASTEXITCODE
+}
+
 $env:BEAGLE_SKIP_SESSION_SERVER_BUILD = 'true'
 # BEAGLE_FRONTEND_PORT moves this run's frontend off 5273 when another checkout's dev server holds
 # it on a shared box (that server is not ours to stop). The `frontend` alias reads the same
