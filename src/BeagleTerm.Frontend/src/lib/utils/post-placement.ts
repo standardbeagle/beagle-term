@@ -10,6 +10,11 @@
  * live display and keeps its own placement, whatever placement a question asked for (`panel`, `overlay`):
  * a question lands in the column, and the API that asked for the panel still works.
  *
+ * One place is the exception, by the user's choice: the agent detail view (a pane whose terminal is an agent)
+ * draws that agent's OWN posts in its top carousel, one card at a time, capped in height above the stretched
+ * terminal (agent-carousel.ts, AgentCarousel.svelte) — never another agent's, and never inside the terminal's
+ * area. The column, the Inbox and the rail still show them; answering in any of them clears all of them.
+ *
  * A host whose daemon predates posts has no post to open, so its questions stay where they always were
  * (`legacy`): the window degrades to the old placement rather than losing the question.
  */
