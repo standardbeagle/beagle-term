@@ -75,6 +75,8 @@ import type { Execution } from '$lib/types';
   import { feedbackDialog } from '$lib/stores/feedback-dialog.svelte';
   import LiveShelf from './LiveShelf.svelte';
   import SurfaceStrip from './surfaces/SurfaceStrip.svelte';
+  import AgentCarousel from './surfaces/AgentCarousel.svelte';
+  import { agentDetail } from '$lib/stores/agent-detail.svelte';
   import { liveShelfVisibility, observeVisibility } from '$lib/stores/live-shelf.svelte';
   import { followsAfterResize } from '$lib/utils/live-shelf';
   import { onRevealLatest, revealLatestAfterLayout } from '$lib/utils/reveal-latest';
@@ -1762,6 +1764,46 @@ import type { Execution } from '$lib/types';
   let mainShelf: { jumpFirst: () => boolean } | undefined = $state();
   const paneShelves: Record<string, { jumpFirst: () => boolean }> = $state({});
   const liveSessionOf = (executionId: string) => desktopStore.getLiveInlinePtySession(executionId) ?? undefined;
+
+  // --- The agent detail view ---------------------------------------------------------------------
+  // A pane whose newest live terminal is an agent (the daemon's `agent` on its activity: claude, agy,
+  // codex, copilot, ...) shows that terminal stretched to every edge of what is left of the pane, under a
+  // top carousel of what the agent posted for the user (AgentCarousel). It is the pane's default view, the
+  // same for every host (the rule is the program, never the transport). Nothing else is rearranged: a
+  // split keeps its boxes, Fullscreen still covers the whole view, and a terminal the user put back to the
+  // standard size stays there (agent-detail.svelte.ts, kept by the desktop's daemon).
+  interface AgentBlock { executionId: string; daemonProcessId: string; stretched: boolean }
+  function agentBlockOf(pane: string): AgentBlock | null {
+    let last: (typeof renderedExecutions)[number] | undefined;
+    for (const r of renderedExecutions) if (r.pane === pane && !r.parked && hasLivePty(r.execution)) last = r;
+    if (!last) return null;
+    const owner = processById.get(last.processId);
+    const daemonProcessId = liveSessionOf(last.execution.id) ?? (owner?.type === 'pty' ? owner.daemonProcessId : undefined);
+    if (!daemonProcessId || !processActivity.get(daemonProcessId)?.agent) return null;
+    return { executionId: last.execution.id, daemonProcessId, stretched: agentDetail.stretched(desktopId, daemonProcessId) };
+  }
+  /** Each pane's agent terminal, by pane (`main` when the desktop shows one process). */
+  const agentBlocks = $derived.by(() => {
+    const out = new Map<string, AgentBlock>();
+    if (!desktopId) return out;
+    for (const pane of splitActive ? paneIds : ['main']) {
+      const b = agentBlockOf(pane);
+      if (b) out.set(pane, b);
+    }
+    return out;
+  });
+  const agentBlockByExecution = $derived(new Map([...agentBlocks.values()].map((b) => [b.executionId, b])));
+  /** The pane holds its agent terminal stretched (and Fullscreen is not covering everything instead). */
+  const paneStretched = (pane: string) => {
+    const b = agentBlocks.get(pane);
+    return !!b && b.stretched && fullscreenExecutionId === null;
+  };
+  function toggleStretch(executionId: string) {
+    const b = agentBlockByExecution.get(executionId);
+    if (!b || !desktopId) return;
+    agentDetail.setStretched(desktopId, b.daemonProcessId, !b.stretched);
+    ptyRefreshToken++;
+  }
   // Blocks the full-screen terminal covers that need the user (hidden-attention.ts): its header
   // says so and leaves full screen, so a failed reattach is never hidden behind a docked terminal.
   const hiddenAttention = $derived(hiddenNeedingAttention(
@@ -2004,7 +2046,11 @@ import type { Execution } from '$lib/types';
     {@render paneHeader(foregroundId, true, true)}
   {/if}
   {#if !splitActive}
-    <SurfaceStrip processId={foregroundId} owners={surfaceOwnersOf(foregroundId, 'main')} />
+    {#if agentBlocks.has('main')}
+      <AgentCarousel owners={surfaceOwnersOf(foregroundId, 'main')} {desktopId} />
+    {:else}
+      <SurfaceStrip processId={foregroundId} owners={surfaceOwnersOf(foregroundId, 'main')} />
+    {/if}
     <LiveShelf bind:this={mainShelf} rendered={renderedExecutions} pane="main" paneProcessId={foregroundId}
       foregroundProcessId={foregroundId} scroller={() => outputContainer} {liveSessionOf} {overlay}
       active={shelfActive} onHeightChange={repinFollowing} focusFallback={focusInput} />
@@ -2017,6 +2063,7 @@ import type { Execution } from '$lib/types';
     class="output-container"
     class:split={splitActive}
     class:agent={agentInFront || browserInFront}
+    class:stretched={!splitActive && paneStretched('main')}
     bind:this={outputContainer}
     onscroll={trackFollow}
     oncopy={handleOutputCopy}
@@ -2040,6 +2087,8 @@ import type { Execution } from '$lib/types';
       <ExecutionBlock
         {execution}
         {fillsPane}
+        stretched={!fillsPane && !parked && fullscreenExecutionId === null && agentBlockByExecution.get(execution.id)?.stretched === true}
+        onToggleStretch={!fillsPane && agentBlockByExecution.has(execution.id) ? () => toggleStretch(execution.id) : undefined}
         isFullscreen={fullscreenExecutionId === execution.id}
         hiddenAttention={fullscreenExecutionId === execution.id ? hiddenAttention : 0}
         refreshToken={ptyRefreshToken}
@@ -2112,7 +2161,13 @@ import type { Execution } from '$lib/types';
             data-asking={highlightsQuestion(paneState, paneWithFocus === processId) ? '' : undefined}>
             {#if paneState}<StateRing state={paneState} announce={false} seen={!highlightsQuestion(paneState, paneWithFocus === processId)} />{/if}
             {@render paneHeader(processId, processId === foregroundId, false)}
-            {#if mode === 'live'}<SurfaceStrip {processId} owners={surfaceOwnersOf(processId, processId)} />{/if}
+            {#if mode === 'live'}
+              {#if agentBlocks.has(processId)}
+                <AgentCarousel owners={surfaceOwnersOf(processId, processId)} {desktopId} />
+              {:else}
+                <SurfaceStrip {processId} owners={surfaceOwnersOf(processId, processId)} />
+              {/if}
+            {/if}
             <LiveShelf bind:this={paneShelves[processId]} rendered={renderedExecutions} pane={processId} paneProcessId={processId}
               foregroundProcessId={foregroundId} scroller={() => paneEls[processId]} {liveSessionOf} {overlay}
               active={shelfActive && mode === 'live'} onHeightChange={repinFollowing} focusFallback={focusInput} />
@@ -2125,6 +2180,7 @@ import type { Execution } from '$lib/types';
             {/if}
             <!-- svelte-ignore a11y_no_static_element_interactions -->
             <div class="pane" class:focused={processId === foregroundId} class:fill={fills} class:glanced={mode !== 'live'}
+              class:stretched={!fills && paneStretched(processId)}
               data-testid={paneTestId(i)} bind:this={paneEls[processId]} onscroll={trackFollow}>
               {#if isAgent(processId)}<AgentHost {processId} {desktopId} {overlay} />{/if}
               {#if isBrowser(processId)}<BrowserHost {processId} {desktopId} />{/if}
@@ -2267,6 +2323,11 @@ import type { Execution } from '$lib/types';
   .pane.focused { border-color: var(--accent, var(--border-color)); }
   /* A terminal tile's pane: its block is drawn full size inside it (ExecutionBlock fillsPane). */
   .pane.fill { position: relative; overflow: hidden; padding: 0; }
+  /* The agent detail view: the pane's agent terminal is drawn to every edge of what the carousel leaves
+     (ExecutionBlock stretched: absolute, inset 0, against this box). The transcript under it is not
+     scrolled to while it is: the terminal is the view. */
+  .pane.stretched, .output-container.stretched { position: relative; overflow: hidden; padding: 0; }
+  .output-container.stretched::before { display: none; }
   /* No padding-top on the scroller: a sticky element sticks to the scroller's padding edge, not its
      top, so a listing's or table's sticky header (file-listing.css, ObjectTable) stuck 16px down,
      with the rows it had scrolled past showing above it. The gap is a spacer that scrolls away. */
