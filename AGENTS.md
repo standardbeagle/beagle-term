@@ -512,8 +512,8 @@ changes Windows-specific code — `scripts/ci/windows-checks-needed.sh` holds th
 `*Windows*`, `*ConPty*`, `*.ps1`, `LocalSessionBridge`, Photino/WebView2, the workflows; diff hunks
 naming `OperatingSystem.IsWindows` and the like), read from the BASE commit, erring toward running.
 Pushes to main, dispatches and fork PRs (GitHub-hosted Windows) always run them; Linux checks always
-run. Deferred, `test` is skipped as `test (deferred until merge-ready)`, so the required `test` stays
-pending, and the smoke's Windows leg is absent. Read `windows-gate (dotnet)` / `windows-gate (e2e)`:
+run. Deferred, no check is named `test` (the skipped job shows its name expression), so the required
+`test` stays pending, and the smoke's Windows leg is absent. Read `windows-gate (dotnet)` / `windows-gate (e2e)`:
 success = ran on this head and passed (or nothing to test), skipped = deferred, failure = failed.
 Adding any other label to a `merge-ready` PR re-runs them.
 

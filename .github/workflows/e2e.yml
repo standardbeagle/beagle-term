@@ -264,11 +264,11 @@ jobs:
 
   # What the merge loop reads: success = the Windows smoke ran on this head and passed (with the
   # macOS leg, when there is one), or the change needs no E2E smoke; skipped = deferred (not run
-  # yet); failure = a smoke leg failed or was cancelled.
+  # yet); failure = a smoke leg failed or timed out; cancelled = the run was superseded.
   windows-gate-e2e:
     name: windows-gate (e2e)
     needs: [changes, smoke]
-    if: always() && github.event_name != 'workflow_dispatch' && !(needs.changes.result == 'success' && needs.changes.outputs.relevant == 'true' && needs.changes.outputs.windows != 'true')
+    if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && !(needs.changes.result == 'success' && needs.changes.outputs.relevant == 'true' && needs.changes.outputs.windows != 'true') }}
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64", "buildhost3"]') }}
     timeout-minutes: 5
     steps:
