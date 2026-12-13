@@ -97,7 +97,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _capabilities.Capabilities, _capabilities.FileTree, _capabilities.Git,
         _capabilities.Db, _capabilities.ProcessInfo, _capabilities.Paste, _capabilities.CodeIntel, _capabilities.Http,
         _projectSummaryHandler, _agentCommandsHandler,
-        _telemetryHandler,
+        _telemetryHandler, _buildStatusHandler,
     ];
 
     /// <summary>
@@ -227,6 +227,7 @@ public sealed partial class SessionServer : IAsyncDisposable
 
     /// <summary>Usage counts kept in memory for the window's backend to collect (<c>telemetry.drain</c>).</summary>
     private readonly TelemetryRpcHandler _telemetryHandler = new();
+    private readonly BuildStatus.BuildStatusRpcHandler _buildStatusHandler = new();
     private readonly Surfaces.SurfaceRpcHandler _surfaceHandler;
     private IDisposable? _autoContinueRegistration;
     private readonly Projects.ProjectRpcHandler _projectHandler;
