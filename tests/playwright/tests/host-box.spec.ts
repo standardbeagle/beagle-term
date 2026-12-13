@@ -1,3 +1,6 @@
+import * as crypto from 'node:crypto';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import type { Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
 import {
@@ -168,8 +171,37 @@ test.describe('Host box connects to a password-only host (beagle-test-ssh-passwo
 
 // The connection test, and a typed host's first key. `localhost` is a host typed by hand: no
 // fixture Host block names it (they all say 127.0.0.1), so its first key is shown and trusted only
-// on the person's say-so. Nothing here logs in, so nothing is recorded in the isolated known_hosts
-// and each run sees the key as new again.
+// on the person's say-so. Each test first forgets the fixture port's key (forgetFixtureHostKey),
+// and nothing here logs in, so nothing is recorded again.
+/**
+ * Removes what the isolated known_hosts (tests/playwright/.ssh-test-state, never the user's) says
+ * about a fixture port, so the key is new again. Tmds.Ssh matches a host by its name AND its
+ * address, as OpenSSH's CheckHostIP does, so `localhost:2223` is already known once any spec has
+ * connected to `127.0.0.1:2223` — correct product behaviour, and not the case this test is about.
+ * Hashed lines (`|1|salt|hash`) are matched by recomputing the hash.
+ */
+function forgetFixtureHostKey(port: number): void {
+  const file = path.resolve(__dirname, '..', '.ssh-test-state', 'known_hosts');
+  if (!fs.existsSync(file)) return;
+  const names = [`[127.0.0.1]:${port}`, `[localhost]:${port}`, `[::1]:${port}`];
+  const names22 = port === 22 ? ['127.0.0.1', 'localhost', '::1'] : [];
+  const targets = new Set([...names, ...names22]);
+  const matches = (field: string) =>
+    field.split(',').some((name) => {
+      if (!name.startsWith('|1|')) return targets.has(name);
+      const [, , salt, hash] = name.split('|');
+      return [...targets].some(
+        (t) => crypto.createHmac('sha1', Buffer.from(salt, 'base64')).update(t).digest('base64') === hash
+      );
+    });
+  const lines = fs.readFileSync(file, 'utf8').split(/\r?\n/);
+  const kept = lines.filter((line) => {
+    const field = line.trim().split(/\s+/)[0] ?? '';
+    return !field || field.startsWith('#') || field.startsWith('@') || !matches(field);
+  });
+  if (kept.length !== lines.length) fs.writeFileSync(file, kept.join('\n'));
+}
+
 test.describe('Connection test and a typed host’s first key', () => {
   let ready = false;
 
@@ -192,6 +224,7 @@ test.describe('Connection test and a typed host’s first key', () => {
     test.skip(!ready, 'SSH fixtures not running (tman fixtures)');
     test.setTimeout(120_000);
     await resetAppState(page);
+    forgetFixtureHostKey(2232);
     await openPicker(page);
     await hostBox(page).fill('testuser@localhost:2232');
     await expect(resolved(page)).toContainText('not in ~/.ssh/config', { timeout: 5_000 });
@@ -211,6 +244,7 @@ test.describe('Connection test and a typed host’s first key', () => {
     test.skip(!ready, 'SSH fixtures not running (tman fixtures)');
     test.setTimeout(120_000);
     await resetAppState(page);
+    forgetFixtureHostKey(2223);
     await openPicker(page);
     await hostBox(page).fill('testuser@localhost:2223');
     await expect(resolved(page)).toBeVisible({ timeout: 5_000 });
