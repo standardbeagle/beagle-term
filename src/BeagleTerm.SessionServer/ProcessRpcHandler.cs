@@ -576,7 +576,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             WireIndexed(managed);
             _operations?.Begin("process", managed.Id, sessionManagerId, command, cwd, launched: managed.RelaunchSpec is not null);
             // A restart of what a stop or replace cut off takes its ledger record now, once (ShutdownLedger).
-            var continued = TakeContinuation(continueOf);
+            var continued = TakeContinuation(continueOf, AutoContinueOff(request));
             // Before the read loop starts (it starts after the reply), so the check reads every byte.
             if (Checks?.Start(managed.Id, sessionManagerId, command, args, cwd) is { } check)
                 managed.ObserveOutput(check.Feed);
