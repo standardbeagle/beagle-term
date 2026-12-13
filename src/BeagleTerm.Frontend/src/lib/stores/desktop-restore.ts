@@ -668,7 +668,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
       }
       const before = ctx.getDesktops().flatMap((d) => d.processes.map((p) => p.id));
       ctx.setDesktops(rendered);
-      const after = new Set(rendered.flatMap((d) => d.processes.map((p) => p.id)));
+      const after = new Set(rendered.flatMap((d) => d.processes.map((p: { id: string }) => p.id)));
       console.debug(`[restore] rendered ${rendered.length} desktop(s); replaced processes not in the layout: ` +
         `${before.filter((id) => !after.has(id)).join(',') || 'none'}`);
 
