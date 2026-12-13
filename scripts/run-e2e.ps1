@@ -868,6 +868,17 @@ if ($modes.Contains('resume')) {
         $patterns = @($env:BEAGLE_E2E_SPECS -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
         $specs = @($specs | Where-Object { $name = Split-Path $_ -Leaf; @($patterns | Where-Object { $name -like $_ -or $name -like "$_.spec.ts" }).Count -gt 0 })
     }
+    # BEAGLE_E2E_TIER=windows|linux keeps the specs tests/playwright/e2e-platforms.json puts there (an unlisted
+    # spec is windows). bt-e2e --where sends the Windows part this way: the tier's ~120 spec names would not fit
+    # in a --specs list, and the box applies the same filter to the same list before any shard split.
+    if ($env:BEAGLE_E2E_TIER) {
+        if ($env:BEAGLE_E2E_TIER -notin 'windows', 'linux') { Write-Host "[e2e] BEAGLE_E2E_TIER='$($env:BEAGLE_E2E_TIER)' is not windows or linux" -ForegroundColor Red; exit 1 }
+        . (Join-Path $PSScriptRoot 'e2e-platforms.ps1')
+        $platforms = Read-E2ePlatforms $playwrightDir
+        $before = $specs.Count
+        $specs = @($specs | Where-Object { (Get-E2eTier $platforms (Split-Path $_ -Leaf)) -eq $env:BEAGLE_E2E_TIER })
+        Write-Host "[e2e] tier $($env:BEAGLE_E2E_TIER): $($specs.Count) of $before selected spec(s)" -ForegroundColor Cyan
+    }
     if ($specs.Count -eq 0) { Write-Host '[e2e] no spec files found'; exit 1 }
     # BEAGLE_E2E_SHARD=i/n: this box runs shard i of n (see Select-Shard). After the subset filter,
     # so every box applies the same filter to the same list before splitting it.
