@@ -112,13 +112,26 @@ jobs:
           echo "windows=$windows" >> "$GITHUB_OUTPUT"
           echo "::notice title=Windows jobs::$([ "$windows" = true ] && echo run || echo 'deferred until labelled merge-ready'): $reason"
 
+  # `test` is a required check, and GitHub counts a SKIPPED required check as passed. So neither
+  # job below is ever skipped under the name `test`: GitHub does not evaluate a skipped job's
+  # expression name, it shows the expression's text. A deferred PR (relevant, but no merge-ready
+  # label and no Windows-specific change) therefore has no `test` check at all, which a required
+  # check reads as "Expected" (pending); a PR that touches nothing the suite checks gets `test`
+  # as a success from this no-op on Linux (it used to be a skipped `test`).
+  test-not-needed:
+    needs: changes
+    name: ${{ needs.changes.outputs.relevant == 'false' && 'test' || 'test (nothing to test)' }}
+    if: needs.changes.result == 'success' && needs.changes.outputs.relevant == 'false'
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64", "buildhost3"]') }}
+    timeout-minutes: 5
+    steps:
+      - shell: bash
+        run: echo "This pull request touches nothing the .NET suite checks."
+
   test:
     needs: changes
-    # Deferred (relevant, but no merge-ready label and no Windows-specific change), the job is
-    # skipped under ANOTHER name, so the required check `test` stays "Expected" (pending) rather
-    # than reading as passed, which is what GitHub makes of a skipped required check.
-    name: ${{ (needs.changes.outputs.relevant == 'true' && needs.changes.outputs.windows != 'true') && 'test (deferred until merge-ready)' || 'test' }}
-    if: needs.changes.outputs.relevant == 'true' && needs.changes.outputs.windows == 'true'
+    name: ${{ needs.changes.outputs.windows == 'true' && 'test' || 'test (deferred until merge-ready)' }}
+    if: needs.changes.result == 'success' && needs.changes.outputs.relevant == 'true' && needs.changes.outputs.windows == 'true'
     # A fork PR runs on GitHub-hosted Windows; everything else on the self-hosted Windows runner. See "Runners" in CONTRIBUTING.md.
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'windows-latest' || fromJSON('["self-hosted", "Windows", "X64"]') }}
     # A step with no shell: runs pwsh, and GitHub's own pwsh template loads the runner account's profile.
