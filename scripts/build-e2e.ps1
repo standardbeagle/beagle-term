@@ -104,6 +104,16 @@ function Get-InputKey([string]$Scope) {
     $sha = [Security.Cryptography.SHA256]::Create()
     try { -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($text)) | ForEach-Object { $_.ToString('x2') }) } finally { $sha.Dispose() }
 }
+# Uncommitted changes the build could read: anything but the paths no build reads. The E2E box keeps a
+# marker (.e2e-agent-owned) at the root of its checkout, and counting it made every box build "dirty",
+# so no stamp was ever written there. A frontend change still counts for every scope (conservative).
+function Get-DirtyInputs {
+    @(& git status --porcelain --untracked-files=all 2>$null | ForEach-Object {
+        $path = ($_.Substring(3) -split ' -> ')[-1].Trim('"')
+        $top = ($path -split '/', 2)[0]
+        if ($top -notin $notInputs -and $path -ne '.e2e-agent-owned') { $path }
+    })
+}
 function Get-Sdk { ((& dotnet --version 2>$null) | Select-Object -First 1) }
 
 # Why the stamp does not cover this build, or $null when it does.
@@ -116,8 +126,8 @@ function Test-Stamp {
     if (-not $stamp.inputs -or $stamp.inputs -ne (Get-InputKey $stamp.scope)) {
         return "the build's inputs changed since $("$($stamp.commit)".Substring(0, [Math]::Min(8, "$($stamp.commit)".Length))) (HEAD is $("$head".Substring(0, 8)))"
     }
-    $dirty = @(& git status --porcelain 2>$null)
-    if ($dirty) { return "the tree is not clean ($($dirty.Count) change(s))" }
+    $dirty = @(Get-DirtyInputs)
+    if ($dirty) { return "uncommitted changes to the build's inputs ($($dirty.Count): $($dirty[0])$(if ($dirty.Count -gt 1) { ', ...' }))" }
     if ($stamp.scope -ne 'web' -and $scope -eq 'web') { return "stamp scope is $($stamp.scope); this run needs the web host and bundle" }
     if ($stamp.sdk -ne (Get-Sdk)) { return "SDK $(Get-Sdk), stamp was built with $($stamp.sdk)" }
     $now = @{}
@@ -156,8 +166,8 @@ if ($code -eq 0) {
     & dotnet @buildArgs
     $code = $LASTEXITCODE
 }
-# Stamped only on success, and only for a clean tree: a dirty tree's build matches no commit.
-if ($code -eq 0 -and -not @(& git status --porcelain 2>$null)) {
+# Stamped only on success, and only when no input is uncommitted: such a build matches no commit.
+if ($code -eq 0 -and -not @(Get-DirtyInputs)) {
     $outputs = @(Get-Outputs)
     New-Item -ItemType Directory -Force -Path (Split-Path $stampPath) | Out-Null
     [ordered]@{ commit = (& git rev-parse HEAD); inputs = (Get-InputKey $scope); scope = $scope; sdk = (Get-Sdk); builtAt = (Get-Date).ToString('o')
