@@ -11,6 +11,7 @@
 import type { Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
 import { resetAppState, textarea, claudeChat, chatHeader, chatMessages } from '../fixtures';
+import { waitForLayoutPersisted, countAttachments } from '../fixtures/layout-signals';
 
 test.beforeEach(async ({ localPage }) => {
   await resetAppState(localPage);
@@ -99,8 +100,13 @@ test('chips: Remove and Send now act on the daemon\'s queue, and it survives a r
   await claudeChat(page).getByRole('button', { name: 'Remove: drop-me' }).click();
   await expect(chips(page)).toHaveCount(1, { timeout: 10_000 });
 
-  // The daemon holds the queue: a reload brings it back with the chat.
-  await page.reload();
+  // The daemon holds the queue: a reload brings it back with the chat. The reload goes to '/'
+  // (the restore path), never `page.reload()`: the worker page's URL carries `?auto-session`,
+  // which re-runs on load and opens a fresh PowerShell tab in front of the restored desktop, so
+  // the restored chat stays parked (in the DOM, hidden) behind it. The chat's layout record must
+  // have landed first, or there is nothing for restore to bring back.
+  await waitForLayoutPersisted(page, (desktops) => countAttachments(desktops, 'claude') > 0);
+  await page.goto('/');
   await expect(claudeChat(page), 'the chat came back after the reload').toBeVisible({ timeout: 30_000 });
   await expect(chips(page), 'the queue came back with it').toHaveCount(1, { timeout: 20_000 });
   await expect(chips(page).first()).toContainText('keep-me');
