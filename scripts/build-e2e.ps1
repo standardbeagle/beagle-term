@@ -22,10 +22,25 @@
 # The build runs SkipFrontend=true whenever the bundle is not needed, which is the same set of
 # outputs `start-backend.ps1` builds and runs (-p:SkipFrontend=true), so run-e2e.ps1 can start
 # this build as it is (BEAGLE_E2E_PREBUILT=1: no build on the first backend start).
+#
+# A build this script already made is not made again. 70 of 245 box runs that week ran a commit a
+# box had already run. After a successful build it writes src/BeagleTerm/obj/build-e2e.stamp.json:
+# the commit, the scope (backend, or backend + web host + bundle), the SDK, and every output file
+# with its size and write time, plus a SHA-256 of each assembly this repository builds. The next
+# call skips the build only when ALL of these hold, and says which one failed otherwise:
+#   * HEAD is the stamped commit and the tree is clean (`git status --porcelain`, untracked files
+#     included): the sources are exactly the ones that were built;
+#   * the stamped scope covers this one (a backend-only build does not serve a web-pairing run);
+#   * `dotnet --version` is the stamped SDK;
+#   * every recorded output is still there with the same size and write time, none is missing, and
+#     every hashed assembly hashes the same: nothing has rebuilt, deleted or replaced them since.
+# The stamp is deleted before any build starts, so a failed or killed build never leaves one.
+# -Force builds regardless.
 
 param(
     # The web host and the production frontend bundle: auto = when a selected spec reads them.
-    [ValidateSet('auto', 'always', 'never')][string]$Frontend = 'auto'
+    [ValidateSet('auto', 'always', 'never')][string]$Frontend = 'auto',
+    [switch]$Force
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
@@ -50,11 +65,73 @@ $bundle = switch ($Frontend) {
     }
 }
 
+$scope = if ($bundle) { 'web' } else { 'backend' }
+$stampPath = Join-Path $repo 'src/BeagleTerm/obj/build-e2e.stamp.json'
+$outputDirs = @('src/BeagleTerm/bin/Debug/net10.0', 'src/BeagleTerm.SessionServer/bin/Debug/net10.0')
+if ($bundle) { $outputDirs += 'src/BeagleTerm.Web/bin/Debug/net10.0', 'src/BeagleTerm/wwwroot' }
+# This repository's own assemblies, hashed: a size and a write time can survive a rewrite, a hash cannot.
+$ownAssembly = '^(BeagleTerm(\.[A-Za-z]+)*|XTerm\.NET|beagle-web)\.dll$'
+
+function Get-Outputs {
+    foreach ($dir in $outputDirs) {
+        $full = Join-Path $repo $dir
+        if (-not (Test-Path $full)) { continue }
+        foreach ($f in Get-ChildItem $full -Recurse -File) {
+            [ordered]@{
+                path = [IO.Path]::GetRelativePath($repo, $f.FullName) -replace '\\', '/'
+                length = $f.Length; ticks = $f.LastWriteTimeUtc.Ticks
+                sha256 = if ($f.Name -match $ownAssembly) { (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash } else { $null }
+            }
+        }
+    }
+}
+function Get-Sdk { ((& dotnet --version 2>$null) | Select-Object -First 1) }
+
+# Why the stamp does not cover this build, or $null when it does.
+function Test-Stamp {
+    if ($Force) { return '-Force' }
+    if (-not (Test-Path $stampPath)) { return 'no stamp' }
+    try { $stamp = Get-Content $stampPath -Raw | ConvertFrom-Json } catch { return 'unreadable stamp' }
+    $head = (& git rev-parse HEAD 2>$null)
+    if ($stamp.commit -ne $head) { return "stamp is for $("$($stamp.commit)".Substring(0, [Math]::Min(8, "$($stamp.commit)".Length))), HEAD is $("$head".Substring(0, 8))" }
+    $dirty = @(& git status --porcelain 2>$null)
+    if ($dirty) { return "the tree is not clean ($($dirty.Count) change(s))" }
+    if ($stamp.scope -ne 'web' -and $scope -eq 'web') { return "stamp scope is $($stamp.scope); this run needs the web host and bundle" }
+    if ($stamp.sdk -ne (Get-Sdk)) { return "SDK $(Get-Sdk), stamp was built with $($stamp.sdk)" }
+    $now = @{}
+    foreach ($o in Get-Outputs) { $now[$o.path] = $o }
+    foreach ($o in @($stamp.outputs)) {
+        $n = $now[$o.path]
+        if (-not $n) { return "output missing: $($o.path)" }
+        if ($n.length -ne $o.length -or $n.ticks -ne $o.ticks) { return "output changed since the build: $($o.path)" }
+        if ($o.sha256 -and $n.sha256 -ne $o.sha256) { return "output hash differs: $($o.path)" }
+    }
+    if (@($stamp.outputs).Count -eq 0) { return 'stamp records no outputs' }
+    return $null
+}
+
+$why = Test-Stamp
+if (-not $why) {
+    $stamp = Get-Content $stampPath -Raw | ConvertFrom-Json
+    Write-Host "[build-e2e] up to date: $($stamp.commit.Substring(0, 8)) ($($stamp.scope)) built $($stamp.builtAt); $(@($stamp.outputs).Count) outputs verified, $(@($stamp.outputs | Where-Object sha256).Count) by hash. Not building."
+    exit 0
+}
+Write-Host "[build-e2e] building: $why"
+Remove-Item $stampPath -Force -ErrorAction SilentlyContinue
+
 $started = Get-Date
 $buildArgs = if ($bundle) { @('build', 'src/BeagleTerm.Web/BeagleTerm.Web.csproj', '--nologo') }
              else { @('build', 'src/BeagleTerm/BeagleTerm.csproj', '--nologo', '-p:SkipFrontend=true') }
 Write-Host "[build-e2e] dotnet $($buildArgs -join ' ')"
 & dotnet @buildArgs
 $code = $LASTEXITCODE
+# Stamped only on success, and only for a clean tree: a dirty tree's build matches no commit.
+if ($code -eq 0 -and -not @(& git status --porcelain 2>$null)) {
+    $outputs = @(Get-Outputs)
+    New-Item -ItemType Directory -Force -Path (Split-Path $stampPath) | Out-Null
+    [ordered]@{ commit = (& git rev-parse HEAD); scope = $scope; sdk = (Get-Sdk); builtAt = (Get-Date).ToString('o')
+                buildSeconds = [math]::Round(((Get-Date) - $started).TotalSeconds, 1); outputs = $outputs } |
+        ConvertTo-Json -Depth 4 -Compress | Set-Content -Path $stampPath -Encoding utf8
+}
 Write-Host ("[build-e2e] {0} in {1:n1} min" -f $(if ($code -eq 0) { 'built' } else { "FAILED (exit $code)" }), ((Get-Date) - $started).TotalMinutes)
 exit $code
