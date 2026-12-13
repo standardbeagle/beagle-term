@@ -86,6 +86,7 @@ public sealed class SecretRpcHandlerTests : IAsyncDisposable
         await Call(handler, "secret.put", new { name = "EVERYWHERE", value = "x", scopes = new[] { "hosts:*" } });
 
         var given = await Call(handler, "secret.credential", new { name = "SSH_PASSWORD_BEAGLE_BUILDHOST3_22_ABC123", keys = new[] { login } });
+        Assert.True(given.TryGetProperty("result", out _), given.ToString());
         Assert.Equal(Canary, given.GetProperty("result").GetProperty("value").GetString());
 
         // Another login, or a secret reaching it only through hosts:*, gets nothing.
