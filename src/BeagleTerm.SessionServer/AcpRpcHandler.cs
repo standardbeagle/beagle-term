@@ -61,6 +61,18 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
 
     private int _disposed;
 
+    /// <summary>
+    /// The identity each running agent acts as (design D7): what a notice it posts through <c>beaglectl mcp</c>
+    /// is attributed to. Revoked when the agent exits or the chat is closed.
+    /// </summary>
+    internal AgentChatIdentities Identities { get; } = new();
+
+    /// <summary>Test seam: where the agent's <c>beaglectl</c> is looked for (default: the daemon's own directory).</summary>
+    internal string? ToolDirectoryForTest { get; set; }
+
+    /// <summary>Test seam: the environment the agent's is built from (default: the daemon's own).</summary>
+    internal System.Collections.IDictionary? ParentEnvironmentForTest { get; set; }
+
     public AcpRpcHandler(ConcurrentDictionary<string, ServerClient> clients, TranscriptStore? transcripts = null)
     {
         _journal = new AgentSessionJournal("acp", transcripts);
@@ -69,7 +81,13 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
         // recovered chats, never the daemon (and every live PTY it would otherwise host).
         try { _journal.RecoverFromStore(); }
         catch (Exception ex) { RpcErrorScrub.LogFault("acp transcript recovery", ex); }
-        _acp = new AcpService(msg => ServerLog.Log(msg));
+        // Redacted: the agent's stderr and its error texts reach this log, and an agent can print its own token.
+        _acp = new AcpService(msg => ServerLog.Log(ProcessTokens.Redact(msg)))
+        {
+            // D7: the terminal environment without `auto` secrets, an identity of its own, and beaglectl mcp.
+            LaunchEnvironment = request => AcpAgentEnvironment.Build(request, Identities, ToolDirectoryForTest,
+                ParentEnvironmentForTest),
+        };
 
         // Gated on acp.created, all of them. Before the created goes out the GUI has no session id
         // to match on and drops whatever arrives — which was invisible while nothing spoke during
@@ -361,7 +379,12 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
                 RpcErrorScrub.LogFault("acp.create response", ex);
             }
             if (client.IsFaulted) _journal.Detach(sessionId, client.Id);
-            _surface.Send(sessionId, "acp.created", new { sessionId, correlationId, continued });
+            _surface.Send(sessionId, "acp.created", new
+            {
+                sessionId, correlationId, continued,
+                // The identity this agent posts and reports as (D7); a notice it posts names it as the poster.
+                processId = Identities.OfSession(sessionId)?.ProcessId,
+            });
             ServerLog.Log($"ACP session created: id={sessionId} owner={client.Id[..Math.Min(8, client.Id.Length)]}");
 
             // Release anything the agent reported during session/new — its model, mode and
@@ -632,6 +655,8 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
             transcriptKept = s.TranscriptKept,
             recoveredFromDaemonInstanceId = s.RecoveredFromDaemonInstanceId,
             agentSessionId = s.AgentSessionId,
+            // The identity a running agent posts and reports as (D7): its notices name this as their poster.
+            processId = Identities.OfSession(s.SessionId)?.ProcessId,
             // B11. Null for a recovered conversation: its agent is gone and so are its turns.
             turnState = _acp.TurnState(s.SessionId)?.ToWire(),
         }).ToList();

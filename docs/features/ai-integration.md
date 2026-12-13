@@ -72,6 +72,25 @@ install it and sign in. For Copilot CLI that is `npm install -g @github/copilot`
 `winget install GitHub.Copilot`, or `brew install --cask copilot-cli`), then running `copilot`
 once and signing in with `/login`.
 
+### What an ACP agent runs with
+
+An ACP agent gets the same environment as a terminal on its host, so it finds the same tools,
+with three differences that make it a chat rather than a shell:
+
+- **No `auto` secrets.** As for `/claude`, an agent gets only the secrets named for it; the
+  `auto` secrets a terminal receives are left out.
+- **An identity of its own.** The agent's `BEAGLE_PROCESS_ID` names the chat, and its
+  `BEAGLE_PROCESS_TOKEN` proves it. The token is revoked when the agent exits or the chat is
+  closed, and a token the agent prints is masked before the chat, its transcript or a log sees it.
+- **BeagleTerm's tools.** The chat hands the agent `beaglectl mcp` (the host's own `beaglectl`)
+  as an MCP server named `beagleterm`, with the token in that server's environment. A notice the
+  agent posts with `notice_post` shows the chat as its poster. Set `BEAGLE_AGENT_PLUGIN=off` to
+  leave the server out, as it already leaves the agent plugin out of terminals.
+
+The chat's identity answers what a notice asks: who posted it and whether it is still running.
+Mailboxes, surfaces and `process_list` do not yet see an ACP chat; they need it registered as a
+full process record.
+
 ### Sessions survive the GUI
 
 Agent chats live in the session server, not in the window. Reloading the GUI or losing a VPN
@@ -95,6 +114,9 @@ Agent behaviour is configured with environment variables, not a config file:
 | Variable | Effect |
 |----------|--------|
 | `BEAGLE_ACP_COMMAND` | Agent CLI a bare `/acp` starts without opening the picker |
+
+| `BEAGLE_ACP_COMMAND` | Agent CLI used by a bare `/acp` |
+| `BEAGLE_AGENT_PLUGIN=off` | No `beaglectl mcp` server for ACP agents (and no agent plugin for terminals) |
 
 ## Troubleshooting
 

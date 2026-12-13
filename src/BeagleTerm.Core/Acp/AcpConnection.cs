@@ -43,6 +43,12 @@ internal sealed class AcpConnection : IDisposable
     private int _exitRaised;
     internal Action? KillFaultHookForTest { get; set; }
 
+    /// <summary>
+    /// Applied to every line the agent writes before anything reads it (AcpLaunchEnvironment.Redact):
+    /// a process token the agent prints is masked before a chat, a transcript or a log sees it.
+    /// </summary>
+    private Func<string, string>? _redact;
+
     /// <summary>Handles an agent-initiated request. Returns the JSON-serializable result.</summary>
     public Func<string, JsonElement?, Task<object?>>? OnRequest { get; set; }
 
@@ -93,7 +99,8 @@ internal sealed class AcpConnection : IDisposable
     /// </summary>
     public static AcpConnection Launch(
         string command, string[] args, string? cwd, Action<string>? logger = null,
-        Action<int>? onExited = null, IReadOnlyDictionary<string, string>? environment = null)
+        Action<int>? onExited = null, IReadOnlyDictionary<string, string>? environment = null,
+        IReadOnlyDictionary<string, string>? baseEnvironment = null, Func<string, string>? redact = null)
     {
         // Resolve against the user's shell PATH, not just the daemon's. A CLI installed by a
         // script that appends to ~/.bashrc is invisible to this process otherwise — see
@@ -117,12 +124,12 @@ internal sealed class AcpConnection : IDisposable
         if (!string.IsNullOrEmpty(cwd))
             startInfo.WorkingDirectory = cwd;
 
-        // Allow spawning agents (e.g. claude-code-acp) from inside Claude Code.
-        startInfo.Environment["CLAUDECODE"] = "";
-        startInfo.Environment["CLAUDE_CODE_ENTRYPOINT"] = "";
-
-        // What the registry records for this agent (AcpAgentDefinition.Environment), over the inherited environment.
-        foreach (var (name, value) in environment ?? new Dictionary<string, string>())
+        // The process environment (the host's terminal environment, or what this process inherited),
+        // then the registry's variables and the agent's identity (AcpLaunchEnvironment). One builder, so
+        // the order is the same whoever calls it.
+        var composed = ComposeEnvironment(startInfo.Environment, baseEnvironment, environment);
+        startInfo.Environment.Clear();
+        foreach (var (name, value) in composed)
             startInfo.Environment[name] = value;
 
         var process = new Process { StartInfo = startInfo, EnableRaisingEvents = true };
@@ -131,7 +138,7 @@ internal sealed class AcpConnection : IDisposable
         // process.StandardInput, which only becomes available once the process
         // has started (otherwise it throws "StandardIn has not been redirected").
         process.Start();
-        var conn = new AcpConnection(process, logger);
+        var conn = new AcpConnection(process, logger) { _redact = redact };
         if (onExited is not null)
             conn._subscriptions.Track(() => conn.Exited += onExited, () => conn.Exited -= onExited);
 
@@ -147,6 +154,39 @@ internal sealed class AcpConnection : IDisposable
         _ = conn.ReadLoopAsync();
         _ = conn.DrainStderrAsync();
         return conn;
+    }
+
+    /// <summary>
+    /// The agent's environment: <paramref name="process"/> when the host built one (it REPLACES
+    /// <paramref name="inherited"/>), else what this process inherited; <c>CLAUDECODE</c> and
+    /// <c>CLAUDE_CODE_ENTRYPOINT</c> cleared, so an agent such as claude-code-acp starts from inside Claude
+    /// Code; then <paramref name="overlay"/> (the registry's variables, then the identity) over all of it.
+    /// Names match case-insensitively on Windows, so an overlay's <c>PATH</c> replaces an inherited
+    /// <c>Path</c> rather than becoming its twin.
+    /// </summary>
+    internal static Dictionary<string, string> ComposeEnvironment(
+        IEnumerable<KeyValuePair<string, string?>> inherited,
+        IReadOnlyDictionary<string, string>? process,
+        IReadOnlyDictionary<string, string>? overlay)
+    {
+        var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        var env = new Dictionary<string, string>(comparer);
+        if (process is not null)
+        {
+            foreach (var (name, value) in process) env[name] = value;
+        }
+        else
+        {
+            foreach (var (name, value) in inherited)
+                if (value is not null) env[name] = value;
+        }
+
+        env["CLAUDECODE"] = "";
+        env["CLAUDE_CODE_ENTRYPOINT"] = "";
+
+        foreach (var (name, value) in overlay ?? new Dictionary<string, string>())
+            env[name] = value;
+        return env;
     }
 
     /// <summary>
@@ -285,6 +325,7 @@ internal sealed class AcpConnection : IDisposable
                         if (line.Length > 0)
                         {
                             var text = line.ToString();
+                            if (_redact is { } redactLine) text = redactLine(text);
                             try { DispatchLine(text); }
                             catch (Exception ex) { AcpLog($"dispatch error: {ex.Message}"); }
                         }
@@ -426,7 +467,10 @@ internal sealed class AcpConnection : IDisposable
             while (await lines.ReadLineAsync().ConfigureAwait(false) is { } bounded)
             {
                 if (bounded.Text.Length > 0)
-                    AcpLog($"agent stderr: {bounded.Text}{(bounded.Overflowed ? " [truncated]" : "")}");
+                {
+                    var text = _redact is { } redactLine ? redactLine(bounded.Text) : bounded.Text;
+                    AcpLog($"agent stderr: {text}{(bounded.Overflowed ? " [truncated]" : "")}");
+                }
             }
         }
         catch { /* process ended */ }
