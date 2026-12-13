@@ -979,7 +979,7 @@
 
   .reconnect-btn.primary {
     background-color: var(--accent);
-    color: white;
+    color: var(--text-on-accent);
   }
 
   .reconnect-btn.primary:hover {
