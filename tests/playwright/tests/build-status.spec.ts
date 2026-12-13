@@ -16,7 +16,9 @@ import { appMenu, resetAppState } from '../fixtures';
 test.describe.configure({ mode: 'serial' });
 
 const instance = (process.env.BEAGLE_E2E_INSTANCE?.trim() || 'e2e').toLowerCase();
-const dataDir = path.join(os.homedir(), '.config', 'beagleterm', 'instances', instance);
+// The daemon's data root: BEAGLE_DATA_DIR when the run moved it (bt-e2e gives each run its own), else the default.
+const dataRoot = process.env.BEAGLE_DATA_DIR?.trim() || path.join(os.homedir(), '.config', 'beagleterm');
+const dataDir = path.join(dataRoot, 'instances', instance);
 const statusFile = path.join(dataDir, 'deploy-status.json');
 
 function writeStatus(body: unknown) {
@@ -25,7 +27,9 @@ function writeStatus(body: unknown) {
 }
 
 test.beforeAll(() => {
-  test.skip(!fs.existsSync(dataDir), `no data directory for instance '${instance}' at ${dataDir} (paths.conf moves it?)`);
+  // The backend under test has already opened its database here; if not, the daemon reads somewhere else and every
+  // assertion below would fail for a reason that has nothing to do with the chip.
+  expect(fs.existsSync(dataDir), `no data directory for instance '${instance}' at ${dataDir}`).toBe(true);
 });
 
 test.afterAll(() => {
