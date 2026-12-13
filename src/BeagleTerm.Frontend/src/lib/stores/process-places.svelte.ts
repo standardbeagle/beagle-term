@@ -26,7 +26,8 @@ export function livePlaceOf(
   if (p.type !== 'pty' && p.type !== 'powershell') return undefined;
   if (p.type === 'pty' && (p.startCwd || p.startRepo)) return placeOf(p.startCwd, p.startRepo);
   const sm = p.sessionManagerId ? managerOf(p.sessionManagerId) : undefined;
-  if (!sm || !sm.cwd) return undefined;
+  // A repository without a directory still says which project the shell is in.
+  if (!sm || (!sm.cwd && !sm.repo)) return undefined;
   return placeOf(sm.cwd, sm.repo);
 }
 

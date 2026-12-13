@@ -67,10 +67,30 @@ async function systemNameOf(page: Page, key: string): Promise<string | null> {
 async function placeRecorded(page: Page, project: string): Promise<boolean> {
   return page.evaluate(async (project) => {
     const m = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as {
-      desktopStore: { desktops: { processes: { lastPlace?: { repo?: { originUrl?: string } } }[] }[] };
+      desktopStore: { desktops: { processes: { lastPlace?: { cwd?: string; repo?: { state?: string; root?: string; mainRoot?: string; originUrl?: string } } }[] }[] };
     };
-    return m.desktopStore.desktops.some((d) => d.processes.some((p) => p.lastPlace?.repo?.originUrl?.includes(project)));
+    // By the repository the place names: its origin, else its root (the folder is named for the project).
+    return m.desktopStore.desktops.some((d) => d.processes.some((p) => {
+      const r = p.lastPlace?.repo;
+      return r?.state === 'repo' && [r.originUrl, r.root, r.mainRoot].some((v) => v?.includes(project));
+    }));
   }, project);
+}
+
+/** What every process holds and what its session says: attached to a failure, so a miss says why. */
+async function placesDump(page: Page): Promise<string> {
+  return page.evaluate(async () => {
+    const d = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as {
+      desktopStore: { desktops: { id: string; processes: { id: string; type: string; sessionManagerId?: string; lastPlace?: unknown }[] }[] };
+    };
+    const s = (await import('/src/lib/stores/session-manager.svelte.ts' as string)) as {
+      sessionManagerStore: { getSessionManager(id: string): { cwd?: string; repo?: unknown; connectionKey?: string; state?: string } | undefined };
+    };
+    return JSON.stringify(d.desktopStore.desktops.map((x) => ({ id: x.id, processes: x.processes.map((p) => {
+      const sm = p.sessionManagerId ? s.sessionManagerStore.getSessionManager(p.sessionManagerId) : undefined;
+      return { id: p.id, type: p.type, lastPlace: p.lastPlace, sm: sm && { cwd: sm.cwd, repo: sm.repo, key: sm.connectionKey, state: sm.state } };
+    }) })), null, 1);
+  }).catch((e) => `dump failed: ${e}`);
 }
 
 test.describe('Projects lens with a host down', () => {
@@ -126,6 +146,9 @@ test.describe('Projects lens with a host down', () => {
       if (system) await expect(lens.locator('[role="tree"]')).not.toContainText(system);
       const chips = projects.locator('.connection-badge');
       for (let i = 0; i < (await chips.count()); i++) await expect(chips.nth(i)).toContainText(ALIAS);
+    } catch (e) {
+      await test.info().attach('places', { body: await placesDump(page), contentType: 'application/json' });
+      throw new Error(`${(e as Error).message}\nplaces: ${(await placesDump(page)).slice(0, 4000)}`);
     } finally {
       if (key) {
         await page.evaluate(async (key) => {
