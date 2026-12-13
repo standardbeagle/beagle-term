@@ -90,7 +90,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     private RpcHandlerBase[] Handlers() =>
     [
         _sessionHandler, _psHandler, _smRuntimeHandler, _smHandler, _fileHandler,
-        _processHandler, _operationHandler, _checkHandler, _eventHandler, _fleetHandler, _desktopHandler, _desktopHandler.Window, _messageHandler, _surfaceHandler, _aiHandler, _copilotHandler, _acpHandler, _netHandler, _secretHandler, _webDeviceHandler,
+        _processHandler, _operationHandler, _checkHandler, _eventHandler, _fleetHandler, _desktopHandler, _desktopHandler.Window, _messageHandler, _surfaceHandler, _aiHandler, _copilotTranscripts, _acpHandler, _netHandler, _secretHandler, _webDeviceHandler,
         _projectHandler, _noticeHandler, _backlogHandler,
         _browserWatchHandler, _provenanceHandler,
         _shutdownHandler,
@@ -185,7 +185,8 @@ public sealed partial class SessionServer : IAsyncDisposable
     private readonly PsRpcHandler _psHandler;
     private readonly FileRpcHandler _fileHandler;
     private readonly AiRpcHandler _aiHandler;
-    private readonly CopilotRpcHandler _copilotHandler;
+    /// <summary>The read-only legacy reader of Copilot SDK chat transcripts (<c>copilot.transcript</c>).</summary>
+    private readonly LegacyCopilotTranscripts _copilotTranscripts;
     private readonly AcpRpcHandler _acpHandler;
 
     /// <summary>A chat's place (§6.3): one reader for both chat surfaces, over the daemon's repository cache.</summary>
@@ -522,7 +523,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _psHandler = new PsRpcHandler(_managerRegistry);
         _fileHandler = new FileRpcHandler(ManagerCwd);
         _aiHandler = new AiRpcHandler(_aiManager, _clients);
-        _copilotHandler = new CopilotRpcHandler(_clients, _transcripts);
+        _copilotTranscripts = new LegacyCopilotTranscripts(_transcripts);
         _acpHandler = new AcpRpcHandler(_clients, _transcripts);
         _processHandler = new ProcessRpcHandler(_sessionManagers, _clients, _transcripts, _operations);
         _operationHandler = new OperationRpcHandler(_operations, _processHandler, _clients);
@@ -572,7 +573,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _inboxFollow = WireInboxFollow();
         WireNoticeAnswers();
         // desktop.shutdown ends the work its rows record here through the stop RPCs' own paths.
-        _desktopHandler.WorkStop = new DesktopWorkStop(_smHandler, _acpHandler, _copilotHandler, localHost: _localMode, resumeStore: _transcripts);
+        _desktopHandler.WorkStop = new DesktopWorkStop(_smHandler, _acpHandler, localHost: _localMode, resumeStore: _transcripts);
         _smRuntimeHandler = new SmRuntimeRpcHandler(_sessionManagers);
         _netHandler = new NetRpcHandler();
         // A remote daemon has no vault: what it holds is leased to it, in memory (SPEC §5.2).
@@ -633,7 +634,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _psHandler = new PsRpcHandler(_managerRegistry);
         _fileHandler = new FileRpcHandler(ManagerCwd);
         _aiHandler = new AiRpcHandler(_aiManager, _clients);
-        _copilotHandler = new CopilotRpcHandler(_clients, _transcripts);
+        _copilotTranscripts = new LegacyCopilotTranscripts(_transcripts);
         _acpHandler = new AcpRpcHandler(_clients, _transcripts);
         _processHandler = new ProcessRpcHandler(_sessionManagers, _clients, _transcripts, _operations);
         _operationHandler = new OperationRpcHandler(_operations, _processHandler, _clients);
@@ -683,7 +684,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _inboxFollow = WireInboxFollow();
         WireNoticeAnswers();
         // desktop.shutdown ends the work its rows record here through the stop RPCs' own paths.
-        _desktopHandler.WorkStop = new DesktopWorkStop(_smHandler, _acpHandler, _copilotHandler, localHost: _localMode, resumeStore: _transcripts);
+        _desktopHandler.WorkStop = new DesktopWorkStop(_smHandler, _acpHandler, localHost: _localMode, resumeStore: _transcripts);
         _smRuntimeHandler = new SmRuntimeRpcHandler(_sessionManagers);
         _netHandler = new NetRpcHandler();
         // Only the production local daemon keeps the user's vault (docs/design/secrets/SPEC.md §4.1);
@@ -883,7 +884,6 @@ public sealed partial class SessionServer : IAsyncDisposable
         _processHandler.Ledger = ledger;
         _smHandler.Ledger = ledger;
         _acpHandler.Ledger = ledger;
-        _copilotHandler.Ledger = ledger;
         // A command's terminal the user was at (typed into, or it waits on them) makes the command interactive: never re-run.
         _smHandler.TerminalIsInteractive = pid => _processHandler.TryGetLiveProcess(pid, out var terminal)
             && (terminal.Draft.UserInputSeq > 0 || terminal.CurrentActivity(DateTime.UtcNow)?.State == ActivityClassifier.NeedsInput);
@@ -897,7 +897,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _shutdown = new Shutdown.ShutdownPlanner(new Shutdown.DaemonShutdownHost(_processHandler, _messageHandler, _events,
             () => _clients.Values.ToArray(), FinalStopAsync,
             // Not terminals, cut off all the same: PowerShell commands still running, and agent chats.
-            () => [.. _smHandler.RunningWork(), .. _acpHandler.LiveChats(), .. _copilotHandler.LiveChats()],
+            () => [.. _smHandler.RunningWork(), .. _acpHandler.LiveChats()],
             // What a live upgrade would hand over: the plan waits for nothing that keeps running (LiveUpgradeReadiness).
             ReadinessForLiveUpgrade, _hostNotices.Shutdown), ledger: ledger);
         // A plan lives only in its daemon's memory: a shutdown notice an earlier daemon left behind is about one that is over.
@@ -1258,7 +1258,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             ServerLog.Log($"Process-index prune failed: {ex.GetType().Name}: {ex.Message}");
         }
 
-        // Agent chats (ACP / Claude / Copilot) are retained past their agent's exit for the same
+        // Agent chats (ACP / Claude) are retained past their agent's exit for the same
         // reason exited PTYs are: a GUI that was disconnected at that moment still learns of the
         // exit when it reattaches. Only the EXITED ones age out — a detached-but-running agent is
         // never swept, because reaping it is precisely the loss this retention exists to prevent.
@@ -1275,7 +1275,6 @@ public sealed partial class SessionServer : IAsyncDisposable
     {
         PruneAgentSurface("acp", () => _acpHandler.PruneExitedSessions(cutoff));
         PruneAgentSurface("ai", () => _aiHandler.PruneExitedSessions(cutoff));
-        PruneAgentSurface("copilot", () => _copilotHandler.PruneExitedSessions(cutoff));
     }
 
     private static void PruneAgentSurface(string kind, Func<int> prune)
@@ -1383,12 +1382,11 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// PTY session (<c>session.*</c>), a session manager with live work — a PTY or pipes process
     /// (<c>/claude</c>), an executing command, a job — or a running agent on any of the three
     /// agent surfaces. Idle self-shutdown must never take any of these; it used to consult only
-    /// ACP and Copilot, so a detached htop or <c>/claude</c> died with the daemon after the window.
+    /// the agent surfaces, so a detached htop or <c>/claude</c> died with the daemon after the window.
     /// </summary>
     internal bool HasLiveDetachedWork(out string what)
     {
         if (_acpHandler.HasRunningAgents) { what = "an ACP agent"; return true; }
-        if (_copilotHandler.HasRunningAgents) { what = "a Copilot agent"; return true; }
         if (_aiManager.Count > 0) { what = "an ai.* agent"; return true; }
         foreach (var (_, session) in _sessions)
         {
@@ -1898,9 +1896,8 @@ public sealed partial class SessionServer : IAsyncDisposable
 
         // Release — never close — this client's agent chats. They keep running detached, exactly
         // like its PTY sessions and PTY processes, and it reclaims them with acp.attach /
-        // ai.attach / copilot.attach on reconnect. See .claude/rules/tmux-architecture.md.
+        // ai.attach on reconnect. See .claude/rules/tmux-architecture.md.
         RunCleanupStep("ai", () => _aiHandler.CleanupClient(client.Id));
-        await RunCleanupStepAsync("copilot", () => _copilotHandler.CleanupClient(client.Id));
         RunCleanupStep("acp", () => _acpHandler.CleanupClient(client.Id));
 
         // Also a release, for the same reason: this drops the client's OWNERSHIP claims so a
@@ -2388,8 +2385,6 @@ public sealed partial class SessionServer : IAsyncDisposable
         // Dispose all AI sessions
         RunDisposeStep("ai", _aiManager.Dispose);
 
-        // Dispose Copilot handler
-        await RunDisposeStepAsync("copilot", () => _copilotHandler.DisposeAsync().AsTask());
         await RunDisposeStepAsync("acp", () => _acpHandler.DisposeAsync().AsTask());
 
         // Dispose all filetree watches (server shutdown)

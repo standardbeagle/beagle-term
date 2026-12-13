@@ -1,6 +1,6 @@
 /**
  * What a session server replace cut off comes back by itself — the daemon decides (its shutdown ledger), the window
- * carries it out through the chat's own Resume. This is the window's half of that for agent chats (`/acp`, `/copilot`,
+ * carries it out through the chat's own Resume. This is the window's half of that for agent chats (`/acp`,
  * `/claude`): a recovered chat whose verdict says `restart` AND `continue` (it was working, or waiting on the user,
  * when the replace was announced) is resumed without a click; a chat that was done stays recovered, read-only, until
  * the user acts. Only a real resume is automatic — a chat with no conversation to resume would start over, which is

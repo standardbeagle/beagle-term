@@ -8,7 +8,7 @@
   import { viewerOwnerState } from '$lib/utils/viewer-owner';
   import DatabaseBrowser from '$lib/components/database/DatabaseBrowser.svelte';
   import ClaudeChat from '$lib/components/ClaudeChat.svelte';
-  import CopilotChat from '$lib/components/CopilotChat.svelte';
+  import LegacyCopilotChat from '$lib/components/LegacyCopilotChat.svelte';
   import AcpChat from '$lib/components/AcpChat.svelte';
   import IframeView from '$lib/components/IframeView.svelte';
   import ConnectionAutocomplete from '$lib/components/ConnectionAutocomplete.svelte';
@@ -721,7 +721,7 @@
 {/if}
 
 <!--
-  Agent chats (/claude, /pilot, /acp): the park. Every open chat is mounted here, keyed by its slot
+  Agent chats (/claude, /acp, and a legacy read-only Copilot transcript): the park. Every open chat is mounted here, keyed by its slot
   id (which never changes, so binding its session does not remount it), and its body is moved into
   its process's pane while one hosts it (hostedIn). Each chat mounts only while its session is
   active: a restart closes, ticks, and reopens, and the unmount between is what re-runs setup.
@@ -763,22 +763,20 @@
       <div class="chat-slot copilot-layer" data-testid="chat-slot" {@attach hostedIn(slot)}>
         {#if slot.session.active}
           <ChatPaneSlot controls={controlsFor(slot)}>
-          <CopilotChat
+          <LegacyCopilotChat
             session={slot.session}
-            initialPrompt={slot.session.init?.initialPrompt}
-            model={slot.session.init?.model as string | undefined}
+            sessionId={slot.session.init?.attachSessionId as string | undefined}
             sessionManagerId={slot.session.init?.sessionManagerId as string | undefined}
             {desktopId}
-            ownerProcessId={slot.ownerProcessId ?? undefined}
-            attachSessionId={slot.session.init?.attachSessionId as string | undefined}
-            resumeSessionId={slot.session.init?.resumeSessionId as string | undefined}
-            onRestart={(init) => void overlay.restartChat('copilot', slot.id, {
-              ...init,
-              sessionManagerId: slot.session.init?.sessionManagerId
+            onStartAcp={() => overlayManager.handlePtyRequest(overlay, {
+              type: 'acp',
+              command: 'copilot',
+              args: [],
+              sessionManagerId: slot.session.init?.sessionManagerId as string | undefined,
+              ownerProcessId: slot.ownerProcessId
             })}
             onClose={() => overlay.closeChat('copilot', slot.id)}
             onBackground={() => controlsFor(slot).dock()}
-            onInsertCommand={(command) => insertCommand(slot, command)}
           />
           </ChatPaneSlot>
         {/if}

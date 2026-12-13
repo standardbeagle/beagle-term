@@ -133,7 +133,7 @@ func TestMCP_UIValidatesBeforeCallingTheDaemon(t *testing.T) {
 		uiCall(5, `{"domain":"editor","cmd":"read","args":{}}`),
 		uiCall(6, `{"domain":"panel","cmd":"open","args":{"kind":"gitStatus","repo":"src"},"host":"wsl://x"}`),
 		uiCall(7, `{"domain":"editor","cmd":"read","args":7}`))
-	want := map[string]string{"1": "needs path", "2": "needs text", "3": "acp, copilot or claude",
+	want := map[string]string{"1": "needs path", "2": "needs text", "3": "acp or claude",
 		"4": "ref or selector", "5": "an id or a path", "6": "relative", "7": "args must be an object"}
 	for id, w := range want {
 		text, isErr := toolText(t, r[id])

@@ -21,7 +21,7 @@ repo="https://github.com/standardbeagle/beagle-term-releases/releases"
 # The newest release, prerelease included. GitHub's releases/latest skips prereleases, so it answers
 # 404 while every release is a beta.
 # TODO(first stable release): decide whether the default stays "newest of any kind" or becomes
-# releases/latest (stable only), and say which in site/guide/src/content/docs/install.md.
+# releases/latest (stable only), and say which in site/src/content/docs/guide/install.md.
 api="${BEAGLECTL_API_URL:-https://api.github.com/repos/standardbeagle/beagle-term-releases/releases?per_page=1}"
 version="${BEAGLECTL_VERSION:-}"
 dest="${BEAGLECTL_INSTALL_DIR:-$HOME/.local/bin}"

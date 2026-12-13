@@ -160,7 +160,7 @@ internal sealed class DesktopShutdown(
                 {
                     bridge = matches[0];
                 }
-                else if (attachment.Kind is "acp" or "copilot")
+                else if (attachment.Kind is "acp")
                 {
                     // No exact instance match: the daemon that stamped the record has restarted,
                     // which is not evidence the chat is still there. Ask the reachable hosts
@@ -184,9 +184,8 @@ internal sealed class DesktopShutdown(
                     bridge = holders[0];
                     // The list query above already proved presence, so close directly rather than
                     // re-listing on the bridge below.
-                    var closedDirect = await Call(ct, bridge,
-                        attachment.Kind == "acp" ? "acp.close" : "copilot.kill", new { sessionId = attachment.Id });
-                    if (!closedDirect.GetProperty(attachment.Kind == "acp" ? "closed" : "ok").GetBoolean())
+                    var closedDirect = await Call(ct, bridge, "acp.close", new { sessionId = attachment.Id });
+                    if (!closedDirect.GetProperty("closed").GetBoolean())
                         throw new InvalidOperationException("Agent did not confirm shutdown");
                     return;
                 }
@@ -203,7 +202,6 @@ internal sealed class DesktopShutdown(
             var method = attachment.Kind switch
             {
                 "acp" => "acp.close",
-                "copilot" => "copilot.kill",
                 _ => throw new InvalidOperationException("Unknown session attachment kind")
             };
             // A journal list also covers exited/recovered chats. Missing means already closed,
@@ -212,13 +210,20 @@ internal sealed class DesktopShutdown(
             if (!list.GetProperty("sessions").EnumerateArray().Any(s =>
                 s.GetProperty("sessionId").GetString() == attachment.Id)) return;
             var closed = await Call(ct, bridge, method, new { sessionId = attachment.Id });
-            if (!closed.GetProperty(attachment.Kind == "acp" ? "closed" : "ok").GetBoolean())
+            if (!closed.GetProperty("closed").GetBoolean())
                 throw new InvalidOperationException("Agent did not confirm shutdown");
         }
 
         foreach (var attachment in desktop.Attachments ?? [])
         {
             if (attachment.Kind is "widget" or "editor" or "viewer") continue;
+            // A Copilot SDK chat (legacy): the SDK is gone, so nothing runs for it anywhere. Ended by saying so;
+            // its transcript stays on its host (core data).
+            if (attachment.Kind == BeagleTerm.Store.DesktopAttachmentKinds.Copilot)
+            {
+                ended.Add(attachment.Id);
+                continue;
+            }
             if (AttachmentOnOwner(attachment))
             {
                 onOwnerHost.Add(attachment.Id);

@@ -516,7 +516,7 @@ public sealed class TranscriptRecoveryTests : IAsyncLifetime
 
     [Theory]
     [InlineData("acp")]
-    [InlineData("copilot")]
+    [InlineData("ai")]
     public async Task Journal_UnreadableTranscript_IsSkipped_LeftOnDisk_AndRecoveredOnRetry(string kind)
     {
         _store.Begin(kind, "readable", Header("d-1"));
@@ -580,12 +580,12 @@ public sealed class TranscriptRecoveryTests : IAsyncLifetime
     [Fact]
     public void Journal_RecoveredSession_ReplaysItsTranscriptOnAttach()
     {
-        var before = new AgentSessionJournal("copilot", _store);
+        var before = new AgentSessionJournal("ai", _store);
         before.Register("s1", "client-a", "gpt", null);
         before.RecordAndResolveOwner("s1", "first");
         before.RecordAndResolveOwner("s1", "second");
 
-        var after = new AgentSessionJournal("copilot", _store);
+        var after = new AgentSessionJournal("ai", _store);
         after.RecoverFromStore();
 
         var entry = after.Attach("s1", "client-b");
@@ -633,7 +633,7 @@ public sealed class TranscriptRecoveryTests : IAsyncLifetime
     /// </summary>
     [Theory]
     [InlineData("acp")]
-    [InlineData("copilot")]
+    [InlineData("ai")]
     public async Task Journal_ExitedSweep_KeepsTheTranscript_AndTheChatComesBackRecovered(string kind)
     {
         var journal = new AgentSessionJournal(kind, _store);
@@ -985,7 +985,7 @@ public sealed class TranscriptRecoveryTests : IAsyncLifetime
     [Fact]
     public void Journal_WithoutAStore_AnExitedChatKeepsNothing()
     {
-        var journal = new AgentSessionJournal("copilot");
+        var journal = new AgentSessionJournal("ai");
         journal.Register("gone-1", "client-a", null, null);
         journal.MarkExited("gone-1");
         Assert.False(journal.List().Single().TranscriptKept);

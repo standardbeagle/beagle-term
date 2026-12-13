@@ -16,7 +16,7 @@
  *   assets/icon/sb-mark.svg               the mark on transparent (websites, other projects)
  *   assets/icon/sb-lockup.svg             mark + "STANDARD BEAGLE", for dark backgrounds
  *   assets/icon/sb-lockup-light.svg       the same on its own dark panel, for light backgrounds
- *   site/devdocs/static/img/beagle-term-social-card.svg
+ *   site/src/brand/social-card.svg        the docs site's social card (og:image)
  *
  * Rendering goes through Playwright's Chromium, already a dev dependency for the E2E suite
  * (tests/playwright), so this adds no toolchain. Chromium implements the SVG filters the
@@ -71,7 +71,7 @@ const SRC = {
   maskable: r('assets/icon/beagle-term-maskable.svg'),
   touch: r('assets/icon/beagle-term-touch.svg'),
   lockup: r('assets/icon/sb-lockup.svg'),
-  card: r('site/devdocs/static/img/beagle-term-social-card.svg'),
+  card: r('site/src/brand/social-card.svg'),
 };
 
 /** Which drawing serves a square app-icon size. */
@@ -79,7 +79,6 @@ const variantFor = (size) => (size <= 20 ? 'tiny' : size <= 48 ? 'small' : size 
 
 /** Every .ico entry. 20 and 40 are the 125% DPI small and large icons Windows asks for. */
 const ICO_SIZES = [16, 20, 24, 32, 40, 48, 64, 128, 256];
-const FAVICON_SIZES = [16, 24, 32];
 
 const svgText = {};
 for (const [k, f] of Object.entries(SRC)) svgText[k] = await readFile(f, 'utf8');
@@ -165,15 +164,13 @@ put('src/BeagleTerm.Frontend/public/m/icon-512.png', await render(page, svgText.
 // --- Favicons and site logos (copies, so a site can never drift from the app icon) ----------
 // A tab draws its favicon at 16 px (32 on a HiDPI screen): the pixel-grid drawing is the one for it.
 put('src/BeagleTerm.Frontend/public/favicon.svg', Buffer.from(svgText.tiny));
-put('site/guide/public/favicon.svg', Buffer.from(svgText.tiny));
-put('site/guide/src/assets/logo.svg', Buffer.from(svgText.mid));
-put('site/devdocs/static/img/logo.svg', Buffer.from(svgText.mid));
-put('site/devdocs/static/img/favicon.ico', await icoOf(FAVICON_SIZES));
+// The docs site (site/) copies nothing: it reads the logo and favicon from assets/icon/ by path
+// (site/src/brand/brand.mjs).
 
 // --- Social card and the demo video's brand overlay -----------------------------------------
 {
   const { w, h } = viewBoxOf(svgText.card);
-  put('site/devdocs/static/img/beagle-term-social-card.png', await render(page, svgText.card, w, h));
+  put('site/public/og/beagle-term.png', await render(page, svgText.card, w, h));
 }
 {
   // The overlay is drawn 220 px wide over a 1440 px frame; 4x that keeps it sharp when the

@@ -49,7 +49,8 @@ var windowFields = map[string]map[string]any{
 	"column":   num("Column to put the cursor on (1-based)."),
 	"desktop":  str("A desktop: its id or name. Omit for the desktop holding the caller's terminal, else the active one."),
 	"text":     str("The editor's new contents (replaces the buffer; it is left unsaved)."),
-	"kind":     str("Which kind to open (panel_kinds lists the panel kinds; a chat is acp, copilot or claude)."),
+	"kind":     str("Which kind to open (panel_kinds lists the panel kinds; a chat is acp or claude)."),
+	"agent":    str("For an acp chat, the ACP agent to run: copilot (GitHub Copilot CLI), agy (Antigravity), opencode (the default), codex, cursor, or any ACP agent's command line."),
 	"repo":     str("Repository directory on this host. Omit for the caller terminal's working directory."),
 	"cwd":      str("Directory on this host the agent starts in (acp, claude). Omit for the bound terminal's session directory."),
 	"process":  str("A terminal on the desktop to bind it to (the processId terminal_list prints). Omit for the caller's."),
@@ -81,8 +82,8 @@ var windowVerbs = []windowVerb{
 	{domain: "panel", name: "refresh", desc: "Have a widget panel re-read its repository.", primary: "id", fields: []string{"id"}, require: []string{"id"}},
 	{domain: "panel", name: "close", desc: "Close a widget panel.", primary: "id", fields: []string{"id"}, require: []string{"id"}, destroy: true},
 
-	{domain: "chat", name: "open", desc: "Open an agent chat overlay (acp, copilot or claude) on a desktop. Returns its id.", primary: "kind", fields: []string{"kind", "cwd", "process", "desktop"}, require: []string{"kind"}},
-	{domain: "chat", name: "list", desc: "List the agent chat overlays with their kind, owner terminal and state.", fields: []string{"desktop"}, ro: true},
+	{domain: "chat", name: "open", desc: "Open an agent chat overlay (acp or claude) on a desktop; agent picks the ACP agent, cwd the directory it starts in. Returns its id.", primary: "kind", fields: []string{"kind", "agent", "cwd", "process", "desktop"}, require: []string{"kind"}},
+	{domain: "chat", name: "list", desc: "List the agent chat overlays with their kind, owner terminal and state (a legacy copilot chat is a read-only transcript).", fields: []string{"desktop"}, ro: true},
 	{domain: "chat", name: "close", desc: "Close an agent chat overlay.", primary: "id", fields: []string{"id"}, require: []string{"id"}, destroy: true},
 
 	{domain: "overlay", name: "list", desc: "List everything shown over or beside a desktop — editors, viewers, panels, chats, browser panels, the dock — with its id and type.", fields: []string{"desktop"}, ro: true},
@@ -163,9 +164,13 @@ func windowArgs(v *windowVerb, in map[string]any, cwd string) (map[string]any, e
 	}
 	if v.domain == "chat" && v.name == "open" {
 		switch out["kind"] {
-		case "acp", "copilot", "claude":
+		case "acp":
+		case "claude":
+			if _, ok := out["agent"]; ok {
+				return nil, fmt.Errorf("agent applies to an acp chat only")
+			}
 		default:
-			return nil, fmt.Errorf("chat kind must be acp, copilot or claude")
+			return nil, fmt.Errorf("chat kind must be acp or claude")
 		}
 	}
 	return out, nil

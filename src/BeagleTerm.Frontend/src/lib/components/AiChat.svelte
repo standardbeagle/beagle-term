@@ -58,7 +58,7 @@
      * shared session has already been settled.
      */
     onStopSettled?: () => void;
-    /** Whether the input should be enabled during processing (e.g. Copilot input requests). */
+    /** Whether the input should be enabled during processing (an agent asking a question mid-turn). */
     inputEnabledDuringProcessing?: boolean;
     /** Placeholder override when processing. */
     processingPlaceholder?: string;
@@ -119,7 +119,7 @@
       message: string;
       /**
        * Starts the conversation again — resumed on the provider's side when it can be (a Claude
-       * `--resume`, an ACP `session/load`, a Copilot resume), a fresh one otherwise. The label
+       * `--resume`, an ACP `session/load`), a fresh one otherwise. The label
        * says which. Absent when the provider offers neither.
        */
       onRestart?: () => void;
@@ -185,8 +185,8 @@
   /**
    * Panel state, shown as a ring and escalated to the desktop tab when it needs the user.
    *
-   * Lives HERE rather than in each provider because /acp, /claude and /copilot are three
-   * protocols behind one shell and one set of user-visible states. The shared session already
+   * Lives HERE rather than in each provider because /acp and /claude (and the legacy
+   * read-only Copilot transcript) are protocols behind one shell and one set of user-visible states. The shared session already
    * carries what the states are made of — connectedness, whether a turn is in flight, the
    * activity clock, and every provider's pending prompt (`session.blockedOnUser` — ACP sets
    * `providerNeedsInput` for its permission prompt). The overlay's switcher tabs compute the same

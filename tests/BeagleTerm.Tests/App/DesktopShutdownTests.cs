@@ -190,7 +190,6 @@ public class DesktopShutdownTests
 
     [Theory]
     [InlineData("acp")]
-    [InlineData("copilot")]
     [InlineData("claude")]
     public async Task Stop_HandlesShippedUnboundChatRecordsByTheirDaemonIdentity(string kind)
     {
@@ -201,7 +200,7 @@ public class DesktopShutdownTests
         if (kind != "claude")
         {
             Reply(remote, """{"sessions":[{"sessionId":"agent"}]}""");
-            Reply(remote, kind == "acp" ? """{"closed":true}""" : """{"ok":true}""");
+            Reply(remote, """{"closed":true}""");
         }
         else Reply(remote, """{"stopped":true,"found":true}""");
         Reply(local, """{"stopped":true,"found":true}""");
@@ -213,7 +212,25 @@ public class DesktopShutdownTests
         Assert.Equal(new[] { "health", "sm.stop" }, local.Bridge.SentRequests.Select(r => r.Method));
         Assert.DoesNotContain(remote.Bridge.SentRequests, r => r.Method == "sm.connect");
         var stop = remote.Bridge.SentRequests[kind == "claude" ? 1 : 2];
-        Assert.Equal(kind == "claude" ? "sm.stop" : kind == "acp" ? "acp.close" : "copilot.kill", stop.Method);
+        Assert.Equal(kind == "claude" ? "sm.stop" : "acp.close", stop.Method);
+    }
+
+    /// <summary>
+    /// A recorded Copilot SDK chat (legacy) has nothing running: the SDK is gone. Shutdown ends its record without
+    /// asking any host anything — it used to send <c>copilot.list</c> / <c>copilot.kill</c>, RPCs no daemon has now.
+    /// </summary>
+    [Fact]
+    public async Task Stop_EndsALegacyCopilotChatRecordWithoutAnyRequest()
+    {
+        var local = new FakeBridgeManager();
+        var remote = new FakeBridgeManager();
+        var desktop = Desktop() with
+        {
+            Attachments = [new("copilot-chat", "copilot", null, null, null, null, "some-daemon")]
+        };
+        await new DesktopShutdown(local, new TransportResolver(remote, remote)).StopAsync(desktop);
+        Assert.Empty(local.Bridge.SentRequests);
+        Assert.Empty(remote.Bridge.SentRequests);
     }
 
     /// <summary>

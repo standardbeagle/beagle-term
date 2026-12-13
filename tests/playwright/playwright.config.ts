@@ -36,12 +36,14 @@ const claudeMockEnvironment = {
   BEAGLE_ACP_COMMAND:
     process.env.BEAGLE_ACP_COMMAND ||
     `node ${path.resolve(__dirname, '..', 'BeagleTerm.Tests', 'Fixtures', 'mock-acp.js')}`,
-  // And for Copilot: a bare path, not a "node <path>" command line — the Copilot SDK runs a
-  // .js CliPath through node itself (CopilotRpcHandler.ResolveCopilotCliPath).
-  BEAGLE_COPILOT_PATH:
-    process.env.BEAGLE_COPILOT_PATH ||
-    path.resolve(__dirname, 'fixtures', 'mock-copilot.js'),
 };
+// Stand-ins for agent CLIs an `/acp <agent>` launches by name (fixtures/agent-shims: `copilot` answers
+// as the mock ACP agent). A backend this config starts gets the directory first on its PATH; a
+// hand-started backend-e2e gets it from scripts/start-backend.ps1. Either way BEAGLE_E2E_AGENT_SHIMS
+// names it, and acp-builtin-agents.spec.ts skips without it.
+const agentShimsDir = path.resolve(__dirname, 'fixtures', 'agent-shims');
+// Windows spells it `Path`, and two spellings in one env block leave which one wins to the OS.
+const pathKey = Object.keys(process.env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH';
 // CI (CI=true, one lane): this config starts the backend and frontend itself (webServer below).
 // Otherwise they are already up: backend-e2e, started by scripts/start-backend-e2e.ps1.
 const startsItsOwnStack = !!process.env.CI && lanes === 1;
@@ -50,6 +52,7 @@ const startsItsOwnStack = !!process.env.CI && lanes === 1;
 // process would point every worker at a different directory from the backend's). Left unset for
 // backend-e2e, whose UID the specs already default to.
 if (startsItsOwnStack) process.env.BEAGLE_E2E_UID ||= `playwright-${process.pid}`;
+if (startsItsOwnStack) process.env.BEAGLE_E2E_AGENT_SHIMS ||= agentShimsDir;
 const isolatedRuntimeEnvironment = {
   // A named instance isolates BOTH halves (AGENTS.md § Instance isolation): its own socket
   // namespace AND its own sessions.db. Setting only UID isolated the sockets and left a CI run
@@ -70,11 +73,9 @@ const isolatedRuntimeEnvironment = {
   // session server found" while the daemon sat in beagle-term-playwright-<pid>-<instance>.
   UID: process.env.BEAGLE_E2E_UID,
   // The rest of what scripts/start-backend-e2e.ps1 gives backend-e2e, so a CI-started backend is
-  // the same backend. Without the one-shot cap stalled-requests' "ended by its lifetime cap" waited
-  // on the 15-minute default; without auto-replace a headless connect that meets an older daemon
-  // asks a question nobody answers.
+  // the same backend. Without auto-replace a headless connect that meets an older daemon asks a
+  // question nobody answers.
   BEAGLE_AUTO_REPLACE_SERVER: '1',
-  BEAGLE_COPILOT_ONESHOT_MAX_SECONDS: '20',
   // The vault's E2E test unlock (start-backend.ps1, SecretKeyProtectors.ForInstance): honoured only on
   // the `e2e` instance; a CI daemon under another instance name ignores it and uses the OS.
   BEAGLE_E2E_VAULT_PASSPHRASE: 'beagle-e2e-test-vault-not-a-secret',
@@ -104,7 +105,6 @@ if (startsItsOwnStack && process.env.TEST_WORKER_INDEX === undefined) {
 // so the Claude specs can gate on it without every developer exporting it by hand.
 process.env.BEAGLE_CLAUDE_PATH = claudeMockEnvironment.BEAGLE_CLAUDE_PATH;
 process.env.BEAGLE_ACP_COMMAND = claudeMockEnvironment.BEAGLE_ACP_COMMAND;
-process.env.BEAGLE_COPILOT_PATH = claudeMockEnvironment.BEAGLE_COPILOT_PATH;
 
 export default defineConfig({
   testDir: './tests',
@@ -151,6 +151,8 @@ export default defineConfig({
           BEAGLE_FRONTEND_PORT: [String(frontendPort), process.env.BEAGLE_FRONTEND_PORT]
             .filter((p) => p && p.trim())
             .join(','),
+          // Agent shims first, so `/acp copilot` reaches the mock and never a real Copilot CLI.
+          [pathKey]: [agentShimsDir, process.env[pathKey] ?? ''].join(path.delimiter),
           NUGET_PACKAGES: buildLayout.packages,
           DOTNET_CLI_USE_MSBUILD_SERVER: '0',
         },

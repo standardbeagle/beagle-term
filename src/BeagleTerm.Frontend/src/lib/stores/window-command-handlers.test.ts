@@ -68,7 +68,7 @@ function setup() {
       }),
       closeViewer: vi.fn((o) => { (o as ReturnType<typeof fakeOverlay>).viewerFilePath = null; }),
       handlePtyRequest: vi.fn((o, event) => {
-        const kind = event.type === 'pilot' ? 'copilot' : event.type;
+        const kind = event.type;
         (o as ReturnType<typeof fakeOverlay>).chats.push({
           id: `slot-${++slotCounter}`, kind, ownerProcessId: 'a', processId: `agentproc-${slotCounter}`,
           session: { sessionId: null }, restarting: false
@@ -307,13 +307,19 @@ describe('panel', () => {
 describe('chat', () => {
   it('opens through the same path as typing the command, on the host session', async () => {
     const t = setup();
-    expect(await t.call('chat', 'open', { kind: 'copilot' }, { host: 'wsl:Ubuntu' })).toMatchObject({
-      ok: true, result: { id: 'slot-1', kind: 'copilot', desktop: 'd1' }
+    expect(await t.call('chat', 'open', { kind: 'acp', agent: 'copilot' }, { host: 'wsl:Ubuntu' })).toMatchObject({
+      ok: true, result: { id: 'slot-1', kind: 'acp', desktop: 'd1' }
     });
     expect(t.deps.overlays.handlePtyRequest).toHaveBeenCalledWith(t.overlays.get('d1'), {
-      type: 'pilot', args: [], command: undefined, sessionManagerId: 'sm-w'
+      type: 'acp', args: [], command: 'copilot', sessionManagerId: 'sm-w'
     }, { focus: false });
     expect(await t.call('chat', 'open', { kind: 'gpt' })).toMatchObject({ ok: false, reason: 'invalid' });
+  });
+
+  it('no longer opens a copilot chat: Copilot CLI is the acp agent `copilot`', async () => {
+    const t = setup();
+    expect(await t.call('chat', 'open', { kind: 'copilot' })).toMatchObject({ ok: false, reason: 'invalid' });
+    expect(t.deps.overlays.handlePtyRequest).not.toHaveBeenCalled();
   });
 
   it('lists and closes', async () => {

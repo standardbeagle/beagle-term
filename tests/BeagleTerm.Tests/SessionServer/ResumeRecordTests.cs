@@ -12,7 +12,7 @@ namespace BeagleTerm.Tests.Sessions;
 
 /// <summary>
 /// Resume records as the one mechanism behind every restart and restore: what the daemon synthesises
-/// when a program reports nothing (claude's argv rule, a /claude chat's init line, a Copilot or ACP
+/// when a program reports nothing (claude's argv rule, a /claude chat's init line, an ACP
 /// chat's provider id), how a program's own report beats a synthesised record, and the lifecycle —
 /// cleared when the owner exits on its own (after a grace), kept when the daemon stops, discarded
 /// when the user closes the chat — across a daemon restart (a reopened store).
@@ -132,7 +132,7 @@ public class ResumeRecordTests
     {
         Assert.False(new ResumeCommand([""], null).IsValid);
         Assert.False(new ResumeCommand([], null).IsValid);
-        Assert.False(ResumeCommand.Agent(ResumeKinds.Copilot, "", null).IsValid);
+        Assert.False(ResumeCommand.Agent(ResumeKinds.Acp, "", null).IsValid);
         var rig = new Rig();
         rig.Tracker.Synthesize(new ResumeCommand([""], null));
         Assert.Null(rig.Tracker.Current);
@@ -188,23 +188,22 @@ public class ResumeRecordTests
             await using (var store = new TranscriptStore(root))
             {
                 ProgramResumeStore.Save(store, "proc-claude", ClaudeChat() with { Synthesized = true });
-                ProgramResumeStore.Save(store, "sess-copilot", ResumeCommand.Agent(ResumeKinds.Copilot, "sdk-1", "/w", model: "gpt-5"));
+                // A record the removed Copilot SDK surface wrote. Nothing can resume it any more.
+                ProgramResumeStore.Save(store, "sess-copilot", ResumeCommand.Agent("copilot", "sdk-1", "/w", model: "gpt-5"));
                 ProgramResumeStore.Save(store, "sess-acp", ResumeCommand.Agent(ResumeKinds.Acp, "agent-1", "/w", command: "gemini --experimental-acp"));
                 await store.FlushAsync();
             }
 
             await using var reopened = new TranscriptStore(root);
-            var copilot = await ProgramResumeStore.LoadAsync(reopened, "sess-copilot", CancellationToken.None);
-            Assert.Equal(ResumeKinds.Copilot, copilot!.Kind);
-            Assert.Equal("sdk-1", copilot.AgentSessionId);
-            Assert.Equal("gpt-5", copilot.Model);
-            Assert.Empty(copilot.Argv);
+            // The legacy Copilot record reads as no record: it is ignored, never offered as a resume.
+            Assert.Null(await ProgramResumeStore.LoadAsync(reopened, "sess-copilot", CancellationToken.None));
 
             using var asked = JsonDocument.Parse("""["proc-claude","sess-copilot","sess-acp","none"]""");
             var wire = JsonSerializer.Serialize(await ProgramResumeStore.ResumableAsync(reopened, asked.RootElement, CancellationToken.None));
             using var parsed = JsonDocument.Parse(wire);
             var r = parsed.RootElement;
             Assert.False(r.TryGetProperty("none", out _));
+            Assert.False(r.TryGetProperty("sess-copilot", out _));
             Assert.False(r.GetProperty("proc-claude").TryGetProperty("kind", out _)); // an argv: OSC 7577's own shape
             Assert.True(r.GetProperty("proc-claude").GetProperty("synthesized").GetBoolean());
             Assert.Equal(Uuid, r.GetProperty("proc-claude").GetProperty("argv").EnumerateArray().Last().GetString());
@@ -248,7 +247,6 @@ public class ResumeRecordTests
     // ── Agent chats: the journal produces their records ──────────────────────────────────
 
     [Theory]
-    [InlineData("copilot")]
     [InlineData("acp")]
     public async Task AChatsRecordIsWrittenAtCreate_ClearedWhenItsAgentExits_DiscardedWhenClosed(string kind)
     {
@@ -262,7 +260,7 @@ public class ResumeRecordTests
 
             foreach (var id in new[] { "exits", "closed", "restart" })
             {
-                var entry = journal.ReserveCreate(id, "client", kind == "copilot" ? "gpt-5" : "gemini --experimental-acp", "/w", out _)!;
+                var entry = journal.ReserveCreate(id, "client", "agy acp", "/w", out _)!;
                 journal.CommitCreate(entry, "provider-" + id);
             }
             await store.FlushAsync();
@@ -270,8 +268,7 @@ public class ResumeRecordTests
             Assert.Equal(kind, made!.Kind);
             Assert.Equal("provider-exits", made.AgentSessionId);
             Assert.True(made.Synthesized);
-            if (kind == "copilot") Assert.Equal("gpt-5", made.Model);
-            else Assert.Equal("gemini --experimental-acp", made.Command);
+            Assert.Equal("agy acp", made.Command);
 
             // The agent exits on its own: gone after the grace.
             journal.MarkExited("exits");
