@@ -129,10 +129,13 @@ specs need them (any spec naming `checkSshFixture`, `checkDockerFixture`, `check
 or `docker://` — a full run always does) stops with exit 2 and a message saying why when `wsl.exe docker info` does
 not answer, when fixture setup fails, or when `BEAGLE_SKIP_FIXTURE_SETUP=true` and they are not up.
 `BEAGLE_E2E_REQUIRE_FIXTURES=0` is the opt-out for a local run on a machine without Docker in WSL (the specs skip and
-the FIXTURES line says so); `=1` requires them even for a subset that does not need them. On a box, `wsl.exe` must
-answer from the NON-elevated session the run uses: a default distro first started elevated (a boot task at highest
-run level) refuses every non-elevated launch with `Wsl/Service/0x8007274c` (WSAETIMEDOUT) while Docker inside it runs
-fine — the distro's `dmesg` says `Non-Admin namespace has not been initialized`.
+the FIXTURES line says so); `=1` requires them even for a subset that does not need them. What took the Windows
+E2E boxes' fixtures down was WSL, not Docker: those boxes have no interactive logon and are reached over a de-elevated
+ssh token, and a WSL VM started that way gave non-elevated launches no C: (drvfs) mount — first every non-elevated
+`wsl.exe` timed out (`Wsl/Service/0x8007274c`, the VM's `dmesg` saying `Non-Admin namespace has not been initialized`),
+then, after a WSL restart, launches worked but `wslpath` could not reach the checkout — while elevated launches kept
+`/mnt/c` and Docker throughout. The box runner therefore runs the box script elevated. Diagnose with
+`grep ' /mnt/c ' /proc/self/mounts` from a plain `wsl.exe`, not from an ssh session into the VM.
 
 **A backend killed mid-deploy leaves the host's deploy lock held for five minutes.** The lock
 (`~/.beagle-term[-<instance>].deploy.lock` — per instance, so E2E's is `~/.beagle-term-e2e.deploy.lock`;
