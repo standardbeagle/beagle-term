@@ -1890,6 +1890,9 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader, I
     /// <summary>Throws when a <see cref="RemoteConnectionBase.DaemonStartScript"/> report says the socket never bound.</summary>
     private void ThrowUnlessDaemonStarted(string output)
     {
+        if (DaemonStartBoundElsewhere(output) is { } boundAt)
+            Log($"Daemon start on {Host}: the daemon announced its socket at {boundAt}, not where this " +
+                "connection computed it; it was left running");
         if (DaemonStartFailure(output, DaemonSocketWaitSeconds) is { } detail)
         {
             if (DaemonStartStoppedUnbound(output))

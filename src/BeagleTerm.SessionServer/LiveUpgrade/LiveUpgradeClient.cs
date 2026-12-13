@@ -45,7 +45,7 @@ internal static class LiveUpgradeClient
         }
         else
         {
-            socketPath = BeagleTerm.Utilities.SocketPathBuilder.Build("session-server");
+            socketPath = BeagleTerm.Utilities.SocketPathBuilder.ForClient("session-server");
             try { key = File.ReadAllText(socketPath + ".key").Trim(); }
             catch (Exception) { /* no key file: no daemon of ours is there, the connect below says so */ }
         }

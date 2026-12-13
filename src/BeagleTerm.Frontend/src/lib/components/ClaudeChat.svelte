@@ -8,7 +8,7 @@
   import { processStore } from '$lib/stores/process.svelte';
   import { agentTurns, readTurnState } from '$lib/stores/agent-turns.svelte';
   import { summarizeToolArgs } from '$lib/utils/tools';
-  import { shouldAutoResume } from '$lib/utils/auto-resume';
+  import { freshConversationNotice, shouldAutoResume } from '$lib/utils/auto-resume';
   import {
     shouldAutoApprove,
     detectPermissionMode,
@@ -456,6 +456,12 @@
   let nextResume: string[] | undefined;
   /** The spawn carried `--resume`, and the CLI has not yet announced itself. */
   let resumeUnconfirmed = false;
+  /**
+   * The continuation the daemon handed this spawn (`process:spawned {continue}`), held until the CLI's init proves it
+   * took the conversation. A CLI that refuses `--resume` exits before its init, and the chat starts fresh — telling a
+   * fresh conversation to "continue what you were doing" would make it invent something to do.
+   */
+  let heldContinuation: string | null = null;
 
   /**
    * Spawn / attach / bind / close — the machine all three agent chats share
@@ -1073,6 +1079,11 @@
       // The CLI is up — resumed, or fresh after a refused resume. Only now is the recovered
       // transcript this chat replaced no longer the one copy of the conversation.
       resumeUnconfirmed = false;
+      // The CLI announced itself on the spawn that asked it to resume: it took the conversation, so what the daemon
+      // said to continue it with goes now.
+      const held = heldContinuation;
+      heldContinuation = null;
+      if (held) sendContinuation(held);
       awaitingReady = false;
       settleReady();
       // A CLI that announced itself after its ready budget ran out is ready after all.
@@ -1236,15 +1247,22 @@
       // Sent as the user's message (the stream-json envelope; the CLI reads stdin from the start), shown as one.
       const text = typeof payload.continue?.text === 'string' ? payload.continue.text : null;
       if (text) {
-        const id = crypto.randomUUID();
-        flushSync(() => {
-          sess.messages = [...sess.messages, { id, role: 'user', content: text, timestamp: new Date() }];
-          sess.isProcessing = true;
-          sess.updateStatus('Thinking...', sess.lastResponse);
-        });
-        sendPrompt(text, id);
+        // A resume, by construction (the daemon continues only a cut-off chat it restarts with --resume): sent once
+        // the CLI's init proves it took the conversation (onLiveInit), dropped if it exits first (refused).
+        if (resumeUnconfirmed) heldContinuation = text;
+        else sendContinuation(text);
       }
     });
+
+    function sendContinuation(text: string) {
+      const id = crypto.randomUUID();
+      flushSync(() => {
+        sess.messages = [...sess.messages, { id, role: 'user', content: text, timestamp: new Date() }];
+        sess.isProcessing = true;
+        sess.updateStatus('Thinking...', sess.lastResponse);
+      });
+      sendPrompt(text, id);
+    }
 
     const unsubExited = on<{ processId: string; exitCode: number }>('process:exited', (payload) => {
       if (payload.processId !== processId) return;
@@ -1256,6 +1274,8 @@
       // only the user's Close forgets it. Whether anything is left to reopen is the daemon's verdict.
 
       if (resumeUnconfirmed) {
+        // Never sent: there is no conversation left to continue (heldContinuation).
+        heldContinuation = null;
         // The CLI exited before it ever announced itself, on a spawn that asked it to resume:
         // it refused the conversation id (its own store no longer has it). Every resume falls
         // through to a fresh session — refusing the chat would leave nothing, and the recovered
@@ -1277,7 +1297,7 @@
           sess.messages = [...sess.messages, {
             id: crypto.randomUUID(),
             role: 'system',
-            content: 'Claude could not resume the previous conversation, so this is a new session.',
+            content: freshConversationNotice('Claude'),
             timestamp: new Date()
           }];
         });

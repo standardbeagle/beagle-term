@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick, untrack } from 'svelte';
+  import { onMount, tick, untrack, type Snippet } from 'svelte';
   import { notices } from '$lib/stores/posts.svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
@@ -61,9 +61,11 @@
     onLeaveRail?: () => void;
     /** "Search everything in Go to…" from the filter's no-match state. */
     onGoto?: (query: string) => void;
+    /** The app menu's button (≡), first in the header, collapsed or not. The window owns its acts. */
+    menuButton?: Snippet;
   }
 
-  let { onAttachSession, onNewProcess, onFocusWork, onLeaveRail, onGoto }: Props = $props();
+  let { onAttachSession, onNewProcess, onFocusWork, onLeaveRail, onGoto, menuButton }: Props = $props();
   let tree: DesktopTree | undefined = $state();
   let inboxLens: InboxLens | undefined = $state();
   let projectsLens: ProjectsLens | undefined = $state();
@@ -425,6 +427,7 @@
 >
   <div class="sidebar-content">
     <div class="sidebar-header">
+      {@render menuButton?.()}
       {#if !collapsed}
         <LensTabs lenses={LENSES} selected={lens} onSelect={selectLens} />
       {/if}
@@ -701,6 +704,8 @@
   }
 
   .sidebar.collapsed .sidebar-header {
+    /* 48px holds one button across: the menu stacks over New. */
+    flex-direction: column;
     justify-content: center;
     padding: 8px 0 6px;
   }

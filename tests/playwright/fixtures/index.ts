@@ -240,20 +240,47 @@ async function expectActiveTabOn(page: Page, remoteUri: string, timeoutMs: numbe
   // layout between specs) shows a badge at once, and the fixture then typed into whatever the
   // foreground was — a restored WSL tab — while the auto-session was still connecting. The status
   // bar names the FOREGROUND process's own host, so that is where the proof has to come from.
-  const host = remoteUri.replace(/^[a-z]+:\/\//i, "").replace(/\?.*$/, "");
-  if (host) {
+  const name = hostNameIn(remoteUri);
+  if (name) {
     await expect(
       page.locator(".status-bar .connection-indicator .connection-label"),
       `foreground process never bound to ${remoteUri}`
-    ).toHaveText(host, { timeout: timeoutMs });
+    ).toHaveText(hostLabelPattern(name), { timeout: timeoutMs });
   }
+}
+
+/**
+ * The name a remote URI reaches its host by: the SSH alias or host without user and port
+ * (`workspace://testuser@beagle-test-ssh:2232` -> `beagle-test-ssh`), the WSL distro
+ * (`wsl://beagle-e2e` -> `beagle-e2e`). Empty for the default distro (`wsl://`).
+ */
+export function hostNameIn(remoteUri: string): string {
+  return remoteUri
+    .replace(/^[a-z]+:\/\//i, "")
+    .replace(/[?/].*$/, "")
+    .replace(/^[^@]*@/, "")
+    .replace(/:\d+$/, "");
+}
+
+/**
+ * What the status bar shows for a host reached by `name`. The page names a COMPUTER, never the
+ * URI it was reached at (`hostLabelOf`, AGENTS.md "What a computer is called"): `beagle-test-ssh`
+ * for `testuser@beagle-test-ssh`, `<this computer> (WSL beagle-e2e)` for a distro, and the user or
+ * port only when two keys reach a computer of the same name (`testuser@beagle-test-ssh`,
+ * `beagle-test-ssh (:2232)`). So the name must appear as a whole token: `beagle-test-ssh` must
+ * not match `beagle-test-ssh-nodotnet`, and this computer's own name (a local foreground) never
+ * contains it.
+ */
+export function hostLabelPattern(name: string): RegExp {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(^|[\\s@(])${escaped}($|[\\s:)])`, "i");
 }
 
 /**
  * The status bar's ⋯ menu (App.svelte): the dock, the file tree, plugins, modules, environment and
  * New session live there since the bar was pared down. Opens the menu and picks the item.
  */
-export type StatusMenuItem = "new" | "filetree" | "dock" | "plugins" | "modules" | "env" | "background" | "settings";
+export type StatusMenuItem = "new" | "filetree" | "dock" | "plugins" | "modules" | "env" | "background";
 
 export async function statusMenu(page: Page, item: StatusMenuItem): Promise<void> {
   const menu = page.getByTestId("status-more-menu");
@@ -261,6 +288,29 @@ export async function statusMenu(page: Page, item: StatusMenuItem): Promise<void
   await expect(menu).toBeVisible({ timeout: 3_000 });
   await menu.getByTestId(`status-menu-${item}`).click();
   await expect(menu).toBeHidden({ timeout: 3_000 });
+}
+
+/**
+ * The app menu (≡, top left of the rail; AppMenu.svelte): Settings, shortcuts, help, the active
+ * desktop's Close and Shut down, the update row, Report a problem, Send feedback, and Reload / Exit /
+ * Close all. Opens it and picks the item by its test id (`app-menu-settings`, `app-reload`, ...).
+ */
+export type AppMenuItem =
+  | "settings" | "shortcuts" | "help" | "desktop-close" | "desktop-shutdown" | "update" | "report" | "feedback"
+  | "reload" | "exit" | "close-all";
+
+export async function appMenu(page: Page, item: AppMenuItem): Promise<void> {
+  const menu = page.getByTestId("app-menu-list");
+  if (!(await menu.isVisible().catch(() => false))) await page.getByTestId("app-menu").click();
+  await expect(menu).toBeVisible({ timeout: 3_000 });
+  const testId = ["reload", "exit", "close-all"].includes(item) ? `app-${item}` : `app-menu-${item}`;
+  await menu.getByTestId(testId).click();
+}
+
+/** Opens Settings the way a user does, from the app menu, and waits for the dialog. */
+export async function openSettings(page: Page): Promise<void> {
+  await appMenu(page, "settings");
+  await expect(page.getByRole("dialog", { name: /Settings/i })).toBeVisible({ timeout: 5_000 });
 }
 
 /** A ⋯ menu item as a button: `click()` opens the menu and picks it. */
