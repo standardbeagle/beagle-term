@@ -32,6 +32,12 @@ internal sealed class FleetMessageHandler : IMessageHandler
     /// <summary>How this backend declares itself a window to a session server (local, or the web host's remote).</summary>
     public WindowDeclaration Window { get; init; } = WindowDeclaration.Local;
 
+    /// <summary>
+    /// The daemon that owns the lease table (DaemonDesktopBackend.FleetHomeAsync): the dock's lease list
+    /// and its release go there — the inventory's hub when it names one. Null: the local daemon.
+    /// </summary>
+    public Func<CancellationToken, Task<ISessionBridge>>? Home { get; init; }
+
     public FleetMessageHandler(MessageSender sender, Func<CancellationToken, Task<ISessionBridge>> localBridge,
         SessionManagerBridgeResolver? routes = null)
     {
@@ -42,12 +48,12 @@ internal sealed class FleetMessageHandler : IMessageHandler
 
     public void Register(Action<string, Func<JsonElement, Task>> register)
     {
-        register("fleet:status", payload => RelayAsync("fleet:status", "fleet.status", new Dictionary<string, object?>(), payload));
+        register("fleet:status", payload => RelayAsync("fleet:status", "fleet.status", new Dictionary<string, object?>(), payload, toHome: true));
         register("fleet:release", payload =>
         {
             var leaseId = JsonPayload.String(payload, "leaseId");
             return RelayAsync("fleet:release", "fleet.release",
-                new Dictionary<string, object?> { ["leaseId"] = leaseId, ["force"] = "user" }, payload);
+                new Dictionary<string, object?> { ["leaseId"] = leaseId, ["force"] = "user" }, payload, toHome: true);
         });
         register("fleet:allocation", payload => RelayAsync("fleet:allocation", "fleet.allocation", new Dictionary<string, object?>(), payload));
         // The efficiency view (run history per host per day): computed by the aggregating daemon, drawn by the panel.
@@ -99,14 +105,14 @@ internal sealed class FleetMessageHandler : IMessageHandler
     }
 
     private async Task RelayAsync(string type, string method, Dictionary<string, object?> args, JsonElement payload,
-        string? sessionManagerId = null)
+        string? sessionManagerId = null, bool toHome = false)
     {
         await HandlerYield.OffReadThread();
         var ids = RequestIds.From(payload);
         try
         {
             Window.Into(args);
-            var bridge = await BridgeForAsync(sessionManagerId);
+            var bridge = toHome && Home is not null ? await Home(CancellationToken.None) : await BridgeForAsync(sessionManagerId);
             var response = await bridge.SendRequestAsync(method, args);
             if (response.Error is { } error)
             {
