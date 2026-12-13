@@ -37,6 +37,9 @@ public static class DaemonStartScriptShellTests
         protected readonly string _startLog;
         protected readonly List<Socket> _sockets = [];
 
+        /// <summary>The start script's XDG_RUNTIME_DIR when not <see cref="_runtime"/> (set before <see cref="RunStart"/>).</summary>
+        protected string? _startXdg;
+
         protected Shell()
         {
             _root = Directory.CreateTempSubdirectory("bt-start-").FullName;
@@ -91,7 +94,7 @@ public static class DaemonStartScriptShellTests
                 script = layout.SocketPathPrologue + "; " +
                     RemoteConnectionBase.DaemonStartScript($"~/{layout.ServerDirName}/workspace-server", "workspace-server", waitSeconds);
             }
-            return RunShell(script, "the start script did not finish");
+            return RunShell(script, "the start script did not finish", _startXdg ?? _runtime);
         }
 
         /// <summary>The <c>$SOCK</c> the start script's prologue computes, in the start script's environment.</summary>
@@ -103,7 +106,9 @@ public static class DaemonStartScriptShellTests
             return output;
         }
 
-        private string RunShell(string script, string hangMessage)
+        private string RunShell(string script, string hangMessage) => RunShell(script, hangMessage, _runtime);
+
+        private string RunShell(string script, string hangMessage, string xdgRuntimeDir)
         {
             var psi = new ProcessStartInfo("/bin/sh")
             {
@@ -115,7 +120,7 @@ public static class DaemonStartScriptShellTests
             psi.ArgumentList.Add(script);
             // The child's own environment, never this process's (.claude/rules/test-hygiene R1).
             psi.Environment["HOME"] = _home;
-            psi.Environment["XDG_RUNTIME_DIR"] = _runtime;
+            psi.Environment["XDG_RUNTIME_DIR"] = xdgRuntimeDir;
             using var p = Process.Start(psi)!;
             var stdout = p.StandardOutput.ReadToEndAsync();
             var stderr = p.StandardError.ReadToEndAsync();
@@ -141,6 +146,15 @@ public static class DaemonStartScriptShellTests
                 catch (UnauthorizedAccessException) { }
             }
             return pids;
+        }
+
+        /// <summary>Binds a listening Unix socket at <paramref name="path"/>, as a daemon would; released on dispose.</summary>
+        protected void Bind(string path)
+        {
+            var s = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+            lock (_sockets) _sockets.Add(s);
+            s.Bind(new UnixDomainSocketEndPoint(path));
+            s.Listen();
         }
 
         protected static bool WaitFor(Func<bool> condition)
@@ -284,6 +298,84 @@ public static class DaemonStartScriptShellTests
             Assert.Single(StubPids());
             Assert.True(File.Exists(_socketPath));
         }
+    }
+
+    /// <summary>
+    /// The first WSL connect after a deploy, on a distro that had just booted: WSL exports
+    /// <c>XDG_RUNTIME_DIR=/mnt/wslg/runtime-dir</c> before WSLg has made it. The daemon ignores a
+    /// runtime directory that does not exist and binds under the temp directory; the start script
+    /// used to compute the socket under the missing one, watch it for the whole budget, and then
+    /// stop the daemon — which had logged that it was listening.
+    /// </summary>
+    public sealed class XdgNotYetMade : Shell
+    {
+        [SkippableFact]
+        public void ADaemonThatBoundUnderTheTempDirectory_BecauseXdgIsMissing_IsFoundAndLeftRunning()
+        {
+            Skip.IfNot(CanRun, "needs Linux /bin/sh and /proc");
+            _startXdg = Path.Combine(_root, "wslg", "runtime-dir");
+            Assert.False(Directory.Exists(_startXdg));
+            // Where the daemon binds, by its own rule: no XdgRuntimeDir input, since it does not exist.
+            var daemonSocket = BeagleTerm.Utilities.SocketPathBuilder.Build(RemoteHostLayout.SocketName,
+                new BeagleTerm.Utilities.SocketPathBuilder.SocketInputs(null, null, Path.GetTempPath(), Environment.UserName, _instance));
+            var daemonDir = Path.GetDirectoryName(daemonSocket)!;
+            var ready = Path.Combine(_root, "ready");
+            // No announcement: this case is the prologue's to get right on its own.
+            WriteStub($"touch '{ready}'; while :; do sleep 0.2; done");
+            try
+            {
+                var binder = Task.Run(() =>
+                {
+                    if (!WaitFor(() => File.Exists(ready))) throw new TimeoutException($"the stub never touched {ready}");
+                    Directory.CreateDirectory(daemonDir);
+                    Bind(daemonSocket);
+                });
+
+                var output = RunStart(waitSeconds: 20);
+                Assert.True(binder.Wait(TestTimeouts.Hang), "the binder did not finish");
+
+                Assert.True(RemoteConnectionBase.DaemonStartReportedRunning(output), output);
+                Assert.False(RemoteConnectionBase.DaemonStartStoppedUnbound(output), output);
+                Assert.Null(RemoteConnectionBase.DaemonStartBoundElsewhere(output));
+                Assert.Single(StubPids());
+            }
+            finally
+            {
+                try { Directory.Delete(daemonDir, recursive: true); } catch { /* best effort */ }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Whatever the script computed, a daemon that announced a bound socket is listening, and is
+    /// never the one stopped: the announcement is the daemon's own word on where it is.
+    /// </summary>
+    public sealed class AnnouncedElsewhere : Shell
+    {
+        [SkippableFact]
+        public void ADaemonThatAnnouncesASocketElsewhere_IsReportedRunning_AndNotStopped()
+        {
+            Skip.IfNot(CanRun, "needs Linux /bin/sh and /proc");
+            var elsewhere = Path.Combine(_root, "elsewhere.sock");
+            Bind(elsewhere);
+            WriteStub($"echo \"{BeagleTerm.Utilities.SocketPathBuilder.DaemonListeningPrefix}{elsewhere} (pid $$)\" >&2; " +
+                      "while :; do sleep 0.2; done");
+
+            var output = RunStart(waitSeconds: 20);
+
+            Assert.True(RemoteConnectionBase.DaemonStartReportedRunning(output), output);
+            Assert.False(RemoteConnectionBase.DaemonStartStoppedUnbound(output), output);
+            Assert.Equal(elsewhere, RemoteConnectionBase.DaemonStartBoundElsewhere(output));
+            Assert.Single(StubPids());
+            Assert.False(File.Exists(_socketPath));
+        }
+
+        [Theory]
+        [InlineData("RUNNING", null)]
+        [InlineData("BOUND_AT=/tmp/x/session-server.sock\nRUNNING\n", "/tmp/x/session-server.sock")]
+        [InlineData("", null)]
+        public void BoundAtLine_IsRead(string output, string? expected)
+            => Assert.Equal(expected, RemoteConnectionBase.DaemonStartBoundElsewhere(output));
     }
 
     public sealed class OrphanStop : Shell
