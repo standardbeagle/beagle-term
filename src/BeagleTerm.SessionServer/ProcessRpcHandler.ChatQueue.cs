@@ -44,6 +44,8 @@ internal sealed partial class ProcessRpcHandler
             _transcripts is null ? null : new ChatQueueStore(_transcripts, ChatQueueStore.ClaudeSurface), PublishQueue,
             log: msg => ServerLog.Log(msg));
         _claudeQueue.Queue = _chatQueue;
+        // A chat continuing in a terminal (D8) sends nothing until it is back.
+        _chatQueue.ChatHold = id => _terminalHandovers.Holds(id) ? ChatQueuePauses.InTerminal : null;
         // As with the transcripts: a queue file that cannot be read costs that queue, never the daemon. Only this
         // surface's files are read (ChatQueueStore's surface); ACP's handler reads its own.
         try { _chatQueue.LoadRecovered(); }
@@ -102,7 +104,8 @@ internal sealed partial class ProcessRpcHandler
     /// <summary>The chat's CLI exited: its queue pauses (the queue and its file stay until the user closes the chat).</summary>
     private void OnChatExited(string processId)
     {
-        if (_queuedChats.ContainsKey(processId)) _claudeQueue.OnExited(processId);
+        if (_queuedChats.ContainsKey(processId))
+            _claudeQueue.OnExited(processId, _terminalHandovers.Holds(processId) ? ChatQueuePauses.InTerminal : null);
     }
 
     /// <summary>The user ended the chat (kill, or the close of a recovered one): its queue and its file go.</summary>
@@ -172,10 +175,19 @@ internal sealed partial class ProcessRpcHandler
             if (await OwnershipGuard.RefuseIfForeignAsync(client, request, managed.AttachedClientId, ct, SubjectOf(managed)))
                 return;
         }
-        else if (!_chatQueue.Has(processId))
+        // A chat in a terminal (D8) has no process, and its queue still takes prompts for when it is back.
+        else if (!_chatQueue.Has(processId) && !_terminalHandovers.Holds(processId))
         {
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
                 $"Process '{processId}' not found", ProcessNotFoundData(processId), ct);
+            return;
+        }
+
+        // In a terminal (D8) the conversation is the terminal's: the queue takes prompts for later, and acts on nothing.
+        if (_terminalHandovers.Holds(processId) && op is "interrupt" or "sendNow" or "resend")
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                "The chat is continuing in a terminal. Come back to the chat to send.", ct);
             return;
         }
 

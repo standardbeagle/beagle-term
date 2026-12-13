@@ -13,11 +13,39 @@
 // "resumed the old conversation" from "started a new one" without a real transcript.
 const resumeIdx = process.argv.indexOf('--resume');
 const resumedId = resumeIdx >= 0 ? process.argv[resumeIdx + 1] : null;
-const sessionId = resumedId || ('mock-' + Date.now() + '-' + process.pid);
+// A conversation id is a UUID, as the real CLI's is: BeagleTerm resumes (and hands over, D8) only a real one.
+const sessionId = resumedId || require('crypto').randomUUID();
 const model = 'mock-claude-test';
 
+// Interactive mode: started in a terminal with neither stream-json nor --print, as BeagleTerm's "Open in terminal"
+// (D8) starts `claude --resume <id>`. A line-mode stand-in for the TUI: it names the conversation, echoes each line
+// ("You said: ..."), answers /rewind, and exits on /exit (or end of input).
+const interactive = !process.argv.includes('--input-format') && !process.argv.includes('--print')
+  && !process.argv.includes('-p') && process.stdin.isTTY;
+if (interactive) {
+  process.stdout.write(`Mock Claude interactive, conversation ${sessionId}${resumedId ? ' (resumed)' : ''}\r\n> `);
+  let line = '';
+  process.stdin.setRawMode && process.stdin.setRawMode(false);
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', (chunk) => {
+    line += chunk;
+    let nl;
+    while ((nl = line.search(/[\r\n]/)) >= 0) {
+      const text = line.slice(0, nl).trim();
+      line = line.slice(nl + 1);
+      if (!text) continue;
+      if (text === '/exit' || text === '/quit') {
+        process.stdout.write('Bye.\r\n');
+        process.exit(0);
+      }
+      process.stdout.write((text === '/rewind' ? 'Rewound to the previous checkpoint.' : `You said: ${text}`) + '\r\n> ');
+    }
+  });
+  process.stdin.on('end', () => process.exit(0));
+}
+
 // Emit system init
-process.stdout.write(JSON.stringify({
+if (!interactive) process.stdout.write(JSON.stringify({
   type: 'system',
   subtype: 'init',
   session_id: sessionId,
@@ -72,7 +100,7 @@ for (let i = 0; i < args.length; i++) {
   }
 }
 
-if (resumedId) emitResponse(resumedId, 'Resumed session: ');
+if (resumedId && !interactive) emitResponse(resumedId, 'Resumed session: ');
 
 // --- The host control protocol (`--permission-prompt-tool stdio`), as the real CLI speaks it ---
 // Probes, sent as the user's message:
@@ -224,6 +252,6 @@ if (hasStreamInput) {
 } else if (printPrompt) {
   emitResponse(printPrompt);
   process.exit(0);
-} else {
+} else if (!interactive) {
   process.exit(0);
 }

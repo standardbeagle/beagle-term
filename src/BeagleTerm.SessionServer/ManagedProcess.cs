@@ -1158,6 +1158,20 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     private void MirrorToTranscript(ReadOnlySpan<byte> bytes) =>
         _transcripts?.AppendBase64(TranscriptKind, Model.Id, bytes);
 
+    /// <summary>
+    /// A <c>/claude</c> chat coming back from a terminal (D8): the conversation so far — the previous chat process's
+    /// stream — goes into this process's ring and transcript ahead of anything its CLI writes, so an attach replays the
+    /// whole chat from the top, as for any pipes chat. Before <see cref="AttachAndStartReading"/>; nothing a seeded
+    /// chunk says reaches the turn count, the init reader or the queue's facts (only the read loop feeds those).
+    /// </summary>
+    internal void SeedPipeTranscript(IEnumerable<byte[]> chunks)
+    {
+        if (_pump.HasScreen) throw new InvalidOperationException("Only a pipes process has a line-protocol transcript");
+        if (_readTask is not null) throw new InvalidOperationException("Seed before the read loop starts");
+        foreach (var chunk in chunks)
+            if (chunk.Length > 0) _pump.Append(chunk, chunk.Length);
+    }
+
     /// <summary>Connects a reader to every chunk this process's ring stores (post-redaction). One at a time.</summary>
     internal void ObserveOutput(PtyOutputPump.StoredChunkSink sink) => _pump.Observed = sink;
 

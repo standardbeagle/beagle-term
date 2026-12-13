@@ -1160,3 +1160,110 @@ describe('ClaudeChat prompt queue (design §6.1, D2b)', () => {
     expect(sent('process:spawn')[0]).toMatchObject({ adoptQueueOf: 'old-proc' });
   });
 });
+
+/**
+ * "Open in terminal" and "Back to chat" (design §4.5, D8). The daemon owns the sequence and the verdicts; the chat
+ * sends the intent, asks the user before a running turn is stopped, and shows the standing notice with Back to chat
+ * enabled only when the daemon says so.
+ */
+describe('ClaudeChat handover to a terminal', () => {
+  const UUID = '0f8fad5b-d9cb-469f-a165-70867728950e';
+
+  function openButton(): HTMLButtonElement {
+    return host!.querySelector('[data-testid="claude-open-terminal"]') as HTMLButtonElement;
+  }
+
+  it('is disabled, with the reason, until the CLI has named its conversation', async () => {
+    const session = openSession();
+    mountChat(session);
+    await settle();
+    const spawn = sent('process:spawn')[0];
+    deliver('process:spawned', { correlationId: spawn.correlationId, processId: 'proc-1', pid: 1, sessionManagerId: 'sm-1' });
+    await settle();
+    expect(openButton().disabled).toBe(true);
+    expect(openButton().title).toMatch(/not started its conversation|not running/);
+
+    output('proc-1', { type: 'system', subtype: 'init', session_id: UUID, model: 'm' });
+    await settle();
+    expect(openButton().disabled).toBe(false);
+  });
+
+  it('asks before stopping a running turn, then hands over and shows the terminal beside the chat', async () => {
+    const onOpenTerminal = vi.fn();
+    await liveChat('proc-1', { onOpenTerminal });
+    openButton().click();
+    await settle();
+    const first = sent('process:handover')[0];
+    expect(first).toMatchObject({ processId: 'proc-1', to: 'terminal' });
+    expect(first.confirmStop).toBeUndefined();
+
+    // The daemon never stops a turn on its own: it refuses, and the user is asked.
+    deliver('process:handover:error', { correlationId: first.correlationId, error: 'Claude is answering.', code: 'turn-running' });
+    await settle();
+    const confirm = host!.querySelector('[data-testid="claude-handover-confirm-stop"]') as HTMLButtonElement;
+    expect(confirm).not.toBeNull();
+    confirm.click();
+    await settle();
+    const second = sent('process:handover')[1];
+    expect(second).toMatchObject({ processId: 'proc-1', to: 'terminal', confirmStop: true });
+
+    deliver('process:handover:result', {
+      correlationId: second.correlationId, processId: 'proc-1',
+      handover: { state: 'terminal', sessionId: UUID, cwd: '/w', terminalProcessId: 'term-1', terminalLive: true, canReturn: false, returnBlocked: 'Exit it there' }
+    });
+    await settle();
+    expect(onOpenTerminal).toHaveBeenCalledWith('term-1', { sessionManagerId: 'sm-1', cwd: '/w' });
+    expect(host!.textContent).toMatch(/Continuing in a terminal/);
+    const back = host!.querySelector('[data-testid="restart-recovered"]') as HTMLButtonElement;
+    expect(back.textContent).toContain('Back to chat');
+    expect(back.disabled).toBe(true);
+    expect(back.title).toBe('Exit it there');
+    // The chat's CLI ending for the handover is not an exit to report.
+    deliver('process:exited', { processId: 'proc-1', exitCode: 0 });
+    await settle();
+    expect(host!.textContent).not.toMatch(/Exited \(0\)/);
+  });
+
+  it('Back to chat is enabled when the daemon says the terminal exited, and reopens the chat on the resumed process', async () => {
+    const onRestart = vi.fn();
+    await liveChat('proc-1', { onRestart });
+    openButton().click();
+    await settle();
+    const ask = sent('process:handover')[0];
+    deliver('process:handover:result', {
+      correlationId: ask.correlationId, processId: 'proc-1',
+      handover: { state: 'terminal', sessionId: UUID, cwd: '/w', terminalProcessId: 'term-1', terminalLive: true, canReturn: false }
+    });
+    await settle();
+    deliver('process:handover', { processId: 'proc-1', handover: { state: 'terminal-exited', sessionId: UUID, cwd: '/w', terminalProcessId: 'term-1', canReturn: true } });
+    await settle();
+    const back = host!.querySelector('[data-testid="restart-recovered"]') as HTMLButtonElement;
+    expect(back.disabled).toBe(false);
+    back.click();
+    await settle();
+    const request = sent('process:handover')[1];
+    expect(request).toMatchObject({ processId: 'proc-1', to: 'chat' });
+    deliver('process:handover:result', { correlationId: request.correlationId, processId: 'proc-1', chatProcessId: 'proc-2', cwd: '/w', handover: null });
+    await settle();
+    expect(onRestart).toHaveBeenCalledWith(expect.objectContaining({ attachProcessId: 'proc-2', cwd: '/w' }));
+  });
+
+  it('a resume that comes back as a fresh conversation says so', async () => {
+    const session = await liveChat('proc-1');
+    output('proc-1',
+      { type: 'system', subtype: 'beagleterm_handover', session_id: UUID },
+      { type: 'system', subtype: 'init', session_id: 'a-different-one', model: 'm' });
+    await settle();
+    expect(session.messages.some((m) => /could not resume the conversation/.test(m.content))).toBe(true);
+  });
+
+  it('a resume that names the same conversation says nothing more', async () => {
+    const session = await liveChat('proc-1');
+    output('proc-1',
+      { type: 'system', subtype: 'beagleterm_handover', session_id: UUID },
+      { type: 'system', subtype: 'init', session_id: UUID, model: 'm' });
+    await settle();
+    expect(session.messages.some((m) => /Continued in a terminal/.test(m.content))).toBe(true);
+    expect(session.messages.some((m) => /could not resume/.test(m.content))).toBe(false);
+  });
+});

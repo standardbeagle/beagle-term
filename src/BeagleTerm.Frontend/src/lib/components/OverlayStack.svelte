@@ -745,6 +745,18 @@
             onClose={() => overlay.closeChat('claude', slot.id)}
             onBackground={() => controlsFor(slot).dock()}
             onInsertCommand={(command) => insertCommand(slot, command)}
+            onOpenTerminal={(terminalProcessId, info) => {
+              // D8: the terminal the daemon started for this chat, as an inline block in the chat's owner's transcript —
+              // same desktop, same owner — shown beside the chat (a split with the owner), so both stay in view.
+              if (!slot.ownerProcessId) return;
+              desktopStore.attachInlineTerminal(slot.ownerProcessId, 'claude (continued from chat)', {
+                attachSessionId: terminalProcessId,
+                ...(info.sessionManagerId ? { sessionManagerId: info.sessionManagerId } : {}),
+                ...(info.cwd ? { cwd: info.cwd } : {})
+              });
+              const controls = controlsFor(slot);
+              if (!controls.split) controls.toggleSplit();
+            }}
           />
           </ChatPaneSlot>
         {/if}

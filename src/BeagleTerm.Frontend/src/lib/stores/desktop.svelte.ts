@@ -2448,6 +2448,13 @@ function createDesktopStore() {
     /** `execute` on a captured target instead of whatever is active when it is called. */
     executeOn: exec.executeOn,
     createPtyExecutionOn: exec.createPtyExecutionOn,
+    /**
+     * Shows a terminal the daemon already started (a `/claude` chat's handover, D8) as an inline block in
+     * `ownerProcessId`'s transcript, attached by its process id — the same block restore makes for a recorded
+     * terminal, so it records itself on the desktop and comes back after a reload. Idempotent on the id.
+     */
+    attachInlineTerminal: (ownerProcessId: string, label: string, info: { attachSessionId: string; sessionManagerId?: string; cwd?: string }) =>
+      exec.createPtyExecutionForProcess(ownerProcessId, label, { args: [], ...info }),
     reportDroppedCommand: exec.reportDroppedCommand,
     cancel: exec.cancel,
     /** A block's own Stop control: Stop, then (unconfirmed after a while) Dismiss. */
