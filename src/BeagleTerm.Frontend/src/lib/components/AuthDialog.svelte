@@ -6,23 +6,53 @@
   interface Props {
     prompt: string;
     requestId: string;
+    /** The host asking, as the backend names it (`hostLabel`, else its connection key). */
+    host?: string | null;
     onSubmit: (requestId: string, credential: string) => void;
     onCancel: (requestId: string) => void;
   }
 
-  let { prompt, requestId, onSubmit, onCancel }: Props = $props();
+  let { prompt, requestId, host = null, onSubmit, onCancel }: Props = $props();
+
+  // One dialog answers ONE request. The id is fixed when the dialog opens, so an answer can only
+  // go to the question it was typed for; the parent keys this component on the request id, so the
+  // next question (another host's, or the same host asking again) gets a new dialog and a new,
+  // empty field. It used to be one instance reused as the queue advanced, and the password typed
+  // for the first host sat pre-filled in the second host's prompt.
+  // svelte-ignore state_referenced_locally
+  const answeringId = requestId;
 
   let inputRef: HTMLInputElement;
-  let value = $state('');
+  // The secret lives in the input element only — never in component state, a store or a log —
+  // and is wiped from it the moment the dialog is answered, dismissed or torn down.
+  let answered = false;
 
-  function handleSubmit(event: Event) {
-    event.preventDefault();
-    onSubmit(requestId, value);
+  function takeSecret(): string {
+    const secret = inputRef?.value ?? '';
+    if (inputRef) inputRef.value = '';
+    return secret;
+  }
+
+  function submit() {
+    if (answered) return;
+    answered = true;
+    const secret = takeSecret();
+    onSubmit(answeringId, secret);
+  }
+
+  function cancel() {
+    if (answered) return;
+    answered = true;
+    takeSecret();
+    onCancel(answeringId);
   }
 
   function handleKeyDown(event: KeyboardEvent) {
     if (event.key === 'Escape') {
-      onCancel(requestId);
+      cancel();
+    } else if (event.key === 'Enter' && event.target === inputRef) {
+      event.preventDefault();
+      submit();
     }
   }
 
@@ -34,29 +64,47 @@
     // human 180s (CredentialPrompter.DefaultPromptTimeoutMs); cancelling at 60 took the question
     // off the screen while the connect was still waiting for an answer, so a user who was reading
     // the fingerprint lost the connect to a dialog that had already given up on them.
-    const timeout = setTimeout(() => onCancel(requestId), 180_000);
+    const timeout = setTimeout(cancel, 180_000);
     const asked = inputRef;
-    return () => { clearTimeout(timeout); centerFocus.releaseDialog(asked); };
+    return () => {
+      clearTimeout(timeout);
+      // Torn down without an answer from here (the backend gave up, or the page moved on): the
+      // typed value must not outlive the dialog in a detached element.
+      asked.value = '';
+      centerFocus.releaseDialog(asked);
+    };
   });
 </script>
 
-<div class="overlay" onkeydown={handleKeyDown} role="dialog" aria-modal="true" aria-label="Authentication required" tabindex="-1" use:focusTrap>
-  <form class="auth-card" onsubmit={handleSubmit}>
-    <h2>Authentication Required</h2>
+<!-- Deliberately not a <form> and the field has no name or id: a password manager hooks form
+     submission and named password fields to offer saving or filling them, and this secret belongs
+     to one request on one host, never to the page. -->
+<div class="overlay" onkeydown={handleKeyDown} role="dialog" aria-modal="true" aria-label="Authentication required" tabindex="-1" use:focusTrap data-request-id={answeringId}>
+  <div class="auth-card" role="group" aria-labelledby="auth-dialog-title">
+    <h2 id="auth-dialog-title">Authentication Required</h2>
+    {#if host}
+      <p class="host">for <strong class="host-name">{host}</strong></p>
+    {/if}
     <p class="prompt">{prompt}</p>
     <input
       bind:this={inputRef}
-      bind:value
       type="password"
       class="credential-input"
       placeholder="Enter credential..."
-      autocomplete="off"
+      aria-label={host ? `Credential for ${host}` : 'Credential'}
+      autocomplete="new-password"
+      autocapitalize="off"
+      spellcheck="false"
+      data-1p-ignore
+      data-lpignore="true"
+      data-bwignore
+      data-form-type="other"
     />
     <div class="actions">
-      <button type="button" class="cancel-btn" onclick={() => onCancel(requestId)}>Cancel</button>
-      <button type="submit" class="submit-btn">Connect</button>
+      <button type="button" class="cancel-btn" onclick={cancel}>Cancel</button>
+      <button type="button" class="submit-btn" onclick={submit}>Connect</button>
     </div>
-  </form>
+  </div>
 </div>
 
 <style>
@@ -85,6 +133,17 @@
     font-size: 1.1em;
     font-weight: 600;
     color: var(--text-primary);
+  }
+
+  .host {
+    margin: 0 0 8px;
+    font-size: 0.9em;
+    color: var(--text-muted);
+  }
+
+  .host-name {
+    color: var(--text-primary);
+    font-family: var(--font-mono, monospace);
   }
 
   .prompt {

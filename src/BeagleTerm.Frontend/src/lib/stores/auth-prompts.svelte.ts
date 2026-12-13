@@ -1,6 +1,6 @@
 /**
  * The questions the backend asks the user mid-connect: a credential (`auth:required` — an SSH
- * password, a key passphrase) and whether to replace a session server on a different build
+ * password, a key passphrase; `auth:expired` when the backend stops waiting for one) and whether to replace a session server on a different build
  * (`auth:confirm-required`, held by serverReplacePromptStore), plus the backend giving up on the
  * latter (`auth:confirm-expired`).
  *
@@ -57,6 +57,14 @@ function createAuthPromptStore() {
           : [...queue, next];
         flushSync();
       }),
+      // The backend stopped waiting for a credential (the connect's budget fired, or it was
+      // cancelled). Take its dialog down: left up, it would keep a typed secret on screen for a
+      // request nothing is listening for, ahead of the next host's question.
+      on<{ requestId?: string }>('auth:expired', (payload) => {
+        if (typeof payload?.requestId !== 'string') return;
+        remove(payload.requestId);
+        flushSync();
+      }),
       // A remote daemon on a different build is currently serving; replacing it ends its
       // sessions, so the user decides. Unanswered is a refusal on the backend after 60s.
       on<Partial<ServerReplacePrompt>>('auth:confirm-required', (payload) => {
@@ -94,7 +102,12 @@ function createAuthPromptStore() {
     /** Every credential the backend is waiting on, oldest first. */
     get credentials(): readonly CredentialPrompt[] { return queue; },
     subscribe,
+    /**
+     * Answers ONE request, by the id its dialog was opened for. The secret goes straight onto the
+     * wire and is never kept here: this store holds questions, not answers.
+     */
     respond(requestId: string, value: string) {
+      if (!queue.some((c) => c.requestId === requestId)) return;
       send('auth:response', { requestId, credential: value });
       remove(requestId);
     },
