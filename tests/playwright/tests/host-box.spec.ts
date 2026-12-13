@@ -281,6 +281,18 @@ async function rpc(page: Page, method: string, payload: Record<string, unknown> 
   }, { method, payload });
 }
 
+/**
+ * Ends the SSH connection to the password fixture, so the next connect logs in afresh rather than
+ * reusing the one an earlier test (or the first half of this one) left open.
+ */
+async function dropPasswordHostConnection(page: Page): Promise<void> {
+  await page.evaluate(async () => {
+    const msgs = (await import('/src/lib/stores/messages.ts' as string)) as { send: (t: string, p: unknown) => void };
+    msgs.send('connection:detach', { connectionKey: 'testuser@beagle-test-ssh-password:2223' });
+  });
+  await page.waitForTimeout(1_000);
+}
+
 /** The remembered-password secrets for the password fixture's login (SshLoginPasswords.SecretName). */
 async function rememberedPasswords(page: Page): Promise<string[]> {
   const list = await rpc(page, 'secret:list');
@@ -306,6 +318,7 @@ test.describe('Remember this password (beagle-test-ssh-password)', () => {
     for (const name of await rememberedPasswords(localPage)) await rpc(localPage, 'secret:delete', { name });
 
     await closeAllSessions();
+    await dropPasswordHostConnection(localPage);
     const first = await browser.newContext();
     const page = await first.newPage();
     try {
@@ -337,6 +350,7 @@ test.describe('Remember this password (beagle-test-ssh-password)', () => {
     expect(JSON.stringify(listed.value)).not.toContain('testpass');
 
     await closeAllSessions();
+    await dropPasswordHostConnection(localPage);
     const second = await browser.newContext();
     const again = await second.newPage();
     try {
