@@ -48,10 +48,6 @@ function mountChat(session: AiChatSession, extra: Record<string, unknown>) {
   return host;
 }
 
-function ctrlC(el: Element) {
-  el.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', ctrlKey: true, bubbles: true, cancelable: true }));
-}
-
 function connected(): AiChatSession {
   const session = createAiChatSession();
   session.open({});
@@ -59,7 +55,6 @@ function connected(): AiChatSession {
   return session;
 }
 
-describe('Ctrl+C in an agent chat', () => {
 function enter(el: Element) {
   el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
 }
