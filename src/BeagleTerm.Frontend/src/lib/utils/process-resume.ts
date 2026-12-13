@@ -409,12 +409,11 @@ export interface ResumeCommand {
  *
  * - `argv` — OSC 7577's own record: a terminal's program reported it, or the daemon synthesised it
  *   (`claude … --resume <id>` for a /claude chat, run as a pipes chat; for a terminal, as a terminal).
- * - `copilot` / `acp` — the provider's own conversation id, which their create RPC resumes
- *   (`copilot:create {resumeSessionId}`, `acp:create {resumeAgentSessionId}` → `session/load`).
+ * - `acp` — the provider's own conversation id, which `acp:create {resumeAgentSessionId}` resumes
+ *   (`session/load`). A `copilot` record (the retired Copilot SDK chats) is ignored: no record.
  */
 export type ResumeRecord =
   | ({ kind: 'argv' } & ResumeCommand)
-  | { kind: 'copilot'; agentSessionId: string; model?: string; cwd?: string; synthesized?: boolean }
   | { kind: 'acp'; agentSessionId: string; command?: string; cwd?: string; synthesized?: boolean };
 
 /** One record off the wire (`resumable[id]`, `*.attached.resume`, `process:transcript` `resume`), or null when malformed. */
@@ -432,10 +431,6 @@ export function parseResumeRecord(value: unknown): ResumeRecord | null {
   }
   const agentSessionId = str(v.agentSessionId);
   if (!agentSessionId) return null;
-  if (kind === 'copilot') {
-    const model = str(v.model);
-    return { kind, agentSessionId, ...(model ? { model } : {}), ...(cwd ? { cwd } : {}), ...synthesized };
-  }
   if (kind === 'acp') {
     const command = str(v.command);
     return { kind, agentSessionId, ...(command ? { command } : {}), ...(cwd ? { cwd } : {}), ...synthesized };

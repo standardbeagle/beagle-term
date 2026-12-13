@@ -192,7 +192,7 @@ public class DaemonRestoreContractTests
             var instanceId = health.GetProperty("instanceId").GetString();
             Assert.False(string.IsNullOrEmpty(instanceId));
 
-            foreach (var method in new[] { "session.list", "acp.list", "copilot.list" })
+            foreach (var method in new[] { "session.list", "acp.list" })
             {
                 var result = Result(await client.RequestAsync(method));
                 Assert.True(result.TryGetProperty("daemonInstanceId", out var el),

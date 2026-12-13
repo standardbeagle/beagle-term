@@ -7,7 +7,7 @@ sidebar_position: 1
 # Installation
 
 BeagleTerm installs with one line on every platform, from a release, or builds from source. The user
-guide's Install page (`site/guide/src/content/docs/install.md`) is the canonical one for users; this page
+guide's Install page (`site/src/content/docs/guide/install.md`) is the canonical one for users; this page
 adds what a contributor needs.
 
 ```powershell

@@ -76,11 +76,10 @@ paths:
 ProfileMessageHandler 答之。`list` 敗則答空列，與「無史」不可辨）。
 `closeAllSessions` 非死訊：Playwright 治具 `resetAppState` 發之，唯試用。
 
-已解諸訊：`terminal:object`（前訂已刪）、`process:state-changed`（前訂已刪）、`ai:bridgeFailed`（前訂已刪）、`copilot:closed`（後發已刪）、`sm:state-changed`（後有發，非死訊）、`slash:unknown`（前訂已添 — desktopStore toast）、`ai:localFallback`（後已添 handler — AiChatMessageHandler 強用本地 Copilot；前 CopilotChat「Run locally instead?」鈕觸之）。
+已解諸訊：`terminal:object`（前訂已刪）、`process:state-changed`（前訂已刪）、`ai:bridgeFailed`（前訂已刪）、`copilot:closed`（後發已刪）、`sm:state-changed`（後有發，非死訊）、`slash:unknown`（前訂已添 — desktopStore toast）、`ai:localFallback`（已隨 Copilot SDK 刪）。
 
-## 遠程 Copilot 之訊（2026-06-15）
+## Copilot 之訊（Copilot SDK 已刪）
 
-`copilot:create` 攜 `sessionManagerId`。後端 `AiChatMessageHandler` 依此解 `BridgeSessionContext`：
-非 `local` 連則經橋 `copilot.create` RPC 跑於遠主。遠主 `copilot.*` 通知經
-`BridgeSessionContext.SubscribeNotifications` 譯回前端 `copilot:*`。橋敗則後發 `copilot:bridgeFailed`
-（含 `correlationId`、`provider`、`reason`）。前 CopilotChat 訂之 → 設 `bridgeFailure` → 顯本地回退鈕。
+`copilot:*` 諸訊與伺之 `copilot.*` 諸 RPC 皆刪。唯存一讀者：`copilot:transcript`
+（→ `copilot:transcript:result`／`copilot:transcript:error`，依 `ReplyScope.ForMethod` 之例。伺 `copilot.transcript`）。
+唯讀舊錄。供舊 `kind: 'copilot'` 之繫唯讀而復。勿復添 `copilot:*` 之訊 — Copilot CLI 今乃 `/acp copilot`。

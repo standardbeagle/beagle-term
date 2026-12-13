@@ -335,7 +335,7 @@ export const editorContainer = (page: Page): Locator =>
  * Claude chat overlay locators.
  *
  * Scoped to `.claude-layer` (OverlayStack) because the panel body is the shared
- * `.ai-chat` component, which Copilot and ACP also render. There is no `.claude-chat`
+ * `.ai-chat` component, which ACP (and a legacy read-only Copilot transcript) also render. There is no `.claude-chat`
  * element — that class died with the AiChat extraction, and because every /claude spec
  * turned a failed assertion into test.skip(), the dead selector read as "Claude is not
  * configured" instead of as a broken locator. It hid the whole feature for months.
@@ -354,10 +354,10 @@ export const chatCloseBtn = (page: Page): Locator =>
   page.locator(`${active}.claude-layer .ai-chat .close-btn`);
 
 /**
- * ACP / Copilot chat overlay locators.
+ * ACP chat overlay locators.
  *
  * Scoped to their own overlay layer. An unscoped `.ai-chat` matches whichever chat is open —
- * Claude, Copilot or ACP — so an ACP assertion could pass against a Claude panel, and a
+ * Claude or ACP — so an ACP assertion could pass against a Claude panel, and a
  * strict-mode violation was one open panel away.
  */
 export const acpChat = (page: Page): Locator =>
@@ -374,9 +374,6 @@ export const acpChatMessages = (page: Page): Locator =>
 
 export const acpChatInput = (page: Page): Locator =>
   page.locator(`${active}.acp-layer .input-area textarea`);
-
-export const copilotChat = (page: Page): Locator =>
-  page.locator(`${active}.copilot-layer .ai-chat`);
 
 /**
  * Connection picker locators (empty desktop state).
@@ -1112,7 +1109,8 @@ export async function resetAppState(page: Page): Promise<void> {
     await expect(page.locator(`${active}.file-editor`)).toBeHidden({ timeout: 5_000 });
   }
 
-  // Close any AI chat overlay (Claude, Copilot, ACP — all render the shared `.ai-chat`).
+  // Close any AI chat overlay (Claude, ACP, and a legacy read-only Copilot transcript restored
+  // from an old desktop record — all render the shared `.ai-chat`).
   // These used the same dead `.claude-chat` selector as the locators above, so reset never
   // actually dismissed the panel: it stayed open over the terminal and the NEXT test failed
   // on an invisible command input, far from the cause.
