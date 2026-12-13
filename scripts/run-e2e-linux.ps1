@@ -170,7 +170,7 @@ function Invoke-Run {
         if ($LASTEXITCODE -ne 0) { $run.reason = "pnpm install in $dir failed (exit $LASTEXITCODE)"; Say $run.reason Red; $script:result = 2; return }
     }
     # The browser this Playwright version drives, once per machine (~/.cache/ms-playwright is shared). Bounded:
-    # a download that stalled on build3 (2026-12-13, no byte for 20 min, one socket open) held its booking for
+    # a download that stalled on a Linux runner (2026-12-13, no byte for 20 min, one socket open) held its booking for
     # nothing. A miss here stops the run (2) and says so; nothing is retried behind the caller's back.
     $pwCli = Join-Path $playwrightDir 'node_modules/@playwright/test/cli.js'
     $browserMin = if ($env:BEAGLE_E2E_BROWSER_INSTALL_MIN) { [int]$env:BEAGLE_E2E_BROWSER_INSTALL_MIN } else { 5 }
