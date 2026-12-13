@@ -1507,6 +1507,35 @@ export async function readXtermContent(page: Page): Promise<string> {
 }
 
 /**
+ * The text of the ONE terminal inside `scope` (a block, a pane), where {@link readXtermContent} reads
+ * whichever xterm comes first on the desktop. '' while `scope` has no terminal yet.
+ */
+export async function readXtermContentIn(scope: Locator): Promise<string> {
+  const xterm = scope.locator('.xterm').first();
+  if ((await xterm.count()) === 0) return '';
+  return xterm.evaluate((el) => {
+    const terminal = (el as HTMLElement & {
+      __beagleXterm?: { buffer: { active: { length: number; getLine(i: number): { translateToString(trimRight?: boolean): string } | undefined } } };
+    }).__beagleXterm;
+    if (!terminal) return '';
+    const buffer = terminal.buffer.active;
+    const rows: string[] = [];
+    for (let i = 0; i < buffer.length; i++) rows.push(buffer.getLine(i)?.translateToString(true) ?? '');
+    return rows.join('\n').trimEnd();
+  });
+}
+
+/** Types into the ONE terminal inside `scope` (see {@link readXtermContentIn}), then Enter unless told not to. */
+export async function typeInXtermIn(page: Page, scope: Locator, text: string, pressEnter = true): Promise<void> {
+  const xterm = scope.locator('.xterm').first();
+  // Near the top-left, where the rows are (see focusXterm).
+  await xterm.click({ position: { x: 20, y: 6 } });
+  await xterm.locator('.xterm-helper-textarea').focus();
+  await page.keyboard.type(text);
+  if (pressEnter) await page.keyboard.press('Enter');
+}
+
+/**
  * Count xterm cells carrying a non-default foreground colour.
  *
  * "The terminal is monochrome" is a claim about cell ATTRIBUTES, not text — the escape

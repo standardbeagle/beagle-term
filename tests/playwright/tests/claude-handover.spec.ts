@@ -12,7 +12,7 @@
 import type { Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
 import {
-  resetAppState, textarea, claudeChat, chatHeader, chatMessages, typeInXterm, readXtermContent
+  resetAppState, textarea, claudeChat, chatHeader, chatMessages, typeInXtermIn, readXtermContentIn
 } from '../fixtures';
 
 test.beforeEach(async ({ localPage }) => {
@@ -37,6 +37,23 @@ async function say(p: Page, text: string) {
 const openInTerminal = (p: Page) => claudeChat(p).getByTestId('claude-open-terminal');
 const backToChat = (p: Page) => claudeChat(p).getByTestId('restart-recovered');
 
+/** The label OverlayStack gives the handover's terminal block, in the chat owner's transcript. */
+const TERMINAL_LABEL = 'claude (continued from chat)';
+/**
+ * The pane beside the chat that holds the handover's terminal: by its block's header when drawn live (whose text
+ * may be the daemon's name for the program), by the label as a strip's last line when shrunk.
+ */
+const terminalPane = (p: Page) => {
+  const panes = p.locator('.desktop-content:not(.hidden) [data-testid="layout-pane"]');
+  return panes.filter({ has: p.locator(`[aria-label="Command: ${TERMINAL_LABEL}"]`) })
+    .or(panes.filter({ hasText: TERMINAL_LABEL }));
+};
+/** The handover's terminal block itself — never whichever xterm comes first on the desktop. */
+const terminalBlock = (p: Page) =>
+  terminalPane(p).locator('.execution-block').filter({
+    has: p.locator(`.command-header[aria-label="Command: ${TERMINAL_LABEL}"]`)
+  });
+
 test('hands over to a terminal for /rewind and comes back', async ({ localPage: page }) => {
   await openClaude(page);
   await say(page, 'before-terminal');
@@ -50,12 +67,20 @@ test('hands over to a terminal for /rewind and comes back', async ({ localPage: 
   await expect(backToChat(page)).toHaveText('Back to chat');
   await expect(backToChat(page)).toBeDisabled();
 
-  // The terminal beside the chat resumed the same conversation.
-  await expect.poll(() => readXtermContent(page), { timeout: 20_000, message: 'the terminal resumed the conversation' })
-    .toContain('(resumed)');
-  await typeInXterm(page, '/rewind');
-  await expect.poll(() => readXtermContent(page), { timeout: 10_000 }).toContain('Rewound');
-  await typeInXterm(page, '/exit');
+  // The terminal opened beside the chat, drawn live (not shrunk to a strip), and resumed the same conversation.
+  await expect(terminalPane(page), 'no pane beside the chat holds the handover terminal').toBeVisible({ timeout: 20_000 });
+  await expect(terminalPane(page), 'the terminal\'s pane is a strip or text glance, not a live terminal')
+    .toHaveAttribute('data-pane-mode', 'live', { timeout: 10_000 });
+  const block = terminalBlock(page);
+  await expect(block.locator('.xterm'), 'the handover block never drew a terminal').toBeVisible({ timeout: 20_000 });
+  await expect.poll(() => readXtermContentIn(block), {
+    timeout: 20_000,
+    message: 'the terminal never showed `claude --resume` (the mock\'s interactive mode) naming the resumed conversation'
+  }).toContain('(resumed)');
+  await typeInXtermIn(page, block, '/rewind');
+  await expect.poll(() => readXtermContentIn(block), { timeout: 10_000, message: 'the terminal did not answer /rewind' })
+    .toContain('Rewound');
+  await typeInXtermIn(page, block, '/exit');
 
   // The daemon says the terminal exited: Back to chat is enabled.
   await expect(backToChat(page), 'Back to chat after the terminal exited').toBeEnabled({ timeout: 20_000 });

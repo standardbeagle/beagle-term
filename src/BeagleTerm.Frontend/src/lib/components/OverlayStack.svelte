@@ -756,6 +756,10 @@
               });
               const controls = controlsFor(slot);
               if (!controls.split) controls.toggleSplit();
+              // Pinned half and half. Left to follow focus, the owner's pane (unfocused, and ready while claude waits
+              // at its prompt) was drawn as a 200px strip — no terminal at all, so the conversation the user was
+              // sent to continue was nowhere on screen.
+              if (desktopId && controls.split) desktopStore.setSplitRatio(desktopId, 0.5);
             }}
           />
           </ChatPaneSlot>

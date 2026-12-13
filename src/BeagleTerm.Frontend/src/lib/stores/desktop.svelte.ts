@@ -2452,9 +2452,13 @@ function createDesktopStore() {
      * Shows a terminal the daemon already started (a `/claude` chat's handover, D8) as an inline block in
      * `ownerProcessId`'s transcript, attached by its process id — the same block restore makes for a recorded
      * terminal, so it records itself on the desktop and comes back after a reload. Idempotent on the id.
+     * Adopted first, as restore does: this page never spawned it, and an unknown process's resize goes to the
+     * default session manager instead of the chat's host.
      */
-    attachInlineTerminal: (ownerProcessId: string, label: string, info: { attachSessionId: string; sessionManagerId?: string; cwd?: string }) =>
-      exec.createPtyExecutionForProcess(ownerProcessId, label, { args: [], ...info }),
+    attachInlineTerminal: (ownerProcessId: string, label: string, info: { attachSessionId: string; sessionManagerId?: string; cwd?: string }) => {
+      if (info.sessionManagerId) processStore.adoptProcess(info.attachSessionId, info.sessionManagerId, 'claude');
+      return exec.createPtyExecutionForProcess(ownerProcessId, label, { args: [], ...info });
+    },
     reportDroppedCommand: exec.reportDroppedCommand,
     cancel: exec.cancel,
     /** A block's own Stop control: Stop, then (unconfirmed after a while) Dismiss. */
