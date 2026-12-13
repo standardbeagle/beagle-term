@@ -228,6 +228,9 @@ static async Task<int> RunDaemonAsync(string[] args)
     // remote terminal would silently lose their debugger. See DaemonLaunchEnvironment.
     DaemonLaunchEnvironment.RemoveFromProcess();
 
+    // E2E only (MinimalShells): say once whether this daemon's shells skip profile and rc files.
+    MinimalShellPolicy.Announce();
+
     // The payload's tools arrive without their execute bit (see MakeToolsExecutable); before the
     // first terminal puts them on its PATH.
     PtyEnvironment.MakeToolsExecutable(AppContext.BaseDirectory);
@@ -446,6 +449,7 @@ static async Task<int> RunLocalAsync(string[] args)
     // before PosixSignalRegistration, so .NET installs a real handler over SIG_DFL. See
     // RunDaemonAsync and NativeSignals for why both orderings are load-bearing.
     NativeSignals.ClearInheritedSignalIgnores();
+    MinimalShellPolicy.Announce(); // E2E only: see RunDaemonAsync
 
     // A nonzero port is an isolated test daemon: its terminals are its own, never a shared host's.
     await ConfigurePtyHostAsync(args, production: port == 0);

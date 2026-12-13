@@ -189,6 +189,8 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
         // Found the way the user's shell would find it, as process.spawn does (SpawnCommandResolver);
         // ptyEnv's PATH is the owning session's own, searched first.
         var executable = SpawnCommandResolver.Resolve(app, ptyEnv, message => ServerLog.Log($"session.create: {message}"));
+        // E2E only, as process.spawn (MinimalShells): no profile or rc files in a test run's shells.
+        (executable, commandLine) = MinimalShellPolicy.Apply(executable, commandLine);
 
         IPtyConnection ptyConnection;
         try
