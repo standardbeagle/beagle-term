@@ -62,11 +62,16 @@ async function recordHandoverFrames(p: Page) {
   await p.evaluate(() => {
     const w = window as unknown as { __handoverFrames?: string[]; __handoverHooked?: boolean };
     w.__handoverFrames = [];
+    document.addEventListener('click', (ev) => {
+      const t = ev.target as HTMLElement | null;
+      if (t?.closest?.('[data-testid="restart-recovered"]')) w.__handoverFrames?.push(`click on Back to chat (disabled=${(t.closest('button') as HTMLButtonElement | null)?.disabled})`);
+    }, { capture: true });
     if (w.__handoverHooked) return;
     w.__handoverHooked = true;
     const original = WebSocket.prototype.send;
     const watched = new WeakSet<WebSocket>();
     WebSocket.prototype.send = function (this: WebSocket, data: string | ArrayBufferLike | Blob | ArrayBufferView) {
+      (w as unknown as { __framesSent?: number }).__framesSent = ((w as unknown as { __framesSent?: number }).__framesSent ?? 0) + 1;
       if (typeof data === 'string' && data.includes('process:handover')) w.__handoverFrames?.push(`> ${data.slice(0, 400)}`);
       if (!watched.has(this)) {
         watched.add(this);
@@ -114,7 +119,8 @@ test('hands over to a terminal for /rewind and comes back', async ({ localPage: 
   await expect(backToChat(page), 'Back to chat after the terminal exited').toBeEnabled({ timeout: 20_000 });
   await recordHandoverFrames(page);
   const consoleLines: string[] = [];
-  page.on('console', (m) => { if (m.text().includes('claude-handover')) consoleLines.push(m.text()); });
+  page.on('console', (m) => { if (m.text().includes('claude-handover') || m.type() === 'error') consoleLines.push(m.text().slice(0, 400)); });
+  page.on('pageerror', (err) => consoleLines.push(`pageerror: ${err.message}`));
   await backToChat(page).click();
 
   // The chat is back, with its transcript, and the conversation goes on.
@@ -123,7 +129,7 @@ test('hands over to a terminal for /rewind and comes back', async ({ localPage: 
     await expect(chatMessages(page)).toContainText('Continued in a terminal', { timeout: 20_000 });
   } catch (e) {
     // Says which hop lost Back to chat: never sent, sent and unanswered, or answered and not reopened.
-    throw new Error(`${(e as Error).message}\nprocess:handover frames after the click:\n${(await handoverFrames(page)).join('\n') || '(none)'}\nconsole:\n${consoleLines.join('\n') || '(none)'}\nchats on the page: ${await page.locator('[data-testid="restart-recovered"]').count()}`);
+    throw new Error(`${(e as Error).message}\nprocess:handover frames after the click:\n${(await handoverFrames(page)).join('\n') || '(none)'}\nconsole:\n${consoleLines.join('\n') || '(none)'}\nframes sent since the hook: ${await page.evaluate(() => (window as unknown as { __framesSent?: number }).__framesSent ?? 0)}\nchats on the page: ${await page.locator('[data-testid="restart-recovered"]').count()}`);
   }
   await expect(chatMessages(page)).not.toContainText('could not resume the conversation');
   await say(page, 'after-terminal');

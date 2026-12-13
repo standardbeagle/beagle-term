@@ -216,6 +216,7 @@
   /** "Back to chat": the daemon resumes the conversation over stream-json; this chat reopens attached to it. */
   async function backToChat() {
     const chatId = processId;
+    console.info('[claude-handover] Back to chat', JSON.stringify({ chatId, busy: handoverBusy, handover: handover?.state ?? null }));
     if (!chatId || handoverBusy || !handover?.canReturn) {
       // Never a silent no-op: the button was shown enabled, so say which precondition this instance did not meet.
       console.warn('[claude-handover] Back to chat did nothing', JSON.stringify({ chatId, busy: handoverBusy, handover: handover?.state ?? null, canReturn: handover?.canReturn ?? null }));
