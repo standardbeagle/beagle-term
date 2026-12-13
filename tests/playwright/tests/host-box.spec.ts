@@ -9,6 +9,7 @@ import {
   executionOutput,
   checkSshFixture,
   checkWorkspaceServer,
+  waitForSession,
   tabs,
 } from '../fixtures';
 
@@ -119,15 +120,15 @@ test.describe('Host box connects to a password-only host (beagle-test-ssh-passwo
     ready = (await checkSshFixture()) && (await checkWorkspaceServer());
   });
 
-  test('an address that a Host block points at goes through it, asks for the password, and connects', async ({ browser }) => {
+  test('an address that a Host block points at goes through it, asks for the password, and connects', async ({ browser, localPage }) => {
     test.skip(!ready, 'SSH fixtures not running (tman fixtures)');
     test.setTimeout(240_000);
     await closeAllSessions();
     const context = await browser.newContext();
     const page = await context.newPage();
     try {
-      await page.goto('/');
-      await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 60_000 });
+      // A fresh page brought up as the worker's own is: closeAllSessions left no desktop to restore.
+      await waitForSession(page, '/?auto-session');
       await openPicker(page);
       // The fixture's Host block is HostName 127.0.0.1, Port 2223: typing the address and port
       // finds it, so its password-only settings apply.
@@ -157,6 +158,10 @@ test.describe('Host box connects to a password-only host (beagle-test-ssh-passwo
       await closePicker(page);
     } finally {
       await context.close();
+      // The desktop on the password host is restored, and reconnected, by every page that loads
+      // after it, asking for the password again: remove it, and bring the worker page back up.
+      await closeAllSessions();
+      await waitForSession(localPage, '/?auto-session');
     }
   });
 });
