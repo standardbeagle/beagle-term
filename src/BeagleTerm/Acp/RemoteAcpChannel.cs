@@ -50,6 +50,8 @@ internal sealed class RemoteAcpChannel : IAcpChannel, IDisposable
             ["acp.attached"] = "acp:attached",
             // The prompt queue changed (design §6.1): the whole queue, and the item just sent, if one was.
             ["acp.queue"] = "acp:queue",
+            // The running or settled turn's work fold, reduced by the daemon (design §4.6).
+            ["acp.turnFold"] = "acp:turnFold",
             // Another client named this bridge in a takeover and the host handed it the chat.
             ["acp.displaced"] = "acp:displaced",
         };

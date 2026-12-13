@@ -20,6 +20,8 @@
   import type { Snippet } from 'svelte';
   import AgentCarousel from './surfaces/AgentCarousel.svelte';
   import { composerSendAction } from '$lib/stores/chat-queue';
+  import TurnFold from './ai/TurnFold.svelte';
+  import { layoutTranscript } from '$lib/stores/chat-turn-fold';
 
   /** Provider display configuration. */
   export interface AiChatProviderConfig {
@@ -78,11 +80,6 @@
      */
     desktopId?: string;
     /**
-     * Renders a run of tool calls inline in the transcript, for messages with role `tools`.
-     * Providers that do not report tool calls simply never create such messages.
-     */
-    toolBatch?: Snippet<[string]>;
-    /**
      * The daemon process the agent runs as, when the chat has one (/claude): what that agent posts —
      * an interview round, a plan to approve — is drawn above the transcript, as above a terminal.
      */
@@ -139,7 +136,7 @@
     inputEnabledDuringProcessing = false, onQueueMessage, processingPlaceholder,
     desktopId,
     onClose, onBackground, onInsertCommand,
-    headerExtra, headerRightExtra, messagesExtra, belowMessages, overlays, toolBatch,
+    headerExtra, headerRightExtra, messagesExtra, belowMessages, overlays,
     slashCommands = [], reattachFailure = null, recoveredNotice = null
   }: Props = $props();
 
@@ -150,6 +147,9 @@
   let messagesRef: HTMLDivElement;
 
   let activeTool: { name: string; args: string } | null = $state(null);
+
+  /** The transcript laid out around the daemon's turn folds (chat-turn-fold.ts). */
+  const transcript = $derived(layoutTranscript(session.messages, session.turnFolds));
 
   const helpers: AiChatHelpers = {
     setActiveTool: (tool) => { activeTool = tool; },
@@ -726,14 +726,21 @@
   {#if surfaceOwner}<AgentCarousel owners={[surfaceOwner]} {desktopId} />{/if}
 
   <div class="messages" bind:this={messagesRef}>
-    {#each session.messages as message (message.id)}
-      {#if message.role === 'tools'}
-        <!-- A place-holder in the timeline, rendered by the provider. No header or bubble:
-             it is part of the flow between two passages of text, not a message of its own. -->
-        {#if toolBatch && message.toolBatchId}
-          <div class="message tool-batch">{@render toolBatch(message.toolBatchId)}</div>
-        {/if}
+    <!-- Laid out around each turn's work fold (design §4.6, D17: your message, the work, the answer).
+         The daemon reduced the turns; layoutTranscript only places what it sent. -->
+    {#each transcript as item (item.kind === 'fold' ? 'fold:' + item.key : item.message.id)}
+      {#if item.kind === 'fold'}
+        <div class="message turn-fold-slot">
+          <TurnFold
+            fold={item.fold}
+            folded={item.folded}
+            open={!!session.openFolds[item.key]}
+            onToggle={() => session.toggleFold(item.key)}
+            live={session.isProcessing}
+          />
+        </div>
       {:else}
+      {@const message = item.message}
       <div class="message {message.role}" class:streaming={message.isStreaming}>
         <div class="message-header">
           <span class="role">
@@ -1367,9 +1374,8 @@
     border-top-color: var(--intent-warning);
   }
 
-  /* A batch marker is part of the flow, not a message: no bubble, no avatar column, and the
-     provider's own rail supplies the visual link to the text above it. */
-  .message.tool-batch {
+  /* A turn's work fold is part of the flow, not a message: no bubble, no avatar column. */
+  .message.turn-fold-slot {
     background: none;
     padding: 0;
     margin: 0.15rem 0;

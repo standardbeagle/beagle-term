@@ -1,4 +1,5 @@
 using BeagleTerm.Agents;
+using BeagleTerm.Agents.Turns;
 using System.Collections.Concurrent;
 using BeagleTerm.Acp;
 using BeagleTerm.Terminal;
@@ -59,6 +60,13 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
     /// turn end. Fed the agent's facts from the events below; told the user's ops by <c>acp.queue</c>.
     /// </summary>
     private readonly ChatQueueService _queue;
+
+    /// <summary>
+    /// Each chat's running turn reduced to its work fold (design §4.6): <c>acp.turnFold</c>. A running
+    /// turn's folds are statements about this moment (unjournaled; an attach states the current one); the
+    /// final one is recorded, so a replay — and a recovered chat's transcript — renders its turns folded.
+    /// </summary>
+    private readonly AcpTurnTracker _turns;
     internal Func<Task>? CreateReservedForTest { get; set; }
 
     /// <summary>Test seam: runs after the agent is created but before the commit, so a test can
@@ -76,6 +84,15 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
         try { _journal.RecoverFromStore(); }
         catch (Exception ex) { RpcErrorScrub.LogFault("acp transcript recovery", ex); }
         _acp = new AcpService(msg => ServerLog.Log(msg));
+        // Before every handler below subscribes: the final fold then goes out ahead of acp.idle.
+        _turns = new AcpTurnTracker(_acp);
+        Action<string, ChatTurnFoldSnapshot> onTurnFold = (sid, fold) =>
+        {
+            var payload = new { sessionId = sid, fold = fold.ToWire() };
+            if (fold.Final) _surface.SendGated(sid, "acp.turnFold", payload);
+            else _surface.SendUnjournaled(sid, "acp.turnFold", payload);
+        };
+        _tracker.Track(() => _turns.Changed += onTurnFold, () => _turns.Changed -= onTurnFold);
         _queue = new ChatQueueService(new AcpChatQueueAgent(_acp),
             transcripts is null ? null : new ChatQueueStore(transcripts), PublishQueue, log: msg => ServerLog.Log(msg));
         // As with the transcripts: a queue file that cannot be read costs that queue, never the daemon.
@@ -88,8 +105,9 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
         // its whole history as deltas BEFORE session/load returns, so every one of them was
         // recorded in the journal (a later attach showed them) and lost to the live chat. After
         // MarkCreated the gate is open and these send straight through, in arrival order.
+        // segKey: the turn's text segment this prose belongs to, which the fold names when it folds it.
         Action<string, string> onDelta = (sid, content) =>
-            _surface.SendGated(sid, "acp.delta", new { sessionId = sid, content });
+            _surface.SendGated(sid, "acp.delta", new { sessionId = sid, content, segKey = _turns.SegmentKeyOf(sid) });
         Action<string, string> onReasoning = (sid, content) =>
             _surface.SendGated(sid, "acp.reasoning", new { sessionId = sid, content });
         // B11: the idle carries the turn state End produced; turnBegan announces a beginning. Both
@@ -570,6 +588,7 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
     private async Task CloseCoreAsync(string sessionId, CancellationToken ct)
     {
         await _acp.CloseSessionAsync(sessionId, ct);
+        _turns.Forget(sessionId);
         _journal.MarkExited(sessionId);
         // The user's own end of the chat: its queue goes with it. A file left behind is logged, never a failed close.
         try { await _queue.ForgetAsync(sessionId, ct); }
@@ -627,6 +646,7 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
             return;
 
         var answered = _acp.RespondPermission(sessionId, requestId, optionId, cancelled);
+        if (answered) _turns.NoteUserAnswered(sessionId);
         if (request.IsNotification) return;
 
         // A click that answered nothing must not look like one that did: the chat has already
@@ -744,6 +764,8 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
                 turnState = _acp.TurnState(sessionId)?.ToWire(),
                 // The prompt queue as it stands (§6.1). Later changes arrive as acp.queue.
                 queue = _queue.Snapshot(sessionId).ToWire(),
+                // The running turn's work fold (§4.6); ended turns' folds were in the replay.
+                turnFold = _turns.Current(sessionId)?.ToWire(),
             }, ct);
     }
 
@@ -767,6 +789,7 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
     {
         if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
         _tracker.Dispose();
+        _turns.Dispose();
         _queue.Dispose();
         await _acp.DisposeAsync();
     }

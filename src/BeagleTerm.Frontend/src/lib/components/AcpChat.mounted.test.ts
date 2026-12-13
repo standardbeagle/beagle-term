@@ -241,57 +241,85 @@ describe('AcpChat Stop', () => {
   });
 });
 
-describe('AcpChat tool calls left open when the turn ends', () => {
-  const callTime = (el: HTMLElement) => el.querySelector('.call .call-time')?.textContent?.trim() ?? '';
-
-  async function runningTool() {
-    const chat = await liveChat('acp-1');
-    deliver('acp:update', {
-      sessionId: 'acp-1', kind: 'tool_call',
-      update: { toolCallId: 't1', title: 'build', kind: 'execute', status: 'in_progress' }
-    });
-    await settle();
-    expect(chat.el.querySelector('.call-in_progress')).not.toBeNull();
-    return chat;
+/** The daemon's work fold (design §4.6): this chat renders what it is sent and reduces nothing itself. */
+describe('AcpChat turn work fold', () => {
+  function fold(state: string, rows: Record<string, unknown>[], extra: Record<string, unknown> = {}) {
+    return {
+      ordinal: 1, state, startedAt: 0, endedAt: state === 'running' ? null : 41_000,
+      elapsedMs: 41_000,
+      counts: { tools: rows.length, edits: 0, commands: rows.length, commandsFailed: rows.filter((r) => r.status === 'failed').length,
+        reads: 0, searches: 0, fetches: 0, other: 0, failed: rows.filter((r) => r.status === 'failed').length },
+      latest: rows.length ? { id: rows[rows.length - 1].id, kind: 'execute', title: rows[rows.length - 1].title, status: rows[rows.length - 1].status } : null,
+      rows, rowsOmitted: 0, segments: [], anchorSegment: 0, hasFold: true, awaitingUser: false,
+      ...extra
+    };
   }
+  const row = (id: string, title: string, status: string, folded: boolean) =>
+    ({ id, kind: 'execute', title, status, afterSeg: 1, folded, ms: 1000 });
 
-  it('the agent going idle stops the clock and says the call was interrupted', async () => {
-    vi.useFakeTimers();
-    try {
-      const { el } = await runningTool();
-      deliver('acp:idle', { sessionId: 'acp-1' });
-      await settle();
-      expect(el.querySelector('.call-in_progress')).toBeNull();
+  it('a running turn shows its latest call; the settled one folds into counts and opens on click', async () => {
+    const { el } = await liveChat('acp-1');
+    deliver('acp:delta', { sessionId: 'acp-1', content: 'Looking.', segKey: '1:0' });
+    deliver('acp:turnFold', { sessionId: 'acp-1', fold: fold('running', [row('t1', 'npm test', 'in_progress', false)], {
+      segments: [{ key: '1:0', index: 0, folded: true }] }) });
+    await settle();
+    expect(el.querySelector('[data-testid="turn-fold-latest"]')?.textContent).toContain('npm test');
 
-      // Finished calls fold into the done bar; open it to read the row.
-      (el.querySelector('.done-bar') as HTMLButtonElement).click();
-      await settle();
-      const frozen = callTime(el);
-      expect(frozen).toContain('interrupted after');
+    deliver('acp:delta', { sessionId: 'acp-1', content: 'All green.', segKey: '1:1' });
+    deliver('acp:turnFold', { sessionId: 'acp-1', fold: fold('completed', [row('t1', 'npm test', 'completed', true)], {
+      segments: [{ key: '1:0', index: 0, folded: true }, { key: '1:1', index: 1, folded: false }] }) });
+    deliver('acp:idle', { sessionId: 'acp-1' });
+    await settle();
 
-      vi.advanceTimersByTime(30_000);
-      await settle();
-      expect(callTime(el)).toBe(frozen);
-    } finally {
-      vi.useRealTimers();
-    }
+    const toggle = el.querySelector('[data-testid="turn-fold-toggle"]') as HTMLButtonElement;
+    expect(toggle.textContent).toContain('Ran 1 command');
+    expect(toggle.textContent).toContain('41s');
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    // The short narration is inside the fold; the answer is in front.
+    expect(el.textContent).not.toContain('Looking.');
+    expect(el.textContent).toContain('All green.');
+
+    toggle.click();
+    await settle();
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(el.querySelector('[data-testid="turn-fold-body"]')?.textContent).toContain('Looking.');
+    expect(el.querySelectorAll('[data-testid="turn-fold-row"]').length).toBe(1);
   });
 
-  it('a Stop the agent never confirms ends them the same way', async () => {
-    vi.useFakeTimers();
-    try {
-      const { el } = await runningTool();
-      deliver('acp:delta', { sessionId: 'acp-1', content: 'working' });
-      await settle();
-      (el.querySelector('[data-testid="chat-stop"]') as HTMLButtonElement).click();
-      await settle();
-      vi.advanceTimersByTime(5_001);
-      await settle();
-      expect(el.querySelector('.call-in_progress')).toBeNull();
-      expect(el.querySelector('.call-interrupted, .done-bar')).not.toBeNull();
-    } finally {
-      vi.useRealTimers();
-    }
+  it('a failed call is never folded: the line turns red and the row stays under it', async () => {
+    const { el } = await liveChat('acp-1');
+    deliver('acp:turnFold', { sessionId: 'acp-1', fold: fold('completed', [
+      row('t1', 'npm test', 'failed', false), row('t2', 'ls', 'completed', true)]) });
+    await settle();
+    const foldEl = el.querySelector('[data-testid="turn-fold"]')!;
+    expect(foldEl.classList.contains('failed')).toBe(true);
+    const rows = [...el.querySelectorAll('[data-testid="turn-fold-row"]')];
+    expect(rows.map((r) => r.textContent)).toEqual([expect.stringContaining('npm test')]);
+  });
+
+  it('a running fold replayed before acp:attached is history; the attach states the current one', async () => {
+    const session = openSession();
+    const el = mountChat(session, { attachSessionId: 'acp-r' });
+    await settle();
+    deliver('acp:created', { sessionId: 'acp-r', correlationId: sent('acp:attach')[0].correlationId });
+    deliver('acp:turnFold', { sessionId: 'acp-r', fold: fold('running', [row('old', 'stale call', 'in_progress', false)]) });
+    await settle();
+    expect(el.querySelector('[data-testid="turn-fold"]')).toBeNull();
+
+    deliver('acp:attached', { sessionId: 'acp-r', busy: true,
+      turnFold: fold('running', [row('now', 'current call', 'in_progress', false)]) });
+    await settle();
+    expect(el.querySelector('[data-testid="turn-fold-latest"]')?.textContent).toContain('current call');
+  });
+
+  it('a stopped turn says so, with what it had done', async () => {
+    const { el } = await liveChat('acp-1');
+    deliver('acp:turnFold', { sessionId: 'acp-1', fold: fold('stopped', [row('t1', 'build', 'interrupted', true)], {
+      elapsedMs: 130_000 }) });
+    await settle();
+    const text = el.querySelector('[data-testid="turn-fold-toggle"]')?.textContent ?? '';
+    expect(text).toContain('You stopped after 2m 10s');
+    expect(text).toContain('Ran 1 command');
   });
 });
 
@@ -489,10 +517,13 @@ describe('AcpChat remounted while its agent streams', () => {
 
     await destroy();
     deliver('acp:delta', { sessionId: 'acp-1', content: 'world' });
-    deliver('acp:update', {
-      sessionId: 'acp-1', kind: 'tool_call',
-      update: { toolCallId: 'call-1', title: 'Read notes.md', kind: 'read', status: 'in_progress' }
-    });
+    deliver('acp:turnFold', { sessionId: 'acp-1', fold: {
+      ordinal: 1, state: 'running', startedAt: 0, endedAt: null, elapsedMs: 0,
+      counts: { tools: 1, edits: 0, commands: 0, commandsFailed: 0, reads: 1, searches: 0, fetches: 0, other: 0, failed: 0 },
+      latest: { id: 'call-1', kind: 'read', title: 'Read notes.md', status: 'in_progress' },
+      rows: [{ id: 'call-1', kind: 'read', title: 'Read notes.md', status: 'in_progress', afterSeg: 0, folded: false, ms: 0 }],
+      rowsOmitted: 0, segments: [], anchorSegment: 0, hasFold: true, awaitingUser: false
+    } });
     deliver('acp:permissionRequest', permissionRequest());
     // Another agent's events are not this chat's.
     deliver('acp:delta', { sessionId: 'acp-other', content: 'NOT MINE' });
@@ -507,7 +538,7 @@ describe('AcpChat remounted while its agent streams', () => {
     expect(el.querySelector('.acp-permission-title')?.textContent).toBe('Run rm');
     expect(session.blockedOnUser).toBe(true);
     expect(el.querySelector('.state-ring')?.getAttribute('data-state')).toBe('needs-input');
-    // The tool call made in the gap is in the transcript where it happened.
+    // The daemon's fold for the tool call made in the gap is in the transcript where it happened.
     expect(session.messages.filter((m) => m.role === 'tools')).toHaveLength(1);
     expect(el.textContent).toContain('Read notes.md');
 
