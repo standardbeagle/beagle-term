@@ -7,7 +7,7 @@ namespace BeagleTerm.Tests.Sessions;
 /// <summary>
 /// Fault isolation on the client-disconnect path.
 ///
-/// Disconnect cleanup runs ten steps in sequence (session detach, PowerShell, AI, Copilot, ACP,
+/// Disconnect cleanup runs ten steps in sequence (session detach, PowerShell, AI, ACP,
 /// process, net, filetree, db, then deregister + dispose). They ran unguarded inside a
 /// <c>finally</c>, so a throw in ANY step skipped every later one: the client was never removed
 /// from the registry, the idle-shutdown clock was never restarted, and the socket was never

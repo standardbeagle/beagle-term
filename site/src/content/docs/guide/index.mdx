@@ -1,0 +1,77 @@
+---
+title: User guide
+description: BeagleTerm user guide. Install it on Windows or Linux, keep sessions running after you close the window, connect WSL and SSH hosts, and run coding agents.
+head:
+  - tag: title
+    content: BeagleTerm user guide - install, sessions, agents and hosts
+---
+
+import { Card, CardGrid } from '@astrojs/starlight/components';
+
+BeagleTerm is a desktop terminal whose shells, builds, and coding-agent chats live on a session server instead of inside the window. Close the window or detach a tab and your work keeps running locally, in WSL, or on an SSH host. Start with [Install](install/) and [Quick start](first-session/), or pick a section of the user guide below.
+
+## What BeagleTerm does
+
+- **Persistence.** A session server owns every terminal, agent chat, desktop layout, and command history. Closing a tab detaches it, and closing the window leaves every process running for as long as the session server and its host stay up. See [Persistence](features/persistence/).
+- **Remoting.** `/wsl` and `/workspace user@host` open sessions served by a session server on the WSL distro or SSH host, which must be Linux x64. BeagleTerm uploads the server on first connect and redeploys it when the app changes. See [Remoting](features/remoting/).
+- **Coding agents you bring.** BeagleTerm has no AI model of its own. It runs Claude Code and ACP agents (GitHub Copilot CLI, Antigravity, opencode, Codex, Cursor) as server-owned chats, watches agent CLIs started in plain terminals, and collects questions and approvals in the Inbox. See [Your first agent](first-agent/) and [Coding agents](features/coding-agents/).
+
+## Browse the user guide
+
+<CardGrid>
+  <Card title="Start here" icon="rocket">
+    Install BeagleTerm, watch a session survive a closed window, and start your first agent.
+
+    - [Install](install/)
+    - [Quick start](first-session/)
+    - [Your first agent](first-agent/)
+  </Card>
+  <Card title="Sessions and hosts" icon="laptop">
+    Keep shells and builds alive across disconnects, connect WSL and SSH hosts, forward ports, and upload files.
+
+    - [Persistence](features/persistence/)
+    - [Remoting](features/remoting/)
+    - [Port forwarding](features/port-forwarding/)
+    - [File transfer](features/file-transfer/)
+    - [Background tasks and the dock](features/background-and-dock/)
+  </Card>
+  <Card title="Agents" icon="star">
+    Run agent chats owned by the session server, see what agents can put in the window, and connect the agent plugin and MCP server.
+
+    - [Coding agents](features/coding-agents/)
+    - [The Inbox](inbox/)
+    - [Agents in BeagleTerm](features/agents-in-beagleterm/)
+    - [Agent plugin and MCP](agents/plugin/)
+    - [Phone access](features/phone-access/)
+  </Card>
+  <Card title="Output and shell" icon="terminal">
+    Use bash syntax and PowerShell on one prompt, and work with sortable, filterable object grids and git panels.
+
+    - [Live output](features/live-output/)
+    - [Cross-platform bash](features/bash/)
+  </Card>
+  <Card title="Reference" icon="open-book">
+    Look up commands, MCP tools and settings, and check what BeagleTerm does not do yet.
+
+    - [beaglectl](reference/beaglectl/)
+    - [MCP tools](reference/mcp-tools/)
+    - [Environment variables](reference/environment/)
+    - [Auto-update](reference/auto-update/)
+    - [Limitations](reference/limitations/)
+    - [Problem report](reference/problem-report/)
+    - [FAQ](faq/)
+    - [Troubleshooting](troubleshooting/)
+  </Card>
+  <Card title="Compare and developer docs" icon="document">
+    Compare BeagleTerm with other terminals, multiplexers, shells, and agent CLIs, or read the architecture and protocol docs.
+
+    - [How BeagleTerm compares](../compare/)
+    - [Developer docs](../docs/)
+  </Card>
+</CardGrid>
+
+## Where it stands
+
+- **Client platforms:** Windows 11 x64 ships with a self-updating installer and a portable zip. Linux x64 ships as a release archive that needs the .NET 10 runtime and does not self-update yet. macOS (Apple silicon or Intel) is an unsigned preview, not yet tested on a Mac, with no archive in the current beta. See [Install](install/).
+- **Remote hosts:** Linux x64 only.
+- **Limits:** BeagleTerm is in beta. Read [Limitations](reference/limitations/) before you depend on it for production work.

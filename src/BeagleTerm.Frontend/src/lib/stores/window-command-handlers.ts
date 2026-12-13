@@ -443,20 +443,24 @@ export function createWindowCommandDomains(deps: WindowCommandDeps): Record<stri
     }
   };
 
-  const CHAT_COMMANDS: Record<string, PtyRequestEvent['type']> = { acp: 'acp', copilot: 'pilot', claude: 'claude' };
+  // What `chat open` can start. A legacy `copilot` chat (a read-only Copilot SDK transcript) can
+  // still be listed and closed, but nothing opens one: Copilot CLI is an ACP agent (`agent: copilot`).
+  const CHAT_COMMANDS: Record<string, PtyRequestEvent['type']> = { acp: 'acp', claude: 'claude' };
 
   const chat: WindowDomain = {
     open(args, ctx) {
       const kind = required(args, 'kind');
       const type = Object.prototype.hasOwnProperty.call(CHAT_COMMANDS, kind) ? CHAT_COMMANDS[kind] : undefined;
-      if (!type) throw new WindowCommandError('invalid', 'kind must be acp, copilot or claude');
+      if (!type) throw new WindowCommandError('invalid', 'kind must be acp or claude');
       const desktop = targetDesktop(deps, args, ctx);
       const owner = sessionOnHost(deps, desktop, args, ctx);
       const sessionManagerId = requireConnected(owner);
       const overlay = deps.ensureOverlay(desktop.id);
       const before = new Set(overlay.allChats().map((s) => s.id));
-      // Exactly what typing `/claude` (or `/pilot`, `/acp <agent>`) in that terminal does.
-      deps.overlays.handlePtyRequest(overlay, { type, args: [], command: str(args.command), sessionManagerId }, { focus: false });
+      // Exactly what typing `/claude` (or `/acp <agent>`) in that terminal does. `agent` names the
+      // ACP agent (copilot, agy, opencode, codex, cursor, or any ACP CLI command line); `command` is its older name.
+      const command = type === 'acp' ? (str(args.agent) ?? str(args.command)) : str(args.command);
+      deps.overlays.handlePtyRequest(overlay, { type, args: [], command, sessionManagerId }, { focus: false });
       const slot = overlay.allChats().find((s) => !before.has(s.id));
       if (!slot) throw new WindowCommandError('failed', 'the chat did not open');
       return { id: slot.id, kind, desktop: desktop.id };

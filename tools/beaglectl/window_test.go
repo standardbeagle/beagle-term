@@ -127,6 +127,25 @@ func TestWindowArgs_PanelRepoIsAbsolutisedAndRemoteRefusesRelative(t *testing.T)
 	if _, err := windowArgs(findWindowVerb("chat", "open"), map[string]any{"kind": "gpt"}, cwd); err == nil {
 		t.Fatal("an unknown chat kind must be refused")
 	}
+	chat := findWindowVerb("chat", "open")
+	// The Copilot SDK chat is gone: Copilot CLI is an ACP agent now.
+	if _, err := windowArgs(chat, map[string]any{"kind": "copilot"}, cwd); err == nil {
+		t.Fatal("chat kind copilot must be refused (use acp with agent copilot)")
+	}
+	got, err := windowArgs(chat, map[string]any{"kind": "acp", "agent": "copilot"}, cwd)
+	if err != nil || got["agent"] != "copilot" {
+		t.Fatalf("acp passes agent through: %v %v", got, err)
+	}
+	if _, err := windowArgs(chat, map[string]any{"kind": "claude", "agent": "agy"}, cwd); err == nil {
+		t.Fatal("agent applies to an acp chat only")
+	}
+	raw, _, err := parseWindowCLI(chat, []string{"acp", "--agent", "agy"}, cwd, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if args, _ := windowArgs(chat, raw, cwd); args["agent"] != "agy" || args["kind"] != "acp" {
+		t.Fatalf("CLI --agent: %v", args)
+	}
 }
 
 func TestParseWindowCLI_TargetIsAPathOrAnId(t *testing.T) {

@@ -19,7 +19,7 @@ beforeEach(() => {
 });
 
 describe('agent attachment host', () => {
-  it.each(['acp', 'copilot', 'claude'] as const)('records the slot\'s own %s owner, not the session manager\'s process', kind => {
+  it.each(['acp', 'claude'] as const)('records the slot\'s own %s owner, not the session manager\'s process', kind => {
     // The slot's owner ('owner') differs from the process holding the session manager ('other'
     // holds 'local'; 'remote' is held by 'owner' — deliberately not the process we name here).
     recordAgentAttachment('desktop', 'agent', kind, 'command', 'owner', 'remote');
@@ -60,7 +60,7 @@ describe('agent attachment host', () => {
 
   it('degrades gracefully when called with no sessionManagerId at all', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    expect(() => recordAgentAttachment('desktop', 'agent', 'copilot', 'gpt', undefined, undefined)).not.toThrow();
+    expect(() => recordAgentAttachment('desktop', 'agent', 'acp', 'opencode', undefined, undefined)).not.toThrow();
     expect(send).toHaveBeenCalled();
     warn.mockRestore();
   });
@@ -79,7 +79,7 @@ describe('agent launch payload', () => {
 
   it("falls back to the manager's cwd when the chat does not know its own", () => {
     getSessionManager.mockReturnValue(manager);
-    recordAgentAttachment('desktop', 'a2', 'copilot', 'gpt', 'owner', 'remote');
+    recordAgentAttachment('desktop', 'a2', 'acp', 'opencode', 'owner', 'remote');
     expect(send.mock.lastCall?.[1].payload).toEqual({ launchCwd: '/home/u/now', hostKey: 'wsl:Ubuntu' });
   });
 

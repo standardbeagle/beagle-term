@@ -87,7 +87,7 @@ internal static class DispatchOrdering
     /// nothing, delete the key's transcript, answer found:false — and the connect then built a
     /// runspace for a desktop whose layout was gone; and every desktop's cold connect (the GUI
     /// bridge is ONE client) waited for every other desktop's. A new tab's connect is kept clear
-    /// of a stuck agent by being a different resource from acp.*/copilot.*/ai.*.
+    /// of a stuck agent by being a different resource from acp.*/ai.*.
     /// </summary>
     private static readonly Policy Connect = (r, _) => KeyChain(SessionManagerRegistry.IndexKeyFor(
         r.GetStringParam("sessionKey"), r.GetStringParam("connectionUri")));
@@ -349,13 +349,8 @@ internal static class DispatchOrdering
             "acp.create", "acp.input", "acp.close", "acp.abort", "acp.permissionResponse",
             "acp.setConfigOption", "acp.queue", "acp.list", "acp.attach", "acp.detach");
         Add(Conversation("ai"), "ai.create", "ai.input", "ai.close", "ai.list", "ai.attach", "ai.detach");
-        Add(Conversation("copilot"),
-            "copilot.create", "copilot.send", "copilot.abort", "copilot.kill", "copilot.listModels",
-            "copilot.authStatus", "copilot.list", "copilot.attach", "copilot.detach");
-        // The answer a blocked turn is waiting for: never queued behind that conversation's chain
-        // (a create still awaiting its initial prompt would hold it). It touches only the session's
-        // AgentPermissionPrompts, which is concurrency-safe, and decides exactly the request it names.
-        Add(Unordered, "copilot.permissionResponse");
+        // The legacy Copilot SDK transcript reader: one read-only file load, no stream of its own.
+        Add(Unordered, "copilot.transcript");
 
         // Files.
         Add(FileWrite, "file.write");

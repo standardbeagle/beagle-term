@@ -11,7 +11,7 @@ namespace BeagleTerm.Tests.PowerShell;
 /// A <see cref="BridgeSessionContext"/> learns of a bridge two ways — the manager's reconnect
 /// event and its own <c>GetBridgeAsync</c> — and after a daemon reconnect both arrive with the
 /// SAME instance. Each used to attach every notification handler unconditionally, so every
-/// copilot/ACP notification was delivered twice (doubled chat tokens). Adoption is one idempotent
+/// ACP notification was delivered twice (doubled chat tokens). Adoption is one idempotent
 /// step now; these pin it from each direction.
 /// </summary>
 public class BridgeSessionContextBridgeAdoptionTests
@@ -100,7 +100,7 @@ public class BridgeSessionContextBridgeAdoptionTests
         var delivered = 0;
         context.SubscribeNotifications((_, e) =>
         {
-            if (e.Method == "copilot.delta") Interlocked.Increment(ref delivered);
+            if (e.Method == "acp.delta") Interlocked.Increment(ref delivered);
         });
         return (context, () => Volatile.Read(ref delivered));
     }
@@ -117,7 +117,7 @@ public class BridgeSessionContextBridgeAdoptionTests
         var bridge = await context.GetSessionBridgeAsync().WaitAsync(Bound);
         Assert.Same(manager.Current, bridge);
 
-        manager.Current.Notify("copilot.delta");
+        manager.Current.Notify("acp.delta");
 
         Assert.Equal(1, delivered());
     }
@@ -134,7 +134,7 @@ public class BridgeSessionContextBridgeAdoptionTests
         manager.AnnounceReconnect(manager.Current);
         manager.AnnounceReconnect(manager.Current);
 
-        manager.Current.Notify("copilot.delta");
+        manager.Current.Notify("acp.delta");
 
         Assert.Equal(1, delivered());
     }
@@ -153,10 +153,10 @@ public class BridgeSessionContextBridgeAdoptionTests
         manager.Current = second;
         manager.AnnounceReconnect(second);
 
-        first.Notify("copilot.delta");
+        first.Notify("acp.delta");
         Assert.Equal(0, delivered());
 
-        second.Notify("copilot.delta");
+        second.Notify("acp.delta");
         Assert.Equal(1, delivered());
     }
 
@@ -189,7 +189,7 @@ public class BridgeSessionContextBridgeAdoptionTests
         Assert.Same(second, await context.GetSessionBridgeAsync().WaitAsync(Bound));
         Assert.Equal(callsBefore, manager.GetOrCreateCalls);
 
-        second.Notify("copilot.delta");
+        second.Notify("acp.delta");
         Assert.Equal(1, delivered());
     }
 
@@ -210,10 +210,10 @@ public class BridgeSessionContextBridgeAdoptionTests
         manager.Current = second;
         Assert.Same(second, await context.GetSessionBridgeAsync().WaitAsync(Bound));
 
-        first.Notify("copilot.delta");
+        first.Notify("acp.delta");
         Assert.Equal(0, delivered());
 
-        second.Notify("copilot.delta");
+        second.Notify("acp.delta");
         Assert.Equal(1, delivered());
     }
 
@@ -229,16 +229,16 @@ public class BridgeSessionContextBridgeAdoptionTests
         var delivered = 0;
         EventHandler<WorkspaceNotificationEventArgs> handler = (_, e) =>
         {
-            if (e.Method == "copilot.delta") Interlocked.Increment(ref delivered);
+            if (e.Method == "acp.delta") Interlocked.Increment(ref delivered);
         };
         context.SubscribeNotifications(handler);
         manager.AnnounceReconnect(manager.Current);
 
-        manager.Current.Notify("copilot.delta");
+        manager.Current.Notify("acp.delta");
         Assert.Equal(1, Volatile.Read(ref delivered));
 
         context.UnsubscribeNotifications(handler);
-        manager.Current.Notify("copilot.delta");
+        manager.Current.Notify("acp.delta");
         Assert.Equal(1, Volatile.Read(ref delivered));
     }
 
@@ -257,7 +257,7 @@ public class BridgeSessionContextBridgeAdoptionTests
         Assert.Same(manager.Current, context.BoundBridge);
 
         manager.AnnounceReconnect(manager.Current);
-        manager.Current.Notify("copilot.delta");
+        manager.Current.Notify("acp.delta");
         Assert.Equal(1, delivered());
     }
 
@@ -286,9 +286,9 @@ public class BridgeSessionContextBridgeAdoptionTests
         Assert.Same(newer, handedOut); // the caller is not handed the corpse either
         Assert.Same(newer, context.BoundBridge);
 
-        older.Notify("copilot.delta");
+        older.Notify("acp.delta");
         Assert.Equal(0, delivered());
-        newer.Notify("copilot.delta");
+        newer.Notify("acp.delta");
         Assert.Equal(1, delivered());
     }
 
@@ -308,9 +308,9 @@ public class BridgeSessionContextBridgeAdoptionTests
         Assert.Same(newer, await context.GetSessionBridgeAsync().WaitAsync(Bound));
 
         manager.AnnounceReconnect(newer); // the late announcement is a no-op, not a second wiring
-        newer.Notify("copilot.delta");
+        newer.Notify("acp.delta");
         Assert.Equal(1, delivered());
-        older.Notify("copilot.delta");
+        older.Notify("acp.delta");
         Assert.Equal(1, delivered());
     }
 
@@ -336,9 +336,9 @@ public class BridgeSessionContextBridgeAdoptionTests
         Assert.Same(replacement, await context.GetSessionBridgeAsync().WaitAsync(Bound));
         Assert.Equal(2, manager.GetOrCreateCalls);
 
-        dead.Notify("copilot.delta");
+        dead.Notify("acp.delta");
         Assert.Equal(0, delivered());
-        replacement.Notify("copilot.delta");
+        replacement.Notify("acp.delta");
         Assert.Equal(1, delivered());
     }
 
@@ -361,9 +361,9 @@ public class BridgeSessionContextBridgeAdoptionTests
         manager.AnnounceReconnect(older);
 
         Assert.Same(newer, context.BoundBridge);
-        older.Notify("copilot.delta");
+        older.Notify("acp.delta");
         Assert.Equal(0, delivered());
-        newer.Notify("copilot.delta");
+        newer.Notify("acp.delta");
         Assert.Equal(1, delivered());
     }
 }

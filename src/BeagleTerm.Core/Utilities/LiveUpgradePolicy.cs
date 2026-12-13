@@ -15,7 +15,7 @@ namespace BeagleTerm.Utilities;
 /// </para>
 /// <para>
 /// What counts as impact: anything the upgrade would cut off or restart — a terminal that cannot move (a pipes process
-/// such as <c>/claude</c>, a command's own terminal), a running PowerShell command, an agent chat (ACP, Copilot), and
+/// such as <c>/claude</c>, a command's own terminal), a running PowerShell command, an agent chat (ACP), and
 /// any of those working or waiting for the user. A PowerShell tab whose runspace is rebuilt is NOT impact: the tab and
 /// its history stay, nothing is running in it, and counting it would make every upgrade a question for anyone with a
 /// PowerShell tab open — the noise this rule exists to remove.

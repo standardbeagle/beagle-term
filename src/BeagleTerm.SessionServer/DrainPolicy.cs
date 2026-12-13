@@ -16,8 +16,8 @@ namespace BeagleTerm.SessionServer;
 /// <para>
 /// <b>What is not new work.</b> Everything that keeps existing work going or only reads: attach, input, resize, list,
 /// health, transcripts, desktop and layout writes, file and git reads, messages, operations, events. And work INSIDE an
-/// existing terminal or session: <c>sm.exec</c> (a shell running its next command), <c>acp.input</c> /
-/// <c>copilot.send</c> (an agent's next turn) — running terminals continue normally while the server drains.
+/// existing terminal or session: <c>sm.exec</c> (a shell running its next command), <c>acp.input</c>
+/// (an agent's next turn) — running terminals continue normally while the server drains.
 /// </para>
 /// <para>
 /// <b>Declared where it is registered.</b> Every method says what it is at its own registration

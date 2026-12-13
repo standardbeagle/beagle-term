@@ -65,7 +65,7 @@ export async function longTasks(page: Page): Promise<LongTasks> {
 /** The `sm:`/`process:`/`desktop:` frames as `type=count/KB`, the shape every perf report prints. */
 export function wireSummary(wire: Wire): string {
   return Object.entries(wire.frames)
-    .filter(([t]) => /^(sm|process|desktop|acp|copilot):/.test(t))
+    .filter(([t]) => /^(sm|process|desktop|acp):/.test(t))
     .map(([t, s]) => `${t}=${s.n}/${Math.round(s.bytes / 1024)}KB`)
     .join(" ");
 }

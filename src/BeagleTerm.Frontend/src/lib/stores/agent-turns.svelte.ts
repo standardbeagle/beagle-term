@@ -1,13 +1,13 @@
 /**
  * Agent turn state, as the session daemon reports it (B11). One reader on the page, one rule.
  *
- * The daemon owns each agent's turn counters (`AgentTurnState`): ACP and Copilot count a turn per
+ * The daemon owns each agent's turn counters (`AgentTurnState`): ACP counts a turn per
  * prompt, a `/claude` pipes process per `turnStart` write, ended by the CLI's own result line.
  * Every message that carries the state carries ALL of it, with a `stateVersion` that rises on
  * every change, so the page never merges: a message is applied when its version is newer than
  * what is held, and is otherwise older, whatever its kind and whenever it arrived.
  *
- * Kept per agent attachment id (ACP / Copilot session id, `/claude` process id). In memory only:
+ * Kept per agent attachment id (ACP session id, `/claude` process id). In memory only:
  * a reload re-learns everything from the daemon's attach and list replies.
  *
  * Not here yet: the thread's working mark and the reconcile that files a return (SPEC §3.7 steps
@@ -90,7 +90,7 @@ function parseState(o: Record<string, unknown>): TurnStateWire | null {
 }
 
 /**
- * Reads the turn state a message carries. ACP / Copilot messages and every snapshot nest it as
+ * Reads the turn state a message carries. ACP messages and every snapshot nest it as
  * `turnState`; `process:turn` carries it flattened beside `processId`. Returns `null` when the
  * message says explicitly there is none (`turnState: null`: a recovered or untracked session),
  * and `undefined` when the message does not speak to it at all (an older daemon).

@@ -610,47 +610,6 @@ export function createExecutionActions(ctx: DesktopContext) {
     addSystemMessage(command, message, 'error', target);
   }
 
-  function createAiExecution(command: string): string | null {
-    const foregroundProcessId = ctx.getForegroundProcessId();
-    if (!foregroundProcessId) return null;
-    const now = new Date();
-    const executionId = `ai-${now.getTime()}`;
-    const desktop = ctx.getActiveDesktop();
-    const proc = desktop?.processes.find((p) => p.id === foregroundProcessId);
-    const execution: Execution = {
-      id: executionId,
-      command,
-      sessionId: proc?.sessionId ?? '',
-      startTime: now,
-      outputs: [{ type: 'ai-response' as const, content: '', done: false }]
-    };
-    ctx.updateProcessState(foregroundProcessId, (state) => {
-      appendExecution(state, execution, holdsLiveInlinePty);
-    });
-    return executionId;
-  }
-
-  function updateAiExecution(executionId: string, content: string, done: boolean) {
-    for (const [processId] of ctx.processStateEntries()) {
-      const state = ctx.getProcessState(processId);
-      if (!state) continue;
-      const exec = state.executions.find(e => e.id === executionId);
-      if (exec) {
-        ctx.updateProcessState(processId, (s) => {
-          const e = s.executions.find(e => e.id === executionId);
-          if (!e) return;
-          const aiOutput = e.outputs.find(o => o.type === 'ai-response');
-          if (aiOutput && aiOutput.type === 'ai-response') {
-            aiOutput.content = content;
-            aiOutput.done = done;
-          }
-          if (done) endExecution(e, { reason: 'complete' });
-        });
-        return;
-      }
-    }
-  }
-
   function updateExecutionRenderState(
     executionId: string,
     update: Partial<ExecutionRenderState>,
@@ -1590,8 +1549,6 @@ export function createExecutionActions(ctx: DesktopContext) {
     markBackgrounded,
     addSystemInfo,
     addSystemError,
-    createAiExecution,
-    updateAiExecution,
     updateExecutionRenderState,
     getExecutionRenderState,
     createPtyExecution,
