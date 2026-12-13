@@ -620,6 +620,20 @@ internal sealed record InputPolicy(
             LogName = "input.remote", HolderMustBeNamed = true, AgentOnly = !fullTerminal, RefuseSecretPrompt = true,
         };
 
+    /// <summary>
+    /// A paired device's compose box typed NOW (<c>msg.send</c> typed, not when ready): into the terminal whatever it is
+    /// doing with <paramref name="interrupt"/> — a terminal is never queued by BeagleTerm; a TUI that is busy (Claude
+    /// Code mid-turn) queues typed input itself — its Enter confirmed, under the device rules of
+    /// <see cref="RemoteUserKeys"/>: the holder named, an agent (unless <paramref name="fullTerminal"/>), never a secret
+    /// prompt, and never beside an unsent line at the computer (<c>draft-present</c> at once, as the device's keys).
+    /// </summary>
+    public static InputPolicy DeviceMessage(bool interrupt, bool fullTerminal) =>
+        TypedMessage(interrupt) with
+        {
+            Draft = DraftRule.RefuseIfPresent, LogName = "input.remote", HolderMustBeNamed = true, AgentOnly = !fullTerminal,
+            RefuseSecretPrompt = true,
+        };
+
     /// <summary>A typed <c>msg.send</c>: at its prompt (any state with <paramref name="interrupt"/>), its Enter sent on its own and confirmed.</summary>
     public static InputPolicy TypedMessage(bool interrupt) =>
         new(true, interrupt ? ActivityGate.Any : ActivityGate.IdleOrNeedsInput, false, true, DraftRule.WaitThenType,
