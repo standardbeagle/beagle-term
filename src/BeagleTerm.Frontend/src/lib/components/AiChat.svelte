@@ -18,7 +18,7 @@
   import { focusIsIdle, focusIsLost, focusMovedSince } from '$lib/utils/center-focus';
   import { startPendingAttempt } from '$lib/stores/agent-attempt';
   import type { Snippet } from 'svelte';
-  import SurfaceStrip from './surfaces/SurfaceStrip.svelte';
+  import AgentCarousel from './surfaces/AgentCarousel.svelte';
 
   /** Provider display configuration. */
   export interface AiChatProviderConfig {
@@ -698,7 +698,9 @@
     </div>
   {/if}
 
-  {#if surfaceOwner}<SurfaceStrip processId={surfaceOwner} />{/if}
+  <!-- The agent detail view's carousel: what this chat's agent posted for the user, one card at a time above
+       the transcript, which keeps the rest of the height. -->
+  {#if surfaceOwner}<AgentCarousel owners={[surfaceOwner]} {desktopId} />{/if}
 
   <div class="messages" bind:this={messagesRef}>
     {#each session.messages as message (message.id)}

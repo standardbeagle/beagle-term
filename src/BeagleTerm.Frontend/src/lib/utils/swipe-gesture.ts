@@ -1,8 +1,8 @@
 /**
  * One swipe gesture for panels that page: left for the next one, right for the previous, up for the
  * panel's own "away" (a notice: dismiss; a question: skip — never an answer). The phone's Needs you
- * list uses it (`mobile/components/InboxSection.svelte`); the agent detail carousel is meant to share it
- * rather than keep its own copy.
+ * list uses it (`mobile/components/InboxSection.svelte`), and so does the agent detail carousel
+ * (`AgentCarousel.svelte`: left / right between cards, up dismisses a notice).
  *
  * Pointer Events, touch and pen only (a mouse drag is text selection). Intent is read once the finger
  * has moved past a slop: mostly sideways is ours, mostly vertical is the page's scroll — the node

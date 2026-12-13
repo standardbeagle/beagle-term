@@ -937,22 +937,53 @@ function Wait-ForMemory {
     return $free
 }
 
+$script:fixtureState = 'not set up'
+$script:dockerProbeSeconds = 30
+
+# Whether `docker info` answers in the default WSL distro, bounded: a stuck WSL service
+# (Wsl/Service/WSAETIMEDOUT) made the bare probe hang past 40s.
+function Test-WslDocker {
+    $out = [System.IO.Path]::GetTempFileName()
+    try {
+        $p = Start-Process -FilePath wsl.exe -ArgumentList 'docker', 'info' -NoNewWindow -PassThru `
+            -RedirectStandardOutput $out -RedirectStandardError "$out.err"
+        if (-not $p.WaitForExit($script:dockerProbeSeconds * 1000)) {
+            try { $p.Kill($true) } catch { }
+            return $false
+        }
+        return $p.ExitCode -eq 0
+    } finally {
+        Remove-Item -LiteralPath $out, "$out.err" -ErrorAction SilentlyContinue
+    }
+}
+
 function Initialize-Fixtures {
     # ONCE per run, here, instead of once per playwright process in global-setup. Setup
     # rebuilds and restarts the SSH containers and redeploys the workspace server into each,
     # so doing it per batch cost minutes and memory ten times over — and its failure was
     # non-blocking there, surfacing as skips and 0-2ms failures somewhere down the run.
+    #
+    # What it decided is recorded as run.fixtures and repeated in the run's last line. A run without
+    # them still ends "finished" with the SSH and Docker-PTY specs skipped, and for three days of
+    # 2026-12 every run on both Windows E2E boxes did exactly that: WSL's Docker had stopped
+    # answering, the one yellow line saying so scrolled away, and the journal said nothing.
+    # BEAGLE_E2E_REQUIRE_FIXTURES=1 makes a missing Docker stop the run instead (exit 2).
     if ($env:BEAGLE_SKIP_FIXTURE_SETUP -eq 'true') {
         Write-Host '[e2e] fixture setup skipped (BEAGLE_SKIP_FIXTURE_SETUP=true)' -ForegroundColor Yellow
+        $script:fixtureState = 'skipped: BEAGLE_SKIP_FIXTURE_SETUP=true'
         return $false
     }
     $env:BEAGLE_SKIP_FIXTURE_SETUP = 'true'   # for every playwright process this run starts
 
-    & wsl.exe docker info *> $null
-    if ($LASTEXITCODE -ne 0) {
+    if (-not (Test-WslDocker)) {
+        $script:fixtureState = "unavailable: Docker did not answer in the default WSL distro within $($script:dockerProbeSeconds)s"
+        if ($env:BEAGLE_E2E_REQUIRE_FIXTURES -eq '1') {
+            Stop-Run "$($script:fixtureState) (BEAGLE_E2E_REQUIRE_FIXTURES=1). Restart WSL's Docker on this box (wsl.exe docker info must answer)"
+        }
         Write-Host '[e2e] Docker is not available in the default WSL distro: the SSH and Docker-PTY specs will skip' -ForegroundColor Yellow
         return $false
     }
+    $script:fixtureState = 'up'
 
     $script:fixturesManaged = $true
     Start-DockerDistroKeepAlive
@@ -1063,6 +1094,8 @@ try {
 # A resume is a new process with a new root: what the run it resumes left is swept as its own.
 Enter-RunTemp "e2e-$($run.runId)"
 [void](Initialize-Fixtures)
+$run | Add-Member -NotePropertyName fixtures -NotePropertyValue $script:fixtureState -Force
+Write-Run $runDir $run
 
 Set-Location $playwrightDir
 $firstBatch = $true
@@ -1191,6 +1224,9 @@ Write-Run $runDir $run
 
 $sum = { param($field) ($done.Values | ForEach-Object { [int]$_.$field } | Measure-Object -Sum).Sum }
 Write-Host "[e2e] run $($run.runId) finished: passed $(& $sum 'passed') failed $(& $sum 'failed') skipped $(& $sum 'skipped') across $totalBatches batches" -ForegroundColor $(if ($failedBatches) { 'Red' } else { 'Green' })
+if ($script:fixtureState -ne 'up') {
+    Write-Host "[e2e] FIXTURES $($script:fixtureState): the SSH and Docker-PTY specs did not run, so this verdict does not cover them" -ForegroundColor Yellow
+}
 if ($failedBatches) {
     foreach ($b in ($failedBatches | Sort-Object batch)) {
         foreach ($f in @($b.failures)) { Write-Host "  x batch $($b.batch): $($f.file) > $($f.title)" -ForegroundColor Red }

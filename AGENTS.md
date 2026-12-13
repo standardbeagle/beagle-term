@@ -121,6 +121,10 @@ verdict was reached; a failing batch that ends with a server down is recorded as
 again, never counted. `tman e2e detach` starts the run under its own tman name so its lifetime
 is not its launcher's — from an agent, use that rather than a backgrounded shell.
 `BEAGLE_E2E_SPECS='wsl-*,stale-*'` runs a supervised subset.
+**A green run whose fixtures were not up is not a full verdict.** When Docker does not answer in WSL the SSH and
+Docker-PTY specs skip, and the run can still exit 0: that was 134 of 148 runs on the Windows E2E boxes in one week
+(2026-12-05..12). `run.json` records `fixtures`, and the run's last line says `FIXTURES <state>` unless they were
+up; report such a run as "SSH/Docker specs not run". `BEAGLE_E2E_REQUIRE_FIXTURES=1` stops it instead (exit 2).
 
 **A backend killed mid-deploy leaves the host's deploy lock held for five minutes.** The lock
 (`~/.beagle-term[-<instance>].deploy.lock` — per instance, so E2E's is `~/.beagle-term-e2e.deploy.lock`;

@@ -17,7 +17,8 @@ import terminal from './Terminal.svelte?raw';
 function rule(source: string, selector: string): Record<string, string> {
   const style = source.slice(source.indexOf('<style'));
   const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const match = new RegExp(`(?:^|\\n)\\s*${escaped}\\s*\\{([^}]*)\\}`).exec(style);
+  // The selector alone, or one of a comma-separated list sharing the rule.
+  const match = new RegExp(`(?:^|\\n|,)\\s*${escaped}\\s*(?:,[^{}]*)?\\{([^}]*)\\}`).exec(style);
   expect(match, `no rule for ${selector}`).not.toBeNull();
   const out: Record<string, string> = {};
   for (const decl of match![1].replace(/\/\*[\s\S]*?\*\//g, '').split(';')) {
@@ -54,6 +55,9 @@ describe('a full-size terminal fills its box', () => {
     expect(executionBlock).toMatch(/class:fullscreen=\{filled\}/);
     expect(executionBlock).toMatch(/isFullscreen=\{filled\}/);
     const block = rule(executionBlock, '.execution-block.fullscreen');
+    // The header spacing rule (`:has(.command-header.has-content)`) must not put a bottom margin back: inset 0
+    // plus a margin is a strip of page under the terminal.
+    expect(rule(executionBlock, '.execution-block.fullscreen:has(.command-header.has-content)').margin).toBe('0');
     expect(block.position).toBe('absolute');
     expect(block.inset).toBe('0');
     expect(block['flex-direction']).toBe('column');
