@@ -1224,6 +1224,30 @@ describe('ClaudeChat handover to a terminal', () => {
     expect(host!.textContent).not.toMatch(/Exited \(0\)/);
   });
 
+  it('Back to chat still asks the daemon when the chat\'s own CLI exit arrived before the handover reply', async () => {
+    // The order a real daemon sends: the chat's CLI is ended (process:exited) inside the handover, before its reply.
+    const onRestart = vi.fn();
+    await liveChat('proc-1', { onRestart });
+    openButton().click();
+    await settle();
+    const ask = sent('process:handover')[0];
+    deliver('process:exited', { processId: 'proc-1', exitCode: -1 });
+    await settle();
+    deliver('process:handover:result', {
+      correlationId: ask.correlationId, processId: 'proc-1',
+      handover: { state: 'terminal', sessionId: UUID, cwd: '/w', terminalProcessId: 'term-1', terminalLive: true, canReturn: false }
+    });
+    await settle();
+    deliver('process:exited', { processId: 'term-1', exitCode: 0 });
+    deliver('process:handover', { processId: 'proc-1', handover: { state: 'terminal-exited', sessionId: UUID, cwd: '/w', terminalProcessId: 'term-1', canReturn: true } });
+    await settle();
+    const back = host!.querySelector('[data-testid="restart-recovered"]') as HTMLButtonElement;
+    expect(back.disabled).toBe(false);
+    back.click();
+    await settle();
+    expect(sent('process:handover')[1]).toMatchObject({ processId: 'proc-1', to: 'chat' });
+  });
+
   it('Back to chat is enabled when the daemon says the terminal exited, and reopens the chat on the resumed process', async () => {
     const onRestart = vi.fn();
     await liveChat('proc-1', { onRestart });

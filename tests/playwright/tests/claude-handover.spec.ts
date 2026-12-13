@@ -54,6 +54,34 @@ const terminalBlock = (p: Page) =>
     has: p.locator(`.command-header[aria-label="Command: ${TERMINAL_LABEL}"]`)
   });
 
+/**
+ * Records the page's `process:handover` WebSocket frames, both ways, from now on: the page's socket is open
+ * before the test, so it is caught on its next send.
+ */
+async function recordHandoverFrames(p: Page) {
+  await p.evaluate(() => {
+    const w = window as unknown as { __handoverFrames?: string[]; __handoverHooked?: boolean };
+    w.__handoverFrames = [];
+    if (w.__handoverHooked) return;
+    w.__handoverHooked = true;
+    const original = WebSocket.prototype.send;
+    const watched = new WeakSet<WebSocket>();
+    WebSocket.prototype.send = function (this: WebSocket, data: string | ArrayBufferLike | Blob | ArrayBufferView) {
+      if (typeof data === 'string' && data.includes('process:handover')) w.__handoverFrames?.push(`> ${data.slice(0, 400)}`);
+      if (!watched.has(this)) {
+        watched.add(this);
+        this.addEventListener('message', (ev) => {
+          if (typeof ev.data === 'string' && ev.data.includes('process:handover')) w.__handoverFrames?.push(`< ${ev.data.slice(0, 400)}`);
+        });
+      }
+      return original.call(this, data);
+    };
+  });
+}
+
+const handoverFrames = (p: Page) =>
+  p.evaluate(() => (window as unknown as { __handoverFrames?: string[] }).__handoverFrames ?? []);
+
 test('hands over to a terminal for /rewind and comes back', async ({ localPage: page }) => {
   await openClaude(page);
   await say(page, 'before-terminal');
@@ -84,11 +112,17 @@ test('hands over to a terminal for /rewind and comes back', async ({ localPage: 
 
   // The daemon says the terminal exited: Back to chat is enabled.
   await expect(backToChat(page), 'Back to chat after the terminal exited').toBeEnabled({ timeout: 20_000 });
+  await recordHandoverFrames(page);
   await backToChat(page).click();
 
   // The chat is back, with its transcript, and the conversation goes on.
   await expect(chatMessages(page)).toContainText('Echo: before-terminal', { timeout: 20_000 });
-  await expect(chatMessages(page)).toContainText('Continued in a terminal', { timeout: 20_000 });
+  try {
+    await expect(chatMessages(page)).toContainText('Continued in a terminal', { timeout: 20_000 });
+  } catch (e) {
+    // Says which hop lost Back to chat: never sent, sent and unanswered, or answered and not reopened.
+    throw new Error(`${(e as Error).message}\nprocess:handover frames after the click:\n${(await handoverFrames(page)).join('\n') || '(none)'}`);
+  }
   await expect(chatMessages(page)).not.toContainText('could not resume the conversation');
   await say(page, 'after-terminal');
   await expect(chatMessages(page)).toContainText('Echo: after-terminal', { timeout: 15_000 });
