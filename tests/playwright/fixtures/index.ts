@@ -280,7 +280,7 @@ export function hostLabelPattern(name: string): RegExp {
  * The status bar's ⋯ menu (App.svelte): the dock, the file tree, plugins, modules, environment and
  * New session live there since the bar was pared down. Opens the menu and picks the item.
  */
-export type StatusMenuItem = "new" | "filetree" | "dock" | "plugins" | "modules" | "env" | "background" | "settings";
+export type StatusMenuItem = "new" | "filetree" | "dock" | "plugins" | "modules" | "env" | "background";
 
 export async function statusMenu(page: Page, item: StatusMenuItem): Promise<void> {
   const menu = page.getByTestId("status-more-menu");
@@ -288,6 +288,29 @@ export async function statusMenu(page: Page, item: StatusMenuItem): Promise<void
   await expect(menu).toBeVisible({ timeout: 3_000 });
   await menu.getByTestId(`status-menu-${item}`).click();
   await expect(menu).toBeHidden({ timeout: 3_000 });
+}
+
+/**
+ * The app menu (≡, top left of the rail; AppMenu.svelte): Settings, shortcuts, help, the active
+ * desktop's Close and Shut down, the update row, Report a problem, Send feedback, and Reload / Exit /
+ * Close all. Opens it and picks the item by its test id (`app-menu-settings`, `app-reload`, ...).
+ */
+export type AppMenuItem =
+  | "settings" | "shortcuts" | "help" | "desktop-close" | "desktop-shutdown" | "update" | "report" | "feedback"
+  | "reload" | "exit" | "close-all";
+
+export async function appMenu(page: Page, item: AppMenuItem): Promise<void> {
+  const menu = page.getByTestId("app-menu-list");
+  if (!(await menu.isVisible().catch(() => false))) await page.getByTestId("app-menu").click();
+  await expect(menu).toBeVisible({ timeout: 3_000 });
+  const testId = ["reload", "exit", "close-all"].includes(item) ? `app-${item}` : `app-menu-${item}`;
+  await menu.getByTestId(testId).click();
+}
+
+/** Opens Settings the way a user does, from the app menu, and waits for the dialog. */
+export async function openSettings(page: Page): Promise<void> {
+  await appMenu(page, "settings");
+  await expect(page.getByRole("dialog", { name: /Settings/i })).toBeVisible({ timeout: 5_000 });
 }
 
 /** A ⋯ menu item as a button: `click()` opens the menu and picks it. */

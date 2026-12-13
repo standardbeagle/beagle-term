@@ -15,7 +15,7 @@ import path, { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { Browser, BrowserContext, Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
-import { closeAllSessions, resetAppState, runCommand, isWindows } from '../fixtures';
+import { closeAllSessions, resetAppState, runCommand, isWindows, openSettings } from '../fixtures';
 import { e2eTmpdir } from '../fixtures/temp';
 
 const repo = path.resolve(__dirname, '../../..');
@@ -85,7 +85,7 @@ async function desktopText(page: Page, token: string): Promise<string> {
 const enters = async (page: Page, token: string) => ((await desktopText(page, token)).match(/ENTER:/g) ?? []).length;
 
 async function openRemoteAccess(page: Page) {
-  await page.locator('.settings-btn').click();
+  await openSettings(page);
   await page.getByRole('button', { name: /Remote access/ }).click();
   await expect(page.getByTestId('remote-status')).toContainText('Running', { timeout: 15_000 });
 }
