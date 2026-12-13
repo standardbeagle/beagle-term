@@ -310,4 +310,58 @@ public sealed class FleetAllocationRpcTests : IDisposable
         var sub = (await Call(h, window, "fleet.subscribe", new { window = true })).GetProperty("result");
         Assert.Equal(sub.GetProperty("rev").GetInt64(), sub.GetProperty("snapshot").GetProperty("rev").GetInt64());
     }
+
+    // ---- the panel's lease rows while another daemon owns the table ---------------------------------
+
+    private static object HomeStatus(string leaseId) => new
+    {
+        owner = "beagle-Inspiron-5502",
+        resources = new[] { new { name = "basebox-win", kind = "win-e2e", capacity = 1 } },
+        leases = new[]
+        {
+            new
+            {
+                id = leaseId, target = "win-e2e", resource = "basebox-win", kind = "win-e2e", state = "held", reason = "e2e 1234",
+                holder = new { host = "local", processId = "p-on-hub", name = "claude" },
+                requestedAt = 1_765_000_000_000L, grantedAt = 1_765_000_001_000L, expiresAt = 1_765_000_120_000L, position = (int?)null,
+            },
+        },
+    };
+
+    [Fact]
+    public async Task ThePanel_ShowsTheOwnersLeases_TheWindowCarried_UntilThatWindowLeaves()
+    {
+        // The window's daemon aggregates the panel; the hub owns the table (no table here).
+        var alloc = await NewAllocations(new FakeLauncher());
+        using var h = new FleetRpcHandler(null, null, new DesktopChangeFeed(), _live.Contains, pid => "name of " + pid, allocations: alloc);
+        Assert.DoesNotContain(alloc.Snapshot().Allocations, a => a.Source == "lease");
+
+        // Only a window may hand rows over.
+        Assert.Equal("no-identity", Reason(await Call(h, NewPeer(), "fleet.leaseRows", new { hub = "beagle-inspiron", status = HomeStatus("lease-x"), callerToken = Terminal() })));
+
+        var window = NewWindow();
+        var used = await Call(h, window, "fleet.leaseRows", new { hub = "beagle-inspiron", status = HomeStatus("lease-1") });
+        Assert.True(used.GetProperty("result").GetProperty("used").GetBoolean());
+        var lease = Assert.Single(alloc.Snapshot().Allocations, a => a.Source == "lease");
+        Assert.Equal("lease-1", lease.Id);
+        Assert.Equal("basebox-win", lease.Machine);
+        // The hub's own terminal is the hub's, not this machine's.
+        Assert.Equal("beagle-inspiron", lease.Owner!.Host);
+        Assert.Equal("p-on-hub", lease.Owner.ProcessId);
+
+        // The window that carried them leaves: nobody keeps them current, so they go.
+        h.CleanupClient(window.Client.Id);
+        Assert.DoesNotContain(alloc.Snapshot().Allocations, a => a.Source == "lease");
+    }
+
+    [Fact]
+    public async Task TheOwner_KeepsItsOwnRows_AndIgnoresACarriedCopy()
+    {
+        var alloc = await NewAllocations(new FakeLauncher());
+        var table = new FleetLeaseTable(resources: [new FleetResource("basebox-win", "win-e2e")]);
+        using var h = new FleetRpcHandler(table, null, new DesktopChangeFeed(), _live.Contains, pid => "name of " + pid, allocations: alloc);
+        var used = await Call(h, NewWindow(), "fleet.leaseRows", new { status = HomeStatus("lease-1") });
+        Assert.False(used.GetProperty("result").GetProperty("used").GetBoolean());
+        Assert.DoesNotContain(alloc.Snapshot().Allocations, a => a.Id == "lease-1");
+    }
 }

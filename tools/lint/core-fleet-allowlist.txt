@@ -50,7 +50,7 @@ src/BeagleTerm.Frontend/src/lib/utils/fleet-search-source.ts::*  # phase 1: the 
 src/BeagleTerm.Frontend/src/lib/utils/fleet-view.test.ts::*  # phase 1: the Fleet UI becomes the plugin's frontend
 src/BeagleTerm.Frontend/src/lib/utils/fleet-view.ts::*  # phase 1: the Fleet UI becomes the plugin's frontend
 src/BeagleTerm.SessionServer/DispatchOrdering.cs::Add(Unordered, "fleet.lease", "fleet.renew", "fleet.release", "fleet.status", "fleet.resources",  # phase 4: fleet daemon code becomes the plugin process
-src/BeagleTerm.SessionServer/DispatchOrdering.cs::"fleet.addResource", "fleet.removeResource", "fleet.forwardResult", "fleet.home",  # phase 4: fleet daemon code becomes the plugin process
+src/BeagleTerm.SessionServer/DispatchOrdering.cs::"fleet.addResource", "fleet.removeResource", "fleet.forwardResult", "fleet.home", "fleet.leaseRows",  # phase 4: fleet daemon code becomes the plugin process
 src/BeagleTerm.SessionServer/Events/EventBus.cs::FleetWaiting, FleetAdmitted, FleetEnded, FleetCancelled,  # phase 4: fleet daemon code becomes the plugin process
 src/BeagleTerm.SessionServer/Events/EventBus.cs::OperationFinished, DesktopChanged, PaneOpened, PaneClosed, Custom, FleetLeased, FleetReleased, FleetQueued,  # phase 4: fleet daemon code becomes the plugin process
 src/BeagleTerm.SessionServer/Events/EventBus.cs::public const string FleetAdmitted = "fleet.admitted";  # phase 4: fleet daemon code becomes the plugin process
