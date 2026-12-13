@@ -221,21 +221,53 @@ func (r *redialConn) Close() error {
 
 // runFleetChild runs argv attached to this terminal. Ctrl+C reaches the child (same process group);
 // this process ignores it, so it is still here to release the lease when the child is gone.
+//
+// The child must never outlive the lease. A TERM or HUP aimed at this process (an agent's task being
+// stopped, a closed terminal) used to kill it at once: the lease was never released, so it stayed held
+// for its full TTL, while the child ran on holding nothing, and the table showed the machine free.
+// Now the signal is passed to the child and this process waits for it, so the release below still
+// runs. A SIGKILL cannot be caught, so on Linux the child is also told to end when this process dies
+// (childEndsWithParent); the lease then expires on its TTL with nothing running under it.
 func runFleetChild(argv []string, env []string) int {
 	signal.Ignore(os.Interrupt)
 	defer signal.Reset(os.Interrupt)
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	cmd.Env = append(os.Environ(), env...)
-	if err := cmd.Run(); err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
-			return exitErr.ExitCode()
-		}
+	unlock := childEndsWithParent(cmd)
+	defer unlock()
+	ended := make(chan os.Signal, 2)
+	signal.Notify(ended, endSignals...)
+	defer signal.Stop(ended)
+	if err := cmd.Start(); err != nil {
 		fmt.Fprintf(os.Stderr, "beaglectl: fleet: %v\n", err)
 		return 127
 	}
-	return 0
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	var got os.Signal
+	for {
+		select {
+		case sig := <-ended:
+			if got == nil {
+				got = sig
+			}
+			_ = cmd.Process.Signal(sig)
+		case err := <-done:
+			if got != nil {
+				return signalExitCode(got)
+			}
+			if err != nil {
+				var exitErr *exec.ExitError
+				if errors.As(err, &exitErr) {
+					return exitErr.ExitCode()
+				}
+				fmt.Fprintf(os.Stderr, "beaglectl: fleet: %v\n", err)
+				return 127
+			}
+			return 0
+		}
+	}
 }
 
 func (f *fleetCLI) fail(format string, a ...any) int {
@@ -331,7 +363,9 @@ func (f *fleetCLI) lease(args []string) int {
 		return f.fail("%v", err)
 	}
 
-	params := map[string]any{"target": target, "ttlMs": fleetHeartbeatTTL.Milliseconds()}
+	// whileConnected: this command is the waiter, so its place in line ends shortly after its connection
+	// does (killed, Ctrl+C) instead of keeping a queue position, and then the machine, for a whole TTL.
+	params := map[string]any{"target": target, "ttlMs": fleetHeartbeatTTL.Milliseconds(), "whileConnected": true}
 	if reason != "" {
 		params["reason"] = reason
 	}
@@ -359,7 +393,7 @@ func (f *fleetCLI) lease(args []string) int {
 			lastPos = l.Position
 		}
 		slice := min(left, fleetWaitSlice)
-		raw, err = f.callThroughBlips("fleet.renew", map[string]any{"leaseId": l.ID, "ttlMs": fleetHeartbeatTTL.Milliseconds(), "waitMs": slice.Milliseconds()},
+		raw, err = f.callThroughBlips("fleet.renew", map[string]any{"leaseId": l.ID, "ttlMs": fleetHeartbeatTTL.Milliseconds(), "waitMs": slice.Milliseconds(), "whileConnected": true},
 			deadline, "waiting for "+target)
 		if err != nil {
 			return f.failRPC("waiting for "+target, err)
@@ -424,7 +458,7 @@ func (f *fleetCLI) lease(args []string) int {
 // expired) is asked for again by its machine's name, so the command keeps the machine it is using
 // when nobody else took it in between; it says so either way.
 func (f *fleetCLI) keepAlive(l fleetLease) fleetLease {
-	_, err := f.c.Call("fleet.renew", map[string]any{"leaseId": l.ID, "ttlMs": fleetHeartbeatTTL.Milliseconds()})
+	_, err := f.c.Call("fleet.renew", map[string]any{"leaseId": l.ID, "ttlMs": fleetHeartbeatTTL.Milliseconds(), "whileConnected": true})
 	if err == nil {
 		return l
 	}
@@ -433,7 +467,7 @@ func (f *fleetCLI) keepAlive(l fleetLease) fleetLease {
 		fmt.Fprintf(f.errOut, "beaglectl: fleet: renewing %s failed (%v); trying again in %s\n", l.Resource, err, f.heartbeat)
 		return l
 	}
-	raw, err := f.c.Call("fleet.lease", map[string]any{"target": l.Resource, "reason": l.Reason, "ttlMs": fleetHeartbeatTTL.Milliseconds()})
+	raw, err := f.c.Call("fleet.lease", map[string]any{"target": l.Resource, "reason": l.Reason, "ttlMs": fleetHeartbeatTTL.Milliseconds(), "whileConnected": true})
 	if err != nil {
 		fmt.Fprintf(f.errOut, "beaglectl: fleet: the lease on %s was lost and could not be taken again: %v\n", l.Resource, err)
 		return l
