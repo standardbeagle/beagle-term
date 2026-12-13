@@ -516,7 +516,7 @@ public sealed class LayoutService
     /// them in its persist transaction or put them back.
     ///
     /// <para>
-    /// A session attachment — an inline PTY, an <c>acp</c>/<c>copilot</c>/<c>claude</c> chat — is
+    /// A session attachment — an inline PTY, an <c>acp</c>/<c>claude</c> (or legacy <c>copilot</c>) chat — is
     /// work running INSIDE its owner process's tab. Left behind on the old desktop after a move, it
     /// was still that desktop's to stop: shutting the old desktop down killed a claude block that
     /// was now on screen somewhere else. Bindings (widget, editor, viewer, task, browser, panes) are

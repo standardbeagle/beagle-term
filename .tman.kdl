@@ -69,10 +69,10 @@ alias "build" {
 }
 
 // THE per-change gate (AGENTS.md): ~4000 tests, ~55-65s of test phase + build. Excludes Live/SSH/Integration
-// infra tiers and whole namespaces (.Integration., .SessionServer., .Copilot., .Acp.,
+// infra tiers and whole namespaces (.Integration., .SessionServer., .Acp.,
 // .PowerShell.Git.) plus the documented always-failing ExecuteAsync_AddsToHistory.
 // The namespace exclusions are for the SDK/infra-backed suites that live there. A pure-logic
-// test must NOT be placed in .Copilot. or .Acp. — it would silently never run here
+// test must NOT be placed in .Acp. — it would silently never run here
 // (AgentExecutableResolverTests lived in .Acp. for exactly that reason and was never gated).
 //
 // WARNING: because it excludes entire namespaces, a criterion "proven" by this filter
@@ -85,7 +85,7 @@ alias "build" {
 alias "gate" {
     command "pwsh"
     args "-NoProfile" "-File" "scripts/run-tests.ps1" "dotnet" "gate" "test" "tests/BeagleTerm.Tests/BeagleTerm.Tests.csproj" "--filter" \
-        "Category!=Live&Category!=SshIntegration&Category!=Integration&Category!=Perf&FullyQualifiedName!~.Integration.&FullyQualifiedName!~.SessionServer.&FullyQualifiedName!~.Copilot.&FullyQualifiedName!~.Acp.&FullyQualifiedName!~.PowerShell.Git.&FullyQualifiedName!~ExecuteAsync_AddsToHistory"
+        "Category!=Live&Category!=SshIntegration&Category!=Integration&Category!=Perf&FullyQualifiedName!~.Integration.&FullyQualifiedName!~.SessionServer.&FullyQualifiedName!~.Acp.&FullyQualifiedName!~.PowerShell.Git.&FullyQualifiedName!~ExecuteAsync_AddsToHistory"
     // Above scripts/run-tests.ps1's own 17m watchdog ON PURPOSE: the wrapper must be the one that
     // stops a hung run, because only it can record which test hung (blame sequence) and kill the
     // whole dotnet/vstest/testhost tree. tman killing first leaves no record and orphans the host.
@@ -94,7 +94,7 @@ alias "gate" {
     mem "4940m"
 }
 
-// Broader tier: everything that does not need live SSH/WSL/Copilot infrastructure.
+// Broader tier: everything that does not need live SSH/WSL/agent infrastructure.
 // Category!=Perf as in the gate: the probes report numbers and prove nothing a test here does not,
 // and they were most of this tier's wall time — RowPathProbe alone ran ~150s (8 cases x 4 timed
 // passes, two of them 10000-row `ls` at ~60s each), with PtyScreenThroughputProbe (~60s) beside it,

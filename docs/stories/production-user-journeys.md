@@ -48,7 +48,7 @@ This preserves all 66 existing stories by their original area and identifiers. �
 | Local PTY | US-2.1–2.4 | `pty`, `pty-contract-all-channels`, `inline-pty-and-detach-survival`; cover fast exit, signals, replay, truncation |
 | SSH workspace | US-3.1–3.3 | `connection-ui-flow`, `connections`, `ssh-configs`, `ssh-pty`; retain complete saved auth/config identity (B05) |
 | WSL workspace | US-4.1–4.2 | `wsl-bootstrap`, `wsl-pty`, `wsl-reconnect-cancel`; cold deploy, distro unavailable, independent instance ownership |
-| AI chats | US-5.1–5.4 | `acp`, `acp-multi-chat`, `acp-reconnect`, remote slash-command specs; reconcile Claude's actual process path and Copilot permissions (B01) |
+| AI chats | US-5.1–5.4 | `acp`, `acp-multi-chat`, `acp-reconnect`, remote slash-command specs; `acp-builtin-agents` (`/acp copilot`); reconcile Claude's actual process path (B01) |
 | Desktop layout | US-6.1–6.4 | `desktops`, `desktop-lifecycle`, `desktop-persistence`, `dock`; detach versus shutdown and independent clients |
 | Profiles and history | US-7.1–7.2 | `session-profiles`; test connection behavior, refusal, and persistence, beyond create/update UI (B05/B06/B08) |
 | Background execution | US-8.1 | `background`; completion, notification, retained output, owner identity, reconnect |
@@ -122,7 +122,7 @@ As a user, I can close the client for lunch or overnight and return to the same 
 
 Acceptance:
 
-- Test idle variables/functions/environment/cwd as well as active builds, PTYs, jobs, pipes chats, and ACP/Copilot chats.
+- Test idle variables/functions/environment/cwd as well as active builds, PTYs, jobs, pipes chats, and ACP chats.
 - Test beyond every sweep and retention threshold, using controlled time in unit/integration tests and a real long-running soak.
 - A completed process retains a truthful exit result and bounded output; a live detached process is not treated as garbage.
 - Restore does not start a duplicate process or move input to another runspace. Closing a child does not stop siblings.
@@ -275,7 +275,7 @@ Acceptance:
 - Distinguish local from host-side installation and authentication. Show a host-correct install/login instruction and retry after the prerequisite is satisfied.
 - Exercise default command, explicit path, package-manager shim, login PATH, initial prompt, follow-up, abort, graceful close, crash, and provider rate/auth failures.
 - Choosing a model or mode reports refusal and preserves the previous working selection.
-- Cover Claude, Copilot, and each advertised ACP adapter on the supported hosts. Protocol mocks verify lifecycle; they do not establish compatibility with every real provider release.
+- Cover Claude and each built-in ACP agent (`copilot`, `agy`, `opencode`, `codex`, `cursor`) on the supported hosts. Protocol mocks verify lifecycle; they do not establish compatibility with every real provider release.
 
 ### US-26.3 Review completed work before the next action
 

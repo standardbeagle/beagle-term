@@ -44,7 +44,7 @@ internal sealed record ShutdownTerminal(string ProcessId, string? PaneId, string
 /// Whether a replace of this daemon can be a LIVE UPGRADE (docs/design/live-upgrade.md) — every terminal handed to the
 /// new daemon, still running — and if so which terminals move. The one place that is decided: the daemon knows what can
 /// move (a PTY terminal in its PTY host, or on Linux by descriptor), and what cannot (a pipes process such as /claude,
-/// a PowerShell runspace, an ACP or Copilot chat — see §4). The window renders the answer and never re-decides it.
+/// a PowerShell runspace, an ACP chat — see §4). The window renders the answer and never re-decides it.
 /// </summary>
 /// <param name="Available">The daemon's handover preflight passes now.</param>
 /// <param name="Reason">Why it cannot, for a person ("a terminal ... was started outside the PTY host"), when it cannot.</param>
@@ -211,7 +211,7 @@ internal sealed record ShutdownPreview(IReadOnlyList<ShutdownTerminal> Terminals
     /// <summary>PowerShell commands running now (a live upgrade cuts them off; the ledger restarts what may run again).</summary>
     public int Commands { get; init; }
 
-    /// <summary>Agent chats (ACP, Copilot): a live upgrade restarts them, resuming their conversation.</summary>
+    /// <summary>Agent chats (ACP): a live upgrade restarts them, resuming their conversation.</summary>
     public int Chats { get; init; }
 
     /// <summary>PowerShell sessions whose runspace a live upgrade rebuilds.</summary>
@@ -392,7 +392,7 @@ internal sealed class ShutdownPlanner : IDisposable
     /// </summary>
     private (int Working, int NeedsInput, string Signature) BusyChats()
     {
-        var chats = OtherWork().Where(w => w.Kind is LedgerKinds.Acp or LedgerKinds.Copilot).ToList();
+        var chats = OtherWork().Where(w => w.Kind is LedgerKinds.Acp).ToList();
         return (chats.Count(c => c.State == ActivityClassifier.Working), chats.Count(c => c.State == ActivityClassifier.NeedsInput),
             string.Join(',', chats.OrderBy(c => c.ProcessId, StringComparer.Ordinal).Select(c => c.ProcessId + ":" + c.State)));
     }
@@ -474,7 +474,7 @@ internal sealed class ShutdownPlanner : IDisposable
         var other = OtherWork();
         var commands = other.Count(w => w.Kind == LedgerKinds.Exec);
         var classes = ClassesOf(cut.Where(t => t.Chat).Select(t => (t.State, t.Resumable))
-            .Concat(other.Where(w => w.Kind is LedgerKinds.Acp or LedgerKinds.Copilot).Select(w => (w.State, w.Resumable))));
+            .Concat(other.Where(w => w.Kind is LedgerKinds.Acp).Select(w => (w.State, w.Resumable))));
         return preview with
         {
             Live = true,
@@ -870,7 +870,7 @@ internal sealed class ShutdownPlanner : IDisposable
                 // A chat is never told to park, so the state it had at the announcement says nothing about the cut: one
                 // that finished its turn during the wait is idle now and must not be told to continue.
                 _ledger.Restate(terminals.Where(t => t.Chat).Select(t => t.ForLedger())
-                    .Concat(other.Where(w => w.Kind is LedgerKinds.Acp or LedgerKinds.Copilot)).ToList());
+                    .Concat(other.Where(w => w.Kind is LedgerKinds.Acp)).ToList());
             }
         }
         catch (Exception ex) { ServerLog.Log($"shutdown plan {plan.Id}: ledger not settled: {ex.GetType().Name}"); }

@@ -37,7 +37,7 @@ public sealed class DesktopShutdownRpcTests : IAsyncLifetime
         _store = TempStore.Create();
         _desktops = new DesktopRpcHandler(new LayoutService(_store))
         {
-            WorkStop = new DesktopWorkStop(_sm, acp: null, copilot: null, localHost: true),
+            WorkStop = new DesktopWorkStop(_sm, acp: null, localHost: true),
         };
     }
 
@@ -195,6 +195,24 @@ public sealed class DesktopShutdownRpcTests : IAsyncLifetime
         Assert.DoesNotContain("d1", await DesktopIds());
     }
 
+    /// <summary>
+    /// A recorded Copilot SDK chat (legacy: the SDK is gone) has nothing running anywhere. Its record is ended by
+    /// saying so — never a failure that keeps the desktop forever — and nothing is asked to stop it.
+    /// </summary>
+    [Fact]
+    public async Task Shutdown_OfALegacyCopilotChat_EndsItsRecordWithoutAStop()
+    {
+        await Desktop("desktop.create", new { id = "d1", name = "Web" });
+        await AddProcess("d1", new { id = "browser-1", name = "localhost:5173", type = "browser", command = "http://localhost:5173/" });
+        await Desktop("desktop.recordAttachment", new { desktopId = "d1", id = "copilot-chat", kind = "copilot", ownerProcessId = "browser-1" });
+
+        var reply = await Desktop("desktop.shutdown", new { id = "d1" });
+
+        Assert.False(reply.TryGetProperty("error", out _), reply.ToString());
+        Assert.Contains("copilot-chat", Strings(reply.GetProperty("result").GetProperty("stopped")));
+        Assert.DoesNotContain("d1", await DesktopIds());
+    }
+
     [Fact]
     public async Task Shutdown_OfARecordOnAnotherHost_KeepsTheDesktop_UnlessTheCallerEndedIt()
     {
@@ -225,7 +243,7 @@ public sealed class DesktopShutdownRpcTests : IAsyncLifetime
     {
         var remote = new DesktopRpcHandler(new LayoutService(_store))
         {
-            WorkStop = new DesktopWorkStop(_sm, acp: null, copilot: null, localHost: false),
+            WorkStop = new DesktopWorkStop(_sm, acp: null, localHost: false),
         };
         await Call(remote, "desktop.create", new { id = "r1" });
         var added = await Call(remote, "desktop.addProcess", new

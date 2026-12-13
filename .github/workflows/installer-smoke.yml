@@ -1,7 +1,7 @@
 name: Installer smoke
 
 # Installs the release on clean GitHub-hosted machines with the one-liners the README and the install
-# guide (site/guide/src/content/docs/install.md) give users, then proves each one works:
+# guide (site/src/content/docs/guide/install.md) give users, then proves each one works:
 # scripts/installer-smoke.sh installs with install.sh on machines with NO .NET, starts the app, waits for
 # its local session server, runs a PowerShell command through it with `beaglectl exec`, and runs the
 # standalone beaglectl and its installer. Windows runs install.ps1 in Windows PowerShell 5.1 and in

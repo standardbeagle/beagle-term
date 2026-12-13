@@ -8,9 +8,8 @@ namespace BeagleTerm.Acp;
 
 /// <summary>
 /// Manages Agent Client Protocol (ACP) chat sessions against a configurable agent
-/// command (e.g. <c>gemini --experimental-acp</c> or <c>claude-code-acp</c>). Mirrors
-/// the event surface of the Copilot service so the frontend <c>AiChat.svelte</c> shell
-/// can render it like Claude/Copilot.
+/// command (e.g. <c>copilot --acp --stdio</c>, <c>agy acp</c> or <c>claude-code-acp</c>; see
+/// <see cref="AcpAgentRegistry"/>). The frontend <c>AiChat.svelte</c> shell renders it like Claude.
 ///
 /// Lives in BeagleTerm.Core so it runs both in-GUI (local channel) and inside the
 /// SessionServer (remote WSL/SSH channel via <c>AcpRpcHandler</c>). The agent always runs
@@ -128,6 +127,16 @@ public sealed class AcpService : IAsyncDisposable
     /// </summary>
     public static (string command, string[] args) ResolveAgentCommand(string? overrideSpec)
     {
+        var launch = ResolveAgent(overrideSpec);
+        return (launch.Command, launch.Args);
+    }
+
+    /// <summary>
+    /// <see cref="ResolveAgentCommand"/> with the agent it named (<see cref="AcpAgentRegistry"/>), so the launch can
+    /// apply what the registry records for it — its environment today, more of the launch as it grows.
+    /// </summary>
+    public static AcpAgentLaunch ResolveAgent(string? overrideSpec)
+    {
         var spec = !string.IsNullOrWhiteSpace(overrideSpec)
             ? overrideSpec!
             : Environment.GetEnvironmentVariable("BEAGLE_ACP_COMMAND") is { Length: > 0 } env
@@ -138,15 +147,9 @@ public sealed class AcpService : IAsyncDisposable
         if (parts.Length == 0 || string.IsNullOrWhiteSpace(parts[0]))
             throw new AcpUserFacingException("Empty ACP agent command");
 
-        var command = parts[0];
-        var args = parts[1..];
-
-        // Only fill in activation args when the caller gave none — never append to an explicit
-        // invocation, which would turn `/acp opencode acp` into `opencode acp acp`.
-        if (args.Length == 0)
-            args = AcpAgentRegistry.GetActivationArgs(command);
-
-        return (command, args);
+        // An agent's id becomes its program (`cursor` -> `agent acp`); activation args are filled in only when the
+        // caller gave none — never appended to an explicit invocation (`opencode acp` is not `opencode acp acp`).
+        return AcpAgentRegistry.Resolve(parts[0], parts[1..]);
     }
 
     /// <summary>
@@ -244,7 +247,8 @@ public sealed class AcpService : IAsyncDisposable
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) == 1, this);
 
-        var (cmd, args) = ResolveAgentCommand(command);
+        var launch = ResolveAgent(command);
+        var (cmd, args) = (launch.Command, launch.Args);
 
         // No fallback. This was the last of the four places that could invent a directory for an
         // agent (see SessionScope), and the only one whose answer was this PROCESS's cwd — for a
@@ -276,15 +280,14 @@ public sealed class AcpService : IAsyncDisposable
             conn = AcpConnection.Launch(cmd, args, workdir, _logger, onExited: _ =>
             {
                 if (session is not null) OnAgentExited(session);
-            });
+            }, environment: launch.Agent?.Environment);
         }
         catch (Win32Exception ex)
         {
             // ENOENT / "The system cannot find the file specified": the executable itself. The
             // command is the user's own text, so naming it is safe and is the whole message.
-            throw new AcpUserFacingException(
-                $"The agent command '{cmd}' was not found on the host that runs this session " +
-                "(it must be on that host's PATH, or given as a full path).", ex);
+            // A built-in agent (copilot, agy, opencode) says how to install it (AcpAgentRegistry).
+            throw new AcpUserFacingException(AcpAgentRegistry.NotFoundMessage(cmd), ex);
         }
 
         session = new AcpSession(sessionId, conn, workdir);

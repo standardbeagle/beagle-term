@@ -8,6 +8,7 @@ using BeagleTerm.SessionServer.PsRemote;
 using Xunit;
 using Xunit.Abstractions;
 using BeagleTerm.Tests.Helpers;
+using BeagleTerm.Utilities;
 
 namespace BeagleTerm.Tests.Integration;
 
@@ -17,7 +18,13 @@ namespace BeagleTerm.Tests.Integration;
 /// A real remote runspace, opened and owned by a daemon session manager: objects arrive as
 /// objects, and a dropped link is reopened with the console saying what was lost.
 ///
-/// Skips when the fixture is not up (run tests/playwright/fixtures/ssh/setup.sh). Host keys are
+/// Skips when this run has no fixture (run tests/playwright/fixtures/ssh/setup.sh). "A listener on
+/// 127.0.0.1:2232" is not that: on a CI runner that is also an E2E box, another account's fixture
+/// answers there while this account has none of the fixture's state, and the connect failed with
+/// "The SSH transport process has abruptly terminated". So the fixture is proven the way every other
+/// SSH fixture test proves it (<see cref="SshFixture.Unavailable{TConfig}"/>: the
+/// <c>beagle-test-ssh</c> alias resolves to the fixture's port through this process's ssh config),
+/// unless the run named a private container with <c>BEAGLE_PSREMOTE_SSH_PORT</c>. Host keys are
 /// checked against a temp known_hosts only (security rule 4).
 /// </summary>
 [Trait("Category", "Integration")]
@@ -27,8 +34,10 @@ public sealed class PsRemoteSshIntegrationTests : IDisposable
     // The shared fixture by default; a run may point these at a private container of the same
     // image (BEAGLE_PSREMOTE_SSH_PORT / BEAGLE_PSREMOTE_SSH_CONTAINER) so it does not touch the
     // fixtures another run owns.
-    private static readonly int FixturePort =
-        int.TryParse(Environment.GetEnvironmentVariable("BEAGLE_PSREMOTE_SSH_PORT"), out var p) ? p : 2232;
+    private static readonly int? PrivatePort =
+        int.TryParse(Environment.GetEnvironmentVariable("BEAGLE_PSREMOTE_SSH_PORT"), out var p) ? p : null;
+    private static readonly int FixturePort = PrivatePort ?? 2232;
+    private const string FixtureAlias = "beagle-test-ssh";
     private static readonly string FixtureContainer =
         Environment.GetEnvironmentVariable("BEAGLE_PSREMOTE_SSH_CONTAINER") is { Length: > 0 } c ? c : "beagleterm-ssh-fixture";
     private readonly ITestOutputHelper _output;
@@ -43,12 +52,17 @@ public sealed class PsRemoteSshIntegrationTests : IDisposable
         Directory.CreateDirectory(_dir);
         File.WriteAllText(Path.Combine(_dir, "known_hosts"), "");
         Environment.SetEnvironmentVariable(PsRemoteConnector.KnownHostsEnvironmentVariable, Path.Combine(_dir, "known_hosts"));
-        // ssh refuses a private key others can read: a private copy, mode 600.
+        // ssh refuses a private key others can read: a private copy, owner-only from the moment it
+        // exists (mode 600; on Windows an ACL of this user alone, not whatever %TEMP% grants).
         _keyFile = Path.Combine(_dir, "test_key");
-        File.Copy(Path.Combine(RepoRoot(), "tests", "playwright", "fixtures", "ssh", "test_key"), _keyFile);
-        if (!OperatingSystem.IsWindows())
-            File.SetUnixFileMode(_keyFile, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        OwnerOnlyFile.WriteAllText(_keyFile,
+            File.ReadAllText(Path.Combine(RepoRoot(), "tests", "playwright", "fixtures", "ssh", "test_key")));
     }
+
+    /// <summary>Null when this run has the fixture; otherwise why not, for <c>Skip.If</c>.</summary>
+    private static string? FixtureUnavailable() => PrivatePort is { } port
+        ? (SshFixture.IsReachable(port) ? null : $"private SSH fixture not reachable at 127.0.0.1:{port}")
+        : SshFixture.Unavailable("workspace", FixtureAlias, FixturePort, out WorkspaceTransportConfig? _);
 
     public void Dispose()
     {
@@ -62,7 +76,8 @@ public sealed class PsRemoteSshIntegrationTests : IDisposable
     [SkippableFact]
     public async Task OpenChannel_GetProcess_ArrivesAsObjects()
     {
-        Skip.IfNot(SshFixture.IsReachable(FixturePort), "SSH fixture not reachable — run tests/playwright/fixtures/ssh/setup.sh");
+        var unavailable = FixtureUnavailable();
+        Skip.If(unavailable is not null, unavailable);
 
         using var cts = TestTimeouts.HangToken();
         var channel = await PsRemoteChannel.OpenAsync(Config(), null, "it-objects", null, cts.Token);
@@ -96,7 +111,8 @@ public sealed class PsRemoteSshIntegrationTests : IDisposable
     [SkippableFact]
     public async Task DroppedLink_IsReopened_AndTheConsoleSaysStateWasLost()
     {
-        Skip.IfNot(SshFixture.IsReachable(FixturePort), "SSH fixture not reachable — run tests/playwright/fixtures/ssh/setup.sh");
+        var unavailable = FixtureUnavailable();
+        Skip.If(unavailable is not null, unavailable);
         Skip.IfNot(DockerCanReach(FixtureContainer), "docker cannot reach the fixture container to cut the link");
 
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(120));

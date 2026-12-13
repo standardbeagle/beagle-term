@@ -44,7 +44,7 @@ public sealed class AcpUserFacingException : Exception
 /// </summary>
 public static class AttachErrorCodes
 {
-    /// <summary>The <c>code</c> on an <c>acp:error</c>/<c>copilot:error</c> that proves the session is gone.</summary>
+    /// <summary>The <c>code</c> on an <c>acp:error</c> that proves the session is gone.</summary>
     public const string SessionGone = "session-gone";
 
     /// <summary>

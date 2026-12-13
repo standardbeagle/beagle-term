@@ -102,14 +102,19 @@ A PTY block ends when its program exits. There is no `/exit` command.
 /claude "Review this PowerShell script"
 ```
 
-### GitHub Copilot Chat
+### ACP Agents (GitHub Copilot CLI, Antigravity, opencode)
 
 ```powershell
-# Start Copilot chat
-/copilot
+# GitHub Copilot CLI as an ACP agent (runs `copilot --acp --stdio`)
+/acp copilot
 
-# Ask a quick question
-/copilot "How do I filter a collection in PowerShell?"
+# Google Antigravity (`agy acp`), or opencode (`opencode acp`, the default for a bare /acp)
+/acp agy
+/acp
+
+# Codex (through `codex-acp`) or Cursor CLI (`agent acp`)
+/acp codex
+/acp cursor
 ```
 
 ## Managing Background Jobs

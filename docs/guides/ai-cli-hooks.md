@@ -133,8 +133,9 @@ The beagleterm agent plugin installs it, and so does `beaglectl hooks install cl
 #### Agent chats use the same records
 
 A `/claude` chat's record is synthesised by the daemon from the CLI's init message:
-`claude … --resume <id>` with the chat's own flags. Copilot and ACP chats get a record of kind
-`copilot` or `acp` naming the provider's conversation id. Restore and the Resume button read only
+`claude … --resume <id>` with the chat's own flags. ACP chats get a record of kind `acp` naming
+the agent's conversation id (old kind `copilot` records, from the retired Copilot SDK chat, are
+ignored). Restore and the Resume button read only
 these records. A chat or terminal offers **Resume** when a record exists, and **Start over** when
 none does.
 

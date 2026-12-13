@@ -47,9 +47,8 @@ public static class DesktopStopNames
     public static bool IsProcessAttachment(AttachmentSnapshot a)
         => a.Kind is DesktopAttachmentKinds.Pty or DesktopAttachmentKinds.Claude;
 
-    /// <summary>Attachments that are an agent chat held in a journal (<c>acp.*</c> / <c>copilot.*</c>).</summary>
-    public static bool IsJournalAttachment(AttachmentSnapshot a)
-        => a.Kind is DesktopAttachmentKinds.Acp or DesktopAttachmentKinds.Copilot;
+    /// <summary>Attachments that are an agent chat held in a journal (<c>acp.*</c>).</summary>
+    public static bool IsJournalAttachment(AttachmentSnapshot a) => a.Kind is DesktopAttachmentKinds.Acp;
 
     /// <summary>Every id a stop of <paramref name="desktop"/>'s managers names.</summary>
     public static string[] Named(DesktopSnapshot desktop)
