@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { continuedPrompt, shouldAutoResume } from './auto-resume';
+import { continuedPrompt, shouldAutoResume, contextRestored, freshConversationNotice } from './auto-resume';
 import { rerunsOf } from './transcript-restore';
 
 describe('auto-resume', () => {
@@ -42,5 +42,20 @@ describe('rerunsOf', () => {
     ]);
     expect(rerunsOf(null)).toEqual([]);
     expect(rerunsOf({ throughSeq: 1 } as never)).toEqual([]);
+  });
+});
+
+describe('honest resume', () => {
+  it("reads the daemon's verdict on a resume: restored, fresh, or nothing asked", () => {
+    expect(contextRestored({ contextRestored: true })).toBe(true);
+    expect(contextRestored({ contextRestored: false })).toBe(false);
+    expect(contextRestored({ continued: 'x' })).toBeNull();
+    expect(contextRestored(null)).toBeNull();
+  });
+
+  it('says plainly that the agent does not remember the messages above', () => {
+    expect(freshConversationNotice('Claude')).toBe(
+      'Claude could not resume the previous conversation, so this is a new session. The messages above are kept here, but Claude does not remember them.');
+    expect(freshConversationNotice('the agent')).toMatch(/^The agent could not resume .* but the agent does not remember them\.$/);
   });
 });

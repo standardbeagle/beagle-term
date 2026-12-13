@@ -289,6 +289,8 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
             ResumeAgentSessionId = JsonPayload.String(payload, "resumeAgentSessionId"),
             // ...and takes over that chat's prompt queue (the daemon moves it to the new session).
             AdoptQueueOf = JsonPayload.String(payload, "adoptQueueOf"),
+            AutoContinue = payload.TryGetProperty("autoContinue", out var autoContinue)
+                && autoContinue.ValueKind is JsonValueKind.True or JsonValueKind.False ? autoContinue.GetBoolean() : null,
         };
 
         var channel = await ResolveChannelAsync(sessionManagerId);

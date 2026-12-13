@@ -9,7 +9,7 @@
  */
 import type { Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
-import { resetAppState } from '../fixtures';
+import { openSettings, resetAppState } from '../fixtures';
 
 test.describe.configure({ mode: 'serial' });
 
@@ -74,7 +74,7 @@ test('the first-run card appears once, previews the exact payload, and No thanks
   await expect(page.getByTestId('telemetry-consent')).toHaveCount(0);
 
   // Settings › Privacy shows it off, and the switch can change it.
-  await page.locator('.settings-btn').click();
+  await openSettings(page);
   await page.getByRole('navigation', { name: 'Settings categories' }).getByRole('button', { name: /Privacy/ }).click();
   const row = page.getByRole('switch', { name: 'Send usage statistics' });
   await expect(row).toHaveAttribute('aria-checked', 'false');
@@ -83,7 +83,7 @@ test('the first-run card appears once, previews the exact payload, and No thanks
 });
 
 test('Send feedback opens from Settings, shows the message it would send, and Cancel sends nothing', async ({ localPage: page }, testInfo) => {
-  await page.locator('.settings-btn').click();
+  await openSettings(page);
   await page.getByRole('navigation', { name: 'Settings categories' }).getByRole('button', { name: /General/ }).click();
   await page.getByTestId('settings-send-feedback').click();
   const dialog = page.getByTestId('feedback-dialog');

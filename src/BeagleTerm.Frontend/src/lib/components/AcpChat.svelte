@@ -4,7 +4,8 @@
   import AcpActivity from './AcpActivity.svelte';
   import { acpChatStateOf, type AcpConfigOption, type AcpPermissionOption } from '$lib/stores/acp-chat-state.svelte';
   import { isTwoStageSetting } from '$lib/utils/provider-model';
-  import { continuedPrompt, shouldAutoResume } from '$lib/utils/auto-resume';
+  import { contextRestored, continuedPrompt, freshConversationNotice, shouldAutoResume } from '$lib/utils/auto-resume';
+  import { autoContinueFields } from '$lib/stores/auto-continue.svelte';
   import { send, onConnectionChange } from '$lib/stores/messages';
   import { agentTurns, readTurnState } from '$lib/stores/agent-turns.svelte';
   import { DISPLACED_MESSAGE } from '$lib/stores/agent-attempt';
@@ -268,6 +269,15 @@
    * the user's message it stands for, so the answer below it reads as an answer to something.
    */
   function showContinued(sess: AiChatSession, payload: unknown) {
+    // A resume the agent could not honour: say so before anything else, since the transcript above reads like
+    // context the agent shares and it does not. The daemon never sends a continuation in this case.
+    if (contextRestored(payload) === false) {
+      flushSync(() => {
+        sess.messages = [...sess.messages, {
+          id: crypto.randomUUID(), role: 'system', content: freshConversationNotice('the agent'), timestamp: new Date()
+        }];
+      });
+    }
     const text = continuedPrompt(payload);
     if (!text) return;
     flushSync(() => {
@@ -296,7 +306,8 @@
         ? session.init.restartOf : undefined;
       send('acp:create', {
         command, initialPrompt, cwd, correlationId: session.correlationId, sessionManagerId,
-        resumeAgentSessionId, ...(adoptQueueOf ? { adoptQueueOf } : {})
+        resumeAgentSessionId, ...(adoptQueueOf ? { adoptQueueOf } : {}),
+        ...(resumeAgentSessionId ? autoContinueFields() : {})
       });
       return session.correlationId;
     },
