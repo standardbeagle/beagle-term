@@ -68,7 +68,7 @@ test.describe('chat open names its agent', () => {
       const w = window as unknown as { __acpCreates: (string | null)[] };
       w.__acpCreates = [];
       const send = WebSocket.prototype.send;
-      WebSocket.prototype.send = function (this: WebSocket, data: string | ArrayBufferLike | Blob | ArrayBufferView) {
+      WebSocket.prototype.send = function (this: WebSocket, data: Parameters<WebSocket['send']>[0]) {
         if (typeof data === 'string' && data.includes('"acp:create"')) {
           try {
             const msg = JSON.parse(data) as { type?: string; payload?: { command?: string } };
