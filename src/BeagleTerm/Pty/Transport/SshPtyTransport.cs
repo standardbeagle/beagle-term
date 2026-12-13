@@ -490,14 +490,21 @@ internal static class SshSettingsBuilder
 
     /// <summary>
     /// A host typed by hand is asked about: the config path calls the settings' delegate for an
-    /// unknown key only under <c>StrictHostKeyChecking ask</c> (under <c>accept-new</c> Tmds.Ssh
-    /// accepts it itself), and records the key after the login as it does for accept-new. A
-    /// changed key is refused by the library before the delegate is reached, in both modes.
+    /// unknown key only in ask mode (under <c>accept-new</c> Tmds.Ssh accepts it itself), and
+    /// records the key after the login as it does for accept-new. A changed key is refused by the
+    /// library before the delegate is reached, in both modes.
+    /// <para>
+    /// Ask mode is Tmds.Ssh's default when nothing sets <c>StrictHostKeyChecking</c>, and the only
+    /// way to get it: the option parser takes <c>no</c>, <c>accept-new</c> and <c>yes</c> and throws
+    /// on <c>ask</c> (measured: every connect to a typed host failed with "Unsupported value
+    /// 'ask'"). So the accept-new option is removed rather than replaced. A user's own
+    /// <c>Host *</c> setting for it still applies, as it would to <c>ssh</c>.
+    /// </para>
     /// </summary>
-    private static void ApplyHostKeyGate(SshConfigSettings settings, HostKeyGate gate)
+    internal static void ApplyHostKeyGate(SshConfigSettings settings, HostKeyGate gate)
     {
         if (!gate.AskOnUnknown) return;
-        settings.Options![SshConfigOption.StrictHostKeyChecking] = "ask";
+        settings.Options?.Remove(SshConfigOption.StrictHostKeyChecking);
         settings.HostAuthentication = gate.Decide;
     }
 

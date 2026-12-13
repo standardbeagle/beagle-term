@@ -97,6 +97,21 @@ public class HostKeyGateTests : IDisposable
     private static WorkspaceTransportConfig Ws(string uri, string cfg)
         => Assert.IsType<WorkspaceTransportConfig>(TransportConfig.Parse(uri, cfg));
 
+    // ---- the config path's settings ----
+
+    [Fact]
+    public void ATypedHostGetsAskMode_WhichTmdsOnlyHasWhenTheOptionIsUnset()
+    {
+        // Tmds.Ssh's option parser throws on "ask"; ask is what it does when nothing sets it.
+        var asked = SshSettingsBuilder.Build(new WorkspaceTransportConfig
+            { Hostname = "10.0.0.7", AskBeforeTrustingNewHostKey = true }, prompter: null);
+        Assert.False(asked.Options!.ContainsKey(SshConfigOption.StrictHostKeyChecking));
+        Assert.NotNull(asked.HostAuthentication);
+
+        var tofu = SshSettingsBuilder.Build(new WorkspaceTransportConfig { Hostname = "box" }, prompter: null);
+        Assert.Equal("accept-new", tofu.Options![SshConfigOption.StrictHostKeyChecking].FirstValue);
+    }
+
     // ---- the doctor's reach step ----
 
     [Fact]
