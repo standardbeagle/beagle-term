@@ -121,7 +121,15 @@ separates **stopped** from **failed**: exit 2 means the infrastructure ended the
 verdict was reached; a failing batch that ends with a server down is recorded as void and run
 again, never counted. `tman e2e detach` starts the run under its own tman name so its lifetime
 is not its launcher's — from an agent, use that rather than a backgrounded shell.
-`BEAGLE_E2E_SPECS='wsl-*,stale-*'` runs a supervised subset.
+`BEAGLE_E2E_SPECS='wsl-*,stale-*'` runs a supervised subset; `BEAGLE_E2E_TIER=windows|linux` keeps only that tier of `tests/playwright/e2e-platforms.json`.
+
+**Every spec says where it runs: `tests/playwright/e2e-platforms.json`.** `linux` specs (platform-neutral UI
+and daemon behaviour, and the SSH/Docker specs, whose fixtures are Linux containers) run per change on the
+Linux fleet runners; `windows: <why>` specs (WSL, ConPTY, a `win32` branch, the local Windows shell) run on the
+Windows E2E boxes, which can run everything and do nightly. Off Windows, `tman e2e` hands over to
+`scripts/run-e2e-linux.ps1`, which runs only the linux tier, on its own ports and app directories, one stack
+per machine. A new spec needs an entry: Fast Checks runs `node tests/playwright/scripts/check-e2e-platforms.mjs`,
+which also refuses a `linux` spec that drives WSL. dev-setup's `bt-e2e --where auto` splits a run by this file.
 **A green run whose fixtures were not up is not a full verdict.** When Docker does not answer in WSL the SSH and
 Docker-PTY specs skip, and the run can still exit 0: that was 134 of 148 runs on the Windows E2E boxes in one week
 (2026-12-05..12). `run.json` records `fixtures`, and the run's last line says `FIXTURES <state>` unless they were

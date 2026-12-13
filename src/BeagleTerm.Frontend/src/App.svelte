@@ -54,7 +54,7 @@
   import StoreDebug from '$lib/components/StoreDebug.svelte';
   import { commandInputTakesF1 } from '$lib/utils/command-help-key';
   import KeybindingsHelp from '$lib/components/KeybindingsHelp.svelte';
-  import AuthDialog from '$lib/components/AuthDialog.svelte';
+  import CredentialPromptHost from '$lib/components/CredentialPromptHost.svelte';
   import ConfirmReplaceServerDialog from '$lib/components/ConfirmReplaceServerDialog.svelte';
   import ReplaceServerChoiceDialog from '$lib/components/ReplaceServerChoiceDialog.svelte';
   import { replaceChoice } from '$lib/stores/replace-choice.svelte';
@@ -1262,14 +1262,7 @@
       onClose={() => { showDesktopOverview = false; }}
     />
   {/if}
-  {#if authPromptStore.credential}
-    <AuthDialog
-      prompt={authPromptStore.credential.prompt}
-      requestId={authPromptStore.credential.requestId}
-      onSubmit={(rid, credential) => authPromptStore.respond(rid, credential)}
-      onCancel={(rid) => authPromptStore.cancel(rid)}
-    />
-  {/if}
+  <CredentialPromptHost />
   <!-- §3.6: put off with Decide later / Esc, it leaves without refusing; never mounted behind
        the password dialog, whose countdown and card keep running meanwhile. -->
   {#if serverReplacePromptStore.pending.length > 0 && serverReplacePromptStore.dialogOpen && !authPromptStore.credential}
