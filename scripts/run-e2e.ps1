@@ -343,7 +343,12 @@ function New-BatchPlan([string[]]$Specs, [int]$Size, [int]$Lanes) {
 # through the alias as-is paid a `dotnet restore` plus a `dotnet watch` build every time — 25-46s
 # of each restart, most of the "~20-30s" above. Once a built backend has come up healthy, the
 # rest start that same build (-NoBuild), and health is polled every second, not every five.
-$script:backendBuilt = $false
+#
+# BEAGLE_E2E_PREBUILT=1 says the caller has just built this tree (`tman build-e2e`, the E2E runner on
+# the Windows boxes), so even the first start is -NoBuild: a second build of the same tree found
+# nothing to do and still cost a restore and an MSBuild pass. A start that finds no build on disk
+# fails rather than builds, and the run stops on it, as for any backend that will not come up.
+$script:backendBuilt = $env:BEAGLE_E2E_PREBUILT -eq '1'
 function Restart-Backend {
     param([string]$Why)
     $runArgs = @('run', '--name', 'backend', '--replace', '--alias', 'backend-e2e')
@@ -957,10 +962,11 @@ function Test-WslDocker {
     }
 }
 
-# What makes a spec need the Docker fixtures: the SSH auth-matrix hosts (beagle-test-ssh*, the
-# checkSshFixture / checkNoDotnetFixture probes) or the Docker PTY container (checkDockerFixture,
-# docker://). Without them such a spec skips, and its batch still reads green.
-$fixturePattern = 'checkSshFixture|checkDockerFixture|checkNoDotnetFixture|beagle-test-ssh|docker://'
+# What makes a spec need the Docker fixtures: a fixture helper from fixtures/index.ts (the SSH auth-matrix
+# probes, the workspace/docker session helpers, the tarpit), a fixture host alias (beagle-test-ssh*), or a
+# remote URI of a kind only the fixtures serve. Without them such a spec skips, and its batch still reads
+# green. Over-matching costs a setup; missing one skips tests. scripts/e2e-platforms.ps1 keeps the same list.
+$fixturePattern = 'checkSshFixture|checkDockerFixture|checkNoDotnetFixture|checkWorkspaceServer|setupSshWorkspaceSession|setupDockerSession|gotoWorkspaceApp|gotoDockerApp|startSshTarpit|beagle-test-ssh|workspace://|docker://|ssh://'
 function Get-FixtureSpecs([string[]]$Specs) {
     @($Specs | Where-Object {
         $text = Get-Content (Join-Path $playwrightDir $_) -Raw -ErrorAction SilentlyContinue
@@ -1007,6 +1013,16 @@ function Initialize-Fixtures {
         return $false
     }
     $env:BEAGLE_SKIP_FIXTURE_SETUP = 'true'   # for every playwright process this run starts
+
+    # Only when a spec of this run drives them. Setup rebuilds eight containers and deploys the session
+    # server into six: most of a targeted run's setup minutes, paid by runs of `dock` or `split-panes`
+    # that never open an SSH or Docker session. A spec that does names a fixture helper or a remote URI.
+    # BEAGLE_E2E_REQUIRE_FIXTURES=1 sets them up regardless.
+    if (-not $req.Required -and @(Get-FixtureSpecs $specs).Count -eq 0) {
+        $script:fixtureState = 'not needed: no selected spec uses the SSH or Docker fixtures'
+        Write-Host "[e2e] fixtures not set up: no selected spec uses them" -ForegroundColor DarkGray
+        return $false
+    }
 
     if (-not (Test-WslDocker)) {
         $script:fixtureState = "unavailable: Docker did not answer in the default WSL distro within $($script:dockerProbeSeconds)s"
@@ -1126,8 +1142,12 @@ if (-not ((Test-Path $playwrightBin) -or (Test-Path "$playwrightBin.cmd"))) {
 try {
 # A resume is a new process with a new root: what the run it resumes left is swept as its own.
 Enter-RunTemp "e2e-$($run.runId)"
+$fixtureStart = Get-Date
 [void](Initialize-Fixtures)
 $run | Add-Member -NotePropertyName fixtures -NotePropertyValue $script:fixtureState -Force
+# How long the fixtures took to set up (0 when no spec needed them): the journal's own measure of setup cost.
+$run | Add-Member -NotePropertyName fixtureSeconds -NotePropertyValue ([math]::Round(((Get-Date) - $fixtureStart).TotalSeconds)) -Force
+if ($run.fixtureSeconds -gt 0) { Write-Host ("[e2e] fixture setup took {0:n0}s" -f $run.fixtureSeconds) -ForegroundColor DarkGray }
 Write-Run $runDir $run
 
 Set-Location $playwrightDir
@@ -1257,7 +1277,8 @@ Write-Run $runDir $run
 
 $sum = { param($field) ($done.Values | ForEach-Object { [int]$_.$field } | Measure-Object -Sum).Sum }
 Write-Host "[e2e] run $($run.runId) finished: passed $(& $sum 'passed') failed $(& $sum 'failed') skipped $(& $sum 'skipped') across $totalBatches batches" -ForegroundColor $(if ($failedBatches) { 'Red' } else { 'Green' })
-if ($script:fixtureState -ne 'up') {
+# 'not needed' is no gap in the verdict: no selected spec drives the fixtures.
+if ($script:fixtureState -ne 'up' -and $script:fixtureState -notlike 'not needed*') {
     Write-Host "[e2e] FIXTURES $($script:fixtureState): the SSH and Docker-PTY specs did not run, so this verdict does not cover them" -ForegroundColor Yellow
 }
 if ($failedBatches) {
