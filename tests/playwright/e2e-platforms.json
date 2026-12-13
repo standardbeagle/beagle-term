@@ -38,6 +38,7 @@
     "connections.spec.ts": "windows: drives WSL",
     "console-clear.spec.ts": "windows: local shell or ConPTY terminal",
     "console-prompt.spec.ts": "windows: local shell or ConPTY terminal",
+    "credential-prompt-isolation.spec.ts": "windows: branches on win32",
     "daemon-restart-recovery.spec.ts": "linux",
     "database-browser.spec.ts": "windows: drives WSL",
     "database-capability.spec.ts": "windows: drives WSL",

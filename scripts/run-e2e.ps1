@@ -240,7 +240,8 @@ function Restart-LaneBackends {
         $down = @($down | Where-Object { -not (Test-Url "http://127.0.0.1:$($_.BackendPort)/health") })
     }
     if ($down.Count -gt 0) {
-        Write-Host "[e2e] lane backend(s) did not come up: $(($down | ForEach-Object { "$($_.BackendName) (:$($_.BackendPort), .tman\$($_.BackendAlias).log)" }) -join ', ')" -ForegroundColor Red
+        Write-Host "[e2e] lane backend(s) did not come up: $(($down | ForEach-Object { "$($_.BackendName) (:$($_.BackendPort))" }) -join ', ')" -ForegroundColor Red
+        foreach ($l in $down) { [void](Get-BackendFailure $l.Instance) }
         return $false
     }
     Write-Host ("[e2e] {0} lane backend(s) healthy after {1:n0}s" -f $extra.Count, ((Get-Date) - $started).TotalSeconds) -ForegroundColor DarkGray
@@ -357,6 +358,43 @@ function New-BatchPlan([string[]]$Specs, [int]$Size, [int]$Lanes) {
 # nothing to do and still cost a restore and an MSBuild pass. A start that finds no build on disk
 # fails rather than builds, and the run stops on it, as for any backend that will not come up.
 $script:backendBuilt = $env:BEAGLE_E2E_PREBUILT -eq '1'
+# Where a backend that did not come up says why: the instance's own debug log, found by asking the
+# code that decides it (`SessionServer --paths`, BeagleTermPaths) rather than spelling the path here.
+# Prints the newest log's last FATAL / exception lines and returns "<log> - <first such line>" for the
+# run's stop reason. The message used to name `.tman\backend.log`, which bt-e2e runs never write, and on
+# a shared box the newest file of that name was another checkout's from weeks before - the cause it
+# hid was a SessionStoreSchemaTooNewException on the first line of the real log.
+function Get-BackendFailure([string]$Instance) {
+    $dir = $env:BEAGLE_DEBUG_LOG_DIR
+    if (-not $dir) {
+        $dll = Join-Path $repo 'src\BeagleTerm.SessionServer\bin\Debug\net10.0\BeagleTerm.SessionServer.dll'
+        if (Test-Path $dll) {
+            $saved = $env:BEAGLETERM_INSTANCE
+            try {
+                $env:BEAGLETERM_INSTANCE = $Instance
+                $line = @(& dotnet $dll --paths 2>$null) | Where-Object { $_ -match '^logs\s' } | Select-Object -First 1
+                if ($line -match '^logs\s+(.+?)\s+\[') { $dir = $Matches[1] }
+            } catch { } finally { $env:BEAGLETERM_INSTANCE = $saved }
+        }
+    }
+    if (-not $dir) { return "instance $Instance's debug log (its directory could not be resolved: no built SessionServer to ask)" }
+    $log = Get-ChildItem -LiteralPath $dir -Filter 'debug-*.log' -ErrorAction SilentlyContinue |
+        Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if (-not $log) { return "no debug log in $dir (the backend never started far enough to write one)" }
+    $hits = @(Select-String -LiteralPath $log.FullName -Pattern 'FATAL|Unhandled|Exception' -ErrorAction SilentlyContinue |
+        Select-Object -Last 8 | ForEach-Object { $_.Line })
+    Write-Host "[e2e] backend log $($log.FullName) ($($log.LastWriteTime.ToString('HH:mm:ss')))" -ForegroundColor Red
+    if ($hits.Count -eq 0) {
+        Write-Host '[e2e]   no FATAL or exception in it; its last lines:' -ForegroundColor Red
+        Get-Content -LiteralPath $log.FullName -Tail 5 -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "[e2e]   $_" -ForegroundColor Red }
+        return "$($log.FullName) (no FATAL or exception in it)"
+    }
+    $hits | ForEach-Object { Write-Host "[e2e]   $($_.Substring(0, [math]::Min(400, $_.Length)))" -ForegroundColor Red }
+    $first = $hits | Where-Object { $_ -match 'FATAL' } | Select-Object -First 1
+    if (-not $first) { $first = $hits[-1] }
+    return "$($log.FullName) - $($first.Trim().Substring(0, [math]::Min(300, $first.Trim().Length)))"
+}
+
 function Restart-Backend {
     param([string]$Why)
     $runArgs = @('run', '--name', 'backend', '--replace', '--alias', 'backend-e2e')
@@ -626,7 +664,7 @@ if ($forward.Count -gt 0 -and $forward[0] -ne 'shard-plan') {
         if (Restart-Backend $why) {
             Clear-OrphanedDeployLocks
         } else {
-            $down += "backend-e2e did not come up healthy. Start it with:`n    $backendCommand"
+            $down += "backend-e2e did not come up healthy ($(Get-BackendFailure $E2eInstance)). Start it with:`n    $backendCommand"
         }
     }
     # Started or restarted here when down or stale (Confirm-Frontend): a stale module graph fails
@@ -1191,7 +1229,7 @@ for ($n = 1; $n -le $totalBatches; $n++) {
         if (-not (Restart-Backend $why)) {
             # Once more before giving up: a restart can lose a race with the port's last holder.
             if (-not (Restart-Backend 'did not come back healthy; second attempt')) {
-                Stop-Run "the backend did not come back healthy before batch $n (two attempts, 5 min each). Log: .tman\backend.log and %APPDATA%\BeagleTerm\instances\e2e\debug-*.log"
+                Stop-Run "the backend did not come back healthy before batch $n (two attempts, 5 min each). Log: $(Get-BackendFailure $E2eInstance)"
             }
         }
         Clear-OrphanedDeployLocks
