@@ -47,7 +47,7 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
     private readonly EventSubscriptionTracker _tracker = new(msg => ServerLog.Log(msg));
 
     /// <summary>
-    /// The send chain, the created-gate and the attach sequence — shared with Copilot. See
+    /// The send chain, the created-gate and the attach sequence. See
     /// <see cref="AgentSurface"/>. Notably the gate: the agent reports its model/mode options from
     /// inside <c>session/new</c>, before <c>acp.created</c> goes out, and remote sessions had no
     /// model picker until those were held for it.

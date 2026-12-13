@@ -38,7 +38,7 @@ const DRAFT_PERSIST_DEBOUNCE_MS = 1000;
 
 const OVERLAY_MANAGER_KEY = 'overlay-manager';
 
-type PtyCommandType = 'shell' | 'claude' | 'pilot' | 'acp' | 'edit';
+type PtyCommandType = 'shell' | 'claude' | 'acp' | 'edit';
 
 export interface PtyRequestEvent {
   type: PtyCommandType;
@@ -49,6 +49,12 @@ export interface PtyRequestEvent {
   host?: string;
   psSessionId?: string;
   sessionManagerId?: string;
+  /**
+   * The desktop process the new chat belongs to, when the caller knows it (a legacy Copilot chat's
+   * "Start an ACP chat" opens beside itself, under its own owner). Otherwise it is resolved from
+   * `sessionManagerId`, then the desktop's foreground process.
+   */
+  ownerProcessId?: string | null;
 }
 
 /** Null session used when no desktop is active (brief initialization window). */
@@ -248,13 +254,12 @@ export function applyAgentRestore(
     }, opts);
   }
   if (kind === 'copilot') {
-    // `command` carries the model for a Copilot record — informational here, since a
-    // reattach resumes the session with whatever model it is already running.
+    // A LEGACY Copilot SDK chat: read-only over the transcript its host kept (LegacyCopilotChat).
+    // Restore publishes one only after `copilot:transcript` found it; nothing runs behind it.
     return overlay.openChat('copilot', {
-      model: restore.command,
       attachSessionId: restore.sessionId,
       sessionManagerId: restore.sessionManagerId,
-      recovered: restore.recovered
+      recovered: true
     }, opts);
   }
   // A /claude chat rides a pipes process, so the id is a process id and the daemon's ring
@@ -546,21 +551,17 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
             : event.psSessionId ? p.sessionId === event.psSessionId : p.id === desktop.foregroundProcessId);
         openEditor(overlay, event.args[0], { ownerProcessId: owner?.id ?? null, focus: opts.focus });
       }
-    } else if (event.type === 'claude' || event.type === 'pilot' || event.type === 'acp') {
+    } else if (event.type === 'claude' || event.type === 'acp') {
       // Always a NEW chat beside any already open of the kind — never `open()` on the one on
       // screen, which reset it and orphaned its running agent.
       const desktop = desktopStore.desktops.find((d) => d.id === desktopIdFor(overlay));
-      const ownerProcessId = (event.sessionManagerId
+      const ownerProcessId = event.ownerProcessId ?? (event.sessionManagerId
         ? desktop?.processes.find((p) => p.sessionManagerId === event.sessionManagerId)?.id
         : desktop?.foregroundProcessId) ?? null;
       let slot: AgentChatSlot;
       if (event.type === 'claude') {
         slot = overlay.openChat('claude',
           { args: event.args, initialPrompt: event.initialPrompt, sessionManagerId: event.sessionManagerId },
-          { ownerProcessId });
-      } else if (event.type === 'pilot') {
-        slot = overlay.openChat('copilot',
-          { initialPrompt: event.initialPrompt, sessionManagerId: event.sessionManagerId },
           { ownerProcessId });
       } else {
         // `command` is the CLI the ACP pipe attaches to (`/acp opencode`). Dropping it here

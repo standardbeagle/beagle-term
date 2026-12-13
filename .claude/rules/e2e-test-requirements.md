@@ -66,20 +66,15 @@ BEAGLE_ACP_COMMAND="node tests/BeagleTerm.Tests/Fixtures/mock-acp.js" dotnet run
 
 `acp.spec.ts` 依 `BEAGLE_ACP_COMMAND` 之有無明跳（`test.skip`）。同仿亦供 C# `AcpServiceLifecycleTests`（經 `command` 參注入），故單一仿覆單元與 E2E 二層。無 node 則 `SkippableFact` 明跳。
 
-## Copilot 之仿
+## 具名代理之替（agent shims）
 
-指 `BEAGLE_COPILOT_PATH` 於仿（**裸徑**。非 `node <path>` 之命 — Copilot SDK 見 `.js` 自以 node 跑之）：
+`/acp copilot` 以名啟 `copilot --acp --stdio`。不經 `BEAGLE_ACP_COMMAND`（彼唯管裸 `/acp`）。
+故試之須 PATH 上有假 `copilot`：`tests/playwright/fixtures/agent-shims/`（`copilot` sh 與 `copilot.cmd`）
+棄其旗。以 `node mock-acp.js` 應之。後端之 PATH 前置此目錄。並設 `BEAGLE_E2E_AGENT_SHIMS=<目錄>`
+（`scripts/start-backend.ps1`；CI 自啟之後端由 `playwright.config.ts` 設之）。
+`acp-builtin-agents.spec.ts` 依其有無明跳。勿置此目錄於用者之 PATH。
 
-```bash
-BEAGLE_COPILOT_PATH="tests/playwright/fixtures/mock-copilot.js" dotnet run ...
-```
-
-`mock-copilot.js` 非啞管。乃真 SDK 服端：SDK 以 `--stdio` 生之（`UseStdio` 默真。BeagleTerm
-無處關之。故 stdio 為唯一之途 — 仿不承 TCP）。LSP 框架之 JSON-RPC 於 stdin/stdout。`ping` 答
-protocolVersion。`session.create`／`session.send` 應之。事件以 `session.event` 通知
-（`assistant.message_delta` 而後 `session.idle`）。答皆 `Echo: <prompt>`。
-戒：stdout 唯容框架 — 一行雜出即 `BadRpcHeaderException` 斷連。
-`MockCopilotCliTests` 以真 SDK 證此仿之線協議 — SDK 升版而握手敗。先跑此。
+Copilot SDK（`/pilot`）已刪。無其仿。
 
 ## 治具之命：一跑一屬，跑終即除
 

@@ -30,7 +30,6 @@ public sealed class DrainPolicyTests
         ["pane.respawn"] = RpcWork.NewWork,
         ["acp.create"] = RpcWork.NewWork,
         ["ai.create"] = RpcWork.NewWork,
-        ["copilot.create"] = RpcWork.NewWork,
         ["sm.connect"] = RpcWork.NewSessionManager,
     };
 

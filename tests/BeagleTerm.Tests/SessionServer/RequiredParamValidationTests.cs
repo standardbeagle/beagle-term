@@ -81,12 +81,12 @@ public class RequiredParamValidationTests : IAsyncLifetime
         AssertInvalidParams(response, "sessionId");
     }
 
-    // ---- CopilotRpcHandler: copilot.create missing sessionId ----
+    // ---- LegacyCopilotTranscripts: copilot.transcript missing sessionId ----
 
     [Fact]
-    public async Task CopilotCreate_MissingSessionId_ReturnsInvalidParams()
+    public async Task CopilotTranscript_MissingSessionId_ReturnsInvalidParams()
     {
-        var response = await SendRequestAsync("copilot.create", new { model = "gpt-4.1" });
+        var response = await SendRequestAsync("copilot.transcript", new { });
 
         AssertInvalidParams(response, "sessionId");
     }

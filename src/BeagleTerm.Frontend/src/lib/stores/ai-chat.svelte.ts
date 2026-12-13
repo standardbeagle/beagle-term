@@ -2,7 +2,7 @@
  * Generic AI chat session lifecycle store.
  *
  * Manages open/close/background/foreground state for any AI chat provider
- * (Claude, Copilot, etc.) using a single parameterized implementation.
+ * (Claude, ACP, the legacy Copilot transcript) using a single parameterized implementation.
  *
  * All persistent chat state (messages, sessionId, inputValue, scroll position,
  * connection/processing flags) is stored here so that it survives desktop
@@ -18,7 +18,7 @@ import type { ChatTurnFold } from './chat-turn-fold';
 /** Provider-specific initial state passed when opening a session. */
 export interface AiChatInit {
   initialPrompt?: string;
-  /** Extra provider-specific fields (e.g. `args` for Claude, `model` for Copilot). */
+  /** Extra provider-specific fields (e.g. `args` for Claude, `command` for ACP). */
   [key: string]: unknown;
 }
 
@@ -112,7 +112,7 @@ export interface AiChatSession {
   agentCwd: string | null;
   /** Saved scroll position for approximate restoration. */
   scrollTop: number;
-  /** Total cost (Claude-specific, 0 for Copilot). */
+  /** Total cost (Claude-specific, 0 otherwise). */
   totalCost: number;
   /**
    * Runtime, turns, time blocked on the user, tool calls, tokens, cost, context fill and quota —
@@ -125,7 +125,7 @@ export interface AiChatSession {
   pendingPermission: ClaudePermissionRequest | null;
   /** Pending Claude question (Claude-specific). */
   pendingQuestion: ClaudeQuestion | null;
-  /** Pending Copilot input request (Copilot-specific). */
+  /** A question the agent asked mid-turn, waiting on the user (none of today's providers set it). */
   pendingInputRequest: { question: string } | null;
   /**
    * A provider's own blocking prompt that has no typed field above — ACP's permission request.
@@ -153,8 +153,8 @@ export interface AiChatSession {
    */
   takeFocusRequest(): { origin: Element | null } | null;
   /**
-   * When the agent last produced ANYTHING, of any kind. Shared across /acp, /claude and
-   * /copilot so "has this gone quiet?" is one question with one answer, rather than three
+   * When the agent last produced ANYTHING, of any kind. Shared across /acp and /claude
+   * so "has this gone quiet?" is one question with one answer, rather than three
    * providers each inventing their own clock. Advanced by updateStatus (which every provider
    * already calls on output) and by noteActivity for anything that does not change status.
    */
@@ -244,7 +244,7 @@ export interface AiChatSession {
    * answering our own create (its correlationId) or our own reattach (`attachSessionId`, the
    * session being restored) — never "any error while I have no id yet", which is how every
    * unbound chat used to display every other chat's failure (`.claude/rules/correlation-ids`:
-   * null matches null). One rule for /acp, /claude and /copilot, kept here so the three cannot
+   * null matches null). One rule for /acp and /claude, kept here so they cannot
    * drift apart again.
    */
   isOurReply(

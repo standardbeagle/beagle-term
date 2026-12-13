@@ -1,6 +1,6 @@
 # Start the backend wired for E2E: SSH fixture aliases, isolated instance (own daemon
 # socket namespace AND own sessions.db), headless server-replacement auto-approve, and the
-# Claude/ACP/Copilot mocks. See start-backend.ps1 for what each switch does.
+# Claude/ACP mocks. See start-backend.ps1 for what each switch does.
 #
 # This script is the ONE definition of that flag set. It exists because the flags used to
 # be inlined in both .tman.kdl (backend-e2e alias) and .agnt.kdl (autostart backend) with a
@@ -46,5 +46,5 @@ Remove-Item -LiteralPath $fakeWslControl -Force -ErrorAction SilentlyContinue
 $env:BEAGLE_TEST_WSL_EXE = '@' + $fakeWslControl
 
 & (Join-Path $PSScriptRoot 'start-backend.ps1') -Port $Port -NoWatch:$NoWatch -NoBuild:$NoBuild `
-    -SshTestState -IsolatedRuntime -Instance $Instance -ClaudeMock -AcpMock -CopilotMock -FakeTman
+    -SshTestState -IsolatedRuntime -Instance $Instance -ClaudeMock -AcpMock -FakeTman
 exit $LASTEXITCODE

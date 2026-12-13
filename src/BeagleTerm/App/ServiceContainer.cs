@@ -1,4 +1,3 @@
-using BeagleTerm.Copilot;
 using BeagleTerm.Layout;
 using BeagleTerm.Notifications;
 using BeagleTerm.Plugins;
@@ -42,7 +41,6 @@ internal sealed class ServiceContainer : IDisposable
         _localBridgeManager = new LocalSessionBridgeManager { AttachOnly = localDaemonAttachOnly };
         BackgroundManager = new BackgroundProcessManager();
         PtySessionManager = new PtySessionManager();
-        CopilotService = new CopilotService();
         AcpService = new Acp.AcpService(msg => DiagnosticLog.Log(msg));
         NotificationService = new NotificationService(BackgroundManager, PtySessionManager, sessionManager.JobManager);
         PluginService = new PluginService();
@@ -68,7 +66,6 @@ internal sealed class ServiceContainer : IDisposable
 
     public BackgroundProcessManager BackgroundManager { get; }
     public PtySessionManager PtySessionManager { get; }
-    public CopilotService CopilotService { get; }
     public Acp.AcpService AcpService { get; }
     public NotificationService NotificationService { get; }
     public PluginService PluginService { get; }
@@ -130,7 +127,6 @@ internal sealed class ServiceContainer : IDisposable
         }
 
         PtySessionManager.Dispose();
-        CopilotService.DisposeAsync().AsTask().GetAwaiter().GetResult();
         AcpService.DisposeAsync().AsTask().GetAwaiter().GetResult();
         NotificationService.Dispose();
         MediaServer.Dispose();

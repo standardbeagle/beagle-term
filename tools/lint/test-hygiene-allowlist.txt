@@ -19,7 +19,6 @@
 
 # R4 — unbounded wait (awaited ReadLineAsync(), WaitForExit(), bare `await x.Task;`)
 R4::tests/BeagleTerm.Tests/Capabilities/GitRpcHandlerTests.cs::process!.WaitForExit()  # debt: short-lived child process that exits on its own; a hang would be named by blame-hang (4m)
-R4::tests/BeagleTerm.Tests/CopilotCommand/CopilotServiceIntegrationTests.cs::await idle.Task  # debt: already bounded by the Task.WhenAny(30s) on the line before
 R4::tests/BeagleTerm.Tests/PowerShell/Git/GitFunctionIntegrationTests.cs::proc.WaitForExit()  # debt: short-lived child process that exits on its own; a hang would be named by blame-hang (4m)
 R4::tests/BeagleTerm.Tests/PowerShell/Git/GitServiceTests.cs::proc.WaitForExit()  # debt: short-lived child process that exits on its own; a hang would be named by blame-hang (4m)
 R4::tests/BeagleTerm.Tests/Pty/LocalSessionBridgeManagerReconnectTests.cs::await gate.Task  # debt: deliberate hold inside a fake handler; the test releases it and bounds its own waits
@@ -63,8 +62,6 @@ R5::tests/BeagleTerm.Tests/Pty/WslConnectionTests.cs::class WslConnectionTests  
 # R8 — a short literal limit on a wait or an elapsed time (see .claude/rules/test-hygiene.md)
 R8::tests/BeagleTerm.Tests/Acp/AcpServiceLifecycleTests.cs::p.WaitForExit(5000)  # debt: tool-availability probe; an unfinished probe skips the test, never fails it
 R8::tests/BeagleTerm.Tests/Acp/AcpStdinEncodingTests.cs::using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2))  # debt: the timeout is the input under test (a caller token the test expects to cancel)
-R8::tests/BeagleTerm.Tests/Copilot/CopilotOneShotLifetimeTests.cs::if (!p.WaitForExit(5000) || p.ExitCode != 0) return null  # debt: tool-availability probe; an unfinished probe skips the test, never fails it
-R8::tests/BeagleTerm.Tests/Copilot/MockCopilotCliTests.cs::p.WaitForExit(5000)  # debt: tool-availability probe; an unfinished probe skips the test, never fails it
 R8::tests/BeagleTerm.Tests/Integration/ConnectionTimeoutTests.cs::cts.CancelAfter(50)  # debt: the timeout is the input under test (a caller token the test expects to cancel)
 R8::tests/BeagleTerm.Tests/Integration/ConnectionTimeoutTests.cs::using var stage = new CancellationTokenSource(50)  # debt: the timeout is the input under test (a caller token the test expects to cancel)
 R8::tests/BeagleTerm.Tests/Integration/SshBridgeDisconnectTests.cs::using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10))  # debt: SSH fixture reachability probe; a timeout skips the test, never fails it
