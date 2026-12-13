@@ -240,13 +240,40 @@ async function expectActiveTabOn(page: Page, remoteUri: string, timeoutMs: numbe
   // layout between specs) shows a badge at once, and the fixture then typed into whatever the
   // foreground was — a restored WSL tab — while the auto-session was still connecting. The status
   // bar names the FOREGROUND process's own host, so that is where the proof has to come from.
-  const host = remoteUri.replace(/^[a-z]+:\/\//i, "").replace(/\?.*$/, "");
-  if (host) {
+  const name = hostNameIn(remoteUri);
+  if (name) {
     await expect(
       page.locator(".status-bar .connection-indicator .connection-label"),
       `foreground process never bound to ${remoteUri}`
-    ).toHaveText(host, { timeout: timeoutMs });
+    ).toHaveText(hostLabelPattern(name), { timeout: timeoutMs });
   }
+}
+
+/**
+ * The name a remote URI reaches its host by: the SSH alias or host without user and port
+ * (`workspace://testuser@beagle-test-ssh:2232` -> `beagle-test-ssh`), the WSL distro
+ * (`wsl://beagle-e2e` -> `beagle-e2e`). Empty for the default distro (`wsl://`).
+ */
+export function hostNameIn(remoteUri: string): string {
+  return remoteUri
+    .replace(/^[a-z]+:\/\//i, "")
+    .replace(/[?/].*$/, "")
+    .replace(/^[^@]*@/, "")
+    .replace(/:\d+$/, "");
+}
+
+/**
+ * What the status bar shows for a host reached by `name`. The page names a COMPUTER, never the
+ * URI it was reached at (`hostLabelOf`, AGENTS.md "What a computer is called"): `beagle-test-ssh`
+ * for `testuser@beagle-test-ssh`, `<this computer> (WSL beagle-e2e)` for a distro, and the user or
+ * port only when two keys reach a computer of the same name (`testuser@beagle-test-ssh`,
+ * `beagle-test-ssh (:2232)`). So the name must appear as a whole token: `beagle-test-ssh` must
+ * not match `beagle-test-ssh-nodotnet`, and this computer's own name (a local foreground) never
+ * contains it.
+ */
+export function hostLabelPattern(name: string): RegExp {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(^|[\\s@(])${escaped}($|[\\s:)])`, "i");
 }
 
 /**
