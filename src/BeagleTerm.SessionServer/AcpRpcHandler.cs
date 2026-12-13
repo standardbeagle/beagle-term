@@ -526,6 +526,9 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
         var requestId = request.GetStringParam("requestId");
         var optionId = request.GetStringParam("optionId");
         var cancelled = request.GetParam("cancelled") is { ValueKind: System.Text.Json.JsonValueKind.True };
+        // An agent question's answer (elicitation/create) rides the permission answer path, so it
+        // is journaled, gated, owned and released exactly like a permission prompt.
+        var answer = AcpQuestionAnswer.From(request.GetParam("answer"));
 
         if (string.IsNullOrEmpty(sessionId) || string.IsNullOrEmpty(requestId))
         {
@@ -537,7 +540,7 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
         if (await OwnershipGuard.RefuseIfForeignAsync(client, request, _journal.OwnerOf(sessionId), ct))
             return;
 
-        var answered = _acp.RespondPermission(sessionId, requestId, optionId, cancelled);
+        var answered = _acp.RespondPermission(sessionId, requestId, optionId, cancelled, answer);
         if (request.IsNotification) return;
 
         // A click that answered nothing must not look like one that did: the chat has already

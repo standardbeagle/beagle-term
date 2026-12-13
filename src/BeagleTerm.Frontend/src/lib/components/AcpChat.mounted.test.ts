@@ -126,6 +126,35 @@ describe('AcpChat permission prompt', () => {
     expect(session.blockedOnUser).toBe(true);
   });
 
+  it("shows the agent's question as a form and sends the answer on the permission path", async () => {
+    const { el, session } = await liveChat('acp-1');
+    deliver('acp:permissionRequest', {
+      sessionId: 'acp-1',
+      request: JSON.stringify({
+        requestId: 'q-1', kind: 'elicitation', options: [], toolCall: { title: 'Codex needs your input to continue.' },
+        elicitation: {
+          mode: 'form', message: 'Codex needs your input to continue.',
+          requestedSchema: { type: 'object', properties: { color: { type: 'string', title: 'Which color?', oneOf: [{ const: 'Red', title: 'Red' }, { const: 'Blue', title: 'Blue' }] } }, required: ['color'] }
+        }
+      })
+    });
+    await settle();
+
+    expect(el.querySelector('[data-testid="acp-question"]')).not.toBeNull();
+    expect(session.blockedOnUser).toBe(true);
+    const blue = [...el.querySelectorAll<HTMLInputElement>('input[type="radio"]')].find((r) => r.value === 'Blue')!;
+    blue.checked = true;
+    blue.dispatchEvent(new Event('change', { bubbles: true }));
+    await settle();
+    el.querySelector<HTMLButtonElement>('[data-testid="acp-question-submit"]')!.click();
+    await settle();
+
+    expect(sent('acp:permissionResponse')[0]).toEqual({
+      sessionId: 'acp-1', requestId: 'q-1', answer: { action: 'accept', content: { color: 'Blue' } }
+    });
+    expect(el.querySelector('[data-testid="acp-question"]')).toBeNull();
+  });
+
   it('a restored prompt can be dismissed without sending anything', async () => {
     const { el, session } = await prompted();
     button(el, 'Allow')!.click();

@@ -105,7 +105,8 @@ internal sealed class BridgeAiContext : ISessionAgents
     }
 
     public async Task RespondAcpPermissionAsync(
-        string sessionId, string requestId, string? optionId, bool cancelled, CancellationToken ct = default)
+        string sessionId, string requestId, string? optionId, bool cancelled, CancellationToken ct = default,
+        BeagleTerm.Acp.AcpQuestionAnswer? answer = null)
     {
         var bridge = await _getBridge(ct);
         var response = await bridge.SendRequestAsync("acp.permissionResponse", new
@@ -113,7 +114,9 @@ internal sealed class BridgeAiContext : ISessionAgents
             sessionId,
             requestId,
             optionId,
-            cancelled
+            cancelled,
+            // An agent question's answer (elicitation): {action, content}. Absent for a permission.
+            answer = answer is null ? null : new { action = answer.Action, content = answer.Content }
         }, ct);
         // A refusal (foreign owner) or "nothing to answer" (stale request id) must reach the
         // chat, which has already dismissed its dialog on the assumption the click landed.

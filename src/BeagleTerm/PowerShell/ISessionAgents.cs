@@ -32,7 +32,8 @@ public interface ISessionAgents
     Task AbortAcpSessionAsync(string sessionId, CancellationToken ct = default);
 
     Task RespondAcpPermissionAsync(
-        string sessionId, string requestId, string? optionId, bool cancelled, CancellationToken ct = default);
+        string sessionId, string requestId, string? optionId, bool cancelled, CancellationToken ct = default,
+        BeagleTerm.Acp.AcpQuestionAnswer? answer = null);
 
     /// <summary>Changes a negotiated agent setting (model, mode, effort).</summary>
     Task SetAcpConfigOptionAsync(

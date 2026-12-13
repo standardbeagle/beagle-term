@@ -13,6 +13,7 @@
  */
 import { createAcpActivity } from './acp-activity.svelte';
 import type { AiChatSession } from './ai-chat.svelte';
+import type { AcpElicitation } from '$lib/utils/acp-elicitation';
 
 export interface AcpConfigChoice {
   value: string;
@@ -51,6 +52,11 @@ export interface AcpPermissionPrompt {
   requestId: string;
   title: string;
   options: AcpPermissionOption[];
+  /**
+   * Set when this is the agent ASKING something (ACP `elicitation/create`) rather than asking
+   * permission: answered with a form or a link, on the same path (AcpQuestionCard).
+   */
+  elicitation?: AcpElicitation;
   /** Set when an answer to this prompt was not delivered: shown on the card, with Dismiss. */
   failure?: string;
 }
