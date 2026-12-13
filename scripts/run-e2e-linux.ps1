@@ -266,6 +266,17 @@ try {
     if ($run.state -eq 'aborted') { Say "RUN STOPPED: $($run.reason)" Red }
     $run.endedAt = (Get-Date).ToString('o')
     Write-Run
+    # The run's own logs (backend, frontend, the GUI's debug log and the local daemon's) are kept with the journal
+    # when the run did not pass: the temp root goes, and a failure is read from these.
+    if ($script:result -ne 0) {
+        $keep = Join-Path $runDir 'logs'
+        New-Item -ItemType Directory -Force -Path $keep | Out-Null
+        Get-ChildItem $root -File -Filter '*.log*' -ErrorAction SilentlyContinue | Copy-Item -Destination $keep -ErrorAction SilentlyContinue
+        foreach ($d in 'logs', 'data', 'state') {
+            Get-ChildItem (Join-Path $root $d) -Recurse -File -Include '*.log' -ErrorAction SilentlyContinue |
+                Copy-Item -Destination $keep -ErrorAction SilentlyContinue
+        }
+    }
     Remove-Item -Recurse -Force $root -ErrorAction SilentlyContinue
     Remove-Item "$lockPath.owner" -ErrorAction SilentlyContinue
     if ($lock) { $lock.Dispose() }
