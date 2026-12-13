@@ -1030,11 +1030,12 @@ import type { Execution } from '$lib/types';
   /** Pages: a glance parks a page and shows only its address, so they keep a live size (pane-sizing). */
   const livePanes = $derived(new Set(paneIds.filter((id) => isBrowser(id))));
   /**
-   * The focus the sizes read. A press focuses its pane at once (onpointerdown), but the sizes keep the focus the press
-   * began under until it is released: resized under the pointer, the press and its release land on different elements
-   * and the click never happens — "Back to chat" in an unfocused chat moved 44px between them and did nothing.
+   * The focus the layout reads. A press focuses its pane at once (onpointerdown), but the pane sizes and the command
+   * bar keep what the press began under until it is released: moved under the pointer, the press and its release land
+   * on different elements and the click never happens — "Back to chat" in an unfocused chat moved 44px (the bar hid
+   * as the chat came to the front) between them and did nothing.
    */
-  let pressFocus = $state<{ focus: string | null } | null>(null);
+  let pressFocus = $state<{ focus: string | null; inputHidden: boolean } | null>(null);
   const sizingFocus = $derived(pressFocus ? pressFocus.focus : foregroundId);
   // Released after the input's whole sequence (pointerup, mouseup, click) has been dispatched: a resize between them
   // would move the click's target just the same.
@@ -1516,7 +1517,7 @@ import type { Execution } from '$lib/types';
    * disabled, saying "a terminal is in front"). It stays MOUNTED: its subscriptions, focus target
    * and per-desktop state survive, and it is back the moment the view is not single-terminal.
    */
-  const inputHidden = $derived.by(() => {
+  const inputHiddenNow = $derived.by(() => {
     if (fullscreenExecutionId !== null) return true;
     const desktop = desktopId
       ? desktopStore.desktops.find((d) => d.id === desktopId)
@@ -1527,6 +1528,8 @@ import type { Execution } from '$lib/types';
     const front = frontKindOf(fg);
     return front === 'terminal' || front === 'chat' || front === 'page';
   });
+  /** Held for a press like the pane sizes (`pressFocus`): pressing a chat's pane hid the bar under the pointer. */
+  const inputHidden = $derived(pressFocus ? pressFocus.inputHidden : inputHiddenNow);
   // The terminal gains (or gives back) the bar's height: refit it.
   let lastInputHidden: boolean | undefined;
   $effect(() => {
@@ -1963,7 +1966,7 @@ import type { Execution } from '$lib/types';
 </script>
 
 <svelte:window
-  onpointerdowncapture={() => { pressFocus = { focus: foregroundId }; }}
+  onpointerdowncapture={() => { pressFocus = { focus: foregroundId, inputHidden: inputHiddenNow }; }}
   onpointerupcapture={() => setTimeout(releasePress)}
   onpointercancelcapture={releasePress}
   onblur={releasePress}
