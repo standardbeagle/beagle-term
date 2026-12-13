@@ -915,6 +915,9 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader, ITree
     {
         if (DaemonStartStoppedUnbound(report))
             DiagnosticLog.Log($"WSL daemon start on {Host}: {DaemonStoppedNote}; it was stopped and its socket/pid files removed");
+        if (DaemonStartBoundElsewhere(report) is { } boundAt)
+            DiagnosticLog.Log($"WSL daemon start on {Host}: the daemon announced its socket at {boundAt}, not where this " +
+                "connection computed it; it was left running");
         if (DaemonStartReportedRunning(report))
         {
             DiagnosticLog.Log($"WSL daemon start reported the socket bound on {Host}; skipping the socket poll");

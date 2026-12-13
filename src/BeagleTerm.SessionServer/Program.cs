@@ -228,6 +228,9 @@ static async Task<int> RunDaemonAsync(string[] args)
     // remote terminal would silently lose their debugger. See DaemonLaunchEnvironment.
     DaemonLaunchEnvironment.RemoveFromProcess();
 
+    // E2E only (MinimalShells): say once whether this daemon's shells skip profile and rc files.
+    MinimalShellPolicy.Announce();
+
     // The payload's tools arrive without their execute bit (see MakeToolsExecutable); before the
     // first terminal puts them on its PATH.
     PtyEnvironment.MakeToolsExecutable(AppContext.BaseDirectory);
@@ -275,7 +278,7 @@ static async Task<int> RunDaemonAsync(string[] args)
     }
 
     Console.Error.WriteLine(
-        $"beagle-session-server listening on {server.SocketPath} (pid {Environment.ProcessId})");
+        $"{SocketPathBuilder.DaemonListeningPrefix}{server.SocketPath} (pid {Environment.ProcessId})");
 
     // Same prewarm the local daemon does (see RunLocalAsync): the one-time PowerShell SDK cost
     // is paid here, overlapped with the GUI's bridge bring-up, rather than on the user's first
@@ -446,6 +449,7 @@ static async Task<int> RunLocalAsync(string[] args)
     // before PosixSignalRegistration, so .NET installs a real handler over SIG_DFL. See
     // RunDaemonAsync and NativeSignals for why both orderings are load-bearing.
     NativeSignals.ClearInheritedSignalIgnores();
+    MinimalShellPolicy.Announce(); // E2E only: see RunDaemonAsync
 
     // A nonzero port is an isolated test daemon: its terminals are its own, never a shared host's.
     await ConfigurePtyHostAsync(args, production: port == 0);
@@ -689,7 +693,9 @@ static int RunStopLocal(string[] args)
 static async Task<int> RunAttachAsync()
 {
     ProcessTitle.Set(ProcessTitle.Attach); // before the first await, on the main thread: see RunDaemonAsync
-    var socketPath = BeagleTerm.Utilities.SocketPathBuilder.Build("session-server");
+    // Where the daemon IS, not where one starting now would be: the XDG runtime dir can appear after
+    // the daemon chose the temp directory (WSLg, on a freshly booted distro).
+    var socketPath = BeagleTerm.Utilities.SocketPathBuilder.ForClient("session-server");
 
     using var cts = new CancellationTokenSource();
 
