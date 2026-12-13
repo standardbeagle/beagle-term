@@ -318,6 +318,20 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     }
 
     /// <summary>
+    /// Whether this terminal's agent — the one nearest its shell, looked up again now rather than from the last
+    /// poll — is an agent other than <paramref name="agent"/>. A hook of <paramref name="agent"/>'s then belongs to an
+    /// agent that terminal's agent started (a <c>claude -p</c> an agy runs as a tool), not to the terminal
+    /// (<see cref="ClaudeHookScope"/>). False when no agent is found: that is no evidence of nesting.
+    /// </summary>
+    internal bool RunsAnotherAgentThan(string agent, DateTime utcNow)
+    {
+        // A hook's report is a few a turn, not a poll: look again so an agent the user swapped in a moment ago counts.
+        lock (_activityLock) _agentLookedUpAt = DateTime.MinValue;
+        _ = EffectiveProgram(utcNow);
+        return DetectedAgent is { } found && !string.Equals(found, agent, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
     /// The program the classifier should treat this pane as: what it was spawned as when that is an agent,
     /// else an agent found under it, else the spawn command (so a plain shell stays unknown).
     /// </summary>

@@ -900,6 +900,17 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
         // render "agent": the messages framed for an agent (AgentMessageFraming) — what the plugin's hooks hand
         // it — with only those that fit, so the reader acks exactly what it was shown. Always a peek then.
         var render = request.GetStringParam("render") == "agent";
+        // render "agent" is the Claude plugin's mail hook. Run by a Claude that the terminal's agent started (agy running
+        // `claude -p`), it would hand that Claude — and ack — the mail addressed to the terminal (ClaudeHookScope).
+        if (render && peer.Process is { } owner && !ClaudeHookScope.SpeaksFor(owner, "a mail read"))
+        {
+            await client.WriteResponseAsync(request.Id, new
+            {
+                address = peer.Address, messages = Array.Empty<object>(), remaining = Mailboxes.Count(peer.Address),
+                context = (string?)null, ignored = "nested-agent",
+            }, ct);
+            return;
+        }
         var messages = await Mailboxes.ReceiveAsync(peer.Address, max, peek || render, wait, ct);
         string? context = null;
         if (render)

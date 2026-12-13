@@ -477,6 +477,13 @@ internal sealed partial class MessageRpcHandler
             await RefuseAsync(client, request, new(CallerIdentity.NoIdentity.Message, new { reason = CallerIdentity.NoIdentity.Reason }), ct);
             return;
         }
+        // Only the Claude plugin's SessionStart hook registers an inbox; one run by a Claude the terminal's agent started
+        // must not take the terminal's mail into that Claude (ClaudeHookScope).
+        if (peer.Process is { } owner && !ClaudeHookScope.SpeaksFor(owner, "an inbox"))
+        {
+            await client.ReplyAsync(request, new { registered = false, outcome = "nested-agent", enabled = Inbox.Enabled }, ct);
+            return;
+        }
         var outcome = await Inbox.RegisterAsync(peer, request.GetStringParam("socket"), ct);
         await client.ReplyAsync(request, new { registered = outcome == "registered", outcome, enabled = Inbox.Enabled }, ct);
     }
