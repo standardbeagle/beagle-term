@@ -136,7 +136,13 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
         _home = home ?? FleetHome.Fixed(table is not null);
         _leaseFile = table is null ? null : leaseFile ?? (file is null ? null : FleetLeaseFile.Beside(file));
         Allocations = allocations;
-        if (allocations is not null) allocations.HoldChanged = AnnounceHold;
+        if (allocations is not null)
+        {
+            allocations.HoldChanged = AnnounceHold;
+            // The panel's lease rows: this daemon's table when it owns it, else the window's copy of the owner's.
+            allocations.Leases = PanelLeases;
+            allocations.Resources = PanelResources;
+        }
         _file = file;
         _feed = feed;
         _isLive = isLive;
@@ -165,6 +171,7 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
         Register("fleet.addResource", RpcWork.Plumbing, (c, r, ct) => Route(c, r, "fleet.addResource", needsHolder: false, ct));
         Register("fleet.removeResource", RpcWork.Plumbing, (c, r, ct) => Route(c, r, "fleet.removeResource", needsHolder: false, ct));
         Register("fleet.forwardResult", RpcWork.Plumbing, HandleForwardResult);
+        Register("fleet.leaseRows", RpcWork.Plumbing, HandleLeaseRows);
         Register("fleet.home", RpcWork.Plumbing, async (c, r, ct) =>
         {
             await _home.OwnsAsync(ct).ConfigureAwait(false);
@@ -195,6 +202,7 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
     {
         _forwards.ForgetWindow(clientId);
         ForgetWaiter(clientId);
+        ForgetMirror(clientId);
         Allocations?.Unsubscribe(clientId);
         Allocations?.Holds.ReleaseHolder(WindowHolder(clientId), "window-closed");
     }

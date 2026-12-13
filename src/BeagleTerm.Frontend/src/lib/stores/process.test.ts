@@ -57,6 +57,7 @@ import {
 } from './process.svelte';
 import { interruptions } from './interruptions.svelte';
 import { noteCellSize, resetCellSizeForTests } from '$lib/terminal/cell-pixels';
+import { autoContinueSetting } from './auto-continue.svelte';
 
 describe('processStore', () => {
   beforeEach(() => {
@@ -86,6 +87,23 @@ describe('processStore', () => {
 
       const [, payload] = mockSend.mock.calls[0];
       expect(payload.args).toEqual(['-l', '--norc']);
+    });
+
+    it("a restart of what an upgrade cut off carries the user's auto-continue setting, only when it is off", () => {
+      processStore.spawnProcess('sm-1', 'claude', 80, 24, [], false, undefined, undefined, undefined, 'old-proc');
+      expect(mockSend.mock.calls[0][1]).toMatchObject({ continueOf: 'old-proc' });
+      expect(mockSend.mock.calls[0][1]).not.toHaveProperty('autoContinue');
+
+      autoContinueSetting.apply(false);
+      try {
+        processStore.spawnProcess('sm-1', 'claude', 80, 24, [], false, undefined, undefined, undefined, 'old-proc');
+        expect(mockSend.mock.calls[1][1]).toMatchObject({ continueOf: 'old-proc', autoContinue: false });
+        // Not a restart: nothing to continue, nothing to say.
+        processStore.spawnProcess('sm-1', 'bash', 80, 24);
+        expect(mockSend.mock.calls[2][1]).not.toHaveProperty('autoContinue');
+      } finally {
+        autoContinueSetting.apply(true);
+      }
     });
 
     it('returns the correlationId for matching spawned responses', () => {

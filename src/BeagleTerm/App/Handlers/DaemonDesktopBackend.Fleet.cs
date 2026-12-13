@@ -148,8 +148,55 @@ internal sealed partial class DaemonDesktopBackend
         _ = Task.Delay(FleetDebounce).ContinueWith(_ =>
         {
             Interlocked.Exchange(ref _fleetScheduled, 0);
-            if (!_disposed) _notify?.Invoke("fleet:changed", new { });
+            if (_disposed) return;
+            _notify?.Invoke("fleet:changed", new { });
+            _ = CarryFleetLeaseRowsAsync();
         }, TaskScheduler.Default);
+    }
+
+    private int _fleetRowsRunning;
+    private int _fleetRowsAgain;
+
+    /// <summary>
+    /// The Fleet panel's snapshot is built by this computer's local daemon, which does not own the lease
+    /// table while the inventory's hub does. So after every lease event this reads the owner's table
+    /// (<c>fleet.status</c>, with <c>fleet.home</c>'s hub name for the owner's own terminals) and hands
+    /// it to the local daemon as <c>fleet.leaseRows</c>; the daemon decides whether to use it. Nothing
+    /// to carry when the local daemon is the owner. One at a time; an event during a run runs it again.
+    /// </summary>
+    internal async Task CarryFleetLeaseRowsAsync()
+    {
+        Interlocked.Exchange(ref _fleetRowsAgain, 1);
+        if (Interlocked.Exchange(ref _fleetRowsRunning, 1) == 1) return;
+        try
+        {
+            while (!_disposed && Interlocked.Exchange(ref _fleetRowsAgain, 0) == 1)
+            {
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                var local = await _acquire(null, cts.Token).ConfigureAwait(false);
+                var home = await FleetHomeAsync(cts.Token).ConfigureAwait(false);
+                if (ReferenceEquals(home, local)) continue;
+                var who = await home.SendRequestAsync("fleet.home", new { }, cts.Token).ConfigureAwait(false);
+                var status = await home.SendRequestAsync("fleet.status", Window.Params(), cts.Token).ConfigureAwait(false);
+                if (status.IsError || status.Result is not { ValueKind: JsonValueKind.Object } rows) continue;
+                var hub = !who.IsError && who.Result is { ValueKind: JsonValueKind.Object } w && w.TryGetProperty("hub", out var h)
+                    && h.ValueKind == JsonValueKind.String ? h.GetString() : null;
+                var args = new Dictionary<string, object?> { ["hub"] = hub, ["status"] = rows };
+                Window.Into(args);
+                var r = await local.SendRequestAsync("fleet.leaseRows", args, cts.Token).ConfigureAwait(false);
+                if (r.IsError) DiagnosticLog.Log($"[DaemonDesktopBackend] fleet.leaseRows refused by the local daemon: {r.Error?.Code}");
+            }
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[DaemonDesktopBackend] carrying the fleet's lease rows failed: {ex.GetType().Name}");
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _fleetRowsRunning, 0);
+            // An event that landed after the last pass and before this line found the runner busy.
+            if (!_disposed && Volatile.Read(ref _fleetRowsAgain) == 1) _ = CarryFleetLeaseRowsAsync();
+        }
     }
 
     /// <summary>
