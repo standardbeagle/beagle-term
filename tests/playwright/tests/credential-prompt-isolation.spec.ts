@@ -85,7 +85,9 @@ test.describe('Credential prompts for several hosts', () => {
     });
 
     try {
-      await waitForSession(page, '/');
+      // A bare auto-session opens a local session: after closeAllSessions a plain '/' shows the
+      // connection picker, which waitForSession never accepts.
+      await waitForSession(page, '/?auto-session');
       await startConnects(page, [PASSWORD_URI, PASSPHRASE_URI]);
 
       // Both questions outstanding at once: that is what made the dialog get reused.
