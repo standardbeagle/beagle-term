@@ -236,11 +236,13 @@ public sealed class AcpService : IAsyncDisposable
         => _sessions.TryGetValue(sessionId, out var s) && s.CanLoadSession && s.AcpSessionId is not null;
 
     /// <summary>
-    /// The session resumed its conversation: <c>session/load</c> was asked for and the agent accepted it. False for a
-    /// fresh session, including a resume that fell back to <c>session/new</c>.
+    /// Whether the agent took the conversation a create named (<c>session/load</c> answered), or null when the
+    /// create named none or the session is unknown. False is a fresh conversation in place of the one asked for:
+    /// the agent cannot load (no <c>loadSession</c> at initialize) or refused that id. Only a true here is a
+    /// proven resume, and only a proven resume may be told to continue (it has nothing to continue otherwise).
     /// </summary>
-    public bool ContextRestoredOf(string sessionId)
-        => _sessions.TryGetValue(sessionId, out var s) && s.ContextRestored;
+    public bool? ContextRestoredOf(string sessionId)
+        => _sessions.TryGetValue(sessionId, out var s) ? s.ContextRestored : null;
 
     /// <param name="resumeAgentSessionId">
     /// An agent session id to resume via <c>session/load</c> instead of starting a new one. Used
@@ -390,7 +392,7 @@ public sealed class AcpService : IAsyncDisposable
             if (session.AcpSessionId is null)
                 throw new InvalidOperationException("session/new returned no sessionId");
             resumed = resuming;
-            session.ContextRestored = resuming;
+            if (!string.IsNullOrEmpty(resumeAgentSessionId)) session.ContextRestored = resumed;
 
             // The agent's configuration arrives HERE, in the session/new result — there is no
             // config file for this app to read. opencode reports `model` (drawn from the
@@ -1045,12 +1047,12 @@ public sealed class AcpService : IAsyncDisposable
         public string? AcpSessionId { get; set; }
         /// <summary>The agent advertised <c>loadSession</c> at initialize: its session can be resumed by id.</summary>
         public bool CanLoadSession { get; set; }
+        /// <summary>See <see cref="ContextRestoredOf"/>.</summary>
+        public bool? ContextRestored { get; set; }
         /// <summary>1 while a session/prompt is outstanding. See <see cref="StartTurn"/>.</summary>
         public int TurnInFlight;
         /// <summary>1 once <see cref="Abort"/> asked the running turn to cancel; reset when a turn begins.</summary>
         public int CancelRequested;
-        /// <summary>The conversation was resumed by a <c>session/load</c> the agent accepted (not a fresh fallback).</summary>
-        public bool ContextRestored { get; set; }
         /// <summary>The daemon's count of this session's turns (B11).</summary>
         public AgentTurnState Turns { get; } = new();
         /// <summary>Agent settings as last reported by the agent (session/new, then updates).</summary>

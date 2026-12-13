@@ -89,6 +89,11 @@ public sealed record AcpCreateRequest
     /// session). Null for a fresh chat.
     /// </summary>
     public string? AdoptQueueOf { get; init; }
+    /// <summary>
+    /// The user's auto-continue setting, as a fact for the daemon: false tells it not to send the continuation a
+    /// cut-off chat's resume would otherwise start with. Null leaves it to the daemon's default (on).
+    /// </summary>
+    public bool? AutoContinue { get; init; }
 }
 
 /// <summary>
