@@ -20,10 +20,8 @@ import SurfaceCard from './SurfaceCard.svelte';
 import { surfaces } from '$lib/stores/surfaces.svelte';
 import { markdownRenderer } from '$lib/utils/markdown-renderer.svelte';
 import cardSource from './SurfaceCard.svelte?raw';
-import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
-
-const globalCss = readFileSync(fileURLToPath(new URL('../../../styles/global.css', import.meta.url)), 'utf8');
+// ?raw, not a file URL: under the CI's vitest environment import.meta.url is not a file: URL.
+import globalCss from '../../../styles/global.css?raw';
 
 // A report an agent posted: sections, a table with long cells, a bulleted list, code spans.
 const REPORT = [
