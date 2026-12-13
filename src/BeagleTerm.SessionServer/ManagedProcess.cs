@@ -598,7 +598,11 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             lifecycle = _lifecycle is { } lc && (spoken is null || lc.At >= spoken.Value.At) ? lc : null;
             if (lifecycle is null && spoken is { } said)
             {
-                var v = OverUserWait(WithBackground(said.Verdict, utcNow));
+                // The program's own statement (OSC 7501 and its aliases) is stamped as such: it is the agent saying
+                // where it is, not a reading of its screen, so what acts on "at its prompt" may trust it as it trusts
+                // a lifecycle hook (ActivityClassifier.IsOwnWord) — agy has no prompt rules and says so this way.
+                var own = source == "osc" ? said.Verdict with { Source = ActivityClassifier.OwnWordOsc, ReportedAt = said.At } : said.Verdict;
+                var v = OverUserWait(WithBackground(own, utcNow));
                 LogTransitionLocked(v, source);
                 return Handed(v);
             }
