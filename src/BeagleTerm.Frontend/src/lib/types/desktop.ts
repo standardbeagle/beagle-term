@@ -5,7 +5,7 @@ import type { PaneLayout } from '$lib/utils/pane-layout';
 import type { RepoIdentity } from './terminal';
 
 /**
- * `agent` is an agent chat (/claude, /pilot, /acp) presented as a desktop process: it is a tab,
+ * `agent` is an agent chat (/claude, /acp, or a legacy read-only Copilot transcript) presented as a desktop process: it is a tab,
  * a pane, a split partner and a dock card exactly like a terminal. What it shows is the chat
  * (DesktopOverlayState's slot whose `processId` is this process); what runs is the agent, in the
  * session server — the process row is the view of it, never its lifetime.
@@ -106,7 +106,7 @@ export interface DesktopProcess {
   agentKind?: AgentProcessKind;
   /**
    * Agent process only: the chat it presents, by the id a restore record names it by (the session
-   * id for /acp and /copilot, the daemon process id for /claude). Absent until the chat binds.
+   * id for /acp and a legacy Copilot chat, the daemon process id for /claude). Absent until the chat binds.
    * Persisted as the row's `sessionKey`, so a reload reopens the chat INTO this process — its
    * tab position, foreground, split and dock state come back with it.
    */

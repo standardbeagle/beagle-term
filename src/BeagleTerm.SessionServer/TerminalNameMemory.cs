@@ -49,7 +49,7 @@ internal sealed class TerminalNameMemory
 
     /// <summary>
     /// The conversation a terminal runs, as a key: <c>claude:&lt;session id&gt;</c> from its resume record or its argv,
-    /// <c>copilot:&lt;id&gt;</c> / <c>acp:&lt;id&gt;</c> from an agent record. Null when it names none (a bare
+    /// <c>acp:&lt;id&gt;</c> from an agent record. Null when it names none (a bare
     /// <c>claude</c> before its hook reported, a shell).
     /// </summary>
     internal static string? KeyOf(ResumeCommand? resume, IReadOnlyList<string>? spawnArgv)

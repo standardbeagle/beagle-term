@@ -10,19 +10,17 @@ namespace BeagleTerm.SessionServer;
 internal readonly record struct AgentAttachView(string SessionId, string? CorrelationId, AgentSessionSummary Summary);
 
 /// <summary>
-/// The daemon side of one agent chat surface — <c>acp.*</c> or <c>copilot.*</c> — everything the
+/// The daemon side of one agent chat surface — <c>acp.*</c> — everything the
 /// two had each written for themselves and that is not about the agent: the journal, the ordered
 /// per-session send chain, the created-gate, and the attach sequence. A provider keeps only its
 /// name, its live state (busy, a pending permission or input request) and how it creates and
 /// kills an agent.
 ///
 /// <para>
-/// The copies had drifted in exactly the places a chat can least afford. ACP chained its live
-/// writes per session; Copilot fired and forgot them, and <c>ServerClient</c>'s write lock does not
-/// release in FIFO order, so deltas could land out of sequence. ACP held everything the agent said
-/// before <c>acp.created</c>; Copilot had no gate at all. And each attach wrote its sequence by
-/// hand — response, synthesized created, replay, closing statement — with ACP answering a retried
-/// attach differently from Copilot.
+/// It was written when a second surface (the since-removed Copilot SDK) had its own copies, and they had
+/// drifted in exactly the places a chat can least afford: unordered live writes (<c>ServerClient</c>'s write
+/// lock does not release in FIFO order, so deltas could land out of sequence), no created-gate, and a
+/// hand-written attach sequence that answered a retried attach differently.
 /// </para>
 /// </summary>
 internal sealed class AgentSurface
@@ -74,7 +72,7 @@ internal sealed class AgentSurface
         _exitedMethod = name + ".exited";
     }
 
-    /// <summary>Method prefix and log name: <c>acp</c>, <c>copilot</c>.</summary>
+    /// <summary>Method prefix and log name: <c>acp</c>.</summary>
     public string Name { get; }
 
     public AgentSessionJournal Journal { get; }

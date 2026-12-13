@@ -2,7 +2,6 @@ using System.Text.Json;
 using BeagleTerm.Acp;
 using BeagleTerm.App;
 using BeagleTerm.App.Handlers;
-using BeagleTerm.Copilot;
 using BeagleTerm.PowerShell;
 using BeagleTerm.Terminal;
 using BeagleTerm.Pty.Transport;
@@ -38,10 +37,8 @@ public sealed class AgentSessionResolutionTests : IDisposable
     private readonly FakeBridgeManager _bridgeManager = new();
     private readonly SessionContextManager _contextManager;
     private readonly AcpService _acpService = new();
-    private readonly CopilotService _copilotService = new();
     private readonly Dictionary<string, Func<JsonElement, Task>> _routes = new();
     private readonly AcpMessageHandler _acpHandler;
-    private readonly AiChatMessageHandler _aiChatHandler;
 
     public AgentSessionResolutionTests()
     {
@@ -54,19 +51,13 @@ public sealed class AgentSessionResolutionTests : IDisposable
         _acpHandler = new AcpMessageHandler(
             _dispatcher.Sender, _acpService, _contextManager);
         _acpHandler.Register((type, h) => _routes[type] = h);
-
-        _aiChatHandler = new AiChatMessageHandler(
-            _dispatcher.Sender, _copilotService, _contextManager);
-        _aiChatHandler.Register((type, h) => _routes[type] = h);
     }
 
     public void Dispose()
     {
-        // _acpService / _copilotService are not disposed: every case here fails before a session
-        // is created, so neither ever starts a client and there is nothing to tear down. Both are
-        // constructed only to satisfy the handlers' constructors.
+        // _acpService is not disposed: every case here fails before a session is created, so it never
+        // starts an agent and there is nothing to tear down. It is constructed only for the handler.
         _acpHandler.Dispose();
-        _aiChatHandler.Dispose();
         _contextManager.Dispose();
         _sessionManager.Dispose();
         _dispatcher.Dispose();
@@ -155,37 +146,6 @@ public sealed class AgentSessionResolutionTests : IDisposable
         Assert.Equal(AcpMessageHandler.ListFailedError, payload.GetProperty("error").GetString());
     }
 
-    [Fact]
-    public async Task CopilotList_RpcFailure_RepliesCopilotErrorRatherThanAnEmptyList()
-    {
-        FailNextRpc();
-
-        var (type, payload) = await SingleReplyFor("copilot:list", """
-        { "sessionManagerId": "wsl-1", "correlationId": "corr-l2" }
-        """);
-
-        Assert.Equal("copilot:error", type);
-        Assert.Equal("corr-l2", payload.GetProperty("correlationId").GetString());
-        Assert.Equal(AiChatMessageHandler.ListFailedError, payload.GetProperty("error").GetString());
-    }
-
-    /// <summary>
-    /// F007: a Copilot list for a session manager the GUI does not hold used to answer an EMPTY
-    /// successful list, which restore reads as "these chats exited" and forgets their rows.
-    /// </summary>
-    [Fact]
-    public async Task CopilotList_UnknownSessionManager_RepliesErrorRatherThanAnEmptyList()
-    {
-        _aiChatHandler.ContextWait = TimeSpan.Zero;
-
-        var (type, payload) = await SingleReplyFor("copilot:list",
-            """{ "sessionManagerId": "sm-gone", "correlationId": "corr-l3" }""");
-
-        Assert.Equal("copilot:error", type);
-        Assert.Equal("corr-l3", payload.GetProperty("correlationId").GetString());
-        Assert.Equal(AiChatMessageHandler.UnknownSessionManagerError, payload.GetProperty("error").GetString());
-    }
-
     // -- F006: only a typed "gone" may be read as gone -------------------------
 
     private void FailNextRpcWith(int code, string message)
@@ -194,7 +154,6 @@ public sealed class AgentSessionResolutionTests : IDisposable
 
     [Theory]
     [InlineData("acp:attach", "acp:error")]
-    [InlineData("copilot:attach", "copilot:error")]
     public async Task Attach_TypedSessionGone_CarriesTheGoneCode(string method, string errorType)
     {
         FailNextRpcWith(JsonRpcProtocol.SessionGone, "session 'x-1' not found on this session server");
@@ -210,7 +169,6 @@ public sealed class AgentSessionResolutionTests : IDisposable
 
     [Theory]
     [InlineData("acp:attach", "acp:error")]
-    [InlineData("copilot:attach", "copilot:error")]
     public async Task Attach_TransientFailure_CarriesNoGoneCode(string method, string errorType)
     {
         FailNextRpcWith(JsonRpcProtocol.InternalError, "channel closed");
@@ -225,122 +183,12 @@ public sealed class AgentSessionResolutionTests : IDisposable
                 ? code.GetString() : null);
     }
 
-    [Fact]
-    public async Task CopilotAttach_UnknownSessionManager_CarriesNoGoneCode()
-    {
-        _aiChatHandler.ContextWait = TimeSpan.Zero;
-
-        var (type, payload) = await SingleReplyFor("copilot:attach", """
-        { "sessionManagerId": "sm-gone", "sessionId": "x-1", "correlationId": "corr-g3" }
-        """);
-
-        Assert.Equal("copilot:error", type);
-        Assert.False(payload.TryGetProperty("code", out var code) && code.ValueKind == JsonValueKind.String);
-    }
-
     // -- F008: a shared bridge must not fan one notification out per context ----
-
-    [Fact]
-    public async Task Copilot_TwoContextsOnOneBridge_ForwardEachNotificationOnce()
-    {
-        _contextManager.RegisterBridgeSession("wsl-2", new WslTransportConfig { Distro = "Ubuntu" });
-
-        await _routes["copilot:attach"](JsonDocument.Parse(
-            """{ "sessionManagerId": "wsl-1", "sessionId": "c-1", "correlationId": "a" }""").RootElement);
-        await _routes["copilot:attach"](JsonDocument.Parse(
-            """{ "sessionManagerId": "wsl-2", "sessionId": "c-2", "correlationId": "b" }""").RootElement);
-        _transport.Messages.Clear();
-
-        _bridgeManager.Bridge.SimulateNotification("copilot.delta", new { sessionId = "c-1", content = "tok" });
-
-        var forwarded = _transport.Messages
-            .Select(m => JsonDocument.Parse(m).RootElement)
-            .Where(r => r.GetProperty("type").GetString() == "copilot:delta")
-            .ToList();
-        Assert.Single(forwarded);
-        Assert.Equal("c-1", forwarded[0].GetProperty("payload").GetProperty("sessionId").GetString());
-    }
-
-    /// <summary>
-    /// Copilot forwarding is wired once per bridge context, and a context is replaced (disposed)
-    /// every time its session manager reconnects. The wiring map never let go of the dead ones —
-    /// one handler and one context kept alive per reconnect for the life of the window. ACP's
-    /// channels have been pruned on the same event all along (<c>PruneDeadChannels</c>).
-    /// </summary>
-    [Fact]
-    public async Task Copilot_ForwardingOfADisposedContextIsPruned()
-    {
-        _contextManager.RegisterBridgeSession("wsl-3", new WslTransportConfig { Distro = "Ubuntu" });
-        await _routes["copilot:attach"](JsonDocument.Parse(
-            """{ "sessionManagerId": "wsl-3", "sessionId": "p-1", "correlationId": "a" }""").RootElement);
-        Assert.Equal(1, _aiChatHandler.WiredContextCountForTest);
-
-        // The manager reconnects: its context is disposed and a new one registered under the id.
-        _contextManager.UnregisterSession("wsl-3");
-        _contextManager.RegisterBridgeSession("wsl-3", new WslTransportConfig { Distro = "Ubuntu" });
-        await _routes["copilot:attach"](JsonDocument.Parse(
-            """{ "sessionManagerId": "wsl-3", "sessionId": "p-1", "correlationId": "b" }""").RootElement);
-
-        Assert.Equal(1, _aiChatHandler.WiredContextCountForTest);
-    }
-
-    /// <summary>
-    /// A session's route is the context it was created or attached on, and a reconnect disposes
-    /// that context and registers a new one under the same session-manager id. The route used to
-    /// stay pinned to the disposed context: input still went out over its old bridge reference,
-    /// but its notification handlers were gone and nothing wired the new one — the chat could ask
-    /// and never hear the answer. The route now follows the session manager to its live context.
-    /// </summary>
-    [Fact]
-    public async Task Copilot_SessionOfAReconnectedManager_IsRebound_AndItsEventsForwardAgain()
-    {
-        _contextManager.RegisterBridgeSession("wsl-4", new WslTransportConfig { Distro = "Ubuntu" });
-        await _routes["copilot:attach"](JsonDocument.Parse(
-            """{ "sessionManagerId": "wsl-4", "sessionId": "r-1", "correlationId": "a" }""").RootElement);
-
-        _contextManager.UnregisterSession("wsl-4");
-        _contextManager.RegisterBridgeSession("wsl-4", new WslTransportConfig { Distro = "Ubuntu" });
-        _transport.Messages.Clear();
-
-        await _routes["copilot:input"](JsonDocument.Parse(
-            """{ "sessionId": "r-1", "content": "hi", "correlationId": "corr-i" }""").RootElement);
-        _bridgeManager.Bridge.SimulateNotification("copilot.delta", new { sessionId = "r-1", content = "tok" });
-
-        var types = _transport.Messages
-            .Select(m => JsonDocument.Parse(m).RootElement.GetProperty("type").GetString()).ToList();
-        Assert.DoesNotContain("copilot:error", types);
-        Assert.Single(types, t => t == "copilot:delta");
-        // The dead context's forwarding is gone; the live one's is the only one wired.
-        Assert.Equal(1, _aiChatHandler.WiredContextCountForTest);
-        Assert.Equal(1, _aiChatHandler.RemoteSessionCountForTest);
-    }
-
-    /// <summary>
-    /// A session whose manager did NOT come back has no route: it is answered as unbound (the chat
-    /// offers a reattach) instead of being sent through a disposed context, and the dead route is
-    /// dropped rather than held for the life of the window.
-    /// </summary>
-    [Fact]
-    public async Task Copilot_SessionOfAManagerThatIsGone_IsUnbound_AndItsRouteDropped()
-    {
-        _contextManager.RegisterBridgeSession("wsl-5", new WslTransportConfig { Distro = "Ubuntu" });
-        await _routes["copilot:attach"](JsonDocument.Parse(
-            """{ "sessionManagerId": "wsl-5", "sessionId": "r-2", "correlationId": "a" }""").RootElement);
-        _contextManager.UnregisterSession("wsl-5");
-
-        var (type, payload) = await ReplyAfterClearing("copilot:input",
-            """{ "sessionId": "r-2", "content": "hi", "correlationId": "corr-i2" }""");
-
-        Assert.Equal("copilot:error", type);
-        Assert.Equal(AiChatMessageHandler.UnboundSessionError, payload.GetProperty("error").GetString());
-        Assert.Equal(0, _aiChatHandler.RemoteSessionCountForTest);
-    }
 
     // -- daemonInstanceId travels verbatim, or not at all ----------------------
 
     [Theory]
     [InlineData("acp:list", "acp:sessions")]
-    [InlineData("copilot:list", "copilot:sessions")]
     public async Task List_ForwardsTheDaemonInstanceIdVerbatim(string method, string reply)
     {
         AnswerNextRpc("""{ "sessions": [], "daemonInstanceId": "daemon-abc" }""");
@@ -358,7 +206,6 @@ public sealed class AgentSessionResolutionTests : IDisposable
     /// </summary>
     [Theory]
     [InlineData("acp:list", "acp:sessions")]
-    [InlineData("copilot:list", "copilot:sessions")]
     public async Task List_WithRecords_CarriesTheBackendsVerdicts(string method, string reply)
     {
         AnswerNextRpc("""
@@ -387,7 +234,6 @@ public sealed class AgentSessionResolutionTests : IDisposable
     /// </summary>
     [Theory]
     [InlineData("acp:list", "acp:sessions")]
-    [InlineData("copilot:list", "copilot:sessions")]
     public async Task List_OmitsTheDaemonInstanceIdWhenTheHostReportedNone(string method, string reply)
     {
         AnswerNextRpc("""{ "sessions": [] }""");
@@ -397,105 +243,6 @@ public sealed class AgentSessionResolutionTests : IDisposable
         Assert.Equal(reply, type);
         Assert.False(payload.TryGetProperty("daemonInstanceId", out _));
     }
-
-    [Fact]
-    public async Task CopilotCreate_UnknownSessionManager_FailsOnCopilotErrorInsteadOfRunningInTheGui()
-    {
-        var (type, payload) = await SingleReplyFor("copilot:create", """
-        { "sessionManagerId": "sm-gone", "correlationId": "corr-c1" }
-        """);
-
-        Assert.Equal("copilot:error", type);
-        Assert.Equal("corr-c1", payload.GetProperty("correlationId").GetString());
-        Assert.Equal(AiChatMessageHandler.UnknownSessionManagerError,
-            payload.GetProperty("error").GetString());
-    }
-
-    // -- The model catalogue and login belong to the host the chat runs on -----
-    //
-    // The chat is created in the session server on the session's host, but copilot:listModels and
-    // copilot:authStatus used to ask the in-GUI SDK regardless: a WSL/SSH chat offered the Windows
-    // machine's models under the Windows machine's login.
-
-    [Fact]
-    public async Task CopilotListModels_NamedSession_AsksThatHostAndEchoesTheIds()
-    {
-        AnswerNextRpc("""{ "models": [ { "id": "host-model", "name": "Host Model" } ] }""");
-
-        var (type, payload) = await SingleReplyFor("copilot:listModels",
-            """{ "sessionManagerId": "wsl-1", "correlationId": "corr-m1" }""");
-
-        Assert.Equal("copilot.listModels", Assert.Single(_bridgeManager.Bridge.SentRequests).Method);
-        Assert.Equal("copilot:models", type);
-        var model = Assert.Single(payload.GetProperty("models").EnumerateArray());
-        Assert.Equal("host-model", model.GetProperty("id").GetString());
-        Assert.Equal("Host Model", model.GetProperty("name").GetString());
-        Assert.Equal("wsl-1", payload.GetProperty("sessionManagerId").GetString());
-        Assert.Equal("corr-m1", payload.GetProperty("correlationId").GetString());
-    }
-
-    [Fact]
-    public async Task CopilotAuthStatus_NamedSession_AsksThatHostAndEchoesTheIds()
-    {
-        AnswerNextRpc("""{ "status": "Signed in as host-user", "isAuthenticated": true }""");
-
-        var (type, payload) = await SingleReplyFor("copilot:authStatus",
-            """{ "sessionManagerId": "wsl-1", "correlationId": "corr-s1" }""");
-
-        Assert.Equal("copilot.authStatus", Assert.Single(_bridgeManager.Bridge.SentRequests).Method);
-        Assert.Equal("copilot:authStatus", type);
-        Assert.Equal("Signed in as host-user", payload.GetProperty("status").GetString());
-        Assert.True(payload.GetProperty("isAuthenticated").GetBoolean());
-        Assert.Equal("wsl-1", payload.GetProperty("sessionManagerId").GetString());
-        Assert.Equal("corr-s1", payload.GetProperty("correlationId").GetString());
-    }
-
-    /// <summary>
-    /// A named session the GUI does not hold is an error, never the GUI machine's own catalogue —
-    /// the substitution this whole file exists to forbid.
-    /// </summary>
-    [Theory]
-    [InlineData("copilot:listModels")]
-    [InlineData("copilot:authStatus")]
-    public async Task CopilotHostQuery_UnknownSessionManager_FailsRatherThanAnsweringLocally(string method)
-    {
-        _aiChatHandler.ContextWait = TimeSpan.Zero;
-
-        var (type, payload) = await SingleReplyFor(method,
-            """{ "sessionManagerId": "sm-gone", "correlationId": "corr-h1" }""");
-
-        Assert.Equal("copilot:error", type);
-        Assert.Equal("corr-h1", payload.GetProperty("correlationId").GetString());
-        Assert.Equal(AiChatMessageHandler.UnknownSessionManagerError, payload.GetProperty("error").GetString());
-        Assert.Empty(_bridgeManager.Bridge.SentRequests);
-    }
-
-    /// <summary>A host that fails to answer is an error with the request's ids — not a fallback.</summary>
-    [Theory]
-    [InlineData("copilot:listModels")]
-    [InlineData("copilot:authStatus")]
-    public async Task CopilotHostQuery_RpcFailure_RepliesCopilotErrorWithTheIds(string method)
-    {
-        FailNextRpc();
-
-        var (type, payload) = await SingleReplyFor(method,
-            """{ "sessionManagerId": "wsl-1", "correlationId": "corr-h2" }""");
-
-        Assert.Equal("copilot:error", type);
-        Assert.Equal("corr-h2", payload.GetProperty("correlationId").GetString());
-        // The daemon's own message must not reach the client.
-        Assert.DoesNotContain("channel closed", payload.GetProperty("error").GetString());
-    }
-
-    /// <summary>
-    /// The two handlers answer the same question, so they must answer it with the same words —
-    /// the frontend shows this string, and two spellings of one condition is how a shared shell
-    /// ends up with per-provider status text again.
-    /// </summary>
-    [Fact]
-    public void BothHandlers_UseTheSameAllowlistedText()
-        => Assert.Equal(AcpMessageHandler.UnknownSessionManagerError,
-            AiChatMessageHandler.UnknownSessionManagerError);
 
     // -- A failed ACP control answers with the request's ids --------------------
     //
@@ -556,7 +303,6 @@ public sealed class AgentSessionResolutionTests : IDisposable
 
     [Theory]
     [InlineData("acp")]
-    [InlineData("copilot")]
     public async Task Close_HostRefuses_AnswersTheCloserAndKeepsTheSessionReachable(string surface)
     {
         await _routes[$"{surface}:attach"](JsonDocument.Parse(
@@ -593,50 +339,11 @@ public sealed class AgentSessionResolutionTests : IDisposable
         Assert.Equal(AcpMessageHandler.UnboundSessionError, payload.GetProperty("error").GetString());
     }
 
-    // -- A Copilot operation on a session this window does not route is refused aloud ----------
-    //
-    // An id with no remote route fell through to the in-GUI CopilotService. Its close of an unknown
-    // id is a silent no-op, so `copilot:close` answered SUCCESS for a session that was never closed:
-    // a remote chat whose route this backend had lost (a GUI backend restart under an open page)
-    // was "closed", its desktop record forgotten, and its agent left running with nothing pointing
-    // at it. Same rule as ACP's UnboundSessionError.
-
-    [Fact]
-    public async Task CopilotClose_UnboundSession_IsAnsweredAsAnErrorNotASuccess()
-    {
-        var (type, payload) = await SingleReplyFor("copilot:close",
-            """{ "sessionId": "never-bound", "correlationId": "corr-c1" }""");
-
-        Assert.Equal("copilot:close:error", type);
-        Assert.Equal("corr-c1", payload.GetProperty("correlationId").GetString());
-        Assert.Equal(AiChatMessageHandler.UnboundSessionError, payload.GetProperty("error").GetString());
-    }
-
     [Theory]
-    [InlineData("copilot:input")]
-    [InlineData("copilot:abort")]
-    public async Task CopilotTurnOperation_UnboundSession_RepliesOnTheChatChannelWithItsIds(string method)
-    {
-        var (type, payload) = await SingleReplyFor(method,
-            """{ "sessionId": "never-bound", "content": "hi", "correlationId": "corr-u1" }""");
-
-        // copilot:error is the channel the chat listens on; sessionId is what binds it to the chat.
-        Assert.Equal("copilot:error", type);
-        Assert.Equal("never-bound", payload.GetProperty("sessionId").GetString());
-        Assert.Equal("corr-u1", payload.GetProperty("correlationId").GetString());
-        Assert.Equal(AiChatMessageHandler.UnboundSessionError, payload.GetProperty("error").GetString());
-    }
-
-    [Theory]
-    [InlineData("copilot:input", "copilot:error")]
-    [InlineData("copilot:abort", "copilot:error")]
-    [InlineData("copilot:close", "copilot:close:error")]
-    [InlineData("copilot:attach", "copilot:error")]
     [InlineData("acp:attach", "acp:error")]
     public async Task Operation_WithoutASessionId_IsAnsweredWithTheRequestIds(string method, string errorType)
     {
-        // A missing sessionId used to throw out of the handler (copilot) or return without a word
-        // (both attaches), and the caller waited out its whole silence budget for nothing.
+        // A missing sessionId used to return without a word, and the caller waited out its whole silence budget for nothing.
         var (type, payload) = await SingleReplyFor(method, """{ "correlationId": "corr-n1" }""");
 
         Assert.Equal(errorType, type);
@@ -658,10 +365,6 @@ public sealed class AgentSessionResolutionTests : IDisposable
         Assert.Equal("never-bound", payload.GetProperty("sessionId").GetString());
         Assert.Equal(AcpMessageHandler.UnboundSessionError, payload.GetProperty("error").GetString());
     }
-
-    [Fact]
-    public void BothHandlers_UseTheSameUnboundText()
-        => Assert.Equal(AcpMessageHandler.UnboundSessionError, AiChatMessageHandler.UnboundSessionError);
 
     private sealed class RecordingTransport : IMessageTransport
     {

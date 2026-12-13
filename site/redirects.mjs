@@ -1,0 +1,16 @@
+// Old URLs that no longer name a page. GitHub Pages has no server-side redirects, so Astro emits each as a
+// meta-refresh page carrying a canonical link to its destination. Keys and values are paths under the
+// site's base (`/beagle-term`). scripts/check-old-urls.mjs proves every URL of the old sitemaps still
+// answers; when the IA moves a page, add its old path here.
+export const redirects = {
+  // Docusaurus published guides/plugin-development.md under its frontmatter `id`.
+  '/docs/guides/plugin-development-guide': '/docs/guides/plugin-development/',
+  // The Docusaurus classic preset's blog route, empty but listed in its sitemap.
+  '/blog': '/',
+  // The comparison pages moved out of the user guide to a top-level /compare/ (IA plan §6.1, P0).
+  '/guide/compare/overview': '/compare/',
+  '/guide/compare/terminals': '/compare/terminals/',
+  '/guide/compare/multiplexers': '/compare/multiplexers/',
+  '/guide/compare/shells': '/compare/shells/',
+  '/guide/compare/agent-clis': '/compare/agent-clis/',
+};

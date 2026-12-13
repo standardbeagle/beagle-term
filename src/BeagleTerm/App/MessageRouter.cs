@@ -2,7 +2,6 @@ using BeagleTerm.App.Updates;
 using System.Collections.Concurrent;
 using System.Text.Json;
 using BeagleTerm.App.Handlers;
-using BeagleTerm.Copilot;
 using BeagleTerm.Notifications;
 using BeagleTerm.PowerShell;
 using BeagleTerm.Pty;
@@ -93,7 +92,6 @@ public sealed class MessageRouter : IDisposable
         _retirement = SessionManagerRetirement.FollowRegistry(
             _sessionTransportRegistry, _services.SessionContextManager, sessionManagerId =>
             {
-                _aiChatHandler.OnSessionManagerRetired(sessionManagerId);
                 _acpHandler.OnSessionManagerRetired(sessionManagerId);
             });
 
@@ -385,10 +383,6 @@ public sealed class MessageRouter : IDisposable
 
             new FileTreeMessageHandler(_dispatcher.Sender, _services.SessionContextManager),
 
-            _aiChatHandler = new AiChatMessageHandler(
-                _dispatcher.Sender, _services.CopilotService,
-                _services.SessionContextManager),
-
             _acpHandler = new AcpMessageHandler(
                 _dispatcher.Sender, _services.AcpService,
                 _services.SessionContextManager),
@@ -613,7 +607,6 @@ public sealed class MessageRouter : IDisposable
         // Subscribes to the WorkspaceConnectionManager.Default singleton, which outlives this
         // router — without this every reconnect adds another reconcile/doctor listener.
         _workspaceHandler?.Dispose();
-        _aiChatHandler?.Dispose();
         _acpHandler?.Dispose();
         _portForwardHandler?.Dispose();
         _webDevices?.Dispose();
@@ -669,7 +662,6 @@ public sealed class MessageRouter : IDisposable
         _services.LocalBridgeManager.GetOrCreateBridgeAsync(new LocalTransportConfig(), ct);
     private ProcessHandler _processHandler = null!;
     private ScreenHandler? _screenHandler;
-    private AiChatMessageHandler _aiChatHandler = null!;
     private AcpMessageHandler _acpHandler = null!;
     private PortForwardMessageHandler _portForwardHandler = null!;
     private ProcessWatchHandler _processWatchHandler = null!;

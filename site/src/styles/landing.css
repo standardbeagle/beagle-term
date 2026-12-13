@@ -1,0 +1,148 @@
+/* The landing page. Colours come from src/brand/brand.css; system fonts only, so nothing blocks render. */
+*, *::before, *::after { box-sizing: border-box; }
+html { color-scheme: dark; -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--brand-bg);
+  color: var(--brand-text);
+  font: 400 1.0625rem/1.6 system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+}
+img { max-width: 100%; height: auto; display: block; }
+a { color: var(--brand-accent-high); text-underline-offset: 0.18em; }
+a:hover { color: #fff; }
+:focus-visible { outline: 3px solid var(--brand-accent); outline-offset: 3px; border-radius: 4px; }
+code {
+  font: 0.92em ui-monospace, 'Cascadia Code', 'SF Mono', Menlo, Consolas, monospace;
+  background: var(--brand-accent-low);
+  color: var(--brand-accent-high);
+  padding: 0.08em 0.35em;
+  border-radius: 4px;
+}
+
+.wrap { width: min(1120px, 100% - 2.5rem); margin-inline: auto; }
+.skip-link {
+  position: absolute; left: 1rem; top: -3rem; z-index: 10;
+  background: var(--brand-accent); color: var(--brand-accent-ink);
+  padding: 0.5rem 1rem; border-radius: 6px; font-weight: 600;
+}
+.skip-link:focus { top: 1rem; }
+
+/* header */
+.site-header {
+  position: sticky; top: 0; z-index: 20; border-bottom: 1px solid var(--brand-border);
+  background: rgba(5, 9, 10, 0.88); backdrop-filter: blur(8px);
+}
+.nav { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem 1rem; min-height: 4rem; flex-wrap: wrap; padding-block: 0.6rem; }
+.brand { display: inline-flex; align-items: center; gap: 0.6rem; color: var(--brand-text); font-weight: 700; font-size: 1.15rem; text-decoration: none; }
+.nav-links { display: flex; align-items: center; gap: 0.25rem 1.25rem; list-style: none; margin: 0; padding: 0; flex-wrap: wrap; }
+.nav-links a { color: var(--brand-muted); text-decoration: none; padding: 0.5rem 0; display: inline-block; }
+.nav-links a:hover { color: var(--brand-text); }
+.nav-links a.btn-sm, .nav-links a.btn-sm:hover { color: var(--brand-accent-ink); }
+.btn.btn-sm { min-height: 2.25rem; padding: 0.35rem 0.95rem; box-shadow: none; }
+
+/* hero */
+.hero {
+  display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); align-items: center; gap: 2rem;
+  padding-block: clamp(3rem, 8vw, 6rem) clamp(2rem, 5vw, 4rem);
+}
+/* The eyebrow is inside the h1, so the heading names the product. */
+.eyebrow {
+  display: block; color: var(--brand-accent); font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase;
+  font-size: 0.85rem; line-height: 1.4; margin: 0 0 0.75rem;
+}
+h1 { font-size: clamp(2.25rem, 5.5vw, 3.75rem); line-height: 1.08; letter-spacing: -0.02em; margin: 0 0 1.25rem; }
+.pitch { font-size: clamp(1.1rem, 2vw, 1.3rem); color: var(--brand-muted); max-width: 40rem; margin: 0 0 1rem; }
+.differs { color: var(--brand-text); max-width: 40rem; margin: 0 0 2rem; }
+.differs a { color: var(--brand-accent); white-space: nowrap; }
+.differs a::after { content: ' →'; }
+.cta-row { display: flex; flex-wrap: wrap; gap: 1rem; }
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; min-height: 3rem; padding: 0.7rem 1.4rem;
+  border-radius: 10px; font-weight: 650; text-decoration: none; border: 1px solid transparent;
+}
+.btn-primary { background: var(--brand-accent); color: var(--brand-accent-ink); box-shadow: 0 0 24px var(--brand-glow); }
+.btn-primary:hover { background: var(--brand-accent-high); color: var(--brand-accent-ink); }
+.btn-ghost { border-color: var(--brand-muted); color: var(--brand-text); }
+.btn-ghost:hover { border-color: var(--brand-accent); color: var(--brand-text); }
+.platforms { color: var(--brand-muted); font-size: 0.92rem; margin: 1.5rem 0 0; }
+.hero-mark { display: grid; place-items: center; }
+.hero-mark img { filter: drop-shadow(0 0 48px var(--brand-glow)); }
+
+/* sections */
+.section { padding-block: clamp(2rem, 5vw, 3.5rem); }
+h2 { font-size: clamp(1.6rem, 3vw, 2.1rem); letter-spacing: -0.01em; margin: 0 0 1.5rem; }
+
+.demo { margin: 0; }
+.demo-frame {
+  position: relative; border-radius: 14px; overflow: hidden; border: 1px solid var(--brand-border);
+  aspect-ratio: 16 / 9; background: var(--brand-surface); box-shadow: 0 20px 60px rgba(0, 0, 0, 0.45);
+}
+.demo-frame img, .demo-frame video { display: block; width: 100%; height: 100%; object-fit: cover; }
+/* Bottom right, over the poster's empty terminal area, where it covers nothing it shows. */
+.demo-badge {
+  position: absolute; right: 0.85rem; bottom: 0.85rem; z-index: 1;
+  background: rgba(5, 9, 10, 0.9); border: 1px solid var(--brand-accent); color: var(--brand-accent-high);
+  padding: 0.4rem 0.9rem; border-radius: 999px; font-size: 0.9rem; font-weight: 600; white-space: nowrap;
+}
+.demo figcaption { color: var(--brand-muted); font-size: 0.95rem; margin-top: 0.75rem; }
+.demo figcaption a { color: var(--brand-accent); }
+
+.feature-grid, .more-grid { list-style: none; margin: 0; padding: 0; display: grid; gap: 1rem; }
+.feature-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); }
+.card {
+  background: var(--brand-surface); border: 1px solid var(--brand-border); border-radius: 12px; padding: 1.25rem 1.35rem;
+  position: relative;
+}
+.card:hover, .card:focus-within { border-color: var(--brand-accent); }
+.card h3 { font-size: 1.1rem; margin: 0 0 0.5rem; }
+.card h3 a { color: var(--brand-text); text-decoration: none; }
+/* The arrow is decoration: the alt text after the slash keeps screen readers from announcing it. */
+.card h3 a::before { content: '→' / ''; float: right; margin-left: 0.5rem; color: var(--brand-accent); }
+/* The whole card is the link's hit area; the heading stays the accessible name. */
+.card h3 a::after { content: ''; position: absolute; inset: 0; border-radius: 12px; }
+.card p { margin: 0; color: var(--brand-muted); font-size: 0.98rem; }
+
+.more-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr)); }
+.more-link {
+  display: flex; flex-direction: column; gap: 0.35rem; height: 100%; padding: 1.1rem 1.25rem; border-radius: 12px;
+  border: 1px solid var(--brand-border); text-decoration: none; background: linear-gradient(180deg, var(--brand-surface), transparent);
+}
+.more-link:hover { border-color: var(--brand-accent); }
+.more-primary { border-color: var(--brand-accent); box-shadow: 0 0 24px var(--brand-glow); }
+.more-title { color: var(--brand-text); font-weight: 650; }
+.more-title::after { content: ' →'; color: var(--brand-accent); }
+.more-body { color: var(--brand-muted); font-size: 0.95rem; }
+
+/* footer */
+.site-footer { border-top: 1px solid var(--brand-border); margin-top: 2rem; padding-block: 2rem; color: var(--brand-muted); font-size: 0.95rem; }
+.footer-row { display: flex; justify-content: space-between; gap: 1rem 2rem; flex-wrap: wrap; align-items: center; }
+.footer-row p { margin: 0; }
+.footer-links { display: flex; gap: 0.5rem 1.25rem; list-style: none; margin: 0; padding: 0; flex-wrap: wrap; }
+.footer-links a { color: var(--brand-muted); display: inline-block; padding: 0.35rem 0; }
+.footer-links a:hover { color: var(--brand-text); }
+
+@media (max-width: 760px) {
+  .hero { grid-template-columns: 1fr; }
+  .hero-mark { display: none; }
+  .cta-row .btn { flex: 1 1 100%; }
+  /* One header row on a phone, so the sticky bar stays small. */
+  .nav { flex-wrap: nowrap; min-height: 3.25rem; padding-block: 0.4rem; gap: 0.5rem; }
+  .brand { font-size: 1rem; gap: 0.4rem; }
+  .brand-logo { width: 28px; height: 28px; }
+  .nav-links { flex-wrap: nowrap; gap: 0.75rem; font-size: 0.9rem; }
+  .btn.btn-sm { padding: 0.3rem 0.7rem; min-height: 2.25rem; }
+  .footer-row { flex-direction: column; align-items: flex-start; }
+  /* A square crop of the poster (posterNarrow) keeps its text legible at phone width. */
+  .demo-placeholder .demo-frame { aspect-ratio: 1 / 1; }
+  /* The square poster keeps its top band empty for the badge. */
+  .demo-badge { font-size: 0.8rem; top: 0.6rem; bottom: auto; right: 50%; transform: translateX(50%); }
+}
+@media (max-width: 400px) {
+  /* The link keeps its name (aria-label); the logo alone stands for it on the narrowest phones. */
+  .brand span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+}
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+@media (prefers-reduced-motion: no-preference) {
+  .card, .more-link, .btn { transition: border-color 0.15s, background-color 0.15s, color 0.15s; }
+}
+.org img { display: block; height: 48px; width: auto; }

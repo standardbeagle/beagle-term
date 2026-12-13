@@ -24,7 +24,7 @@ internal sealed record DesktopStopVerdict(
 /// <summary>
 /// The work half of <c>desktop.shutdown</c>: ends what a desktop's rows record on THIS host,
 /// through the same code the stop RPCs run (<see cref="SmRpcHandler.StopAsync"/> for terminals
-/// and shells, <c>acp.close</c> / <c>copilot.kill</c>'s teardown for chats), never a copy.
+/// and shells, <c>acp.close</c>'s teardown for chats), never a copy.
 ///
 /// <para>
 /// <b>What it names</b> is <see cref="DesktopStopNames"/>, the rule the GUI's shutdown shares: the
@@ -52,7 +52,7 @@ internal sealed record DesktopStopVerdict(
 /// <c>beaglectl desktop shutdown</c> fail whenever the window is open.
 /// </para>
 /// </summary>
-internal sealed class DesktopWorkStop(SmRpcHandler sm, AcpRpcHandler? acp, CopilotRpcHandler? copilot, bool localHost,
+internal sealed class DesktopWorkStop(SmRpcHandler sm, AcpRpcHandler? acp, bool localHost,
     TranscriptStore? resumeStore = null)
 {
     /// <summary>
@@ -94,9 +94,16 @@ internal sealed class DesktopWorkStop(SmRpcHandler sm, AcpRpcHandler? acp, Copil
                 var owner = desktop.Processes.FirstOrDefault(p => p.Id == a.OwnerProcessId);
                 var (kind, uri) = a.SourceKind is not null || a.SourceUri is not null ? (a.SourceKind, a.SourceUri)
                     : owner is not null ? (owner.SourceKind, owner.SourceUri) : ("?", null);
+                // A Copilot SDK chat (legacy) has nothing running anywhere since the SDK was removed: the record is
+                // all there is, so it ends here without a stop. Its transcript stays on disk (core data).
+                if (a.Kind == DesktopAttachmentKinds.Copilot)
+                {
+                    ForgetResume(a.Id);
+                    stopped.Add(a.Id);
+                    continue;
+                }
                 var live = DesktopStopNames.IsProcessAttachment(a) ? sm.Holds(SmStopSelector.Process(a.Id))
-                    : a.Kind == DesktopAttachmentKinds.Acp ? acp?.Holds(a.Id) == true
-                    : copilot?.Holds(a.Id) == true;
+                    : acp?.Holds(a.Id) == true;
                 if (!live && !onOwnerHost.Contains(a.Id) && !IsThisHost(kind, uri, a.DaemonInstanceId))
                 {
                     Place(a.Id, a.Kind, stoppedElsewhere, elsewhere, failures);
@@ -104,15 +111,10 @@ internal sealed class DesktopWorkStop(SmRpcHandler sm, AcpRpcHandler? acp, Copil
                 }
                 if (DesktopStopNames.IsProcessAttachment(a))
                     await sm.StopAsync(SmStopSelector.Process(a.Id), stop, AnyHolder, ct);
-                else if (a.Kind == DesktopAttachmentKinds.Acp)
+                else
                 {
                     if (acp is null) throw new InvalidOperationException();
                     await acp.CloseIfHeldAsync(a.Id, ct);
-                }
-                else
-                {
-                    if (copilot is null) throw new InvalidOperationException();
-                    await copilot.KillIfHeldAsync(a.Id, ct);
                 }
                 ForgetResume(a.Id);
                 stopped.Add(a.Id);

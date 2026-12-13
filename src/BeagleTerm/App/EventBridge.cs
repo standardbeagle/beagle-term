@@ -52,7 +52,6 @@ internal sealed class EventBridge : IDisposable
         BeagleTrace.Emit(BeagleTrace.Category.Bridge, "wire_all_start");
 
         WirePtySessionEvents();
-        WireCopilotEvents();
         // ACP events are NOT wired here. LocalAcpChannel owns that forwarding, so that one
         // implementation serves both a local agent and one running inside the session server
         // (see IAcpChannel). Wiring it here as well delivered every acp:delta twice, which
@@ -151,95 +150,6 @@ internal sealed class EventBridge : IDisposable
             catch (Exception ex) { DiagnosticLog.Log($"Failed to start background process for session {e.SessionId}: {ex.Message}"); }
         };
         _tracker.Track(() => mgr.BackgroundStartRequested += onBgStart, () => mgr.BackgroundStartRequested -= onBgStart);
-    }
-
-    private void WireCopilotEvents()
-    {
-        var cs = _services.CopilotService;
-
-        Action<string, string> onDelta = (sessionId, content) =>
-        {
-            try { _sender.Send("copilot:delta", new { sessionId, content }); }
-            catch (Exception ex) { DiagnosticLog.Log($"Failed to send copilot:delta: {ex.Message}"); }
-        };
-        _tracker.Track(() => cs.DeltaReceived += onDelta, () => cs.DeltaReceived -= onDelta);
-
-        Action<string> onIdle = sessionId =>
-        {
-            try { _sender.Send("copilot:idle", new { sessionId }); }
-            catch (Exception ex) { DiagnosticLog.Log($"Failed to send copilot:idle: {ex.Message}"); }
-        };
-        _tracker.Track(() => cs.SessionIdle += onIdle, () => cs.SessionIdle -= onIdle);
-
-        Action<string> onExited = sessionId =>
-        {
-            try { _sender.Send("copilot:exited", new { sessionId }); }
-            catch (Exception ex) { DiagnosticLog.Log($"Failed to send copilot:exited: {ex.Message}"); }
-        };
-        _tracker.Track(() => cs.SessionExited += onExited, () => cs.SessionExited -= onExited);
-
-        Action<string, string> onError = (sessionId, error) =>
-        {
-            try { _sender.Send("copilot:error", new { sessionId, error }); }
-            catch (Exception ex) { DiagnosticLog.Log($"Failed to send copilot:error: {ex.Message}"); }
-        };
-        _tracker.Track(() => cs.ErrorOccurred += onError, () => cs.ErrorOccurred -= onError);
-
-        Action<string, string, string, string> onToolStart = (sessionId, toolCallId, toolName, args) =>
-        {
-            try { _sender.Send("copilot:toolStart", new { sessionId, toolCallId, toolName, args }); }
-            catch (Exception ex) { DiagnosticLog.Log($"Failed to send copilot:toolStart: {ex.Message}"); }
-        };
-        _tracker.Track(() => cs.ToolExecutionStarted += onToolStart, () => cs.ToolExecutionStarted -= onToolStart);
-
-        Action<string, string, string, string> onToolComplete = (sessionId, toolCallId, toolName, result) =>
-        {
-            try { _sender.Send("copilot:toolComplete", new { sessionId, toolCallId, toolName, result }); }
-            catch (Exception ex) { DiagnosticLog.Log($"Failed to send copilot:toolComplete: {ex.Message}"); }
-        };
-        _tracker.Track(() => cs.ToolExecutionCompleted += onToolComplete, () => cs.ToolExecutionCompleted -= onToolComplete);
-
-        Action<string, string> onReasoning = (sessionId, content) =>
-        {
-            try { _sender.Send("copilot:reasoning", new { sessionId, content }); }
-            catch (Exception ex) { DiagnosticLog.Log($"Failed to send copilot:reasoning: {ex.Message}"); }
-        };
-        _tracker.Track(() => cs.ReasoningDeltaReceived += onReasoning, () => cs.ReasoningDeltaReceived -= onReasoning);
-
-        Action<string> onCompactStart = sessionId =>
-        {
-            try { _sender.Send("copilot:compactionStart", new { sessionId }); }
-            catch (Exception ex) { DiagnosticLog.Log($"Failed to send copilot:compactionStart: {ex.Message}"); }
-        };
-        _tracker.Track(() => cs.CompactionStarted += onCompactStart, () => cs.CompactionStarted -= onCompactStart);
-
-        Action<string> onCompactComplete = sessionId =>
-        {
-            try { _sender.Send("copilot:compactionComplete", new { sessionId }); }
-            catch (Exception ex) { DiagnosticLog.Log($"Failed to send copilot:compactionComplete: {ex.Message}"); }
-        };
-        _tracker.Track(() => cs.CompactionCompleted += onCompactComplete, () => cs.CompactionCompleted -= onCompactComplete);
-
-        Action<string, string> onInputReq = (sessionId, question) =>
-        {
-            try { _sender.Send("copilot:inputRequest", new { sessionId, question }); }
-            catch (Exception ex) { DiagnosticLog.Log($"Failed to send copilot:inputRequest: {ex.Message}"); }
-        };
-        _tracker.Track(() => cs.UserInputRequested += onInputReq, () => cs.UserInputRequested -= onInputReq);
-
-        Action<string, BeagleTerm.Acp.AgentPermissionPrompt> onPermissionReq = (sessionId, prompt) =>
-        {
-            try { _sender.Send("copilot:permissionRequest", BeagleTerm.Acp.AgentPermissionPrompts.ToPayload(sessionId, prompt)); }
-            catch (Exception ex) { DiagnosticLog.Log($"Failed to send copilot:permissionRequest: {ex.Message}"); }
-        };
-        _tracker.Track(() => cs.PermissionRequested += onPermissionReq, () => cs.PermissionRequested -= onPermissionReq);
-
-        Action<string, string, string> onPermissionResolved = (sessionId, requestId, decision) =>
-        {
-            try { _sender.Send("copilot:permissionResolved", new { sessionId, requestId, decision }); }
-            catch (Exception ex) { DiagnosticLog.Log($"Failed to send copilot:permissionResolved: {ex.Message}"); }
-        };
-        _tracker.Track(() => cs.PermissionResolved += onPermissionResolved, () => cs.PermissionResolved -= onPermissionResolved);
     }
 
     private void WireBackgroundManagerEvents()

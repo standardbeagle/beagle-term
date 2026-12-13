@@ -742,7 +742,7 @@ describe('multiple agent chats of one kind per desktop', () => {
       expect([s1.ownerProcessId, s2.ownerProcessId, s3.ownerProcessId]).toEqual(['p1', 'p2', 'p1']);
     });
 
-    it('restores copilot and claude chats with their own attach fields', () => {
+    it('restores a legacy copilot chat read-only, and claude chats with their own attach fields', () => {
       const overlay = createDesktopOverlayState();
       const cp = applyAgentRestore(overlay, {
         sessionId: 'cp-1', kind: 'copilot', command: 'gpt-5', sessionManagerId: 'sm-1'
@@ -750,7 +750,7 @@ describe('multiple agent chats of one kind per desktop', () => {
       const c1 = applyAgentRestore(overlay, { sessionId: 'proc-1', kind: 'claude', sessionManagerId: 'sm-1' })!;
       const c2 = applyAgentRestore(overlay, { sessionId: 'proc-2', kind: 'claude', sessionManagerId: 'sm-1' })!;
 
-      expect(cp.session.init).toMatchObject({ model: 'gpt-5', attachSessionId: 'cp-1' });
+      expect(cp.session.init).toMatchObject({ attachSessionId: 'cp-1', sessionManagerId: 'sm-1', recovered: true });
       expect(c1.session.init).toMatchObject({ attachProcessId: 'proc-1' });
       expect(c2.session.init).toMatchObject({ attachProcessId: 'proc-2' });
       expect(overlay.chatsOf('claude')).toHaveLength(2);

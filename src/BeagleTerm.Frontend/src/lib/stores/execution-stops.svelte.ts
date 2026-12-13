@@ -72,8 +72,7 @@ export function createExecutionStops(ctx: DesktopContext, deps: ExecutionStopDep
   const renamedWhileStopping = new Map<string, string>();
   const escalationTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /**
-   * Blocks the page itself runs, ended by local means rather than `sm:cancel` — an `/ai` command
-   * owns a Copilot session and closes it (lib/terminal/ai-command.ts, registered by Terminal.svelte).
+   * Blocks the page itself runs, ended by local means rather than `sm:cancel`.
    */
   const localStoppers = new Map<string, () => void>();
 
@@ -360,7 +359,7 @@ export function createExecutionStops(ctx: DesktopContext, deps: ExecutionStopDep
   }
 
   /**
-   * Registers how a page-run block is stopped (an `/ai` command closes its Copilot session).
+   * Registers how a page-run block is stopped (its own local stop).
    * Returns the unregister; call it when the block settles by itself.
    */
   function registerLocalStop(executionId: string, stop: () => void): () => void {

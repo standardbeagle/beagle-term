@@ -11,7 +11,7 @@ namespace BeagleTerm.Tests.Capabilities;
 
 /// <summary>
 /// Sentinel tests for the RPC error-disclosure fix. Each ingress (File / FileTree / Process /
-/// Copilot handlers plus the top-level dispatcher catch) must map faults to a stable, opaque
+/// handlers plus the top-level dispatcher catch) must map faults to a stable, opaque
 /// public message — raw host/IO detail (absolute paths, exception text) stays server-side only.
 /// Mirrors the allowlisted-error pattern already proven in <c>GitRpcHandlerTests</c> /
 /// <c>DbRpcHandler</c>: inject a sensitive marker through a fault and assert the serialized
@@ -92,26 +92,6 @@ public sealed class RpcErrorDisclosureTests
         var error = response.GetProperty("error");
         Assert.Equal(JsonRpcProtocol.InternalError, error.GetProperty("code").GetInt32());
         Assert.Equal(OpaqueInternal, error.GetProperty("message").GetString());
-    }
-
-    // --- copilot.* ----------------------------------------------------------
-
-    [Fact]
-    public async Task CopilotSend_DoesNotDiscloseExceptionDetail()
-    {
-        const string secret = "__COPILOT_SEND_SENTINEL__";
-        var handler = new CopilotRpcHandler(new ConcurrentDictionary<string, ServerClient>());
-        handler.SeedNullSessionForTest(secret);
-
-        // HandleSend throws InvalidOperationException("Session {id} not initialized") for a
-        // wrapper with no live SDK session — the message embeds the sessionId marker.
-        var response = await DispatchAsync(handler, "copilot.send",
-            $$"""{"sessionId":"{{secret}}","content":"x"}""");
-
-        var error = response.GetProperty("error");
-        Assert.Equal(JsonRpcProtocol.InternalError, error.GetProperty("code").GetInt32());
-        Assert.Equal(OpaqueInternal, error.GetProperty("message").GetString());
-        Assert.DoesNotContain(secret, response.GetRawText(), StringComparison.Ordinal);
     }
 
     // --- ps.* ---------------------------------------------------------------

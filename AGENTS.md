@@ -109,8 +109,8 @@ serves a spec's `import('/src/lib/stores/…')` a different module instance than
 a store edit, which failed the same two specs on every run; another checkout's server on :5273
 stops the run instead), backend restarted and healthy. Targeted runs (`e2e1`) get the same
 frontend check, and replace a backend that is down or is the plain dev one with `backend-e2e`:
-the dev backend answers `/health` identically but has no mock agents, so the `/ai` specs reached
-the real Copilot and timed out on its answer. It sets the fixtures up **once**, before batch 1, and a setup
+the dev backend answers `/health` identically but has no mock agents, so the agent-chat specs
+reached a real agent and timed out on its answer. It sets the fixtures up **once**, before batch 1, and a setup
 failure stops the run instead of surfacing as skips. It **journals** each batch as it finishes
 under `test-results/e2e/<runId>/` (`run.json`, `batches.jsonl`, the playwright JSON report of
 every failing batch, and its page snapshots in `batch-<n>-artifacts/` — the next playwright
@@ -304,18 +304,18 @@ ranks overruns by how many runs and machines saw them: repeated across machines 
 load. Hygiene rule R8 refuses a short literal limit in a wait or assertion
 (`.claude/rules/test-hygiene.md`).
 
-**The fast gate excludes whole namespaces** (`.Integration.`, `.SessionServer.`, `.Copilot.`,
+**The fast gate excludes whole namespaces** (`.Integration.`, `.SessionServer.`,
 `.Acp.`, `.PowerShell.Git.`) and the `Integration` category. Note that the daemon tests under
 `tests/BeagleTerm.Tests/SessionServer/` are in namespace `BeagleTerm.Tests.Sessions`, so the
 `.SessionServer.` exclusion matches nothing; those of them WITHOUT `[Trait("Category",
 "Integration")]` run in the gate, the in-process TCP server ones run under `tman test`. The
-namespace exclusions exist for the SDK-backed suites, so **a pure-logic test must not be put in
-`.Copilot.` or `.Acp.`** — it silently never runs (`AgentExecutableResolverTests` sat there
+namespace exclusions exist for the agent-process suites, so **a pure-logic test must not be put in
+`.Acp.`** — it silently never runs (`AgentExecutableResolverTests` sat there
 ungated until it was moved to `BeagleTerm.Tests.AgentResolver`). `.PowerShell.Git.` is split:
 the security suites (`GitRpcHandlerTests`, `GitProxyTests`, `GitServiceTests`,
 `ProcessRunnerSecurityTests`) and `GitFunctionIntegrationTests` run under `tman security`; the
 whole namespace runs under `tman test`. Run the excluded ones with
-`tman testf 'FullyQualifiedName~.Copilot.|FullyQualifiedName~.Acp.'`
+`tman testf 'FullyQualifiedName~.Acp.'`
 (no `--` — tman forwards it literally and `dotnet test` then prints its help). A criterion "proven" by a filter that excludes its own tests is false assurance —
 run the specific filter too and confirm a nonzero count.
 
@@ -500,13 +500,14 @@ desktop layout, and execution history; they survive GUI death and reconnects. Th
 thin attach/detach client that owns no critical state. Remote `/commands` use remote
 resources — `/claude` on a WSL workspace runs the CLI on that WSL host.
 
-Migrated and server-owned today: PTY sessions, agent chats (`AcpRpcHandler`,
-`CopilotRpcHandler`; `/claude` rides `process.spawn` on a PTY, not `AiRpcHandler` — see below),
+Migrated and server-owned today: PTY sessions, agent chats (`AcpRpcHandler` for `/acp`;
+`/claude` rides `process.spawn` on a pipe, not `AiRpcHandler` — see below),
 desktop layout (`Services/Layout/LayoutService.cs` + `App/Handlers/LayoutHandler.cs`), execution
 history (`SmRpcHandler.sm.getHistory`).
 
 **Ownership is not lifetime.** A client disconnect must RELEASE a session, never close it.
-`AgentSessionJournal` holds that split for all three agent surfaces: `CleanupClient` detaches,
+`AgentSessionJournal` holds that split for the journaled agent surfaces (`/acp`, and the unused
+`ai.*`): `CleanupClient` detaches,
 notifications buffer into a byte-capped ring while nobody is attached, and `*.list` / `*.attach`
 / `*.detach` bring a session back with its transcript replayed. Only sessions whose agent has
 **exited** age out of the live journal, and aging out keeps the transcript: the entry becomes the
@@ -515,13 +516,12 @@ detached-but-running one is never swept. Each surface used to keep a
 `sessionId → clientId` map whose removal doubled as "close the agent", so a reload killed a
 running agent while the PTY sessions beside it survived by design.
 
-Survival is server-wide; **restore covers all three agent chats.** The GUI records the desktop
-linkage when a chat binds (`kind: 'acp'` / `'copilot'` / `'claude'`), owned by the chat slot's own
-`ownerProcessId` — never resolved from the session manager, which matched an unconnected tile and
-attributed the chat to the wrong pane. On desktop restore it verifies each surface against what
-actually owns it: ACP and Copilot against their own journals
-(`acp:list`/`acp:attach`, `copilot:list`/`copilot:attach` — one list/verify/queue pass per kind,
-`queueKindRestores`), then reattach with the transcript replayed behind a synthesized `*.created`
+Survival is server-wide; **restore covers both agent chats** — `/acp` (journaled) and `/claude`
+(pipes). The GUI records the desktop linkage when a chat binds (`kind: 'acp'` / `'claude'`), owned
+by the chat slot's own `ownerProcessId` — never resolved from the session manager, which matched an
+unconnected tile and attributed the chat to the wrong pane. On desktop restore it verifies each
+surface against what actually owns it: ACP against its journal (`acp:list`/`acp:attach` — one
+list/verify/queue pass per kind, `queueKindRestores`), then reattach with the transcript replayed behind a synthesized `*.created`
 carrying the attach's correlationId (order is load bearing: the frontend binds on created and
 drops events for unknown sessions). `/claude` has no journal — it rides a **pipes** process — so
 it is verified against `sm:list-processes` and reattached with `process:attach`, whose replay for
@@ -538,15 +538,36 @@ interruptions rather than dropped; no recorded agent is silently skipped. `ai.*`
 production caller so nothing restores it, and nothing calls `*.detach` — a client disconnect is
 what detaches.
 
+**A `kind: 'copilot'` record is a legacy transcript, never a session.** BeagleTerm used to run
+GitHub Copilot through the Copilot SDK (`/pilot`); that surface is gone — the Copilot CLI is an
+ACP agent now (`/acp copilot`) — but desktops still hold its attachment rows and hosts still hold
+its `copilot` transcripts. Restore does not list or attach them: it asks `copilot:transcript`
+(daemon `copilot.transcript {sessionId}`, `LegacyCopilotTranscripts`, read-only) per record. Found,
+the chat reopens READ-ONLY over the transcript with a standing notice and **Start an ACP chat**,
+which opens a new `/acp copilot` chat beside it under the same owner; not found, the record goes
+to `interruptions` (`daemon-restarted`), never silently dropped. Closing it forgets the layout row
+only — the transcript stays on disk, like every transcript. Shutdown counts it as stopped without
+an RPC (nothing runs). Old `copilot` resume records are ignored and no new ones are written.
+
+**`/acp <agent>` names the agent; the daemon knows the flags.** `AcpAgentRegistry` (`BeagleTerm.Core/Acp`)
+is the one table: `copilot` → `copilot --acp --stdio` (GitHub Copilot CLI), `agy` → `agy acp`
+(Antigravity), `opencode` → `opencode acp` (bare `/acp`, and `BEAGLE_ACP_COMMAND` overrides that
+default), `codex` → `codex-acp` (the official adapter, no args), `cursor` → `agent acp` (Cursor
+CLI). Any other command line launches verbatim (`/acp my-agent --serve`); an explicit argument list
+is never appended to. Gemini CLI is end-of-life (Antigravity replaced it):
+`gemini` and `goose` stay as silent legacy mappings, never offered. A built-in agent missing from the
+host fails `acp.create` with how to install it and sign in, on the existing `acp:error` path. There is
+no `/pilot`, `/copilot` or per-agent shortcut, and the one-shot `/summarize` `/explain` `/fix`
+`/translate` `/rewrite` `/extract` went with the Copilot SDK they ran on.
+
 **The bridge is the lifetime boundary.** Whatever runs in a session server outlives the GUI;
 whatever runs in the GUI dies with it. So `ConnectionKey != "local"` is not a style violation,
 it is a lifetime switch — it is what made a local `/acp` die on reload while the identical WSL
-one lived. `AcpMessageHandler.ResolveChannel` and `AiChatMessageHandler.ResolveRemoteContext`
-take the bridge whenever the session has a context; `LocalAcpChannel` in the GUI is the
-no-bridge fallback, not the local path.
+one lived. `AcpMessageHandler.ResolveChannel` takes the bridge whenever the session has a context;
+`LocalAcpChannel` in the GUI is the no-bridge fallback, not the local path.
 
 **`ai.*` has no production caller.** `AiSessionManager` / `AiRpcHandler` drive an agent over
-plain stdio pipes, and nothing in the app uses them: `/pilot` goes through the Copilot SDK, and
+plain stdio pipes, and nothing in the app uses them: `/acp` goes through `AcpRpcHandler`, and
 `/claude` needs a terminal so it goes through `process.spawn` (`ClaudeChat.svelte` speaks
 `process:spawned`, never `ai:*`). The surface is kept and tested; just don't read it as
 documentation of how Claude works here.
@@ -805,22 +826,24 @@ different daemon's: a manager closed or swept on this daemon leaves a file stamp
 daemon's id, and the next connect under that key starts clean as it always did. Remote managers
 key by host URI, so without that rule every new session to a host inherited the previous session's
 history, error blocks included — which is how four SSH deployment E2E cases failed on a stale
-`stderr-msg` block), each agent journal's notification transcript (kinds `acp` /
-`copilot`, keyed by session id), and a pipes process's ring (kind `pipes`, keyed by process id —
+`stderr-msg` block), the ACP journal's notification transcript (kind `acp`, keyed by
+session id; kind `copilot` files from the retired Copilot SDK chat are kept and read only by
+`copilot.transcript`), and a pipes process's ring (kind `pipes`, keyed by process id —
 a `/claude` chat's JSONL; a PTY's ring is a hand-off buffer behind a screen and is not kept). On
 the next `sm.connect` under the same key the new `ConsoleProcess` is seeded from the file, open
 executions get an Error entry naming the restart, a System entry marks the cut, and the reply to
 `sm.getHistory` carries `recovered.throughSeq` so the frontend can badge the executions that ran
 before it (`Execution.recovered`). The journals read their files back at daemon start as
 exited-and-`recovered` entries: `*.list` reports them, `*.attach` replays them, and the closing
-`acp.attached` / `copilot.attached` says `recovered: true` so the chat opens read-only over the
+`acp.attached` says `recovered: true` so the chat opens read-only over the
 conversation with a standing notice instead of a "lost" toast. `/claude` has no journal, so
 restore reopens a proven casualty over `process.transcript` instead. A recovered chat is not swept
 by the exited TTL — that window is for a client that missed an exit by minutes — and a live chat
 the TTL does sweep becomes a recovered one in place, file untouched, so `*.list` / `*.attach` find it
 exactly as after a restart without one (the sweep used to delete the file ten minutes after the
 agent exited, so a chat that finished while the GUI was away lost its conversation). It goes when the
-user closes it (`acp.close` / `copilot.kill` / `process.transcript {forget}` delete the file). The
+user closes it (`acp.close` / `process.transcript {forget}` delete the file; nothing deletes a
+legacy `copilot` file). The
 user's own end of a session is the only other delete: `sm.disconnect` (close process / shut down
 desktop) and `process.kill`. **Nothing deletes a transcript by age or size** — it is core data, and
 limits are for incidental data: there is no retention window (the start-up sweep removes only
@@ -858,7 +881,8 @@ guessed directory: a claude argv that names its conversation (`--resume`/`-r`/`-
 (`--continue`, a bare `claude`) makes the button "Restart in…", an editable path prefilled with the
 owner shell's cwd (`restart-cwd.ts`). An automated restart passes no choice, so it still refuses. A recovered agent chat offers its restart through the shared shell's notice
 (`recoveredNotice.onRestart`), and the overlay stack performs it (close, `tick`, open) because only
-it can.
+it can. A legacy Copilot transcript's notice offers **Start an ACP chat** instead: it opens a new
+`/acp copilot` chat beside the transcript under the same owner and leaves the transcript open.
 
 **Every resume is a resume record, and there is one path that consumes them.** A record is the
 daemon's answer to "how is this brought back" (`ProgramResumeStore`, `transcripts/resume/`, keyed by
@@ -866,10 +890,10 @@ the attachment's id): an OSC 7577 report from the program itself (claude's Sessi
 `beaglectl resume set`, nvim), or one the daemon synthesised — a `/claude` chat's
 `claude … --resume <id>` built from the CLI's init line (`ClaudeInitScanner`, `ClaudeResumeArgv`, the
 rule shared with beaglectl by `tests/fixtures/claude-resume-vectors.json`), a terminal whose argv named
-its conversation, a Copilot chat's SDK id (kind `copilot`, written by the journal at create) or an ACP
-agent's `session/new` id (kind `acp`). A program's own report beats a synthesised one. The frontend
+its conversation, or an ACP agent's `session/new` id (kind `acp`; old kind `copilot` records from the
+retired Copilot SDK chat are ignored). A program's own report beats a synthesised one. The frontend
 reads them from `resumeFor` (terminals, `/claude` chats), `process:transcript`/`process:interrupted`
-(`/claude`) and `*.attached.resume` (Copilot, ACP), and runs them through `stores/resume-records.ts`
+(`/claude`) and `acp.attached`'s `resume`, and runs them through `stores/resume-records.ts`
 (`resumeFromRecord` / `resumeRecords` / `chatRestart`) — never a per-agent rule. The button says
 **Resume** when a record fits and **Start over** when none does. Lifecycle, per the spec: the owner
 exiting on its own clears it after `ExitGrace` (2s), unless the daemon is stopping by then
@@ -959,8 +983,8 @@ every terminal, shell and chat running with no tab, no Detached entry and nothin
 What it names is `DesktopStopNames` (`BeagleTerm.Services/Layout`), the one copy the GUI's
 `DesktopShutdown` also asks: the desktop's daemon process ids, inline-PTY and `/claude` attachment
 ids, and the shells its own tabs own (`OwnsItsShell`, `ShellKey`). It stops through the stop RPCs'
-own code — `SmRpcHandler.StopAsync` (the body of `sm.stop`), `acp.close`'s and `copilot.kill`'s
-teardown (`CloseIfHeldAsync` / `KillIfHeldAsync`) — so what the stop rule keeps for another desktop
+own code — `SmRpcHandler.StopAsync` (the body of `sm.stop`) and `acp.close`'s teardown
+(`CloseIfHeldAsync`); a legacy `copilot` row has nothing running and counts as stopped — so what the stop rule keeps for another desktop
 is kept, reported as `keptForOtherDesktops`, and does not hold this desktop's rows. A record is
 ended only when the daemon can show it is its own: live here, stamped with this daemon's instance
 id, or, on the local daemon, naming no remote host. Anything else — a WSL tab on a Windows desktop,
@@ -1061,7 +1085,7 @@ message pair (`desktop:recordAttachment`/`desktop:forgetAttachment`), one wire a
 **A session attachment lives on its owner process's desktop.** Moving a process
 (`LayoutService.MoveProcess`, or `AddProcess` onto another desktop — the frontend's move, tmux
 `break-pane` / `join-pane`, `beaglectl desktop move`) carries the session kinds it owns (`pty`,
-`acp`, `copilot`, `claude`) in the same transaction; a re-record naming the old desktop follows the
+`acp`, `claude`, and a legacy `copilot`) in the same transaction; a re-record naming the old desktop follows the
 owner instead; and `Load` repairs (and logs) a session row whose owner is recorded on another
 desktop. A cross-host move does the same in two writes, new owner first
 (`DaemonDesktopBackend.LeaveHostAsync`). Bindings (widget, editor, viewer, task, browser, panes)
@@ -1124,14 +1148,14 @@ needs-input, `working` to working, and `idle`/`done`/`error` to idle. `OSC 9;4` 
 that ranks records, an RPC report and the screen classifier. Never add a second place to read a
 program's self-report; add an alias that maps onto the records instead.
 
-**The agent chats are one shell, so the state lives in the shell.** `/acp`, `/claude` and
-`/copilot` are three protocols behind `AiChat.svelte`, which owns the ring and the attention
-escalation for all three. The shared `AiChatSession` carries what the states are made of —
+**The agent chats are one shell, so the state lives in the shell.** `/acp` and `/claude` are two
+protocols behind `AiChat.svelte` (as is the read-only legacy Copilot transcript), which owns the ring
+and the attention escalation for all of them. The shared `AiChatSession` carries what the states are made of —
 `isConnected`, `isProcessing`, `pendingInputRequest`, and `lastActivityAt` (advanced by
 `updateStatus`, which every provider already calls on output). A provider declares only what the
-session cannot express: ACP passes `needsInput` for its permission prompt. Adding a fourth agent
-gets the indicators for free; putting this in a provider instead is how the three drifted apart
-the first time.
+session cannot express: ACP passes `needsInput` for its permission prompt. Adding another agent
+gets the indicators for free; putting this in a provider instead is how the three (then `/pilot`
+too) drifted apart the first time.
 
 Attention clears when the user LOOKS, not when they answer — activating the tab, or refocusing the
 window onto an already-active desktop. Nothing is raised at all when the desktop is the open tab

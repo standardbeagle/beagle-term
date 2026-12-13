@@ -114,6 +114,9 @@ function Write-DistroNotice {
 }
 
 $playwrightDir = Join-Path $repo 'tests\playwright'
+# The agent-CLI stand-ins backend-e2e puts first on its PATH (start-backend.ps1 -AcpMock). The specs read the
+# same variable to know they are there (acp-builtin-agents.spec.ts skips without it).
+$env:BEAGLE_E2E_AGENT_SHIMS = Join-Path $playwrightDir 'fixtures\agent-shims'
 $pnpm = (Get-Command pnpm -ErrorAction SilentlyContinue)?.Source
 if (-not $pnpm) { $pnpm = 'C:\Program Files\nodejs\pnpm.cmd' }
 
@@ -600,7 +603,7 @@ if ($forward.Count -gt 0 -and $forward[0] -ne 'shard-plan') {
     # every test fail in a way that reads as a product bug, so say so before running any.
     $down = @()
     # The specs need the E2E backend, not just A backend: the plain dev one answers /health the
-    # same, but has no mock agents (the /ai specs then talked to the real Copilot and timed out on
+    # same, but has no mock agents (the agent-chat specs then talked to a real agent and timed out on
     # its answer), runs the `dev` instance's database, and cannot approve a server replacement
     # headless. Both are named `backend` and the port's owner is System, so ask the processes.
     $e2eBackend = @(Get-CimInstance Win32_Process -Filter "Name='pwsh.exe'" -ErrorAction SilentlyContinue |

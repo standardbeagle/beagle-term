@@ -7,21 +7,20 @@ sidebar_position: 5
 
 # AI Integration
 
-BeagleTerm opens AI agents as chat panels beside your terminals. There are three agent
-commands (`/claude`, `/pilot`, `/acp`) and a handful of one-shot text commands
-(`/summarize`, `/explain`, ...). Type `/` in the command input to see everything that is
-available; the list shown there is generated from the same registry the commands dispatch from.
+BeagleTerm opens AI agents as chat panels beside your terminals. There are two agent
+commands: `/claude` and `/acp <agent>` (GitHub Copilot CLI, Antigravity, opencode, or any other
+ACP agent). Type `/` in the command input to see everything that is available; the list shown
+there is generated from the same registry the commands dispatch from.
 
 ## Agent chats
 
 | Command | Opens | Backed by |
 |---------|-------|-----------|
 | `/claude [prompt]` | Claude chat | The `claude` CLI, run on a PTY/pipe process |
-| `/pilot [prompt]` | Copilot chat | The GitHub Copilot SDK (`copilot` CLI) |
-| `/acp [agent [args]]` | ACP agent chat | Any Agent Client Protocol agent CLI |
+| `/acp [agent [args]]` | ACP agent chat | An Agent Client Protocol agent CLI (`copilot`, `agy`, `opencode`, `codex`, `cursor`, or any other) |
 
-Text after the command becomes the first prompt (`/claude Review my script`). There are no
-aliases (`/c`, `/cp`) and no `/copilot` command: the Copilot chat is `/pilot`.
+Text after `/claude` becomes the first prompt (`/claude Review my script`). There are no
+aliases (`/c`, `/cp`) and no `/pilot` or `/copilot` command: GitHub Copilot is `/acp copilot`.
 
 ### Claude (`/claude`)
 
@@ -34,28 +33,36 @@ BeagleTerm runs the Claude CLI and renders its JSON stream as a chat. The CLI mu
 and on the PATH of the machine the session runs on. In a WSL or SSH workspace the CLI runs on
 that host, not on the Windows GUI machine.
 
-### Copilot (`/pilot`)
-
-```powershell
-/pilot
-/pilot "How do I filter an array in PowerShell?"
-```
-
-Uses the GitHub Copilot SDK and the Copilot CLI's own sign-in; there is no API key or model
-setting in BeagleTerm. Set `BEAGLE_COPILOT_PATH` to point at a specific `copilot` binary.
-Tool calls and reasoning are shown in the chat as they happen.
-
 ### ACP agents (`/acp`)
 
 ```powershell
+/acp copilot
+/acp agy
 /acp opencode
-/acp gemini
+/acp codex
+/acp cursor
 ```
 
-Everything after `/acp` is the agent CLI to attach to. BeagleTerm adds the agent's ACP
-activation flags for known agents (for example `opencode` runs `opencode acp`) and passes any
-flags you type verbatim. A bare `/acp` uses the `BEAGLE_ACP_COMMAND` environment variable, then
-the default agent (opencode).
+Everything after `/acp` is the agent CLI to attach to. Five agents are built in, and BeagleTerm
+adds the flags that put each into ACP mode:
+
+| You type | Runs | Agent |
+|----------|------|-------|
+| `/acp copilot` | `copilot --acp --stdio` | GitHub Copilot CLI |
+| `/acp agy` | `agy acp` | Google Antigravity CLI |
+| `/acp opencode` | `opencode acp` | opencode (also what a bare `/acp` runs) |
+| `/acp codex` | `codex-acp` | Codex, through the official ACP adapter (install: `npm install -g @agentclientprotocol/codex-acp`) |
+| `/acp cursor` | `agent acp` | Cursor CLI (install: `curl https://cursor.com/install -fsS \| bash`; it also ships with the Cursor app) |
+
+Any other agent runs as you typed it, and flags you type are passed verbatim and never added
+to (`/acp my-agent --serve`). A bare `/acp` uses the `BEAGLE_ACP_COMMAND` environment variable,
+then the default agent (opencode). Each agent uses its own sign-in; there is no API key or model
+setting in BeagleTerm. Gemini CLI is end-of-life and replaced by Antigravity: use `/acp agy`.
+
+If a built-in agent is not installed on the host that runs the session, the chat says how to
+install it and sign in. For Copilot CLI that is `npm install -g @github/copilot` (or
+`winget install GitHub.Copilot`, or `brew install --cask copilot-cli`), then running `copilot`
+once and signing in with `/login`.
 
 ### Sessions survive the GUI
 
@@ -66,19 +73,12 @@ chat reopens read-only over the recorded conversation, with a Restart button tha
 provider's session where it can. Closing the chat (the close button, not a reload) is what ends
 the agent.
 
-## Text commands
+### Copilot chats from older versions
 
-These send the text after the command to an AI backend with a task-specific system prompt and
-stream the answer inline.
-
-| Command | Description |
-|---------|-------------|
-| `/summarize` | Summarize text |
-| `/explain` | Explain code, errors, or technical concepts |
-| `/fix` | Suggest fixes for errors or broken code |
-| `/translate` | Translate between programming or natural languages |
-| `/rewrite` | Rewrite or refactor code and text |
-| `/extract` | Extract structured data from text, logs, or JSON |
+Earlier versions ran GitHub Copilot through the Copilot SDK (`/pilot`). A desktop that still
+holds one of those chats reopens it read-only over its saved transcript, with **Start an ACP
+chat**, which opens `/acp copilot` beside it. Closing it removes it from the desktop; the
+transcript stays on the host.
 
 ## Configuration
 
@@ -87,7 +87,6 @@ Agent behaviour is configured with environment variables, not a config file:
 | Variable | Effect |
 |----------|--------|
 | `BEAGLE_ACP_COMMAND` | Agent CLI used by a bare `/acp` |
-| `BEAGLE_COPILOT_PATH` | Path to the `copilot` binary used by `/pilot` |
 
 ## Troubleshooting
 
@@ -97,8 +96,9 @@ Agent behaviour is configured with environment variables, not a config file:
 claude --version
 ```
 
-**Copilot will not authenticate.** Sign in with the Copilot CLI itself; BeagleTerm uses its
-credentials.
+**An ACP agent will not authenticate.** Sign in with the agent's own CLI (`copilot` then `/login`,
+`agy`, `opencode auth login`, `agent login` for Cursor; Codex asks for a ChatGPT login, or reads
+`CODEX_API_KEY` / `OPENAI_API_KEY`; Cursor also reads `CURSOR_API_KEY`); BeagleTerm uses its credentials.
 
 **Unknown command.** A slash-shaped word that no command claims is reported as unknown with
-suggestions (`/copilot` suggests `/pilot`).
+suggestions. `/pilot` and `/copilot` are unknown: use `/acp copilot`.
