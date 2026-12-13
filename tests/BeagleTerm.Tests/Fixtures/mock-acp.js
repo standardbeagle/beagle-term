@@ -7,6 +7,7 @@
 //   - session/prompt         -> streams one agent_message_chunk ("Echo: <text>")
 //                               then replies to end the turn (this fires SessionIdle)
 //   - session/cancel (notif) -> ignored (from AcpService.Abort)
+//   - prompt probes: /cwd, /tool, /permission, /env (identity + mcpServers, digests only), /printtoken
 //
 // Exits on stdin end. No network, no real agent, no API key required.
 // Used by both AcpServiceLifecycleTests (C#) and the /acp E2E test
@@ -22,6 +23,38 @@ let sessionCounter = 0;
 // agent was started where the user actually is — an agent's cwd selects which project config it
 // loads, and a wrong one fails silently (the agent just answers about the wrong directory).
 let sessionCwd = null;
+// mcpServers as the client passed them in session/new or session/load, for the `/env` probe.
+let sessionMcpServers = null;
+
+// A digest, never the token itself: the `/env` probe's answer is chat text, and a test proves the token
+// matches without the daemon having to let it through (it redacts a live token out of everything an agent says).
+function sha256(text) {
+  return text ? require('crypto').createHash('sha256').update(text).digest('hex') : null;
+}
+
+// `/env`: what this agent was given (design D7) — its identity variables and the MCP servers it was handed.
+function describeEnvironment() {
+  const servers = Array.isArray(sessionMcpServers) ? sessionMcpServers : null;
+  return JSON.stringify({
+    processId: process.env.BEAGLE_PROCESS_ID || null,
+    tokenSha256: sha256(process.env.BEAGLE_PROCESS_TOKEN),
+    claudeCode: process.env.CLAUDECODE === undefined ? null : process.env.CLAUDECODE,
+    probe: process.env.ACP_ENV_PROBE || null,
+    autoSecret: process.env.ACP_AUTO_SECRET_PROBE || null,
+    mcpServers: servers && servers.map((m) => {
+      const env = {};
+      for (const e of (m && m.env) || []) env[e.name] = e.value;
+      return {
+        name: m.name,
+        command: m.command,
+        args: m.args,
+        envNames: Object.keys(env).sort(),
+        processId: env.BEAGLE_PROCESS_ID || null,
+        tokenSha256: sha256(env.BEAGLE_PROCESS_TOKEN),
+      };
+    }),
+  });
+}
 
 // session/load is what a real agent offers to continue a conversation after its process is gone
 // (here: after the session daemon that spawned it restarted). The mock keeps each session's
@@ -117,6 +150,7 @@ function handle(msg) {
         break;
       }
       sessionCwd = (params && params.cwd) || sessionCwd;
+      sessionMcpServers = (params && params.mcpServers) || null;
       for (const e of entries) {
         notify('session/update', {
           sessionId: wanted,
@@ -133,6 +167,7 @@ function handle(msg) {
     case 'session/new':
       sessionCounter += 1;
       sessionCwd = (params && params.cwd) || null;
+      sessionMcpServers = (params && params.mcpServers) || null;
       // configOptions in the session/new result is where a real agent reports its model/mode
       // settings — opencode's shape, trimmed. It is the ONLY place they arrive, so a client that
       // mishandles this block shows no picker for the session's whole life. Included here so the
@@ -216,10 +251,21 @@ function handle(msg) {
         break;
       }
 
+      // `/env` and `/printtoken` are test probes (design D7): the first reports what the agent was given,
+      // the second prints its token the way `env` would — to stdout and stderr — so a test can prove the
+      // daemon masks it before a chat or a log sees it.
+      if (text.trim() === '/printtoken') {
+        process.stderr.write('stderr token: ' + (process.env.BEAGLE_PROCESS_TOKEN || '<none>') + '\n');
+      }
       const body = text.trim() === '/cwd'
         ? 'CWD: ' + (sessionCwd === null ? '<none>' : sessionCwd) + ' PROC: ' + process.cwd()
-        : 'Echo: ' + text;
-      appendHistory(sessionId, text, body);
+        : text.trim() === '/env'
+          ? 'ENV: ' + describeEnvironment()
+          : text.trim() === '/printtoken'
+            ? 'TOKEN: ' + (process.env.BEAGLE_PROCESS_TOKEN || '<none>')
+            : 'Echo: ' + text;
+      // Never a token on disk, not even a test's.
+      if (text.trim() !== '/printtoken') appendHistory(sessionId, text, body);
       // Stream one assistant chunk (agent_message_chunk), then end the turn.
       notify('session/update', {
         sessionId,

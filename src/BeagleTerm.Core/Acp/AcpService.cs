@@ -52,6 +52,15 @@ public sealed class AcpService : IAsyncDisposable
     internal TimeSpan HandshakeSilenceTimeout { get; set; } = TimeSpan.FromSeconds(120);
 
     /// <summary>
+    /// The host's environment, identity and tools for an agent it is about to launch (design D7):
+    /// the session server gives the terminal environment without <c>auto</c> secrets, a process token
+    /// and <c>beaglectl mcp</c>. Null, or a null answer, launches on the inherited environment with no
+    /// MCP servers — the GUI's no-bridge fallback, which has no daemon to prove an identity to.
+    /// Released once the agent has exited or been dropped (<see cref="AcpLaunchEnvironment.Release"/>).
+    /// </summary>
+    public Func<AcpLaunchRequest, AcpLaunchEnvironment?>? LaunchEnvironment { get; set; }
+
+    /// <summary>
     /// The text of a failed agent request that may reach the client (<c>acp.error</c>). Only a
     /// message composed for the user, or the agent's own JSON-RPC error (which
     /// <see cref="AcpConnection"/> prefixes), goes out as written; a pipe or disposal failure
@@ -268,22 +277,37 @@ public sealed class AcpService : IAsyncDisposable
 
         AcpSession? session = null;
         AcpConnection conn;
+        // Merge order (D7): the host's process environment, then the registry's variables for this
+        // agent, then its identity — so nothing the agent inherits or the registry names shadows who it is.
+        var host = LaunchEnvironment?.Invoke(new AcpLaunchRequest(sessionId, workdir, cmd, launch.Agent));
         try
         {
             conn = AcpConnection.Launch(cmd, args, workdir, _logger, onExited: _ =>
             {
+                // The identity ends with the process, whoever learns of the exit first.
+                host?.ReleaseOnce();
                 if (session is not null) OnAgentExited(session);
-            }, environment: launch.Agent?.Environment);
+            },
+            environment: AcpLaunchEnvironment.Overlay(launch.Agent?.Environment, host?.Identity),
+            baseEnvironment: host?.Process,
+            redact: host?.Redact);
         }
         catch (Win32Exception ex)
         {
+            host?.ReleaseOnce();
             // ENOENT / "The system cannot find the file specified": the executable itself. The
             // command is the user's own text, so naming it is safe and is the whole message.
             // A built-in agent (copilot, agy, opencode) says how to install it (AcpAgentRegistry).
             throw new AcpUserFacingException(AcpAgentRegistry.NotFoundMessage(cmd), ex);
         }
+        catch
+        {
+            host?.ReleaseOnce();
+            throw;
+        }
 
-        session = new AcpSession(sessionId, conn, workdir);
+        session = new AcpSession(sessionId, conn, workdir) { Launch = host };
+        var mcpServers = McpServersWire(host);
         // Bounded on silence — see HandshakeSilenceTimeout. Anything the agent says restarts it.
         using var handshake = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var silence = HandshakeSilenceTimeout;
@@ -298,6 +322,7 @@ public sealed class AcpService : IAsyncDisposable
         if (!_sessions.TryAdd(sessionId, session))
         {
             conn.Dispose();
+            host?.ReleaseOnce();
             throw new InvalidOperationException($"ACP session ID collision: {sessionId}");
         }
         // Exit can arrive before session publication. It must never remove a different session.
@@ -338,12 +363,12 @@ public sealed class AcpService : IAsyncDisposable
                     {
                         sessionId = resumeAgentSessionId,
                         cwd = workdir,
-                        mcpServers = Array.Empty<object>()
+                        mcpServers
                     }, handshake.Token).ConfigureAwait(false)
                     : await conn.RequestAsync("session/new", new
                     {
                         cwd = workdir,
-                        mcpServers = Array.Empty<object>()
+                        mcpServers
                     }, handshake.Token).ConfigureAwait(false);
             }
             catch (Exception ex) when (resuming && ex is not OperationCanceledException)
@@ -355,7 +380,7 @@ public sealed class AcpService : IAsyncDisposable
                 newRes = await conn.RequestAsync("session/new", new
                 {
                     cwd = workdir,
-                    mcpServers = Array.Empty<object>()
+                    mcpServers
                 }, handshake.Token).ConfigureAwait(false);
             }
             catch (Exception ex) when (session.AuthMethods.Count > 0 && ex is not OperationCanceledException)
@@ -420,6 +445,10 @@ public sealed class AcpService : IAsyncDisposable
 
         return sessionId;
     }
+
+    /// <summary>The <c>mcpServers</c> of <c>session/new</c> / <c>session/load</c>: the host's, else none.</summary>
+    internal static object[] McpServersWire(AcpLaunchEnvironment? host) =>
+        host is null ? [] : host.McpServers.Select(m => m.ToWire()).ToArray();
 
     private void OnAgentExited(AcpSession exited)
     {
@@ -670,6 +699,8 @@ public sealed class AcpService : IAsyncDisposable
         if (!_sessions.TryRemove(sessionId, out var s)) return false;
         try { s.Connection.Dispose(); }
         catch (Exception ex) { _logger?.Invoke($"!! orphan ACP session dispose failed: {ex.GetType().Name}"); }
+        // Unreachable from here on: it acts as nobody, whether or not the process lingers.
+        s.Launch?.ReleaseOnce();
         return true;
     }
 
@@ -993,6 +1024,7 @@ public sealed class AcpService : IAsyncDisposable
         {
             ReleasePendingPermissions(session, "the service shut down");
             session.Connection.Dispose();
+            session.Launch?.ReleaseOnce();
         }
         _sessions.Clear();
         await Task.CompletedTask;
@@ -1013,6 +1045,8 @@ public sealed class AcpService : IAsyncDisposable
         /// <summary>What the agent said at initialize about how to authenticate.</summary>
         public IReadOnlyList<AcpAuthMethod> AuthMethods { get; set; } = [];
         public ConcurrentDictionary<string, TaskCompletionSource<object?>> PendingPermissions { get; } = new();
+        /// <summary>What the host gave this agent at launch (D7), released when the agent goes.</summary>
+        public AcpLaunchEnvironment? Launch { get; init; }
 
         public AcpSession(string id, AcpConnection connection, string cwd)
         {

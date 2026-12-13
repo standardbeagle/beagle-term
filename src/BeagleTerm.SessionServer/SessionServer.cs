@@ -376,6 +376,17 @@ public sealed partial class SessionServer : IAsyncDisposable
     }
 
     /// <summary>
+    /// An ACP agent posts as its chat (design D7): the identity <see cref="AcpRpcHandler.Identities"/> gave it is a
+    /// poster the notice surface knows, beside the terminals, for as long as the agent runs.
+    /// </summary>
+    private void WireAgentChatIdentities()
+    {
+        var describeTerminal = _noticeHandler.DescribeProcess;
+        var chats = _acpHandler.Identities;
+        _noticeHandler.DescribeProcess = pid => describeTerminal(pid) ?? chats.Describe(pid);
+    }
+
+    /// <summary>
     /// A failed backup or after-backup command is an Inbox notice (one per kind, replaced while it keeps
     /// failing, resolved by the next success) as well as a warning in Settings › Secrets.
     /// </summary>
@@ -432,7 +443,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     {
         // One answer path: the surface handler and the post handler share one delivery over one post store.
         _noticeHandler.UseDelivery(_surfaceHandler.UsePosts(_noticeHandler.Store));
-        _noticeHandler.Delivery.IsLive = pid => _processHandler.TryGetLiveProcess(pid, out _);
+        _noticeHandler.Delivery.IsLive = pid => _processHandler.TryGetLiveProcess(pid, out _) || _acpHandler.Identities.IsLive(pid);
         _noticeHandler.SurfacePostsRemoved = _surfaceHandler.ArchiveRemoved;
         _noticeHandler.MailReply = async (pid, sender, text, ct) =>
             (await _messageHandler.SendFromDaemonAsync(pid, sender, text, typed: false, ct).ConfigureAwait(false)).Delivered;
@@ -561,6 +572,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _processHandler.Repos = _smHandler.Repos;
         _surfaceHandler.ResolveRepo = cwd => _smHandler.Repos.Get(cwd);
         (_projectHandler, _noticeHandler) = OpenProjects(_isolatedStateRoot, _smHandler.Repos, _processHandler);
+        WireAgentChatIdentities();
         _inboxFollow = WireInboxFollow();
         WireNoticeAnswers();
         // desktop.shutdown ends the work its rows record here through the stop RPCs' own paths.
@@ -671,6 +683,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _processHandler.Repos = _smHandler.Repos;
         _surfaceHandler.ResolveRepo = cwd => _smHandler.Repos.Get(cwd);
         (_projectHandler, _noticeHandler) = OpenProjects(_isolatedStateRoot, _smHandler.Repos, _processHandler);
+        WireAgentChatIdentities();
         _inboxFollow = WireInboxFollow();
         WireNoticeAnswers();
         // desktop.shutdown ends the work its rows record here through the stop RPCs' own paths.

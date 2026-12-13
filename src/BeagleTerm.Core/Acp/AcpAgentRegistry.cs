@@ -26,6 +26,14 @@ public sealed record AcpAgentDefinition(
     /// component or a second table.
     /// </summary>
     public IReadOnlyDictionary<string, string> Environment { get; init; } = new Dictionary<string, string>();
+
+    /// <summary>
+    /// The agent's own configuration already registers BeagleTerm's MCP server, so the daemon does not pass
+    /// <c>beaglectl mcp</c> in <c>mcpServers</c> (design D7). A flag, not a probe: every CLI keeps its MCP
+    /// configuration somewhere else, in several scopes, and some do not document where. False for every
+    /// built-in — they get the server from the chat, with the chat's identity.
+    /// </summary>
+    public bool SkipBeagleMcp { get; init; }
 }
 
 /// <summary>What a spec resolved to: the program, its arguments, and the agent it is (null for an unknown one).</summary>
