@@ -43,6 +43,10 @@ internal sealed class FleetLease
 internal sealed record FleetLeaseView(string Id, FleetHolder Holder, string Target, string? Reason, string State,
     string? Resource, string? Kind, DateTimeOffset RequestedAt, DateTimeOffset? GrantedAt, DateTimeOffset ExpiresAt, int? Position);
 
+/// <summary>A lease as the owner writes it down to survive its own restart (<see cref="FleetLeaseTable.Export"/>).</summary>
+internal sealed record FleetLeaseRecord(string Id, string Host, string ProcessId, string? Name, string Target, string? Reason,
+    string State, string? Resource, DateTimeOffset RequestedAt, DateTimeOffset? GrantedAt, DateTimeOffset LastSeenAt, TimeSpan? Ttl);
+
 /// <summary>What happened to a lease, for the event stream and the window.</summary>
 internal sealed record FleetChange(string Type, FleetLeaseView Lease, string? Why);
 
@@ -63,9 +67,20 @@ internal sealed record FleetChange(string Type, FleetLeaseView Lease, string? Wh
 /// when nobody renewed it within its TTL (<see cref="ExpireStale"/>). Another agent cannot end it.
 /// </para>
 /// <para>
-/// <b>Not kept across a daemon restart.</b> A local holder is a terminal of this daemon and dies with
-/// it; a remote holder's renew then answers <c>not-found</c> and its <c>beaglectl</c> asks again.
-/// Keeping leases would hand a machine to a holder nothing can prove is alive.
+/// <b>Kept across a daemon restart, on probation.</b> A restart is not the end of a holder: a live
+/// upgrade hands every terminal to the new daemon, and a remote holder is on another host altogether.
+/// The owner writes the leases out on every change (<see cref="Export"/>, <see cref="FleetLeaseFile"/>)
+/// and reads them back (<see cref="Restore"/>) in their order, each with at least
+/// <see cref="RestoreGrace"/> to be renewed. A holder that is alive renews and keeps its place; one
+/// that is gone stops renewing and its lease expires as any other — nothing is handed to a holder that
+/// cannot prove it is alive for longer than that grace. They used to be dropped: every <c>beaglectl</c>
+/// then asked again by name, and a waiter that had been first in line could find someone else ahead.
+/// </para>
+/// <para>
+/// <b>A waiter that leaves loses its place.</b> A request that the client waiting on it asked to tie to
+/// its connection (<see cref="ShortenQueued"/>) expires shortly after that connection closes, unless the
+/// holder renews it from another — a killed <c>beaglectl fleet lease</c> no longer keeps a queue
+/// position, and then a machine, for a full TTL.
 /// </para>
 /// </summary>
 internal sealed class FleetLeaseTable
@@ -78,6 +93,8 @@ internal sealed class FleetLeaseTable
     public static readonly TimeSpan DefaultTtl = TimeSpan.FromMinutes(2);
     public static readonly TimeSpan MinTtl = TimeSpan.FromSeconds(30);
     public static readonly TimeSpan MaxTtl = TimeSpan.FromHours(12);
+    /// <summary>The least time a restored lease has to be renewed: its holder could not renew while the owner was down.</summary>
+    public static readonly TimeSpan RestoreGrace = TimeSpan.FromMinutes(2);
 
     private static readonly Regex NamePattern = new(@"^[A-Za-z0-9][A-Za-z0-9._:\-]{0,63}$", RegexOptions.CultureInvariant);
 
@@ -276,6 +293,82 @@ internal sealed class FleetLeaseTable
         }
         Raise(changes);
         return ended;
+    }
+
+    /// <summary>
+    /// A waiting lease whose waiter went away: it now expires within <paramref name="grace"/> unless its
+    /// holder renews it (a renew restores its TTL). A held lease, or one already ending sooner, is left
+    /// alone. False when it is not a queued lease of this table.
+    /// </summary>
+    public bool ShortenQueued(string leaseId, TimeSpan grace)
+    {
+        lock (_lock)
+        {
+            if (!_leases.TryGetValue(leaseId, out var lease) || lease.State != FleetLeaseState.Queued) return false;
+            var until = _time.GetUtcNow() + grace;
+            if (lease.ExpiresAt > until) lease.LastSeenAt = until - lease.Ttl;
+            return true;
+        }
+    }
+
+    /// <summary>Every lease as it must be written down to survive a restart, in request order.</summary>
+    public IReadOnlyList<FleetLeaseRecord> Export()
+    {
+        lock (_lock)
+            return _leases.Values.OrderBy(l => l.Seq).Select(l => new FleetLeaseRecord(l.Id, l.Holder.Host, l.Holder.ProcessId,
+                l.Holder.Name, l.Target, l.Reason, l.State == FleetLeaseState.Held ? "held" : "queued", l.Resource,
+                l.RequestedAt, l.GrantedAt, l.LastSeenAt, l.Ttl)).ToList();
+    }
+
+    /// <summary>
+    /// Takes back the leases a previous owner wrote down, in the order they were asked for: a held lease
+    /// stays on its resource while the resource has room, else it waits in its original place; each
+    /// gets at least <see cref="RestoreGrace"/> to be renewed. Records that are malformed, name a
+    /// resource or kind this table does not know, or repeat an id are skipped. Returns how many were taken.
+    /// </summary>
+    public int Restore(IEnumerable<FleetLeaseRecord> records)
+    {
+        List<FleetChange> changes;
+        var taken = 0;
+        lock (_lock)
+        {
+            var now = _time.GetUtcNow();
+            foreach (var r in records)
+            {
+                if (_leases.Count >= MaxLeases) break;
+                if (string.IsNullOrEmpty(r.Id) || r.Id.Length > 128 || _leases.ContainsKey(r.Id)) continue;
+                if (string.IsNullOrEmpty(r.Host) || r.Host.Length > 256 || string.IsNullOrEmpty(r.ProcessId) || r.ProcessId.Length > 128) continue;
+                if (!IsName(r.Target) || !Known(r.Target)) continue;
+                var holder = new FleetHolder(r.Host, r.ProcessId, Bound(r.Name));
+                if (_leases.Values.Count(l => l.Holder.SameAs(holder)) >= MaxLeasesPerHolder) continue;
+                var ttl = ClampTtl(r.Ttl);
+                var lease = new FleetLease
+                {
+                    Id = r.Id,
+                    Seq = ++_seq,
+                    Holder = holder,
+                    Target = r.Target,
+                    Reason = Bound(r.Reason),
+                    RequestedAt = r.RequestedAt,
+                    LastSeenAt = r.LastSeenAt + ttl < now + RestoreGrace ? now + RestoreGrace - ttl : r.LastSeenAt,
+                    Ttl = ttl,
+                    State = FleetLeaseState.Queued,
+                };
+                // A held lease keeps its resource if that is still one, the target still matches it, and it has room.
+                var res = r.State == "held" && r.Resource is { } name ? _resources.FirstOrDefault(x => Same(x.Name, name)) : null;
+                if (res is not null && Matches(res, r.Target) && HeldOn(res.Name) < res.Capacity)
+                {
+                    lease.State = FleetLeaseState.Held;
+                    lease.Resource = res.Name;
+                    lease.GrantedAt = r.GrantedAt ?? now;
+                }
+                _leases[lease.Id] = lease;
+                taken++;
+            }
+            changes = GrantLocked();
+        }
+        Raise(changes);
+        return taken;
     }
 
     /// <summary>One lease as it stands, or null.</summary>

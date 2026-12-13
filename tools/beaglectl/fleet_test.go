@@ -104,6 +104,10 @@ func TestFleetLease_Queued_WaitsByRenewing_ThenRunsTheCommand_AndReleases(t *tes
 	if len(renews) != 2 || renews[0]["waitMs"] == nil || renews[0]["leaseId"] != "l2" {
 		t.Fatalf("renews %v", renews)
 	}
+	// The command is the waiter: its place in line is tied to its connection, so a killed command gives it up.
+	if f.callsOf("fleet.lease")[0]["whileConnected"] != true || renews[0]["whileConnected"] != true {
+		t.Fatalf("the wait is not tied to the connection: lease %v renew %v", f.callsOf("fleet.lease")[0], renews[0])
+	}
 	if strings.Join(gotArgv, " ") != "pwsh -File run-e2e.ps1" ||
 		strings.Join(gotEnv, " ") != "BEAGLE_FLEET_RESOURCE=basebox2-win BEAGLE_FLEET_LEASE=l2" {
 		t.Fatalf("child %v %v", gotArgv, gotEnv)
