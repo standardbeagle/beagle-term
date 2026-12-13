@@ -137,6 +137,15 @@ public static class SocketPathBuilder
     public static string ShortSocketName(string socketName) => ShortDigest(socketName);
 
     /// <summary>
+    /// How a remote daemon announces the socket it bound, on its startup output:
+    /// <c>{prefix}&lt;path&gt; (pid &lt;n&gt;)</c>. The host's start script
+    /// (<c>RemoteConnectionBase.DaemonStartScript</c>) reads the path back as the daemon's own word on
+    /// where it is listening, so a daemon that bound somewhere the script did not compute is never
+    /// mistaken for one that did not bind. Change both together.
+    /// </summary>
+    public const string DaemonListeningPrefix = "beagle-session-server listening on ";
+
+    /// <summary>
     /// Builds the full path for a named Unix domain socket.
     ///
     /// <para>

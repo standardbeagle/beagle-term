@@ -275,7 +275,7 @@ static async Task<int> RunDaemonAsync(string[] args)
     }
 
     Console.Error.WriteLine(
-        $"beagle-session-server listening on {server.SocketPath} (pid {Environment.ProcessId})");
+        $"{SocketPathBuilder.DaemonListeningPrefix}{server.SocketPath} (pid {Environment.ProcessId})");
 
     // Same prewarm the local daemon does (see RunLocalAsync): the one-time PowerShell SDK cost
     // is paid here, overlapped with the GUI's bridge bring-up, rather than on the user's first
