@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 720" width="720" height="720" role="img" aria-labelledby="t">
+  <title id="t">Illustration of BeagleTerm on a narrow screen: an agent asks which branch to rebase onto, and the dock flags its chat as needing you while a build keeps running</title>
+  <!-- The narrow-screen crop of demo-poster.svg: the same scene, fewer things, larger text. An illustration,
+       not a screenshot; replace it with a frame of the real video when one is published. -->
+  <defs>
+    <radialGradient id="glow" cx="0.5" cy="0.4" r="0.7">
+      <stop offset="0" stop-color="#39ff14" stop-opacity="0.14"/>
+      <stop offset="1" stop-color="#39ff14" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="720" height="720" fill="#05090a"/>
+  <rect width="720" height="720" fill="url(#glow)"/>
+  <rect x="24" y="80" width="672" height="616" rx="16" fill="#14171b" stroke="#2a2f37" stroke-width="2"/>
+  <g font-family="DejaVu Sans Mono, Liberation Mono, monospace" font-size="30">
+    <text x="56" y="142" fill="#39ff14">❯</text><text x="92" y="142" fill="#e8eaed">/claude</text>
+    <rect x="56" y="166" width="608" height="196" rx="10" fill="#191d23" stroke="#2a2f37"/>
+    <text x="84" y="214" fill="#a9b0ba">claude</text>
+    <text x="84" y="258" fill="#e8eaed">Which branch should I</text>
+    <text x="84" y="294" fill="#e8eaed">rebase onto?</text>
+    <rect x="84" y="312" width="130" height="40" rx="8" fill="#0b2a0d" stroke="#39ff14"/><text x="108" y="342" fill="#c9ffbd">main</text>
+    <rect x="228" y="312" width="250" height="40" rx="8" fill="#1f242b" stroke="#2a2f37"/><text x="250" y="342" fill="#e8eaed">release/1.2</text>
+  </g>
+  <g font-family="DejaVu Sans, Liberation Sans, sans-serif" font-size="28">
+    <text x="56" y="420" fill="#a9b0ba">Dock</text>
+    <rect x="56" y="440" width="608" height="104" rx="10" fill="#1f242b" stroke="#39ff14" stroke-opacity="0.7"/>
+    <circle cx="94" cy="478" r="13" fill="none" stroke="#39ff14" stroke-width="4"/>
+    <text x="124" y="488" fill="#e8eaed">claude</text>
+    <text x="124" y="526" fill="#c9ffbd">needs you · question waiting</text>
+    <rect x="56" y="560" width="608" height="104" rx="10" fill="#1f242b"/>
+    <circle cx="94" cy="598" r="13" fill="none" stroke="#4fc38a" stroke-width="4"/>
+    <text x="124" y="608" fill="#e8eaed">npm run build</text>
+    <rect x="124" y="628" width="500" height="12" rx="6" fill="#2a2f37"/><rect x="124" y="628" width="340" height="12" rx="6" fill="#4fc38a"/>
+  </g>
+</svg>

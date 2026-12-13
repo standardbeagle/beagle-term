@@ -1,16 +1,15 @@
 name: Deploy Documentation to GitHub Pages
 
-# One Pages site, two generators: the developer docs (site/devdocs, Docusaurus, rendering docs/) at
-# https://dev.standardbeagle.com/beagle-term/, and the user guide (site/guide, Astro Starlight) under it at
-# /beagle-term/guide/. The guide's build output is copied into the devdocs build before the upload.
+# One Astro Starlight site (site/) for all of https://dev.standardbeagle.com/beagle-term/: the landing page at
+# the root, the user guide under /guide/, and the developer docs under /docs/, which it renders from the
+# repository's docs/ folder. The custom domain comes from the org's Pages site.
 
 on:
   push:
     branches: [main]
     paths:
       - 'docs/**'
-      - 'site/devdocs/**'
-      - 'site/guide/**'
+      - 'site/**'
       - '.github/workflows/deploy-docs.yml'
   workflow_dispatch:
 
@@ -41,37 +40,26 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          # 22: the guide's Astro needs it (site/guide/package.json engines); Docusaurus runs on it too.
+          # site/package.json engines
           node-version: '22'
           cache: 'npm'
-          cache-dependency-path: |
-            site/devdocs/package-lock.json
-            site/guide/package-lock.json
+          cache-dependency-path: site/package-lock.json
 
       - name: Install dependencies
         run: npm ci
-        working-directory: site/devdocs
+        working-directory: site
 
-      - name: Build Docusaurus
+      # starlight-links-validator fails this step on a broken internal link.
+      - name: Build the site under /beagle-term/
         run: npm run build
-        working-directory: site/devdocs
-
-      - name: Install guide dependencies
-        run: npm ci
-        working-directory: site/guide
-
-      - name: Build the user guide under /beagle-term/guide/
-        run: npm run build
-        working-directory: site/guide
+        working-directory: site
         env:
           SITE_URL: https://dev.standardbeagle.com
-          BASE_PATH: /beagle-term/guide
+          BASE_PATH: /beagle-term
 
-      - name: Put the guide inside the docs site
-        run: |
-          test -f site/guide/dist/index.html
-          rm -rf site/devdocs/build/guide
-          cp -a site/guide/dist site/devdocs/build/guide
+      - name: Every URL the old sites published still answers
+        run: npm run check:old-urls
+        working-directory: site
 
       - name: Setup Pages
         uses: actions/configure-pages@v4
@@ -79,7 +67,7 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
         with:
-          path: site/devdocs/build
+          path: site/dist
 
       - name: Deploy to GitHub Pages
         id: deployment
