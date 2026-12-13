@@ -223,6 +223,39 @@ public class AutoContinueTests
     }
 
     [Fact]
+    public async Task AnAgyThatSaysIdleOverOsc7501_IsContinued_ThoughItHasNoPromptRules()
+    {
+        // agy reports its own state (OSC 7501 state=idle) and has no prompt rules here. Its word is the agent's own,
+        // like a hook's: an agy cut off by a restart used to sit "no prompt rules for this agent" until ArmWait.
+        var (c, time, _) = New();
+        var now = time.GetUtcNow().UtcDateTime;
+        var target = new FakeTarget(time)
+        {
+            HasPromptRules = false,
+            Verdict = new(ActivityClassifier.Idle, Source: ActivityClassifier.OwnWordOsc, ReportedAt: now),
+            LastOutputAt = now,
+        };
+        var run = c.Arm(target, Ask, Cut(TurnAtCut.Open, "agy:p1"));
+        await Task.Delay(50);
+        Assert.False(run.IsCompleted);
+        await StepAsync(time, target, AutoContinue.Settle);
+        Assert.Equal(Outcome.Fired, await run.WaitAsync(Bound));
+        Assert.Equal(["continue"], target.Typed);
+    }
+
+    [Fact]
+    public async Task ARulelessAgentMerelyQuiet_IsStillNotContinued()
+    {
+        // The screen's idle of an agent with no rules is only silence: that stays no reason to type.
+        var (c, time, _) = New();
+        var target = new FakeTarget(time) { HasPromptRules = false, Verdict = new(ActivityClassifier.Idle) };
+        var run = c.Arm(target, Ask, Cut(TurnAtCut.Open, "agy:p1"));
+        await StepAsync(time, target, AutoContinue.ArmWait + TimeSpan.FromSeconds(1));
+        Assert.Equal(Outcome.TimedOut, await run.WaitAsync(Bound));
+        Assert.Empty(target.Typed);
+    }
+
+    [Fact]
     public async Task AnAgentStillBusyAtTheDeadline_GivesUp_NeverHangs()
     {
         var (c, time, _) = New();

@@ -461,8 +461,9 @@ internal sealed class TerminalInputWriter
         if (policy.RequireAgentPrompt)
         {
             if (target.DetectedAgent is not { } agent || verdict.Generic) return InputOutcome.Refused(InputOutcome.NotAnAgent, state);
-            // An agent known only by name reads idle when merely quiet, a question on its screen included.
-            if (!ActivityClassifier.HasPromptRules(agent))
+            // An agent known only by name reads idle when merely quiet, a question on its screen included — unless the
+            // agent said where it is itself (agy's OSC 7501, a lifecycle hook), which is no guess.
+            if (!ActivityClassifier.HasPromptRules(agent) && !ActivityClassifier.IsOwnWord(verdict))
                 return InputOutcome.Refused(InputOutcome.NoPromptRules, state) with { Detail = agent };
         }
         var allowed = policy.Activity switch
