@@ -112,6 +112,7 @@ public static partial class HostInputResolver
         }
 
         var (alias, config, match) = FindHostBlock(host, port, sshHosts);
+
         if (alias is not null && config is not null)
         {
             var blockUser = user ?? config.User;
@@ -279,6 +280,15 @@ public static partial class HostInputResolver
             .ToList();
         return hits.Count == 1 ? (hits[0].Alias, hits[0].Config, "hostname") : (null, null, "none");
     }
+
+    /// <summary>
+    /// The alias of the Host block that names <paramref name="host"/> (by alias, or by its address
+    /// and port), or null when none does: a host typed by hand. The connect asks this to decide
+    /// whether a first-seen host key may be trusted on sight (<c>WorkspaceTransportConfig.AskBeforeTrustingNewHostKey</c>),
+    /// so the Host box and the connect agree on what "in ~/.ssh/config" means.
+    /// </summary>
+    public static string? BlockNaming(string host, int? port, IReadOnlyList<(string Alias, SshHostConfig Config)> sshHosts)
+        => FindHostBlock(host, port, sshHosts).Alias;
 
     private static string BuildUri(string? user, string host, int? port)
     {

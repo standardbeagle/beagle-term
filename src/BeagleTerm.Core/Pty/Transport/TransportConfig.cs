@@ -175,7 +175,9 @@ public abstract record TransportConfig
                 Hostname = hostname,
                 Port = port ?? 22,
                 PortIsDefaulted = port is null,
-                Username = username
+                Username = username,
+                AskBeforeTrustingNewHostKey =
+                    HostInputResolver.BlockNaming(hostname, port, ListSshHostsOrNone(sshConfigPath)) is null
             };
             return ApplySshConfig(config, hostname, port, sshConfigPath);
         }
@@ -240,6 +242,12 @@ public abstract record TransportConfig
 
         return SshConfigReader.ListHosts(File.ReadAllLines(sshConfigPath),
             Path.GetDirectoryName(Path.GetFullPath(sshConfigPath)) ?? ".");
+    }
+
+    private static IReadOnlyList<(string Alias, SshHostConfig Config)> ListSshHostsOrNone(string? sshConfigPath)
+    {
+        try { return ListSshHosts(sshConfigPath); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return []; }
     }
 
     /// <summary>
@@ -449,6 +457,15 @@ public sealed record WorkspaceTransportConfig : TransportConfig
     /// </para>
     /// </summary>
     public string? HostAlias { get; init; }
+
+    /// <summary>
+    /// True for a host typed by hand: no <c>~/.ssh/config</c> Host block names it (by alias, or
+    /// by its address and port — <see cref="HostInputResolver.BlockNaming"/>). Its first host key
+    /// is then shown to the person and trusted only when they say so, instead of on sight; a
+    /// block-named host keeps trust-on-first-use. Set by <see cref="TransportConfig.Parse(string?)"/>;
+    /// false (the old behaviour) for a config built any other way.
+    /// </summary>
+    public bool AskBeforeTrustingNewHostKey { get; init; }
 
     public override string Kind => "workspace";
     /// <summary>

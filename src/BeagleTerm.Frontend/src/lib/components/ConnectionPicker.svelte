@@ -28,9 +28,14 @@
     onClose: () => void;
     /** Opens Manage Connections, with a new profile filled in from `draft` when given (Save…). */
     onManageConnections?: (draft?: Partial<ConnectionProfile>) => void;
+    /**
+     * Opens the connection test (Connection Doctor) on a URI: the Host box's Test, and what a
+     * typed host's failed connect opens by itself, so it says which step broke and what to do.
+     */
+    onDiagnose?: (uri: string) => void;
   }
 
-  let { anchorRect, collapsed, onClose, onManageConnections }: Props = $props();
+  let { anchorRect, collapsed, onClose, onManageConnections, onDiagnose }: Props = $props();
 
   /**
    * The Host box. One field for everything someone may know a host by — a name, an address,
@@ -126,7 +131,8 @@
   function connectUri(kind: string, uri: string, name: string) {
     const desktopId = desktopStore.createDesktop();
     desktopStore.createAndConnectProcess(desktopId, connectionKindFromString(kind), uri, name, {
-      onConnected: () => { void sessionStore.recordTypedHost(uri); }
+      onConnected: () => { void sessionStore.recordTypedHost(uri); },
+      onFailed: kind === 'workspace' && onDiagnose ? () => onDiagnose(uri) : undefined
     });
     onClose();
   }
@@ -313,6 +319,11 @@
             <div class="host-actions">
               <button type="button" class="host-btn primary" data-testid="host-connect"
                 onclick={() => connectResolution(current)}>Connect</button>
+              {#if onDiagnose && current.kind === 'workspace'}
+                <button type="button" class="host-btn" data-testid="host-test"
+                  title="Check each step (reachable, host key, log in) without connecting"
+                  onclick={() => { const uri = current.uri ?? ''; onClose(); if (uri) onDiagnose(uri); }}>Test</button>
+              {/if}
               {#if onManageConnections && currentDraft}
                 <button type="button" class="host-btn" data-testid="host-save"
                   onclick={() => saveResolution(current)}>Save as profile…</button>

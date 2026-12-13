@@ -153,7 +153,26 @@ internal sealed class ConnectionDoctor
 
         void Report(DiagnosticResult r) { results.Add(r); progress.Report(r); }
 
-        // 1. SSH connectivity
+        // 0. Reachable, then the host key: each step a person can act on, in plain words, before
+        // the login. A jump host's route is the config's, so these direct probes would test the
+        // wrong path; the login below goes through it.
+        if (string.IsNullOrWhiteSpace(config.ProxyJump))
+        {
+            var reach = await CheckReachAsync(config.Hostname, config.Port, ReachTimeout, ct);
+            Report(reach);
+            if (reach.Status == DiagnosticStatus.Error) return results;
+
+            // Only for a host typed by hand: a Host block's own known_hosts settings
+            // (UserKnownHostsFile, HostKeyAlias) are the config's, and the login stage reads them.
+            if (config.AskBeforeTrustingNewHostKey)
+            {
+                var hostKey = await CheckHostKeyAsync(config, ct);
+                Report(hostKey);
+                if (hostKey.Status != DiagnosticStatus.Ok) return results;
+            }
+        }
+
+        // 1. Log in, exactly as the connect does (the user's keys and agent; nobody to ask for a password)
         SshClient client;
         try
         {
@@ -162,12 +181,16 @@ internal sealed class ConnectionDoctor
                 // The destination the client was given, not Hostname:Port — a port left to
                 // ~/.ssh/config is not known here, and naming the parse-time one would claim a
                 // port the connect may not have used.
-                $"Connected to {SshDestinationBuilder.Build(config)}"));
+                $"Logged in to {SshDestinationBuilder.Build(config)}"));
         }
         catch (Exception ex)
         {
+            // The connect's own words (reason, what was tried, what to do), never the library's
+            // text: an exception message is internals (security rule 3).
+            DiagnosticLog.Log($"[ConnectionDoctor] login to {config.Hostname} failed: {ex}");
+            WorkspaceConnection.WrapWithPhaseContext(ex, "ssh:connect", out var wrapped, config.Hostname);
             Report(new DiagnosticResult("ssh", DiagnosticStatus.Error,
-                $"SSH connection failed: {ex.Message}"));
+                wrapped is ConnectionFailedException cfe ? cfe.Message : "The login failed. See the diagnostic log for details."));
             return results;
         }
 
@@ -461,6 +484,8 @@ internal sealed class ConnectionDoctor
             "restart-daemon" => await ReconnectAsync(config, TimeSpan.FromSeconds(30),
                 "Daemon restarted and connection re-established", "Daemon restart failed", ct),
             "clean-socket" => await CleanSocketAsync(config, ct),
+            _ when fixAction.StartsWith(TrustHostKeyAction, StringComparison.Ordinal)
+                => await TrustHostKeyAsync(config, fixAction[TrustHostKeyAction.Length..], ct),
             _ => new DiagnosticResult("fix", DiagnosticStatus.Error,
                 $"Unknown fix action: {fixAction}")
         };
@@ -517,6 +542,157 @@ internal sealed class ConnectionDoctor
     /// How the doctor reaches a host before (or without) a bridge. The one place it differs by
     /// transport. The returned owner, when any, holds the connection the shell runs over.
     /// </summary>
+    internal static TimeSpan ReachTimeout { get; set; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// The name, then the port: "is the computer there and is SSH listening" in words that say
+    /// what to check. Each failure is a fixed phrase over the host and port the person typed.
+    /// </summary>
+    internal static async Task<DiagnosticResult> CheckReachAsync(string host, int port, TimeSpan timeout, CancellationToken ct)
+    {
+        System.Net.IPAddress[] addresses;
+        try
+        {
+            using var dnsCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            dnsCts.CancelAfter(timeout);
+            addresses = System.Net.IPAddress.TryParse(host, out var literal)
+                ? [literal]
+                : await System.Net.Dns.GetHostAddressesAsync(host, dnsCts.Token);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return new DiagnosticResult("reach", DiagnosticStatus.Error,
+                $"Looking up the name {host} took too long. Check the network, or the VPN that knows this name.");
+        }
+        catch (System.Net.Sockets.SocketException)
+        {
+            return new DiagnosticResult("reach", DiagnosticStatus.Error,
+                $"No computer named {host} could be found. Check the spelling, or use its IP address; a name on a work or home network may need that network's VPN.");
+        }
+        if (addresses.Length == 0)
+            return new DiagnosticResult("reach", DiagnosticStatus.Error,
+                $"The name {host} has no address. Check the spelling, or use its IP address.");
+
+        // Each address in turn, as the SSH client does: "localhost" is ::1 first on Windows, and a
+        // forwarded port may answer on 127.0.0.1 only.
+        System.Net.IPAddress? answered = null;
+        DiagnosticResult? firstFailure = null;
+        foreach (var candidate in addresses.Take(4))
+        {
+            var failure = await TryTcpAsync(host, candidate, port, timeout, ct);
+            if (failure is null) { answered = candidate; break; }
+            firstFailure ??= failure;
+        }
+        if (answered is null) return firstFailure!;
+        var address = answered;
+        var shown = address.ToString() == host ? host : $"{host} ({address})";
+        return new DiagnosticResult("reach", DiagnosticStatus.Ok, $"{shown} answers on port {port}");
+    }
+
+    private static async Task<DiagnosticResult?> TryTcpAsync(string host, System.Net.IPAddress address, int port,
+        TimeSpan timeout, CancellationToken ct)
+    {
+        using var socket = new System.Net.Sockets.Socket(address.AddressFamily,
+            System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Tcp);
+        using var tcpCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        tcpCts.CancelAfter(timeout);
+        try
+        {
+            await socket.ConnectAsync(address, port, tcpCts.Token);
+            return null;
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return new DiagnosticResult("reach", DiagnosticStatus.Error,
+                $"{host} ({address}) did not answer on port {port}. It may be off or asleep, or a firewall or VPN is in the way.");
+        }
+        catch (System.Net.Sockets.SocketException e) when (e.SocketErrorCode == System.Net.Sockets.SocketError.ConnectionRefused)
+        {
+            return new DiagnosticResult("reach", DiagnosticStatus.Error,
+                $"{host} ({address}) is there, but nothing is listening on port {port}. Check the port, or that SSH (sshd) is installed and running on it.");
+        }
+        catch (System.Net.Sockets.SocketException)
+        {
+            return new DiagnosticResult("reach", DiagnosticStatus.Error,
+                $"{host} ({address}) could not be reached on port {port}. Check the network, or the VPN that reaches it.");
+        }
+    }
+
+    /// <summary>
+    /// What host key the server presents and whether this computer knows it, read before any login
+    /// (no credential is offered: the probe stops at the key). A new key is a question for the
+    /// person, with the fingerprint and a Trust fix; a changed key is an error with no fix.
+    /// </summary>
+    private static async Task<DiagnosticResult> CheckHostKeyAsync(WorkspaceTransportConfig config, CancellationToken ct)
+    {
+        HostKeyFacts? seen = null;
+        var settings = new SshClientSettings
+        {
+            AutoConnect = false,
+            ConnectTimeout = SshConnectTimeout,
+            HostName = config.Hostname,
+            Port = config.Port,
+            UserName = config.Username ?? Environment.UserName,
+            Credentials = [new NoCredential()],
+            UpdateKnownHostsFileAfterAuthentication = false,
+            // Called for a key that is not trusted (new or changed): note it, and stop there.
+            HostAuthentication = (ctx, _) => { seen = HostKeyFacts.From(ctx); return ValueTask.FromResult(false); },
+        };
+        SshSettingsBuilder.ApplyIsolatedKnownHosts(settings);
+        using var client = new SshClient(settings);
+        try
+        {
+            await client.ConnectAsync(ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex) when (seen is null)
+        {
+            // Past the key with nothing noted: the key is known and matches (the login failing on
+            // `none` is expected). Anything else is reported without its text.
+            if (SshAuthOutcome.Describe(ex) is not null)
+                return new DiagnosticResult("hostkey", DiagnosticStatus.Ok, "Its host key matches the one this computer recorded");
+            DiagnosticLog.Log($"[ConnectionDoctor] host key probe of {config.Hostname} failed: {ex}");
+            return new DiagnosticResult("hostkey", DiagnosticStatus.Warning,
+                "The host key could not be read: the server stopped answering during the SSH handshake.");
+        }
+        catch (Exception) { /* refused at the key, as intended */ }
+
+        if (seen is null)
+            return new DiagnosticResult("hostkey", DiagnosticStatus.Ok, "Its host key matches the one this computer recorded");
+        if (seen.Result == "unknown")
+        {
+            if (HostKeyApprovals.IsApproved(config.Hostname, config.Port, seen.Fingerprint))
+                return new DiagnosticResult("hostkey", DiagnosticStatus.Ok,
+                    $"New host, key {seen.Display}: you trusted it; it is recorded once you log in");
+            return new DiagnosticResult("hostkey", DiagnosticStatus.Warning,
+                $"This host is new to this computer. Its key is {seen.Display}. Check it with whoever runs the host " +
+                "(on the host: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub), then trust it.",
+                $"Trust {seen.Display}", TrustHostKeyAction + seen.Fingerprint);
+        }
+        return new DiagnosticResult("hostkey", DiagnosticStatus.Error,
+            $"WARNING: this host's key has CHANGED. It now presents {seen.Display}, which is not the key recorded for it. " +
+            "The host may have been reinstalled, or someone may be intercepting the connection. Do not log in until whoever " +
+            "runs the host confirms the new key; then remove its old line from known_hosts (ssh-keygen -R " + config.Hostname + ").");
+    }
+
+    internal const string TrustHostKeyAction = "trust-host-key:";
+
+    /// <summary>
+    /// Trust: read the key again and approve it only if it is still the one the person was shown —
+    /// a key swapped between the look and the click is not covered by the click.
+    /// </summary>
+    private static async Task<DiagnosticResult> TrustHostKeyAsync(TransportConfig config, string fingerprint, CancellationToken ct)
+    {
+        if (config is not WorkspaceTransportConfig ws)
+            return new DiagnosticResult("fix", DiagnosticStatus.Error, "Only an SSH host has a host key to trust");
+        var now = await CheckHostKeyAsync(ws, ct);
+        if (now.FixAction != TrustHostKeyAction + fingerprint)
+            return new DiagnosticResult("fix", DiagnosticStatus.Error,
+                "The host's key is not the one you were shown, or is no longer new. Nothing was trusted.");
+        HostKeyApprovals.Approve(ws.Hostname, ws.Port, fingerprint);
+        return new DiagnosticResult("fix", DiagnosticStatus.Ok, "Trusted. Connect again to log in; the key is recorded once you do.");
+    }
+
     private static async Task<(HostShell Shell, IDisposable? Owner)> OpenShellAsync(
         TransportConfig config, CancellationToken ct)
     {

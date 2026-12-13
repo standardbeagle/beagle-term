@@ -467,7 +467,8 @@ internal static class SshSettingsBuilder
     /// <summary>
     /// Builds SshConfigSettings for workspace connections.
     /// </summary>
-    public static SshConfigSettings Build(WorkspaceTransportConfig config, CredentialPrompter? prompter)
+    public static SshConfigSettings Build(WorkspaceTransportConfig config, CredentialPrompter? prompter,
+        HostKeyGate? hostKeyGate = null)
     {
         var display = config.Username != null
             ? $"{config.Username}@{config.Hostname}"
@@ -475,10 +476,29 @@ internal static class SshSettingsBuilder
 
         // Matched against the alias the user named, when there was one: OpenSSH evaluates
         // `Match originalhost` and `%h` against the host as given, before HostName applies.
-        return BuildCore(config.AuthMethod, config.IdentityFiles, prompter, display,
+        var settings = BuildCore(config.AuthMethod, config.IdentityFiles, prompter, display,
             new SshConfigPreprocessor.MatchContext(config.HostAlias ?? config.Hostname, config.Username, config.Port, Environment.UserName,
                 DecideOriginalHost: config.HostAlias is not null),
             config.ProxyJump);
+        ApplyHostKeyGate(settings, hostKeyGate ?? HostKeyGateFor(config));
+        return settings;
+    }
+
+    /// <summary>The gate a workspace connect decides its host key with (<see cref="HostKeyGate"/>).</summary>
+    public static HostKeyGate HostKeyGateFor(WorkspaceTransportConfig config)
+        => new(config.Hostname, config.Port, config.AskBeforeTrustingNewHostKey);
+
+    /// <summary>
+    /// A host typed by hand is asked about: the config path calls the settings' delegate for an
+    /// unknown key only under <c>StrictHostKeyChecking ask</c> (under <c>accept-new</c> Tmds.Ssh
+    /// accepts it itself), and records the key after the login as it does for accept-new. A
+    /// changed key is refused by the library before the delegate is reached, in both modes.
+    /// </summary>
+    private static void ApplyHostKeyGate(SshConfigSettings settings, HostKeyGate gate)
+    {
+        if (!gate.AskOnUnknown) return;
+        settings.Options![SshConfigOption.StrictHostKeyChecking] = "ask";
+        settings.HostAuthentication = gate.Decide;
     }
 
     /// <summary>
@@ -495,14 +515,20 @@ internal static class SshSettingsBuilder
     /// </summary>
     public static async Task<SshClient> CreateClientAsync(
         WorkspaceTransportConfig config, CredentialPrompter? prompter, CancellationToken ct,
-        SshTcpConnectWatch? tcpWatch = null)
+        SshTcpConnectWatch? tcpWatch = null, HostKeyGate? hostKeyGate = null)
     {
+        var gate = hostKeyGate ?? HostKeyGateFor(config);
         var explicitSettings = await BuildExplicitClientSettingsIfNeededAsync(config, prompter, ct)
             .ConfigureAwait(false);
         if (explicitSettings is not null)
+        {
+            // Called for unknown AND changed keys on this path; the gate accepts only a first-seen
+            // key it may (trust-on-first-use, or the person's Trust), and remembers what it refused.
+            explicitSettings.HostAuthentication = gate.Decide;
             return new SshClient(explicitSettings, tcpWatch);
+        }
 
-        return new SshClient(SshDestinationBuilder.Build(config), Build(config, prompter), tcpWatch);
+        return new SshClient(SshDestinationBuilder.Build(config), Build(config, prompter, gate), tcpWatch);
     }
 
     /// <summary>Legacy-provider adapter; see <see cref="CredentialPrompter.FromLegacy"/>.</summary>

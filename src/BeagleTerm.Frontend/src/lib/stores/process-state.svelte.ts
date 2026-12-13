@@ -166,8 +166,16 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
      *
      * `onConnected`: called once the connect succeeded and the tab holds its session (the Host
      * box records a typed host in the history then, so a typo that never connected is not kept).
+     * `onFailed`: called when the connect failed for a tab still open (the Host box opens the
+     * connection test on it, so a failure says which step broke and what to do).
      */
-    opts: { removeOnFailure?: boolean; failureTitle?: string; profileId?: string; onConnected?: () => void } = {}
+    opts: {
+      removeOnFailure?: boolean;
+      failureTitle?: string;
+      profileId?: string;
+      onConnected?: () => void;
+      onFailed?: () => void;
+    } = {}
   ): string {
     const processId = crypto.randomUUID();
     const hostname = uriHost(uri);
@@ -207,6 +215,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
       // failing (or timing out) is not news, and a "Connection failed" toast for a tab they
       // already dismissed reads as a second, unrelated problem.
       if (processPresence(ctx.getDesktops(), desktopId, processId) === 'killed') return;
+      opts.onFailed?.();
       if (opts.removeOnFailure) {
         // A request that did not happen leaves nothing behind but the toast that says why.
         if (processPresence(ctx.getDesktops(), desktopId, processId) === 'present') {

@@ -165,3 +165,64 @@ test.describe('Host box connects to a password-only host (beagle-test-ssh-passwo
     }
   });
 });
+
+// The connection test, and a typed host's first key. `localhost` is a host typed by hand: no
+// fixture Host block names it (they all say 127.0.0.1), so its first key is shown and trusted only
+// on the person's say-so. Nothing here logs in, so nothing is recorded in the isolated known_hosts
+// and each run sees the key as new again.
+test.describe('Connection test and a typed host’s first key', () => {
+  let ready = false;
+
+  test.beforeAll(async () => {
+    ready = await checkSshFixture();
+  });
+
+  const doctor = (page: Page) => page.locator('[data-testid="rail-doctor"]');
+  const row = (page: Page, label: string) =>
+    doctor(page).locator('.check-row', { has: page.locator('.check-stage', { hasText: label }) });
+
+  test('a typed host whose key is new is refused before any login, and the test opens on it with Trust', async ({ localPage: page }) => {
+    test.skip(!ready, 'SSH fixtures not running (tman fixtures)');
+    test.setTimeout(120_000);
+    await resetAppState(page);
+    await openPicker(page);
+    await hostBox(page).fill('testuser@localhost:2232');
+    await expect(resolved(page)).toContainText('not in ~/.ssh/config', { timeout: 5_000 });
+    await hostBox(page).press('Enter');
+
+    await expect(doctor(page)).toBeVisible({ timeout: 60_000 });
+    await expect(row(page, 'Reachable')).toHaveClass(/check-ok/, { timeout: 30_000 });
+    const hostKey = row(page, 'Host key');
+    await expect(hostKey).toHaveClass(/check-warning/, { timeout: 30_000 });
+    await expect(hostKey).toContainText('SHA256:');
+    await expect(hostKey.locator('.fix-btn')).toHaveText('Trust');
+    await doctor(page).screenshot({ path: 'test-results/host-box/new-host-key.png' }).catch(() => {});
+    await doctor(page).locator('.close-btn').click();
+  });
+
+  test('Test checks each step, and Trust accepts the key it showed', async ({ localPage: page }) => {
+    test.skip(!ready, 'SSH fixtures not running (tman fixtures)');
+    test.setTimeout(120_000);
+    await resetAppState(page);
+    await openPicker(page);
+    await hostBox(page).fill('testuser@localhost:2223');
+    await expect(resolved(page)).toBeVisible({ timeout: 5_000 });
+    await page.locator('[data-testid="host-test"]').click();
+
+    await expect(row(page, 'Reachable')).toHaveClass(/check-ok/, { timeout: 30_000 });
+    const hostKey = row(page, 'Host key');
+    await expect(hostKey).toHaveClass(/check-warning/, { timeout: 30_000 });
+    await hostKey.locator('.fix-btn').click();
+
+    // The test runs again: the key is now trusted, and the login is tried with what this computer
+    // has (no password is asked for in a test) and says what to do.
+    await expect(row(page, 'Host key')).toHaveClass(/check-ok/, { timeout: 60_000 });
+    await expect(row(page, 'Host key')).toContainText('you trusted it');
+    const login = row(page, 'Log in');
+    await expect(login).toHaveClass(/check-error/, { timeout: 60_000 });
+    await expect(login).toContainText('password');
+    await expect(login).not.toContainText('Exception');
+    await doctor(page).screenshot({ path: 'test-results/host-box/connection-test.png' }).catch(() => {});
+    await doctor(page).locator('.close-btn').click();
+  });
+});

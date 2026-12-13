@@ -663,6 +663,7 @@
     {collapsed}
     onClose={() => { pickerOpen = false; }}
     onManageConnections={(draft) => { editorDraft = draft ?? null; editorOpen = true; }}
+    onDiagnose={(uri) => { doctorUri = uri; }}
   />
 {/if}
 
