@@ -73,6 +73,7 @@ $dirs = [ordered]@{ BEAGLE_DATA_DIR = 'data'; BEAGLE_STATE_DIR = 'state'; BEAGLE
                     BEAGLE_TRANSCRIPT_DIR = 'transcripts'; BEAGLE_PLUGINS_DIR = 'plugins' }
 foreach ($k in $dirs.Keys) { $p = Join-Path $root $dirs[$k]; New-Item -ItemType Directory -Force -Path $p | Out-Null; Set-Item "Env:$k" $p }
 $env:BEAGLE_HISTORY_FILE = Join-Path $root 'history.txt'
+$env:BEAGLE_DEBUG_LOG_DIR = Join-Path $root 'logs'   # the GUI backend's debug log
 $env:BEAGLE_PATHS_FILE = Join-Path $root 'paths.conf.absent'
 $env:BEAGLE_E2E_TEMP_ROOT = Join-Path $root 'specs'
 New-Item -ItemType Directory -Force -Path $env:BEAGLE_E2E_TEMP_ROOT | Out-Null
