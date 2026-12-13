@@ -83,9 +83,9 @@ describe('AcpQuestionCard', () => {
     expect(onCancel).toHaveBeenCalled();
   });
 
-  it('shows a URL request with its host, opens it in the browser, and accepts on Done', () => {
+  it('shows a URL request with its site, opens it in the browser, and accepts on Done', () => {
     const { target, onAnswer } = render({
-      mode: 'url', message: 'Sign in to continue', url: 'https://example.com/device', host: 'example.com'
+      mode: 'url', message: 'Sign in to continue', url: 'https://example.com/device', site: 'example.com'
     });
     expect(target.textContent).toContain('example.com');
     [...target.querySelectorAll('button')].find((b) => b.textContent === 'Open page')!.click();

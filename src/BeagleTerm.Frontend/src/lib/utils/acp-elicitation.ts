@@ -26,7 +26,8 @@ export interface AcpElicitation {
   message: string;
   requestedSchema?: unknown;
   url?: string;
-  host?: string;
+  /** The web site the link goes to (the URL's host name), shown so the user knows where it leads. */
+  site?: string;
 }
 
 type Obj = Record<string, unknown>;
@@ -153,6 +154,6 @@ export function readElicitation(req: { kind?: unknown; elicitation?: unknown }):
     message: str(e.message) ?? 'The agent has a question.',
     requestedSchema: e.requestedSchema,
     url: str(e.url),
-    host: str(e.host)
+    site: str(e.site)
   };
 }

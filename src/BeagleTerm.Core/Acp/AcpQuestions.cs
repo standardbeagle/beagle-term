@@ -57,7 +57,7 @@ public static class AcpQuestions
                 kind = "elicitation",
                 options = Array.Empty<object>(),
                 toolCall = new { title = message, toolCallId },
-                elicitation = new { mode, message, url = uri.AbsoluteUri, host = uri.Host },
+                elicitation = new { mode, message, url = uri.AbsoluteUri, site = uri.Host },
             }), null);
         }
 
