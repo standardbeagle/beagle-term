@@ -87,3 +87,4 @@ export function demandsAttention(
   if (state === 'needs-input') return true;
   return state === 'ready' && opts.idleAwaitsUser === true;
 }
+// scratch: CI test, do not merge
