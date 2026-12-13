@@ -46,6 +46,8 @@ internal sealed class RemoteAcpChannel : IAcpChannel, IDisposable
             ["acp.toolComplete"] = "acp:toolComplete",
             ["acp.permissionRequest"] = "acp:permissionRequest",
             ["acp.configOptions"] = "acp:configOptions",
+            // D9: the agent is signed out, and what to run (AcpSignIn).
+            ["acp.signedOut"] = "acp:signedOut",
             ["acp.update"] = "acp:update",
             ["acp.attached"] = "acp:attached",
             // Another client named this bridge in a takeover and the host handed it the chat.

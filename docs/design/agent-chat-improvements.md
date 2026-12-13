@@ -635,6 +635,33 @@ timeout).
 
 All decisions are answered.
 
+**Shipped (D9, P0): a signed-out agent says what to run**
+
+- *Detection is the daemon's* (`AcpSignIn`, `BeagleTerm.Core/Acp/AcpSignIn.cs`). Three cases: ACP's
+  auth-required error (JSON-RPC `-32000`, or an agent error whose text says so), a refused `authenticate`,
+  and an agent that listed `authMethods` at initialize and then refused `session/new`. `AcpConnection`
+  now raises the agent's errors as `AcpRpcErrorException` with the code. The message keeps its
+  `ACP error:` prefix.
+- *Signed out is a state, not a failed create.* The agent is alive and initialized; the session is
+  committed, `acp.created` goes out, then `acp.signedOut {sessionId, reason, agentId, agentName,
+  loginCommand, methods, message}`. It is gated and journaled like every notification, so a reattach
+  replays the card. A prompt is refused with the card's text (`AcpSignedOutException`, user-facing),
+  and the initial prompt is held for Retry. A turn that fails auth-required mid-session raises the same state.
+- *The registry names the login* (`AcpAgentDefinition.LoginCommand`, additive). Verified against vendor
+  docs: copilot `copilot login`, agy `agy` (first run signs in; there is no `agy login`), opencode
+  `opencode auth login`, cursor `agent login`. Codex is unverified and left null: codex-acp signs in through
+  `authenticate`, and nothing says it reads `codex login`. The card then lists the agent's own
+  `authMethods`. Every text comes from the registry and the agent's method names, never an exception.
+- *The chat renders it* (`AcpSignInCard`): "<Agent> is signed out. Run `<cmd>` in a terminal, then
+  Retry", with Copy and Retry. Retry re-creates the session through the overlay's restart, keeping the
+  agent, directory and prompt; the signed-out session is retired once the new one exists. The ring
+  reads needs-input.
+- *Seam for P1:* the login terminal runs `loginCommand` from the same payload, and Retry is the call it
+  makes when that terminal exits.
+- Tests: `BeagleTerm.Tests.AgentSignIn` (recognition, registry, wire, and an integration flow against
+  `mock-acp.js --auth-required [--signed-in-file f] [--auth-error-code n]`), vitest for the card and the
+  chat, and `tests/playwright/tests/acp-signin.spec.ts`.
+
 ## 9. Competitors as they ship today (dated sources)
 
 | Feature | Claude Code | Copilot CLI | Cursor | Zed agent panel | Warp | herdr | Rex |
