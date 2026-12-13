@@ -6,9 +6,10 @@ description: Take turns on shared machines with other agents - beaglectl fleet l
 # Fleet leases
 
 Some machines are shared by every agent: two runs of the Windows E2E suite on one box break each
-other. A lease is a turn. BeagleTerm keeps one table of them in the session server beside the
-window; from a WSL or SSH terminal your request goes through the window, so every host sees the same
-queue. The user sees the leases in the window's dock and can release one.
+other. A lease is a turn. BeagleTerm keeps one table of them in one session server: the fleet's hub
+(the machine `machines.kdl` marks `role "hub"`), else the one beside the window. On the hub your
+request needs no window at all; from any other host it goes through the window, so every host sees
+the same queue. The user sees the leases in the window's dock and can release one.
 
 A lease belongs to YOUR terminal, proven by its token. It ends when you release it, when your
 terminal exits, or when nobody renews it (2 minutes while waiting; `--hold` once held). Nobody else
@@ -177,9 +178,11 @@ If the run stays over, the user is asked whether to cancel it, and their answer 
 - *no-tman*: that machine has no tman, so there is nothing to reserve there.
 
 - *not a BeagleTerm terminal*: run it inside the terminal that will hold the lease.
-- *no window is attached* / *did not answer in time*: a WSL/SSH lease needs the BeagleTerm window
-  open; there is no table without it. A waiting `fleet lease` and its final release ride out a short
-  gap by themselves (until `--wait`); if the command still fails, the window is gone: tell the user,
-  do not loop on it.
-- *No such lease*: it expired, or the window's session server restarted (leases are not kept across
-  a restart). `fleet lease -- cmd` takes the machine again by name and says so.
+- *no window is attached* / *did not answer in time*: you are on a host that is not the lease table's
+  home, and it reaches the table through the BeagleTerm window. A waiting `fleet lease` and its final
+  release ride out a short gap by themselves (until `--wait`); if the command still fails, the window
+  is gone: tell the user, do not loop on it. On the hub this does not happen.
+- *No such lease*: it expired (nobody renewed it), or the table's session server lost it. Leases are
+  kept across that server's restart, so this is rare. `fleet lease -- cmd` takes the machine again by
+  name and says so.
+- Killing a waiting `fleet lease` gives its place in line up within about half a minute.
