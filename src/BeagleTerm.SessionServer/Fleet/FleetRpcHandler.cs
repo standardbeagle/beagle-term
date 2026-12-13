@@ -72,10 +72,11 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
         ["not-here"] = "This daemon does not aggregate the fleet; the daemon beside the BeagleTerm window does",
         ["refused"] = "tman refused the reservation",
         ["cancelled"] = "The reservation was cancelled before its turn came",
+        ["ambiguous"] = "This terminal holds more than one lease, and other agents in it may be using them: name the one to release (beaglectl fleet release <id>), or release them all (--all)",
     };
 
     /// <summary>The fields a forwarded request may carry; anything else (a token, an onBehalfOf, force) stays here.</summary>
-    private static readonly string[] ForwardFields = ["target", "reason", "ttlMs", "waitMs", "leaseId", "all", "name", "kind", "capacity",
+    private static readonly string[] ForwardFields = ["target", "reason", "ttlMs", "waitMs", "leaseId", "all", "only", "name", "kind", "capacity",
         "machine", "allocationId", "queue", "cores", "memMb", "slots", "wait", "agentSession", "agentLabel", "parent", "days",
         "incident", "action", "note"];
 
@@ -239,6 +240,60 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
     private static Task FailAsync(ServerClient client, JsonRpcRequest request, string reason, CancellationToken ct) =>
         client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, Reasons[reason], new { reason }, ct);
 
+    /// <summary>One of the caller's leases, as an <c>ambiguous</c> refusal lists it.</summary>
+    internal sealed record HeldLease(string Id, string? Resource, string? Target, string? State, string? Reason);
+
+    /// <summary>
+    /// The <c>ambiguous</c> refusal of a release with no id: nothing was released, and the message lists
+    /// the terminal's leases (ids, where, why — the caller's own, not secrets) so it can name its own.
+    /// </summary>
+    private static Task FailAmbiguousAsync(ServerClient client, JsonRpcRequest request, IReadOnlyList<HeldLease>? leases, CancellationToken ct)
+    {
+        var message = leases is { Count: > 1 } ? AmbiguousMessage(leases) : Reasons["ambiguous"];
+        return client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, message,
+            new { reason = "ambiguous", leases = (leases ?? []).Select(l => l.Id).ToList() }, ct);
+    }
+
+    /// <summary>"this terminal holds 2 leases (lease-a on basebox-win: e2e 1234; lease-b waiting for e2e-windows); name one: ..."</summary>
+    internal static string AmbiguousMessage(IReadOnlyList<HeldLease> leases)
+    {
+        var each = leases.Select(l =>
+        {
+            var where = l.State == "held" && !string.IsNullOrEmpty(l.Resource) ? $"on {l.Resource}" : $"waiting for {l.Target ?? l.Resource ?? "?"}";
+            return string.IsNullOrWhiteSpace(l.Reason) ? $"{l.Id} {where}" : $"{l.Id} {where}: {l.Reason}";
+        });
+        return $"Refused: this terminal holds {leases.Count} leases ({string.Join("; ", each)}), and other agents in it may be using them; "
+            + "name one: beaglectl fleet release <id>, or --all to release every one";
+    }
+
+    /// <summary>Elsewhere: the caller's leases on the owner, read through the window, for an <c>ambiguous</c> refusal's message. Null if unreadable.</summary>
+    private async Task<IReadOnlyList<HeldLease>?> ForwardedLeasesOfAsync(string processId, CancellationToken ct)
+    {
+        var answer = await ForwardAsync("fleet.status", new JsonObject(), processId, _nameOf(processId), ForwardTimeout, ct).ConfigureAwait(false);
+        if (answer is not { Ok: true, Result: { ValueKind: JsonValueKind.Object } r }
+            || !r.TryGetProperty("leases", out var ls) || ls.ValueKind != JsonValueKind.Array) return null;
+        var mine = new List<HeldLease>();
+        foreach (var l in ls.EnumerateArray())
+        {
+            if (l.ValueKind != JsonValueKind.Object || !l.TryGetProperty("mine", out var m) || m.ValueKind != JsonValueKind.True) continue;
+            if (Str(l, "id") is not { Length: > 0 and <= MaxIdChars } id) continue;
+            mine.Add(new HeldLease(id, Bounded(Str(l, "resource")), Bounded(Str(l, "target")), Bounded(Str(l, "state")),
+                EventTypes.Bound(Str(l, "reason"), FleetLeaseTable.MaxReasonChars)));
+        }
+        return mine;
+    }
+
+    private static string? Bounded(string? s) => EventTypes.Bound(s, MaxIdChars);
+
+    /// <summary>The ids a release's answer says it ended (<c>{released: [{id}]}</c>).</summary>
+    private static IEnumerable<string> ReleasedIds(JsonElement? result)
+    {
+        if (result is not { ValueKind: JsonValueKind.Object } r || !r.TryGetProperty("released", out var rel) || rel.ValueKind != JsonValueKind.Array)
+            yield break;
+        foreach (var l in rel.EnumerateArray())
+            if (l.ValueKind == JsonValueKind.Object && Str(l, "id") is { Length: > 0 } id) yield return id;
+    }
+
     private static string ReasonOrFailed(string? reason) => reason is not null && Reasons.ContainsKey(reason) ? reason : "failed";
 
     // ---- routing ----------------------------------------------------------------------------------
@@ -271,6 +326,11 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
         var timeout = ForwardTimeout + (wait ?? TimeSpan.Zero);
         var answer = await ForwardAsync(method, args, callerPid, callerPid is null ? null : _nameOf(callerPid), timeout, ct).ConfigureAwait(false);
         if (answer is null) { await FailAsync(client, request, "no-window", ct); return; }
+        if (!answer.Ok && answer.Reason == "ambiguous" && method == "fleet.release" && callerPid is not null)
+        {
+            await FailAmbiguousAsync(client, request, await ForwardedLeasesOfAsync(callerPid, ct).ConfigureAwait(false), ct).ConfigureAwait(false);
+            return;
+        }
         if (!answer.Ok) { await FailAsync(client, request, ReasonOrFailed(answer.Reason), ct); return; }
         if (callerPid is not null) Track(callerPid, method, args, answer.Result);
         if (callerPid is not null) TrackWait(client.Id, callerPid, method, request, answer.Result);
@@ -304,6 +364,8 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
         {
             if (args["all"]?.GetValueKind() == JsonValueKind.True) set.Clear();
             else if (args["leaseId"]?.GetValue<string>() is { } leaseId2) set.TryRemove(leaseId2, out _);
+            // A release that named no lease ({only}) says in its answer which one it ended.
+            foreach (var released in ReleasedIds(result)) set.TryRemove(released, out _);
             if (set.IsEmpty) _forwarded.TryRemove(processId, out _);
         }
     }
@@ -398,6 +460,21 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
                     if (holder is null) { await FailAsync(client, request, "bad-request", ct); return; }
                     var all = table.ReleaseHolder(holder, "released");
                     await client.ReplyAsync(request, new { released = all.Select(l => Wire(l, holder)).ToList() }, ct);
+                    return;
+                }
+                if (request.GetParam("only") is { ValueKind: JsonValueKind.True } && request.GetStringParam("leaseId") is null)
+                {
+                    // No id: this terminal's one lease. Several agents can share a terminal (and its
+                    // token), so with more than one it cannot be told which is the caller's: refuse.
+                    if (holder is null) { await FailAsync(client, request, "bad-request", ct); return; }
+                    var (one, holding) = table.ReleaseOnly(holder, "released");
+                    if (holding.Count > 1)
+                    {
+                        await FailAmbiguousAsync(client, request,
+                            holding.Select(l => new HeldLease(l.Id, l.Resource, l.Target, l.State, l.Reason)).ToList(), ct);
+                        return;
+                    }
+                    await client.ReplyAsync(request, new { released = one is null ? Array.Empty<object>() : new object[] { Wire(one, holder) } }, ct);
                     return;
                 }
                 var leaseId = request.GetStringParam("leaseId");

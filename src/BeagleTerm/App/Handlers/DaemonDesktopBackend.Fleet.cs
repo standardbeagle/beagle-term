@@ -23,7 +23,7 @@ internal sealed partial class DaemonDesktopBackend
     /// <summary>The reasons a forward answer may carry back; the daemon's own fixed set, nothing else.</summary>
     private static readonly HashSet<string> FleetReasons =
         ["bad-request", "no-identity", "unknown", "busy", "not-found", "not-yours", "in-use", "invalid", "not-saved", "unreachable", "failed",
-         "force-required", "no-tman", "not-here", "refused", "cancelled", "no-incident"];
+         "force-required", "no-tman", "not-here", "refused", "cancelled", "no-incident", "ambiguous"];
 
     internal const string FleetSubscriptionId = "window-fleet";
     private static readonly TimeSpan FleetHomeProbeBudget = TimeSpan.FromSeconds(5);
