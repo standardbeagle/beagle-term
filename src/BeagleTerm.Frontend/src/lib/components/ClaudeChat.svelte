@@ -51,6 +51,7 @@
   import { parseResumeRecord, parseResumeRecords, type ResumeRecord } from '$lib/utils/process-resume';
   import { chatRestart, recordFits } from '$lib/stores/resume-records';
   import type { AiChatInit } from '$lib/stores/ai-chat.svelte';
+  import { noteCompaction, readClaudeCompactMetadata } from '$lib/utils/chat-compaction';
 
   interface Props {
     session: AiChatSession;
@@ -337,6 +338,9 @@
   const controlsEnabled = $derived(controls !== null && !recovered);
 
   let processId: string | null = null;
+  /** Compactions seen in this chat's stream, and whether the last one is still running. Plain: handlers only. */
+  let claudeCompactions = 0;
+  let claudeCompactionRunning = false;
   /**
    * The same id, reactive, for what the claude in this chat posts (an interview round, a plan to
    * approve: surfaces are owned by its BEAGLE_PROCESS_ID). A plain mirror rather than making
@@ -790,6 +794,19 @@
     switch (msg.type) {
       case 'system':
         if (msg.permissionMode) applyCliPermissionMode(msg.permissionMode);
+        // Compaction is reported as a status (`compacting`) and then a boundary. One line in the
+        // transcript, written at the start and rewritten at the end (chat-compaction.ts).
+        if (msg.subtype === 'status' && msg.status === 'compacting') {
+          if (!claudeCompactionRunning) claudeCompactions++;
+          claudeCompactionRunning = true;
+          noteCompaction(session, { id: `claude-${claudeCompactions}`, phase: 'running' });
+        } else if (msg.subtype === 'compact_boundary') {
+          if (!claudeCompactionRunning) claudeCompactions++;
+          claudeCompactionRunning = false;
+          noteCompaction(session, {
+            id: `claude-${claudeCompactions}`, phase: 'completed', ...readClaudeCompactMetadata(msg.compactMetadata)
+          });
+        }
         if (msg.subtype === 'init') {
           if (msg.sessionId) claudeSessionId = msg.sessionId;
           if (msg.model) runningModel = msg.model;

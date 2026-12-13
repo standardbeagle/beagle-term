@@ -396,6 +396,36 @@ public class AcpServiceLifecycleTests
             Assert.Contains(deltas, d => d.Contains("""QUESTION: {"action":"decline"}""", StringComparison.Ordinal));
     }
 
+    /// <summary>
+    /// A turn's token counts are in its session/prompt result; they reach the client as a
+    /// <c>_turn_usage</c> update, before the idle that ends the turn.
+    /// </summary>
+    [SkippableFact]
+    public async Task TurnUsage_IsForwardedBeforeTheIdle()
+    {
+        var command = ResolveMockCommand();
+        Skip.If(command is null, "Node or space-free mock-acp.js path unavailable");
+
+        await using var svc = new AcpService();
+        var order = new List<string>();
+        string? usage = null;
+        var idle = new TaskCompletionSource();
+        svc.SessionUpdateReceived += (_, kind, update) =>
+        {
+            if (kind != AcpService.TurnUsageKind) return;
+            lock (order) order.Add("usage");
+            usage = update.GetRawText();
+        };
+        svc.SessionIdle += (_, _) => { lock (order) order.Add("idle"); idle.TrySetResult(); };
+
+        await svc.CreateSessionAsync(null, Cwd, command, "acp-usage", sendInitialPrompt: false).WaitAsync(Timeout);
+        await svc.SendMessageAsync("acp-usage", "hello").WaitAsync(Timeout);
+        await idle.Task.WaitAsync(Timeout);
+
+        lock (order) Assert.Equal(new[] { "usage", "idle" }, order);
+        Assert.Contains("\"outputTokens\":2", usage);
+    }
+
     [SkippableFact]
     public async Task InitialPrompt_IsDelivered_WhenRequested()
     {
