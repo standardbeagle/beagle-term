@@ -611,7 +611,7 @@ timeout).
 
 ## 8. Decisions
 
-**Answered by the user on 2026-12-12** (D1–D10 earlier, D12–D17 after the conversation-shape round)
+**Answered by the user on 2026-12-12** (all as recommended)
 
 | # | Decision | Answer |
 |---|---|---|
@@ -625,18 +625,15 @@ timeout).
 | D8 | Fallback for what a chat cannot do | `/claude` hands over to a terminal and back. ACP gets a plain terminal beside the chat, and a per-agent handover once tested |
 | D9 | Sign-in when an agent is logged out | Detect it and say what to run (P0), then a login terminal beside the chat (P1) |
 | D10 | How bare `/acp` picks an agent | `BEAGLE_ACP_COMMAND` if set, else a picker with this project's last agent preselected. `/acp <name>` skips the picker |
+| D11 | Moving ACP agents across upgrades | Decide after the `/claude` soak and an ACP spike |
 | D12 | Auto-continue after the user cuts a working chat | On, only after a verified load, with a setting to turn it off |
 | D13 | Where the highlights live | A strip pinned at the top of the chat, collapsed to one line, and on the phone (rail and carousel later) |
 | D14 | May highlights ever use a model call | No model call by default: derived facts plus what the agent posts; an opt-in "ask for a recap" button, labelled as a recap |
+| D15 | Time estimates | P2, only from this agent's history in this project, as a range with its sample, after 10 steps |
 | D16 | Default fold density | Compact: one line per turn; failures, prompts and the live latest call always shown; a density setting at P2 |
 | D17 | Where a turn's answer sits | After the work fold, in the order it happened: message, work, answer, card |
 
-**Open (first option recommended)**
-
-| # | Decision | Options |
-|---|---|---|
-| D11 | Moving ACP agents across upgrades | Decide after the `/claude` soak and an ACP spike (moving stdio is easy; restoring in-flight JSON-RPC and permissions is not) · commit now · never; resume only |
-| D15 | Time estimates | P2, only from this agent's history in this project, as a range with its sample, after 10 steps (before that: elapsed, steps and "no estimate yet") · never show estimates · ask the agent to estimate |
+All decisions are answered.
 
 ## 9. Competitors as they ship today (dated sources)
 
