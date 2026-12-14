@@ -103,7 +103,7 @@
     color: inherit;
     cursor: pointer;
   }
-  button.primary { background: var(--accent); color: #fff; border-color: transparent; }
+  button.primary { background: var(--accent); color: var(--text-on-accent); border-color: transparent; }
   button.link { border: none; background: none; padding: 0; color: var(--accent); text-decoration: underline; }
   button:disabled { opacity: 0.6; cursor: default; }
 </style>

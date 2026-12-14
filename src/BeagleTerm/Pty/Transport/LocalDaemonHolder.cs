@@ -225,6 +225,14 @@ internal sealed class LocalServerUnavailableException : InvalidOperationExceptio
     public static LocalServerUnavailableException BinaryMissing() => new(
         Prefix + "BeagleTerm.SessionServer is missing from the app's folder. Reinstall BeagleTerm.", null);
 
+    /// <summary>
+    /// It starts, and then stops, again and again: no other is started until the user asks. Terminals are not said to
+    /// be lost, because on Windows they are not (they run in a process of their own, live-upgrade.md §10).
+    /// </summary>
+    public static LocalServerUnavailableException KeepsStopping(int times, TimeSpan within) => new(
+        $"BeagleTerm's background process stopped {times} times in {within.TotalMinutes:0} minutes, so it was not started again. " +
+        "Security software that ends it, or a damaged install, are the usual causes; the diagnostic log has details.", null);
+
     /// <summary>Reads a start failure into one of the sentences; anything unrecognised gets the general one.</summary>
     public static LocalServerUnavailableException From(Exception? ex)
     {

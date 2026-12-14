@@ -41,6 +41,9 @@ public static class PtyHostProtocol
     /// <summary>Output is forwarded in pieces of at most this many bytes.</summary>
     public const int MaxOutputChunk = 64 * 1024;
 
+    /// <summary>The longest note a session keeps, in characters (a frame must carry it back in a <c>list</c>). A longer one is refused, and the last one stays.</summary>
+    public const int MaxNoteChars = 1024 * 1024;
+
     /// <summary>What a version-1 host can do beyond the core (<c>hello/spawn/attach/input/resize/kill/close</c>).</summary>
     public static class Features
     {
@@ -60,7 +63,16 @@ public static class PtyHostProtocol
         /// </summary>
         public const string Stdio = "stdio";
 
-        public static readonly string[] All = [List, KillTree, Detach, Stdio];
+        /// <summary>
+        /// <c>note {session, note}</c>: the holder leaves a string beside the session, replacing the one before it; and
+        /// <c>list {notes: true}</c> returns it with <c>sent</c>, the offset up to which output was sent to the last
+        /// holder. The host never reads it. It is how a session server that CRASHED hands its terminals on: what the
+        /// next one needs to know about a terminal lives exactly as long as the terminal, in the process that has it,
+        /// and is written to no disk (it carries the terminal's tokens). Docs: live-upgrade.md §10.7.
+        /// </summary>
+        public const string Note = "note";
+
+        public static readonly string[] All = [List, KillTree, Detach, Stdio, Note];
     }
 
     /// <summary>

@@ -178,6 +178,53 @@ describe('the Projects lens (spec v11 §6)', () => {
     sessionManagerStore.cleanup();
   });
 
+  it('a shell whose host is down stays under the project its row last recorded, never Unknown repository', async () => {
+    // A reload with the host unreachable: no session manager, only the layout row's `place`.
+    const place = JSON.stringify({
+      cwd: '/home/dev/work/app/src',
+      repo: { state: 'repo', root: '/home/dev/work/app', mainRoot: '/home/dev/work/app', branch: 'main', originUrl: 'github.com/acme/app', projectKey: 'origin:github.com/acme/app' }
+    });
+    restore([
+      { id: 'p1', name: 'pwsh', type: 'powershell', state: 'running', isForeground: true, sourceKind: 'workspace', sourceUri: 'workspace://dev@buildbox', place },
+      // A tile on the same host, started in the same repository: its repository travels with its row too.
+      { id: 't1', name: 'claude', type: 'pty', state: 'running', isForeground: false, sourceKind: 'workspace', sourceUri: 'workspace://dev@buildbox',
+        cwd: '/home/dev/work/app', args: [], daemonProcessId: 'dp1', place: JSON.stringify({ cwd: '/home/dev/work/app', repo: { state: 'repo', root: '/home/dev/work/app', originUrl: 'github.com/acme/app', projectKey: 'origin:github.com/acme/app' } }) }
+    ]);
+    await render();
+    expect(host!.querySelector('[role="tree"][aria-label="Unknown repository"]')).toBeNull();
+    const tree = host!.querySelector<HTMLElement>('[role="tree"][aria-label="Projects"]');
+    expect(tree).not.toBeNull();
+    expect(tree!.querySelector<HTMLElement>('[data-kind="project"]')!.getAttribute('aria-label')).toMatch(/^app, project, main/);
+    expect(tree!.querySelector('[data-row-key="process:p1"]')).not.toBeNull();
+    expect(tree!.querySelector('[data-row-key="process:t1"]')).not.toBeNull();
+  });
+
+  it("records a shell's live place on its row, once, and keeps it when the session goes", async () => {
+    const { startProcessPlaces } = await import('$lib/stores/process-places.svelte');
+    restore([{ id: 'p1', name: 'build', type: 'powershell', state: 'running', isForeground: true, sourceKind: 'local' }]);
+    const stop = startProcessPlaces();
+    sessionManagerStore.adoptSessionManager({
+      id: 'sm1', connectionKind: 'local', connectionUri: null, cwd: '/w/app/src', env: {}, shellPath: 'pwsh', state: 'connected',
+      repo: { state: 'repo', root: '/w/app', mainRoot: '/w/app', branch: 'main', originUrl: 'github.com/Acme/App' }
+    });
+    desktopStore.desktops[0].processes[0].sessionManagerId = 'sm1';
+    flushSync();
+    await settle();
+    const updates = () => mockSend.mock.calls.filter(([t, p]) => t === 'desktop:updateProcess' && (p as { place?: string }).place);
+    expect(updates()).toHaveLength(1);
+    const sent = JSON.parse((updates()[0][1] as { place: string }).place);
+    expect(sent).toEqual({ cwd: '/w/app/src', repo: { state: 'repo', root: '/w/app', mainRoot: '/w/app', branch: 'main', originUrl: 'github.com/Acme/App' } });
+    // The session goes (its host dropped): nothing new is recorded, and the shell stays in its project.
+    sessionManagerStore.cleanup();
+    flushSync();
+    await settle();
+    expect(updates()).toHaveLength(1);
+    await render();
+    expect(host!.querySelector('[role="tree"][aria-label="Unknown repository"]')).toBeNull();
+    expect(host!.querySelector('[role="tree"][aria-label="Projects"] [data-row-key="process:p1"]')).not.toBeNull();
+    stop();
+  });
+
   it("a project's name opens its detail panel (the dock's mini view's), keyed as the project view keys it", async () => {
     restore([{ id: 'p1', name: 'build', type: 'powershell', state: 'running', isForeground: true, sourceKind: 'local' }]);
     sessionManagerStore.adoptSessionManager({

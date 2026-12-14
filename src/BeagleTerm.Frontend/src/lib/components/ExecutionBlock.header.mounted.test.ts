@@ -138,7 +138,7 @@ describe('terminal block header', () => {
     expect(q('[data-testid="pane-controls"]')).toBeNull();
   });
 
-  it('names the host by its computer, not the address the connection was made with', async () => {
+  it('names a host reached at an address nothing names by the address, its computer in the tooltip', async () => {
     sm.current = {
       id: 'sm-1', connectionKind: 'ssh', connectionUri: 'workspace://beagle@100.64.0.12:22',
       connectionKey: 'beagle@100.64.0.12:22', hostLabel: '100.64.0.12', cwd: '', env: {}, shellPath: '', state: 'connected'
@@ -149,8 +149,8 @@ describe('terminal block header', () => {
     render({});
     await tick();
     const chip = q('[data-testid="pty-host"]');
-    expect(chip?.textContent).toBe('basehub');
-    expect(chip?.getAttribute('title')).toBe('Running on basehub · beagle@100.64.0.12:22');
+    expect(chip?.textContent).toBe('100.64.0.12');
+    expect(chip?.getAttribute('title')).toBe('Running on 100.64.0.12 (basehub) · beagle@100.64.0.12:22');
   });
 
   it('names no host when it is the only host the window holds, or this computer', async () => {
@@ -168,6 +168,33 @@ describe('terminal block header', () => {
     sm.current = { id: 'sm-0', connectionKind: 'local', connectionUri: null, connectionKey: 'local', cwd: '', env: {}, shellPath: '', state: 'connected' };
     sm.all = new Map([['sm-0', sm.current], ['sm-1', { id: 'sm-1', connectionKind: 'ssh', connectionKey: 'beagle@buildhost2:22' }]]);
     render({});
+    await tick();
+    expect(q('[data-testid="pty-host"]')).toBeNull();
+  });
+});
+
+describe('a terminal whose program is on another host', () => {
+  const ssh = (over: Record<string, unknown> = {}) => ({
+    command: '/ssh dev@prod', renderState: { cwd: '/home/dev/work' },
+    outputs: [{ type: 'pty', command: 'ssh', args: ['-t', '--', 'dev@prod'], attachSessionId: 'p-1', sessionManagerId: 'sm-1', ...over }]
+  });
+  const local = {
+    id: 'sm-1', connectionKind: 'local', connectionUri: null, connectionKey: 'local', cwd: '/home/dev',
+    env: { home: '/home/dev', platform: 'Unix' }, shellPath: '', state: 'connected'
+  };
+
+  it('names that host, even from a tab on this computer, and not a directory here', async () => {
+    sm.current = local;
+    render({}, ssh());
+    await tick();
+    expect(q('[data-testid="pty-host"]')?.textContent).toBe('prod');
+    expect(q('[data-testid="pty-host"]')?.getAttribute('title')).toContain('dev@prod, from ');
+    expect(q('[data-testid="pty-cwd"]')).toBeNull();
+  });
+
+  it('never names it for a shell that only has the heading: the argv is what ran', async () => {
+    sm.current = local;
+    render({}, ssh({ command: '', args: [] }));
     await tick();
     expect(q('[data-testid="pty-host"]')).toBeNull();
   });

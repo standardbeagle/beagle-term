@@ -105,4 +105,6 @@ public sealed record ProcessSnapshot(
     // The tags the daemon mirrored onto the row (docs/features/events.md). Null = none.
     IReadOnlyList<string>? Tags = null,
     // Where Name came from: "user" (chosen) or "auto" (the launch line). Null for an older row.
-    string? NameSource = null);
+    string? NameSource = null,
+    // Where the process was last seen working (ProcessPlaces): JSON the window recorded. Null = never.
+    string? Place = null);

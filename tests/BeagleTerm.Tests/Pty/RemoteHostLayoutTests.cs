@@ -142,15 +142,15 @@ public class RemoteHostLayoutTests
             "'/usr/bin/dotnet' ~/.beagle-term-dev/BeagleTerm.SessionServer.dll", "BeagleTerm.SessionServer.dll", 10);
         // Both launch branches: setsid, and the nohup fallback (where an assignment prefix would
         // have been taken for the command name).
-        Assert.Contains("then setsid env BEAGLETERM_INSTANCE=dev MALLOC_ARENA_MAX=2 DOTNET_EnableDiagnostics_Debugger=0 '/usr/bin/dotnet' ~/.beagle-term-dev/BeagleTerm.SessionServer.dll --daemon", start);
-        Assert.Contains("nohup env BEAGLETERM_INSTANCE=dev MALLOC_ARENA_MAX=2 DOTNET_EnableDiagnostics_Debugger=0 '/usr/bin/dotnet'", start);
+        Assert.Contains("then setsid env BEAGLETERM_INSTANCE=dev MALLOC_ARENA_MAX=2 DOTNET_EnableDiagnostics_Debugger=0 $_GENV '/usr/bin/dotnet' ~/.beagle-term-dev/BeagleTerm.SessionServer.dll --daemon", start);
+        Assert.Contains("nohup env BEAGLETERM_INSTANCE=dev MALLOC_ARENA_MAX=2 DOTNET_EnableDiagnostics_Debugger=0 $_GENV '/usr/bin/dotnet'", start);
         Assert.Contains("_EXP=\"$(cd ~ && pwd)/.beagle-term-dev/BeagleTerm.SessionServer.dll\"", start);
 
         Assert.Equal(
-            "exec env BEAGLETERM_INSTANCE=dev MALLOC_ARENA_MAX=2 DOTNET_EnableDiagnostics_Debugger=0 '/usr/bin/dotnet' ~/.beagle-term-dev/BeagleTerm.SessionServer.dll --attach",
+            "exec env BEAGLETERM_INSTANCE=dev MALLOC_ARENA_MAX=2 DOTNET_EnableDiagnostics_Debugger=0 DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 '/usr/bin/dotnet' ~/.beagle-term-dev/BeagleTerm.SessionServer.dll --attach",
             WslConnection.BuildAttachCommand(useFdInvocation: true, "/usr/bin/dotnet"));
         Assert.Equal(
-            "exec env BEAGLETERM_INSTANCE=dev MALLOC_ARENA_MAX=2 DOTNET_EnableDiagnostics_Debugger=0 ~/.beagle-term-dev/workspace-server --attach",
+            "exec env BEAGLETERM_INSTANCE=dev MALLOC_ARENA_MAX=2 DOTNET_EnableDiagnostics_Debugger=0 DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 ~/.beagle-term-dev/workspace-server --attach",
             WslConnection.BuildAttachCommand(useFdInvocation: false, null));
     }
 
@@ -158,7 +158,7 @@ public class RemoteHostLayoutTests
     public void DefaultInstance_IsPinnedToo_SoAHostProfileCannotMoveItsDaemon()
     {
         using var _ = RemoteHostLayout.UseForTest(null);
-        Assert.StartsWith("exec env BEAGLETERM_INSTANCE=default MALLOC_ARENA_MAX=2 DOTNET_EnableDiagnostics_Debugger=0 ~/.beagle-term/workspace-server",
+        Assert.StartsWith("exec env BEAGLETERM_INSTANCE=default MALLOC_ARENA_MAX=2 DOTNET_EnableDiagnostics_Debugger=0 DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 ~/.beagle-term/workspace-server",
             WslConnection.BuildAttachCommand(useFdInvocation: false, null));
     }
 

@@ -410,8 +410,14 @@
         // the viewer reads the file there (and its Edit button opens the editor there too).
         overlayManager.openViewer(overlay, path, { ownerProcessId: slot.ownerProcessId ?? undefined });
       },
-      openTerminalBeside() {
-        openTerminalBeside(slot);
+      openTerminalBeside(cwd?: string) {
+        openTerminalBeside(slot, cwd);
+      },
+      openGitPanel(root: string) {
+        // Bound to the chat's host and owner process, like a panel a `git status` there spawns.
+        const smId = chatSessionManagerId(slot);
+        if (!desktopId || !smId) return;
+        widgetPanelStore.open(desktopId, 'gitStatus', { sessionManagerId: smId, repoPath: root }, null, slot.ownerProcessId ?? null);
       }
     };
   }
@@ -436,14 +442,14 @@
    * chat. Its own session on that host (the tile's own key, so it restores like any `/tile`), never
    * the agent's session — closing the shell must not disturb the agent.
    */
-  function openTerminalBeside(slot: AgentChatSlot) {
+  function openTerminalBeside(slot: AgentChatSlot, at?: string) {
     if (!desktopId) return;
     const smId = chatSessionManagerId(slot);
     const sm = smId ? sessionManagerStore.getSessionManager(smId) : undefined;
     const source = sm && sm.connectionKind !== 'local' && sm.connectionUri
       ? { kind: sm.connectionKind, uri: sm.connectionUri }
       : undefined;
-    const cwd = chatCwd(slot);
+    const cwd = at || chatCwd(slot);
     if (slot.processId) desktopStore.foregroundProcess(desktopId, slot.processId);
     desktopStore.createPtyProcess(desktopId, undefined, undefined, undefined, {
       ...(source ? { source } : {}),
@@ -979,7 +985,7 @@
 
   .reconnect-btn.primary {
     background-color: var(--accent);
-    color: white;
+    color: var(--text-on-accent);
   }
 
   .reconnect-btn.primary:hover {

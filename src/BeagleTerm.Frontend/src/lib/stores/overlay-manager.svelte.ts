@@ -49,6 +49,8 @@ export interface PtyRequestEvent {
   host?: string;
   psSessionId?: string;
   sessionManagerId?: string;
+  /** A directory on the session's host the agent starts in (`/acp --cwd`, `/claude --cwd`), resolved by that host. */
+  cwd?: string;
   /**
    * The desktop process the new chat belongs to, when the caller knows it (a legacy Copilot chat's
    * "Start an ACP chat" opens beside itself, under its own owner). Otherwise it is resolved from
@@ -66,6 +68,7 @@ const nullAiChatSession: AiChatSession = {
   providerState: null, scrollTop: 0, agentCwd: null, totalCost: 0, stats: new AgentStats(),
   pendingPermission: null, pendingQuestion: null, pendingInputRequest: null,
   providerNeedsInput: false, blockedOnUser: false, focusRequest: 0, requestFocus: () => {}, takeFocusRequest: () => null,
+  recheckRequest: 0, requestRecheck: () => {}, takeRecheck: () => false,
   bridgeFailure: null,
   open: () => {}, close: () => {}, background: () => {}, foreground: () => {},
   // Epoch 0, not "now": this stand-in exists only while no desktop is active, and dating it to
@@ -241,7 +244,16 @@ export function applyAgentRestore(
 ): AgentChatSlot | null {
   const kind = restore.kind as AgentChatKind;
   if (!AGENT_CHAT_KINDS.includes(kind)) return null;
-  if (overlay.findChat(kind, restore.sessionId)) return null;
+  const open = overlay.findChat(kind, restore.sessionId);
+  if (open) {
+    // Already open — but a reconnect's re-verify can find its agent only as a RECOVERED transcript: the daemon was
+    // replaced (a live upgrade hands over terminals, never an ACP agent) or restarted while this page held the chat.
+    // Nothing else tells the open chat, so it kept showing a live agent — with a permission prompt still up that every
+    // click answered into nothing (the hub, 2026-12-13). Ask it to recheck: a chat that still claims a live agent
+    // re-attaches and the daemon's `acp:attached {recovered}` turns it read-only, with Resume.
+    if (restore.recovered && kind === 'acp') open.session.requestRecheck();
+    return null;
+  }
 
   const opts = { ownerProcessId: restore.ownerProcessId ?? null };
   if (kind === 'acp') {
@@ -560,7 +572,8 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
       let slot: AgentChatSlot;
       if (event.type === 'claude') {
         slot = overlay.openChat('claude',
-          { args: event.args, initialPrompt: event.initialPrompt, sessionManagerId: event.sessionManagerId },
+          { args: event.args, initialPrompt: event.initialPrompt, sessionManagerId: event.sessionManagerId,
+            ...(event.cwd ? { cwd: event.cwd } : {}) },
           { ownerProcessId });
       } else {
         // `command` is the CLI the ACP pipe attaches to (`/acp opencode`). Dropping it here
@@ -568,7 +581,8 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
         slot = overlay.openChat('acp', {
           command: event.command,
           initialPrompt: event.initialPrompt,
-          sessionManagerId: event.sessionManagerId
+          sessionManagerId: event.sessionManagerId,
+          ...(event.cwd ? { cwd: event.cwd } : {})
         }, { ownerProcessId });
       }
       linkNewChat(desktop?.id, overlay, slot);

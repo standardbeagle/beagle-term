@@ -261,6 +261,7 @@
   function hostAct(desktopId: string, hostKey: string, act: HostActName) {
     performHostAct(act, hostKey, {
       desktopId,
+      confirm: (message) => confirm(message),
       diagnose: (uri) => onDiagnose?.(uri),
       newDesktop: (uri) => hostDesktopsStore.createOn(uri)
     });
