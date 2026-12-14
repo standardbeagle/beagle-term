@@ -729,7 +729,7 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader, I
             CleanupSsh();
             throw;
         }
-        catch (Exception ex) when (WrapWithPhaseContext(ex, phase, out var wrapped, Host))
+        catch (Exception ex) when (WrapWithPhaseContext(ex, phase, out var wrapped, Host, _hostKeyGate?.RefusalHint()))
         {
             // WrapWithPhaseContext always returns false for OperationCanceledException
             _state = WorkspaceConnectionState.Disconnected;
@@ -754,7 +754,7 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader, I
     /// a specific Failed state rather than a generic "connection failed".
     /// </summary>
     internal static bool WrapWithPhaseContext(Exception ex, string phase, out Exception wrapped,
-        string? host = null)
+        string? host = null, string? hostKeyHint = null)
     {
         // Never wrap cancellation — let it propagate as-is
         if (ex is OperationCanceledException)
@@ -799,7 +799,12 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader, I
         wrapped = new ConnectionFailedException(reason,
             detail: $"Workspace connection failed during {phase}: {ex.Message}",
             inner: ex, stage: phase, host: host,
-            hint: reason == ConnectionFailureReason.AuthFailed ? SshAuthOutcome.Describe(ex) : null);
+            hint: reason switch
+            {
+                ConnectionFailureReason.AuthFailed => SshAuthOutcome.DescribeWithAdvice(ex),
+                ConnectionFailureReason.HostKeyNotTrusted => hostKeyHint,
+                _ => null,
+            });
         return true;
     }
 
@@ -918,7 +923,21 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader, I
 
     private Task<SshClient> CreateSshClientAsync(CredentialPrompter? prompter, CancellationToken ct,
         SshTcpConnectWatch? tcpWatch = null)
-        => SshSettingsBuilder.CreateClientAsync(_config, prompter, ct, tcpWatch);
+    {
+        _hostKeyGate = SshSettingsBuilder.HostKeyGateFor(_config);
+        return SshSettingsBuilder.CreateClientAsync(_config, prompter, ct, tcpWatch, _hostKeyGate);
+    }
+
+    /// <summary>The host-key decision of the latest client built; names a refused key in the failure.</summary>
+    private HostKeyGate? _hostKeyGate;
+
+    /// <summary>What a failure adds after its reason: the login outcome with advice, or the refused host key.</summary>
+    private string? HintFor(ConnectionFailureReason reason, Exception ex) => reason switch
+    {
+        ConnectionFailureReason.AuthFailed => SshAuthOutcome.DescribeWithAdvice(ex),
+        ConnectionFailureReason.HostKeyNotTrusted => _hostKeyGate?.RefusalHint(),
+        _ => null,
+    };
 
     /// <summary>
     /// Runs the SSH connect with <paramref name="tcpWatch"/>'s TCP budget folded into its token, and
@@ -996,6 +1015,8 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader, I
         MapArchToRid(probe.Arch), probe.DotnetVersion, probe.VersionSc, probe.VersionFd,
         probe.SocketRunning, probe.BinaryExists, probe.DaemonProcessAlive);
 
+    private protected override TransportConfig? HostConfig => _config;
+
     private protected override string DeployStage => "bootstrap:deploy";
 
     private protected override string HostNoun => "host";
@@ -1010,7 +1031,12 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader, I
         Log($"Phase: Probe complete — arch={probe.Arch}, dotnet={probe.DotnetVersion}, " +
             $"binary={probe.BinaryExists}, socket={probe.SocketRunning}");
 
-        var bootstrapProbe = ToBootstrapProbe(probe);
+        BootstrapProbe bootstrapProbe;
+        try { bootstrapProbe = ToBootstrapProbe(probe); }
+        catch (PlatformNotSupportedException ex)
+        {
+            throw SetupNeeded(HostSetup.Architecture(probe.Arch), ex.Message, "bootstrap:probe");
+        }
         _remoteRid = bootstrapProbe.Rid;
         _dotnetPath = probe.DotnetPath;
         _remoteHome = probe.Home;
@@ -1031,7 +1057,7 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader, I
         "Run scripts/build.sh && scripts/deploy.sh first.");
 
     // Budget: the script's own bounded wait plus room for the round trip.
-    private protected override async Task<string?> RunDeployLockScriptAsync(string script, CancellationToken ct)
+    private protected override async Task<string?> RunHostScriptAsync(string script, CancellationToken ct)
         => await RunWithStageTimeoutAsync(ct, (DeployLockWaitSeconds + 15) * 1000, "bootstrap:deploy",
             c => RunCommandAsync(script, c)).ConfigureAwait(false);
 
@@ -1232,10 +1258,10 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader, I
     /// it if it serves, start it if it does not — and say so; or, with no runnable previous install,
     /// fail the connect naming why.
     /// </summary>
-    private async Task KeepPreviousServerAsync(DeployStep step, StagedDeploy.Report failure, CancellationToken ct)
+    private protected override async Task KeepPreviousServerAsync(DeployStep step, StagedDeploy.Report failure, CancellationToken ct)
     {
         if (!await TryKeepPreviousServerAsync(step, failure, ct).ConfigureAwait(false))
-            throw DeployFailure(failure,
+            throw DeployFailed(failure,
                 $"Staged upgrade on {Host} failed at {failure.FailedStage}: {failure.FailedDetail}; " +
                 "no previous session server of this flavor to keep");
     }
@@ -1736,7 +1762,7 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader, I
             throw new ConnectionFailedException(MapPhaseToReason(stage, ex),
                 detail: $"Workspace connection failed during {stage}: {ex.Message}",
                 inner: ex, stage: stage, host: Host,
-                hint: MapPhaseToReason(stage, ex) == ConnectionFailureReason.AuthFailed ? SshAuthOutcome.Describe(ex) : null);
+                hint: HintFor(MapPhaseToReason(stage, ex), ex));
         }
     }
 

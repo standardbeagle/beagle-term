@@ -1716,7 +1716,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
 
                 // Every chunk goes through the ring (and the screen), then is drained to the
                 // attached client, if any — see PtyOutputPump.
-                var seq = _pump.Append(buffer, bytesRead);
+                var seq = _pump.Append(buffer, bytesRead, _connection is PtyHost.HostPtyConnection hosted ? hosted.Consumed : 0);
                 // OSC 7577 frames from the raw bytes (a report split across reads still frames), and
                 // never the ring's copy: it is not shown, kept or sent anywhere.
                 _resume?.Feed(buffer.AsSpan(0, bytesRead));
@@ -1832,6 +1832,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         (_connection as PtyHost.HostPtyConnection)?.Release();
         lock (_turnChainLock) _turnChainClosed = true;
     }
+
+    /// <summary>Output that follows the seeded screen, shown but not observed (<see cref="PtyOutputPump.SeedReplay"/>).</summary>
+    internal void SeedReplay(byte[] output) => _pump.SeedReplay(output);
 
     /// <summary>The adopter's half: the donor's screen, before the first live byte.</summary>
     internal void SeedScreen(string? snapshot)

@@ -39,6 +39,9 @@ func main() {
 	}
 
 	if c := findCommand(cmd); c != nil {
+		if err := checkTargetFlags(c.name, args); err != nil {
+			fatal(err.Error())
+		}
 		c.run(args)
 		return
 	}

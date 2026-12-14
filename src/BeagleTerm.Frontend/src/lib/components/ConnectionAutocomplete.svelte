@@ -4,6 +4,7 @@
   import { kindIcon, filterConnections, type ConnectionEntry } from '$lib/utils/connection-autocomplete';
   import { focusTrap } from '$lib/utils/focus-trap';
   import { shellRows, withShells, type ShellHost, type ShellListing } from '$lib/utils/windows-shells';
+  import { isConnectable, looksLikeHost, resolutionTarget, tabName, type HostResolution } from '$lib/utils/host-box';
 
   type Connection = ConnectionEntry;
 
@@ -98,7 +99,55 @@
     };
   });
 
-  const filteredItems = $derived(filterConnections(withShells(connections, shells), filter));
+  /**
+   * Text that is plainly a host — `beagle@10.0.0.7`, `10.0.0.7`, `box.lan:2222` — gets a first row
+   * that connects to it, read by the backend exactly as the picker's Host box reads it. Without it
+   * such text ran as a PowerShell command and failed as one. A bare word is left to the command
+   * line: it could be either, and a ~/.ssh/config alias is already listed below.
+   */
+  let typedHost = $state<(HostResolution & { uri: string }) | null>(null);
+  let resolveAbort: AbortController | null = null;
+  let resolveTimer: ReturnType<typeof setTimeout> | null = null;
+
+  $effect(() => {
+    const text = filter.trim();
+    if (resolveTimer !== null) clearTimeout(resolveTimer);
+    resolveTimer = null;
+    resolveAbort?.abort();
+    typedHost = null;
+    if (!looksLikeHost(text)) return;
+    resolveTimer = setTimeout(async () => {
+      resolveTimer = null;
+      const abort = (resolveAbort = new AbortController());
+      const outcome = await tryRequest<HostResolution>('connections:resolve', { input: text }, {
+      signal: abort.signal,
+      // `error` is the answer here (why the text cannot be connected to), not a failed request.
+      errorField: false
+    });
+      if (abort.signal.aborted || !outcome.ok || filter.trim() !== text) return;
+      typedHost = isConnectable(outcome.value) ? outcome.value : null;
+    }, 120);
+  });
+
+  $effect(() => () => {
+    resolveAbort?.abort();
+    if (resolveTimer !== null) clearTimeout(resolveTimer);
+  });
+
+  /** The typed host's row; its label says what Enter does, its name is the tab's name. */
+  const hostItem = $derived<Connection | null>(typedHost
+    ? { kind: typedHost.kind ?? 'workspace', name: tabName(typedHost), uri: typedHost.uri }
+    : null);
+
+  const filteredItems = $derived.by(() => {
+    const listed = filterConnections(withShells(connections, shells), filter);
+    if (!hostItem) return listed;
+    return [hostItem, ...listed.filter((c) => c.uri !== hostItem.uri)];
+  });
+
+  function itemLabel(item: Connection): string {
+    return item === hostItem && typedHost ? `Connect to ${resolutionTarget(typedHost)}` : item.name;
+  }
 
   $effect(() => {
     filter;
@@ -160,7 +209,7 @@
             onclick={() => choose(item)}
           >
             <span class="item-kind">{kindIcon(item.kind)}</span>
-            <span class="item-name">{item.name}</span>
+            <span class="item-name">{itemLabel(item)}</span>
             {#if item.detail}
               <span class="item-uri">{item.detail}</span>
             {:else if item.uri}
@@ -202,12 +251,12 @@
           class="autocomplete-item"
           class:selected={i === selectedIndex}
           aria-disabled={item.disabled || undefined}
-            class:unavailable={item.disabled}
-            data-shell={item.shell?.command}
-            onclick={() => choose(item)}
+          class:unavailable={item.disabled}
+          data-shell={item.shell?.command}
+          onclick={() => choose(item)}
         >
           <span class="item-kind">{kindIcon(item.kind)}</span>
-          <span class="item-name">{item.name}</span>
+          <span class="item-name">{itemLabel(item)}</span>
           {#if item.detail}
             <span class="item-uri">{item.detail}</span>
           {:else if item.uri}

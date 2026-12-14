@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
-  applyLiveUpgrade, visibleUpgrade, shortBuild, upgradeLabel, upgradeTooltip, UPGRADED_SETTLE_MS, UPGRADING_CAP_MS
+  applyLiveUpgrade, visibleUpgrade, shortBuild, upgradeLabel, upgradeTooltip, settleAfterMs, UPGRADED_SETTLE_MS, UPGRADING_CAP_MS,
+  PENDING_CAP_MS
 } from './live-upgrade';
 
 describe('a connection:liveUpgrade report', () => {
@@ -41,5 +42,22 @@ describe('what the badge shows', () => {
     expect(upgradeTooltip(up)).toBe('Upgrading the session server live (a1b2c3d4 → 0.9.3+abcdef01); everything keeps running');
     expect(upgradeTooltip({ phase: 'upgraded', since: 0 })).toBe('Session server upgraded live (unknown → unknown); nothing was interrupted');
     expect(shortBuild('1.2.3')).toBe('1.2.3');
+  });
+});
+
+describe('an upgrade waiting for agent chats', () => {
+  it('is a pending status on that host, naming what it waits for, and keeps the key Upgrade now sends', () => {
+    expect(applyLiveUpgrade({ connectionKey: 'local', phase: 'pending', detail: 'waiting for 1 chat', fromVersion: '1.0', toVersion: '1.1' }, 3))
+      .toEqual({ key: 'local', status: { phase: 'pending', connectionKey: 'local', detail: 'waiting for 1 chat', fromVersion: '1.0', toVersion: '1.1', since: 3 } });
+  });
+
+  it('says "upgrade pending", explains itself, and outlasts the daemon\'s 30-minute question', () => {
+    const s = { phase: 'pending' as const, connectionKey: 'local', detail: 'waiting for 2 chats', since: 0 };
+    expect(upgradeLabel(s)).toBe('upgrade pending');
+    expect(upgradeTooltip(s)).toContain('waiting for 2 chats to finish their turn');
+    expect(settleAfterMs(s)).toBe(PENDING_CAP_MS);
+    expect(PENDING_CAP_MS).toBeGreaterThan(30 * 60_000);
+    expect(visibleUpgrade(s, PENDING_CAP_MS - 1)).toBe(s);
+    expect(visibleUpgrade(s, PENDING_CAP_MS)).toBeNull();
   });
 });

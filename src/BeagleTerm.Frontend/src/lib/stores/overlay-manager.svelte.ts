@@ -14,7 +14,8 @@ import {
 import type { PendingAgentRestore } from './desktop-shared';
 import { desktopStore } from './desktop.svelte';
 import { centerFocus } from './center-focus.svelte';
-import { send } from './messages';
+import { on, send } from './messages';
+import { hostKeyOfSessionManager } from './host-recovery.svelte';
 import { sendLayoutCommand } from './layout-commands';
 import { editRounds } from './edit-rounds.svelte';
 import { railSources } from './rail-sources';
@@ -225,6 +226,18 @@ export function overlaysToRelease(
   return out;
 }
 
+/** The open chats on a host that show a live agent no other path re-verifies: ACP ones (see the caller). */
+export function chatsToRecheck(
+  open: readonly AgentChatSlot[], connectionKey: string, hostOf: (sessionManagerId: string | undefined) => string | undefined
+): AgentChatSlot[] {
+  return open.filter((slot) => {
+    if (slot.kind !== 'acp' || !slot.session.isConnected) return false;
+    const sm = slot.session.init?.sessionManagerId;
+    // A manager the page no longer knows was retired with the daemon that had it: this computer's unless named.
+    return (hostOf(typeof sm === 'string' ? sm : undefined) ?? 'local') === connectionKey;
+  });
+}
+
 /**
  * Reopen one surviving agent chat in its own slot. Returns the slot, or null when the restore
  * was not applied.
@@ -393,6 +406,22 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
       ? overlay.editorContent : undefined;
     recordOverlay(desktopId, 'editor', path, draft);
   }));
+
+  /**
+   * A host's daemon was replaced while this page stayed up (a crash, a restart, a live upgrade). Its agents went with it
+   * (an upgrade hands over terminals, never an ACP agent), and an open chat has no other way to hear of it: it kept
+   * showing "Ready" over nothing. Each chat on that host asks the new daemon; one whose agent is there after all only
+   * re-attaches. /claude chats are processes and get their verdict from the process store's reconcile.
+   */
+  $effect(() => {
+    const unsubs = ['connection:daemonRestarted', 'connection:daemonUpgraded'].map((event) =>
+      on<{ connectionKey?: string }>(event, (payload) => {
+        if (!payload?.connectionKey) return;
+        const open = [...overlayStates.values()].flatMap((o) => [...o.allChats()]);
+        for (const slot of chatsToRecheck(open, payload.connectionKey, hostKeyOfSessionManager)) slot.session.requestRecheck();
+      }));
+    return () => unsubs.forEach((u) => u());
+  });
 
   function hostKeyFor(desktopId: string | undefined, pid: string | null): string | null {
     if (pid == null) return null;

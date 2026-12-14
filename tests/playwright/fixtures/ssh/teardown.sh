@@ -16,7 +16,7 @@ source "$SCRIPT_DIR/../lifecycle.sh"
 
 NAMES=(
     beagleterm-ssh-fixture beagleterm-ssh-password beagleterm-ssh-multiauth beagleterm-ssh-noserver
-    beagleterm-ssh-ed25519 beagleterm-ssh-ecdsa beagleterm-ssh-passphrase beagleterm-ssh-nodotnet
+    beagleterm-ssh-ed25519 beagleterm-ssh-ecdsa beagleterm-ssh-passphrase beagleterm-ssh-nodotnet beagleterm-ssh-stock
 )
 
 mode="${1:-}"
