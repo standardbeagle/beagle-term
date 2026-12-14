@@ -186,6 +186,18 @@ foreach ($variant in @('linux-x64', 'linux-x64-fd')) {
         foreach ($lib in @('libe_sqlite3.so', 'libporta_pty.so', 'Microsoft.Data.Sqlite.dll', 'NOTICE')) {
             if (-not (Test-Path (Join-Path $dir $lib))) { $problems += "session-server/$variant missing $lib" }
         }
+        # Size: debugger-only files and non-English satellites stay out of what is pushed to hosts
+        # (BeagleTerm.SessionServer.csproj TrimRemotePayload, Directory.Build.props).
+        $debugOnly = @(Get-ChildItem $dir -Recurse -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.Extension -eq '.pdb' -or $_.Name -in @('libmscordaccore.so', 'libmscordbi.so', 'createdump') })
+        if ($debugOnly.Count -gt 0) {
+            $problems += "session-server/$variant carries debugger-only files: $(($debugOnly | Select-Object -First 5 | ForEach-Object Name) -join ', ')"
+        }
+        $satellites = @(Get-ChildItem $dir -Recurse -File -Filter '*.resources.dll' -ErrorAction SilentlyContinue |
+            Where-Object { $_.Directory.Name -notmatch '^en(-|$)' })
+        if ($satellites.Count -gt 0) {
+            $problems += "session-server/$variant carries non-English satellite assemblies ($($satellites.Count), e.g. $($satellites[0].Directory.Name)/$($satellites[0].Name)): SatelliteResourceLanguages=en is not in effect"
+        }
     }
 }
 

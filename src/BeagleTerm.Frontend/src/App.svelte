@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, tick, flushSync, untrack } from 'svelte';
   import { startProcessLook } from '$lib/stores/process-look.svelte';
+  import { startProcessPlaces } from '$lib/stores/process-places.svelte';
   import type { ExecutionTarget } from '$lib/stores/execution-actions.svelte';
   import { setFocusTrapFallback } from '$lib/utils/focus-trap';
   import { centerFocus } from '$lib/stores/center-focus.svelte';
@@ -16,7 +17,8 @@
   import { request, tryRequest } from '$lib/stores/rpc';
   import OverlayStack from '$lib/components/OverlayStack.svelte';
   import StatusBar from '$lib/components/StatusBar.svelte';
-  import UpdateButton from '$lib/components/UpdateButton.svelte';
+  import BuildChip from '$lib/components/BuildChip.svelte';
+  import { buildStatusStore } from '$lib/stores/build-status.svelte';
   import TransfersTray from '$lib/components/TransfersTray.svelte';
   import EnvVarsPanel from '$lib/components/EnvVarsPanel.svelte';
   import ModulesPanel from '$lib/components/ModulesPanel.svelte';
@@ -53,7 +55,7 @@
   import StoreDebug from '$lib/components/StoreDebug.svelte';
   import { commandInputTakesF1 } from '$lib/utils/command-help-key';
   import KeybindingsHelp from '$lib/components/KeybindingsHelp.svelte';
-  import AuthDialog from '$lib/components/AuthDialog.svelte';
+  import CredentialPromptHost from '$lib/components/CredentialPromptHost.svelte';
   import ConfirmReplaceServerDialog from '$lib/components/ConfirmReplaceServerDialog.svelte';
   import ReplaceServerChoiceDialog from '$lib/components/ReplaceServerChoiceDialog.svelte';
   import { replaceChoice } from '$lib/stores/replace-choice.svelte';
@@ -95,7 +97,9 @@
   import { registerAssistSearch } from '$lib/components/assist/assist-search';
   import { registerAppSearch } from '$lib/utils/app-search';
   import { POWER_ACTIONS, type PowerActionId } from '$lib/utils/power-actions';
-  import StatusPowerMenu from '$lib/components/StatusPowerMenu.svelte';
+  import AppMenu from '$lib/components/AppMenu.svelte';
+  import { DOCS_URL, type AppMenuActId } from '$lib/utils/app-menu';
+  import { confirmShutdownDesktop } from '$lib/utils/desktop-shutdown';
   import { defaultOpenTarget } from '$lib/stores/browser-preferences.svelte';
   import { preferences } from '$lib/stores/preferences.svelte';
   import FileTree from '$lib/components/FileTree.svelte';
@@ -213,6 +217,29 @@
     if (id === 'exit') sendMessage('app:exit', {});
     else if (id === 'close-all') sendMessage('app:closeAll', {});
     else if (id === 'reload') location.reload();
+  }
+  /** One of the app menu's acts (app-menu.ts). A confirmed act has been asked by the menu. */
+  function runAppMenuAct(id: AppMenuActId) {
+    const desktop = desktopStore.activeDesktop;
+    switch (id) {
+      case 'settings': settingsDialog.open(); break;
+      case 'shortcuts': keybindingsHelpQuery = ''; showKeybindingsHelp = true; break;
+      case 'help': void tryRequest('browser:openExternal', { url: DOCS_URL }); break;
+      case 'report': reportDialog.show(); break;
+      case 'build': buildStatusStore.openPanel(); break;
+      case 'feedback': feedbackDialog.show(); break;
+      // The rail row's own Close and Shut down, for the desktop on screen.
+      case 'desktop-close': if (desktop) desktopStore.closeDesktop(desktop.id); break;
+      case 'desktop-shutdown':
+        if (desktop) {
+          void confirmShutdownDesktop(
+            { id: desktop.id, name: desktop.name, processCount: desktop.processes.length },
+            { confirm: (m) => confirm(m), shutdown: (d, force) => desktopStore.shutdownDesktop(d, force) }
+          );
+        }
+        break;
+      case 'reload': case 'exit': case 'close-all': runPowerAction(id); break;
+    }
   }
   /** Go to's entry: asks exactly as the menu does before an act that ends work. */
   function powerFromPalette(id: PowerActionId) {
@@ -745,6 +772,8 @@
     terminalAttention.start();
     // What the user is looking at goes to each host as a fact; the daemon decides what a look reads (InboxRule).
     const stopProcessLook = startProcessLook();
+    // Where each terminal was last seen working goes on its layout row, so it keeps its project while its host is down.
+    const stopProcessPlaces = startProcessPlaces();
     // Reading an ended turn settles it where it is kept, the daemon, so it does not return on the next reload.
     turnOutcomes.setSettler((o) => {
       void tryRequest('process:settle-outcome', { processId: o.daemonProcessId, sessionManagerId: o.sessionManagerId });
@@ -928,6 +957,7 @@
       stopLocalHolder();
       stopLiveUpgrades();
       stopProcessLook();
+      stopProcessPlaces();
       sessionStore.cleanup();
       sessionManagerStore.cleanup();
       smProcessStore.cleanup();
@@ -954,7 +984,11 @@
       onFocusWork={focusWork}
       onLeaveRail={leaveRail}
       onGoto={(q) => openGoto([], q)}
-    />
+    >
+      {#snippet menuButton()}
+        <AppMenu desktopName={desktopStore.activeDesktop?.name} onAct={runAppMenuAct} />
+      {/snippet}
+    </DesktopSidebar>
     </IsolatedRegion>
     <main class="main">
       <!-- Questions waiting on the user, from every terminal and host: the highest-priority line, first. -->
@@ -1072,7 +1106,8 @@
   >
     {#snippet rightSlot()}
       <AgentSummary desktops={desktopStore.desktops} activeDesktopId={desktopStore.activeDesktopId} onOpen={openGoto} />
-      <UpdateButton />
+      <!-- The running build and what is coming: the app's update state, and a deploy pipeline's when one is set up. -->
+      <BuildChip />
       <button
         type="button"
         class="status-btn ports-btn"
@@ -1109,7 +1144,7 @@
         PROJECTS
       </button>
       <span class="status-separator">|</span>
-      <!-- Everything else the bar used to carry, one click away (status-menu.ts lists it). -->
+      <!-- The panels the bar used to carry, one click away. Settings and leaving are on the app menu (≡, rail). -->
       <span
         class="power-wrap"
         role="presentation"
@@ -1170,31 +1205,12 @@
               onclick={() => { showMoreMenu = false; showEnvVars = !showEnvVars; }}>
               Environment variables <small>ENV</small>
             </button>
-            <button type="button" role="menuitem" class="settings-item" data-testid="status-menu-settings"
-              onclick={() => { showMoreMenu = false; settingsDialog.open(); }}>
-              Settings… <small>Ctrl+,</small>
-            </button>
             <div class="more-info" role="none" data-testid="status-menu-ps-version">
               PowerShell {foregroundEnv?.powerShellVersion ?? '…'}
             </div>
           </div>
         {/if}
       </span>
-      <span class="status-separator">|</span>
-      <!-- Named, not bare glyphs: the label goes on a narrow window (the tablet), the tooltip stays. -->
-      <button
-        type="button"
-        class="status-btn settings-btn"
-        data-testid="status-settings"
-        class:active={settingsDialog.isOpen}
-        onclick={() => settingsDialog.toggle()}
-        title="Settings (Ctrl+,)"
-        aria-label="Settings"
-        aria-keyshortcuts="Control+Comma"
-      >
-        <span class="status-glyph" aria-hidden="true">&#x2699;</span><span class="status-label" aria-hidden="true">Settings</span>
-      </button>
-      <StatusPowerMenu onAction={runPowerAction} />
     {/snippet}
   </StatusBar>
   </IsolatedRegion>
@@ -1249,14 +1265,7 @@
       onClose={() => { showDesktopOverview = false; }}
     />
   {/if}
-  {#if authPromptStore.credential}
-    <AuthDialog
-      prompt={authPromptStore.credential.prompt}
-      requestId={authPromptStore.credential.requestId}
-      onSubmit={(rid, credential) => authPromptStore.respond(rid, credential)}
-      onCancel={(rid) => authPromptStore.cancel(rid)}
-    />
-  {/if}
+  <CredentialPromptHost />
   <!-- §3.6: put off with Decide later / Esc, it leaves without refusing; never mounted behind
        the password dialog, whose countdown and card keep running meanwhile. -->
   {#if serverReplacePromptStore.pending.length > 0 && serverReplacePromptStore.dialogOpen && !authPromptStore.credential}
@@ -1544,7 +1553,7 @@
     margin: 0 var(--spacing-xs);
   }
 
-  /* Shared with the components the bar holds (StatusPowerMenu, UpdateButton). */
+  /* Shared with the components the bar holds (BuildChip). */
   :global(.status-btn) {
     padding: 2px 8px;
     background: transparent;
@@ -1568,9 +1577,4 @@
     border-color: var(--accent-blue);
   }
 
-  :global(.status-btn .status-label) { margin-left: 4px; }
-  /* A narrow window (the tablet) keeps the glyphs; the names are in the tooltip and aria-label. */
-  @media (max-width: 900px) {
-    :global(.status-btn .status-label) { display: none; }
-  }
 </style>

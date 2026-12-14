@@ -30,7 +30,9 @@ when nobody renews it within its TTL. Nobody else can release it except the user
       "beaglectl fleet renew" before then, end it with "beaglectl fleet release".
       --wait 0 fails at once when nothing is free. Exit 124 when the wait ran out.
   beaglectl fleet renew [lease-id] [--hold 30m]   Extend this terminal's leases (or one)
-  beaglectl fleet release [lease-id]              End this terminal's leases (or one)
+  beaglectl fleet release [lease-id | --all]     End one lease. With no id: this terminal's lease when
+      it has exactly one; with several it is refused and lists them (other agents in this terminal may
+      be using them), so name yours. --all ends every lease this terminal holds or waits on.
   beaglectl fleet status [--json]                 Machines, who holds them, who is waiting
   beaglectl fleet resources [list] [--json]
   beaglectl fleet resources add <name> --kind <kind> [--capacity N]
@@ -221,21 +223,53 @@ func (r *redialConn) Close() error {
 
 // runFleetChild runs argv attached to this terminal. Ctrl+C reaches the child (same process group);
 // this process ignores it, so it is still here to release the lease when the child is gone.
+//
+// The child must never outlive the lease. A TERM or HUP aimed at this process (an agent's task being
+// stopped, a closed terminal) used to kill it at once: the lease was never released, so it stayed held
+// for its full TTL, while the child ran on holding nothing, and the table showed the machine free.
+// Now the signal is passed to the child and this process waits for it, so the release below still
+// runs. A SIGKILL cannot be caught, so on Linux the child is also told to end when this process dies
+// (childEndsWithParent); the lease then expires on its TTL with nothing running under it.
 func runFleetChild(argv []string, env []string) int {
 	signal.Ignore(os.Interrupt)
 	defer signal.Reset(os.Interrupt)
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	cmd.Env = append(os.Environ(), env...)
-	if err := cmd.Run(); err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
-			return exitErr.ExitCode()
-		}
+	unlock := childEndsWithParent(cmd)
+	defer unlock()
+	ended := make(chan os.Signal, 2)
+	signal.Notify(ended, endSignals...)
+	defer signal.Stop(ended)
+	if err := cmd.Start(); err != nil {
 		fmt.Fprintf(os.Stderr, "beaglectl: fleet: %v\n", err)
 		return 127
 	}
-	return 0
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	var got os.Signal
+	for {
+		select {
+		case sig := <-ended:
+			if got == nil {
+				got = sig
+			}
+			_ = cmd.Process.Signal(sig)
+		case err := <-done:
+			if got != nil {
+				return signalExitCode(got)
+			}
+			if err != nil {
+				var exitErr *exec.ExitError
+				if errors.As(err, &exitErr) {
+					return exitErr.ExitCode()
+				}
+				fmt.Fprintf(os.Stderr, "beaglectl: fleet: %v\n", err)
+				return 127
+			}
+			return 0
+		}
+	}
 }
 
 func (f *fleetCLI) fail(format string, a ...any) int {
@@ -529,11 +563,24 @@ func (f *fleetCLI) renew(args []string) int {
 }
 
 func (f *fleetCLI) release(args []string) int {
-	params := map[string]any{"all": true}
-	switch len(args) {
-	case 0:
-	case 1:
-		params = map[string]any{"leaseId": args[0]}
+	// The daemon decides what a release with no id may end (only a sole lease); this passes what was asked.
+	all := false
+	var ids []string
+	for _, a := range args {
+		if a == "--all" {
+			all = true
+		} else {
+			ids = append(ids, a)
+		}
+	}
+	var params map[string]any
+	switch {
+	case all && len(ids) == 0:
+		params = map[string]any{"all": true}
+	case len(ids) == 0:
+		params = map[string]any{"only": true}
+	case len(ids) == 1 && !all:
+		params = map[string]any{"leaseId": ids[0]}
 	default:
 		io.WriteString(f.errOut, fleetUsage+"\n")
 		return 1

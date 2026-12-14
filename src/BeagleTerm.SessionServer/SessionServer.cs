@@ -97,7 +97,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _capabilities.Capabilities, _capabilities.FileTree, _capabilities.Git,
         _capabilities.Db, _capabilities.ProcessInfo, _capabilities.Paste, _capabilities.CodeIntel, _capabilities.Http,
         _projectSummaryHandler, _agentCommandsHandler,
-        _telemetryHandler,
+        _telemetryHandler, _buildStatusHandler,
     ];
 
     /// <summary>
@@ -188,6 +188,14 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// <summary>The read-only legacy reader of Copilot SDK chat transcripts (<c>copilot.transcript</c>).</summary>
     private readonly LegacyCopilotTranscripts _copilotTranscripts;
     private readonly AcpRpcHandler _acpHandler;
+
+    /// <summary>A chat's place (§6.3): one reader for both chat surfaces, over the daemon's repository cache.</summary>
+    private void WireChatPlaces()
+    {
+        var places = new ChatPlaces((cwd, refresh) => _smHandler.Repos.Get(cwd, refresh), _processHandler.PlaceOfCwd);
+        _acpHandler.Places = places;
+        _processHandler.ChatPlaces = places;
+    }
     private readonly ProcessRpcHandler _processHandler;
     private readonly OperationStore _operations = new();
     private readonly OperationRpcHandler _operationHandler;
@@ -227,6 +235,7 @@ public sealed partial class SessionServer : IAsyncDisposable
 
     /// <summary>Usage counts kept in memory for the window's backend to collect (<c>telemetry.drain</c>).</summary>
     private readonly TelemetryRpcHandler _telemetryHandler = new();
+    private readonly BuildStatus.BuildStatusRpcHandler _buildStatusHandler = new();
     private readonly Surfaces.SurfaceRpcHandler _surfaceHandler;
     private IDisposable? _autoContinueRegistration;
     private readonly Projects.ProjectRpcHandler _projectHandler;
@@ -351,9 +360,11 @@ public sealed partial class SessionServer : IAsyncDisposable
             disk: new DiskSpaceGuard(postsPath, DiskSpaceGuard.FloorFromEnvironment(), "post store writes"));
         var notices = new Posts.PostRpcHandler(posts, handler)
         {
+            // A terminal, or an /acp chat acting through BeagleTerm's MCP server (AgentChatCallers): the window
+            // shows the chat as the sender.
             DescribeProcess = pid => processes.TryGetLiveProcess(pid, out var p)
                 ? (processes.NameOf(pid) ?? p.Model.Name, p.DetectedAgent, p.LaunchCwd)
-                : null,
+                : AgentChatCallers.Of(pid) is { } chat ? (chat.Name, chat.Agent, chat.Cwd) : null,
         };
         // A listed terminal names the project it was started in; "New terminal here" opens one in a project's checkout.
         processes.ProjectOfCwd = cwd => notices.ProjectFor(cwd, null) is var (key, name) && key != Posts.AnswerDelivery.UnfiledKey
@@ -535,6 +546,8 @@ public sealed partial class SessionServer : IAsyncDisposable
             _inboxFollow?.ProcessGone(pid);
             _fleetHandler?.OnProcessGone(pid);
         };
+        // An /acp chat's identity ends with the chat (AgentChatCallers): what it asked goes as a terminal's does.
+        _acpHandler.ChatCallerEnded = id => _processHandler.ProcessGone?.Invoke(id);
         _processHandler.CreateWindowDesktop = _desktopHandler.CreateForWindow;
         // `beaglectl term create --readonly --desktop D`: the windows place the new terminal (desktop.placeRequested).
         _processHandler.NotifyWindows = _desktopHandler.Feed.NotifyWindows;
@@ -564,6 +577,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _processHandler.Repos = _smHandler.Repos;
         _surfaceHandler.ResolveRepo = cwd => _smHandler.Repos.Get(cwd);
         (_projectHandler, _noticeHandler) = OpenProjects(_isolatedStateRoot, _smHandler.Repos, _processHandler);
+        WireChatPlaces();
         _inboxFollow = WireInboxFollow();
         WireNoticeAnswers();
         // desktop.shutdown ends the work its rows record here through the stop RPCs' own paths.
@@ -645,6 +659,8 @@ public sealed partial class SessionServer : IAsyncDisposable
             _inboxFollow?.ProcessGone(pid);
             _fleetHandler?.OnProcessGone(pid);
         };
+        // An /acp chat's identity ends with the chat (AgentChatCallers): what it asked goes as a terminal's does.
+        _acpHandler.ChatCallerEnded = id => _processHandler.ProcessGone?.Invoke(id);
         _processHandler.CreateWindowDesktop = _desktopHandler.CreateForWindow;
         // `beaglectl term create --readonly --desktop D`: the windows place the new terminal (desktop.placeRequested).
         _processHandler.NotifyWindows = _desktopHandler.Feed.NotifyWindows;
@@ -674,6 +690,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _processHandler.Repos = _smHandler.Repos;
         _surfaceHandler.ResolveRepo = cwd => _smHandler.Repos.Get(cwd);
         (_projectHandler, _noticeHandler) = OpenProjects(_isolatedStateRoot, _smHandler.Repos, _processHandler);
+        WireChatPlaces();
         _inboxFollow = WireInboxFollow();
         WireNoticeAnswers();
         // desktop.shutdown ends the work its rows record here through the stop RPCs' own paths.
@@ -736,8 +753,10 @@ public sealed partial class SessionServer : IAsyncDisposable
             WritePidFile();
             WriteAuthKeyFile();
 
+            if (TakesCrashLeftovers) await RecoverFromCrashAsync().ConfigureAwait(false);
             StartAccepting();
             StartAbandonedSweep();
+            StartCrashNotes();
             // No runspace prewarm here. The daemon's Program warms a COMPLETE PowerShellHost in
             // the background (WarmPowerShellInBackground, gated by PowerShellWarmup); a bare
             // runspace open warmed 32ms of a ~6.5s cold session and measured as no improvement.
@@ -784,8 +803,10 @@ public sealed partial class SessionServer : IAsyncDisposable
         if (_isolatedStateRoot is null) PtyEnvironment.DaemonSocketPath = _socketPath;
         await StartProgramQuestionAsync(cancellationToken);
 
+        if (TakesCrashLeftovers) await RecoverFromCrashAsync().ConfigureAwait(false);
         StartAccepting();
         StartAbandonedSweep();
+        StartCrashNotes();
         // The operations a replace cut off that no desktop shows: this daemon runs them again itself.
         _ = RelaunchCutOperationsAsync(_acceptCts!.Token);
         // What the daemon before this one recorded and nothing has brought back by now is said, with why.
@@ -1019,8 +1040,6 @@ public sealed partial class SessionServer : IAsyncDisposable
         {
             allocations = new Fleet.FleetAllocations(aggregates: _localMode, BeagleTermPaths.FleetMachinesPath)
             {
-                Leases = () => table?.Leases() ?? [],
-                Resources = () => table?.Resources ?? [],
                 Agents = _processHandler.FleetAgentFacts,
             };
         }
@@ -2320,6 +2339,7 @@ public sealed partial class SessionServer : IAsyncDisposable
 
         _acceptCts?.Cancel();
         _abandonedSweepTimer?.Dispose();
+        _crashNoteTimer?.Dispose();
         _backlogHandler?.Sources?.Dispose();
         _backlogHandler?.Service.Dispose();
         _pqService?.Dispose();

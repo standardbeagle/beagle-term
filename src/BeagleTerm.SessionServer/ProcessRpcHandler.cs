@@ -337,6 +337,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         RegisterNameMethods();
         InitChatQueue();
         RegisterClaudeTerminalMethods();
+        RegisterChatPlaceMethods();
         _panes.Changed = (processId, pane, opened) => Bus?.Emit(
             opened ? Events.EventTypes.PaneOpened : Events.EventTypes.PaneClosed,
             new Events.EventSubject(ProcessId: processId, PaneId: PaneRegistry.PaneId(pane.Number),
@@ -586,7 +587,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             WireIndexed(managed);
             _operations?.Begin("process", managed.Id, sessionManagerId, command, cwd, launched: managed.RelaunchSpec is not null);
             // A restart of what a stop or replace cut off takes its ledger record now, once (ShutdownLedger).
-            var continued = TakeContinuation(continueOf);
+            var continued = TakeContinuation(continueOf, AutoContinueOff(request));
             // Before the read loop starts (it starts after the reply), so the check reads every byte.
             if (Checks?.Start(managed.Id, sessionManagerId, command, args, cwd) is { } check)
                 managed.ObserveOutput(check.Feed);
@@ -634,6 +635,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                         @continue = ContinueFor(continued, usePty),
                         // A /claude chat: this host keeps its prompt queue (process.queue). Absent otherwise.
                         queues = queues ? true : (bool?)null,
+                        // A pipes chat's place (§6.3), as it stands; a background read follows with git. Absent for a PTY.
+                        place = ChatPlaceNow(managed),
                     }, cancellationToken);
                     // WriteLineAsync swallows transport errors and marks the client faulted
                     // instead of throwing, so a "successful" write can still have gone nowhere.
@@ -678,6 +681,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             }
 
             managed.AttachAndStartReading(client);
+            RefreshChatPlaceInBackground(managed);
             ArmAutoContinue(managed, autoContinue, continueOf, continued);
 
             // The spawn can outlast the disconnect drain, so this client's cleanup may already
@@ -1019,6 +1023,17 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         {
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
                 $"Process '{processId}' not found", ProcessNotFoundData(processId!), cancellationToken);
+            return;
+        }
+
+        // A Claude Code hook (`lifecycle: "hook:…"`, or `hook: "claude"` from beaglectl's activity hook) reporting for a
+        // terminal whose agent is not Claude is a Claude that agent started: its turn and its background are not the
+        // terminal's (ClaudeHookScope). Nothing of the report lands.
+        var claudeHook = AgentLifecycle.SourceOf(request.GetStringParam("lifecycle")) is not null
+            || request.GetStringParam("hook") == ClaudeHookScope.Agent;
+        if (claudeHook && !ClaudeHookScope.SpeaksFor(managed, state is null ? "its background" : $"{state} ({request.GetStringParam("lifecycle")})"))
+        {
+            await client.ReplyAsync(request, new { processId, ignored = "nested-agent" }, cancellationToken);
             return;
         }
 
@@ -1953,6 +1968,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                     queue = IsClaudeChat(managed) ? QueueWireOf(processId, live: true) : null,
                     // A /claude chat handing over to a terminal (D8) while its CLI still ends.
                     handover = HandoverWireOf(processId),
+                    // A pipes chat's place (§6.3), as it stands; a background read follows with git. Absent for a PTY.
+                    place = ChatPlaceNow(managed),
                 }, cancellationToken);
             }
         }
@@ -1960,6 +1977,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         {
             await managed.ResumeAfterAttachAsync();
         }
+        RefreshChatPlaceInBackground(managed);
     }
 
     /// <summary>

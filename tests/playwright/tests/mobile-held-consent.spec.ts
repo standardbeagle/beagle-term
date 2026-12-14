@@ -15,7 +15,7 @@ import path, { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { Browser, BrowserContext, Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
-import { closeAllSessions, runCommand, isWindows } from '../fixtures';
+import { closeAllSessions, resetAppState, runCommand, isWindows, openSettings } from '../fixtures';
 import { e2eTmpdir } from '../fixtures/temp';
 
 const repo = path.resolve(__dirname, '../../..');
@@ -85,7 +85,7 @@ async function desktopText(page: Page, token: string): Promise<string> {
 const enters = async (page: Page, token: string) => ((await desktopText(page, token)).match(/ENTER:/g) ?? []).length;
 
 async function openRemoteAccess(page: Page) {
-  await page.locator('.settings-btn').click();
+  await openSettings(page);
   await page.getByRole('button', { name: /Remote access/ }).click();
   await expect(page.getByTestId('remote-status')).toContainText('Running', { timeout: 15_000 });
 }
@@ -125,6 +125,14 @@ async function openAgent(phone: Page) {
   return view;
 }
 
+// The desktop is the worker's shared page, which outlives spec files: a chat an earlier spec opened on it
+// (inline-pty-and-detach-survival's /claude, say) is still in front, and the command input below is then disabled
+// ("A chat is in front …"). Every other spec on this page starts from resetAppState for exactly that reason; so does
+// this one. It also re-establishes the page's session if an earlier spec's closeAllSessions ended it.
+test.beforeEach(async ({ localPage }) => {
+  await resetAppState(localPage);
+});
+
 test('the phone is asked once per terminal to type while the desktop has it open, and again after revocation', async ({ localPage: desktop, browser }, testInfo) => {
   test.setTimeout(300_000);
   const token = randomUUID().slice(0, 8);
@@ -140,7 +148,10 @@ test('the phone is asked once per terminal to type while the desktop has it open
     let asked = 0;
 
     // ---- the first entry: the desktop window holds it, so the phone asks ------------------------------------
-    await view.getByTestId('terminal-answer').first().tap();
+    // Bounded before the tap: a tap on an answer that never renders waits for the whole test timeout (no actionTimeout).
+    const answer = view.getByTestId('terminal-answer').first();
+    await expect(answer, 'the phone offered no quick answer for the menu on screen').toBeVisible({ timeout: 15_000 });
+    await answer.tap();
     await expect(status()).toHaveAttribute('data-kind', 'refused', { timeout: 15_000 });
     await expect(typeAnyway()).toBeVisible();
     asked++;

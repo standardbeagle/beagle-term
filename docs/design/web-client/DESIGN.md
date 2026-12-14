@@ -119,7 +119,7 @@ Paths are relative to the repository root.
   history is scrollback the watch does not carry. One notch per 24px of travel, a fling adds a few, sends are quiet
   and coalesced. Taps, holds, sideways drags and pinches are left alone; a zoomed view pans first and notches at its
   edge. The same gesture layer (`touch-scroll.ts`) serves the window's terminal on a touchscreen.
-- **Compose box:** `msg:send` with typed + whenReady, i.e. `TypedMessageWhenReady` with confirmed submit. It shows queued, sent or not-submitted.
+- **Compose box:** `msg:send`, typed now (`interrupt`), with confirmed submit. It shows sent or not-submitted, never queued: a terminal is never queued by BeagleTerm, since a busy TUI (Claude Code mid-turn) queues a typed line itself. BeagleTerm's prompt queue is the `/acp` and `/claude` chats' only.
 - **Interaction model: a phone app, not a small desktop.**
   - **Layout:** a sticky bottom bar holds the main actions (Inbox, Terminals, Settings). Settings live in a drawer that slides in from the left. It opens from ☰ or from a swipe that starts just inside Android's back-gesture band, and never inside it (`edge-drawer.ts`). Details open in bottom sheets that close when dragged down (`BottomSheet.svelte`).
   - **Gestures:**
@@ -347,9 +347,9 @@ could not pair with it. User decision (2026-12-10): **the window pairs it remote
   so a reload keeps it and nothing on the phone can forge it; it ends with the session's expiry, sign-out, the
   device's revocation, any change of its scopes, or the terminal's exit. Every other device rule is judged again by
   the daemon on the resend.
-- **Compose** is `msg.send { typed, whenReady, device }`: `MessageRpcHandler` treats a window sender with no terminal
-  behind it as a device, types the text raw (`Sender.AsUser`, no `[from …]` header) under the device guards
-  (`DeviceMessageWhenReady`), and refuses mailbox mode.
+- **Compose** is `msg.send { typed, interrupt, device }`: `MessageRpcHandler` treats a window sender with no terminal
+  behind it as a device, types the text raw (`Sender.AsUser`, no `[from …]` header) at once under the device guards
+  (`InputPolicy.DeviceMessage`: an unsent line at the computer refuses it), and refuses mailbox mode.
 - **Watches are per socket.** `DeviceSocketHub` follows a `screen:watch`'s correlation id to its reply, records the
   watch against that socket, sends its frames there alone, refuses a device's fifth, and unwatches on close. The
   daemon's per-connection cap is 64 for a window (one router relays every device).

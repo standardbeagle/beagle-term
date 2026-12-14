@@ -16,7 +16,8 @@ public interface ISessionAgents
 
     Task CreateAcpSessionAsync(
         string sessionId, string? correlationId, string? command, string? cwd, string? initialPrompt,
-        CancellationToken ct = default, string? resumeAgentSessionId = null, string? adoptQueueOf = null);
+        CancellationToken ct = default, string? resumeAgentSessionId = null, string? adoptQueueOf = null, bool? autoContinue = null,
+        JsonElement? mcp = null);
 
     /// <summary>The ACP sessions the host holds, attached or detached (the raw <c>acp.list</c> result).</summary>
     Task<JsonElement?> ListAcpSessionsAsync(CancellationToken ct = default);
@@ -32,7 +33,8 @@ public interface ISessionAgents
     Task AbortAcpSessionAsync(string sessionId, CancellationToken ct = default);
 
     Task RespondAcpPermissionAsync(
-        string sessionId, string requestId, string? optionId, bool cancelled, CancellationToken ct = default);
+        string sessionId, string requestId, string? optionId, bool cancelled, CancellationToken ct = default,
+        BeagleTerm.Acp.AcpQuestionAnswer? answer = null);
 
     /// <summary>Changes a negotiated agent setting (model, mode, effort).</summary>
     Task SetAcpConfigOptionAsync(
@@ -41,4 +43,7 @@ public interface ISessionAgents
     /// <summary>One op on a chat's prompt queue (<c>acp.queue</c>); the raw result (<c>{ sessionId, queue }</c>).</summary>
     Task<JsonElement?> AcpQueueAsync(
         string sessionId, string op, string? text, string? itemId, CancellationToken ct = default);
+
+    /// <summary>The ACP session's place as its host reads it now (the raw <c>acp.place</c> result).</summary>
+    Task<JsonElement?> PlaceAcpAsync(string sessionId, CancellationToken ct = default);
 }

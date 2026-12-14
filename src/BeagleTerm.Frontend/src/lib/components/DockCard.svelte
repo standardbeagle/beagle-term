@@ -38,6 +38,8 @@
   import ContextMenu, { type ContextMenuItem } from './ContextMenu.svelte';
   import { previewScale } from '$lib/utils/dock-tile';
   import { recordLine, rootRecord, showsProgress, stateLabel, taskLines, type ProgramStatusState } from '$lib/terminal/program-status';
+  import ChatPlaceChip from './ChatPlaceChip.svelte';
+  import { chatPlaces } from '$lib/stores/chat-places.svelte';
 
   /** A task line's mark, by its record's state (read out as `stateLabel`). */
   const TASK_MARK: Record<ProgramStatusState, string> = { working: '●', blocked: '!', done: '✓', error: '✗', idle: '○' };
@@ -249,6 +251,7 @@
 
   // ── Who it is and what it is on: the one derivation the rail row also reads (process-identity.ts).
   const identity = $derived(processIdentity(process, chat));
+  const chatPlace = $derived(chat ? chatPlaces.get(chat.session.sessionId) : null);
 
   // ── The hover card (hover-card.svelte.ts, shared with the rail row) ──────────────────────────
   let cardEl = $state<HTMLElement | undefined>(undefined);
@@ -287,6 +290,7 @@
 <div
   class="dock-card"
   data-testid="dock-card"
+  data-state={ringState}
   data-view={screenMode === 'scaled' ? 'preview' : null}
   data-process-type={process.type}
   data-process-id={process.id}
@@ -357,7 +361,13 @@
           <span class="dock-host" data-testid="dock-host" data-kind={sourceKind}>{sourceKind === 'workspace' ? 'ssh' : sourceKind}</span>
         {/if}
       </span>
-      {#if identity.branch || identity.task}
+      {#if chatPlace}
+        <!-- An agent chat's place, as its daemon reads it (§6.3): branch and git state in one line. -->
+        <span class="dock-sub" data-testid="dock-sub">
+          <ChatPlaceChip place={chatPlace} compact />
+          {#if identity.task}<span class="dock-task">{identity.task}</span>{/if}
+        </span>
+      {:else if identity.branch || identity.task}
         <span class="dock-sub" data-testid="dock-sub">
           {#if identity.branch}<span class="dock-branch" data-testid="dock-branch">{identity.branch}</span>{/if}
           {#if identity.task}<span class="dock-task">{identity.task}</span>{/if}
@@ -574,7 +584,7 @@
     align-items: center;
     gap: var(--spacing-sm, 6px);
     padding: 6px 8px;
-    border-radius: 4px;
+    border-radius: 8px;
     background-color: var(--bg-primary);
     border: 1px solid var(--border-color);
     cursor: pointer;
@@ -598,6 +608,13 @@
   }
 
   /* Selected (the desktop's foreground process): the accent border, with a soft glow that eases in. */
+  /* Waiting on the user: the card says so with its edge and a tint of the needs colour, as the docs site's
+     "needs you" card does, beside the ring. The needs colour, not the accent: the accent means working. */
+  .dock-card[data-state='needs-input']:not(.foreground) {
+    border-color: var(--st-needs);
+    background-color: color-mix(in srgb, var(--st-needs) 8%, var(--bg-primary));
+  }
+
   .dock-card.foreground {
     border-color: var(--accent, #4a9eff);
     box-shadow: 0 0 0 1px var(--accent, #4a9eff), 0 0 10px -2px var(--accent, #4a9eff);

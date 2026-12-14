@@ -197,7 +197,9 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
                 status = r.Status.ToString().ToLowerInvariant(),
                 message = r.Message,
                 fix = r.Fix,
-                fixAction = r.FixAction
+                fixAction = r.FixAction,
+                command = r.Command,
+                terminal = r.Terminal
             }));
 
         try
@@ -569,7 +571,9 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
                 status = r.Status.ToString().ToLowerInvariant(),
                 message = r.Message,
                 fix = r.Fix,
-                fixAction = r.FixAction
+                fixAction = r.FixAction,
+                command = r.Command,
+                terminal = r.Terminal
             }));
 
         try
@@ -586,7 +590,9 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
                     status = r.Status.ToString().ToLowerInvariant(),
                     message = r.Message,
                     fix = r.Fix,
-                    fixAction = r.FixAction
+                    fixAction = r.FixAction,
+                    command = r.Command,
+                    terminal = r.Terminal
                 })
             });
         }
