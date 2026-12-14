@@ -625,7 +625,7 @@ nothing is wrong (`SessionServer.CrashRecovery.cs`).
   takes them). It attaches each noted session from its offset, replays onto the screen what the
   crashed daemon had already been sent (nobody is notified of it again), and adopts them through
   `AdoptHandover`. Clients see an upgrade: the same ids, and a lineage naming the daemon that went.
-  The daemon waits for the host before it serves: up to 60 s while the host gives nothing up, and one more
+  The daemon waits for the host before it serves: up to 3 min while the host gives nothing up (the window says it is starting), and one more
   try when only some terminals did not answer. Serving without them showed empty terminals for programs that ran.
 - **What is still ended:** a session with no note this build can read (a host from before notes, a
   later note format).
@@ -635,7 +635,8 @@ nothing is wrong (`SessionServer.CrashRecovery.cs`).
   whose daemons were killed for starting slowly.
 - **A terminal whose host does not answer in time** runs on. The daemon serves without it, says
   `stillRunning` on every list and reconcile, tries again every five seconds and whenever a window asks
-  (its Retry now), and the window says "Still running", never "lost".
+  (its Retry now), and the window says "Still running", never "lost". Once it holds them it says so
+  (`process.recovered`), and the window attaches them by itself.
 - **A host that runs and does not answer at all** (it holds its lock file) is the same case for everything
   in it. Until it answers, a terminal the daemon does not know "may still be running", never "not found".
   No live upgrade starts while anything is left: a successor looks for nothing it was not handed.

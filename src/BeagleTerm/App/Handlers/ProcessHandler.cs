@@ -79,6 +79,9 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             // Ctrl+Z stopped the program under its job-control parent (Linux/SSH/WSL), or it was
             // continued. Re-sent to a new owner while suspended, so a reload still shows it docked.
             ["process.suspended"] = "process:suspended",
+            // Terminals a crashed daemon left that did not answer the next one at first: it holds them now, and the
+            // panes showing them attach again without being asked to.
+            ["process.recovered"] = "process:recovered",
             ["process.resumed"] = "process:resumed",
             // The fake tmux (pane.*): a program in one of this window's terminals opened, replaced,
             // closed or titled a pane, and the window shows it as a tile beside the leader.
