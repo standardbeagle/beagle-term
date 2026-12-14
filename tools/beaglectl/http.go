@@ -75,6 +75,9 @@ func parseHTTPCLI(argv []string) (httpCLI, error) {
 			i++
 			value = argv[i]
 		}
+		if targetFlags[name] && strings.TrimSpace(value) == "" {
+			return c, errNoTarget(name)
+		}
 		set(name, value)
 	}
 	rest := append([]string(nil), argv[i:]...)
