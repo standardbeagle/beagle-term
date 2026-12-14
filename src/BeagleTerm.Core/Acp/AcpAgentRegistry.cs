@@ -34,6 +34,14 @@ public sealed record AcpAgentDefinition(
     /// BeagleTerm enforces by answering the agent's permission requests — see that class for why never the flag.
     /// </summary>
     public string[] AllowAllFlags { get; init; } = [];
+
+    /// <summary>
+    /// What a user runs in a terminal to sign this agent in (D9), shown on the chat's signed-out card. Only a
+    /// command checked against the vendor's own docs is recorded; null means "not verified", and the card falls
+    /// back to the agent's own <c>authMethods</c> descriptions (<see cref="AcpSignIn"/>). The P1 login terminal
+    /// beside the chat runs this same value.
+    /// </summary>
+    public string? LoginCommand { get; init; }
 }
 
 /// <summary>
@@ -68,35 +76,64 @@ public static class AcpAgentRegistry
         new("copilot", "GitHub Copilot CLI", "copilot", ["--acp", "--stdio"],
             "Install it with `npm install -g @github/copilot` (or `winget install GitHub.Copilot`, or " +
             "`brew install --cask copilot-cli`), then run `copilot` once and sign in with /login.",
-            Offered: true) { AllowAllFlags = ["--allow-all-tools", "--allow-all", "--yolo"] },
+            Offered: true)
+        {
+            AllowAllFlags = ["--allow-all-tools", "--allow-all", "--yolo"],
+            // Verified: docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/authenticate-copilot-cli
+            // ("copilot login" starts the OAuth device flow; `/login` inside copilot is the same flow).
+            LoginCommand = "copilot login",
+        },
 
         // Google Antigravity's official ACP agent: `agy acp` (what T3 Code launches, pingdotgg/t3code#9348).
         // Install: https://antigravity.google/docs/getting-started
         new("agy", "Antigravity", "agy", ["acp"],
             "Install it with `curl -fsSL https://antigravity.google/cli/install.sh | bash` " +
             "(Windows PowerShell: `irm https://antigravity.google/cli/install.ps1 | iex`), then run `agy` once to sign in.",
-            Offered: true) { AllowAllFlags = ["--dangerously-skip-permissions"] },
+            Offered: true)
+        {
+            AllowAllFlags = ["--dangerously-skip-permissions"],
+            // Verified: antigravity.google/docs/cli/install — there is no `agy login` subcommand; the first launch of
+            // `agy` runs the Google sign-in (a browser, or a printed URL over SSH).
+            LoginCommand = "agy",
+        },
 
         // https://opencode.ai/docs/acp/ — "opencode acp". Matches AcpService.DefaultAgentCommand: this is what bare
         // `/acp` launches. Install: https://opencode.ai/docs/
         new("opencode", "opencode", "opencode", ["acp"],
             "Install it with `curl -fsSL https://opencode.ai/v2/install | bash` (or `npm install -g @opencode/cli`; " +
             "on Windows, the zip from opencode.ai), then sign in with `opencode auth login`.",
-            Offered: true),
+            Offered: true)
+        {
+            // Verified: opencode.ai/docs (providers) and the agent's own authMethods description
+            // ("Run `opencode auth login` in the terminal").
+            LoginCommand = "opencode auth login",
+        },
 
         // OpenAI Codex through the official ACP adapter, which speaks ACP on stdio with no arguments and bundles a
         // compatible Codex. https://github.com/agentclientprotocol/codex-acp
         new("codex", "Codex", "codex-acp", [],
             "Install the ACP adapter with `npm install -g @agentclientprotocol/codex-acp`, then sign in with ChatGPT " +
             "when the chat asks, or set CODEX_API_KEY / OPENAI_API_KEY.",
-            Offered: true) { AllowAllFlags = ["--dangerously-bypass-approvals-and-sandbox", "--yolo"] },
+            Offered: true)
+        {
+            AllowAllFlags = ["--dangerously-bypass-approvals-and-sandbox", "--yolo"],
+            // UNVERIFIED, so no LoginCommand: the adapter signs in through ACP `authenticate` (ChatGPT in a browser,
+            // or an API key) and its README does not say it reads `codex login`'s credentials, nor is `codex` itself
+            // necessarily installed beside it. The card shows the adapter's own authMethods instead.
+        },
 
         // Cursor CLI, natively: `agent acp` (cursor.com/docs/cli/acp; zed.dev/acp/agent/cursor). The program is
         // called `agent`, which is why ids and executables are separate.
         new("cursor", "Cursor", "agent", ["acp"],
             "Install the Cursor CLI with `curl https://cursor.com/install -fsS | bash` (it also ships with the Cursor " +
             "app, as ~/.local/bin/agent), then sign in with `agent login` or set CURSOR_API_KEY.",
-            Offered: true) { AllowAllFlags = ["--force", "-f", "--yolo"] },
+            Offered: true)
+        {
+            AllowAllFlags = ["--force", "-f", "--yolo"],
+            // Verified: cursor.com/docs/cli/reference/authentication ("agent login"; older docs spell it
+            // `cursor-agent login`, which current installs no longer guarantee).
+            LoginCommand = "agent login",
+        },
 
         // Legacy mappings, not offered. Gemini CLI is end-of-life — Antigravity (agy) replaced it — but a user who
         // still types `/acp gemini` or set BEAGLE_ACP_COMMAND=gemini keeps a working launch.

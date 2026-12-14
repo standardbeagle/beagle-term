@@ -96,7 +96,7 @@ public partial class MessageRpcTests
     /// the teammate's terminal, and its token — process-wide, so any test may have issued it — makes the
     /// teammate eligible.
     /// </param>
-    private static Rig NewRig(bool mateHeldByWindow = false, bool windowDeclared = false, bool ping = false)
+    private static Rig NewRig(bool mateHeldByWindow = false, bool windowDeclared = false, bool ping = false, string mateCommand = "claude")
     {
         var clients = new ConcurrentDictionary<string, ServerClient>();
         var processes = new ProcessRpcHandler(new(), clients);
@@ -108,7 +108,7 @@ public partial class MessageRpcTests
         var leadPty = new QuietPty();
         var lead = NewProcess("p-lead", "bash", leadPty);
         var matePty = new QuietPty();
-        var mate = NewProcess("p-mate", "claude", matePty);
+        var mate = NewProcess("p-mate", mateCommand, matePty);
         var chat = NewProcess("p-chat", "claude", new QuietPty(), hasScreen: false);
         lead.AttachAndStartReading(null);
         mate.AttachAndStartReading(mateHeldByWindow ? window.Client : null);

@@ -189,4 +189,17 @@ describe('AcpChat permission level', () => {
     expect(el.querySelector('.acp-permission')).toBeNull();
     expect(systemText(session)).toContain('Approved automatically (Allow all): Run npm test — “Allow”');
   });
+
+  it('carries the level to the chat a sign-in Retry starts, never the typed flag’s', async () => {
+    const onRestart = vi.fn();
+    const { el } = await liveChat('acp-1', { command: 'agy --dangerously-skip-permissions', onRestart });
+    deliver('acp:permissionLevel', { sessionId: 'acp-1', level: 'ask' });
+    deliver('acp:signedOut', { sessionId: 'acp-1', reason: 'auth-required', agent: 'Antigravity', command: 'agy', loginCommand: 'agy', methods: [] });
+    await settle();
+    const retry = [...el.querySelectorAll('button')].find((b) => /retry/i.test(b.textContent ?? ''));
+    expect(retry, 'no Retry on the signed-out card').toBeTruthy();
+    retry!.click();
+    await settle();
+    expect(onRestart).toHaveBeenCalledWith(expect.objectContaining({ command: 'agy --dangerously-skip-permissions', permission: 'ask' }));
+  });
 });

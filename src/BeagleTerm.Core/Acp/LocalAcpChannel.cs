@@ -78,6 +78,8 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
                        () => _service.PermissionAutoAnswered -= OnAutoApproved);
         _tracker.Track(() => _service.SessionExited += OnExited,
                        () => _service.SessionExited -= OnExited);
+        _tracker.Track(() => _service.SignInRequired += OnSignInRequired,
+                       () => _service.SignInRequired -= OnSignInRequired);
         _tracker.Track(() => _service.ConfigOptionsReceived += OnConfigOptions,
                        () => _service.ConfigOptionsReceived -= OnConfigOptions);
         _tracker.Track(() => _service.SessionUpdateReceived += OnSessionUpdate,
@@ -374,6 +376,10 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
         RememberExited(sessionId);
         Emit("acp:exited", new { sessionId, correlationId = Correlation(sessionId) }, sessionId);
     }
+
+    // D9: held like the rest until acp:created, so the chat has bound the session it names.
+    private void OnSignInRequired(string sessionId, AcpSignInRequired signIn)
+        => Emit("acp:signedOut", signIn.ToWire(sessionId), sessionId);
 
     private void OnConfigOptions(string sessionId, IReadOnlyList<AcpConfigOption> options)
         => Emit("acp:configOptions", new { sessionId, options }, sessionId);

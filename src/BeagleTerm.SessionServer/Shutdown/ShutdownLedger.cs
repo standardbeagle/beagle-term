@@ -220,7 +220,7 @@ internal sealed class ShutdownLedger
                 ServerLog.Log($"shutdownLedger: recorded {t.ProcessId} kind={t.Kind} state={t.State} agent={t.Agent ?? "-"}" +
                     (noRerun is null ? "" : $" not re-runnable ({NoRerunWords(noRerun)})") +
                     (relaunch is null ? "" : $" re-run by the daemon (attempt {t.Attempt + 1} next)") +
-                    (t.ShellResume is { Count: > 0 } ? " resumes its claude in the shell" : t.ShellResumeWhy is { } why ? $" ({why})" : ""));
+                    (t.ShellResume is { Count: > 0 } ? $" resumes its {t.Agent} in the shell" : t.ShellResumeWhy is { } why ? $" ({why})" : ""));
             }
             if (added == 0) return;
             Trim(entries);

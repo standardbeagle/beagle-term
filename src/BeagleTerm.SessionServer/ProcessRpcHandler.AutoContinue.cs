@@ -95,14 +95,16 @@ internal sealed partial class ProcessRpcHandler
     {
         if (continueOf is not null && taken is { } decision)
         {
-            var spawnedClaude = ClaudeResumeArgv.IsClaude(managed.Model.Command);
+            // Spawned AS the agent: it is the agent, nothing to type into a shell.
+            var spawnedClaude = ClaudeResumeArgv.IsClaude(managed.Model.Command)
+                || (decision.Agent is { } recorded && ActivityClassifier.ProgramName(managed.Model.Command)?.ToLowerInvariant() == recorded);
             if (decision.ShellResume is { Count: > 0 } resume && managed.HasScreen && !spawnedClaude)
             {
                 _ = ResumeAgentInShellAsync(managed, decision, resume);
                 return;
             }
-            if (decision.Agent == "claude" && decision.ShellResumeWhy is { } why && !spawnedClaude)
-                ServerLog.Log($"autoContinue: {managed.Id} (restart of {continueOf}) comes back as a shell: its claude could not be resumed ({why})");
+            if (decision.Agent is "claude" or "agy" && decision.ShellResumeWhy is { } why && !spawnedClaude)
+                ServerLog.Log($"autoContinue: {managed.Id} (restart of {continueOf}) comes back as a shell: its {decision.Agent} could not be resumed ({why})");
             if (!decision.Continue)
             {
                 ServerLog.Log($"autoContinue: {managed.Id} (restart of {continueOf}) not armed: {decision.Why}");
@@ -129,13 +131,14 @@ internal sealed partial class ProcessRpcHandler
     /// </summary>
     private async Task ResumeAgentInShellAsync(ManagedProcess managed, Shutdown.LedgerDecision decision, IReadOnlyList<string> resume)
     {
+        var agent = decision.Agent ?? "claude";
         try
         {
             var line = Shutdown.ShellAgentResume.CommandLine(resume, managed.Model.Command);
             var ready = await Shutdown.ShellAgentResume.WaitUntilReadyAsync(managed.Preview, () => managed.IsRunning).ConfigureAwait(false);
             if (!ready)
             {
-                ServerLog.Log($"autoContinue: {managed.Id} (restart of {decision.ProcessId}): the shell ended before its claude could be resumed");
+                ServerLog.Log($"autoContinue: {managed.Id} (restart of {decision.ProcessId}): the shell ended before its {agent} could be resumed");
                 return;
             }
             // Through the one writer: its guards (a screen, the user's unsent text) apply to this line too.
@@ -143,10 +146,10 @@ internal sealed partial class ProcessRpcHandler
                 caller: null, CancellationToken.None).ConfigureAwait(false);
             if (!outcome.Written)
             {
-                ServerLog.Log($"autoContinue: {managed.Id} (restart of {decision.ProcessId}): its claude was not resumed: {outcome.Reason}");
+                ServerLog.Log($"autoContinue: {managed.Id} (restart of {decision.ProcessId}): its {agent} was not resumed: {outcome.Reason}");
                 return;
             }
-            ServerLog.Log($"autoContinue: {managed.Id} (restart of {decision.ProcessId}): resumed its claude in the shell");
+            ServerLog.Log($"autoContinue: {managed.Id} (restart of {decision.ProcessId}): resumed its {agent} in the shell");
             if (!decision.Continue)
             {
                 ServerLog.Log($"autoContinue: {managed.Id} (restart of {decision.ProcessId}) not armed: {decision.Why}");
@@ -157,14 +160,14 @@ internal sealed partial class ProcessRpcHandler
             {
                 if (!managed.IsRunning) return;
                 var verdict = managed.CurrentActivity(DateTime.UtcNow);
-                if (managed.DetectedAgent == "claude" && verdict is { State: ActivityClassifier.Idle, Generic: false }) break;
+                if (managed.DetectedAgent == agent && verdict is { State: ActivityClassifier.Idle, Generic: false }) break;
                 await Task.Delay(500).ConfigureAwait(false);
             }
             ArmFromLedger(managed, decision);
         }
         catch (Exception ex)
         {
-            ServerLog.Log($"autoContinue: {managed.Id}: resuming its claude in the shell failed: {ex.GetType().Name}");
+            ServerLog.Log($"autoContinue: {managed.Id}: resuming its {decision.Agent ?? "agent"} in the shell failed: {ex.GetType().Name}");
         }
     }
 

@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -136,10 +137,16 @@ func windowArgs(v *windowVerb, in map[string]any, cwd string) (map[string]any, e
 		accepted[f] = true
 	}
 	out := map[string]any{}
-	for k, val := range in {
+	var unknown []string
+	for k := range in {
 		if !accepted[k] {
-			continue
+			unknown = append(unknown, k)
 		}
+	}
+	if len(unknown) > 0 {
+		return nil, unknownArgsError(v.domain+" "+v.name, unknown, v.fields)
+	}
+	for k, val := range in {
 		if s, ok := val.(string); ok && s == "" && k != "text" { // empty text clears a buffer
 			continue
 		}
@@ -185,6 +192,25 @@ func windowArgs(v *windowVerb, in map[string]any, cwd string) (map[string]any, e
 		}
 	}
 	return out, nil
+}
+
+// unknownArgsError refuses arguments a verb does not take. They used to be dropped without a word,
+// so a call this build does not understand still "worked" and did something else: `ui chat open
+// {kind:"acp", agent:"agy"}` sent to a beaglectl from before `agent` existed opened the default
+// agent, because the one argument that mattered never left this process. A refusal names what the
+// verb does take, and says when this binary was replaced by an upgrade since it started (an MCP
+// server outlives the install it was started from).
+func unknownArgsError(verb string, unknown, accepted []string) error {
+	sort.Strings(unknown)
+	takes := "no arguments"
+	if len(accepted) > 0 {
+		takes = strings.Join(accepted, ", ")
+	}
+	msg := fmt.Sprintf("%s does not take %s (it takes %s)", verb, strings.Join(unknown, ", "), takes)
+	if note := staleBinaryNote(); note != "" {
+		msg += ". " + note
+	}
+	return errors.New(msg)
 }
 
 // classifyTarget decides whether a bare CLI argument for an id-or-path verb names a file (sent as
