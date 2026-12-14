@@ -53,6 +53,8 @@
   import ConnectionDoctor from './ConnectionDoctor.svelte';
   import DropZone from './DropZone.svelte';
   import { parseTransferCommand } from '$lib/utils/transfer-commands';
+  import { takeCwdOption } from '$lib/utils/agent-cwd-option';
+  import { resolveAgentStartDir } from '$lib/stores/agent-start-dir';
   import { parsePathArguments, parseSinglePathArgument } from '$lib/utils/path-arguments';
   import { transferStore, formatBytes } from '$lib/stores/transfer.svelte';
   import { resolveHostPath } from '$lib/utils/host-path';
@@ -94,6 +96,8 @@ import type { Execution } from '$lib/types';
     label?: string; // Display label for the PTY header
     initialPrompt?: string; // For /claude (and Ctrl+H's /acp chat)
     host?: string; // Remote host URI for /ssh, /docker, /wsl
+    cwd?: string; // `--cwd <path>` for /claude and /acp, as typed (the host resolves it)
+    cwdError?: string; // Why a `--cwd` could not be read
   }
 
   /**
@@ -122,13 +126,16 @@ import type { Execution } from '$lib/types';
     // /claude command - Claude CLI interactive mode
     // Text after /claude becomes the initial prompt, not CLI args
     if (trimmed === '/claude' || trimmed.match(/^\/claude\s/)) {
-      const initialPrompt = trimmed.startsWith('/claude ') ? trimmed.slice(8).trim() : '';
+      // `/claude --cwd <path> [prompt]`: the agent starts there instead of the session's directory (§6.3).
+      const opt = takeCwdOption(trimmed.startsWith('/claude ') ? trimmed.slice(8) : '');
       return {
         type: 'claude',
         command: 'claude',
         args: [], // No extra CLI args - use standard JSON streaming mode
-        initialPrompt: initialPrompt || undefined,
-        label: 'Claude CLI'
+        initialPrompt: opt.rest || undefined,
+        label: 'Claude CLI',
+        ...(opt.cwd ? { cwd: opt.cwd } : {}),
+        ...(opt.error ? { cwdError: opt.error } : {})
       };
     }
 
@@ -138,13 +145,17 @@ import type { Execution } from '$lib/types';
     // (copilot -> `--acp --stdio`, agy -> `acp`, opencode -> `acp`, codex -> `codex-acp`, cursor -> `agent acp`) and honours any the user types
     // verbatim. Bare `/acp` falls back to BEAGLE_ACP_COMMAND, then the default agent (opencode).
     if (trimmed === '/acp' || trimmed.match(/^\/acp\s/)) {
-      const agentSpec = trimmed.startsWith('/acp ') ? trimmed.slice(5).trim() : '';
+      // `/acp --cwd <path> [agent]`: the agent starts there instead of the session's directory (§6.3).
+      const opt = takeCwdOption(trimmed.startsWith('/acp ') ? trimmed.slice(5) : '');
+      const agentSpec = opt.rest;
       const parts = agentSpec ? parseCommandLine(agentSpec) : [];
       return {
         type: 'acp',
         command: agentSpec || undefined,
         args: parts.slice(1),
-        label: parts[0] ? `ACP: ${parts[0]}` : 'ACP Agent'
+        label: parts[0] ? `ACP: ${parts[0]}` : 'ACP Agent',
+        ...(opt.cwd ? { cwd: opt.cwd } : {}),
+        ...(opt.error ? { cwdError: opt.error } : {})
       };
     }
 
@@ -604,6 +615,30 @@ import type { Execution } from '$lib/types';
   }
 
   /**
+   * {@link launchPty} for `--cwd <path>`: the host of the tab the command was typed in resolves the path (captured at
+   * the keypress — the tab may change during the await), and the agent is started there.
+   */
+  async function launchPtyAt(params: ParsedPtyCommand, typedCwd: string): Promise<void> {
+    const ctx = getContextFor(desktopStore.captureExecutionTarget());
+    const dir = await resolveAgentStartDir(ctx.sessionManagerId, typedCwd);
+    if (!dir.ok) {
+      alert(dir.error);
+      return;
+    }
+    dispatchPtyRequest({
+      type: params.type,
+      command: params.command,
+      args: params.args,
+      label: params.label,
+      initialPrompt: params.initialPrompt,
+      host: params.host ?? ctx.host,
+      psSessionId: ctx.process?.sessionId ?? undefined,
+      sessionManagerId: ctx.sessionManagerId,
+      cwd: dir.cwd
+    });
+  }
+
+  /**
    * Get the active foreground process and its remote host URI (if any).
    * Centralizes the host-resolution logic used by both launchPty and createInlinePtyExecution.
    */
@@ -781,6 +816,14 @@ import type { Execution } from '$lib/types';
 
     // Claude, ACP, and editor use the overlay PTY dispatch
     if (parsed.type === 'claude' || parsed.type === 'acp' || parsed.type === 'edit') {
+      if (parsed.cwdError) {
+        alert(`${parsed.cwdError}\nUsage: /${parsed.type} --cwd <directory> ${parsed.type === 'acp' ? '[agent]' : '[prompt]'}`);
+        return true;
+      }
+      if (parsed.cwd) {
+        void launchPtyAt(parsed, parsed.cwd);
+        return true;
+      }
       launchPty(parsed);
       return true;
     }
@@ -853,6 +896,8 @@ import type { Execution } from '$lib/types';
     host?: string;
     psSessionId?: string;
     sessionManagerId?: string;
+    /** A directory on the session's host the agent starts in (`--cwd`, resolved by the host). */
+    cwd?: string;
   }
 
   interface Props {

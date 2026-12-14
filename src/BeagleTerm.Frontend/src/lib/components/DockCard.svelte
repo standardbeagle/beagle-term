@@ -38,6 +38,8 @@
   import ContextMenu, { type ContextMenuItem } from './ContextMenu.svelte';
   import { previewScale } from '$lib/utils/dock-tile';
   import { recordLine, rootRecord, showsProgress, stateLabel, taskLines, type ProgramStatusState } from '$lib/terminal/program-status';
+  import ChatPlaceChip from './ChatPlaceChip.svelte';
+  import { chatPlaces } from '$lib/stores/chat-places.svelte';
 
   /** A task line's mark, by its record's state (read out as `stateLabel`). */
   const TASK_MARK: Record<ProgramStatusState, string> = { working: '●', blocked: '!', done: '✓', error: '✗', idle: '○' };
@@ -249,6 +251,7 @@
 
   // ── Who it is and what it is on: the one derivation the rail row also reads (process-identity.ts).
   const identity = $derived(processIdentity(process, chat));
+  const chatPlace = $derived(chat ? chatPlaces.get(chat.session.sessionId) : null);
 
   // ── The hover card (hover-card.svelte.ts, shared with the rail row) ──────────────────────────
   let cardEl = $state<HTMLElement | undefined>(undefined);
@@ -357,7 +360,13 @@
           <span class="dock-host" data-testid="dock-host" data-kind={sourceKind}>{sourceKind === 'workspace' ? 'ssh' : sourceKind}</span>
         {/if}
       </span>
-      {#if identity.branch || identity.task}
+      {#if chatPlace}
+        <!-- An agent chat's place, as its daemon reads it (§6.3): branch and git state in one line. -->
+        <span class="dock-sub" data-testid="dock-sub">
+          <ChatPlaceChip place={chatPlace} compact />
+          {#if identity.task}<span class="dock-task">{identity.task}</span>{/if}
+        </span>
+      {:else if identity.branch || identity.task}
         <span class="dock-sub" data-testid="dock-sub">
           {#if identity.branch}<span class="dock-branch" data-testid="dock-branch">{identity.branch}</span>{/if}
           {#if identity.task}<span class="dock-task">{identity.task}</span>{/if}

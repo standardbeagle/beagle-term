@@ -94,17 +94,8 @@ internal sealed class GitWorktreeOps
     {
         var st = await _git.RunGitAsync(["status", "--porcelain=v2", "--branch"], dir, ct).ConfigureAwait(false);
         if (st.ExitCode != 0) throw new InvalidOperationException(PublicGitError);
-        int dirty = 0, untracked = 0, ahead = 0, behind = 0;
-        foreach (var line in st.Stdout.Replace("\r", "").Split('\n'))
-        {
-            if (line.StartsWith("# branch.ab ", StringComparison.Ordinal))
-            {
-                var parts = line[12..].Split(' ');
-                if (parts.Length == 2) { int.TryParse(parts[0].TrimStart('+'), out ahead); int.TryParse(parts[1].TrimStart('-'), out behind); }
-            }
-            else if (line.StartsWith("? ", StringComparison.Ordinal)) untracked++;
-            else if (line.Length > 1 && line[0] is '1' or '2' or 'u' && line[1] == ' ') dirty++;
-        }
+        var counts = ParseStatusCounts(st.Stdout);
+        int dirty = counts.Dirty, untracked = counts.Untracked, ahead = counts.Ahead ?? 0, behind = counts.Behind ?? 0;
 
         var stash = await _git.RunGitAsync(["stash", "list"], dir, ct).ConfigureAwait(false);
         var stashed = stash.ExitCode == 0
@@ -115,6 +106,35 @@ internal sealed class GitWorktreeOps
         var unpushed = unpushedResult.ExitCode == 0 && int.TryParse(unpushedResult.Stdout.Trim(), out var n) ? n : 0;
 
         return new Inspection(dirty, untracked, stashed, await InProgressAsync(dir, ct).ConfigureAwait(false), unpushed, ahead, behind);
+    }
+
+    /// <summary>
+    /// What <c>git status --porcelain=v2 --branch</c> says about a working tree, counted: changed entries (tracked,
+    /// staged or not, and unmerged), untracked files, and the commits ahead of and behind the upstream. Ahead and
+    /// behind are null when the output has no <c>branch.ab</c> line — no upstream, or a detached HEAD — which is
+    /// "not known", never zero. The one parse of that output: the worktree status and a chat's place both read it.
+    /// </summary>
+    internal static (int Dirty, int Untracked, int? Ahead, int? Behind) ParseStatusCounts(string porcelainV2)
+    {
+        int dirty = 0, untracked = 0;
+        int? ahead = null, behind = null;
+        foreach (var line in porcelainV2.Replace("\r", "").Split('\n'))
+        {
+            if (line.StartsWith("# branch.ab ", StringComparison.Ordinal))
+            {
+                var parts = line[12..].Split(' ');
+                if (parts.Length == 2
+                    && int.TryParse(parts[0].TrimStart('+'), out var a)
+                    && int.TryParse(parts[1].TrimStart('-'), out var b))
+                {
+                    ahead = a;
+                    behind = b;
+                }
+            }
+            else if (line.StartsWith("? ", StringComparison.Ordinal)) untracked++;
+            else if (line.Length > 1 && line[0] is '1' or '2' or 'u' && line[1] == ' ') dirty++;
+        }
+        return (dirty, untracked, ahead, behind);
     }
 
     private async Task<string?> InProgressAsync(string dir, CancellationToken ct)

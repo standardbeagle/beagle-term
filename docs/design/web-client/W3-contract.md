@@ -447,14 +447,14 @@ it: an older one (a remote host not yet upgraded) would ignore the flag and appl
 allow plain shells and password prompts. Typing there is refused `{ code: "too-old" }`; watching still works.
 
 Every typing request goes to the session server with `device: true`, and the session server decides
-(`InputPolicy.RemoteUserKeys` / `RemoteFullTerminalKeys`, `DeviceMessageWhenReady`) — the web host only checks the
+(`InputPolicy.RemoteUserKeys` / `RemoteFullTerminalKeys`, `DeviceMessage`) — the web host only checks the
 type against the scope:
 
 | Request | Daemon call | Allowed into |
 | --- | --- | --- |
 | `screen:input { processId, data (base64), force? }` (respond) | `process.input { device: true }` | an agent's terminal (`DetectedAgent`) |
 | `screen:inputAny { … }` (terminal) | `process.input { device: true, fullTerminal: true }` | any terminal |
-| `msg:send { processId, text, force? }` (respond) | `msg.send { mode: "typed", whenReady: true, device: true }` | an agent's terminal; typed as the user's own words (no `[from …]` header), held until the agent is at its prompt, its Enter confirmed |
+| `msg:send { processId, text, force? }` (respond) | `msg.send { mode: "typed", interrupt: true, device: true }` | an agent's terminal; typed now as the user's own words (no `[from …]` header), whatever the agent is doing — a terminal is never queued by BeagleTerm, a busy TUI queues the line itself — its Enter confirmed; refused beside an unsent line at the computer |
 
 Refused, with `<type>:error { error, code, … }` (the session server's words; `code` is its reason):
 
