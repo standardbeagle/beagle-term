@@ -188,6 +188,13 @@ public interface IAcpChannel
     Task<System.Text.Json.JsonElement?> PlaceAsync(string sessionId, CancellationToken ct = default)
         => Task.FromResult<System.Text.Json.JsonElement?>(null);
 
+    /// <summary>
+    /// The user's Stop on one of the agent's terminals (ACP client terminals): the spec's
+    /// <c>terminal/kill</c>. The in-process fallback runs no terminals, so it has none to stop.
+    /// </summary>
+    Task KillTerminalAsync(string sessionId, string terminalId, CancellationToken ct = default)
+        => throw new AcpUserFacingException("This chat runs no terminals here.");
+
     /// <summary>Events from the agent, already shaped for the frontend.</summary>
     event Action<AcpChannelEvent>? Event;
 }

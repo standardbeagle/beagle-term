@@ -112,6 +112,62 @@ public class AcpServiceLifecycleTests
         Assert.False(svc.HasSession("acp-silent"));
     }
 
+    /// <summary>
+    /// A chat closed while its agent's terminal is still starting: the close released the chat's
+    /// terminals before this one existed, so the create itself must, or the command runs on unowned.
+    /// </summary>
+    [SkippableFact]
+    public async Task ATerminalThatFinishesStartingAfterItsChatClosed_IsReleased()
+    {
+        var command = ResolveMockCommand();
+        Skip.If(command is null, "Node or space-free mock-acp.js path unavailable");
+
+        var host = new SlowTerminalHost();
+        await using var svc = new AcpService { Terminals = host };
+        svc.PermissionRequested += (sid, json) =>
+            svc.RespondPermission(sid, System.Text.Json.JsonDocument.Parse(json).RootElement.GetProperty("requestId").GetString()!,
+                "allow-once", false);
+        await svc.CreateSessionAsync(null, Cwd, command, "acp-term-late", sendInitialPrompt: false).WaitAsync(Timeout);
+        var turn = svc.StartTurn("acp-term-late", """/term {"command":"anything"}""");
+        await host.Starting.Task.WaitAsync(Timeout);
+
+        await svc.CloseSessionAsync("acp-term-late").WaitAsync(Timeout);
+        await host.ReleasedBeforeStart.Task.WaitAsync(Timeout);
+        host.Start.TrySetResult();
+
+        await host.ReleasedAfterStart.Task.WaitAsync(Timeout);
+        try { await turn.WaitAsync(Timeout); } catch (Exception ex) when (ex is not TimeoutException) { /* the turn died with its agent */ }
+    }
+
+    /// <summary>A host whose terminal starts only when the test says so, and that reports its releases.</summary>
+    private sealed class SlowTerminalHost : IAcpTerminalHost
+    {
+        private static TaskCompletionSource New() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Starting { get; } = New();
+        public TaskCompletionSource Start { get; } = New();
+        public TaskCompletionSource ReleasedBeforeStart { get; } = New();
+        public TaskCompletionSource ReleasedAfterStart { get; } = New();
+
+        public async Task<string> CreateAsync(string chatId, AcpTerminalSpec spec, CancellationToken ct)
+        {
+            Starting.TrySetResult();
+            await Start.Task.WaitAsync(Timeout, ct);
+            return "late";
+        }
+
+        public Task ReleaseAllAsync(string chatId)
+        {
+            (Start.Task.IsCompleted ? ReleasedAfterStart : ReleasedBeforeStart).TrySetResult();
+            return Task.CompletedTask;
+        }
+
+        public AcpTerminalOutput Output(string chatId, string terminalId) => new("", false, null);
+        public Task<AcpTerminalExit> WaitForExitAsync(string chatId, string terminalId, CancellationToken ct) => Task.FromResult(new AcpTerminalExit(0, null));
+        public Task KillAsync(string chatId, string terminalId, CancellationToken ct) => Task.CompletedTask;
+        public Task ReleaseAsync(string chatId, string terminalId, CancellationToken ct) => Task.CompletedTask;
+        public bool HasRunning(string chatId) => false;
+    }
+
     [SkippableFact]
     public async Task SendMessage_StreamsDelta_AndFiresIdle()
     {
