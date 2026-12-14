@@ -175,6 +175,7 @@ const NOTE_VERB: Record<HostActName, string> = {
   cancel: 'cancel',
   diagnose: 'diagnose',
   'copy-command': 'copy the command',
+  install: 'install what is missing',
   'new-desktop': 'open a new desktop there',
   disconnect: 'disconnect'
 };

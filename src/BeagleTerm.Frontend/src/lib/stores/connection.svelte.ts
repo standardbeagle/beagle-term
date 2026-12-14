@@ -71,6 +71,8 @@ export interface HostSetup {
   /** The exact command for that distribution, when a package fixes it. */
   command?: string | null;
   advice?: string | null;
+  /** The argv of a terminal on this computer that runs `command` on the host (`ssh -t …`, `wsl.exe …`). */
+  terminal?: string[] | null;
 }
 
 export interface ConnectionState {

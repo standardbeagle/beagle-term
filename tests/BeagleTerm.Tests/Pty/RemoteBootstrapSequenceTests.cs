@@ -29,6 +29,9 @@ public sealed class RemoteBootstrapSequenceTests
         public readonly Queue<string> LockAnswers = new();
         public readonly List<string> LockScripts = new();
         public readonly List<string> Cleanups = new();
+        /// <summary>What the host says it has (<see cref="HostPreflight"/>); empty is "could not be asked".</summary>
+        public string HostReport = "";
+        public readonly List<string> Preflights = new();
         public readonly List<DeployStep> Deploys = new();
         public bool? Flavor;
         public string? EmbeddedDir = "/embedded";
@@ -60,8 +63,13 @@ public sealed class RemoteBootstrapSequenceTests
 
         private protected override Exception ServerNotFound(string rid) => new FileNotFoundException("no server for " + rid);
 
-        private protected override Task<string?> RunDeployLockScriptAsync(string script, CancellationToken ct)
+        private protected override Task<string?> RunHostScriptAsync(string script, CancellationToken ct)
         {
+            if (script.Contains(HostPreflight.DoneLine, StringComparison.Ordinal))
+            {
+                Preflights.Add(script);
+                return Task.FromResult<string?>(HostReport);
+            }
             LockScripts.Add(script);
             return Task.FromResult<string?>(LockAnswers.Count > 0 ? LockAnswers.Dequeue() : DeployLockHeldMarker);
         }
@@ -122,6 +130,60 @@ public sealed class RemoteBootstrapSequenceTests
         Assert.True(step.Decision.NeedsDaemonStart);
         Assert.Equal(Local, step.Server.LocalHash);
         Assert.True(host.Released(step.Lock), "the lock taken for the deploy was not released");
+    }
+
+    /// <summary>Asked before anything is sent: a host that cannot run the server gets no payload, and a typed answer.</summary>
+    [Fact]
+    public async Task AHostThatCannotRunTheServer_IsToldWhatItNeeds_BeforeAnythingIsSent()
+    {
+        var host = new ScriptedHost { HostReport = HostPreflightTests.Report(noLibs: "libssl") };
+        host.Probes.Enqueue(Probe(remoteHash: null, socket: false, binary: false));
+
+        var ex = await Assert.ThrowsAsync<ConnectionFailedException>(() => host.RunAsync().WaitAsync(Bound));
+
+        Assert.Equal(ConnectionFailureReason.HostSetupNeeded, ex.Reason);
+        Assert.Contains("sudo apt-get install -y openssl", ex.Message);
+        Assert.Empty(host.Deploys);
+        Assert.Contains(host.Cleanups, s => s.Contains("rm -rf \"$_LOCK\"", StringComparison.Ordinal));
+    }
+
+    /// <summary>An install from before a library was removed: the start fails, and the host is asked why.</summary>
+    [Fact]
+    public async Task AStartThatFails_OnAHostThatLostSomething_SaysWhat()
+    {
+        var host = new ScriptedHost
+        {
+            DeployFailure = new InvalidOperationException("Session daemon failed to start"),
+            HostReport = HostPreflightTests.Report(noLibs: "libssl"),
+        };
+        host.Probes.Enqueue(Probe(socket: false)); // this build is installed: nothing to deploy, only to start
+
+        var ex = await Assert.ThrowsAsync<ConnectionFailedException>(() => host.RunAsync().WaitAsync(Bound));
+
+        Assert.Equal("libssl is not installed", ex.Setup!.Reason);
+        Assert.Contains("failed to start", ex.Detail);
+    }
+
+    /// <summary>The phone's watch asks with a script that writes nothing, and gets the same typed answer.</summary>
+    [Fact]
+    public async Task AnAttachOnlyConnect_TellsSetupNeededFromNotRunning_WithoutWritingOnTheHost()
+    {
+        foreach (var (report, reason) in new[]
+        {
+            (HostPreflightTests.Report(noTools: "tar"), ConnectionFailureReason.HostSetupNeeded),
+            (HostPreflightTests.Report(), ConnectionFailureReason.DaemonNotRunning),
+        })
+        {
+            var host = new ScriptedHost { HostReport = report, ConnectPolicy = RemoteConnectPolicy.AttachOnly };
+            host.Probes.Enqueue(Probe(remoteHash: null, socket: false, binary: false));
+
+            var ex = await Assert.ThrowsAsync<ConnectionFailedException>(() => host.RunAsync().WaitAsync(Bound));
+
+            Assert.Equal(reason, ex.Reason);
+            Assert.Equal(RemoteConnectionBase.AttachProbeStage, ex.Stage);
+            Assert.DoesNotContain("chmod +x", Assert.Single(host.Preflights));
+            Assert.Empty(host.LockScripts);
+        }
     }
 
     [Fact]

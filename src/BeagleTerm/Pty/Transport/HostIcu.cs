@@ -25,13 +25,16 @@ internal static class HostIcu
     /// (Arch, Alpine): on Fedora and SUSE it holds the 32-bit libraries.
     /// </summary>
     internal const string DefineProbe =
+        // _ldc <name pattern>: the loader's cache names a 64-bit one that is still there (the cache outlives a removed file).
+        "_ldc() { _l=$({ ldconfig -p 2>/dev/null || /sbin/ldconfig -p 2>/dev/null; } | grep \"$1 ([^)]*64\" | head -n 1 | sed 's/.*=> //'); " +
+        "[ -n \"$_l\" ] && [ -e \"$_l\" ]; }; " +
         "_icuf() { for _l in \"$@\"; do [ -e \"$_l\" ] && return 0; done; return 1; }; " +
         "_icu() { " +
         "_icuf /usr/lib64/libicuuc.so.[0-9]* /lib64/libicuuc.so.[0-9]* /usr/lib/\"$(uname -m)\"-linux-gnu/libicuuc.so.[0-9]* && return 0; " +
         "if [ ! -d /usr/lib64 ] || [ -L /usr/lib64 ]; then _icuf /usr/lib/libicuuc.so.[0-9]* && return 0; fi; " +
         "if [ -n \"${LD_LIBRARY_PATH:-}\" ]; then for _l in $(printf '%s' \"$LD_LIBRARY_PATH\" | tr ':' ' '); do " +
         "_icuf \"$_l\"/libicuuc.so.[0-9]* && return 0; done; fi; " +
-        "{ ldconfig -p 2>/dev/null || /sbin/ldconfig -p 2>/dev/null; } | grep -q 'libicuuc[.]so[.][0-9]* ([^)]*64'; }; ";
+        "_ldc 'libicuuc[.]so[.][0-9]*'; }; ";
 
     /// <summary>
     /// Sets <c>$_GENV</c> to the <c>env</c> words a daemon start needs on this host: none with a usable
