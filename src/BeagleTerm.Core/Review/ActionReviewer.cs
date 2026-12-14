@@ -8,7 +8,7 @@ namespace BeagleTerm.Review;
 ///
 /// <para>
 /// <b>It is a filter on requests, not a sandbox.</b> It sees what an agent asks permission for and nothing else; an
-/// agent reads, and often edits, without asking. And an allowed command runs with all of the user's rights.
+/// agent does some things without asking (docs/features/acp-review.md). And an allowed command runs with all of the user's rights.
 /// </para>
 /// <para>
 /// <b>Only the action itself is evidence.</b> Titles, descriptions, reasons and an agent's own review marks are text an
