@@ -244,6 +244,13 @@ public sealed class AcpService : IAsyncDisposable
     public bool? ContextRestoredOf(string sessionId)
         => _sessions.TryGetValue(sessionId, out var s) ? s.ContextRestored : null;
 
+    /// <summary>
+    /// The MCP servers a session's agent was given (names) and those withheld from it (name and reason), or null
+    /// for an unknown session. Never a value: what the agent was handed stays on its stdin.
+    /// </summary>
+    public (IReadOnlyList<string> Offered, IReadOnlyList<AcpMcpWithheld> Withheld)? McpServersOf(string sessionId)
+        => _sessions.TryGetValue(sessionId, out var s) ? (s.McpOffered, s.McpWithheld) : null;
+
     /// <param name="resumeAgentSessionId">
     /// An agent session id to resume via <c>session/load</c> instead of starting a new one. Used
     /// only when the agent advertises <c>loadSession</c> at initialize; otherwise a new session is
@@ -252,7 +259,8 @@ public sealed class AcpService : IAsyncDisposable
     public async Task<string> CreateSessionAsync(
         string? initialPrompt, string? cwd, string? command, string sessionId,
         bool sendInitialPrompt = true, CancellationToken ct = default,
-        string? resumeAgentSessionId = null)
+        string? resumeAgentSessionId = null,
+        IReadOnlyList<AcpMcpServer>? mcpServers = null)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) == 1, this);
 
@@ -355,6 +363,17 @@ public sealed class AcpService : IAsyncDisposable
                 && loadEl.ValueKind == JsonValueKind.True;
             var resuming = canLoad && !string.IsNullOrEmpty(resumeAgentSessionId);
 
+            // The MCP servers this agent is given, filtered by what it said it can reach: stdio always (the
+            // spec makes it mandatory), http/sse only after mcpCapabilities said so. Values (a process token,
+            // a secret) go onto the agent's stdin and nowhere else — the log names servers only.
+            var (offered, withheld) = AcpMcpServers.ForAgent(mcpServers, AcpMcpCapabilities.From(initRes));
+            session.McpOffered = offered.Select(s => s.Name).ToArray();
+            session.McpWithheld = withheld;
+            var mcpWire = AcpMcpServers.Wire(offered);
+            if (mcpServers is { Count: > 0 })
+                _logger?.Invoke($"[ACP] MCP servers for {sessionId}: {AcpMcpServers.Describe(offered)}"
+                    + (withheld.Count > 0 ? $"; withheld {string.Join(", ", withheld.Select(w => $"{w.Name} ({w.Reason})"))}" : ""));
+
             JsonElement newRes;
             try
             {
@@ -363,12 +382,12 @@ public sealed class AcpService : IAsyncDisposable
                     {
                         sessionId = resumeAgentSessionId,
                         cwd = workdir,
-                        mcpServers = Array.Empty<object>()
+                        mcpServers = mcpWire
                     }, handshake.Token).ConfigureAwait(false)
                     : await conn.RequestAsync("session/new", new
                     {
                         cwd = workdir,
-                        mcpServers = Array.Empty<object>()
+                        mcpServers = mcpWire
                     }, handshake.Token).ConfigureAwait(false);
             }
             catch (Exception ex) when (resuming && ex is not OperationCanceledException)
@@ -380,7 +399,7 @@ public sealed class AcpService : IAsyncDisposable
                 newRes = await conn.RequestAsync("session/new", new
                 {
                     cwd = workdir,
-                    mcpServers = Array.Empty<object>()
+                    mcpServers = mcpWire
                 }, handshake.Token).ConfigureAwait(false);
             }
             catch (Exception ex) when (session.AuthMethods.Count > 0 && ex is not OperationCanceledException)
@@ -1036,6 +1055,8 @@ public sealed class AcpService : IAsyncDisposable
         public IReadOnlyList<AcpConfigOption> ConfigOptions { get; set; } = [];
         /// <summary>What the agent said at initialize about how to authenticate.</summary>
         public IReadOnlyList<AcpAuthMethod> AuthMethods { get; set; } = [];
+        public IReadOnlyList<string> McpOffered { get; set; } = [];
+        public IReadOnlyList<AcpMcpWithheld> McpWithheld { get; set; } = [];
         public ConcurrentDictionary<string, TaskCompletionSource<object?>> PendingPermissions { get; } = new();
         /// <summary>Which of <see cref="PendingPermissions"/> are questions (elicitation/create), not permission prompts.</summary>
         public ConcurrentDictionary<string, byte> Questions { get; } = new();
