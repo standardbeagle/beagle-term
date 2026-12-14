@@ -601,6 +601,18 @@ is taken off the launch line and becomes the level. Only a window sets Allow all
 without the user's Allow says `openedByCaller` and never starts there, whether the level was asked for, typed in
 `agent`, remembered or the default. A resume continues at the conversation's own recorded level and never raises it.
 
+**"BeagleTerm reviews" is a filter on requests, never a sandbox, and it only ever says allow or ask.**
+`BeagleTerm.Core/Review/ActionReviewer` is free of ACP types (`AcpReviewAdapter` is the one place that knows them), so
+`/claude` and the phone can use it. Its rules, and the reasons they must hold: an allow list everywhere — a program,
+option, variable or request field it does not know is a question; the COMMAND is the only evidence — a title, a
+description or an agent's own review mark (agy's `autoReview`) is never read, so nothing an agent or a web page writes
+can move a verdict towards allow; a POSIX line is read by the bash parser AND a strict scanner, and a disagreement is a
+question; paths are walked through links the way the kernel does. A project command (`npm test`) is allowed only while
+the files that DEFINE what it runs match the last commit. `fs/*` calls BeagleTerm itself serves are reviewed too,
+because no request announces them. A standing answer is made from the request the daemon holds, covers exactly it, and
+only the desktop window may add or remove one. Every way round a rule gets a row in `ActionReviewerTests` and the list
+in `docs/features/acp-review.md` is checked against the code.
+
 **`ai.*` has no production caller.** `AiSessionManager` / `AiRpcHandler` drive an agent over
 plain stdio pipes, and nothing in the app uses them: `/acp` goes through `AcpRpcHandler`, and
 `/claude` needs a terminal so it goes through `process.spawn` (`ClaudeChat.svelte` speaks

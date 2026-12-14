@@ -7,7 +7,7 @@ namespace BeagleTerm.SessionServer;
 /// (<see cref="AcpPermissionLevel"/>). Pure: <see cref="AcpRpcHandler"/> gathers the facts and asks here.
 ///
 /// <para>
-/// <b>Allow all is the user's to set, and only the user's.</b> A window (the desktop window, or the web host relaying a
+/// <b>Allow all and Review are the user's to set, and only the user's</b> (<see cref="AcpPermissionPolicy.UserOnly"/>): at either, commands run with nobody looking. A window (the desktop window, or the web host relaying a
 /// paired phone, whose device scopes it has already checked) is the user. Any other client — <c>beaglectl</c>, an MCP
 /// server, an agent — is refused Allow all here, whatever it names: the one road for a non-window caller is
 /// <c>chat open --permission allow-all</c>, where the daemon puts the question to the user in the window
@@ -31,7 +31,7 @@ internal static class AcpPermissionAuthority
 {
     /// <summary>Fixed public text for a non-window caller asking for Allow all.</summary>
     public const string UserOnlyMessage =
-        "Allow all is set only by the user, in the BeagleTerm window or on a paired phone";
+        "Allow all and BeagleTerm reviews are set only by the user, in the BeagleTerm window or on a paired phone";
 
     /// <summary>Where a create's level came from, as <c>acp.created</c> reports it.</summary>
     public static class Sources
@@ -53,13 +53,13 @@ internal static class AcpPermissionAuthority
         AcpPermissionLevel? remembered, AcpPermissionLevel? userDefault, bool resuming = false, AcpPermissionLevel? resumed = null)
     {
         if (resuming && resumed is { } own)
-            return new Decision(own == AcpPermissionLevel.AllowAll && !callerIsUser ? AcpPermissionLevel.Ask : own, Sources.Resumed, null);
+            return new Decision(AcpPermissionPolicy.UserOnly(own) && !callerIsUser ? AcpPermissionLevel.Ask : own, Sources.Resumed, null);
         var (level, source) = requested is { } r ? (r, Sources.Requested)
             : typedAllowAll ? (AcpPermissionLevel.AllowAll, Sources.Typed)
             : remembered is { } m ? (m, Sources.Remembered)
             : userDefault is { } d ? (d, Sources.Default)
             : (AcpPermissionLevel.Ask, Sources.None);
-        if (level != AcpPermissionLevel.AllowAll) return new Decision(level, source, null);
+        if (!AcpPermissionPolicy.UserOnly(level)) return new Decision(level, source, null);
         if (resuming) return new Decision(AcpPermissionLevel.Ask, Sources.None, null);
         if (callerIsUser) return new Decision(level, source, null);
         var asked = source is Sources.Requested or Sources.Typed;
@@ -68,7 +68,7 @@ internal static class AcpPermissionAuthority
 
     /// <summary>Why <paramref name="level"/> may not be set by this caller, or null when it may.</summary>
     public static string? RefuseSet(bool callerIsWindow, AcpPermissionLevel level) =>
-        level == AcpPermissionLevel.AllowAll && !callerIsWindow ? UserOnlyMessage : null;
+        AcpPermissionPolicy.UserOnly(level) && !callerIsWindow ? UserOnlyMessage : null;
 
     /// <summary>Whether a change by this caller is remembered for the next chat: the user's own choice only.</summary>
     public static bool Remembers(bool callerIsWindow) => callerIsWindow;

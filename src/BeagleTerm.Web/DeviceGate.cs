@@ -205,7 +205,7 @@ internal static partial class DeviceGate
             if (id is null || id.StartsWith(DaemonQuestionNamespace, StringComparison.Ordinal)) return "approve";
         }
         if (type == "backlog:add") return RefuseAgentStart(payload);
-        if (type == "acp:setPermission" && IsAllowAll(payload) && !scopes.Contains(Terminal)) return "scope";
+        if (type == "acp:setPermission" && IsUserOnly(payload) && !scopes.Contains(Terminal)) return "scope";
         return null;
     }
 
@@ -214,11 +214,11 @@ internal static partial class DeviceGate
     /// <c>repo:…</c>, <c>folder:…</c>) — never a path, which the session server would record as a new project, nor a
     /// name another project could share — and carries no folder, desktop, estimate or source of its own.
     /// </summary>
-    /// <summary>Whether an <c>acp:setPermission</c> asks for Allow all (the spelling the host reads, case aside).</summary>
-    private static bool IsAllowAll(JsonElement payload) =>
+    /// <summary>Whether an <c>acp:setPermission</c> asks for Allow all or reviews: levels at which commands run with nobody looking.</summary>
+    private static bool IsUserOnly(JsonElement payload) =>
         payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("level", out var l)
         && l.ValueKind == JsonValueKind.String
-        && BeagleTerm.Acp.AcpPermissionPolicy.Parse(l.GetString()) == BeagleTerm.Acp.AcpPermissionLevel.AllowAll;
+        && BeagleTerm.Acp.AcpPermissionPolicy.Parse(l.GetString()) is { } level && BeagleTerm.Acp.AcpPermissionPolicy.UserOnly(level);
 
     private static string? RefuseAgentStart(JsonElement payload)
     {

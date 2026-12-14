@@ -4,7 +4,7 @@ namespace BeagleTerm.Acp;
 
 /// <summary>
 /// How much an <c>/acp</c> chat lets its agent do without asking: the chat header's one permission control, the
-/// phone's, and Settings' default. Three levels, ordered by how much they allow.
+/// phone's, and Settings' default. Four levels, ordered by how much they allow.
 /// </summary>
 public enum AcpPermissionLevel
 {
@@ -15,8 +15,14 @@ public enum AcpPermissionLevel
     /// an edit's permission request with the agent's allow option either way. Commands still ask.
     /// </summary>
     AcceptEdits = 1,
+    /// <summary>
+    /// BeagleTerm reviews each request (<see cref="BeagleTerm.Review.ActionReviewer"/>): what is clearly safe is
+    /// allowed and recorded with its reason, the rest is put to the user with its reason. The agent runs in its own
+    /// default mode, so that it asks as much as it ever does.
+    /// </summary>
+    Review = 2,
     /// <summary>BeagleTerm answers every permission request with the agent's allow option, and records each answer.</summary>
-    AllowAll = 2,
+    AllowAll = 3,
 }
 
 /// <summary>
@@ -42,21 +48,27 @@ public static class AcpPermissionPolicy
 {
     public const string AskWire = "ask";
     public const string AcceptEditsWire = "accept-edits";
+    public const string ReviewWire = "review";
     public const string AllowAllWire = "allow-all";
 
     /// <summary>The level as the wire, Settings and the CLI spell it.</summary>
     public static string Wire(AcpPermissionLevel level) => level switch
     {
         AcpPermissionLevel.AcceptEdits => AcceptEditsWire,
+        AcpPermissionLevel.Review => ReviewWire,
         AcpPermissionLevel.AllowAll => AllowAllWire,
         _ => AskWire,
     };
+
+    /// <summary>Levels at which commands can run with nobody looking: the user's to choose, never an agent's.</summary>
+    public static bool UserOnly(AcpPermissionLevel level) => level is AcpPermissionLevel.Review or AcpPermissionLevel.AllowAll;
 
     /// <summary>A level from its wire spelling; null for anything else (never a guess).</summary>
     public static AcpPermissionLevel? Parse(string? value) => value?.Trim().ToLowerInvariant() switch
     {
         AskWire => AcpPermissionLevel.Ask,
         AcceptEditsWire => AcpPermissionLevel.AcceptEdits,
+        ReviewWire => AcpPermissionLevel.Review,
         AllowAllWire => AcpPermissionLevel.AllowAll,
         _ => null,
     };
@@ -104,7 +116,8 @@ public static class AcpPermissionPolicy
     /// </summary>
     public static AcpPermissionOptionChoice? AutoAnswer(AcpPermissionLevel level, JsonElement? request)
     {
-        if (level == AcpPermissionLevel.Ask || request is not { ValueKind: JsonValueKind.Object } r) return null;
+        // Review is decided by the reviewer (AcpService), which needs the project and not only the request.
+        if (level is AcpPermissionLevel.Ask or AcpPermissionLevel.Review || request is not { ValueKind: JsonValueKind.Object } r) return null;
         if (level == AcpPermissionLevel.AcceptEdits && !IsEditKind(ToolKindOf(r))) return null;
         return AllowOnceOption(r);
     }
@@ -184,6 +197,10 @@ public sealed record AcpAutoApproval(
     string RequestId, string? ToolCallId, string? Title, string? ToolKind, string OptionId, string? OptionName,
     AcpPermissionLevel Level)
 {
+    /// <summary>At Review: why the reviewer allowed it ("runs the project's tests").</summary>
+    public string? Reason { get; init; }
+    /// <summary>At Review: exactly what was allowed, from the request itself rather than the agent's title.</summary>
+    public string? Subject { get; init; }
     /// <summary>Titles are an agent's text: bounded so one approval cannot carry a page into the journal.</summary>
     internal const int MaxTitleChars = 300;
 
@@ -211,5 +228,7 @@ public sealed record AcpAutoApproval(
         optionId = OptionId,
         optionName = OptionName,
         level = AcpPermissionPolicy.Wire(Level),
+        reason = Reason,
+        subject = Subject is { Length: > MaxTitleChars } s ? s[..MaxTitleChars] + "…" : Subject,
     };
 }

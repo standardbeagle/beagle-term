@@ -1,13 +1,13 @@
 <script lang="ts">
   /**
-   * One `/acp` chat's permission level on a phone: a three-way control the thumb can hit (Ask, Accept edits, Allow
-   * all), an Allow all badge, and one more question before Allow all is sent. Without Full terminal the phone may not
-   * choose Allow all; the choice stays visible, disabled, and says why (`levelChoices`). Shows the level it is given —
+   * One `/acp` chat's permission level on a phone: a control the thumb can hit (Ask, Accept edits, BeagleTerm
+   * reviews, Allow all), an Allow all badge, and one more question before either of the last two is sent. Without Full
+   * terminal the phone may not choose those; the choice stays visible, disabled, and says why (`levelChoices`). Shows the level it is given —
    * the host's answer — never the one it asked for; the caller sends the change (`setChatLevel` / `AgentChats.setLevel`).
    *
    * Used by the phone's Agent chats list, and meant for a chat view's header.
    */
-  import { ACP_PERMISSION_WORDS, type AcpPermissionLevel } from '$lib/stores/acp-permission.svelte';
+  import { ACP_PERMISSION_WORDS, confirmsLevel, confirmText, type AcpPermissionLevel } from '$lib/stores/acp-permission.svelte';
   import { levelChoices } from '../agent-chats.svelte';
 
   interface Props {
@@ -23,22 +23,23 @@
   }
 
   let { level, canAllowAll, busy = false, agent = 'The agent', onchange }: Props = $props();
-  let confirming = $state(false);
+  let confirming = $state<'review' | 'allow-all' | null>(null);
   const choices = $derived(levelChoices(canAllowAll));
 
   function pick(next: AcpPermissionLevel, allowed: boolean): void {
     if (next === level || busy || !allowed) return;
-    if (next === 'allow-all') {
-      confirming = true;
+    if (confirmsLevel(next) && level !== 'allow-all') {
+      confirming = next;
       return;
     }
-    confirming = false;
+    confirming = null;
     void onchange(next);
   }
 
   function confirm(): void {
-    confirming = false;
-    void onchange('allow-all');
+    const chosen = confirming;
+    confirming = null;
+    if (chosen) void onchange(chosen);
   }
 </script>
 
@@ -60,11 +61,11 @@
     {/if}
   </div>
   {#if confirming}
-    <div class="confirm" role="alertdialog" aria-label="Allow all?" data-testid="mobile-permission-confirm">
-      <p>{agent} will run commands and change files without asking. Each one is recorded in the chat.</p>
+    <div class="confirm" role="alertdialog" aria-label="{ACP_PERMISSION_WORDS[confirming].label}?" data-testid="mobile-permission-confirm">
+      <p>{confirming === 'review' ? confirmText('review', agent) : `${agent} will run commands and change files without asking. Each one is recorded in the chat.`}</p>
       <div class="confirm-actions">
-        <button type="button" class="yes" data-testid="mobile-permission-confirm-yes" onclick={confirm}>Allow all</button>
-        <button type="button" data-testid="mobile-permission-confirm-no" onclick={() => (confirming = false)}>Cancel</button>
+        <button type="button" class="yes" data-testid="mobile-permission-confirm-yes" onclick={confirm}>{confirming === 'review' ? 'Turn on reviews' : 'Allow all'}</button>
+        <button type="button" data-testid="mobile-permission-confirm-no" onclick={() => (confirming = null)}>Cancel</button>
       </div>
     </div>
   {/if}
@@ -86,7 +87,7 @@
   .levels {
     flex: 1;
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(2, 1fr);
     gap: 4px;
     padding: 3px;
     border-radius: 12px;

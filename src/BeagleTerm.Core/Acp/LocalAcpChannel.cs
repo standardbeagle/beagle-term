@@ -140,7 +140,7 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
                 ?? (AcpService.ResolveAgent(request.Command).AllowAll ? AcpPermissionLevel.AllowAll : (AcpPermissionLevel?)null)
                 ?? AcpPermissionPolicy.Parse(request.DefaultPermission) ?? AcpPermissionLevel.Ask;
             // No host keeps a record here, so neither a resume nor a chat a caller opened is taken as the user's Allow all.
-            if (permission == AcpPermissionLevel.AllowAll && (request.OpenedByCaller || !string.IsNullOrEmpty(request.ResumeAgentSessionId)))
+            if (AcpPermissionPolicy.UserOnly(permission) && (request.OpenedByCaller || !string.IsNullOrEmpty(request.ResumeAgentSessionId)))
                 permission = AcpPermissionLevel.Ask;
             await _service.CreateSessionAsync(
                 request.InitialPrompt, cwd, request.Command, request.SessionId, ct: ct,

@@ -160,6 +160,9 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
         Register("acp.setConfigOption", RpcWork.Plumbing, HandleSetConfigOption);
         Register("acp.setPermission", RpcWork.Plumbing, HandleSetPermission);
         Register("acp.permissions", RpcWork.Plumbing, HandlePermissions);
+        Register("acp.reviewRule", RpcWork.Plumbing, HandleReviewRule);
+        Register("acp.reviewRules", RpcWork.Plumbing, HandleReviewRules);
+        Register("acp.removeReviewRule", RpcWork.Plumbing, HandleRemoveReviewRule);
         Register("acp.list", RpcWork.Plumbing, HandleList);
         Register("acp.attach", RpcWork.Plumbing, HandleAttach);
         Register("acp.detach", RpcWork.Plumbing, (c, r, ct) => AgentSessionAttach.DetachAsync(_journal, c, r, ct));
@@ -241,6 +244,69 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
     /// <summary>Each conversation's own level, by the agent's session id: what a resume continues at, so a restart never
     /// raises a chat back to the flag it was typed with.</summary>
     internal AcpPermissionMemory? ChatLevels { get; set; }
+
+    /// <summary>The user's standing review answers; null in a test handler.</summary>
+    internal ReviewRuleStore? ReviewRules
+    {
+        get => _reviewRules;
+        set { _reviewRules = value; _acp.ReviewRuleFor = value is null ? null : value.For; }
+    }
+    private ReviewRuleStore? _reviewRules;
+
+    /// <summary>
+    /// <c>acp.reviewRule {sessionId, permissionId, answer: "allow" | "ask"}</c>: the user's standing answer for one request
+    /// the reviewer saw in this chat, for this project. The rule is made from the request the daemon holds.
+    /// </summary>
+    private async Task HandleReviewRule(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (await RefuseUnlessUserAsync(client, request, ct)) return;
+        var sessionId = request.GetStringParam("sessionId");
+        var requestId = request.GetStringParam("permissionId");
+        BeagleTerm.Review.ReviewRuleAnswer? answer = request.GetStringParam("answer") switch
+        {
+            "allow" => BeagleTerm.Review.ReviewRuleAnswer.Allow, "ask" => BeagleTerm.Review.ReviewRuleAnswer.Ask, _ => null,
+        };
+        if (string.IsNullOrEmpty(sessionId) || string.IsNullOrEmpty(requestId) || answer is null || ReviewRules is not { } rules)
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "acp.reviewRule needs a 'sessionId', a 'permissionId' and an 'answer' of allow or ask", ct);
+            return;
+        }
+        if (_acp.ReviewOf(sessionId, requestId) is not { } verdict || _acp.CwdOf(sessionId) is not { } cwd)
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "BeagleTerm no longer holds that request, so it can't be remembered", ct);
+            return;
+        }
+        var (kept, problem) = rules.Add(cwd, verdict, answer.Value);
+        if (kept is null) { await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, problem!, ct); return; }
+        ServerLog.Log($"review rule: {kept.Answer} {kept.Key.Split('|')[0]} in {kept.Project}");
+        await client.ReplyAsync(request, new { id = kept.Id, answer = kept.Answer, subject = kept.Subject }, ct);
+    }
+
+    private async Task HandleReviewRules(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (await RefuseUnlessUserAsync(client, request, ct)) return;
+        await client.ReplyAsync(request, new
+        {
+            rules = (ReviewRules?.All ?? []).Select(r => new { id = r.Id, project = r.Project, subject = r.Subject, answer = r.Answer, at = r.At }).ToArray(),
+        }, ct);
+    }
+
+    private async Task HandleRemoveReviewRule(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (await RefuseUnlessUserAsync(client, request, ct)) return;
+        var removed = request.GetStringParam("id") is { Length: > 0 } id && ReviewRules?.Remove(id) == true;
+        if (removed) await client.ReplyAsync(request, new { removed }, ct);
+        else await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "That answer could not be removed", ct);
+    }
+
+    /// <summary>The review rules are the user's: only a window reads or changes them.</summary>
+    private static async Task<bool> RefuseUnlessUserAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        client.TryDeclareWindow(request);
+        if (client.IsLocalWindow) return false;
+        await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "Review answers are the user's, in the BeagleTerm window", new { reason = "user-only" }, ct);
+        return true;
+    }
 
     /// <summary>The memory key for an agent in a directory: the directory's project where the daemon knows it.</summary>
     private string? PermissionKeyOf(string? command, string? cwd)

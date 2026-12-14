@@ -292,6 +292,42 @@
     respondPermission(null, { action, ...(content ? { content } : {}) });
   }
 
+  /** The standing answer being saved, so its button cannot be pressed twice. */
+  let remembering = $state(false);
+
+  /**
+   * "Always allow this in this project" / "Always ask": the host makes the rule from the request it holds. Always allow
+   * also answers the question, and only once the rule is saved — an answer that says "always" and was not kept would ask
+   * again next time with no word about why.
+   */
+  async function remember(requestId: string, answer: 'allow' | 'ask') {
+    if (!session.sessionId || remembering) return;
+    remembering = true;
+    const outcome = await tryRequest('acp:reviewRule', {
+      // Not `requestId`: the request layer writes its own id under that name.
+      sessionId: session.sessionId, permissionId: requestId, answer, sessionManagerId
+    });
+    flushSync(() => {
+      remembering = false;
+      if (!outcome.ok) {
+        session.messages = [...session.messages, {
+          id: crypto.randomUUID(), role: 'system', timestamp: new Date(), content: `Not remembered: ${outcome.error.message}`
+        }];
+        return;
+      }
+      if (answer === 'ask') {
+        if (kept.lastAllowed?.requestId === requestId) kept.lastAllowed = null;
+        session.messages = [...session.messages, {
+          id: crypto.randomUUID(), role: 'system', timestamp: new Date(),
+          content: 'BeagleTerm will always ask about this in this project. Change it in Settings › Shell.'
+        }];
+      }
+    });
+    if (!outcome.ok || answer !== 'allow' || kept.pendingPermission?.requestId !== requestId) return;
+    const allow = kept.pendingPermission.options.find((o) => o.kind === 'allow_once') ?? kept.pendingPermission.options.find((o) => /^allow/.test(o.optionId));
+    if (allow) respondPermission(allow.optionId);
+  }
+
   function respondPermission(optionId: string | null, answer?: { action: string; content?: Record<string, unknown> }) {
     if (!kept.pendingPermission) return;
     if (!session.sessionId) {
@@ -715,6 +751,7 @@
     // was raised while it waited), the prompt is answered: take it down.
     const unsubAutoApproved = lifecycle.on<{
       sessionId: string; requestId?: string; title?: string | null; optionName?: string | null; optionId?: string; level?: string;
+      reason?: string | null; subject?: string | null;
     }>('acp:permissionAutoApproved', (payload) => {
       if (payload.sessionId !== sess.sessionId) return;
       const level = parseAcpPermission(payload.level);
@@ -722,9 +759,13 @@
       flushSync(() => {
         sess.messages = [...sess.messages, {
           id: crypto.randomUUID(), role: 'system', timestamp: new Date(),
-          content: `Approved automatically (${level ? ACP_PERMISSION_WORDS[level].label : 'permission level'}): ${what}`
+          content: level === 'review' && payload.reason
+            ? `Allowed by BeagleTerm: ${payload.reason} — ${payload.subject?.trim() || what}`
+            : `Approved automatically (${level ? ACP_PERMISSION_WORDS[level].label : 'permission level'}): ${what}`
             + (payload.optionName ? ` — “${payload.optionName}”` : '')
         }];
+        if (level === 'review' && payload.reason && payload.requestId && !lifecycle.replaying)
+          kept.lastAllowed = { requestId: payload.requestId, reason: payload.reason, subject: payload.subject ?? null };
         if (kept.pendingPermission && kept.pendingPermission.requestId === payload.requestId) {
           kept.pendingPermission = null;
           activity.noteUserResponded();
@@ -925,6 +966,7 @@
         requestId?: string;
         kind?: string;
         elicitation?: unknown;
+        review?: { reason?: unknown; risky?: unknown; canRemember?: unknown; subject?: unknown };
         options?: AcpPermissionOption[];
         toolCall?: { title?: string; kind?: string } | null;
       };
@@ -955,6 +997,10 @@
         title: req.toolCall?.title ?? (elicitation ? elicitation.message : 'The agent requests permission'),
         options: req.options ?? [],
         ...(elicitation ? { elicitation } : {}),
+        ...(typeof req.review?.reason === 'string' ? { review: {
+          reason: req.review.reason, risky: req.review.risky === true, canRemember: req.review.canRemember === true,
+          subject: typeof req.review.subject === 'string' ? req.review.subject : null
+        } } : {}),
       };
       // History: answered long ago, or released. The host says at the end of the replay whether
       // the last one is still open — see acp:attached.
@@ -1110,6 +1156,14 @@
          inline in the transcript above, beside the text they produced. -->
     <AcpActivity {activity} processing={session.isProcessing} />
 
+    {#if kept.lastAllowed && kept.permission === 'review'}
+      <div class="acp-last-allowed" data-testid="acp-last-allowed">
+        <span>Allowed by BeagleTerm: {kept.lastAllowed.reason}{kept.lastAllowed.subject ? ` — ${kept.lastAllowed.subject}` : ''}</span>
+        <button type="button" class="acp-option-btn" data-testid="acp-review-always-ask" disabled={remembering}
+          onclick={() => void remember(kept.lastAllowed!.requestId, 'ask')}>Always ask about this</button>
+      </div>
+    {/if}
+
     {#if kept.reasoningContent}
       <button type="button" class="reasoning-toggle" onclick={() => showReasoning = !showReasoning}>
         {showReasoning ? 'Hide' : 'Show'} reasoning
@@ -1142,7 +1196,12 @@
     {:else if kept.pendingPermission}
       <div class="acp-permission">
         <div class="acp-permission-card">
-          <div class="acp-permission-title">{kept.pendingPermission.title}</div>
+          <div class="acp-permission-title">{kept.pendingPermission.review?.subject ?? kept.pendingPermission.title}</div>
+          {#if kept.pendingPermission.review}
+            <div class="acp-review-reason" class:risky={kept.pendingPermission.review.risky} data-testid="acp-review-reason">
+              BeagleTerm asks because: <strong>{kept.pendingPermission.review.reason}</strong>
+            </div>
+          {/if}
           {#if kept.pendingPermission.failure}
             <!-- The last answer did not land. Answer again, or Dismiss to drop the card locally. -->
             <div class="acp-permission-failure" role="alert" data-testid="acp-permission-failure">
@@ -1155,6 +1214,11 @@
                 {opt.name ?? opt.optionId}
               </button>
             {/each}
+            {#if kept.pendingPermission.review?.canRemember}
+              <button type="button" class="acp-option-btn" data-testid="acp-review-always" disabled={remembering}
+                title="Allow exactly this, in this project, without asking again"
+                onclick={() => void remember(kept.pendingPermission!.requestId, 'allow')}>Always allow in this project</button>
+            {/if}
             <button type="button" class="acp-option-btn cancel" onclick={() => respondPermission(null)}>
               Cancel
             </button>
@@ -1236,6 +1300,10 @@
   }
   .acp-option-btn.cancel,
   .acp-option-btn.dismiss { background-color: var(--bg-tertiary); color: var(--fg-secondary); }
+  .acp-review-reason { font-size: 0.85em; padding: 0.35rem 0.5rem; border-left: 3px solid var(--border-color); background: var(--bg-tertiary); }
+  .acp-review-reason.risky { border-left-color: var(--intent-warning); }
+  .acp-last-allowed { display: flex; align-items: center; gap: var(--spacing-sm); font-size: 0.8em; color: var(--fg-secondary); padding: 0 var(--spacing-sm); }
+  .acp-last-allowed span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .acp-permission-failure { font-size: 0.8em; color: var(--intent-error); }
   .acp-option-btn:hover { filter: brightness(1.1); }
 

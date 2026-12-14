@@ -1,6 +1,6 @@
 <script lang="ts">
   /**
-   * An `/acp` chat's permission level — Ask, Accept edits or Allow all — in the chat header beside the agent's own
+   * An `/acp` chat's permission level — Ask, Accept edits, BeagleTerm reviews or Allow all — in the chat header beside the agent's own
    * settings. Always shows the level the HOST reports (`acp:created`, `acp:attached`, `acp:permissionLevel`), never the
    * one just asked for: the host decides, and may refuse (Allow all is set only by the user). Allow all is marked with
    * a badge that stays in the header while it holds, so a chat that approves everything never looks like one that asks.
@@ -8,7 +8,7 @@
    * Choosing Allow all asks once, in place, before it is sent: it is the one choice that hands the agent every
    * command, and a stray click on a phone-sized header is the case it guards.
    */
-  import { ACP_PERMISSION_LEVELS, ACP_PERMISSION_WORDS, type AcpPermissionLevel } from '$lib/stores/acp-permission.svelte';
+  import { ACP_PERMISSION_LEVELS, ACP_PERMISSION_WORDS, confirmsLevel, confirmText, type AcpPermissionLevel } from '$lib/stores/acp-permission.svelte';
 
   interface Props {
     /** The level the host reports; null until the chat is bound (or for a host too old to report one). */
@@ -19,24 +19,26 @@
 
   let { level, disabled, onchange }: Props = $props();
 
-  /** Allow all chosen and waiting for its confirmation. */
-  let confirming = $state(false);
+  /** The level chosen and waiting for its confirmation (Allow all, BeagleTerm reviews). */
+  let confirming = $state<'review' | 'allow-all' | null>(null);
 
   function choose(next: AcpPermissionLevel, select: HTMLSelectElement): void {
     if (next === level) return;
-    if (next === 'allow-all') {
-      confirming = true;
+    // Going down from Allow all to reviews asks more, not less: nothing to confirm.
+    if (confirmsLevel(next) && level !== 'allow-all') {
+      confirming = next;
       return;
     }
-    confirming = false;
+    confirming = null;
     // Back to the host's level until the host reports the new one: a refused change must not look made.
     if (level) select.value = level;
     onchange(next);
   }
 
   function confirm(): void {
-    confirming = false;
-    onchange('allow-all');
+    const chosen = confirming;
+    confirming = null;
+    if (chosen) onchange(chosen);
   }
 </script>
 
@@ -52,7 +54,7 @@
       <select
         aria-label="Permissions"
         data-testid="acp-permission-select"
-        value={confirming ? 'allow-all' : level}
+        value={confirming ?? level}
         {disabled}
         onchange={(e) => { const select = e.currentTarget as HTMLSelectElement; choose(select.value as AcpPermissionLevel, select); }}
       >
@@ -62,10 +64,10 @@
       </select>
     </label>
     {#if confirming}
-      <span class="acp-level-confirm" role="alertdialog" aria-label="Allow all?" data-testid="acp-allow-all-confirm">
-        <span>Approve every request without asking?</span>
-        <button type="button" class="danger" data-testid="acp-allow-all-yes" onclick={confirm}>Allow all</button>
-        <button type="button" data-testid="acp-allow-all-no" onclick={() => (confirming = false)}>Cancel</button>
+      <span class="acp-level-confirm" role="alertdialog" aria-label="{ACP_PERMISSION_WORDS[confirming].label}?" data-testid="acp-allow-all-confirm">
+        <span>{confirmText(confirming)}</span>
+        <button type="button" class="danger" data-testid="acp-allow-all-yes" onclick={confirm}>{confirming === 'review' ? 'Turn on reviews' : 'Allow all'}</button>
+        <button type="button" data-testid="acp-allow-all-no" onclick={() => (confirming = null)}>Cancel</button>
       </span>
     {/if}
   </span>

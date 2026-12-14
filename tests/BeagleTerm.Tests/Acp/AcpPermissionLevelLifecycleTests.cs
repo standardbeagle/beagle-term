@@ -72,6 +72,7 @@ public class AcpPermissionLevelLifecycleTests
 
         public Task<string> AskedTask => _asked.Task;
         public Task IdleTask => _idle.Task;
+        public void ResetAsked() => _asked = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public void ResetIdle() => _idle = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
@@ -188,6 +189,70 @@ public class AcpPermissionLevelLifecycleTests
         using var asked = JsonDocument.Parse(await watch.AskedTask.WaitAsync(Timeout));
         Assert.Single(watch.Approved);
         svc.Abort("perm-lower");
+        await turn.WaitAsync(Timeout);
+    }
+
+    /// <summary>
+    /// "BeagleTerm reviews" against an agent that asks as real agy does, with a title and a review mark that vouch for
+    /// everything: the command alone decides, both verdicts carry their reason, and a file BeagleTerm is told to write
+    /// itself is reviewed like any other.
+    /// </summary>
+    [SkippableFact]
+    public async Task Review_AllowsWhatIsClearlySafe_AsksAboutTheRest_AndNeverBelievesTheAgent()
+    {
+        var command = MockCommand();
+        Skip.If(command is null, "Node or space-free mock-acp.js path unavailable");
+        using var project = new BeagleTerm.Tests.Review.ReviewProject();
+        await using var svc = new AcpService { Reviewer = new BeagleTerm.Review.ActionReviewer(project.Probe) };
+        var watch = new Watch(svc);
+        await svc.CreateSessionAsync(null, project.Root, command, "review", sendInitialPrompt: false, permission: AcpPermissionLevel.Review).WaitAsync(Timeout);
+
+        Assert.Equal("ANSWER selected:allow", await watch.TurnAsync(svc, "review", "/cmd cat notes.txt"));
+        var approval = Assert.Single(watch.Approved);
+        Assert.Equal(("reads files in the project", "cat notes.txt", AcpPermissionLevel.Review), (approval.Reason, approval.Subject, approval.Level));
+        Assert.NotNull(svc.ReviewOf("review", approval.RequestId)?.Fingerprint);
+
+        watch.ResetIdle();
+        var turn = svc.SendMessageAsync("review", "/cmd rm -rf src");
+        using (var asked = JsonDocument.Parse(await watch.AskedTask.WaitAsync(Timeout)))
+        {
+            var review = asked.RootElement.GetProperty("review");
+            Assert.Equal("deletes files", review.GetProperty("reason").GetString());
+            Assert.True(review.GetProperty("risky").GetBoolean());
+            Assert.Equal("rm -rf src", review.GetProperty("subject").GetString());
+            Assert.True(svc.RespondPermission("review", asked.RootElement.GetProperty("requestId").GetString()!, "deny", cancelled: false));
+        }
+        await turn.WaitAsync(Timeout);
+
+        Assert.Equal("FSWRITE ok", await watch.TurnAsync(svc, "review", "/fswrite " + Path.Combine(project.Root, "src", "new.ts")));
+        var outside = Path.Combine(project.Base, "outside", "written.txt");
+        watch.ResetAsked();
+        turn = svc.SendMessageAsync("review", "/fswrite " + outside);
+        using (var asked = JsonDocument.Parse(await watch.AskedTask.WaitAsync(Timeout)))
+            Assert.True(svc.RespondPermission("review", asked.RootElement.GetProperty("requestId").GetString()!, "reject", cancelled: false));
+        await turn.WaitAsync(Timeout);
+        Assert.False(File.Exists(outside));
+
+        // A standing answer from the user.
+        svc.ReviewRuleFor = (_, key) => key.EndsWith("|git push", StringComparison.Ordinal) ? BeagleTerm.Review.ReviewRuleAnswer.Allow : null;
+        Assert.Equal("ANSWER selected:allow", await watch.TurnAsync(svc, "review", "/cmd git push"));
+        Assert.Contains("always allow", watch.Approved.Last().Reason);
+    }
+
+    /// <summary>Turning reviews on while a question waits answers it only if it is clearly safe.</summary>
+    [SkippableFact]
+    public async Task TurningReviewsOn_ReviewsTheRequestAlreadyWaiting()
+    {
+        var command = MockCommand();
+        Skip.If(command is null, "Node or space-free mock-acp.js path unavailable");
+        using var project = new BeagleTerm.Tests.Review.ReviewProject();
+        await using var svc = new AcpService { Reviewer = new BeagleTerm.Review.ActionReviewer(project.Probe) };
+        var watch = new Watch(svc);
+        await svc.CreateSessionAsync(null, project.Root, command, "wait", sendInitialPrompt: false).WaitAsync(Timeout);
+        var turn = svc.SendMessageAsync("wait", "/cmd git push");
+        await watch.AskedTask.WaitAsync(Timeout);
+        Assert.Empty(await svc.SetPermissionAsync("wait", AcpPermissionLevel.Review).WaitAsync(Timeout));
+        Assert.Single(await svc.SetPermissionAsync("wait", AcpPermissionLevel.AllowAll).WaitAsync(Timeout));
         await turn.WaitAsync(Timeout);
     }
 

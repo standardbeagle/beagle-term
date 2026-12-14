@@ -39,6 +39,10 @@ internal static class ChatOpenPermission
         var text = node["permission"] is JsonValue v && v.TryGetValue<string>(out var t) ? t : null;
         if (node.ContainsKey("permission") && AcpPermissionPolicy.Parse(text) is null)
             return (null, new Refusal("invalid", "permission must be ask, accept-edits or allow-all"));
+        // Reviews run commands with nobody looking, so they are the user's to turn on — and a caller gains nothing by
+        // asking: its chat starts at Ask and the user chooses in the chat's header.
+        if (AcpPermissionPolicy.Parse(text) == AcpPermissionLevel.Review && !callerIsWindow)
+            return (null, new Refusal("refused", "BeagleTerm reviews is turned on by the user, in the chat itself"));
         var isAcp = node["kind"] is JsonValue kv && kv.TryGetValue<string>(out var kind) && kind == "acp";
         // An allow-all flag in the agent's command line asks for Allow all just as the field does; the field, when given, wins.
         if (AcpPermissionPolicy.Parse(text) == AcpPermissionLevel.AllowAll || (text is null && isAcp && NamesAllowAll(node)))

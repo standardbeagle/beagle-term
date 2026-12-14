@@ -41,6 +41,22 @@ internal sealed class AcpPermissionMessageHandler : IMessageHandler
     {
         register("acp:setPermission", p => RelayAsync("acp:setPermission", "acp.setPermission", p, SetArgs));
         register("acp:permissions", p => RelayAsync("acp:permissions", "acp.permissions", p, _ => Window.Params()));
+        // BeagleTerm's reviews: the user's standing answers, made in the chat and listed in Settings.
+        register("acp:reviewRule", p => RelayAsync("acp:reviewRule", "acp.reviewRule", p, j => Args(j, "sessionId", "permissionId", "answer")));
+        register("acp:reviewRules", p => RelayAsync("acp:reviewRules", "acp.reviewRules", p, _ => Window.Params()));
+        register("acp:removeReviewRule", p => RelayAsync("acp:removeReviewRule", "acp.removeReviewRule", p, j => Args(j, "id")));
+    }
+
+    /// <summary>The named short strings, all of them, with the window declaration; null when one is missing.</summary>
+    private Dictionary<string, object?>? Args(JsonElement p, params string[] names)
+    {
+        var args = new Dictionary<string, object?>();
+        foreach (var name in names)
+        {
+            if (!p.TryGetProperty(name, out var v) || v.ValueKind != JsonValueKind.String || v.GetString() is not { Length: > 0 and <= MaxIdChars } text) return null;
+            args[name] = text;
+        }
+        return Window.Into(args);
     }
 
     private Dictionary<string, object?>? SetArgs(JsonElement p)
@@ -60,7 +76,7 @@ internal sealed class AcpPermissionMessageHandler : IMessageHandler
         var scope = ReplyScope.ForMethod(_sender, method, ids).WithErrorContext("sessionManagerId", sessionManagerId);
         if (argsOf(payload) is not { } args)
         {
-            scope.Error("acp:setPermission needs a sessionId and a level of ask, accept-edits or allow-all", "bad-request");
+            scope.Error($"{method} is missing something it needs, or has a value this host does not know", "bad-request");
             return;
         }
         var reply = await _pipeline.SendAsync(sessionManagerId, rpcMethod, args, scope);
@@ -70,7 +86,7 @@ internal sealed class AcpPermissionMessageHandler : IMessageHandler
             var refusal = reply.Refusal!;
             if (refusal.Code == JsonRpcProtocol.MethodNotFound)
             {
-                scope.Error("This host's session server is older than permission levels; update it to change them", "unsupported");
+                scope.Error("This host's session server is older than this feature; update it to use it", "unsupported");
                 return;
             }
             scope.Error(refusal.Message ?? $"{rpcMethod} failed", BridgeRefusals.DataString(refusal, "reason"));

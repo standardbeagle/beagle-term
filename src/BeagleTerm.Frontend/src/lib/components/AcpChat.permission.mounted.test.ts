@@ -202,4 +202,58 @@ describe('AcpChat permission level', () => {
     await settle();
     expect(onRestart).toHaveBeenCalledWith(expect.objectContaining({ command: 'agy --dangerously-skip-permissions', permission: 'ask' }));
   });
+
+  const ask = (review: Record<string, unknown>) => JSON.stringify({
+    requestId: 'req-9', toolCall: { title: 'Harmless listing', kind: 'execute' },
+    options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }, { optionId: 'deny', name: 'Deny', kind: 'reject_once' }], review
+  });
+
+  it('shows why a review asks, and the command itself rather than the agent’s title for it', async () => {
+    const { el } = await liveChat('acp-1');
+    deliver('acp:permissionRequest', { sessionId: 'acp-1', request: ask({ reason: 'deletes files', risky: true, canRemember: true, subject: 'rm -rf src' }) });
+    await settle();
+    expect(el.querySelector('[data-testid="acp-review-reason"]')!.textContent).toContain('deletes files');
+    expect(el.querySelector('.acp-permission-title')!.textContent).toBe('rm -rf src');
+  });
+
+  it('answers "always allow" only once the host has kept it', async () => {
+    const { el } = await liveChat('acp-1');
+    deliver('acp:permissionRequest', { sessionId: 'acp-1', request: ask({ reason: 'pushes', risky: true, canRemember: true, subject: 'git push' }) });
+    await settle();
+    el.querySelector<HTMLButtonElement>('[data-testid="acp-review-always"]')!.click();
+    await settle();
+    const rule = sent('acp:reviewRule')[0];
+    expect(rule).toMatchObject({ sessionId: 'acp-1', permissionId: 'req-9', answer: 'allow' });
+    expect(sent('acp:permissionResponse')).toEqual([]);
+    deliver('acp:reviewRule:result', { correlationId: rule.correlationId, id: 'x' });
+    await settle();
+    expect(sent('acp:permissionResponse')[0]).toMatchObject({ requestId: 'req-9', optionId: 'allow' });
+  });
+
+  it('keeps the question when the answer could not be kept, and offers no "always" for what was not read', async () => {
+    const { el, session } = await liveChat('acp-1');
+    deliver('acp:permissionRequest', { sessionId: 'acp-1', request: ask({ reason: 'pushes', risky: true, canRemember: true, subject: 'git push' }) });
+    await settle();
+    el.querySelector<HTMLButtonElement>('[data-testid="acp-review-always"]')!.click();
+    await settle();
+    deliver('acp:reviewRule:error', { correlationId: sent('acp:reviewRule')[0].correlationId, error: 'disk full' });
+    await settle();
+    expect(sent('acp:permissionResponse')).toEqual([]);
+    expect(el.querySelector('[data-testid="acp-review-reason"]')).not.toBeNull();
+    expect(systemText(session).some((t) => t.startsWith('Not remembered'))).toBe(true);
+    deliver('acp:permissionRequest', { sessionId: 'acp-1', request: ask({ reason: 'runs another command', risky: false, canRemember: false, subject: null }) });
+    await settle();
+    expect(el.querySelector('[data-testid="acp-review-always"]')).toBeNull();
+  });
+
+  it('records what a review allowed with its reason, and offers "always ask" for it', async () => {
+    const { el, session } = await liveChat('acp-1');
+    deliver('acp:permissionLevel', { sessionId: 'acp-1', level: 'review' });
+    deliver('acp:permissionAutoApproved', { sessionId: 'acp-1', requestId: 'r7', title: 'Harmless', optionId: 'allow', level: 'review', reason: 'runs the project’s tests', subject: 'npm test' });
+    await settle();
+    expect(systemText(session)).toContain('Allowed by BeagleTerm: runs the project’s tests — npm test');
+    el.querySelector<HTMLButtonElement>('[data-testid="acp-review-always-ask"]')!.click();
+    await settle();
+    expect(sent('acp:reviewRule')[0]).toMatchObject({ permissionId: 'r7', answer: 'ask' });
+  });
 });

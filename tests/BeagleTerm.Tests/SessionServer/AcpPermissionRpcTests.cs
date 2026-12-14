@@ -188,6 +188,47 @@ public class AcpPermissionRpcTests : IAsyncLifetime
         Assert.Equal(("ask", "resumed"), (again.GetProperty("permission").GetString(), again.GetProperty("permissionSource").GetString()));
     }
 
+    /// <summary>The standing answers are the user's: made from the request the daemon holds, listed, removable, and no agent's to touch.</summary>
+    [SkippableFact]
+    public async Task ReviewAnswers_AreTheUsersOnly_AndApplyToTheNextRequest()
+    {
+        var command = MockAcpCommand();
+        Skip.If(command is null, "Node or mock-acp.js unavailable");
+        using var project = new BeagleTerm.Tests.Review.ReviewProject();
+        await using var window = await ConnectAsync();
+        await using var agent = await ConnectAsync();
+
+        var refused = await RequestAsync(agent, "acp.create", new { sessionId = "r0", command, cwd = project.Root, permission = "review" });
+        Assert.Equal("user-only", refused.GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
+        Ok(await RequestAsync(window, "acp.create", new { sessionId = "r1", command, cwd = project.Root, permission = "review", window = true }));
+        Ok(await RequestAsync(window, "acp.input", new { sessionId = "r1", content = "/cmd cat notes.txt" }));
+        var allowed = Last(await ReadUntilAsync(window, "acp.permissionAutoApproved"), "acp.permissionAutoApproved");
+        Assert.Equal(("reads files in the project", "cat notes.txt", "review"),
+            (allowed.GetProperty("reason").GetString(), allowed.GetProperty("subject").GetString(), allowed.GetProperty("level").GetString()));
+        await ReadUntilAsync(window, "acp.idle");
+
+        var requestId = allowed.GetProperty("requestId").GetString();
+        foreach (var (method, args) in new (string, object)[]
+        {
+            ("acp.reviewRule", new { sessionId = "r1", permissionId = requestId, answer = "allow" }), ("acp.reviewRules", new { }), ("acp.removeReviewRule", new { id = "x" }),
+        })
+            Assert.Equal("user-only", (await RequestAsync(agent, method, args)).GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
+
+        Ok(await RequestAsync(window, "acp.reviewRule", new { sessionId = "r1", permissionId = requestId, answer = "ask", window = true }));
+        var rules = await RequestAsync(window, "acp.reviewRules", new { window = true });
+        var rule = Assert.Single(rules.GetProperty("result").GetProperty("rules").EnumerateArray());
+        Assert.Equal(("ask", "cat notes.txt"), (rule.GetProperty("answer").GetString(), rule.GetProperty("subject").GetString()));
+
+        window.Notifications.Clear();
+        Ok(await RequestAsync(window, "acp.input", new { sessionId = "r1", content = "/cmd cat notes.txt" }));
+        var asked = Last(await ReadUntilAsync(window, "acp.permissionRequest"), "acp.permissionRequest").GetProperty("request").GetString()!;
+        Assert.Contains("always be asked", asked);
+
+        Ok(await RequestAsync(window, "acp.removeReviewRule", new { id = rule.GetProperty("id").GetString(), window = true }));
+        Assert.Empty((await RequestAsync(window, "acp.reviewRules", new { window = true })).GetProperty("result").GetProperty("rules").EnumerateArray());
+        Assert.True((await RequestAsync(window, "acp.reviewRule", new { sessionId = "r1", permissionId = "made-up", answer = "allow", window = true })).TryGetProperty("error", out _));
+    }
+
     /// <summary>A reply that must have succeeded; its error, if it has one, is the failure message.</summary>
     private static void Ok(JsonElement reply)
     {
