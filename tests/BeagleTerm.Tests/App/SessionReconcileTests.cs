@@ -23,6 +23,23 @@ public sealed class SessionReconcileTests
 
     // ---- SessionReconciler: sm.reconcile -------------------------------------------------
 
+    /// <summary>A terminal the new daemon says still runs, unheld, is never a loss, whatever else the reply says.</summary>
+    [Theory]
+    [InlineData("""{"known":false,"daemonInstanceId":"d2","stillRunning":{"ids":["p1"],"unnamed":false}}""")]
+    [InlineData("""{"known":true,"daemonInstanceId":"d2","alive":[],"exited":[],"stillRunning":{"ids":["p1"],"unnamed":false}}""")]
+    public void ATerminalThatStillRuns_IsNotLost(string reply)
+    {
+        var result = System.Text.Json.JsonDocument.Parse(reply).RootElement;
+        var verdicts = SessionReconciler.FromSmReconcile(Ok(reply), ["p1", "p2"], recordedDaemonInstanceId: "d1");
+        Assert.StartsWith("Still running.", Assert.IsType<ReconcileVerdict.Unverified>(verdicts["p1"]).Reason);
+        Assert.IsType<ReconcileVerdict.DaemonRestarted>(verdicts["p2"]);
+        Assert.Equal(BeagleTerm.SessionServer.SessionServer.StillRunningMessage, LeftRunning.Reason);
+
+        var listed = SessionReconciler.FromProcessList(result, [new RecordedSession("p1", "d1"), new RecordedSession("p2", "d1")], null);
+        Assert.IsType<ReconcileVerdict.Unverified>(listed["p1"]);
+        Assert.IsType<ReconcileVerdict.DaemonRestarted>(listed["p2"]);
+    }
+
     [Fact]
     public void UnknownManager_IsADaemonRestart_ForEveryProcess_NeverAnExit()
     {

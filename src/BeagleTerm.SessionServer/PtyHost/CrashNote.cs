@@ -25,8 +25,9 @@ internal sealed record CrashNote
     public List<string>? Lineage { get; init; }
     /// <summary>
     /// How many session servers in a row took this terminal over without staying up (<see cref="CrashNotes.StableAfter"/>).
-    /// At <see cref="MaxAttempts"/> the next one leaves it out: a terminal whose state takes the server down with it must
-    /// not do so for ever.
+    /// From <see cref="MaxAttempts"/> on it is taken over without its saved screen, so that state which takes a server
+    /// down does not do so for ever. It is never ended for the count, which cannot tell it from a terminal whose servers
+    /// were killed for starting slowly.
     /// </summary>
     public int Attempts { get; init; }
     /// <summary>The session manager it runs under: rebuilt under the same id.</summary>

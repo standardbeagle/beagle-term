@@ -139,7 +139,7 @@ public sealed class ConnectionFailureMessageTests
     [Fact]
     public void Local_ATimeoutAndABlockedStart_AreSaid()
     {
-        Assert.Contains("did not answer in time", LocalServerUnavailableException.From(new TimeoutException()).Message);
+        Assert.Contains("still starting. It is left running", LocalServerUnavailableException.From(new TimeoutException()).Message);
         Assert.Contains("Windows refused to start it",
             LocalServerUnavailableException.From(new System.ComponentModel.Win32Exception(5)).Message);
     }
