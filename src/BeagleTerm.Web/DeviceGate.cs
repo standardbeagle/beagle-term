@@ -151,7 +151,7 @@ internal static partial class DeviceGate
             "config:trace:subscribe",
             "desktop:list",
             "process:unplaced",
-            "connections:list",
+            "connections:list", "connections:resolve",
             "process:preview",
             "process:look",
             "process:listActivity",

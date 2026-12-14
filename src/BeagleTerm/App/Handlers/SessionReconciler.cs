@@ -89,9 +89,13 @@ internal static class SessionReconciler
     /// <summary>
     /// Verdicts for <paramref name="processIds"/> (<see cref="ReconcileIdSpace.Process"/>) from one
     /// <c>sm.reconcile</c> reply. <paramref name="failure"/> is set when the RPC itself threw.
+    /// <paramref name="recordedDaemonInstanceId"/> is the daemon the processes ran under, when the caller knows: a
+    /// DIFFERENT one that holds the manager took it over (a live upgrade, a crash recovery), and a process it does not
+    /// list was cut off with the old daemon, never an exit (the rule <see cref="ForRecords"/> has).
     /// </summary>
     public static IReadOnlyDictionary<string, ReconcileVerdict> FromSmReconcile(
-        JsonRpcResponse? response, IReadOnlyCollection<string> processIds, string? failure = null)
+        JsonRpcResponse? response, IReadOnlyCollection<string> processIds, string? failure = null,
+        string? recordedDaemonInstanceId = null)
     {
         if (failure is not null || response is null)
             return All(processIds, new ReconcileVerdict.Unverified(failure ?? "no reply"));
@@ -112,11 +116,13 @@ internal static class SessionReconciler
 
         var alive = ReadIds(result, "alive");
         var exited = ReadExitCodes(result, "exited");
+        var takenOver = DaemonRestartedSince(recordedDaemonInstanceId, daemonInstanceId) == true;
         var verdicts = new Dictionary<string, ReconcileVerdict>(StringComparer.Ordinal);
         foreach (var id in processIds)
         {
             if (alive.Contains(id)) verdicts[id] = ReconcileVerdict.IsAlive;
             else if (exited.TryGetValue(id, out var code)) verdicts[id] = new ReconcileVerdict.Exited(code);
+            else if (known == true && takenOver) verdicts[id] = new ReconcileVerdict.DaemonRestarted(daemonInstanceId);
             // The same manager on the same daemon no longer tracks it: it ended and was pruned.
             else if (known == true) verdicts[id] = new ReconcileVerdict.Exited(null);
             // An older daemon answers an unknown manager with three empty arrays and no `known`,
