@@ -154,6 +154,10 @@ export interface ClaudeSystemMessage {
   sessionId?: string;
   /** The CLI's permission mode, on `init` and on every `status` that reports a change. */
   permissionMode?: string;
+  /** A `status` message's state: `compacting` while the CLI compacts, null once it is done. */
+  status?: string | null;
+  /** A `compact_boundary`'s `compact_metadata` (`trigger`, `pre_tokens`), as sent. */
+  compactMetadata?: unknown;
 }
 
 export interface ClaudeAssistantMessage {
@@ -347,6 +351,8 @@ export function classifyClaudeMessage(raw: unknown): ClaudeStreamMessage {
         model: typeof raw.model === 'string' ? raw.model : undefined,
         ...(typeof raw.session_id === 'string' ? { sessionId: raw.session_id } : {}),
         ...(typeof raw.permissionMode === 'string' ? { permissionMode: raw.permissionMode } : {}),
+        ...('status' in raw && (typeof raw.status === 'string' || raw.status === null) ? { status: raw.status as string | null } : {}),
+        ...(raw.compact_metadata !== undefined ? { compactMetadata: raw.compact_metadata } : {}),
       };
     case 'assistant':
       return { type: 'assistant', message: parseAssistantBody(raw.message) };

@@ -23,3 +23,18 @@ export function recordAcpUsage(sess: Pick<AiChatSession, 'stats'>, update: Recor
     cacheWriteTokens: num(update.cachedWriteTokens)
   });
 }
+
+/**
+ * One turn's token counts, from the `usage` of the agent's `session/prompt` result (forwarded by the
+ * daemon as `_turn_usage`). opencode, codex-acp and Antigravity report it; Copilot CLI does not, and
+ * then no token count is shown rather than a zero. `thoughtTokens` are left out: agents disagree
+ * on whether `outputTokens` already includes them (Antigravity's total does not add them).
+ */
+export function recordAcpTurnUsage(sess: Pick<AiChatSession, 'stats'>, usage: Record<string, unknown>): void {
+  sess.stats.recordUsage({
+    inputTokens: num(usage.inputTokens),
+    outputTokens: num(usage.outputTokens),
+    cacheReadTokens: num(usage.cachedReadTokens),
+    cacheWriteTokens: num(usage.cachedWriteTokens)
+  });
+}

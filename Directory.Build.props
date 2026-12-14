@@ -5,6 +5,16 @@
   </PropertyGroup>
 
   <!--
+    The date of the commit a package was built from (BuildInfo.CommitDate, shown on the window's build chip). The
+    package scripts set BEAGLE_COMMIT_DATE from git (scripts/build.sh, scripts/publish-windows.ps1); an environment
+    variable rather than a -p: property so the payload publishes the app runs through Exec inherit it too. The
+    commit's date, never the clock's, so a rebuild of one commit is byte-identical and redeploys no remote host.
+  -->
+  <ItemGroup Condition="'$(BEAGLE_COMMIT_DATE)' != ''">
+    <AssemblyMetadata Include="BeagleCommitDate" Value="$(BEAGLE_COMMIT_DATE)" />
+  </ItemGroup>
+
+  <!--
     Set IsolatedBuildRoot to an absolute path to keep intermediate and output artifacts
     away from the normal bin/obj trees. This lets CI and focused test runs build
     current source even while a locally-running BeagleTerm process holds files

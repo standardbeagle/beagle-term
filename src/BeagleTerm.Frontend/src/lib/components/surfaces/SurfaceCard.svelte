@@ -433,14 +433,172 @@
     color: var(--fg-muted);
     padding: 6px 0;
   }
+  /* A markdown surface is a document an agent wrote for the user to READ (a report, a plan), so it
+     is set as one: a proportional face at a readable measure, whatever the UI font is; mono only
+     for code. The app's reset zeroes every margin and padding, so lists, headings and cells get
+     theirs back here. Tables arrive wrapped in .md-table (renderSurfaceMarkdown), which scrolls
+     sideways on its own when a table is wider than the pane. */
+  .md {
+    font-family: var(--font-doc);
+    font-size: max(13px, calc(var(--font-size, 14px) * 0.95));
+    line-height: 1.55;
+    padding: 2px 4px 6px;
+    overflow-wrap: break-word;
+  }
+  .md > :global(*:first-child) {
+    margin-top: 0;
+  }
+  .md :global(p),
+  .md :global(ul),
+  .md :global(ol),
+  .md :global(blockquote),
+  .md :global(h1),
+  .md :global(h2),
+  .md :global(h3),
+  .md :global(h4),
+  .md :global(h5),
+  .md :global(h6) {
+    max-width: 82ch;
+  }
   .md :global(p) {
-    margin: 0.3em 0;
+    margin: 0 0 0.75em;
   }
   .md :global(h1),
   .md :global(h2),
+  .md :global(h3),
+  .md :global(h4),
+  .md :global(h5),
+  .md :global(h6) {
+    margin: 1.2em 0 0.45em;
+    line-height: 1.25;
+    font-weight: 650;
+  }
+  .md :global(h1) {
+    font-size: 1.45em;
+  }
+  .md :global(h2) {
+    font-size: 1.2em;
+    padding-bottom: 0.2em;
+    border-bottom: 1px solid var(--border-color);
+  }
   .md :global(h3) {
-    margin: 0.4em 0 0.2em;
-    font-size: 1.1em;
+    font-size: 1.05em;
+  }
+  .md :global(h4),
+  .md :global(h5),
+  .md :global(h6) {
+    font-size: 1em;
+    color: var(--fg-muted);
+  }
+  .md :global(ul),
+  .md :global(ol) {
+    margin: 0 0 0.75em;
+    padding-left: 1.5em;
+  }
+  .md :global(ul) {
+    list-style: disc;
+  }
+  .md :global(ol) {
+    list-style: decimal;
+  }
+  .md :global(li) {
+    margin: 0.2em 0;
+  }
+  .md :global(li > ul),
+  .md :global(li > ol) {
+    margin: 0.2em 0 0;
+  }
+  .md :global(li::marker) {
+    color: var(--fg-muted);
+  }
+  .md :global(blockquote) {
+    margin: 0 0 0.75em;
+    padding: 0.1em 0 0.1em 0.9em;
+    border-left: 3px solid var(--border-color);
+    color: var(--fg-muted);
+  }
+  .md :global(hr) {
+    margin: 1.2em 0;
+    border: none;
+    border-top: 1px solid var(--border-color);
+  }
+  .md :global(a) {
+    color: var(--accent);
+  }
+  .md :global(code) {
+    font-family: var(--font-mono);
+    font-size: 0.9em;
+    padding: 0.1em 0.35em;
+    border-radius: 3px;
+    background: var(--bg-secondary);
+  }
+  .md :global(pre) {
+    margin: 0 0 0.75em;
+    padding: 8px 10px;
+    border-radius: 4px;
+    background: var(--bg-secondary);
+    overflow-x: auto;
+    line-height: 1.45;
+  }
+  .md :global(pre code) {
+    padding: 0;
+    background: none;
+    font-size: 0.88em;
+  }
+  .md :global(.code-block) {
+    margin: 0 0 0.75em;
+    border: 1px solid var(--border-color);
+    border-radius: 4px;
+    overflow: hidden;
+  }
+  .md :global(.code-block pre) {
+    margin: 0;
+    border-radius: 0;
+  }
+  .md :global(.code-toolbar) {
+    display: flex;
+    justify-content: flex-end;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 6px;
+    background: var(--bg-tertiary, var(--bg-secondary));
+    border-bottom: 1px solid var(--border-color);
+  }
+  .md :global(.code-lang) {
+    margin-right: auto;
+    color: var(--fg-muted);
+    font-family: var(--font-mono);
+    font-size: 0.8em;
+  }
+  .md :global(.code-btn) {
+    font-size: 0.8em;
+  }
+  .md :global(.md-table) {
+    max-width: 100%;
+    margin: 0 0 1em;
+    overflow-x: auto;
+  }
+  .md :global(table) {
+    border-collapse: collapse;
+    font-size: 0.93em;
+    line-height: 1.4;
+  }
+  .md :global(th),
+  .md :global(td) {
+    padding: 5px 10px;
+    min-width: 6ch;
+    max-width: 48ch;
+    border: 1px solid var(--border-color);
+    text-align: left;
+    vertical-align: top;
+    white-space: normal;
+  }
+  .md :global(th) {
+    background: var(--bg-secondary);
+    font-weight: 600;
+  }
+  .md :global(tbody tr:nth-child(even)) {
+    background: color-mix(in srgb, var(--fg-primary) 4%, transparent);
   }
   .plain {
     margin: 0;

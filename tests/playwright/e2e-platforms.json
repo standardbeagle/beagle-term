@@ -26,6 +26,7 @@
     "beaglectl-operations.spec.ts": "windows: drives WSL",
     "browser-open-target.spec.ts": "windows: needs beaglectl or the tmux shim beside the dev daemon, which only a Windows Debug build makes",
     "browser-panel-placement.spec.ts": "linux",
+    "build-status.spec.ts": "windows: the status file is where a Windows install keeps it (%USERPROFILE%), as on the tablet this was built for",
     "cancel.spec.ts": "windows: local shell or ConPTY terminal",
     "chat-one-shots.spec.ts": "linux",
     "checks-panel.spec.ts": "linux",

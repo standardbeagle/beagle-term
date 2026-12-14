@@ -343,4 +343,11 @@ describe('session controls', () => {
 		expect(classifyClaudeMessage({ type: 'system', subtype: 'status', permissionMode: 'plan' }))
 			.toEqual({ type: 'system', subtype: 'status', model: undefined, permissionMode: 'plan' });
 	});
+
+	it('keeps the compaction status and the boundary metadata', () => {
+		expect(classifyClaudeMessage({ type: 'system', subtype: 'status', status: 'compacting' }))
+			.toEqual({ type: 'system', subtype: 'status', model: undefined, status: 'compacting' });
+		expect(classifyClaudeMessage({ type: 'system', subtype: 'compact_boundary', compact_metadata: { trigger: 'manual', pre_tokens: 9 } }))
+			.toEqual({ type: 'system', subtype: 'compact_boundary', model: undefined, compactMetadata: { trigger: 'manual', pre_tokens: 9 } });
+	});
 });
