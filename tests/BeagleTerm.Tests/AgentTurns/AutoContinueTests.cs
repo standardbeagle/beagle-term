@@ -37,7 +37,8 @@ public class AutoContinueTests
         public bool IsLive => Live;
         public volatile ActivityClassifier.Verdict? Verdict = new(ActivityClassifier.Idle);
         public ActivityClassifier.Verdict? Activity(DateTime utcNow) => Live ? Verdict : null;
-        public bool HasPromptRules { get; set; } = true;
+        private volatile bool _hasPromptRules = true;
+        public bool HasPromptRules { get => _hasPromptRules; set => _hasPromptRules = value; }
         public DateTime? LastOutputAt { get; set; }
         public long UserInputSeq { get; set; }
         public long OtherInputSeq { get; set; }
@@ -292,8 +293,10 @@ public class AutoContinueTests
         var target = new FakeTarget(time) { Verdict = new(ActivityClassifier.Idle, Generic: true) };
         var run = c.Arm(target, Ask, Cut());
         await StepAsync(time, target, TimeSpan.FromSeconds(30));
-        target.Verdict = new(ActivityClassifier.Idle);
+        // Rules off BEFORE the verdict turns specific: the loop reads the verdict and then HasPromptRules on its own
+        // thread, and the other order let it see a specific Idle with rules still on, and type (seen on CI).
         target.HasPromptRules = false;
+        target.Verdict = new(ActivityClassifier.Idle);
         await StepAsync(time, target, AutoContinue.ArmWait);
         Assert.Equal(Outcome.TimedOut, await run.WaitAsync(Bound));
         Assert.Empty(target.Typed);
