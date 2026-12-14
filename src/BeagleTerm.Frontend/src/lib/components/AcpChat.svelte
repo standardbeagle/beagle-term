@@ -14,6 +14,7 @@
   import { summarizeToolArgs } from '$lib/utils/tools';
   import { recordAcpUsage, recordAcpTurnUsage } from '$lib/utils/acp-usage';
   import { noteCompaction, readAcpCompaction } from '$lib/utils/chat-compaction';
+  import { userChunkText, withUserChunk } from '$lib/utils/acp-user-chunk';
   import AiChat from '$lib/components/AiChat.svelte';
   import type { AiChatProviderConfig, AiChatHelpers } from '$lib/components/AiChat.svelte';
   import { noteHeldDropped, type AiChatSession } from '$lib/stores/ai-chat.svelte';
@@ -121,6 +122,9 @@
    */
   // Batches already marked, so a long turn does not scan the whole transcript per update.
   const placedBatches = kept.placedBatches;
+
+  /** The last `acp:update` was a `user_message_chunk`: the next one continues that message. */
+  let lastUpdateWasUserChunk = false;
 
   function placeBatchMarker(sess: AiChatSession) {
     const batchId = activity.currentBatchId;
@@ -425,6 +429,7 @@
 
     const unsubDelta = lifecycle.on<{ sessionId: string; content: string }>('acp:delta', (payload) => {
       if (payload.sessionId !== sess.sessionId) return;
+      lastUpdateWasUserChunk = false;
       // The user stopped this turn and was told so: its late output must not revive it.
       if (sess.turnAbandoned) return;
       activity.noteActivity();
@@ -616,6 +621,21 @@
       'acp:update',
       (payload) => {
         if (payload.sessionId !== sess.sessionId) return;
+        const continuesUserMessage = lastUpdateWasUserChunk;
+        lastUpdateWasUserChunk = payload.kind === 'user_message_chunk';
+        // The user's side of the conversation: replayed by the agent on session/load, and by the
+        // host's transcript on a reattach. History, so it says nothing about a turn — but it ends
+        // the reply before it, or every turn's reply ran into one message with no prompts between.
+        if (payload.kind === 'user_message_chunk') {
+          const text = userChunkText(payload.update);
+          if (!text) return;
+          activity.noteActivity();
+          // flushSync: transcript mutated from a WS handler — paint now.
+          flushSync(() => {
+            sess.messages = withUserChunk(sess.messages, text, continuesUserMessage);
+          });
+          return;
+        }
         // The agent's own account of the context window and the session's cost (ACP
         // `usage_update`): the stats strip's numbers, never a sign of work.
         if (payload.kind === 'usage_update') {
@@ -936,6 +956,13 @@
   {onBackground}
   {onInsertCommand}
 >
+  {#snippet headerExtra()}
+    {#if activity.title}
+      <!-- The agent's name for the conversation (session_info_update). -->
+      <span class="acp-session-title" data-testid="acp-session-title" title={activity.title}>{activity.title}</span>
+    {/if}
+  {/snippet}
+
   {#snippet headerRightExtra()}
     <!-- The agent's own settings (model, mode, thinking, approval preset), as it reports them. -->
     <AcpSettingControls
@@ -1019,6 +1046,16 @@
 </AiChat>
 
 <style>
+  .acp-session-title {
+    min-width: 0;
+    max-width: 24ch;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--fg-muted);
+    font-size: 0.85em;
+  }
+
   .reasoning-toggle {
     padding: 4px 12px;
     margin: 0 var(--spacing-md);

@@ -43,7 +43,7 @@ internal sealed partial class AgentSurface
     /// agent dies in its handshake, and carries the create's correlation id for that case).
     /// </para>
     /// </summary>
-    private readonly Dictionary<string, List<(string Method, object Payload)>> _pending = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, List<(string Method, object Payload, bool RecordOnly)>> _pending = new(StringComparer.Ordinal);
     private readonly HashSet<string> _announced = new(StringComparer.Ordinal);
     private readonly HashSet<string> _draining = new(StringComparer.Ordinal);
     private readonly object _gateLock = new();
@@ -84,13 +84,17 @@ internal sealed partial class AgentSurface
     /// if any, on the session's ordered chain. NOT gated: for what is sent once the session is
     /// announced, or is itself the announcement.
     /// </summary>
-    public void Send(string sessionId, string method, object payload)
+    public void Send(string sessionId, string method, object payload) => Send(sessionId, method, payload, recordOnly: false);
+
+    private void Send(string sessionId, string method, object payload, bool recordOnly)
     {
         var notification = JsonRpcProtocol.SerializeNotification(method, payload);
         var ownerId = Journal.RecordAndResolveOwner(sessionId, notification, out var seq);
-        // A chat's watchers (acp.watch) hear what its holder hears, each on its own ordered chain.
-        DeliverToWatchers(sessionId, notification, seq);
-        if (ownerId is null || !_clients.TryGetValue(ownerId, out var client)) return;
+        // A chat's watchers (acp.watch) hear what its holder hears, each on its own ordered chain. A record-only line
+        // (the user's own prompt) is not sent live to them either: every window is told of a prompt by acp.prompted,
+        // and the line reaches a watch that starts later through its snapshot.
+        if (!recordOnly) DeliverToWatchers(sessionId, notification, seq);
+        if (recordOnly || ownerId is null || !_clients.TryGetValue(ownerId, out var client)) return;
 
         // Under a lock, not AddOrUpdate: ConcurrentDictionary may run an AddOrUpdate factory more
         // than once under contention and keep only one result, and both factories here have a
@@ -137,13 +141,22 @@ internal sealed partial class AgentSurface
     /// gone out yet (see <see cref="_pending"/>). Dropped for an unknown or recovered session —
     /// late output of an agent nobody can reach any more.
     /// </summary>
-    public void SendGated(string sessionId, string method, object payload)
+    public void SendGated(string sessionId, string method, object payload) => Gate(sessionId, method, payload, recordOnly: false);
+
+    /// <summary>
+    /// Records a notification in the transcript, in order with <see cref="SendGated"/>, WITHOUT
+    /// delivering it live: for what the attached client already shows because it produced it (the
+    /// prompt its user typed). A later attach replays it like the rest.
+    /// </summary>
+    public void RecordGated(string sessionId, string method, object payload) => Gate(sessionId, method, payload, recordOnly: true);
+
+    private void Gate(string sessionId, string method, object payload, bool recordOnly)
     {
         lock (_gateLock)
         {
             if (!Journal.TryGet(sessionId, out var entry) || entry.Recovered) return;
             if (!_pending.TryGetValue(sessionId, out var held)) _pending[sessionId] = held = [];
-            held.Add((method, payload));
+            held.Add((method, payload, recordOnly));
             // Process exit can precede the stdout reader's final buffered notifications.
             // Only this entry's exit opens that path; a new reservation starts gated again.
             if ((method != _exitedMethod && !_announced.Contains(sessionId) && !entry.Summarize().Exited)
@@ -182,7 +195,7 @@ internal sealed partial class AgentSurface
         var exited = Journal.TryGet(sessionId, out var entry) && entry.Summarize().Exited;
         while (true)
         {
-            List<(string Method, object Payload)>? held;
+            List<(string Method, object Payload, bool RecordOnly)>? held;
             lock (_gateLock)
             {
                 if (!_pending.Remove(sessionId, out held))
@@ -198,9 +211,9 @@ internal sealed partial class AgentSurface
             }
             // No lock across journal callbacks or socket writes. Reentrant producers enqueue
             // behind this entire batch, and only this drainer may deliver them.
-            foreach (var (method, payload) in held)
+            foreach (var (method, payload, recordOnly) in held)
             {
-                Send(sessionId, method, payload);
+                Send(sessionId, method, payload, recordOnly);
                 exited |= method == _exitedMethod;
             }
         }
