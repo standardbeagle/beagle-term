@@ -44,7 +44,10 @@ public sealed class ReviewProject : IDisposable
             new ReviewFacts { ChatCwd = Root, Shell = shell, RuleFor = rule, EditedByAgent = edited ?? [] });
 
     internal Task<ReviewVerdict> FileAsync(ReviewAction action, params string[] paths) =>
-        new ActionReviewer(Probe).ReviewAsync(new ReviewRequest { Action = action, Paths = paths, Cwd = Root }, new ReviewFacts { ChatCwd = Root, Shell = ReviewShell.Posix });
+        new ActionReviewer(Probe).ReviewAsync(new ReviewRequest { Action = action, Paths = paths, Cwd = Root }, new ReviewFacts { ChatCwd = Root, Shell = Host });
+
+    /// <summary>How this machine names paths: real ones are only read that way.</summary>
+    internal static ReviewShell Host => OperatingSystem.IsWindows() ? ReviewShell.Windows : ReviewShell.Posix;
 
     public void Dispose() { try { Directory.Delete(Base, recursive: true); } catch (IOException) { } }
 
@@ -216,11 +219,11 @@ public class ActionReviewerTests(ReviewProject project) : IClassFixture<ReviewPr
     [InlineData("touch ../x", "outside")]
     [InlineData("jest /etc", "outside")]
     // --- what steers git, agents, editors ---
-    [InlineData("echo x > .git/hooks/pre-commit", "behaves")]
-    [InlineData("echo x >> AGENTS.md", "behaves")]
-    [InlineData("touch .claude/settings.json", "behaves")]
-    [InlineData("echo x > .github/workflows/a.yml", "behaves")]
-    [InlineData("mkdir -p .vscode", "behaves")]
+    [InlineData("echo x > .git/hooks/pre-commit", "by itself")]
+    [InlineData("echo x >> AGENTS.md", "by itself")]
+    [InlineData("touch .claude/settings.json", "by itself")]
+    [InlineData("echo x > .github/workflows/a.yml", "by itself")]
+    [InlineData("mkdir -p .vscode", "by itself")]
     [InlineData("echo x > node_modules/jest/index.js", "installed packages")]
     [InlineData("rg KEY -g .env", "secrets")]                               // a glob takes rg into hidden files
     [InlineData("rg KEY --glob='.e*'", "secrets")]
@@ -568,6 +571,8 @@ public class ActionReviewerTests(ReviewProject project) : IClassFixture<ReviewPr
         // Git ignores installed packages, so only what the agent was seen to write says one changed.
         Assert.False((await p.RunAsync("npm test", edited: ["node_modules/jest/index.js"])).Allow);
         Assert.False((await p.RunAsync("git diff", edited: [Path.Combine(p.Root, ".git", "config")])).Allow);
+        // A name that cannot be followed may be any file.
+        Assert.False((await p.RunAsync("npm test", edited: ["file:///somewhere/x"])).Allow);
     }
 
     // --- standing answers -----------------------------------------------------------------------------------------------

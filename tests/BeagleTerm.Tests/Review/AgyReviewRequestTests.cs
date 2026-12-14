@@ -16,7 +16,7 @@ public class AgyReviewRequestTests(ReviewProject project) : IClassFixture<Review
         var text = JsonEncodedText.Encode(value).ToString();
         var request = JsonDocument.Parse(Requests.GetProperty(shape).GetRawText().Replace("{PATH}", text).Replace("{COMMAND}", text)).RootElement;
         return new ActionReviewer(project.Probe).ReviewAsync(AcpReviewAdapter.From(request, project.Root),
-            new ReviewFacts { ChatCwd = project.Root, Shell = ReviewShell.Posix });
+            new ReviewFacts { ChatCwd = project.Root, Shell = ReviewProject.Host });
     }
 
     [Theory]
