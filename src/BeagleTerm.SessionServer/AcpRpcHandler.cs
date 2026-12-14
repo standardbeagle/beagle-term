@@ -407,10 +407,15 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
             _surface.BeginCreate(sessionId, correlationId);
             if (CreateReservedForTest is { } reserved) await reserved();
 
+            // The MCP servers the agent is offered (AcpMcpOffer): BeagleTerm's own, as this chat — its
+            // identity minted here and revoked when the chat ends — and the user's, from Settings.
+            var mcp = OfferMcp(sessionId, command, cwd, request.GetParam("mcp"));
+
             // sendInitialPrompt:false — we send acp.created first, then the prompt, so the
             // GUI binds its sessionId before any prompt output streams back.
             await _acp.CreateSessionAsync(initialPrompt, cwd, command, sessionId,
-                sendInitialPrompt: false, ct, resumeAgentSessionId: resumeAgentSessionId);
+                sendInitialPrompt: false, ct, resumeAgentSessionId: resumeAgentSessionId,
+                mcpServers: mcp.Servers);
             created = true;
             if (AfterCreateForTest is { } afterCreate) await afterCreate();
 
@@ -436,7 +441,8 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
             }
             if (client.IsFaulted) _journal.Detach(sessionId, client.Id);
             // `queues`: this host keeps a prompt queue for the chat (acp.queue); an in-GUI channel has none.
-            _surface.Send(sessionId, "acp.created", new { sessionId, correlationId, continued, contextRestored, place = PlaceNow(sessionId), queues = true });
+            _surface.Send(sessionId, "acp.created", new { sessionId, correlationId, continued, contextRestored, place = PlaceNow(sessionId), queues = true,
+                mcp = McpWire(sessionId, mcp) });
             ServerLog.Log($"ACP session created: id={sessionId} owner={client.Id[..Math.Min(8, client.Id.Length)]}");
 
             // Release anything the agent reported during session/new — its model, mode and
@@ -479,6 +485,7 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
                 RpcErrorScrub.LogFault("acp.create after commit", ex);
                 return;
             }
+            EndChatCaller(sessionId);
             try
             {
                 if (created) await _acp.CloseSessionAsync(sessionId);
@@ -506,9 +513,10 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
                 finally { _surface.ForgetPending(sessionId); }
             }
 
-            if (ex is AcpUserFacingException)
+            if (ex is AcpUserFacingException or AcpMcpOfferException)
             {
-                // Composed for the user — the command it typed, the agent's own auth instructions.
+                // Composed for the user — the command it typed, the agent's own auth instructions,
+                // what is wrong with an MCP server listed in Settings.
                 await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError, ex.Message, ct);
                 return;
             }
@@ -533,6 +541,8 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
     /// </summary>
     private void OnAgentExited(string sessionId)
     {
+        // Its tools act for nobody once the agent is gone.
+        EndChatCaller(sessionId);
         if (!_journal.TryGet(sessionId, out var entry) || entry.Recovered)
         {
             _surface.ForgetPending(sessionId);
@@ -627,6 +637,7 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
     {
         await _acp.CloseSessionAsync(sessionId, ct);
         _turns.Forget(sessionId);
+        EndChatCaller(sessionId);
         _journal.MarkExited(sessionId);
         // The user's own end of the chat: its queue goes with it. A file left behind is logged, never a failed close.
         try { await _queue.ForgetAsync(sessionId, ct); }
@@ -836,5 +847,6 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
         _turns.Dispose();
         _queue.Dispose();
         await _acp.DisposeAsync();
+        foreach (var sessionId in _chatCallers.Keys) EndChatCaller(sessionId);
     }
 }

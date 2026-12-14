@@ -283,6 +283,81 @@ public sealed class LocalSessionBridgeManagerReconnectTests
         Assert.Same(rpcBridge, manager.CurrentBridge);
     }
 
+    /// <summary>Loses the server <paramref name="times"/> times, waiting for its replacement in between (not after the last).</summary>
+    private static async Task LoseAsync(LocalSessionBridgeManager manager, int times)
+    {
+        for (var i = 0; i < times; i++)
+        {
+            Assert.True(await WaitFor(() => manager.IsAvailable), $"no server to lose ({i})");
+            ((FakeBridge)manager.CurrentBridge!).RaiseDisconnected();
+        }
+    }
+
+    [Fact]
+    public async Task AServerThatKeepsStopping_IsLeftStopped_SaidSo_AndNotStartedByARequestEither()
+    {
+        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider();
+        var built = 0;
+        using var manager = NewManager(_ => { Interlocked.Increment(ref built); return Task.FromResult<ISessionBridge?>(new FakeBridge()); });
+        manager.Clock = clock;
+        var states = new System.Collections.Concurrent.ConcurrentQueue<ConnectionStateChangedEventArgs>();
+        manager.ConnectionStateChanged += (_, e) => states.Enqueue(e);
+        Assert.True(await manager.TryInitializeAsync());
+
+        await LoseAsync(manager, LocalSessionBridgeManager.MaxRestarts);
+
+        Assert.True(manager.KeepsStopping);
+        Assert.Equal(LocalSessionBridgeManager.MaxRestarts, Volatile.Read(ref built)); // the first, and one for each loss but the last
+        var last = states.Last();
+        Assert.Equal(ConnectionStateKind.Failed, last.State);
+        Assert.Contains("stopped 5 times", last.Error);
+        var refused = await Assert.ThrowsAsync<LocalServerUnavailableException>(() => manager.GetOrCreateBridgeAsync(new LocalTransportConfig()));
+        Assert.Contains("stopped 5 times", refused.Message);
+        Assert.Equal(LocalSessionBridgeManager.MaxRestarts, Volatile.Read(ref built));
+
+        // Not for ever: work that nobody is watching (an agent, an overnight build) gets its server back.
+        clock.Advance(LocalSessionBridgeManager.RestartCoolDown);
+        Assert.NotNull(await manager.GetOrCreateBridgeAsync(new LocalTransportConfig()));
+    }
+
+    [Fact]
+    public async Task LossesFarApart_AreNotALoop()
+    {
+        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider();
+        using var manager = NewManager(_ => Task.FromResult<ISessionBridge?>(new FakeBridge()));
+        manager.Clock = clock;
+        Assert.True(await manager.TryInitializeAsync());
+        for (var i = 0; i < LocalSessionBridgeManager.MaxRestarts * 2; i++)
+        {
+            await LoseAsync(manager, 1);
+            clock.Advance(LocalSessionBridgeManager.RestartWindow / 2);
+        }
+        Assert.True(await WaitFor(() => manager.IsAvailable));
+        Assert.False(manager.KeepsStopping);
+    }
+
+    [Fact]
+    public async Task StartItAgain_ClearsTheBound_AndAnnouncesTheNewServer()
+    {
+        using var manager = NewManager(_ => Task.FromResult<ISessionBridge?>(new FakeBridge()));
+        Assert.True(await manager.TryInitializeAsync());
+        await LoseAsync(manager, LocalSessionBridgeManager.MaxRestarts);
+        Assert.True(manager.KeepsStopping);
+        var reconnected = 0;
+        manager.BridgeReconnected += (_, _) => Interlocked.Increment(ref reconnected);
+
+        Assert.False(manager.TriggerReconnect("user@host:22")); // not its key
+        Assert.True(manager.TriggerReconnect(LocalSessionBridgeManager.LocalKey));
+
+        Assert.True(await WaitFor(() => Volatile.Read(ref reconnected) == 1));
+        Assert.True(manager.IsAvailable);
+        Assert.False(manager.KeepsStopping);
+        // Pressed again with a server there: answered, and nothing is started beside it.
+        var current = manager.CurrentBridge;
+        Assert.True(manager.TriggerReconnect(LocalSessionBridgeManager.LocalKey));
+        Assert.Same(current, manager.CurrentBridge);
+    }
+
     [Fact]
     public async Task Dispose_CancelsAnInFlightReconnect()
     {

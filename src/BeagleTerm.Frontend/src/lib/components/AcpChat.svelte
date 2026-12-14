@@ -8,6 +8,8 @@
   import { readElicitation } from '$lib/utils/acp-elicitation';
   import { acpChatStateOf, type AcpConfigOption, type AcpPermissionOption } from '$lib/stores/acp-chat-state.svelte';
   import { contextRestored, continuedPrompt, freshConversationNotice, shouldAutoResume } from '$lib/utils/auto-resume';
+  import { acpMcpFacts } from '$lib/stores/acp-mcp-preferences.svelte';
+  import { mcpWithheldNotice } from '$lib/utils/acp-mcp-notice';
   import { autoContinueFields } from '$lib/stores/auto-continue.svelte';
   import { send, onConnectionChange } from '$lib/stores/messages';
   import { agentTurns, readTurnState } from '$lib/stores/agent-turns.svelte';
@@ -308,6 +310,12 @@
   function showContinued(sess: AiChatSession, payload: unknown) {
     // A resume the agent could not honour: say so before anything else, since the transcript above reads like
     // context the agent shares and it does not. The daemon never sends a continuation in this case.
+    const toolsNotice = mcpWithheldNotice(payload);
+    if (toolsNotice) {
+      flushSync(() => {
+        sess.messages = [...sess.messages, { id: crypto.randomUUID(), role: 'system', content: toolsNotice, timestamp: new Date() }];
+      });
+    }
     if (contextRestored(payload) === false) {
       flushSync(() => {
         sess.messages = [...sess.messages, {
@@ -344,7 +352,9 @@
       send('acp:create', {
         command, initialPrompt, cwd, correlationId: session.correlationId, sessionManagerId,
         resumeAgentSessionId, ...(adoptQueueOf ? { adoptQueueOf } : {}),
-        ...(resumeAgentSessionId ? autoContinueFields() : {})
+        ...(resumeAgentSessionId ? autoContinueFields() : {}),
+        // Settings → Agent tools, as facts: the daemon on the agent's host decides what is offered.
+        mcp: acpMcpFacts()
       });
       return session.correlationId;
     },

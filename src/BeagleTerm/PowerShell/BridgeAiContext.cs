@@ -21,7 +21,8 @@ internal sealed class BridgeAiContext : ISessionAgents
 
     public async Task CreateAcpSessionAsync(
         string sessionId, string? correlationId, string? command, string? cwd, string? initialPrompt,
-        CancellationToken ct = default, string? resumeAgentSessionId = null, string? adoptQueueOf = null, bool? autoContinue = null)
+        CancellationToken ct = default, string? resumeAgentSessionId = null, string? adoptQueueOf = null, bool? autoContinue = null,
+        JsonElement? mcp = null)
     {
         var bridge = await _getBridge(ct);
         var response = await bridge.SendRequestAsync("acp.create", new
@@ -33,7 +34,8 @@ internal sealed class BridgeAiContext : ISessionAgents
             initialPrompt,
             resumeAgentSessionId,
             adoptQueueOf,
-            autoContinue
+            autoContinue,
+            mcp
         }, ct);
 
         // The daemon's error text is already allowlisted (RpcErrorScrub, or an

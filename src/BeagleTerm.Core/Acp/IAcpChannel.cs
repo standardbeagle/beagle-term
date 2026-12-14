@@ -94,6 +94,12 @@ public sealed record AcpCreateRequest
     /// cut-off chat's resume would otherwise start with. Null leaves it to the daemon's default (on).
     /// </summary>
     public bool? AutoContinue { get; init; }
+    /// <summary>
+    /// The user's MCP facts for the daemon (<c>{beagleterm?: bool, servers?: [...]}</c>, from Settings): whether to
+    /// offer BeagleTerm's own tools, and the servers the user listed — secret NAMES, never values. The daemon on
+    /// the agent's host decides what is offered (<c>AcpMcpOffer</c>). Null: its defaults.
+    /// </summary>
+    public System.Text.Json.JsonElement? Mcp { get; init; }
 }
 
 /// <summary>
