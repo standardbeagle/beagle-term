@@ -146,6 +146,39 @@ describe('ActionBar', () => {
     stop();
   });
 
+  it('says how long a background process has been starting, and offers another only after a while, only when pressed', async () => {
+    const stop = localServer.initialize();
+    const bar = render();
+    await vi.waitFor(() => expect(h.request).toHaveBeenCalledWith('connection:getLocalServer', {}));
+    await new Promise((r) => setTimeout(r, 0)); // its answer is in
+    h.request.mockClear();
+    const say = (startingMs: number | null) => {
+      h.handlers.get('connection:localServer')!({ startingMs, keepsTerminals: true });
+      flushSync();
+    };
+    const row = () => bar.querySelector('[data-testid="local-server-bar"]');
+    const button = () => row()?.querySelector<HTMLButtonElement>('[data-testid="local-server-restart"]');
+    say(1_000);
+    expect(row()).toBeNull();
+    // Past the attempts the window makes: it is still starting, so this is said and not "did not start".
+    h.local = { state: 'failed', error: 'x' };
+    say(20_000);
+    expect(row()!.textContent).toContain('20 s so far');
+    expect(row()!.textContent).toContain('keep running');
+    expect(button()).toBeNull();
+    say(65_000);
+    expect(row()!.textContent).toContain('1 min 5 s');
+    expect(row()!.textContent).toContain('ends only the process that is starting. Programs in your terminals keep running');
+    expect(h.request).not.toHaveBeenCalled();
+
+    h.restart = { restarted: false, message: 'BeagleTerm could not end it.' };
+    button()!.click();
+    await vi.waitFor(() => expect(row()!.querySelector('[data-testid="local-server-error"]')?.textContent).toContain('could not end it'));
+    expect(h.request).toHaveBeenCalledWith('connection:restartLocalServer', {});
+    say(null);
+    stop();
+  });
+
   it('is one region with every row in it, most urgent first', () => {
     h.holder = { pid: 1 };
     h.older.set('devbox', { reason: 'unanswered', localVersion: 'b', remoteVersion: 'a' });

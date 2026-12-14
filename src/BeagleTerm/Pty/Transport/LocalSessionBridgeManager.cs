@@ -256,6 +256,12 @@ public sealed partial class LocalSessionBridgeManager : ISessionBridgeManager, I
         {
             return false; // attach-only and nothing to attach to yet: the caller waits, and says so on its pages
         }
+        catch (LocalServerUnavailableException stopped) when (KeepsStopping)
+        {
+            // Every request of the window asks while it is left stopped; NoteLoss logged why, once.
+            Volatile.Write(ref _lastStartFailure, stopped);
+            return false;
+        }
         catch (Exception ex)
         {
             DiagnosticLog.Log($"[LocalSessionBridgeManager] Initialization failed: {ex}");
@@ -317,6 +323,18 @@ public sealed partial class LocalSessionBridgeManager : ISessionBridgeManager, I
             throw new LocalDaemonNotRunningException();
         // Which part failed and what to do, never the bare "not available" this used to say.
         throw Volatile.Read(ref _lastStartFailure) ?? LocalServerUnavailableException.From(null);
+    }
+
+    /// <summary>The server this window is starting, for <c>LocalServerBar</c>. Settable for tests.</summary>
+    internal LocalServerStart ServerStart { get; set; } = LocalSessionBridge.Starts;
+
+    /// <summary>"Restart it" for a server that has been starting too long: ends that one and starts another. Null, or why not.</summary>
+    internal string? RestartStarting()
+    {
+        if (ServerStart.EndAtTheUsersRequest() is { } why) return why;
+        Log("[LocalSessionBridgeManager] Ended a session server that had not answered yet, at the user's request; starting another");
+        TriggerReconnect(LocalKey);
+        return null;
     }
 
     /// <summary>Why the last attempt to start or reach the local session server failed, for the user.</summary>

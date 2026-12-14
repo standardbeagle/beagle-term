@@ -183,7 +183,7 @@ internal sealed class ConnectionDoctor
         SshClient client;
         try
         {
-            client = await ConnectSshAsync(config, ct);
+            client = await ConnectSshAsync(config, ct, useRememberedPassword: true);
             Report(new DiagnosticResult("ssh", DiagnosticStatus.Ok,
                 // The destination the client was given, not Hostname:Port — a port left to
                 // ~/.ssh/config is not known here, and naming the parse-time one would claim a
@@ -196,8 +196,13 @@ internal sealed class ConnectionDoctor
             // text: an exception message is internals (security rule 3).
             DiagnosticLog.Log($"[ConnectionDoctor] login to {config.Hostname} failed: {ex}");
             WorkspaceConnection.WrapWithPhaseContext(ex, "ssh:connect", out var wrapped, config.Hostname);
-            Report(new DiagnosticResult("ssh", DiagnosticStatus.Error,
-                wrapped is ConnectionFailedException cfe ? cfe.Message : "The login failed. See the diagnostic log for details."));
+            var message = wrapped is ConnectionFailedException cfe ? cfe.Message : "The login failed. See the diagnostic log for details.";
+            // The host refused this computer's keys: offer the next step of "Set up key login".
+            var step = wrapped is ConnectionFailedException { Reason: ConnectionFailureReason.AuthFailed }
+                       && config.AuthMethod != SshAuthMethod.Password
+                ? KeyLoginStep(config, SshLoginKey.PrivateKeyPath)
+                : null;
+            Report(new DiagnosticResult("ssh", DiagnosticStatus.Error, message, step?.Fix, step?.Action));
             return results;
         }
 
@@ -540,6 +545,9 @@ internal sealed class ConnectionDoctor
             "restart-daemon" => await ReconnectAsync(config, TimeSpan.FromSeconds(30),
                 "Daemon restarted and connection re-established", "Daemon restart failed", ct),
             "clean-socket" => await CleanSocketAsync(config, ct),
+            CreateLoginKeyAction => CreateLoginKey(config),
+            _ when fixAction.StartsWith(InstallLoginKeyAction, StringComparison.Ordinal)
+                => await InstallLoginKeyAsync(config, fixAction[InstallLoginKeyAction.Length..], ct),
             _ when fixAction.StartsWith(TrustHostKeyAction, StringComparison.Ordinal)
                 => await TrustHostKeyAsync(config, fixAction[TrustHostKeyAction.Length..], ct),
             _ => new DiagnosticResult("fix", DiagnosticStatus.Error,
@@ -731,6 +739,118 @@ internal sealed class ConnectionDoctor
             "runs the host confirms the new key; then remove its old line from known_hosts (ssh-keygen -R " + config.Hostname + ").");
     }
 
+    internal const string CreateLoginKeyAction = "key-login:create";
+    internal const string InstallLoginKeyAction = "key-login:install:";
+
+    /// <summary>
+    /// The next step of "Set up key login" for a host that refused this computer's keys, each its
+    /// own button so each write is asked for: with no key, create one (this computer only); with
+    /// one, add it to the host (one line in its authorized_keys, after a password login). Null when
+    /// a key is there but cannot be read as an ed25519 key: it is the person's, and left alone.
+    /// </summary>
+    internal static (string Fix, string Action)? KeyLoginStep(WorkspaceTransportConfig config, string keyPath)
+    {
+        var shown = SshLoginKey.Display(keyPath);
+        if (!SshLoginKey.AnyExists(keyPath))
+            return ($"Set up key login so you are not asked for a password, step 1 of 2: create a key for this computer at {shown} " +
+                    "(no passphrase, readable only by you). Nothing is sent to the host in this step.",
+                    CreateLoginKeyAction);
+        if (SshLoginKey.ReadPublicKey(keyPath) is not { } line) return null;
+        var fingerprint = SshLoginKey.Fingerprint(line);
+        return ($"Set up key login, step 2 of 2: add this computer's key ({shown}.pub, {fingerprint}) to the end of " +
+                $"{config.Username ?? Environment.UserName}@{config.Hostname}'s ~/.ssh/authorized_keys. You will be asked for its password once; " +
+                "nothing already in the file is changed.",
+                InstallLoginKeyAction + fingerprint);
+    }
+
+    /// <summary>Step 1: create the key. Refuses when either file exists; it never replaces a key.</summary>
+    private static DiagnosticResult CreateLoginKey(TransportConfig config)
+    {
+        if (config is not WorkspaceTransportConfig)
+            return new DiagnosticResult("fix", DiagnosticStatus.Error, "Only an SSH host can use a login key");
+        var path = SshLoginKey.PrivateKeyPath;
+        try
+        {
+            var line = SshLoginKey.Create(path, SshLoginKey.DefaultComment());
+            DiagnosticLog.Log($"[ConnectionDoctor] created login key {path} ({SshLoginKey.Fingerprint(line)})");
+            return new DiagnosticResult("fix", DiagnosticStatus.Ok,
+                $"Created {SshLoginKey.Display(path)} ({SshLoginKey.Fingerprint(line)}). Next: add it to the host.");
+        }
+        catch (InvalidOperationException)
+        {
+            return new DiagnosticResult("fix", DiagnosticStatus.Error,
+                $"{SshLoginKey.Display(path)} already exists, and was left as it is.");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            DiagnosticLog.Log($"[ConnectionDoctor] could not create login key {path}: {ex}");
+            return new DiagnosticResult("fix", DiagnosticStatus.Error,
+                $"Could not create {SshLoginKey.Display(path)}. Nothing was written. See the diagnostic log for details.");
+        }
+    }
+
+    /// <summary>
+    /// Step 2: log in with the password (the credential prompt, or the password remembered for this
+    /// login), append the key the person was shown, then prove a key-only login works.
+    /// </summary>
+    private static async Task<DiagnosticResult> InstallLoginKeyAsync(TransportConfig config, string fingerprint, CancellationToken ct)
+    {
+        if (config is not WorkspaceTransportConfig ws)
+            return new DiagnosticResult("fix", DiagnosticStatus.Error, "Only an SSH host can use a login key");
+        var path = SshLoginKey.PrivateKeyPath;
+        if (SshLoginKey.ReadPublicKey(path) is not { } line || SshLoginKey.Fingerprint(line) != fingerprint)
+            return new DiagnosticResult("fix", DiagnosticStatus.Error,
+                "This computer's key is not the one you were shown. Nothing was sent to the host.");
+        if (PrompterFor(ws) is not { } prompter)
+            return new DiagnosticResult("fix", DiagnosticStatus.Error,
+                "There is no window to ask for the password. Nothing was sent to the host.");
+
+        string outcome;
+        try
+        {
+            using var client = await SshSettingsBuilder.CreateClientAsync(ws, prompter, ct).ConfigureAwait(false);
+            await client.ConnectAsync(ct).ConfigureAwait(false);
+            await (prompter.LoginPasswords?.CommitAsync(ct) ?? Task.CompletedTask).ConfigureAwait(false);
+            outcome = (await RunSshAsync(client, SshLoginKey.InstallScript(line), ct).ConfigureAwait(false)).Trim();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            DiagnosticLog.Log($"[ConnectionDoctor] adding the login key to {ws.Hostname} failed: {ex}");
+            WorkspaceConnection.WrapWithPhaseContext(ex, "ssh:connect", out var wrapped, ws.Hostname);
+            return new DiagnosticResult("fix", DiagnosticStatus.Error,
+                "The key was not added. " + (wrapped is ConnectionFailedException cfe ? cfe.Message : "See the diagnostic log for details."));
+        }
+        DiagnosticLog.Log($"[ConnectionDoctor] login key {fingerprint} on {ws.Hostname}: {outcome}");
+
+        try
+        {
+            // No prompter: this login can only succeed with the key.
+            using var keyOnly = await ConnectSshAsync(ws, ct).ConfigureAwait(false);
+            return new DiagnosticResult("fix", DiagnosticStatus.Ok,
+                $"Key login works. {ws.Hostname} will not ask for a password from this computer.");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            DiagnosticLog.Log($"[ConnectionDoctor] key-only login to {ws.Hostname} after adding the key failed: {ex}");
+            return new DiagnosticResult("fix", DiagnosticStatus.Warning,
+                $"The key is in {ws.Hostname}'s authorized_keys, but the host did not accept it. Its SSH server may not allow key logins " +
+                "(PubkeyAuthentication), or may need ~/.ssh to be writable only by you.");
+        }
+    }
+
+    /// <summary>The window's credential prompt for a doctor step that must log in with a password; null with no window.</summary>
+    private static CredentialPrompter? PrompterFor(WorkspaceTransportConfig config)
+    {
+        var manager = WorkspaceConnectionManager.Default;
+        var host = CredentialHost.Of(config);
+        if (manager.PasswordProviderFor?.Invoke(host) is not { } provider) return null;
+        var prompter = CredentialPrompter.Create(null, provider, CredentialPrompter.DefaultPromptTimeoutMs, null);
+        if (prompter is null) return null;
+        prompter.QuestionProvider = manager.QuestionProviderFor?.Invoke(host);
+        prompter.LoginPasswords = prompter.QuestionProvider is null ? null : SshLoginPasswords.SessionFor(config.ConnectionKey);
+        return prompter;
+    }
+
     internal const string TrustHostKeyAction = "trust-host-key:";
 
     /// <summary>
@@ -772,9 +892,13 @@ internal sealed class ConnectionDoctor
     /// a different route than the connect it was diagnosing — or, for an alias, no host at all.
     /// No prompter: a doctor run has nobody to ask.
     /// </summary>
-    internal static async Task<SshClient> ConnectSshAsync(WorkspaceTransportConfig config, CancellationToken ct)
+    internal static async Task<SshClient> ConnectSshAsync(WorkspaceTransportConfig config, CancellationToken ct,
+        bool useRememberedPassword = false)
     {
-        var client = await SshSettingsBuilder.CreateClientAsync(config, prompter: null, ct).ConfigureAwait(false);
+        // Still nobody to ask; but a password the person chose to remember for this login is
+        // theirs to have used, as the connect itself would.
+        var prompter = useRememberedPassword ? CredentialPrompter.RecallOnlyFor(config.ConnectionKey) : null;
+        var client = await SshSettingsBuilder.CreateClientAsync(config, prompter, ct).ConfigureAwait(false);
         try
         {
             using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct);

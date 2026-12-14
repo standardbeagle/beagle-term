@@ -36,6 +36,12 @@ namespace BeagleTerm.Web;
 /// says its path; putting that path at a terminal's prompt is TYPING, judged as every other key the device sends
 /// (<c>screen:input</c> for an agent, <c>screen:inputAny</c> with Full terminal). A download is one capped file the
 /// daemon reads as the user. The replies carry file bytes and paths, so the hub sends them to the asking socket alone.</item>
+/// <item><b>chats</b> ("Agent chats"; off unless the user turns it on for the device in Settings): the <c>/acp</c> chats of
+/// the user's hosts — list them, watch one (its conversation so far, then live; never an attach, so the window keeps
+/// the chat), and take part as the user: a prompt, Stop, an answer to the agent's permission request or question, a
+/// model or mode. A chat's transcript carries what the agent read and ran, which is more than the inbox shows, so
+/// it is a grant of its own. STARTING a chat (<c>chat:start</c>, <c>chat:resume</c>) runs a program as the user, so it
+/// needs <see cref="Agents"/> as well (<see cref="Refuse"/>), and names a project key and a registered agent only.</item>
 /// <item><b>never</b>: secrets, SSH credentials, any other <c>file.*</c>, settings, plugins, any other spawning, desktop shutdown and
 /// every other layout write, server replace — none of it is on any list.</item>
 /// </list>
@@ -48,6 +54,7 @@ internal static partial class DeviceGate
     public const string Terminal = "terminal";
     public const string Agents = "agents";
     public const string Files = "files";
+    public const string Chats = "chats";
 
     /// <summary>The session server's own questions (kept in step with <c>SurfaceRpcHandler.DaemonQuestionNamespace</c>).</summary>
     internal const string DaemonQuestionNamespace = "beagle-";
@@ -95,9 +102,10 @@ internal static partial class DeviceGate
     /// <summary>
     /// Full terminal: "New terminal here" — the user's shell started in a project's checkout (the daemon picks the
     /// folder and the shell from a project key). A new shell is as much power as typing into any shell, so it is the
-    /// Full terminal scope's and no other's (W3-contract.md §3.6).
+    /// Full terminal scope's and no other's (W3-contract.md §3.6). <c>shell:list</c> names the Windows shells that host
+    /// can open instead, for the same button.
     /// </summary>
-    private static readonly string[] NewTerminal = ["process:spawnInProject"];
+    private static readonly string[] NewTerminal = ["process:spawnInProject", "shell:list"];
 
     /// <summary>Pushed: a watched terminal's screen — to the socket that holds the watch only (DeviceSocketHub).</summary>
     private static readonly string[] TerminalViewPushes = ["screen:event"];
@@ -137,9 +145,37 @@ internal static partial class DeviceGate
     internal static readonly string[] FileTransfer =
         ["files:uploadBegin", "files:uploadChunk", "files:uploadEnd", "files:uploadAbort", "files:download"];
 
-    /// <summary>Whether a frame's type is one whose replies go to the asking socket only: a file transfer's, a command list's.</summary>
+    // --- Agent chats (the chats scope) --------------------------------------------------------------------------------
+
+    /// <summary>
+    /// Agent chats (the <see cref="Chats"/> scope): list a host's <c>/acp</c> chats, watch one, and act in it as the user.
+    /// <c>chat:start</c> / <c>chat:resume</c> start an agent, so <see cref="Refuse"/> asks for <see cref="Agents"/> too.
+    /// </summary>
+    internal static readonly string[] ChatTypes =
+    [
+        "chat:list", "chat:watch", "chat:unwatch",
+        "chat:prompt", "chat:cancel", "chat:answer", "chat:setOption",
+        "chat:start", "chat:resume",
+    ];
+
+    /// <summary>Pushed: a watched chat's conversation — to the socket that holds the watch only (DeviceSocketHub).</summary>
+    private static readonly string[] ChatPushes = ["chat:event"];
+
+    /// <summary>The agents a device may start a chat with (kept in step with <c>AgentChatHandler.StartableAgents</c>).</summary>
+    private static readonly FrozenSet<string> StartableAgents =
+        new[] { "agy", "opencode", "codex", "cursor", "copilot" }.ToFrozenSet(StringComparer.Ordinal);
+
+    // ------------------------------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// Whether a frame's type is one whose replies go to the asking socket only: a file transfer's, a command list's, and
+    /// an agent chat's (a chat's list and the outcome of acting in it are the asking device's business, and another
+    /// device may not hold the chats scope). A chat WATCH is routed by its watch instead (DeviceSocketHub).
+    /// </summary>
     public static bool IsPrivateReply(string type) =>
-        type.StartsWith("files:", StringComparison.Ordinal) || type.StartsWith("screen:commands", StringComparison.Ordinal);
+        type.StartsWith("files:", StringComparison.Ordinal) || type.StartsWith("screen:commands", StringComparison.Ordinal)
+        || (type.StartsWith("chat:", StringComparison.Ordinal)
+            && !type.StartsWith("chat:watch", StringComparison.Ordinal) && !type.StartsWith("chat:event", StringComparison.Ordinal));
 
     // ------------------------------------------------------------------------------------------------------------
 
@@ -173,6 +209,7 @@ internal static partial class DeviceGate
         [Terminal] = AnyTerminalInput.Concat(NewTerminal).ToFrozenSet(StringComparer.Ordinal),
         [Agents] = AgentStart.ToFrozenSet(StringComparer.Ordinal),
         [Files] = FileTransfer.ToFrozenSet(StringComparer.Ordinal),
+        [Chats] = ChatTypes.ToFrozenSet(StringComparer.Ordinal),
     }.ToFrozenDictionary(StringComparer.Ordinal);
 
     /// <summary>The web host router's gate: every type any scope lists, and nothing else.</summary>
@@ -192,6 +229,7 @@ internal static partial class DeviceGate
             if (id is null || id.StartsWith(DaemonQuestionNamespace, StringComparison.Ordinal)) return "approve";
         }
         if (type == "backlog:add") return RefuseAgentStart(payload);
+        if (type is "chat:start" or "chat:resume") return RefuseChatStart(scopes, type, payload);
         return null;
     }
 
@@ -207,6 +245,24 @@ internal static partial class DeviceGate
             if (payload.TryGetProperty(name, out var v) && v.ValueKind != JsonValueKind.Null) return "agents";
         var project = payload.TryGetProperty("project", out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() : null;
         return project is not null && ProjectKey().IsMatch(project) ? null : "agents";
+    }
+
+    /// <summary>
+    /// A device's <c>chat:start</c> needs Start agents as well as Agent chats, names a project KEY and one of the
+    /// registered agents, and carries no folder, command, desktop or MCP server; <c>chat:resume</c> needs Start agents and names
+    /// only the chat it resumes.
+    /// </summary>
+    private static string? RefuseChatStart(IReadOnlyCollection<string> scopes, string type, JsonElement payload)
+    {
+        if (!scopes.Contains(Agents)) return "agents";
+        if (payload.ValueKind != JsonValueKind.Object) return "chats";
+        foreach (var name in new[] { "cwd", "command", "desktop", "resumeAgentSessionId", "mcp" })
+            if (payload.TryGetProperty(name, out var v) && v.ValueKind != JsonValueKind.Null) return "chats";
+        if (type == "chat:resume") return null;
+        var project = payload.TryGetProperty("project", out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() : null;
+        var agent = payload.TryGetProperty("agent", out var a) && a.ValueKind == JsonValueKind.String ? a.GetString() : null;
+        return project is not null && ProjectKey().IsMatch(project) && agent is not null && StartableAgents.Contains(agent)
+            ? null : "chats";
     }
 
     /// <summary>A project key's shape: a lowercase kind of two or more letters, a colon, then something.</summary>
@@ -227,7 +283,7 @@ internal static partial class DeviceGate
         "project:changed", "project:removed",
         "desktop:changed",
         "config:trace",
-    }.Concat(RemoteHostPushes).Concat(TerminalViewPushes).Concat(BacklogPushes).ToFrozenSet(StringComparer.Ordinal);
+    }.Concat(RemoteHostPushes).Concat(TerminalViewPushes).Concat(BacklogPushes).Concat(ChatPushes).ToFrozenSet(StringComparer.Ordinal);
 
     /// <summary>Replies whose type is not <c>&lt;request&gt;:result</c> (legacy names an allowed request answers with).</summary>
     private static readonly FrozenSet<string> LegacyReplies = new[] { "desktop:listed" }.ToFrozenSet(StringComparer.Ordinal);
@@ -269,7 +325,7 @@ internal static partial class DeviceGate
     [GeneratedRegex("""^\{\s*"type"\s*:\s*"([^"\\]{1,128})"\s*,""")]
     private static partial Regex LeadingType();
 
-    /// <summary>The scopes a device row names, keeping only known ones; approve, terminal, agents and files only when asked for.</summary>
+    /// <summary>The scopes a device row names, keeping only known ones; approve, terminal, agents, files and chats only when asked for.</summary>
     public static IReadOnlyList<string> Known(IEnumerable<string> scopes) =>
         scopes.Where(Scopes.ContainsKey).Distinct(StringComparer.Ordinal).ToList();
 }

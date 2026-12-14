@@ -12,9 +12,10 @@ namespace BeagleTerm.App.Handlers;
 /// <item><c>connection:stopLocalHolder {pid}</c> → "Stop it and start fresh": a graceful <c>server.shutdown</c> over the
 /// socket, a kill if that fails and the process is ours to kill, then this window's own connect. The pid must be the
 /// holder's (a stale banner stops nothing). Answers <c>{stopped, connected, message}</c>.</item>
-/// <item><c>connection:getLocalServer</c> → whether this computer's server answers (<see cref="ServerPayload"/>), for a
-/// page that loaded after <c>connection:localServer</c> was sent.</item>
-/// <item><c>connection:restartLocalServer</c> → "Restart it", for one that does not. Answers <c>{restarted, message}</c>.</item>
+/// <item><c>connection:getLocalServer</c> → whether this computer's server is being started and for how long, and whether it
+/// answers (<see cref="ServerPayload"/>), for a page that loaded after <c>connection:localServer</c> was sent.</item>
+/// <item><c>connection:restartLocalServer</c> → "Restart it", for one that does not get there or does not answer. Answers
+/// <c>{restarted, message}</c>.</item>
 /// </list>
 /// </summary>
 internal sealed class LocalHolderHandler(MessageSender sender, LocalSessionBridgeManager local) : IMessageHandler
@@ -29,28 +30,20 @@ internal sealed class LocalHolderHandler(MessageSender sender, LocalSessionBridg
         register("connection:stopLocalHolder", StopAsync);
         register("connection:getLocalServer", p =>
         {
-            sender.Reply("connection:getLocalServer", RequestIds.From(p), ServerPayload(local.NotAnswering));
+            sender.Reply("connection:getLocalServer", RequestIds.From(p), ServerPayload(local));
             return Task.CompletedTask;
         });
         register("connection:restartLocalServer", RestartAsync);
     }
-
-    /// <summary>
-    /// The wire shape of a server that does or does not answer. <c>keepsTerminals</c>: its terminals run in a process of
-    /// their own (Windows) and a restart leaves them running.
-    /// </summary>
-    internal static Dictionary<string, object?> ServerPayload(LocalSessionBridgeManager.Silent? silent) => new()
-    {
-        ["notAnswering"] = silent is not null,
-        ["keepsTerminals"] = OperatingSystem.IsWindows(),
-    };
 
     private async Task RestartAsync(JsonElement payload)
     {
         var ids = RequestIds.From(payload);
         try
         {
-            var (restarted, message) = await local.RestartNotAnsweringAsync(CancellationToken.None).ConfigureAwait(false);
+            var (restarted, message) = local.ServerStart.Pending is not null
+                ? local.RestartStarting() is { } why ? (false, why) : (true, (string?)null)
+                : await local.RestartNotAnsweringAsync(CancellationToken.None).ConfigureAwait(false);
             // Composed by the manager for the user: fixed sentences.
             sender.Reply("connection:restartLocalServer", ids, new Dictionary<string, object?> { ["restarted"] = restarted, ["message"] = message });
         }
@@ -60,6 +53,18 @@ internal sealed class LocalHolderHandler(MessageSender sender, LocalSessionBridg
             sender.ReplyError("connection:restartLocalServer", ids, ErrorSanitizer.ForClient(ex));
         }
     }
+
+    /// <summary>
+    /// The wire shape of this computer's server: <c>startingMs</c> so far, null when none is being started;
+    /// <c>notAnswering</c>, for one that is there and silent. <c>keepsTerminals</c>: its terminals run in a process of their
+    /// own (Windows), so ending it leaves them running.
+    /// </summary>
+    internal static Dictionary<string, object?> ServerPayload(LocalSessionBridgeManager local) => new()
+    {
+        ["startingMs"] = local.ServerStart.Pending is { } starting ? (long)starting.For.TotalMilliseconds : null,
+        ["notAnswering"] = local.NotAnswering is not null,
+        ["keepsTerminals"] = OperatingSystem.IsWindows(),
+    };
 
     /// <summary>The wire shape of a holder; <c>held: false</c> when there is none.</summary>
     internal static Dictionary<string, object?> Payload(LocalDaemonHolder? holder)

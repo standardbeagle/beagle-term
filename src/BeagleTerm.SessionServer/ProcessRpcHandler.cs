@@ -165,6 +165,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         // Its token goes with it: a leftover tool still holding it acts as nobody.
         ProcessTokens.Revoke(processId);
         _lastScreenSinks.TryRemove(processId, out _);
+        // An agent terminal disposed without an exit of its own still ends for its chat (a no-op after OnProcessExited).
+        ReportAgentTerminalExit(processId, null, null);
         // Its end-with-parent children go with it — every way out of the index passes here.
         EndChildrenOf(processId);
         _provenParent.TryRemove(processId, out _);
@@ -302,6 +304,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         Register("process.run", RpcWork.NewWork, HandleProcessRun);
         Register("process.spawn", RpcWork.NewWork, HandleProcessSpawn);
         RegisterTemplateMethods();
+        RegisterWindowsShellMethods();
         Register("process.list", RpcWork.Plumbing, HandleProcessList);
         Register("process.kill", RpcWork.Plumbing, HandleProcessKill);
         Register("process.input", RpcWork.Plumbing, HandleProcessInput);
@@ -681,7 +684,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             // "Internal error" left a /claude panel with nothing to act on.
             RpcErrorScrub.LogFault("process.spawn", notFound.InnerException ?? notFound);
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InternalError, notFound.Message,
-                new { command = notFound.Command, reason = "not-found" }, cancellationToken);
+                new { command = notFound.Command, reason = notFound.Reason }, cancellationToken);
         }
         catch (Exception ex)
         {
@@ -1859,6 +1862,10 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         }
     }
 
+    /// <summary>The terminals a crashed server left that do not answer yet (<see cref="SessionServer.LeftRunning"/>), and another try at them.</summary>
+    internal Func<(IReadOnlyList<string> StillRunning, bool Unnamed)>? LeftRunning { get; set; }
+    internal Func<CancellationToken, Task>? RetryLeft { get; set; }
+
     private async Task HandleProcessAttach(ServerClient client, JsonRpcRequest request,
         CancellationToken cancellationToken)
     {
@@ -1872,9 +1879,19 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
 
         if (!_processIndex.TryGetValue(processId, out var managed))
         {
-            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
-                $"Process '{processId}' not found", ProcessNotFoundData(processId), cancellationToken);
-            return;
+            // One a crash left in its host that has not answered yet: this is the window's Retry. "Not found" is proof
+            // that it is gone, so it is never said of one that runs.
+            if (RetryLeft is { } retry) await retry(cancellationToken);
+            if (!_processIndex.TryGetValue(processId, out managed))
+            {
+                if (LeftRunning?.Invoke() is { } left && (left.Unnamed || left.StillRunning.Contains(processId)))
+                    await client.ReplyErrorAsync(request, JsonRpcProtocol.InternalError,
+                        left.StillRunning.Contains(processId) ? SessionServer.StillRunningMessage : "It may still be running; BeagleTerm is still reconnecting to terminals.", cancellationToken);
+                else
+                    await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                        $"Process '{processId}' not found", ProcessNotFoundData(processId), cancellationToken);
+                return;
+            }
         }
 
         var cols = GetIntParam(request, "cols");
@@ -2008,6 +2025,10 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         // passed off as the program's: the window then says "ended", not "failed with -1".
         var exitCodeKnown = exiting?.ExitCodeKnown ?? true;
         ServerLog.Log($"process.exited: processId={processId} exitCode={exitCode}{(exitCodeKnown ? "" : " (unknown)")}");
+        // A Windows shell that ends as it starts says why only on its own screen (interop's error, a policy's
+        // refusal), which the window may never have drawn: kept in the log, and only from before anyone could type.
+        if (exiting is { ShellTitle: not null } && exitCode != 0 && DateTime.UtcNow - exiting.Model.StartedAt < TimeSpan.FromSeconds(3))
+            ServerLog.Log($"process.exited: {exiting.Model.Command} ended as it started, in {exiting.Model.Cols}x{exiting.Model.Rows}: {exiting.Preview()?.ReplaceLineEndings(" | ") ?? "(nothing on its screen)"}");
         _feeders.TryRemove(processId, out _);
         try { ExitObserved?.Invoke(processId, exitCode); }
         catch (Exception ex) { ServerLog.Log($"process.exited: {processId} exit observer failed: {ex.GetType().Name}"); }
@@ -2023,6 +2044,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         Bus?.Emit(Events.EventTypes.ProcessExited, subject,
             endedWithParent is null ? (object)new { exitCode } : new { exitCode, endedWithParent });
         DeliverLastScreen(processId, exiting);
+        // An agent terminal's chat learns how it ended while its screen can still be read (AcpTerminalHost).
+        ReportAgentTerminalExit(processId, exitCodeKnown ? exitCode : null, exiting);
 
         // Prune the index so the exited (soon-disposed) process is no longer resolvable.
         if (_processIndex.TryRemove(processId, out _)) RaiseProcessGone(processId);

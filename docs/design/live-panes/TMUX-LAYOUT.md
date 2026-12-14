@@ -166,6 +166,14 @@ panes must not suddenly read or type into its newest teammate.
 A consequence worth knowing: like tmux, `@N` now names the window's active pane, which after a split
 without `-d` is the new pane. Agent teams pass `-d` and address panes by `%N`, so they are unaffected.
 
+## A blank `-t` is refused where tmux accepts it
+
+tmux reads `-t ""` as the current pane. BeagleTerm refuses it, with tmux's own words (`can't find pane: `),
+for the commands that end a pane or type into one: `kill-pane`, `respawn-pane` and `send-keys`. A blank
+target is nearly always an unset variable (`tmux kill-pane -t "$PANE"`), and the current pane is then one
+nobody named. Every other command reads a blank `-t` as tmux does, and leaving `-t` out still means the
+current pane everywhere.
+
 ## Refusals
 
 Flags that cannot be honoured fail the way tmux reports a bad command, so a script finds out instead

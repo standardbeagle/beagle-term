@@ -36,7 +36,12 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader, ITreeD
         IProgress<TreeUploadProgress>? progress, CancellationToken ct)
         => LocalTreeCopy.CopyAsync(localPaths, remoteDir, progress, ct);
 
-    private const int StartTimeoutMs = 10_000;
+    // How long one attempt listens for a new server's first word. Not a limit on the server: LocalServerStart leaves it
+    // starting and the next attempt goes on listening to the same one.
+    private static readonly TimeSpan StartSilence = TimeSpan.FromSeconds(45);
+    internal static readonly LocalServerStart Starts = new(() => StartServerProcess(
+        FindServerBinary() ?? throw LocalServerUnavailableException.BinaryMissing()));
+
     // 15s (not 5s) to survive a cold PowerShell runspace open on a freshly-spawned or just-woken
     // daemon — the same cold-runspace slowness that forced the WSL bridge verify timeout to 15s.
     // A too-tight budget here reads a merely-slow daemon as dead.
@@ -157,6 +162,11 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader, ITreeD
 
     private static async Task<LocalSessionBridge?> TryCreateCoreAsync(CancellationToken ct)
     {
+        // One this window started and has not heard from yet: it is the one to wait for. Asked before discovery, which
+        // can see its socket before it serves and would call it somebody else's.
+        if (Starts.Pending is { } starting)
+            return await ConnectToStartedAsync(starting, ct);
+
         // tmux-like reconnect: if a local daemon from a previous GUI run is still alive,
         // attach to it (preserving its session state) instead of spawning a fresh server.
         var probeStart = PerfTrace.Now();
@@ -309,14 +319,23 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader, ITreeD
             return null;
         }
 
+        return await ConnectToStartedAsync(Starts.GetOrStart(), ct);
+    }
+
+    /// <summary>Waits for a server this window started, as long as it takes over as many attempts as it takes, and connects to it.</summary>
+    private static async Task<LocalSessionBridge?> ConnectToStartedAsync(LocalServerStart.Starting starting, CancellationToken ct)
+    {
         DetachedProcess? process = null;
         Socket? socket = null;
 
         try
         {
             var spawnStart = PerfTrace.Now();
-            process = StartServerProcess(serverPath);
-            var socketPath = await ReadSocketPathFromStdoutAsync(process, ct);
+            var (line, mine) = await Starts.WaitAsync(starting, StartSilence, ct);
+            // Another caller was waiting for it too and has it: it serves by now, so it is found as any running one is.
+            if (!mine) return await ConnectToIncumbentAsync(ct);
+            process = starting.Process;
+            var socketPath = SocketPathOf(process, line);
             // Cold .NET start of the daemon lives here. Measured at ~150ms on Windows, which is
             // NOT the dominant local stage — this comment used to claim it was, and optimising
             // here would have bought nothing. The real cost is the PowerShell SDK coming up
@@ -344,6 +363,7 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader, ITreeD
             bridge.StartReading();
 
             var localBridge = new LocalSessionBridge(process, socket, bridge);
+            process = null; // the bridge releases the handle from here on
             // First RPC against a cold runspace — the known slow spot on un-pre-warmed hosts.
             var verifyStart = PerfTrace.Now();
             await localBridge.VerifyHealthAsync(ct);
@@ -373,11 +393,9 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader, ITreeD
         {
             DiagnosticLog.Log($"[LocalSessionBridge] Failed to create: {ex.Message}");
             socket?.Dispose();
-            if (process is not null)
-            {
-                try { if (!process.HasExited) process.Kill(); } catch { }
-                process.Dispose();
-            }
+            // The handle only, never the process: it said where it serves, so the next attempt finds it there, and it may
+            // hold terminals it took over from a crashed server. One that is still starting stays with Starts.
+            process?.Dispose();
             throw;
         }
     }
@@ -751,14 +769,9 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader, ITreeD
         return process;
     }
 
-    private static async Task<string> ReadSocketPathFromStdoutAsync(
-        DetachedProcess process, CancellationToken ct)
+    /// <summary>The socket path a started server printed, or why there is none.</summary>
+    private static string SocketPathOf(DetachedProcess process, string? line)
     {
-        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeoutCts.CancelAfter(StartTimeoutMs);
-
-        var line = await process.StandardOutput.ReadLineAsync(timeoutCts.Token);
-
         if (string.IsNullOrWhiteSpace(line))
         {
             // Give the exit a bounded moment to land before deciding WHY there was no socket

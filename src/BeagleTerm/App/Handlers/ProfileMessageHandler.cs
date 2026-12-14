@@ -41,6 +41,7 @@ internal sealed class ProfileMessageHandler : IMessageHandler
         register("profile:create", p => { HandleProfileCreate(p); return Task.CompletedTask; });
         register("profile:update", p => { HandleProfileUpdate(p); return Task.CompletedTask; });
         register("profile:delete", p => { HandleProfileDelete(p); return Task.CompletedTask; });
+        register("profile:pin", p => { HandleProfilePin(p); return Task.CompletedTask; });
         register("profile:import-ssh", p => { HandleProfileImportSsh(p); return Task.CompletedTask; });
         register("profile:detect-wsl", HandleDetectWslAsync);
         // Off the transport's read thread: `docker ps` waits up to 5s, and with Docker Desktop's WSL backend down it
@@ -125,6 +126,39 @@ internal sealed class ProfileMessageHandler : IMessageHandler
         catch (Exception ex)
         {
             DiagnosticLog.Log($"[ProfileMessageHandler] HandleProfileCreate failed: {ex}");
+            _sender.ReplyErrorAs("profile:error", ids, ErrorSanitizer.ForClient(ex));
+        }
+    }
+
+    /// <summary>
+    /// <c>profile:pin {id, alwaysShow}</c>: lists the profile's host in the rail always, or stops.
+    /// Its own message because an imported profile refuses <c>profile:update</c>, and pinning one is
+    /// exactly what a user with an SSH config wants. Answered with <c>profile:updated</c>.
+    /// </summary>
+    private void HandleProfilePin(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var id = payload.TryGetProperty("id", out var idEl) && idEl.ValueKind == JsonValueKind.String ? idEl.GetString() : null;
+        if (string.IsNullOrEmpty(id)
+            || !payload.TryGetProperty("alwaysShow", out var showEl)
+            || showEl.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+        {
+            _sender.ReplyErrorAs("profile:error", ids, "profile:pin requires an id and alwaysShow");
+            return;
+        }
+        try
+        {
+            var updated = _profileService.SetAlwaysShow(id, showEl.GetBoolean());
+            _sender.ReplyAs("profile:updated", ids, new Dictionary<string, object?> { ["profile"] = ProfileWire.Of(updated) });
+        }
+        catch (KeyNotFoundException ex)
+        {
+            DiagnosticLog.Log($"[ProfileMessageHandler] HandleProfilePin failed: {ex}");
+            _sender.ReplyErrorAs("profile:error", ids, "Profile not found");
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[ProfileMessageHandler] HandleProfilePin failed: {ex}");
             _sender.ReplyErrorAs("profile:error", ids, ErrorSanitizer.ForClient(ex));
         }
     }
@@ -318,13 +352,48 @@ internal sealed class ProfileMessageHandler : IMessageHandler
 
     // -- Connection History ----------------------------------------------------
 
+    /// <summary>
+    /// What a Recent row says: an ssh config alias, <c>user@host</c> or the host
+    /// (<see cref="WorkspaceTransportConfig.ShortLabel"/>), a WSL distro's name. Never the raw URI;
+    /// null when the entry names no host (the row then says its kind).
+    /// </summary>
+    internal static string? RecentLabel(string? sourceUri, string? sshConfigPath = null)
+    {
+        if (string.IsNullOrWhiteSpace(sourceUri)) return null;
+        try
+        {
+            var config = sshConfigPath is null ? TransportConfig.Parse(sourceUri) : TransportConfig.Parse(sourceUri, sshConfigPath);
+            return config switch
+            {
+                WorkspaceTransportConfig ws => ws.ShortLabel,
+                WslTransportConfig wsl => wsl.Distro is { Length: > 0 } d ? $"WSL {d}" : "WSL",
+                { } other => other.HostLabel,
+                null => null,
+            };
+        }
+        catch (Exception ex) when (ex is ArgumentException or FormatException or IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
     private void HandleHistoryRecent(JsonElement payload)
     {
         var ids = RequestIds.From(payload);
         try
         {
             var limit = payload.TryGetProperty("limit", out var limEl) ? limEl.GetInt32() : 50;
-            var entries = _store.GetRecentHistory(limit);
+            var entries = _store.GetRecentHistory(limit).Select(e => new
+            {
+                e.Id,
+                e.ConnectionProfileId,
+                e.SourceKind,
+                e.SourceUri,
+                e.Cwd,
+                e.Command,
+                e.UsedAt,
+                Label = RecentLabel(e.SourceUri),
+            }).ToList();
             _sender.ReplyAs("history:recent:result", ids, new Dictionary<string, object?> { ["entries"] = entries });
         }
         catch (Exception ex)
@@ -427,6 +496,7 @@ internal sealed class ProfileMessageHandler : IMessageHandler
             Color = profileEl.TryGetProperty("color", out var clEl) ? clEl.GetString() : null,
             Icon = profileEl.TryGetProperty("icon", out var icEl) ? icEl.GetString() : null,
             SortOrder = profileEl.TryGetProperty("sortOrder", out var soEl) ? soEl.GetInt32() : 0,
+            AlwaysShow = profileEl.TryGetProperty("alwaysShow", out var asEl) && asEl.ValueKind == JsonValueKind.True,
         };
     }
 
