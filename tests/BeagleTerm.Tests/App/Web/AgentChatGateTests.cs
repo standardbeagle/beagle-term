@@ -39,7 +39,7 @@ public sealed class AgentChatGateTests
     [Fact]
     public void AWatchedChatsEvents_AreSent_AndOnlyRepliesArePrivate()
     {
-        Assert.True(DeviceGate.Pushes.Contains("chat:event"));
+        Assert.Contains("chat:event", (IReadOnlySet<string>)DeviceGate.Pushes);
         Assert.True(DeviceGate.MaySend("chat:event"));
         Assert.True(DeviceGate.IsPrivateReply("chat:list:result"));
         Assert.True(DeviceGate.IsPrivateReply("chat:prompt:error"));

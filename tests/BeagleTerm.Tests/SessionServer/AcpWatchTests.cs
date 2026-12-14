@@ -119,8 +119,7 @@ public class AcpWatchTests : IAsyncLifetime
                 UseShellExecute = false, CreateNoWindow = true,
             });
             if (p is null) return null;
-            p.WaitForExit(5000);
-            if (!p.HasExited || p.ExitCode != 0) return null;
+            if (!p.WaitForExit(TestTimeouts.Hang) || p.ExitCode != 0) return null;
         }
         catch { return null; }
         return $"node {script}";
@@ -143,7 +142,7 @@ public class AcpWatchTests : IAsyncLifetime
     {
         Skip.If(MockAcpCommand() is null, "Node or a space-free mock-acp.js path is unavailable");
         var (owner, chatId) = await StartChatAsync("watch-live");
-        await using var _ = owner;
+        await using var holder = owner;
         await using var phone = await ConnectAsync();
 
         var watched = await RequestAsync(phone, "acp.watch", new { sessionId = chatId, window = true, remote = true });
@@ -188,7 +187,7 @@ public class AcpWatchTests : IAsyncLifetime
     {
         Skip.If(MockAcpCommand() is null, "Node or a space-free mock-acp.js path is unavailable");
         var (owner, chatId) = await StartChatAsync("watch-act");
-        await using var _ = owner;
+        await using var holder = owner;
         await using var phone = await ConnectAsync();
         await RequestAsync(phone, "acp.watch", new { sessionId = chatId, window = true, remote = true });
         await ReadUntilAsync(phone, e => WatchedIs(e, "acp.attached"));
@@ -197,7 +196,8 @@ public class AcpWatchTests : IAsyncLifetime
         var input = await RequestAsync(phone, "acp.input",
             new { sessionId = chatId, content = "/permission", promptId = "p-phone-1", window = true, remote = true });
         Assert.False(input.TryGetProperty("error", out _), input.GetRawText());
-        var prompted = await ReadUntilAsync(owner, e => Is(e, "acp.prompted"));
+        // (The holder's own earlier prompt was announced too, without an id; it is not this one.)
+        var prompted = await ReadUntilAsync(owner, e => Is(e, "acp.prompted") && e.GetRawText().Contains("p-phone-1", StringComparison.Ordinal));
         Assert.Equal("p-phone-1", prompted.GetProperty("params").GetProperty("promptId").GetString());
         Assert.Equal("/permission", prompted.GetProperty("params").GetProperty("content").GetString());
 
@@ -220,7 +220,7 @@ public class AcpWatchTests : IAsyncLifetime
     {
         Skip.If(MockAcpCommand() is null, "Node or a space-free mock-acp.js path is unavailable");
         var (owner, chatId) = await StartChatAsync("watch-refuse");
-        await using var _ = owner;
+        await using var holder = owner;
 
         await using (var stranger = await ConnectAsync())
         {
@@ -242,7 +242,7 @@ public class AcpWatchTests : IAsyncLifetime
     {
         Skip.If(MockAcpCommand() is null, "Node or a space-free mock-acp.js path is unavailable");
         var (owner, chatId) = await StartChatAsync("watch-create");
-        await using var _ = owner;
+        await using var holder = owner;
         await using var phone = await ConnectAsync();
 
         var running = await RequestAsync(phone, "acp.create", new { sessionId = "resume-1", resumeOf = chatId, unheld = true, window = true, remote = true });
