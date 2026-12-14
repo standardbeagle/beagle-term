@@ -245,7 +245,7 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
 
             Volatile.Write(ref silent, false);
             // Nobody asks: the server takes it over by itself and says so, which is when a window attaches it again.
-            var recovered = await client.WaitForNotificationAsync("process.recovered", "the terminal taken over by itself");
+            var recovered = await client.WaitForNotificationAsync("process.recovered");
             Assert.Contains(processId, recovered.GetRawText());
             LiveUpgradeTests.Result(await client.RequestAsync("process.attach", new { processId }), "process.attach");
             Assert.True(LiveUpgradeTests.IsAlive(pid));
