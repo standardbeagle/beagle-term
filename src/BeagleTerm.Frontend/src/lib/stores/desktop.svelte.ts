@@ -1418,7 +1418,6 @@ function createDesktopStore() {
     const id = exec.createPtyExecutionForProcess(owner, block.command, {
       command: pty?.command,
       args: pty?.args ?? [],
-      host: pty?.host,
       sessionManagerId,
       cwd: pty?.cwd,
       respawnOf: note.startAgain.respawnId
