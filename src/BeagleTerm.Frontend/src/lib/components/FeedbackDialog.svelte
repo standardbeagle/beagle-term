@@ -177,6 +177,6 @@
     font: inherit; padding: 6px 14px; border: 1px solid var(--border); border-radius: 4px;
     background: var(--surface-raised); color: inherit; cursor: pointer;
   }
-  button.primary { background: var(--accent); color: #fff; border-color: transparent; }
+  button.primary { background: var(--accent); color: var(--text-on-accent); border-color: transparent; }
   button:disabled { opacity: 0.6; cursor: default; }
 </style>

@@ -3,6 +3,7 @@ import type { PaneLayout } from '$lib/utils/pane-layout';
 // Each tab is a "desktop" that hosts multiple processes with a unified output stream.
 
 import type { RepoIdentity } from './terminal';
+import type { ProcessPlace } from '$lib/utils/process-place';
 
 /**
  * `agent` is an agent chat (/claude, /acp, or a legacy read-only Copilot transcript) presented as a desktop process: it is a tab,
@@ -88,6 +89,12 @@ export interface DesktopProcess {
    * Projects lens; after a reload the lens resolves `startCwd` against the roots it has learned.
    */
   startRepo?: RepoIdentity;
+  /**
+   * Where the process was last seen working — its directory and repository as its host's daemon
+   * last reported them (`utils/process-place.ts`). Persisted on the row (`place`), so a terminal
+   * whose host is down keeps its project in the Projects lens. Read only when nothing live says.
+   */
+  lastPlace?: ProcessPlace;
   /** The daemon instance that owned `daemonProcessId` when it was recorded (restart vs exit). */
   daemonInstanceId?: string;
   /**

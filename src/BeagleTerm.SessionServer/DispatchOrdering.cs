@@ -197,6 +197,8 @@ internal static class DispatchOrdering
         Add(Unordered, "health", "auth", "server.shutdown", SessionServer.ClientSupersedeMethod, ServerCapabilities.Method);
         // An in-memory counter read-and-reset: no stream, nothing to order behind.
         Add(Unordered, TelemetryRpcHandler.DrainMethod);
+        // A read of this daemon's build and a small file beside it: no stream, nothing to order behind.
+        Add(Unordered, BuildStatus.BuildStatusRpcHandler.Method);
         // A pending shutdown is one state: starting, joining and ending it keep the order they were sent in.
         Add((_, _) => "server:shutdown", Shutdown.ShutdownRpcHandler.Announce, Shutdown.ShutdownRpcHandler.Cancel, SessionServer.UpgradeMethod);
         Add(Unordered, Shutdown.ShutdownRpcHandler.Status, Shutdown.ShutdownRpcHandler.PreviewMethod);

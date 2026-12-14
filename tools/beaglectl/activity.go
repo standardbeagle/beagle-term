@@ -358,6 +358,9 @@ func activityHook(args []string, in io.Reader, errOut io.Writer, connect func() 
 	if len(params) == 1 {
 		return 0
 	}
+	// Whose hook this is: the daemon ignores a Claude hook for a terminal whose own agent is another one (a
+	// `claude -p` that agy runs as a tool inherits the terminal's identity and this plugin) — ClaudeHookScope.
+	params["hook"] = "claude"
 	c, err := connect()
 	if err != nil {
 		fmt.Fprintf(errOut, "beaglectl: activity hook: %v\n", err)
