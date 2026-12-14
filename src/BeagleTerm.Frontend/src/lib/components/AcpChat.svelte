@@ -11,6 +11,8 @@
   import { readElicitation } from '$lib/utils/acp-elicitation';
   import { acpChatStateOf, type AcpConfigOption, type AcpPermissionOption } from '$lib/stores/acp-chat-state.svelte';
   import { contextRestored, continuedPrompt, freshConversationNotice, shouldAutoResume } from '$lib/utils/auto-resume';
+  import { acpMcpFacts } from '$lib/stores/acp-mcp-preferences.svelte';
+  import { mcpWithheldNotice } from '$lib/utils/acp-mcp-notice';
   import { autoContinueFields } from '$lib/stores/auto-continue.svelte';
   import { send, onConnectionChange } from '$lib/stores/messages';
   import { agentTurns, readTurnState } from '$lib/stores/agent-turns.svelte';
@@ -411,6 +413,12 @@
   function showContinued(sess: AiChatSession, payload: unknown) {
     // A resume the agent could not honour: say so before anything else, since the transcript above reads like
     // context the agent shares and it does not. The daemon never sends a continuation in this case.
+    const toolsNotice = mcpWithheldNotice(payload);
+    if (toolsNotice) {
+      flushSync(() => {
+        sess.messages = [...sess.messages, { id: crypto.randomUUID(), role: 'system', content: toolsNotice, timestamp: new Date() }];
+      });
+    }
     if (contextRestored(payload) === false) {
       flushSync(() => {
         sess.messages = [...sess.messages, {
@@ -444,7 +452,9 @@
       send('acp:create', {
         command, initialPrompt, cwd, correlationId: session.correlationId, sessionManagerId,
         resumeAgentSessionId, ...(resumeAgentSessionId ? autoContinueFields() : {}),
-        ...acpPermissionFields(permission, openedByCaller)
+        ...acpPermissionFields(permission, openedByCaller),
+        // Settings → Agent tools, as facts: the daemon on the agent's host decides what is offered.
+        mcp: acpMcpFacts()
       });
       return session.correlationId;
     },
@@ -791,13 +801,14 @@
       });
     });
 
-    const unsubConfigOptions = lifecycle.on<{ sessionId: string; options: AcpConfigOption[] }>(
+    const unsubConfigOptions = lifecycle.on<{ sessionId: string; options: AcpConfigOption[]; skipsQuestions?: string | null }>(
       'acp:configOptions',
       (payload) => {
         if (payload.sessionId !== sess.sessionId) return;
         // flushSync: the picker is built from $state mutated in a WS handler — paint now.
         flushSync(() => {
           kept.configOptions = payload.options ?? [];
+          kept.skipsQuestions = typeof payload.skipsQuestions === 'string' ? payload.skipsQuestions : null;
         });
       }
     );
@@ -885,6 +896,34 @@
           content: DISPLACED_MESSAGE,
           timestamp: new Date()
         }];
+      });
+    });
+
+    /*
+     * The same chat on the user's phone (acp.watch): its prompt shows here as the user's message, and a question it
+     * answered is put away here. Only a prompt with a promptId came from another window's composer: this chat's own
+     * prompts carry none, and it has already shown them.
+     */
+    const unsubPrompted = lifecycle.on<{ sessionId: string; content?: string; promptId?: string | null }>('acp:prompted', (payload) => {
+      if (payload.sessionId !== sess.sessionId || !payload.promptId || typeof payload.content !== 'string') return;
+      if (sess.messages.some((m) => m.id === payload.promptId)) return;
+      flushSync(() => {
+        sess.isProcessing = true;
+        sess.updateStatus('Thinking...', sess.lastResponse);
+        sess.messages = [...sess.messages, {
+          id: payload.promptId!, role: 'user' as const, content: payload.content!, timestamp: new Date()
+        }];
+      });
+    });
+    const unsubResolved = lifecycle.on<{ sessionId: string; requestId?: string }>('acp:permissionResolved', (payload) => {
+      if (payload.sessionId !== sess.sessionId || !payload.requestId) return;
+      if (kept.pendingPermission?.requestId !== payload.requestId) return;
+      flushSync(() => {
+        kept.pendingPermission = null;
+        kept.answeredPermission = null;
+        activity.noteUserResponded();
+        sess.isProcessing = true;
+        sess.updateStatus('Responding...', sess.lastResponse);
       });
     });
 
@@ -1085,6 +1124,8 @@
       unsubExited();
       unsubError();
       unsubDisplaced();
+      unsubPrompted();
+      unsubResolved();
       unsubUpdate();
       unsubToolStart();
       unsubToolComplete();
@@ -1135,6 +1176,13 @@
       disabled={!session.isConnected}
       onchange={(level) => void setPermission(level)}
     />
+    {#if kept.skipsQuestions}
+      <!-- The level promises questions this mode of the agent's own does not ask. Said, because the level would mislead. -->
+      <span class="acp-mode-warning" data-testid="acp-mode-warning"
+        title="The agent is in its own mode “{kept.skipsQuestions}”, in which it acts without asking. BeagleTerm cannot ask about what the agent does not. Change Mode to have it ask.">
+        Mode “{kept.skipsQuestions}” may not ask
+      </span>
+    {/if}
 
     <!-- The agent's own settings (model, mode, thinking, approval preset), as it reports them. -->
     <AcpSettingControls
@@ -1278,6 +1326,7 @@
     font-style: italic;
   }
 
+  .acp-mode-warning { font-size: 0.75rem; color: var(--intent-warning); white-space: nowrap; }
   .acp-permission {
     display: flex;
     justify-content: center;

@@ -186,4 +186,26 @@ public class TransportResolverTests
         public event EventHandler<SessionBridgeReconnectedEventArgs>? BridgeReconnected { add { } remove { } }
         public event EventHandler<SessionBridgeReconnectFailedEventArgs>? BridgeReconnectFailed { add { } remove { } }
     }
+
+    /// <summary>
+    /// The window's "Start it again" arrives as a reconnect of the key <c>local</c>. The resolver asked the remote
+    /// managers only, so the button did nothing (found by windows-crash-loop.spec.ts killing the real server).
+    /// </summary>
+    [Fact]
+    public async Task TriggerReconnect_OfThisComputersKey_ReachesItsManager()
+    {
+        var started = 0;
+        using var local = new LocalSessionBridgeManager
+        {
+            BackoffMs = [1, 1, 1],
+            BridgeFactory = _ => { Interlocked.Increment(ref started); return Task.FromResult<ISessionBridge?>(null); },
+        };
+        var resolver = new TransportResolver(new BridgeManagerSet(_workspaceManager, _wslManager, local));
+
+        Assert.True(resolver.TriggerReconnect(TransportConfig.LocalConnectionKey));
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        while (Volatile.Read(ref started) == 0 && sw.Elapsed < Helpers.TestTimeouts.Hang) await Task.Delay(10);
+        Assert.True(Volatile.Read(ref started) > 0, "the local manager was asked to start its server");
+        Assert.False(resolver.TriggerReconnect("nobody@nowhere:22"));
+    }
 }

@@ -160,6 +160,58 @@ public sealed class DeviceSocketHubWatchTests : IDisposable
     }
 
     [Fact]
+    public async Task AChatWatch_IsHeldByTheSocketThatAsked_HasItsOwnBound_AndEndsWithTheSocket()
+    {
+        var chats = new[] { DeviceGate.Observe, DeviceGate.Respond, DeviceGate.Chats };
+        var (a, run) = Connect("dev-a", chats);
+        var (b, _) = Connect("dev-b", chats);
+
+        // Terminal views do not use up the chat views' bound, nor the other way round.
+        for (var i = 0; i < DeviceSocketHub.MaxWatchesPerDevice; i++)
+            a.Deliver(Frame("screen:watch", new { processId = $"p{i}", correlationId = $"s{i}" }));
+        a.Deliver(Frame("chat:watch", new { chatId = "chat-1", correlationId = "c1" }));
+        await UntilRoutedAsync(r => r.Length == DeviceSocketHub.MaxWatchesPerDevice + 1);
+        _hub.Send(Frame("chat:watch:result", new { correlationId = "c1", watchId = "cw1", chatId = "chat-1", sessionManagerId = "sm-1" }));
+        var reply = await a.NextAsync(e => e.GetProperty("type").GetString() == "chat:watch:result");
+        Assert.Equal("cw1", reply.GetProperty("payload").GetProperty("watchId").GetString());
+
+        _hub.Send(Frame("chat:event", new { watchId = "cw1", chatId = "chat-1", @event = new { method = "acp.delta", @params = new { content = "hi" } } }));
+        await a.NextAsync(e => e.GetProperty("type").GetString() == "chat:event");
+        _hub.Send(Frame("post:changed", new { }));   // b sees the broadcast, never the chat
+        Assert.Equal("post:changed", (await b.NextAsync(_ => true)).GetProperty("type").GetString());
+
+        // A screen:unwatch cannot end a chat watch, nor b's unwatch a's.
+        b.Deliver(Frame("chat:unwatch", new { watchId = "cw1", correlationId = "u1" }));
+        Assert.Equal("forbidden", (await b.NextAsync(e => e.GetProperty("type").GetString() == "error")).GetProperty("payload").GetProperty("code").GetString());
+
+        a.Hangup();
+        await run.WaitAsync(Bound);
+        var unwatch = Routed().Select(r => JsonDocument.Parse(r).RootElement).Single(e => e.GetProperty("type").GetString() == "chat:unwatch");
+        Assert.Equal("cw1", unwatch.GetProperty("payload").GetProperty("watchId").GetString());
+        Assert.Equal("sm-1", unwatch.GetProperty("payload").GetProperty("sessionManagerId").GetString());
+    }
+
+    [Fact]
+    public async Task AChatList_IsAnsweredToTheSocketThatAsked_Only()
+    {
+        var chats = new[] { DeviceGate.Observe, DeviceGate.Respond, DeviceGate.Chats };
+        var (a, _) = Connect("dev-a", chats);
+        var (b, _) = Connect("dev-b", chats);
+        a.Deliver(Frame("chat:list", new { correlationId = "l1" }));
+        await UntilRoutedAsync(r => r.Length == 1);
+        _hub.Send(Frame("chat:list:result", new { correlationId = "l1", chats = Array.Empty<object>() }));
+        await a.NextAsync(e => e.GetProperty("type").GetString() == "chat:list:result");
+        _hub.Send(Frame("post:changed", new { }));
+        Assert.Equal("post:changed", (await b.NextAsync(_ => true)).GetProperty("type").GetString());
+
+        // Without the scope, nothing reaches the router.
+        var (c, _) = Connect("dev-c");
+        c.Deliver(Frame("chat:list", new { correlationId = "l2" }));
+        Assert.Equal("forbidden", (await c.NextAsync(e => e.GetProperty("type").GetString() == "error")).GetProperty("payload").GetProperty("code").GetString());
+        Assert.Single(Routed());
+    }
+
+    [Fact]
     public async Task ADevice_HasABound_OnTheWatchesItHolds()
     {
         var (a, _) = Connect("dev-a");

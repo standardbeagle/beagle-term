@@ -55,6 +55,13 @@ describe('window commands', () => {
     expect(openFeedback).toHaveBeenCalledWith('x'.repeat(4000));
     expect(applyWindowCommand({ cmd: 'feedback' }, deps())).toMatch(/needs a window/);
   });
+  it('closes no split for a terminal that is not here', () => {
+    const d = deps();
+    expect(applyWindowCommand({ cmd: 'split', process: 'ghost', off: true }, d)).toMatch(/no terminal/);
+    expect(applyWindowCommand({ cmd: 'split', process: '', off: true }, d)).toMatch(/no terminal/);
+    expect(d.closeSplit).not.toHaveBeenCalled();
+  });
+
   it('closes the split with off', () => {
     const d = deps();
     expect(applyWindowCommand({ cmd: 'split', off: true }, d)).toBeUndefined();

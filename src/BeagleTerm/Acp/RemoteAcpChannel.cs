@@ -57,6 +57,9 @@ internal sealed class RemoteAcpChannel : IAcpChannel, IDisposable
             ["acp.placeChanged"] = "acp:placeChanged",
             // Another client named this bridge in a takeover and the host handed it the chat.
             ["acp.displaced"] = "acp:displaced",
+            // Another window (the paired phone) sent a prompt, or answered the question this chat shows (AcpRpcHandler.Watch).
+            ["acp.prompted"] = "acp:prompted",
+            ["acp.permissionResolved"] = "acp:permissionResolved",
         };
 
     private readonly BridgeSessionContext _context;
@@ -118,7 +121,7 @@ internal sealed class RemoteAcpChannel : IAcpChannel, IDisposable
         await _context.Agents.CreateAcpSessionAsync(
             request.SessionId, request.CorrelationId, request.Command, cwd, request.InitialPrompt, ct,
             request.ResumeAgentSessionId, request.AutoContinue, request.Permission, request.DefaultPermission,
-            request.RemoteWindow, request.OpenedByCaller)
+            request.RemoteWindow, request.OpenedByCaller, request.Mcp)
             .ConfigureAwait(false);
     }
 

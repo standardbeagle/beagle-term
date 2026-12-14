@@ -242,8 +242,11 @@ public sealed class ShutdownLiveUpgradeTests
 
         var preview = planner.Preview(liveUpgrade: true);
 
-        Assert.Equal(1, preview.Working);
-        Assert.Equal(1, preview.Total);
+        // Sorted with the chats, not counted as a terminal: Total is what else is cut, and it must be 0 for the
+        // upgrade to wait for the chat by itself rather than ask (LiveUpgradePolicy.Defers).
+        Assert.Equal(1, preview.ChatClasses!.Value.Defers);
+        Assert.Equal(0, preview.Total);
+        Assert.True(preview.Defer);
         Assert.False(preview.Quiet);
         Assert.False(preview.NoImpact);
         Assert.Contains("\"recommendLater\":true", Json(preview.Wire()));

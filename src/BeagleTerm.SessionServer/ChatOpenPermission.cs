@@ -38,7 +38,7 @@ internal static class ChatOpenPermission
 
         var text = node["permission"] is JsonValue v && v.TryGetValue<string>(out var t) ? t : null;
         if (node.ContainsKey("permission") && AcpPermissionPolicy.Parse(text) is null)
-            return (null, new Refusal("invalid", "permission must be ask, accept-edits or allow-all"));
+            return (null, new Refusal("invalid", "permission must be ask, accept-edits, review or allow-all"));
         // Reviews run commands with nobody looking, so they are the user's to turn on — and a caller gains nothing by
         // asking: its chat starts at Ask and the user chooses in the chat's header.
         if (AcpPermissionPolicy.Parse(text) == AcpPermissionLevel.Review && !callerIsWindow)

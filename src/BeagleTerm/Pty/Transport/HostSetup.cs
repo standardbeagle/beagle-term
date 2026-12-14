@@ -15,6 +15,14 @@ public enum HostSetupKind
     WrongArchitecture,
     /// <summary>Programs cannot be run from the user's home directory.</summary>
     NoExec,
+    /// <summary>A command the deploy is written in is not installed (alone, or with libraries).</summary>
+    MissingTool,
+    /// <summary>The user cannot write to their home directory.</summary>
+    HomeNotWritable,
+    /// <summary>There is no directory the server can put its socket in.</summary>
+    NoSocketDirectory,
+    /// <summary>Not enough free space for the server.</summary>
+    DiskFull,
 }
 
 /// <summary>
@@ -27,6 +35,12 @@ public enum HostSetupKind
 /// <param name="Advice">What to do, as one sentence, when there is no command.</param>
 public sealed record HostSetupProblem(HostSetupKind Kind, string Reason, string? Command, string? Advice)
 {
+    /// <summary>
+    /// The command line of a terminal on the user's own computer that runs <see cref="Command"/> on the host,
+    /// where <c>sudo</c> can ask for a password. Started only when the user presses the button that shows it.
+    /// </summary>
+    public IReadOnlyList<string>? Terminal { get; init; }
+
     public string Wire => Kind.ToString().ToLowerInvariant();
 
     /// <summary>The whole instruction: the reason, then the command or the advice.</summary>
@@ -92,6 +106,33 @@ public sealed partial record HostOs(string? Id, IReadOnlyList<string> Like, stri
 
 public enum PackageManager { Unknown, Apt, Dnf, Yum, Zypper, Apk, Pacman }
 
+/// <summary>A command on a host, in a terminal the user sees: <c>ssh -t</c>, or <c>wsl.exe</c> for a distro.</summary>
+internal static class HostTerminal
+{
+    internal static IReadOnlyList<string>? For(TransportConfig? config, string? command)
+    {
+        if (command is null) return null;
+        // Says how it ended and stays readable; the window reconnects by itself once the host is ready.
+        var script = $"{command} && echo && echo 'Done. BeagleTerm connects to this host again by itself.' || echo 'The command did not finish.'";
+        switch (config)
+        {
+            case WslTransportConfig wsl:
+                return wsl.Distro is { } distro
+                    ? ["wsl.exe", "-d", distro, "-e", "sh", "-c", script]
+                    : ["wsl.exe", "-e", "sh", "-c", script];
+            case WorkspaceTransportConfig ssh:
+                // The alias by itself when there is one: OpenSSH then reads its port, user and keys as the user's own `ssh box` does.
+                var to = ssh.HostAlias ?? (ssh.Username is { Length: > 0 } user ? $"{user}@{ssh.Hostname}" : ssh.Hostname);
+                if (to.StartsWith('-')) return null;
+                return ssh.HostAlias is not null || ssh.PortIsDefaulted
+                    ? ["ssh", "-t", to, script]
+                    : ["ssh", "-t", "-p", ssh.Port.ToString(System.Globalization.CultureInfo.InvariantCulture), to, script];
+            default:
+                return null;
+        }
+    }
+}
+
 /// <summary>The one place that knows which package holds a library and how each distribution installs it.</summary>
 internal static partial class HostSetup
 {
@@ -142,6 +183,8 @@ internal static partial class HostSetup
             PackageManager.Unknown => null,
             _ => "openssl-libs",
         };
+        if (library is "ca-certificates") return library;
+        if (library is "tzdata") return m == PackageManager.Zypper ? "timezone" : library;
         return null;
     }
 
@@ -173,33 +216,78 @@ internal static partial class HostSetup
         if (SymbolVersion().Match(output) is { Success: true } version)
         {
             return version.Groups[1].Value == "GLIBC"
-                ? new HostSetupProblem(HostSetupKind.GlibcTooOld,
-                    $"its C library (glibc) is too old: the session server needs {version.Groups[2].Value} or newer", null,
-                    "Upgrade the host to a newer release of its distribution; glibc cannot be updated on its own.")
+                ? GlibcTooOld(version.Groups[2].Value, null)
                 : Missing("libstdc++.so.6", "its libstdc++ is too old", os);
         }
-        // musl's loader names glibc's own symbols or its missing loader; a glibc binary under musl is only "not found".
+        // musl's loader names itself; a glibc binary under musl is only "not found".
         if (output.Contains("ld-musl", StringComparison.Ordinal)
             || (os.Packages == PackageManager.Apk && (output.Contains("not found", StringComparison.Ordinal)
                 || output.Contains("No such file or directory", StringComparison.Ordinal))))
-            return new HostSetupProblem(HostSetupKind.Musl,
-                "it uses musl instead of glibc, and the session server is built for glibc", null,
-                "Use a glibc distribution for the host (Debian, Ubuntu, Fedora). Plain SSH terminals still work there.");
-        if (output.Contains("Exec format error", StringComparison.OrdinalIgnoreCase))
-            return new HostSetupProblem(HostSetupKind.WrongArchitecture,
-                "its processor cannot run the session server", null,
-                "BeagleTerm's session server runs on 64-bit x86 Linux hosts.");
+            return Musl;
+        if (output.Contains("Exec format error", StringComparison.OrdinalIgnoreCase)) return Architecture(null);
         if (output.Contains("error while loading shared libraries", StringComparison.Ordinal)
             || output.Contains("cannot open shared object file", StringComparison.Ordinal))
             return Library().Match(output) is { Success: true } lib ? Missing(lib.Groups[1].Value, null, os) : null;
         if (output.Contains("No usable version of libssl", StringComparison.Ordinal)) return Missing("libssl", null, os);
         if (output.Contains(HostIcu.MissingMessage, StringComparison.Ordinal)) return Missing("libicu", null, os);
         if (output.Contains("Permission denied", StringComparison.Ordinal))
-            return new HostSetupProblem(HostSetupKind.NoExec,
-                "programs cannot be run from its home directory (it is mounted noexec, or a policy forbids it)", null,
-                "Allow programs to run from the home directory on that host.");
+            return NoExec;
         return null;
     }
+
+    // ---- what no package fixes -------------------------------------------------------------------
+
+    internal static HostSetupProblem GlibcTooOld(string needs, string? has) => new(HostSetupKind.GlibcTooOld,
+        $"its C library (glibc{(has is null ? "" : " " + has)}) is too old: the session server needs {needs} or newer", null,
+        "Upgrade the host to a newer release of its distribution; glibc cannot be updated on its own.");
+
+    internal static readonly HostSetupProblem Musl = new(HostSetupKind.Musl,
+        "it uses musl instead of glibc, and the session server is built for glibc", null,
+        "Use a glibc distribution for the host (Debian, Ubuntu, Fedora). Plain SSH terminals still work there.");
+
+    /// <param name="machine"><c>uname -m</c>; shown only when it is a plain token.</param>
+    internal static HostSetupProblem Architecture(string? machine) => new(HostSetupKind.WrongArchitecture,
+        machine is { Length: > 0 and <= 16 } && machine.All(c => char.IsAsciiLetterOrDigit(c) || c == '_')
+            ? $"its processor ({machine}) cannot run the session server"
+            : "its processor cannot run the session server", null,
+        "BeagleTerm's session server runs on 64-bit x86 Linux hosts. Plain SSH terminals still work there.");
+
+    internal static readonly HostSetupProblem NoExec = new(HostSetupKind.NoExec,
+        "programs cannot be run from its home directory (it is mounted noexec, or a policy forbids it)", null,
+        "Allow programs to run from the home directory on that host.");
+
+    internal static readonly HostSetupProblem HomeNotWritable = new(HostSetupKind.HomeNotWritable,
+        "your home directory there cannot be written to", null,
+        "Make the home directory exist and be writable for the user you connect as.");
+
+    internal static readonly HostSetupProblem NoSocketDirectory = new(HostSetupKind.NoSocketDirectory,
+        "there is no directory the session server can put its socket in", null,
+        "Make /tmp writable on that host, or name a writable directory as `runtime` in ~/.config/beagleterm/paths.conf there.");
+
+    internal static HostSetupProblem DiskFull(string shortfall) => new(HostSetupKind.DiskFull, shortfall, null,
+        "Free some space on that host.");
+
+    // ---- what one command fixes --------------------------------------------------------------------
+
+    /// <summary>Everything missing in one sentence and one command, or null when nothing is.</summary>
+    internal static HostSetupProblem? Missing(IReadOnlyList<string> tools, IReadOnlyList<string> libraries, HostOs os)
+    {
+        if (tools.Count + libraries.Count == 0) return null;
+        var names = tools.Concat(libraries).ToList();
+        var packages = tools.Select(ToolPackage).Concat(libraries.Select(l => PackageFor(l, os))).Distinct().ToList();
+        var list = names.Count == 1 ? names[0] : $"{string.Join(", ", names.Take(names.Count - 1))} and {names[^1]}";
+        return new HostSetupProblem(
+            libraries.Count > 0 ? HostSetupKind.MissingLibrary : HostSetupKind.MissingTool,
+            names.Count == 1 ? $"{list} is not installed" : $"{list} are not installed",
+            packages.Contains(null) ? null : InstallCommand(os.Packages, string.Join(' ', packages)),
+            $"Install {list} with the host's package manager.");
+    }
+
+    private static string? ToolPackage(string tool) => tool switch
+    {
+        "tar" or "gzip" or "sed" or "grep" => tool,
+        _ => "coreutils",
+    };
 
     private static HostSetupProblem Missing(string library, string? reason, HostOs os)
     {

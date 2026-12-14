@@ -96,6 +96,13 @@ internal sealed partial class FleetRpcHandler
     private void TrackWait(string clientId, string processId, string method, JsonRpcRequest request, JsonElement? result)
     {
         if (method is not ("fleet.lease" or "fleet.renew" or "fleet.release")) return;
+        if (method == "fleet.release")
+            foreach (var released in ReleasedIds(result))
+            {
+                // A release with no id ({only}) names the lease it ended only in its answer.
+                CancelDrop(released);
+                _forwardedWaits.TryRemove(released, out _);
+            }
         string? leaseId = request.GetStringParam("leaseId");
         string? state = null;
         if (result is { ValueKind: JsonValueKind.Object } r && r.TryGetProperty("lease", out var l) && l.ValueKind == JsonValueKind.Object)

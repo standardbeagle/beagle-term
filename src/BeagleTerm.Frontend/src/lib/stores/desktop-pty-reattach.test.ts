@@ -699,6 +699,36 @@ describe('inline PTY reattach on restore', () => {
     ]
   };
 
+  it('ends a command the server took with it when the page stayed up, instead of showing it running for good', async () => {
+    mockGetSessionManager.mockReturnValue({ state: 'connected', daemonInstanceId: 'daemon-A' });
+    restoreWslDesktopWithPtys([]);
+    await Promise.resolve();
+    await Promise.resolve();
+    await answerOpen('proc-ps', { sessionId: 'sess-ps', name: 'PowerShell' });
+    emit('sm:history', RUNNING_HISTORY);
+    expect(desktopStore.executionsForDesktop('d1')[0].endTime).toBeUndefined();
+
+    emit('connection:stateChanged', { connectionKey: 'Ubuntu-24.04', state: 'disconnected' });
+    emit('connection:stateChanged', { connectionKey: 'Ubuntu-24.04', state: 'connected' });
+    await vi.waitFor(() => expect(sent('sm:get-history').length).toBeGreaterThan(1));
+    emit('sm:history', {
+      sessionManagerId: 'sm-wsl',
+      entries: [
+        ...RUNNING_HISTORY.entries,
+        { id: 'h3', seq: 3, timestamp: '2026-09-05T00:01:00Z', kind: 'error', data: 'cut off: the server restarted', executionId: 'x-run' }
+      ],
+      recovered: { throughSeq: 3 }
+    });
+
+    const [cut, ...rest] = desktopStore.executionsForDesktop('d1');
+    expect(rest).toEqual([]);
+    expect(cut.id).toBe('x-run');
+    expect(cut.endTime).toBeDefined();
+    expect(cut.cancelled).toBe(true);
+    expect(cut.outputs[0]).toEqual({ type: 'text', block: { content: 'before reload' } });
+    expect(JSON.stringify(cut.outputs.at(-1))).toContain('cut off: the server restarted');
+  });
+
   it('restores a command still running across the reload as running, and keeps streaming into it', async () => {
     mockGetSessionManager.mockReturnValue({ state: 'connected', daemonInstanceId: 'daemon-A' });
     restoreWslDesktopWithPtys([]);

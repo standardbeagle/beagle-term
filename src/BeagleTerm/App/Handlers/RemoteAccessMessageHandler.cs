@@ -60,6 +60,7 @@ internal sealed class RemoteAccessMessageHandler : IMessageHandler
         register("remote:setApprove", p => Guard("remote:setApprove", p, SetApproveAsync));
         register("remote:setStartAgents", p => Guard("remote:setStartAgents", p, SetStartAgentsAsync));
         register("remote:setFiles", p => Guard("remote:setFiles", p, SetFilesAsync));
+        register("remote:setChats", p => Guard("remote:setChats", p, SetChatsAsync));
         register("remote:testPush", p => Guard("remote:testPush", p, TestPushAsync));
         register("remote:hostWebHosts", p => Guard("remote:hostWebHosts", p, HostWebHostsAsync));
         register("remote:hostPairCode", p => Guard("remote:hostPairCode", p, HostPairCodeAsync));
@@ -257,6 +258,17 @@ internal sealed class RemoteAccessMessageHandler : IMessageHandler
     private Task SetFilesAsync(string method, RequestIds ids, JsonElement payload) =>
         SetScopeAsync(method, ids, payload, FilesScope, "transfer files");
 
+    /// <summary>The device scope for the /acp agent chats (the web host's <c>DeviceGate.Chats</c>).</summary>
+    internal const string ChatsScope = "chats";
+
+    /// <summary>
+    /// <c>remote:setChats {deviceId, enabled}</c>: turns a device's Agent chats scope (see and take part in the /acp
+    /// chats: prompts, Stop, permission answers, settings) on or off, the same way as Full terminal. Off until the user
+    /// turns it on. Starting a chat from the phone needs Start agents as well.
+    /// </summary>
+    private Task SetChatsAsync(string method, RequestIds ids, JsonElement payload) =>
+        SetScopeAsync(method, ids, payload, ChatsScope, "agent chats");
+
     private async Task SetScopeAsync(string method, RequestIds ids, JsonElement payload, string scope, string what)
     {
         var id = payload.TryGetProperty("deviceId", out var d) && d.ValueKind == JsonValueKind.String ? d.GetString() : null;
@@ -377,7 +389,7 @@ internal sealed class RemoteAccessMessageHandler : IMessageHandler
     }
 
     /// <summary>The scopes <c>remote:hostSetScope</c> turns on or off: the three this computer's devices have checkboxes for.</summary>
-    private static readonly string[] HostSettableScopes = [FullTerminalScope, StartAgentsScope, FilesScope, ApproveScope];
+    private static readonly string[] HostSettableScopes = [FullTerminalScope, StartAgentsScope, FilesScope, ChatsScope, ApproveScope];
 
     /// <summary>
     /// <c>remote:hostSetScope {connectionKey, webHostId, deviceId, scope, enabled}</c>: that web host turns one of

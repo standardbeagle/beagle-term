@@ -51,6 +51,19 @@ public sealed class SessionReconcileTests
     }
 
     [Fact]
+    public void AManagerASuccessorTookOver_UnlistedWasCutOff_NotAnExit()
+    {
+        const string reply = """{ "known": true, "daemonInstanceId": "d2", "alive": [ { "id": "p1" } ], "exited": [ { "id": "p2", "exitCode": 0 } ], "lost": [] }""";
+        var verdicts = SessionReconciler.FromSmReconcile(Ok(reply), ["p1", "p2", "p3"], recordedDaemonInstanceId: "d1");
+
+        Assert.IsType<ReconcileVerdict.Alive>(verdicts["p1"]);
+        Assert.IsType<ReconcileVerdict.Exited>(verdicts["p2"]);
+        Assert.Equal("d2", Assert.IsType<ReconcileVerdict.DaemonRestarted>(verdicts["p3"]).DaemonInstanceId);
+        // The daemon it was recorded under, still answering: it ended.
+        Assert.IsType<ReconcileVerdict.Exited>(SessionReconciler.FromSmReconcile(Ok(reply), ["p3"], recordedDaemonInstanceId: "d2")["p3"]);
+    }
+
+    [Fact]
     public void OlderDaemonWithoutKnown_UnlistedIsUnverified()
     {
         var verdicts = SessionReconciler.FromSmReconcile(

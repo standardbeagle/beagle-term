@@ -107,6 +107,13 @@ public sealed record AcpCreateRequest
     /// <summary>A caller of <c>chat open</c> had the window open this chat and the user was not asked: not the user's act,
     /// so the host does not start it at Allow all.</summary>
     public bool OpenedByCaller { get; init; }
+
+    /// <summary>
+    /// The user's MCP facts for the daemon (<c>{beagleterm?: bool, servers?: [...]}</c>, from Settings): whether to
+    /// offer BeagleTerm's own tools, and the servers the user listed — secret NAMES, never values. The daemon on
+    /// the agent's host decides what is offered (<c>AcpMcpOffer</c>). Null: its defaults.
+    /// </summary>
+    public System.Text.Json.JsonElement? Mcp { get; init; }
 }
 
 /// <summary>

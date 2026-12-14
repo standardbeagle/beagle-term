@@ -262,6 +262,13 @@ public sealed class AcpService : IAsyncDisposable
         => _sessions.TryGetValue(sessionId, out var s) ? s.AcpSessionId : null;
 
     /// <summary>
+    /// The agent can resume this session by its id (<c>session/load</c>, advertised at initialize). False when it cannot,
+    /// or the session is unknown: a restart then starts a fresh conversation, with the transcript as the only continuity.
+    /// </summary>
+    public bool CanLoadSessionOf(string sessionId)
+        => _sessions.TryGetValue(sessionId, out var s) && s.CanLoadSession && s.AcpSessionId is not null;
+
+    /// <summary>
     /// Whether the agent took the conversation a create named (<c>session/load</c> answered), or null when the
     /// create named none or the session is unknown. False is a fresh conversation in place of the one asked for:
     /// the agent cannot load (no <c>loadSession</c> at initialize) or refused that id. Only a true here is a
@@ -269,6 +276,13 @@ public sealed class AcpService : IAsyncDisposable
     /// </summary>
     public bool? ContextRestoredOf(string sessionId)
         => _sessions.TryGetValue(sessionId, out var s) ? s.ContextRestored : null;
+
+    /// <summary>
+    /// The MCP servers a session's agent was given (names) and those withheld from it (name and reason), or null
+    /// for an unknown session. Never a value: what the agent was handed stays on its stdin.
+    /// </summary>
+    public (IReadOnlyList<string> Offered, IReadOnlyList<AcpMcpWithheld> Withheld)? McpServersOf(string sessionId)
+        => _sessions.TryGetValue(sessionId, out var s) ? (s.McpOffered, s.McpWithheld) : null;
 
     /// <param name="resumeAgentSessionId">
     /// An agent session id to resume via <c>session/load</c> instead of starting a new one. Used
@@ -282,7 +296,8 @@ public sealed class AcpService : IAsyncDisposable
     public async Task<string> CreateSessionAsync(
         string? initialPrompt, string? cwd, string? command, string sessionId,
         bool sendInitialPrompt = true, CancellationToken ct = default,
-        string? resumeAgentSessionId = null, AcpPermissionLevel permission = AcpPermissionLevel.Ask)
+        string? resumeAgentSessionId = null, AcpPermissionLevel permission = AcpPermissionLevel.Ask,
+        IReadOnlyList<AcpMcpServer>? mcpServers = null)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) == 1, this);
 
@@ -387,7 +402,19 @@ public sealed class AcpService : IAsyncDisposable
                 && caps.ValueKind == JsonValueKind.Object
                 && caps.TryGetProperty("loadSession", out var loadEl)
                 && loadEl.ValueKind == JsonValueKind.True;
+            session.CanLoadSession = canLoad;
             var resuming = canLoad && !string.IsNullOrEmpty(resumeAgentSessionId);
+
+            // The MCP servers this agent is given, filtered by what it said it can reach: stdio always (the
+            // spec makes it mandatory), http/sse only after mcpCapabilities said so. Values (a process token,
+            // a secret) go onto the agent's stdin and nowhere else — the log names servers only.
+            var (offered, withheld) = AcpMcpServers.ForAgent(mcpServers, AcpMcpCapabilities.From(initRes));
+            session.McpOffered = offered.Select(s => s.Name).ToArray();
+            session.McpWithheld = withheld;
+            var mcpWire = AcpMcpServers.Wire(offered);
+            if (mcpServers is { Count: > 0 })
+                _logger?.Invoke($"[ACP] MCP servers for {sessionId}: {AcpMcpServers.Describe(offered)}"
+                    + (withheld.Count > 0 ? $"; withheld {string.Join(", ", withheld.Select(w => $"{w.Name} ({w.Reason})"))}" : ""));
 
             JsonElement newRes = default;
             try
@@ -399,12 +426,12 @@ public sealed class AcpService : IAsyncDisposable
                         {
                             sessionId = resumeAgentSessionId,
                             cwd = workdir,
-                            mcpServers = Array.Empty<object>()
+                            mcpServers = mcpWire
                         }, handshake.Token).ConfigureAwait(false)
                         : await conn.RequestAsync("session/new", new
                         {
                             cwd = workdir,
-                            mcpServers = Array.Empty<object>()
+                            mcpServers = mcpWire
                         }, handshake.Token).ConfigureAwait(false);
                 }
                 catch (Exception ex) when (resuming && ex is not OperationCanceledException)
@@ -416,7 +443,7 @@ public sealed class AcpService : IAsyncDisposable
                     newRes = await conn.RequestAsync("session/new", new
                     {
                         cwd = workdir,
-                        mcpServers = Array.Empty<object>()
+                        mcpServers = mcpWire
                     }, handshake.Token).ConfigureAwait(false);
                 }
             }
@@ -479,8 +506,9 @@ public sealed class AcpService : IAsyncDisposable
         if (session.ConfigOptions.Count > 0)
             ConfigOptionsReceived?.Invoke(sessionId, session.ConfigOptions);
 
-        // Accept edits (or Allow all, where the agent has a bypass mode) is the agent's own mode as well.
-        if (permission != AcpPermissionLevel.Ask) _ = ApplyModeAsync(session, permission);
+        // Accept edits is the agent's own mode as well; at any other level an agent whose own settings start it in a mode
+        // that skips questions is asked to leave it, or the level would promise questions nobody asks.
+        _ = ApplyModeAsync(session, permission);
 
         // A load replays the conversation as deltas and then simply returns: no turn ended, so
         // nothing says the agent is idle, and a chat that took the deltas for a live answer sits
@@ -679,6 +707,10 @@ public sealed class AcpService : IAsyncDisposable
             ConfigOptionsReceived?.Invoke(sessionId, updated);
         }
     }
+
+    /// <summary>The agent's settings as last reported, or null when there is no such session.</summary>
+    public IReadOnlyList<AcpConfigOption>? ConfigOptionsOf(string sessionId)
+        => _sessions.TryGetValue(sessionId, out var s) ? s.ConfigOptions : null;
 
     /// <summary>The session's permission level, or null when there is no such session.</summary>
     public AcpPermissionLevel? PermissionOf(string sessionId)
@@ -1121,18 +1153,28 @@ public sealed class AcpService : IAsyncDisposable
     }
 
     /// <summary>
-    /// A file the agent has BeagleTerm read or write for it (<c>fs/*</c>), at Review. No permission request announces
-    /// one, and BeagleTerm itself would carry it out, so it is reviewed here like one — unless the user or the reviewer
-    /// has just allowed that file, which is how an agent that does ask goes about the same edit.
+    /// A file the agent has BeagleTerm read or write for it (<c>fs/*</c>). No permission request announces one, and
+    /// BeagleTerm itself would carry it out, so a level's promise has to hold here too — unless the user or the level has
+    /// just allowed that file, which is how an agent that does ask goes about the same edit. At Review it is reviewed; at
+    /// Ask and Accept edits an ordinary file of the project passes (the agent asks about those itself, or is in a mode
+    /// that need not) and anything else is put to the user.
     /// </summary>
     private async Task GateFileAsync(AcpSession session, string path, bool write)
     {
-        if (session.Permission != AcpPermissionLevel.Review || session.TakeGranted(path)) return;
-        var verdict = await ReviewAsync(session, new ReviewRequest
+        if (session.Permission == AcpPermissionLevel.AllowAll || session.TakeGranted(path)) return;
+        if (session.Permission == AcpPermissionLevel.Review)
         {
-            Action = write ? ReviewAction.Edit : ReviewAction.Read, Cwd = session.Cwd, Paths = [path],
-        }).ConfigureAwait(false);
-        if (verdict.Allow) return;
+            var verdict = await ReviewAsync(session, new ReviewRequest
+            {
+                Action = write ? ReviewAction.Edit : ReviewAction.Read, Cwd = session.Cwd, Paths = [path],
+            }).ConfigureAwait(false);
+            if (verdict.Allow) return;
+        }
+        else
+        {
+            var paths = new ReviewPaths(session.Cwd, OperatingSystem.IsWindows() ? ReviewShell.Windows : ReviewShell.Posix);
+            if ((write ? paths.WriteProblem(path, session.Cwd) : paths.ReadProblem(path, session.Cwd)) is null) return;
+        }
         var request = JsonSerializer.SerializeToElement(new
         {
             options = new[] { new { optionId = "allow", name = "Allow", kind = "allow_once" }, new { optionId = "reject", name = "Reject", kind = "reject_once" } },
@@ -1247,6 +1289,8 @@ public sealed class AcpService : IAsyncDisposable
         public AcpConnection Connection { get; }
         public string Cwd { get; }
         public string? AcpSessionId { get; set; }
+        /// <summary>The agent advertised <c>loadSession</c> at initialize: its session can be resumed by id.</summary>
+        public bool CanLoadSession { get; set; }
         /// <summary>See <see cref="ContextRestoredOf"/>.</summary>
         public bool? ContextRestored { get; set; }
         /// <summary>1 while a session/prompt is outstanding. See <see cref="StartTurn"/>.</summary>
@@ -1257,6 +1301,8 @@ public sealed class AcpService : IAsyncDisposable
         public IReadOnlyList<AcpConfigOption> ConfigOptions { get; set; } = [];
         /// <summary>What the agent said at initialize about how to authenticate.</summary>
         public IReadOnlyList<AcpAuthMethod> AuthMethods { get; set; } = [];
+        public IReadOnlyList<string> McpOffered { get; set; } = [];
+        public IReadOnlyList<AcpMcpWithheld> McpWithheld { get; set; } = [];
         /// <summary>The registry's agent this session runs, if any, and the program launched — for the sign-in card.</summary>
         public AcpAgentDefinition? Agent { get; init; }
         public string? Command { get; init; }
@@ -1301,7 +1347,7 @@ public sealed class AcpService : IAsyncDisposable
         private readonly ConcurrentDictionary<string, byte> _granted = new();
         public void NoteGranted(JsonElement? prm)
         {
-            if (Permission != AcpPermissionLevel.Review) return;
+            if (Permission == AcpPermissionLevel.AllowAll) return;
             if (_granted.Count > MaxEdited) _granted.Clear();
             var request = AcpReviewAdapter.From(prm, Cwd);
             foreach (var p in request.Paths)
