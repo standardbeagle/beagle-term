@@ -1,0 +1,269 @@
+import * as crypto from 'node:crypto';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import type { Page } from '@playwright/test';
+import { test, expect } from '../fixtures/shared';
+import {
+  resetAppState,
+  closeAllSessions,
+  newTabButton,
+  textarea,
+  runCommand,
+  executionOutput,
+  checkSshFixture,
+  checkWorkspaceServer,
+  waitForSession,
+  tabs,
+} from '../fixtures';
+
+// The "+ New" picker's Host box: one field for a host someone knows only by name or address.
+// The backend reads the text as it is typed (connections:resolve) and the box says who it logs in
+// as, on which port, and through which ~/.ssh/config Host — then Enter connects to exactly that.
+
+test.describe.configure({ mode: 'serial' });
+
+const hostBox = (page: Page) => page.locator('[data-testid="host-box"]');
+const resolved = (page: Page) => page.locator('[data-testid="host-resolved"]');
+
+async function openPicker(page: Page): Promise<void> {
+  await newTabButton(page).click();
+  await expect(page.locator('.picker-popover')).toBeVisible({ timeout: 5_000 });
+  await expect(hostBox(page)).toBeFocused();
+}
+
+/** For the PR: the popover as the user sees it (test-results/host-box/, never asserted on). */
+async function shot(page: Page, name: string): Promise<void> {
+  await page.locator('.picker-popover').screenshot({ path: `test-results/host-box/${name}.png` }).catch(() => {});
+}
+
+async function closePicker(page: Page): Promise<void> {
+  const backdrop = page.locator('.picker-backdrop');
+  if (!(await backdrop.isVisible().catch(() => false))) return;
+  const box = await backdrop.boundingBox();
+  if (box) await backdrop.click({ position: { x: box.width - 5, y: box.height - 5 } });
+  await expect(backdrop).toHaveCount(0, { timeout: 5_000 });
+}
+
+test.describe('Host box reads what is typed', () => {
+  test.beforeEach(async ({ localPage }) => {
+    await resetAppState(localPage);
+  });
+
+  test.afterEach(async ({ localPage }) => {
+    await closePicker(localPage);
+  });
+
+  test('+ New always offers the Host box, and Enter on it empty opens a local terminal', async ({ localPage: page }) => {
+    const before = await tabs(page).count();
+    await openPicker(page);
+    await hostBox(page).press('Enter');
+    await expect(page.locator('.picker-popover')).toHaveCount(0, { timeout: 5_000 });
+    await expect(tabs(page)).toHaveCount(before + 1, { timeout: 10_000 });
+  });
+
+  test('an address with a user and port is shown as what it will connect to', async ({ localPage: page }) => {
+    await openPicker(page);
+    // TEST-NET-3: never routed, and no ~/.ssh/config block points at it.
+    await hostBox(page).fill('beagle@203.0.113.9:2222');
+    await expect(resolved(page)).toContainText('beagle@203.0.113.9:2222', { timeout: 5_000 });
+    await expect(resolved(page)).toContainText('not in ~/.ssh/config');
+    await expect(resolved(page)).toHaveAttribute('data-uri', 'workspace://beagle@203.0.113.9:2222');
+    await expect(page.locator('[data-testid="host-default-user"]')).toHaveCount(0);
+    await shot(page, 'user-host-port');
+  });
+
+  test('an address with no user says whose name it logs in with', async ({ localPage: page }) => {
+    await openPicker(page);
+    await hostBox(page).fill('203.0.113.9');
+    await expect(page.locator('[data-testid="host-default-user"]')).toContainText('your user name here', { timeout: 5_000 });
+    await shot(page, 'default-user');
+  });
+
+  test('text that cannot be connected to says why, and Enter does nothing', async ({ localPage: page }) => {
+    await openPicker(page);
+    await hostBox(page).fill('host:99999');
+    await expect(page.locator('[data-testid="host-error"]')).toContainText('port', { timeout: 5_000 });
+    await shot(page, 'error');
+    await hostBox(page).press('Enter');
+    await expect(page.locator('.picker-popover')).toBeVisible();
+  });
+
+  test('Save as profile opens Manage Connections filled in, saving nothing yet', async ({ localPage: page }) => {
+    await openPicker(page);
+    await hostBox(page).fill('beagle@203.0.113.9:2222');
+    await expect(resolved(page)).toBeVisible({ timeout: 5_000 });
+    await page.locator('[data-testid="host-save"]').click();
+    const editor = page.locator('[aria-label="Manage Connections"]');
+    await expect(editor).toBeVisible({ timeout: 5_000 });
+    await expect(editor.locator('#ce-name')).toHaveValue('203.0.113.9');
+    await expect(editor.locator('#ce-hostname')).toHaveValue('203.0.113.9');
+    await expect(editor.locator('#ce-port')).toHaveValue('2222');
+    await expect(editor.locator('#ce-username')).toHaveValue('beagle');
+    await editor.locator('.close-btn').click();
+    await expect(editor).toHaveCount(0);
+  });
+
+  test('the empty desktop offers to connect to a typed address instead of running it', async ({ localPage: page }) => {
+    await openPicker(page);
+    await hostBox(page).press('Enter');
+    const input = page.locator('.autocomplete-input');
+    if (!(await input.isVisible({ timeout: 3_000 }).catch(() => false))) {
+      test.skip(true, 'the new desktop restored a session, so it has no empty-desktop box');
+      return;
+    }
+    await input.fill('beagle@203.0.113.9');
+    await expect(page.locator('.autocomplete-item').first()).toContainText('Connect to beagle@203.0.113.9', { timeout: 5_000 });
+  });
+});
+
+test.describe('Host box connects to a password-only host (beagle-test-ssh-password)', () => {
+  let ready = false;
+
+  test.beforeAll(async () => {
+    ready = (await checkSshFixture()) && (await checkWorkspaceServer());
+  });
+
+  test('an address that a Host block points at goes through it, asks for the password, and connects', async ({ browser, localPage }) => {
+    test.skip(!ready, 'SSH fixtures not running (tman fixtures)');
+    test.setTimeout(240_000);
+    await closeAllSessions();
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    try {
+      // A fresh page brought up as the worker's own is: closeAllSessions left no desktop to restore.
+      await waitForSession(page, '/?auto-session');
+      await openPicker(page);
+      // The fixture's Host block is HostName 127.0.0.1, Port 2223: typing the address and port
+      // finds it, so its password-only settings apply.
+      await hostBox(page).fill('testuser@127.0.0.1:2223');
+      await expect(resolved(page)).toContainText('Host beagle-test-ssh-password', { timeout: 5_000 });
+      await shot(page, 'via-ssh-config');
+      await hostBox(page).press('Enter');
+
+      await expect(page.locator('.auth-card')).toBeVisible({ timeout: 60_000 });
+      // The credential prompt starts empty for this request (fix/credential-prompt-clears).
+      await expect(page.locator('.credential-input')).toHaveValue('');
+      await page.locator('.credential-input').fill('testpass');
+      await page.locator('.submit-btn').click();
+
+      await expect(page.locator('.connection-badge').first()).toBeVisible({ timeout: 180_000 });
+      await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 60_000 });
+      await runCommand(page, 'Get-Location');
+      await expect(executionOutput(page).last()).toContainText('/', { timeout: 15_000 });
+
+      // Once connected it is a Recent entry, with Save offered.
+      await openPicker(page);
+      // Recorded as the URI it connected with: through the alias, with the port that was typed.
+      const recent = page.locator('[data-testid="recent-item"]', { hasText: 'testuser@beagle-test-ssh-password:2223' });
+      await expect(recent.first()).toBeVisible({ timeout: 10_000 });
+      await expect(recent.first().locator('[data-testid="recent-save"]')).toBeVisible();
+      await shot(page, 'recent-save');
+      await closePicker(page);
+    } finally {
+      await context.close();
+      // The desktop on the password host is restored, and reconnected, by every page that loads
+      // after it, asking for the password again: remove it, and bring the worker page back up.
+      await closeAllSessions();
+      await waitForSession(localPage, '/?auto-session');
+    }
+  });
+});
+
+// The connection test, and a typed host's first key. `localhost` is a host typed by hand: no
+// fixture Host block names it (they all say 127.0.0.1), so its first key is shown and trusted only
+// on the person's say-so. Each test first forgets the fixture port's key (forgetFixtureHostKey),
+// and nothing here logs in, so nothing is recorded again.
+/**
+ * Removes what the isolated known_hosts (tests/playwright/.ssh-test-state, never the user's) says
+ * about a fixture port, so the key is new again. Tmds.Ssh matches a host by its name AND its
+ * address, as OpenSSH's CheckHostIP does, so `localhost:2223` is already known once any spec has
+ * connected to `127.0.0.1:2223` — correct product behaviour, and not the case this test is about.
+ * Hashed lines (`|1|salt|hash`) are matched by recomputing the hash.
+ */
+function forgetFixtureHostKey(port: number): void {
+  const file = path.resolve(__dirname, '..', '.ssh-test-state', 'known_hosts');
+  if (!fs.existsSync(file)) return;
+  const names = [`[127.0.0.1]:${port}`, `[localhost]:${port}`, `[::1]:${port}`];
+  const names22 = port === 22 ? ['127.0.0.1', 'localhost', '::1'] : [];
+  const targets = new Set([...names, ...names22]);
+  const matches = (field: string) =>
+    field.split(',').some((name) => {
+      if (!name.startsWith('|1|')) return targets.has(name);
+      const [, , salt, hash] = name.split('|');
+      return [...targets].some(
+        (t) => crypto.createHmac('sha1', Buffer.from(salt, 'base64')).update(t).digest('base64') === hash
+      );
+    });
+  const lines = fs.readFileSync(file, 'utf8').split(/\r?\n/);
+  const kept = lines.filter((line) => {
+    const field = line.trim().split(/\s+/)[0] ?? '';
+    return !field || field.startsWith('#') || field.startsWith('@') || !matches(field);
+  });
+  if (kept.length !== lines.length) fs.writeFileSync(file, kept.join('\n'));
+}
+
+test.describe('Connection test and a typed host’s first key', () => {
+  let ready = false;
+
+  test.beforeAll(async () => {
+    ready = await checkSshFixture();
+  });
+
+  // The first test leaves a desktop on the typed host, which every later page would restore and
+  // reconnect: remove it, and bring the worker page back up as its fixture did.
+  test.afterAll(async ({ localPage }) => {
+    await closeAllSessions();
+    await waitForSession(localPage, '/?auto-session');
+  });
+
+  const doctor = (page: Page) => page.locator('[data-testid="rail-doctor"]');
+  const row = (page: Page, label: string) =>
+    doctor(page).locator('.check-row', { has: page.locator('.check-stage', { hasText: label }) });
+
+  test('a typed host whose key is new is refused before any login, and the test opens on it with Trust', async ({ localPage: page }) => {
+    test.skip(!ready, 'SSH fixtures not running (tman fixtures)');
+    test.setTimeout(120_000);
+    await resetAppState(page);
+    forgetFixtureHostKey(2232);
+    await openPicker(page);
+    await hostBox(page).fill('testuser@localhost:2232');
+    await expect(resolved(page)).toContainText('not in ~/.ssh/config', { timeout: 5_000 });
+    await hostBox(page).press('Enter');
+
+    await expect(doctor(page)).toBeVisible({ timeout: 60_000 });
+    await expect(row(page, 'Reachable')).toHaveClass(/check-ok/, { timeout: 30_000 });
+    const hostKey = row(page, 'Host key');
+    await expect(hostKey).toHaveClass(/check-warning/, { timeout: 30_000 });
+    await expect(hostKey).toContainText('SHA256:');
+    await expect(hostKey.locator('.fix-btn')).toHaveText('Trust');
+    await doctor(page).screenshot({ path: 'test-results/host-box/new-host-key.png' }).catch(() => {});
+    await doctor(page).locator('.close-btn').click();
+  });
+
+  test('Test checks each step, and Trust accepts the key it showed', async ({ localPage: page }) => {
+    test.skip(!ready, 'SSH fixtures not running (tman fixtures)');
+    test.setTimeout(120_000);
+    await resetAppState(page);
+    forgetFixtureHostKey(2223);
+    await openPicker(page);
+    await hostBox(page).fill('testuser@localhost:2223');
+    await expect(resolved(page)).toBeVisible({ timeout: 5_000 });
+    await page.locator('[data-testid="host-test"]').click();
+
+    await expect(row(page, 'Reachable')).toHaveClass(/check-ok/, { timeout: 30_000 });
+    const hostKey = row(page, 'Host key');
+    await expect(hostKey).toHaveClass(/check-warning/, { timeout: 30_000 });
+    await hostKey.locator('.fix-btn').click();
+
+    // The test runs again: the key is now trusted, and the login is tried with what this computer
+    // has (no password is asked for in a test) and says what to do.
+    await expect(row(page, 'Host key')).toHaveClass(/check-ok/, { timeout: 60_000 });
+    await expect(row(page, 'Host key')).toContainText('you trusted it');
+    const login = row(page, 'Log in');
+    await expect(login).toHaveClass(/check-error/, { timeout: 60_000 });
+    await expect(login).toContainText('password');
+    await expect(login).not.toContainText('Exception');
+    await doctor(page).screenshot({ path: 'test-results/host-box/connection-test.png' }).catch(() => {});
+    await doctor(page).locator('.close-btn').click();
+  });
+});
