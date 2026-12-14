@@ -636,7 +636,54 @@ public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposab
             Confirmer: confirmer,
             Status: Status,
             Log: m => Log($"[LocalSessionBridgeManager] {m}"),
-            AlwaysAsk: !Utilities.LiveUpgradePolicy.AutoUpgradeEnabled), ct).ConfigureAwait(false);
+            AlwaysAsk: !Utilities.LiveUpgradePolicy.AutoUpgradeEnabled)
+        {
+            WaitForChats = (askAfter, c) => WaitForChatsAsync(bridge, askAfter, c),
+            CancelPlan = c => bridge.SendRequestAsync("server.cancelShutdown", new { reason = "the upgrade asks instead" }, c),
+        }, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>The bridge an automatic upgrade is waiting on for working chats, while it waits: what "Upgrade now" tells.</summary>
+    private ISessionBridge? _waitingForChats;
+
+    /// <summary>
+    /// An automatic upgrade waiting for working chats (<see cref="AutoLiveUpgradeSteps.WaitForChats"/>): the daemon's
+    /// until-idle live plan. It replaces nothing itself; the automatic upgrade does, after checking again.
+    /// </summary>
+    private async Task<ShutdownNegotiation.IdleWaitOutcome> WaitForChatsAsync(ISessionBridge bridge, TimeSpan askAfter, CancellationToken ct)
+    {
+        Volatile.Write(ref _waitingForChats, bridge);
+        try
+        {
+            return await ShutdownNegotiation.WaitUntilIdleAsync((m, a, t) => bridge.SendRequestAsync(m, a, t),
+                "upgrading to a newer build when its agent chats finish their turns", null,
+                m => Log($"[LocalSessionBridgeManager] {m}"), ct,
+                liveUpgrade: RemoteConnectionBase.LiveUpgradeEnabled, askAfter: askAfter).ConfigureAwait(false);
+        }
+        finally { Interlocked.CompareExchange(ref _waitingForChats, null, bridge); }
+    }
+
+    /// <summary>
+    /// "Upgrade now" on this computer's tag while an automatic upgrade waits for working chats: the daemon's plan proceeds
+    /// at once, and the waiting upgrade carries it out (one path, not two racing replaces). Nothing else to replace here:
+    /// the local server's other replaces are the automatic upgrade's own.
+    /// </summary>
+    public bool ReplaceOlderServer(string connectionKey, ServerReplaceMode mode = ServerReplaceMode.Warned)
+    {
+        if (connectionKey != LocalKey || mode == ServerReplaceMode.WhenIdle || Volatile.Read(ref _waitingForChats) is not { } bridge)
+            return false;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                await bridge.SendRequestAsync("server.announceShutdown",
+                    new { action = "replace", reason = "upgrading to a newer build", immediately = true,
+                        liveUpgrade = RemoteConnectionBase.LiveUpgradeEnabled }, timeout.Token).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException) { Log($"[LocalSessionBridgeManager] Upgrade now failed: {ex.GetType().Name}"); }
+        });
+        return true;
     }
 
     private static async Task<System.Text.Json.JsonElement?> PreviewAsync(ISessionBridge bridge, bool live, CancellationToken ct)

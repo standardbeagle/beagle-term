@@ -21,6 +21,7 @@
    */
   import RailIcon from './rail-icons.svelte';
   import { upgradeLabel, upgradeTooltip, type LiveUpgradeStatus } from '$lib/utils/live-upgrade';
+  import UpgradeNow from './UpgradeNow.svelte';
 
   interface Props {
     label: string;
@@ -59,6 +60,7 @@
   {/if}
   <b class:sr={hushed}>{label}</b>
   {#if upgrade}<em class="upgrade" data-testid="host-upgrade">{upgradeLabel(upgrade)}</em>{/if}
+  {#if upgrade?.phase === 'pending'}<UpgradeNow connectionKey={upgrade.connectionKey} />{/if}
 </span>
 
 <style>

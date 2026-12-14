@@ -251,6 +251,13 @@ public sealed class AcpService : IAsyncDisposable
         => _sessions.TryGetValue(sessionId, out var s) ? s.AcpSessionId : null;
 
     /// <summary>
+    /// The agent can resume this session by its id (<c>session/load</c>, advertised at initialize). False when it cannot,
+    /// or the session is unknown: a restart then starts a fresh conversation, with the transcript as the only continuity.
+    /// </summary>
+    public bool CanLoadSessionOf(string sessionId)
+        => _sessions.TryGetValue(sessionId, out var s) && s.CanLoadSession && s.AcpSessionId is not null;
+
+    /// <summary>
     /// Whether the agent took the conversation a create named (<c>session/load</c> answered), or null when the
     /// create named none or the session is unknown. False is a fresh conversation in place of the one asked for:
     /// the agent cannot load (no <c>loadSession</c> at initialize) or refused that id. Only a true here is a
@@ -376,6 +383,7 @@ public sealed class AcpService : IAsyncDisposable
                 && caps.ValueKind == JsonValueKind.Object
                 && caps.TryGetProperty("loadSession", out var loadEl)
                 && loadEl.ValueKind == JsonValueKind.True;
+            session.CanLoadSession = canLoad;
             var resuming = canLoad && !string.IsNullOrEmpty(resumeAgentSessionId);
 
             // The MCP servers this agent is given, filtered by what it said it can reach: stdio always (the
@@ -1103,6 +1111,8 @@ public sealed class AcpService : IAsyncDisposable
         public AcpConnection Connection { get; }
         public string Cwd { get; }
         public string? AcpSessionId { get; set; }
+        /// <summary>The agent advertised <c>loadSession</c> at initialize: its session can be resumed by id.</summary>
+        public bool CanLoadSession { get; set; }
         /// <summary>See <see cref="ContextRestoredOf"/>.</summary>
         public bool? ContextRestored { get; set; }
         /// <summary>1 while a session/prompt is outstanding. See <see cref="StartTurn"/>.</summary>
