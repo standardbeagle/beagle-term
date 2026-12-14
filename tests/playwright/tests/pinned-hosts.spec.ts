@@ -46,6 +46,13 @@ async function request<T>(page: Page, type: string, payload: Record<string, unkn
   }, { type, payload, resultType }) as Promise<T>;
 }
 
+/** Opens "Hosts not connected" (closed at first; the shared page keeps it as an earlier test left it). */
+async function openAway(page: Page): Promise<void> {
+  const heading = page.locator('[data-testid="hosts-away"] .away-header');
+  await expect(heading).toBeVisible({ timeout: 10_000 });
+  if (await heading.getAttribute('aria-expanded') === 'false') await heading.click();
+}
+
 async function removeOurProfiles(page: Page): Promise<void> {
   const list = await request<{ profiles: { id: string; name: string }[] }>(page, 'profile:list', {}, 'profile:list:result');
   for (const p of list.profiles.filter((x) => x.name === NAME)) {
@@ -80,9 +87,7 @@ test('a configured host with no desktop still shows, and nothing connects it', a
   const key = created.profile.connectionKey;
 
   // The Sessions lens: one line under "Hosts not connected", with the act that connects it.
-  const heading = page.locator('[data-testid="hosts-away"] .away-header');
-  await expect(heading).toBeVisible({ timeout: 10_000 });
-  await heading.click();
+  await openAway(page);
   const group = page.locator(`[data-testid="host-away"][data-connection-key="${key}"]`);
   await expect(group).toBeVisible({ timeout: 10_000 });
   // The host's name is readable, not squeezed out by its act on a narrow rail.
@@ -124,7 +129,7 @@ test('a configured host connected under another name is one host, and connected'
     'profile:created');
   const byAddress = created.profile.connectionKey;
   const awayRow = page.locator(`[data-testid="host-away"][data-connection-key="${byAddress}"]`);
-  await page.locator('[data-testid="hosts-away"] .away-header').click();
+  await openAway(page);
   await expect(awayRow).toBeVisible({ timeout: 10_000 });
 
   await waitForSession(page, `/?auto-session=${encodeURIComponent('workspace://testuser@beagle-test-ssh')}`);
@@ -136,7 +141,6 @@ test('a configured host connected under another name is one host, and connected'
   await expect(popover.locator(`[data-testid="host-row"][data-connection-key="${byAddress}"]`)).toHaveCount(0, { timeout: 15_000 });
   await shoot(popover, 'pinned-host-one-entry');
   await page.keyboard.press('Escape');
-  const heading = page.locator('[data-testid="hosts-away"] .away-header');
-  if (await heading.isVisible()) await heading.click();
+  if (await page.locator('[data-testid="hosts-away"]').isVisible()) await openAway(page);
   await expect(awayRow).toHaveCount(0);
 });
