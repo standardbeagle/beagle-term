@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -17,6 +18,13 @@ internal sealed record ProjectConfigFiles(
     string? Hash,
     IReadOnlyList<ProjectConfigError> Errors)
 {
+    /// <summary>
+    /// A read failed for a reason that can pass (a file locked or replaced meanwhile, a read that took too
+    /// long). The bytes are then unknown, so there is no <see cref="Hash"/>: nothing to trust or to ask
+    /// about, and the next look reads again even when names, sizes and times have not changed.
+    /// </summary>
+    public bool Incomplete { get; init; }
+
     /// <summary>Most files a config directory may hold; past it the directory is refused whole.</summary>
     internal const int MaxFiles = 32;
     /// <summary>Largest one file may be.</summary>
@@ -65,40 +73,41 @@ internal sealed record ProjectConfigFiles(
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
         {
-            return new(directory, true, [], null, [new(null, null, $"the directory could not be read ({ex.GetType().Name})")]);
+            return new(directory, true, [], null, [new(null, null, $"the directory could not be read ({ex.GetType().Name})")]) { Incomplete = ex is IOException };
         }
         if (infos.Count > MaxFiles)
             return new(directory, true, [], null, [new(null, null, $"more than {MaxFiles} .kdl files; none is read")]);
 
         var files = new List<ProjectConfigFile>();
+        var incomplete = false;
         using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         foreach (var info in infos)
         {
-            if (info.LinkTarget is not null)
-            {
-                errors.Add(new(info.Name, null, "is a symbolic link; config files must be regular files in the directory"));
-                continue;
-            }
-            if (info.Length > MaxFileBytes)
-            {
-                errors.Add(new(info.Name, null, $"is {info.Length} bytes; the limit is {MaxFileBytes}"));
-                continue;
-            }
-            byte[] bytes;
+            byte[]? bytes;
             try
             {
-                // Bounded: a FIFO named *.kdl has length 0 and an open that blocks until a writer comes.
-                var read = Task.Run(() => File.ReadAllBytes(info.FullName));
-                if (!read.Wait(ReadTimeout))
+                if (info.LinkTarget is not null)
                 {
-                    errors.Add(new(info.Name, null, "could not be read in time (not a regular file?)"));
+                    errors.Add(new(info.Name, null, "is a symbolic link; config files must be regular files in the directory"));
                     continue;
                 }
-                bytes = read.Result;
+                if (info.Length > MaxFileBytes)
+                {
+                    errors.Add(new(info.Name, null, $"is {info.Length} bytes; the limit is {MaxFileBytes}"));
+                    continue;
+                }
+                bytes = ReadBounded(info.FullName, ReadTimeout, File.ReadAllBytes);
             }
-            catch (AggregateException ax) when (ax.InnerException is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                errors.Add(new(info.Name, null, $"could not be read ({ax.InnerException.GetType().Name})"));
+                errors.Add(new(info.Name, null, $"could not be read ({ex.GetType().Name})"));
+                incomplete |= ex is IOException;
+                continue;
+            }
+            if (bytes is null)
+            {
+                errors.Add(new(info.Name, null, "could not be read in time (not a regular file?)"));
+                incomplete = true;
                 continue;
             }
             if (bytes.Length > MaxFileBytes)
@@ -119,9 +128,35 @@ internal sealed record ProjectConfigFiles(
             sha.AppendData(bytes);
             files.Add(new ProjectConfigFile(info.Name, text.TrimStart('﻿'), bytes.Length));
         }
-        // A file that could not be read is part of what the user would be trusting: it changes the hash too.
+        if (incomplete) return new(directory, true, files, null, errors) { Incomplete = true };
+        // A file that is refused or forbidden is part of what the user would be trusting: it changes the hash too.
         foreach (var e in errors) { sha.AppendData(Encoding.UTF8.GetBytes("!" + e.File + "\0" + e.Message)); }
         var hash = files.Count == 0 && errors.Count == 0 ? null : Convert.ToHexStringLower(sha.GetHashAndReset());
         return new(directory, true, files, hash, errors);
+    }
+
+    /// <summary>Reads that outlived their timeout, by path: one thread is stuck per file, however often it is looked at.</summary>
+    private static readonly ConcurrentDictionary<string, Task<byte[]>> Stuck = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// The file's bytes, or null when they did not come within <paramref name="timeout"/>: a FIFO named *.kdl
+    /// has length 0 and an open that blocks until a writer comes. On a thread of its own: queued to the pool,
+    /// a busy daemon's read waited out the timeout before it started, and a healthy file was called unreadable.
+    /// </summary>
+    internal static byte[]? ReadBounded(string path, TimeSpan timeout, Func<string, byte[]> read)
+    {
+        if (Stuck.TryGetValue(path, out var earlier))
+        {
+            if (!earlier.IsCompleted) return null;
+            Stuck.TryRemove(path, out _); // what it read is old: read again
+        }
+        var task = Task.Factory.StartNew(() => read(path), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        if (Task.WaitAny([task], timeout) < 0)
+        {
+            Stuck[path] = task;
+            _ = task.ContinueWith(t => _ = t.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+            return null;
+        }
+        return task.GetAwaiter().GetResult();
     }
 }

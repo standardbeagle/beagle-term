@@ -256,6 +256,12 @@ public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposab
         {
             return false; // attach-only and nothing to attach to yet: the caller waits, and says so on its pages
         }
+        catch (LocalServerUnavailableException stopped) when (KeepsStopping)
+        {
+            // Every request of the window asks while it is left stopped; NoteLoss logged why, once.
+            Volatile.Write(ref _lastStartFailure, stopped);
+            return false;
+        }
         catch (Exception ex)
         {
             DiagnosticLog.Log($"[LocalSessionBridgeManager] Initialization failed: {ex}");

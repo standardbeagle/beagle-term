@@ -19,7 +19,10 @@ internal sealed record FleetMachineWire(
     string Name, string Role, string Reach, string State, string? Error, long? PolledAt,
     string Host, string Os, string Surface, string? Kind, string? Fit,
     FleetCostWire? Capacity, FleetCostWire? UserReserve,
-    List<FleetQueueWire> Queues, List<FleetLeaseResourceWire>? Leases, int? AgentSlots = null);
+    List<FleetQueueWire> Queues, List<FleetLeaseResourceWire>? Leases, int? AgentSlots = null,
+    // The inventory's ssh destination for it: what the window connects to when the user opens the
+    // machine from the rail. Absent when the inventory names none.
+    string? Ssh = null);
 
 internal sealed record FleetHostWire(string Name, double? Cores, long? MemMb, FleetCostWire? UserReserve, List<string> Surfaces,
     FleetHostRunsWire? Runs = null, FleetSplitWire? Split = null);
@@ -129,7 +132,7 @@ internal static class FleetAggregator
                 .ToList();
             machines.Add(new FleetMachineWire(spec.Name, spec.Role, spec.Reach == "wsl" ? "local" : spec.Reach, poll.State, poll.Error,
                 poll.PolledAt?.ToUnixTimeMilliseconds(), spec.Host, spec.Os, spec.Surface, spec.Kind, spec.Fit,
-                capacity, reserve, queues, leases.Count > 0 ? leases : null, spec.AgentSlots));
+                capacity, reserve, queues, leases.Count > 0 ? leases : null, spec.AgentSlots, spec.Ssh));
 
             // tman's runs and holds on this machine, the queue report joined with ls (which has the session and pid).
             var byId = new Dictionary<string, TmanEntry>(StringComparer.Ordinal);

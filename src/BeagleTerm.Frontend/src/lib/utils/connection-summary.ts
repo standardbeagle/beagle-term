@@ -15,6 +15,7 @@ import { on } from '$lib/stores/messages';
 import { desktopStore } from '$lib/stores/desktop.svelte';
 import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 import { hostDesktopsStore } from '$lib/stores/host-desktops.svelte';
+import { pinnedHosts } from '$lib/stores/pinned-hosts.svelte';
 import { restoreStatus } from '$lib/stores/restore-status.svelte';
 import {
   connectionStore,
@@ -89,7 +90,7 @@ function lowerFirst(s: string): string {
 
 // --- Acts ----------------------------------------------------------------------------------------
 
-export type HostActName = 'reconnect' | 'reconnect-now' | 'cancel' | 'diagnose' | 'new-desktop' | 'disconnect' | 'copy-command' | 'install';
+export type HostActName = 'reconnect' | 'reconnect-now' | 'cancel' | 'diagnose' | 'new-desktop' | 'disconnect' | 'connect' | 'copy-command' | 'install';
 
 export interface HostActButton {
   act: HostActName;
@@ -174,6 +175,7 @@ const ENTER_VERB: Record<HostActName, string> = {
   diagnose: 'diagnose',
   'new-desktop': 'open a new desktop there',
   disconnect: 'disconnect',
+  connect: 'connect',
   'copy-command': 'copy the command',
   install: 'install it'
 };
@@ -197,6 +199,8 @@ export interface StripHost {
   failureReason?: string | null;
   /** Sessions on this host still being brought back after a loss (host-recovery.svelte.ts). */
   recovering?: number;
+  /** A configured host that is simply not connected: listed, never reported as a problem. */
+  idle?: boolean;
 }
 
 const SEVERITY: Record<ConnectionStateName, number> = { connected: 0, connecting: 1, reconnecting: 2, disconnected: 3, failed: 4 };
@@ -221,6 +225,7 @@ export function stripSummary(hosts: readonly StripHost[]): {
   let worst: StripHost | null = null;
   let restoring: StripHost | null = null;
   for (const h of hosts) {
+    if (h.idle) continue;
     const s = h.state ?? 'connected';
     if (s === 'connected') {
       if ((h.recovering ?? 0) > (restoring?.recovering ?? 0)) restoring = h;
@@ -240,7 +245,7 @@ export function stripSummary(hosts: readonly StripHost[]): {
     };
   }
   if (restoring) return { phrases: [restoring.label, `restoring ${sessions(restoring.recovering!)}`], worst: null, restoring };
-  const n = hosts.length;
+  const n = hosts.filter((h) => !h.idle).length;
   return { phrases: [`${n} ${n === 1 ? 'host' : 'hosts'} connected`], worst: null, restoring: null };
 }
 
@@ -532,7 +537,7 @@ export function hostUriOf(key: string): string | undefined {
       if (p.source?.uri && processConnectionKey(p) === key) return p.source.uri;
     }
   }
-  return hostDesktopsStore.listingFor(key)?.uri;
+  return hostDesktopsStore.listingFor(key)?.uri ?? pinnedHosts.get(key)?.uri;
 }
 
 export interface HostActContext {
@@ -577,6 +582,15 @@ export function performHostAct(act: HostActName, key: string, ctx: HostActContex
       if (!uri) return;
       acts.clearOutcome(key);
       ctx.newDesktop?.(uri);
+      return;
+    }
+    case 'connect': {
+      // A configured host nothing is connected to: listing its desktops is what connects it, and
+      // what the rail then shows ("On <host>"). The user's act; a pinned host never connects alone.
+      const uri = hostUriOf(key);
+      if (!uri) return;
+      acts.clearOutcome(key);
+      void hostDesktopsStore.refresh(key, { uri, label: ctx.label ?? pinnedHosts.get(key)?.label ?? null });
       return;
     }
     case 'copy-command': {

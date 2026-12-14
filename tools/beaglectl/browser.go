@@ -181,11 +181,18 @@ func browserArgs(v *browserVerb, a map[string]any) (map[string]any, string, erro
 	if v.name == "click" && strArg(args, "ref") == "" && strArg(args, "selector") == "" {
 		return nil, "", fmt.Errorf("browser click needs ref or selector")
 	}
+	if err := checkTargetIDs(a, []string{"panel", "panelId"}); err != nil { // blank would drive the newest panel
+		return nil, "", err
+	}
 	panel := strArg(a, "panel")
 	if panel == "" {
 		panel = strArg(a, "panelId")
 	}
 	return args, panel, nil
+}
+
+func init() {
+	declareTargets("browser", map[string]int{"open": 1, "navigate": 1, "click": 1}, "--panel") // left out: the newest panel
 }
 
 // cmdBrowser implements `beaglectl browser <verb> [value] [--field value …] [--panel id] [--pretty]`.
