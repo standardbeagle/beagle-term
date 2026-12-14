@@ -287,6 +287,12 @@ export function applyEvent(chat: ChatModel, event: unknown, now = Date.now()): v
       if (text) system(chat, text, 'error');
       return;
     }
+    case 'acp.signedOut':
+      // The daemon decided it and words it (AcpSignIn). A signed-out session takes no prompts, its first one
+      // included, so without this a chat started here on a signed-out agent would sit silent.
+      endTurn(chat);
+      system(chat, `${str(p.message) ?? 'The agent is signed out. Sign it in from a terminal, then Retry.'} Retry is in the chat on your computer.`, 'error');
+      return;
     case 'acp.exited':
       if (chat.replaying) return;   // restated by the attach statement
       endTurn(chat);

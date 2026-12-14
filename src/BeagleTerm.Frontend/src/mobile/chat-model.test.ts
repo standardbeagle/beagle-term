@@ -62,6 +62,18 @@ describe('chat-model: the conversation', () => {
     expect(chat.items.filter((i) => i.type === 'tools')).toHaveLength(2);
   });
 
+  it('says a signed-out agent is signed out, live or replayed, and ends the turn', () => {
+    const signedOut = { method: 'acp.signedOut', params: { sessionId: 'c', message: 'agy is signed out.' } };
+    for (const replaying of [false, true]) {
+      const chat = createChat('c');
+      chat.replaying = replaying;
+      chat.busy = true;
+      applyEvent(chat, signedOut);
+      expect(chat.busy).toBe(false);
+      expect(chat.items).toEqual([expect.objectContaining({ type: 'system', tone: 'error', text: expect.stringContaining('agy is signed out.') })]);
+    }
+  });
+
   it('replaces the plan whole', () => {
     const chat = live();
     applyEvent(chat, ev('acp.update', { kind: 'plan', update: { entries: [{ content: 'a', status: 'completed' }, { content: 'b', status: 'pending' }] } }));
