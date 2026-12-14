@@ -57,6 +57,8 @@ export type InterruptionReason =
  */
 const DAEMON_NOTICE_REASONS: ReadonlySet<InterruptionReason> = new Set(['daemon-stopped']);
 
+export type LostWith = 'terminal-host';
+
 export interface Interruption {
   /** Stable id so a banner can be dismissed and a pane marker can be matched to it. */
   id: string;
@@ -81,6 +83,11 @@ export interface Interruption {
    * the generic half is what a user can act on, the detail is what an issue report needs.
    */
   detail?: string;
+  /**
+   * What these sessions were lost WITH, when it was not the daemon: the process that runs terminals (the PTY host on
+   * Windows). Same loss, same offers; only the sentence differs, because the daemon never restarted.
+   */
+  lostWith?: LostWith;
   /**
    * The daemon this is about, when the reporter knows it — `SessionServer.InstanceId`, a fresh
    * GUID per daemon process. It is what makes a second notice for the SAME daemon recognisable
@@ -180,6 +187,10 @@ const EXPECTED_REPLACEMENT_MS = 10 * 60_000;
  */
 export const QUIET_RETRY_DELAYS_MS: readonly number[] = [750, 2_500, 6_000];
 
+const LOST_WITH_TEXT: Record<LostWith, string> = {
+  'terminal-host': 'the background process that runs terminals stopped'
+};
+
 const REASON_TEXT: Record<InterruptionReason, string> = {
   'daemon-restarted': 'the session daemon restarted',
   'daemon-stopped': 'the session daemon was stopped',
@@ -209,12 +220,14 @@ export function describeInterruption(i: Interruption): string {
   if (i.reason === 'unverified') {
     return `${n} ${noun} may still be running, but ${REASON_TEXT[i.reason]}.`;
   }
+  if (i.lostWith) return `${n} ${noun} ended because ${LOST_WITH_TEXT[i.lostWith]}.`;
   return `${n} ${noun} could not be reattached because ${REASON_TEXT[i.reason]}.`;
 }
 
 /** The marker written into an affected pane. */
-export function describeLostSession(reason: InterruptionReason, detail?: string): string {
+export function describeLostSession(reason: InterruptionReason, detail?: string, lostWith?: LostWith): string {
   const suffix = detail ? ` (${detail})` : '';
+  if (lostWith) return `session lost: ${LOST_WITH_TEXT[lostWith]}${suffix}`;
   if (reason === 'held-elsewhere') return `session held elsewhere: ${REASON_TEXT[reason]}${suffix}`;
   if (reason === 'unverified') return `session unverified: ${REASON_TEXT[reason]}${suffix}`;
   return `session lost: ${REASON_TEXT[reason]}${suffix}`;
@@ -233,6 +246,7 @@ export interface ReportInput {
   what?: string;
   holderClientId?: string;
   detail?: string;
+  lostWith?: LostWith;
   retry?: () => void | Promise<unknown>;
   retire?: (sessionId: string) => void;
   ownerProcessId?: string;
@@ -513,6 +527,7 @@ function createInterruptionStore() {
         what: input.what,
         holderClientId: input.holderClientId,
         detail: input.detail,
+        lostWith: input.lostWith,
         retry: input.retry,
         retire: input.retire,
         ownerProcessId: input.ownerProcessId,

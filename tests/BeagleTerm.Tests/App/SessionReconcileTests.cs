@@ -64,6 +64,39 @@ public sealed class SessionReconcileTests
     }
 
     [Fact]
+    public void WhatWentWithThePtyHost_IsALoss_NotAnExit_OnTheSameDaemon()
+    {
+        var reconciled = SessionReconciler.FromSmReconcile(
+            Ok("""{ "known": true, "daemonInstanceId": "d1", "alive": [], "exited": [ { "id": "p1", "exitCode": -1 } ], "lost": [], "lostWithHost": [ "p1", "p2" ] }"""),
+            ["p1", "p2", "p3"]);
+        Assert.IsType<ReconcileVerdict.DaemonRestarted>(reconciled["p1"]);
+        Assert.IsType<ReconcileVerdict.DaemonRestarted>(reconciled["p2"]);
+        Assert.IsType<ReconcileVerdict.Exited>(reconciled["p3"]);
+
+        using var list = JsonDocument.Parse("""{ "daemonInstanceId": "d1", "processes": [ { "id": "p1", "state": "exited" }, { "id": "p4", "state": "running" } ], "lostWithHost": [ "p1", "p2" ] }""");
+        var listed = SessionReconciler.FromProcessList(list.RootElement,
+            [new("p1", "d1"), new("p2", "d1"), new("p3", "d1"), new("p4", "d1")], null);
+        Assert.IsType<ReconcileVerdict.DaemonRestarted>(listed["p1"]);
+        Assert.IsType<ReconcileVerdict.DaemonRestarted>(listed["p2"]);
+        Assert.IsType<ReconcileVerdict.Exited>(listed["p3"]);
+        Assert.IsType<ReconcileVerdict.Alive>(listed["p4"]);
+    }
+
+    [Fact]
+    public void AnExitThatNamesWhatItWasLostWith_IsSentToThePageAsAnInterruption()
+    {
+        using var lost = JsonDocument.Parse("""{ "processId": "p1", "sessionManagerId": "sm", "exitCode": -1, "exitCodeKnown": false, "lostWith": "terminal-host" }""");
+        var fields = BridgeNotificationRouter.LostWith(lost.RootElement)!;
+        Assert.Equal(new[] { "p1" }, Assert.IsType<string?[]>(fields["processIds"]));
+        Assert.Equal("daemon-restarted", fields["reason"]);
+        Assert.Equal("terminal-host", fields["lostWith"]);
+        Assert.Equal("sm", fields["sessionManagerId"]);
+
+        using var exit = JsonDocument.Parse("""{ "processId": "p1", "exitCode": 0, "lostWith": null }""");
+        Assert.Null(BridgeNotificationRouter.LostWith(exit.RootElement));
+    }
+
+    [Fact]
     public void OlderDaemonWithoutKnown_UnlistedIsUnverified()
     {
         var verdicts = SessionReconciler.FromSmReconcile(

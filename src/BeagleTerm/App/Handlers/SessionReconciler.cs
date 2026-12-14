@@ -115,12 +115,14 @@ internal static class SessionReconciler
             return All(processIds, new ReconcileVerdict.DaemonRestarted(daemonInstanceId));
 
         var alive = ReadIds(result, "alive");
+        var lostWithHost = ReadStrings(result, "lostWithHost");
         var exited = ReadExitCodes(result, "exited");
         var takenOver = DaemonRestartedSince(recordedDaemonInstanceId, daemonInstanceId) == true;
         var verdicts = new Dictionary<string, ReconcileVerdict>(StringComparer.Ordinal);
         foreach (var id in processIds)
         {
             if (alive.Contains(id)) verdicts[id] = ReconcileVerdict.IsAlive;
+            else if (lostWithHost.Contains(id)) verdicts[id] = new ReconcileVerdict.DaemonRestarted(daemonInstanceId);
             else if (exited.TryGetValue(id, out var code)) verdicts[id] = new ReconcileVerdict.Exited(code);
             else if (known == true && takenOver) verdicts[id] = new ReconcileVerdict.DaemonRestarted(daemonInstanceId);
             // The same manager on the same daemon no longer tracks it: it ended and was pruned.
@@ -236,7 +238,13 @@ internal static class SessionReconciler
                 listed[id] = new ListedState(state is not ("exited" or "stopped"), ReadInt(p, "exitCode"));
             }
         }
-        return ForRecords(records, listed, ListDaemon(result) ?? fallbackDaemonInstanceId);
+        var daemon = ListDaemon(result) ?? fallbackDaemonInstanceId;
+        var lost = ReadStrings(result, "lostWithHost");
+        if (lost.Count == 0) return ForRecords(records, listed, daemon);
+        // Gone with the process that ran them, on the same daemon: a loss to report, as a restart's casualties are.
+        var verdicts = new Dictionary<string, ReconcileVerdict>(ForRecords(records, listed, daemon), StringComparer.Ordinal);
+        foreach (var id in verdicts.Keys.Where(lost.Contains).ToList()) verdicts[id] = new ReconcileVerdict.DaemonRestarted(daemon);
+        return verdicts;
     }
 
     /// <summary>
@@ -327,6 +335,11 @@ internal static class SessionReconciler
     private static string? ReadString(JsonElement obj, string name)
         => obj.TryGetProperty(name, out var el) && el.ValueKind == JsonValueKind.String
             && el.GetString() is { Length: > 0 } s ? s : null;
+
+    private static HashSet<string> ReadStrings(JsonElement result, string name)
+        => result.ValueKind == JsonValueKind.Object && result.TryGetProperty(name, out var arr) && arr.ValueKind == JsonValueKind.Array
+            ? arr.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.String).Select(e => e.GetString()!).ToHashSet(StringComparer.Ordinal)
+            : [];
 
     private static HashSet<string> ReadIds(JsonElement result, string name)
     {

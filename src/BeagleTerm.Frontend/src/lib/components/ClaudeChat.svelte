@@ -186,6 +186,9 @@
    */
   let cliExited = false;
 
+  /** It went with the process that runs terminals and chats, not with the daemon: only the sentence differs. */
+  let lostWithTerminalHost = false;
+
   /**
    * Shows the chat as a daemon-restart casualty: history with nothing behind it, a standing notice,
    * and the restart — `--resume` when the CLI's conversation id is known (AGENTS.md: "Restart is
@@ -206,7 +209,9 @@
     sess.pendingQuestion = null;
     sess.updateStatus('Session daemon restarted', sess.lastResponse);
     recoveredNotice = {
-      message: 'This Claude session ended when the session daemon restarted. ' + resumeSentence(),
+      message: (lostWithTerminalHost
+        ? 'This Claude session ended because the background process that ran it stopped. '
+        : 'This Claude session ended when the session daemon restarted. ') + resumeSentence(),
       ...restartOffer()
     };
     // From a WS handler or a setup: written directly, flushed after (flush-sync rule).
@@ -1329,6 +1334,7 @@
         if (payload.reason !== 'daemon-restarted' || !processId || daemonRestarted) return;
         if (payload.sessionManagerId && sessionManagerId && payload.sessionManagerId !== sessionManagerId) return;
         if (!payload.processIds?.includes(processId)) return;
+        lostWithTerminalHost = (payload as { lostWith?: string }).lostWith === 'terminal-host';
         awaitingReady = false;
         settleReady();
         unsubProcessOutput?.();

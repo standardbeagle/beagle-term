@@ -2029,7 +2029,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         // The terminal ended while the daemon still held it: its program exited, so nothing is left
         // to resume — after the grace, unless the daemon is stopping by then (a child it takes down
         // with it is the terminal ending). A disposal never gets here with _disposed clear.
-        if (Volatile.Read(ref _disposed) == 0) _resume?.ForgetAfterGrace();
+        // Nor is one that went with the PTY host the program's exit: how to resume it is what the window offers now.
+        if (Volatile.Read(ref _disposed) == 0 && _connection is not PtyHost.HostPtyConnection { HostLost: true }) _resume?.ForgetAfterGrace();
         // After the read loop has ended, so a result line written just before exit has already
         // ended its turn: the exit ends only what is still open.
         _turns?.OnExited(_turnSink);

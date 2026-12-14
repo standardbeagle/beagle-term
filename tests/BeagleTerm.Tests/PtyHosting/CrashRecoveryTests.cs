@@ -176,4 +176,30 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
         await first.DisposeAsync();
         await AssertEndsAsync(pid, "a stop is not a crash");
     }
+
+    [SkippableFact]
+    public async Task APtyHostThatIsKilled_LosesItsTerminals_AndIsNotSaidToHaveEndedThem()
+    {
+        SkipUnlessShell();
+        UseHost();
+        var server = await StartAsync(Daemon.CreateIsolatedForTests());
+        try
+        {
+            var (processId, _, smId) = await LiveUpgradeTests.StartTickingTerminalAsync(server);
+            await using var client = await DaemonWireClient.ConnectAsync(server);
+            var host = await PtyHostRouting.ClientForAsync(_options.PipeName, CancellationToken.None);
+            using (var process = Process.GetProcessById(host.HostPid)) process.Kill();
+
+            var sw = Stopwatch.StartNew();
+            JsonElement list = default;
+            while (sw.Elapsed < TestTimeouts.Hang)
+            {
+                list = LiveUpgradeTests.Result(await client.RequestAsync("sm.listProcesses", new { sessionManagerId = smId }), "sm.listProcesses");
+                if (list.TryGetProperty("lostWithHost", out var lost) && lost.GetRawText().Contains(processId)) return;
+                await Task.Delay(100);
+            }
+            Assert.Fail($"the list never said the terminal was lost: {list.GetRawText()}");
+        }
+        finally { await server.DisposeAsync(); }
+    }
 }
