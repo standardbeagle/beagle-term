@@ -85,7 +85,8 @@ func TestActivityHook_ReportsToTheDaemon_AndNeverFailsTheTurn(t *testing.T) {
 	if f.method != "process.reportActivity" || !f.closed {
 		t.Fatalf("method=%q closed=%v", f.method, f.closed)
 	}
-	if p := f.params.(map[string]any); p["processId"] != "p-9" {
+	// It says whose hook it is: the daemon drops a Claude hook for a terminal whose own agent is another (agy).
+	if p := f.params.(map[string]any); p["processId"] != "p-9" || p["hook"] != "claude" {
 		t.Fatalf("params = %v", p)
 	}
 

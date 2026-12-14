@@ -67,7 +67,7 @@ public class AgentLifecycleTests
     private sealed record Rig(string Id, ProcessRpcHandler Handler, ManagedProcess Proc, FeedablePty Pty,
         ServerClient Client, MemoryStream Sink);
 
-    private static Rig Make()
+    private static Rig Make(string command = "claude", IReadOnlyList<AgentProcessDetector.ProcInfo>? table = null)
     {
         // A process id of its own: tokens are process-wide, and a shared "p1" is revoked by other suites.
         var id = "lc-" + Guid.NewGuid().ToString("N");
@@ -80,10 +80,10 @@ public class AgentLifecycleTests
         var pty = new FeedablePty();
         var model = new ProcessModel
         {
-            Id = id, SessionManagerId = "sm", Kind = ProcessKind.Pty, Command = "claude", Name = "claude",
+            Id = id, SessionManagerId = "sm", Kind = ProcessKind.Pty, Command = command, Name = command,
             StartedAt = DateTime.UtcNow, Cols = 100, Rows = 30,
         };
-        var proc = new ManagedProcess(model, pty, onExited: null) { ProcessTable = () => [] };
+        var proc = new ManagedProcess(model, pty, onExited: null) { ProcessTable = () => table ?? [] };
         proc.AttachAndStartReading(null);
         handler.SeedProcessForTest(proc);
         handler.SeedOwnerForTest(id, client.Id);
@@ -115,6 +115,56 @@ public class AgentLifecycleTests
         CallAsync(rig, new { processId = rig.Id, callerToken = ProcessTokens.Issue(rig.Id), state, lifecycle = "hook:" + hook, evidence });
 
     private static DateTime Later(int seconds) => DateTime.UtcNow.AddSeconds(seconds);
+
+    private static AgentProcessDetector.ProcInfo P(int pid, int ppid, string name, params string[] args) => new(pid, ppid, name, args);
+
+    /// <summary>
+    /// The 2026-12-13 agy terminal: agy (typed into bash) ran <c>claude -p</c> as a tool. That Claude inherited the
+    /// terminal's identity and the beagleterm plugin, and its hooks reported for the terminal: SessionStart flipped a
+    /// working agy to idle, and Stop held idle for the rest of agy's turn. They are a Claude's that agy started, and
+    /// the terminal's agent is agy: nothing of them lands.
+    /// </summary>
+    [Fact]
+    public async Task AClaudeThatAgyStarted_DoesNotReportForAgysTerminal()
+    {
+        var rig = Make("bash", [P(1, 0, "bash"), P(10, 1, "agy", "--dangerously-skip-permissions"), P(20, 10, "claude", "-p", "review this")]);
+        rig.Pty.Feed("\u001b]7501;state=working:app=antigravity\u001b\\");
+        for (var until = DateTime.UtcNow + TestTimeouts.Hang; DateTime.UtcNow < until && rig.Proc.CurrentActivity(DateTime.UtcNow)?.State != ActivityClassifier.Working;)
+            await Task.Delay(10);
+        Assert.Equal("agy", rig.Proc.DetectedAgent);
+
+        foreach (var (hook, state) in new[] { ("SessionStart", ActivityClassifier.Idle), ("UserPromptSubmit", ActivityClassifier.Working), ("Stop", ActivityClassifier.Idle) })
+        {
+            var reply = await HookAsync(rig, hook, state);
+            Assert.Equal("nested-agent", reply.GetProperty("result").GetProperty("ignored").GetString());
+        }
+        Assert.Null(rig.Proc.LifecycleForTest);
+        Assert.Equal(ActivityClassifier.Working, rig.Proc.CurrentActivity(DateTime.UtcNow)!.State);
+
+        // Its Stop hook's background report, which carries no state, is the nested Claude's too.
+        var background = await CallAsync(rig, new { processId = rig.Id, callerToken = ProcessTokens.Issue(rig.Id), hook = "claude",
+            background = new { tasks = new[] { new { type = "shell", description = "x" } } } });
+        Assert.Equal("nested-agent", background.GetProperty("result").GetProperty("ignored").GetString());
+    }
+
+    [Fact]
+    public async Task AClaudeHook_ForATerminalSpawnedAsAgy_IsIgnored()
+    {
+        var rig = Make("agy");
+        var reply = await HookAsync(rig, "Stop", ActivityClassifier.Idle);
+        Assert.Equal("nested-agent", reply.GetProperty("result").GetProperty("ignored").GetString());
+        Assert.Null(rig.Proc.LifecycleForTest);
+    }
+
+    /// <summary>A Claude typed into a shell is the terminal's agent: its hooks still decide, as always.</summary>
+    [Fact]
+    public async Task AClaudeInAShell_StillReportsForItsTerminal()
+    {
+        var rig = Make("bash", [P(1, 0, "bash"), P(10, 1, "claude"), P(20, 10, "agy", "-p", "a second opinion")]);
+        var reply = await HookAsync(rig, "Stop", ActivityClassifier.Idle);
+        Assert.False(reply.GetProperty("result").TryGetProperty("ignored", out _));
+        Assert.Equal("hook:Stop", rig.Proc.LifecycleForTest?.Source);
+    }
 
     [Fact]
     public async Task AResumedSession_ReachesIdle_BySessionStart_WithNoFurtherOutput()
