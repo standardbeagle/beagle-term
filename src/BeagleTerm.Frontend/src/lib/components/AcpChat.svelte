@@ -82,6 +82,34 @@
   // The shared shell resolves the agent's relative paths, and opens "Terminal here", against this.
   $effect(() => { if (cwd && !session.agentCwd) session.agentCwd = cwd; });
 
+  /*
+   * A reconnect's re-verify found this chat's agent only as a recovered transcript (overlay-manager
+   * applyAgentRestore): the daemon that ran it was replaced or restarted while this chat was open, and
+   * nothing else tells an open chat so. A chat that still claims a live agent re-attaches; the daemon
+   * answers `acp:attached {recovered}`, which marks it exited, takes down any permission prompt (an
+   * answer to it reaches no agent) and offers Resume. The replay rebuilds the transcript, so what the
+   * chat held is cleared first rather than doubled.
+   */
+  $effect(() => {
+    void session.recheckRequest;
+    if (!session.takeRecheck()) return;
+    untrack(() => {
+      const id = session.sessionId;
+      // Exited, recovered already, or never bound: it claims no live agent, so there is nothing to put right.
+      if (!id || !session.isConnected) return;
+      lifecycle.unbind();
+      session.renewCorrelationId();
+      flushSync(() => {
+        kept.pendingPermission = null;
+        kept.answeredPermission = null;
+        session.isProcessing = false;
+        session.messages = [];
+        session.updateStatus('Reattaching...', session.lastResponse);
+      });
+      lifecycle.attach(id);
+    });
+  });
+
   // Name the agent in the header. Which CLI is on the other end of the pipe is the one thing
   // a user cannot otherwise tell — every ACP agent renders through this same panel.
   const providerConfig: AiChatProviderConfig = $derived({

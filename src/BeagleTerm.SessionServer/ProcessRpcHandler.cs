@@ -1006,6 +1006,17 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             return;
         }
 
+        // A Claude Code hook (`lifecycle: "hook:…"`, or `hook: "claude"` from beaglectl's activity hook) reporting for a
+        // terminal whose agent is not Claude is a Claude that agent started: its turn and its background are not the
+        // terminal's (ClaudeHookScope). Nothing of the report lands.
+        var claudeHook = AgentLifecycle.SourceOf(request.GetStringParam("lifecycle")) is not null
+            || request.GetStringParam("hook") == ClaudeHookScope.Agent;
+        if (claudeHook && !ClaudeHookScope.SpeaksFor(managed, state is null ? "its background" : $"{state} ({request.GetStringParam("lifecycle")})"))
+        {
+            await client.ReplyAsync(request, new { processId, ignored = "nested-agent" }, cancellationToken);
+            return;
+        }
+
         if (badgeChange is not null)
         {
             // A badge is the terminal's own word in the window's chrome, and a click on it is delivered to

@@ -143,6 +143,42 @@ public sealed record DesktopProcess
     /// what the program resolved to, which an alias or a wrapper makes differ from what was typed.
     /// </summary>
     public string? NameSource { get; init; }
+
+    /// <summary>
+    /// Where the process was last seen working (<see cref="ProcessPlaces"/>): its directory and the
+    /// repository it is in, as the host's daemon last reported them, recorded by the window that saw
+    /// it. Kept so a terminal whose host cannot be reached right now still says which project it is
+    /// in — the Projects lens grouped every one of them under "Unknown repository" while the host
+    /// was down, because the place was only ever read from the live session. Opaque JSON to the
+    /// layout; null = never reported.
+    /// </summary>
+    public string? Place { get; init; }
+}
+
+/// <summary>
+/// The bound on <see cref="DesktopProcess.Place"/>. The layout stores the place as the window
+/// sent it and decides nothing about it, but it is the window's word, so it is held to a JSON
+/// object of bounded size: anything else is not stored.
+/// </summary>
+public static class ProcessPlaces
+{
+    /// <summary>The longest place kept: a path, a remote URL and a branch fit with room to spare.</summary>
+    public const int MaxChars = 4096;
+
+    /// <summary>A JSON object within <see cref="MaxChars"/>, else null.</summary>
+    public static string? Normalize(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value) || value.Length > MaxChars) return null;
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(value);
+            return doc.RootElement.ValueKind == System.Text.Json.JsonValueKind.Object ? value : null;
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return null;
+        }
+    }
 }
 
 /// <summary>The values of <see cref="DesktopProcess.NameSource"/>.</summary>

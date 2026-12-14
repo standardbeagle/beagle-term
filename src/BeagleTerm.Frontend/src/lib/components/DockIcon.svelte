@@ -296,11 +296,11 @@
   .icon-badge[data-kind='asks'] {
     background: var(--accent-red, #d9534f);
     border-color: transparent;
-    color: #fff;
+    color: var(--text-on-accent);
     font-weight: 700;
   }
 
-  .icon-badge[data-kind='messages'] { background: var(--accent-blue, #4a9eff); border-color: transparent; color: #fff; }
+  .icon-badge[data-kind='messages'] { background: var(--accent-blue, #4a9eff); border-color: transparent; color: var(--text-on-accent); }
 
   .icon-menu {
     position: absolute;

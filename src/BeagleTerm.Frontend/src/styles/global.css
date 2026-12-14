@@ -20,12 +20,12 @@
   --text-primary: #d4d4d4;
   --text-muted: #9d9d9d;
   --text-subtle: #9a9a9a;
-  --text-on-accent: #ffffff;
+  --text-on-accent: #05140a;
   --border: #3e3e42;
   --border-strong: #4e4e52;
-  --focus-ring: #569cd6;
-  --accent: #569cd6;
-  --accent-hover: #6cb0e6;
+  --focus-ring: #4dff2e;
+  --accent: #4dff2e;
+  --accent-hover: #c9ffbd;
   --category-accent: #a855f7;
   --accent-cyan: #06b6d4;
   --intent-error: #ef4444;
@@ -50,7 +50,7 @@
   --obj-process: #ce9178;
   --obj-generic: #d4d4d4;
   --scrim-overlay: rgba(0, 0, 0, 0.6);
-  --focus-glow: rgba(86, 156, 214, 0.4);
+  --focus-glow: rgba(77, 255, 46, 0.35);
   --surface-hover-scrim: rgba(255, 255, 255, 0.06);
   --on-attention: #1e1e1e;
   --term-bg: #1e1e1e;
