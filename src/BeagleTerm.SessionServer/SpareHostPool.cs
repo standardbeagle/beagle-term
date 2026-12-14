@@ -457,11 +457,19 @@ internal sealed class SpareHostPool<TSpare> : IDisposable where TSpare : class, 
         }
     }
 
+    /// <remarks>
+    /// The thread lowers its own priority once it runs. Start returns only after the new thread has run, and the caller is
+    /// a connect that already has its session: started low, on a machine with no core to spare, it kept that connect
+    /// unanswered for 43 s.
+    /// </remarks>
     private static void StartOnDedicatedThread(Action build) =>
-        new Thread(() => build())
+        new Thread(() =>
+        {
+            Thread.CurrentThread.Priority = ThreadPriority.BelowNormal;
+            build();
+        })
         {
             IsBackground = true,
-            Priority = ThreadPriority.BelowNormal,
             Name = "ps-spare-host",
         }.Start();
 
