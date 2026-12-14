@@ -14,6 +14,7 @@
 import { createAcpActivity } from './acp-activity.svelte';
 import { EMPTY_QUEUE, type ChatQueueState } from './chat-queue';
 import type { AiChatSession } from './ai-chat.svelte';
+import type { AcpSignIn } from '$lib/utils/acp-sign-in';
 import type { AcpElicitation } from '$lib/utils/acp-elicitation';
 
 export interface AcpConfigChoice {
@@ -95,6 +96,7 @@ export function createAcpChatState() {
   let queue = $state<ChatQueueState>(EMPTY_QUEUE);
   let queueError = $state<string | null>(null);
   let queueSupported = $state(false);
+  let signedOut = $state<AcpSignIn | null>(null);
 
   return {
     /** Live view of the agent's work, built from the raw acp:update stream. */
@@ -118,6 +120,9 @@ export function createAcpChatState() {
     /** The host keeps a prompt queue for this chat (`queues` on acp:created, `queue` on acp:attached). */
     get queueSupported() { return queueSupported; },
     set queueSupported(v) { queueSupported = v; },
+    /** The daemon said the agent is signed out (D9, `acp:signedOut`): the card on screen, or null. */
+    get signedOut() { return signedOut; },
+    set signedOut(v) { signedOut = v; },
     /** The prompt last answered, until the turn moves on. Plain: handlers only. */
     answeredPermission: null as AcpPermissionPrompt | null,
     /** The last permission request seen in a replay. Plain: handlers only. */

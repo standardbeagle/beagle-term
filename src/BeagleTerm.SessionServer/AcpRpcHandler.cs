@@ -148,6 +148,11 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
         _tracker.Track(() => _acp.ToolExecutionCompleted += onToolComplete, () => _acp.ToolExecutionCompleted -= onToolComplete);
         _tracker.Track(() => _acp.PermissionRequested += onPermission, () => _acp.PermissionRequested -= onPermission);
         _tracker.Track(() => _acp.SessionExited += onExited, () => _acp.SessionExited -= onExited);
+        // D9: the agent is signed out. Gated (it is raised inside the handshake, before acp.created) and
+        // recorded like every other notification, so a reattach replays the card along with the chat.
+        Action<string, AcpSignInRequired> onSignInRequired = (sid, signIn) =>
+            _surface.SendGated(sid, "acp.signedOut", signIn.ToWire(sid));
+        _tracker.Track(() => _acp.SignInRequired += onSignInRequired, () => _acp.SignInRequired -= onSignInRequired);
         _tracker.Track(() => _acp.ConfigOptionsReceived += onConfigOptions,
                        () => _acp.ConfigOptionsReceived -= onConfigOptions);
         _tracker.Track(() => _acp.SessionUpdateReceived += onSessionUpdate,
@@ -421,7 +426,8 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
             _surface.MarkCreated(sessionId);
             RefreshPlaceInBackground(sessionId);
 
-            if (!string.IsNullOrEmpty(initialPrompt))
+            // A signed-out agent cannot take it; the chat keeps it, and Retry sends it to the new session.
+            if (!string.IsNullOrEmpty(initialPrompt) && _acp.SignInOf(sessionId) is null)
             {
                 try { _ = _acp.StartTurn(sessionId, initialPrompt); }
                 catch (Exception ex)
