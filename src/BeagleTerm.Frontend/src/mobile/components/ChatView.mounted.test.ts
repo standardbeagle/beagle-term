@@ -230,4 +230,13 @@ describe('the phone’s agent chat', () => {
     expect($(host, 'chat-terminal-output')?.textContent).toBe('a b');
     expect(t.sent.some((s) => s.method === 'chat:terminalRead')).toBe(false);
   });
+
+  it('names the running tool after the count, with its separators whole', async () => {
+    const t = fakeTransport();
+    const host = await render(t);
+    t.emit('acp.attached', { busy: true, pendingPermissionIds: [] });
+    t.emit('acp.toolStart', { toolCallId: 'a', toolName: 'Read x' });
+    await tick();
+    expect($(host, 'chat-tools-toggle')?.textContent).toContain('1 tool call · Read x');
+  });
 });

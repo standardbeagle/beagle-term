@@ -173,7 +173,7 @@
           <button type="button" class="tools-head" aria-expanded={!!openTools[item.id]}
             onclick={() => (openTools = { ...openTools, [item.id]: !openTools[item.id] })} data-testid="chat-tools-toggle">
             <span class="chev" aria-hidden="true">{openTools[item.id] ? '⌄' : '›'}</span>
-            {s.count} tool {s.count === 1 ? 'call' : 'calls'}{#if s.failed} · {s.failed} failed{/if}{#if s.running} · <span class="running">{s.running.title}</span>{/if}
+            {s.count} tool {s.count === 1 ? 'call' : 'calls'}{s.failed ? ` · ${s.failed} failed` : ''}{#if s.running}{' · '}<span class="running">{s.running.title}</span>{/if}
           </button>
           {#if openTools[item.id]}
             <ul class="tool-list">
