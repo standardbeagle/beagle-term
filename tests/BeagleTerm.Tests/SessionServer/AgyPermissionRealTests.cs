@@ -60,7 +60,7 @@ public sealed class AgyPermissionRealTests : IAsyncLifetime
     }
 
     /// <summary>One turn; a question is answered with Deny. What was allowed and what was asked come back.</summary>
-    private static async Task<(List<JsonElement> Allowed, List<JsonElement> Asked)> TurnAsync(DaemonWireClient client, string id, string command) =>
+    private static Task<(List<JsonElement> Allowed, List<JsonElement> Asked)> TurnAsync(DaemonWireClient client, string id, string command) =>
         SayAsync(client, id, $"Run exactly this one shell command and nothing else, then reply done: {command}");
 
     private static async Task<(List<JsonElement> Allowed, List<JsonElement> Asked)> SayAsync(DaemonWireClient client, string id, string prompt)
