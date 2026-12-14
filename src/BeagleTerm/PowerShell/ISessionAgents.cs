@@ -32,6 +32,13 @@ public interface ISessionAgents
 
     Task AbortAcpSessionAsync(string sessionId, CancellationToken ct = default);
 
+    /// <summary>
+    /// Ends an agent terminal's command (the user's Stop on its block): the ACP <c>terminal/kill</c>, so the
+    /// agent still reads its output and exit. Hosts without agent terminals refuse.
+    /// </summary>
+    Task KillAcpTerminalAsync(string sessionId, string terminalId, CancellationToken ct = default)
+        => throw new NotSupportedException("This session's host runs no agent terminals.");
+
     Task RespondAcpPermissionAsync(
         string sessionId, string requestId, string? optionId, bool cancelled, CancellationToken ct = default,
         BeagleTerm.Acp.AcpQuestionAnswer? answer = null);
