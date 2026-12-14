@@ -176,6 +176,9 @@ static void ConfigurePowerShellSdk()
 /// </summary>
 static Task<int> RunPsHostAsync(string[] args)
 {
+    // The daemon gave this its own launch settings back (RunspaceHostLauncher); the session's
+    // commands must not inherit them.
+    DaemonLaunchEnvironment.RemoveFromProcess();
     ConfigurePowerShellSdk();
     return BeagleTerm.SessionServer.RunspaceHost.RunspaceHostMain.RunAsync(args);
 }
@@ -227,6 +230,8 @@ static async Task<int> RunDaemonAsync(string[] args)
     // has read it by now. A child must not inherit it — the user's own `dotnet` programs in a
     // remote terminal would silently lose their debugger. See DaemonLaunchEnvironment.
     DaemonLaunchEnvironment.RemoveFromProcess();
+    if (GlobalizationFallback.IsActive)
+        ServerLog.Log("no usable ICU on this host: running without language-specific sorting and formatting (invariant globalization)");
 
     // E2E only (MinimalShells): say once whether this daemon's shells skip profile and rc files.
     MinimalShellPolicy.Announce();
