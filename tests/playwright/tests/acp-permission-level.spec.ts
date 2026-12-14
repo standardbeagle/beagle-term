@@ -206,7 +206,7 @@ test.describe('/acp permission level', () => {
     git('add', '.');
     git('-c', 'user.name=e2e', '-c', 'user.email=e2e@example.com', 'commit', '-qm', 'init');
     try {
-      await openAgy(page, `/acp --cwd "${dir}" agy`);
+      await openAgy(page, `/acp --cwd "${dir}" ${AGY}`);
       await levelSelect(page).selectOption('review');
       const confirm = page.locator('.acp-layer [data-testid="acp-allow-all-confirm"]');
       await expect(confirm, 'the limits are not said where reviews are turned on').toContainText('It only sees what the agent asks for');
