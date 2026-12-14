@@ -622,4 +622,29 @@ public class TransportConfigTests
     }
 
     #endregion
+
+    [Theory]
+    [InlineData("workspace://beagle@192.168.1.20", "beagle@192.168.1.20")]
+    [InlineData("workspace://beagle@box.lan:2222", "beagle@box.lan:2222")]
+    [InlineData("workspace://beagle@box.lan:22", "beagle@box.lan")]
+    [InlineData("workspace://[fe80::1]", "[fe80::1]")]
+    public void ARecentRowNamesTheLogin_NeverTheUri(string uri, string expected)
+    {
+        var missing = Path.Combine(Path.GetTempPath(), "beagle-no-ssh-config-" + Guid.NewGuid().ToString("N"));
+        var label = BeagleTerm.App.Handlers.ProfileMessageHandler.RecentLabel(uri, missing);
+        Assert.Equal(expected, label);
+        Assert.DoesNotContain("://", label);
+    }
+
+    [Fact]
+    public void ARecentRowNamesAnSshConfigHostByItsAlias()
+    {
+        var config = Path.Combine(Path.GetTempPath(), "beagle-ssh-config-" + Guid.NewGuid().ToString("N"));
+        File.WriteAllText(config, "Host buildbox\n  HostName 10.0.0.9\n  User beagle\n");
+        try
+        {
+            Assert.Equal("buildbox", BeagleTerm.App.Handlers.ProfileMessageHandler.RecentLabel("workspace://buildbox", config));
+        }
+        finally { File.Delete(config); }
+    }
 }

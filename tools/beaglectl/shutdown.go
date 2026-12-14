@@ -251,6 +251,10 @@ func printShutdownStatus(out io.Writer, p *shutdownPlan) {
 	_ = w.Flush()
 }
 
+func init() {
+	declareTargets("shutdown", nil, "--id") // `cancel --id ""` cancelled whichever plan was in force
+}
+
 func cmdShutdown(args []string) {
 	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" || args[0] == "help" {
 		fmt.Fprintln(os.Stderr, shutdownUsage)

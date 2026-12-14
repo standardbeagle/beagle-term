@@ -55,6 +55,22 @@ public sealed class ConnectionControlReplyTests : IDisposable
         Assert.Equal("user@host:22", payload.GetProperty("connectionKey").GetString());
     }
 
+    [Fact]
+    public async Task Resolve_KeysEachUriAsItsConnectWould_WithoutConnecting_AndLeavesOutWhatHasNoServer()
+    {
+        await _routes["connection:resolve"](JsonDocument.Parse(
+            """{ "uris": ["wsl://Ubuntu", "workspace://me@10.0.0.9:2222", "docker://c1", "nonsense", 7], "correlationId": "r1" }""").RootElement);
+
+        using var doc = JsonDocument.Parse(Assert.Single(_messages));
+        Assert.Equal("connection:resolve:result", doc.RootElement.GetProperty("type").GetString());
+        var payload = doc.RootElement.GetProperty("payload");
+        Assert.Equal("r1", payload.GetProperty("correlationId").GetString());
+        var hosts = payload.GetProperty("hosts").EnumerateArray()
+            .Select(h => (h.GetProperty("uri").GetString(), h.GetProperty("connectionKey").GetString())).ToList();
+        Assert.Equal([("wsl://Ubuntu", "Ubuntu"), ("workspace://me@10.0.0.9:2222", "me@10.0.0.9:2222")], hosts);
+        Assert.Equal(0, _bridgeManager.GetOrCreateCalls);
+    }
+
     // --- The attach dialog, by connection key, for every transport --------------------------
     // connection:listSessions / connection:attach looked the key up in the SSH manager alone, so
     // a WSL entry always answered "Not connected".

@@ -153,11 +153,11 @@ public sealed partial class SessionStore : IDisposable
             INSERT INTO connection_profiles
                 (id, name, transport_kind, hostname, port, username, distro, container,
                  auth_method, identity_files, ssh_config_host, color, icon, sort_order,
-                 created_at, updated_at)
+                 always_show, created_at, updated_at)
             VALUES
                 (@id, @name, @transportKind, @hostname, @port, @username, @distro, @container,
                  @authMethod, @identityFiles, @sshConfigHost, @color, @icon, @sortOrder,
-                 @createdAt, @updatedAt)
+                 @alwaysShow, @createdAt, @updatedAt)
             ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 transport_kind = excluded.transport_kind,
@@ -172,6 +172,7 @@ public sealed partial class SessionStore : IDisposable
                 color = excluded.color,
                 icon = excluded.icon,
                 sort_order = excluded.sort_order,
+                always_show = excluded.always_show,
                 updated_at = excluded.updated_at
             """;
 
@@ -193,6 +194,7 @@ public sealed partial class SessionStore : IDisposable
             cmd.Parameters.AddWithValue("@color", (object?)profile.Color ?? DBNull.Value);
             cmd.Parameters.AddWithValue("@icon", (object?)profile.Icon ?? DBNull.Value);
             cmd.Parameters.AddWithValue("@sortOrder", profile.SortOrder);
+            cmd.Parameters.AddWithValue("@alwaysShow", profile.AlwaysShow ? 1 : 0);
             cmd.Parameters.AddWithValue("@createdAt", profile.CreatedAt.ToString("o"));
             cmd.Parameters.AddWithValue("@updatedAt", profile.UpdatedAt.ToString("o"));
             cmd.ExecuteNonQuery();
@@ -1106,6 +1108,7 @@ public sealed partial class SessionStore : IDisposable
             Color = GetNullableString(reader, "color"),
             Icon = GetNullableString(reader, "icon"),
             SortOrder = GetInt(reader, "sort_order"),
+            AlwaysShow = GetInt(reader, "always_show") != 0,
             CreatedAt = GetTimestamp(reader, "created_at"),
             UpdatedAt = GetTimestamp(reader, "updated_at"),
         };
@@ -1567,6 +1570,12 @@ public sealed partial class SessionStore : IDisposable
         // instead of falling to "Unknown repository". Additive and nullable: an older row has none.
         (20, """
             ALTER TABLE desktop_processes ADD COLUMN place_json TEXT;
+            """),
+
+        // A profile the user pinned: its host is listed in the rail whether or not anything is open
+        // on it or connected to it. Opt-in, so an existing profile changes nothing.
+        (21, """
+            ALTER TABLE connection_profiles ADD COLUMN always_show INTEGER NOT NULL DEFAULT 0;
             """),
     ];
 }

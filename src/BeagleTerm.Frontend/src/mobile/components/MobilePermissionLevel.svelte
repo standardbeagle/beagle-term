@@ -3,12 +3,12 @@
    * One `/acp` chat's permission level on a phone: a control the thumb can hit (Ask, Accept edits, BeagleTerm
    * reviews, Allow all), an Allow all badge, and one more question before either of the last two is sent. Without Full
    * terminal the phone may not choose those; the choice stays visible, disabled, and says why (`levelChoices`). Shows the level it is given —
-   * the host's answer — never the one it asked for; the caller sends the change (`setChatLevel` / `AgentChats.setLevel`).
+   * the host's answer — never the one it asked for; the caller sends the change (`setChatLevel`).
    *
-   * Used by the phone's Agent chats list, and meant for a chat view's header.
+   * Used in a chat's settings (`ChatPermission.svelte`).
    */
   import { ACP_PERMISSION_WORDS, confirmsLevel, confirmText, type AcpPermissionLevel } from '$lib/stores/acp-permission.svelte';
-  import { levelChoices } from '../agent-chats.svelte';
+  import { levelChoices } from '../chat-permission';
 
   interface Props {
     level: AcpPermissionLevel;

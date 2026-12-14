@@ -237,6 +237,8 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader, ITree
 
     public WslTransportConfig Config => _config;
 
+    private protected override TransportConfig? HostConfig => _config;
+
     public override string? HostLabel => _config.HostLabel;
 
     // --- RemoteConnectionBase hooks ---
@@ -492,7 +494,7 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader, ITree
     }
 
     // Budget: the script's own bounded wait plus room for the round trip.
-    private protected override async Task<string?> RunDeployLockScriptAsync(string script, CancellationToken ct)
+    private protected override async Task<string?> RunHostScriptAsync(string script, CancellationToken ct)
         => await RunWslAsync(script, ct, (DeployLockWaitSeconds + 15) * 1000, "deploy-lock").ConfigureAwait(false);
 
     private protected override async Task RunHostCleanupAsync(string script, CancellationToken ct)
@@ -653,10 +655,10 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader, ITree
         new(null, stage, detail, null, null, null, null, Array.Empty<string>());
 
     /// <summary>Keeps the previous server after a failed upgrade, or fails the connect naming why.</summary>
-    private async Task KeepPreviousServerAsync(DeployStep step, StagedDeploy.Report failure, CancellationToken ct)
+    private protected override async Task KeepPreviousServerAsync(DeployStep step, StagedDeploy.Report failure, CancellationToken ct)
     {
         if (!await TryKeepPreviousServerAsync(step, failure, ct))
-            throw DeployFailure(failure,
+            throw DeployFailed(failure,
                 $"Staged upgrade on {Host} failed at {failure.FailedStage}: {failure.FailedDetail}; " +
                 "no previous session server of this flavor to keep");
     }

@@ -340,7 +340,7 @@ request that names no host still goes to this computer.
 
 | Ask | Returns |
 | --- | --- |
-| `hosts:list {}` (observe) | `{ hosts: [{ sessionManagerId, connectionKey, hostLabel, computerName, state, why }], scan: { state, candidates, unread } }` |
+| `hosts:list {}` (observe) | `{ hosts: [{ sessionManagerId, connectionKey, hostLabel, computerName, state, why, setup }], scan: { state, candidates, unread } }` |
 
 **Which hosts.** The ones the desktop window shows: first the hosts this computer's desktops run work on (the
 local daemon's `desktop.list` — each process's and attachment's recorded source URI, the record the window keys
@@ -353,7 +353,8 @@ it changes, including an empty one, and one per attach outcome.
 
 `state` is `connecting`, `online` or `offline`; `why` (offline only) is `not-running` (no daemon serving — open
 BeagleTerm on the computer and connect), `sign-in` (credentials need a prompt), `too-old` (the daemon predates
-remote windows) or `unreachable`. No address beyond the connection key and no credential is ever in it.
+remote windows), `needs-setup` (the host answers and lacks something the session server needs; `setup` is the
+sentence that says what, with the command that fixes it) or `unreachable`. No address beyond the connection key and no credential is ever in it.
 
 **As the user's remote window.** Before declaring anything, the watch asks `server.capabilities` and requires the
 `window.remote` feature: an older daemon would take the relay for the user's LOCAL window, so it stays offline as

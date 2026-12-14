@@ -5,6 +5,7 @@ using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Posts;
 using BeagleTerm.SessionServer.Projects;
 using BeagleTerm.Terminal;
+using BeagleTerm.Tests.Helpers;
 using Microsoft.Extensions.Time.Testing;
 using Xunit;
 
@@ -296,6 +297,54 @@ public sealed class ProjectConfigFilesTests : IDisposable
     }
 
     [Fact]
+    public void A_locked_file_gives_no_hash_because_its_bytes_are_unknown()
+    {
+        var path = Path.Combine(_dir, "a.kdl");
+        File.WriteAllText(path, "version 1\n");
+        using (new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            var locked = ProjectConfigFiles.Read(_dir);
+            Assert.True(locked.Incomplete);
+            Assert.Null(locked.Hash);
+            Assert.Equal("a.kdl", Assert.Single(locked.Errors).File);
+        }
+        var read = ProjectConfigFiles.Read(_dir);
+        Assert.False(read.Incomplete);
+        Assert.NotNull(read.Hash);
+    }
+
+    /// <summary>The flake's cause: on a starved pool the read had not started when its two seconds were up.</summary>
+    [Fact]
+    public void A_file_is_read_off_the_thread_pool_and_a_stuck_read_holds_one_thread()
+    {
+        var path = Path.Combine(_dir, "a.kdl");
+        var onPool = true;
+        Assert.Equal([1], ProjectConfigFiles.ReadBounded(path, TestTimeouts.Hang, _ =>
+        {
+            onPool = Thread.CurrentThread.IsThreadPoolThread;
+            return [1];
+        }));
+        Assert.False(onPool);
+
+        using var release = new ManualResetEventSlim();
+        var reads = 0;
+        byte[] Blocked(string _)
+        {
+            Interlocked.Increment(ref reads);
+            release.Wait(TestTimeouts.Hang);
+            return [2];
+        }
+        Assert.Null(ProjectConfigFiles.ReadBounded(path, TimeSpan.FromMilliseconds(50), Blocked));
+        Assert.Null(ProjectConfigFiles.ReadBounded(path, TimeSpan.FromMilliseconds(50), Blocked));
+        Assert.InRange(Volatile.Read(ref reads), 0, 1);
+
+        release.Set();
+        byte[]? again = null;
+        Assert.True(SpinWait.SpinUntil(() => (again = ProjectConfigFiles.ReadBounded(path, TestTimeouts.Hang, _ => [3])) is not null, TestTimeouts.Hang));
+        Assert.Equal([3], again);
+    }
+
+    [Fact]
     public void A_missing_directory_is_no_config()
     {
         var none = ProjectConfigFiles.Read(Path.Combine(_dir, "nope"));
@@ -491,6 +540,48 @@ public sealed class ProjectConfigTrustTests : IDisposable
         Assert.Null(reposted.ReadAt);
         Assert.Null(reposted.Pressed);
         Assert.Contains("beagle-check2", reposted.Body);
+    }
+
+    [Fact]
+    public async Task A_config_that_could_not_be_read_is_not_asked_about_and_is_read_again_though_nothing_changed()
+    {
+        var repo = Repo("kw");
+        WriteConfig(repo, "kw.kdl", KwConfig);
+        var rig = NewRig();
+        using (new FileStream(Path.Combine(repo, ".beagleterm", "kw.kdl"), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            var locked = Result(await ConfigAsync(rig, repo));
+            Assert.Equal("untrusted", locked.GetProperty("trust").GetString());
+            Assert.Contains("could not be read", locked.GetProperty("config").GetProperty("errors")[0].GetProperty("text").GetString());
+            Assert.Empty(Questions(rig));
+        }
+        _time.Advance(ProjectConfigService.RecheckInterval);
+        Result(await ConfigAsync(rig, repo));
+        Assert.Contains("beagle-check", Assert.Single(Questions(rig)).Body);
+    }
+
+    [Fact]
+    public async Task A_press_while_the_files_cannot_be_read_trusts_nothing_and_is_asked_again()
+    {
+        var repo = Repo("kw");
+        var file = Path.Combine(repo, ".beagleterm", "kw.kdl");
+        WriteConfig(repo, "kw.kdl", KwConfig);
+        var rig = NewRig();
+        Result(await ConfigAsync(rig, repo));
+        var q = Assert.Single(Questions(rig));
+
+        // Same bytes, touched, and locked when the user presses.
+        File.SetLastWriteTimeUtc(file, DateTime.UtcNow.AddMinutes(-5));
+        _time.Advance(ProjectConfigService.RecheckInterval);
+        using (new FileStream(file, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            Result(await CallAsync(rig.Notices, rig.Window, "notice.action", new { id = q.Id, actionId = "trust" }));
+        _time.Advance(ProjectConfigService.RecheckInterval);
+        Assert.Equal("untrusted", Result(await ConfigAsync(rig, repo)).GetProperty("trust").GetString());
+        var again = Assert.Single(Questions(rig));
+        Assert.Null(again.Pressed);
+
+        Result(await CallAsync(rig.Notices, rig.Window, "notice.action", new { id = again.Id, actionId = "trust" }));
+        Assert.Equal("trusted", Result(await ConfigAsync(rig, repo)).GetProperty("trust").GetString());
     }
 
     [Fact]

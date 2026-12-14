@@ -262,6 +262,13 @@ public sealed class AcpService : IAsyncDisposable
         => _sessions.TryGetValue(sessionId, out var s) ? s.AcpSessionId : null;
 
     /// <summary>
+    /// The agent can resume this session by its id (<c>session/load</c>, advertised at initialize). False when it cannot,
+    /// or the session is unknown: a restart then starts a fresh conversation, with the transcript as the only continuity.
+    /// </summary>
+    public bool CanLoadSessionOf(string sessionId)
+        => _sessions.TryGetValue(sessionId, out var s) && s.CanLoadSession && s.AcpSessionId is not null;
+
+    /// <summary>
     /// Whether the agent took the conversation a create named (<c>session/load</c> answered), or null when the
     /// create named none or the session is unknown. False is a fresh conversation in place of the one asked for:
     /// the agent cannot load (no <c>loadSession</c> at initialize) or refused that id. Only a true here is a
@@ -269,6 +276,13 @@ public sealed class AcpService : IAsyncDisposable
     /// </summary>
     public bool? ContextRestoredOf(string sessionId)
         => _sessions.TryGetValue(sessionId, out var s) ? s.ContextRestored : null;
+
+    /// <summary>
+    /// The MCP servers a session's agent was given (names) and those withheld from it (name and reason), or null
+    /// for an unknown session. Never a value: what the agent was handed stays on its stdin.
+    /// </summary>
+    public (IReadOnlyList<string> Offered, IReadOnlyList<AcpMcpWithheld> Withheld)? McpServersOf(string sessionId)
+        => _sessions.TryGetValue(sessionId, out var s) ? (s.McpOffered, s.McpWithheld) : null;
 
     /// <param name="resumeAgentSessionId">
     /// An agent session id to resume via <c>session/load</c> instead of starting a new one. Used
@@ -282,7 +296,8 @@ public sealed class AcpService : IAsyncDisposable
     public async Task<string> CreateSessionAsync(
         string? initialPrompt, string? cwd, string? command, string sessionId,
         bool sendInitialPrompt = true, CancellationToken ct = default,
-        string? resumeAgentSessionId = null, AcpPermissionLevel permission = AcpPermissionLevel.Ask)
+        string? resumeAgentSessionId = null, AcpPermissionLevel permission = AcpPermissionLevel.Ask,
+        IReadOnlyList<AcpMcpServer>? mcpServers = null)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) == 1, this);
 
@@ -387,7 +402,19 @@ public sealed class AcpService : IAsyncDisposable
                 && caps.ValueKind == JsonValueKind.Object
                 && caps.TryGetProperty("loadSession", out var loadEl)
                 && loadEl.ValueKind == JsonValueKind.True;
+            session.CanLoadSession = canLoad;
             var resuming = canLoad && !string.IsNullOrEmpty(resumeAgentSessionId);
+
+            // The MCP servers this agent is given, filtered by what it said it can reach: stdio always (the
+            // spec makes it mandatory), http/sse only after mcpCapabilities said so. Values (a process token,
+            // a secret) go onto the agent's stdin and nowhere else — the log names servers only.
+            var (offered, withheld) = AcpMcpServers.ForAgent(mcpServers, AcpMcpCapabilities.From(initRes));
+            session.McpOffered = offered.Select(s => s.Name).ToArray();
+            session.McpWithheld = withheld;
+            var mcpWire = AcpMcpServers.Wire(offered);
+            if (mcpServers is { Count: > 0 })
+                _logger?.Invoke($"[ACP] MCP servers for {sessionId}: {AcpMcpServers.Describe(offered)}"
+                    + (withheld.Count > 0 ? $"; withheld {string.Join(", ", withheld.Select(w => $"{w.Name} ({w.Reason})"))}" : ""));
 
             JsonElement newRes = default;
             try
@@ -399,12 +426,12 @@ public sealed class AcpService : IAsyncDisposable
                         {
                             sessionId = resumeAgentSessionId,
                             cwd = workdir,
-                            mcpServers = Array.Empty<object>()
+                            mcpServers = mcpWire
                         }, handshake.Token).ConfigureAwait(false)
                         : await conn.RequestAsync("session/new", new
                         {
                             cwd = workdir,
-                            mcpServers = Array.Empty<object>()
+                            mcpServers = mcpWire
                         }, handshake.Token).ConfigureAwait(false);
                 }
                 catch (Exception ex) when (resuming && ex is not OperationCanceledException)
@@ -416,7 +443,7 @@ public sealed class AcpService : IAsyncDisposable
                     newRes = await conn.RequestAsync("session/new", new
                     {
                         cwd = workdir,
-                        mcpServers = Array.Empty<object>()
+                        mcpServers = mcpWire
                     }, handshake.Token).ConfigureAwait(false);
                 }
             }
@@ -1262,6 +1289,8 @@ public sealed class AcpService : IAsyncDisposable
         public AcpConnection Connection { get; }
         public string Cwd { get; }
         public string? AcpSessionId { get; set; }
+        /// <summary>The agent advertised <c>loadSession</c> at initialize: its session can be resumed by id.</summary>
+        public bool CanLoadSession { get; set; }
         /// <summary>See <see cref="ContextRestoredOf"/>.</summary>
         public bool? ContextRestored { get; set; }
         /// <summary>1 while a session/prompt is outstanding. See <see cref="StartTurn"/>.</summary>
@@ -1272,6 +1301,8 @@ public sealed class AcpService : IAsyncDisposable
         public IReadOnlyList<AcpConfigOption> ConfigOptions { get; set; } = [];
         /// <summary>What the agent said at initialize about how to authenticate.</summary>
         public IReadOnlyList<AcpAuthMethod> AuthMethods { get; set; } = [];
+        public IReadOnlyList<string> McpOffered { get; set; } = [];
+        public IReadOnlyList<AcpMcpWithheld> McpWithheld { get; set; } = [];
         /// <summary>The registry's agent this session runs, if any, and the program launched — for the sign-in card.</summary>
         public AcpAgentDefinition? Agent { get; init; }
         public string? Command { get; init; }

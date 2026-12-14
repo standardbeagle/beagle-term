@@ -103,6 +103,18 @@ internal sealed class HostPtyConnection : IPtyConnection, IExitStatusKnowledge
         _signal.Release();
     }
 
+    /// <summary>Lets go of a terminal this server took but cannot keep: the host has it again, unheld and running.</summary>
+    internal void ReleaseToHost()
+    {
+        lock (_lock)
+        {
+            if (_released) return;
+            _released = true;
+        }
+        _client.Forget(Session, this, detach: true);
+        _signal.Release();
+    }
+
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) == 1) return;

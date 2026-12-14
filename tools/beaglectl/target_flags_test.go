@@ -93,10 +93,125 @@ func TestEveryMCPToolRefusesABlankTarget(t *testing.T) {
 }
 
 func TestANullHostIsTheSameAsNone(t *testing.T) {
-	if err := checkTargetArguments("terminal_list", map[string]any{"host": nil}); err != nil {
+	if err := checkTargetArguments(map[string]any{"host": nil}); err != nil {
 		t.Error(err)
 	}
-	if checkTargetArguments("shutdown_cancel", map[string]any{"id": ""}) == nil {
+	if checkTargetArguments(map[string]any{"id": ""}) == nil {
 		t.Error("a blank id cancels whatever is pending")
+	}
+}
+
+// A blank word where a subcommand names its target, in every place one can stand.
+func TestABlankTargetWordIsRefusedByEveryVerb(t *testing.T) {
+	for verb, subs := range targetWords {
+		if findCommand(verb) == nil {
+			t.Errorf("%s is not a verb", verb)
+		}
+		for sub, n := range subs {
+			var head []string
+			if sub != "" {
+				head = []string{sub}
+			}
+			for at := 0; at < n; at++ {
+				for _, blank := range []string{"", " ", "\t\n"} {
+					for _, before := range [][]string{nil, {"--json"}, {"--host", "box"}, {"--host=box"}} {
+						args := append([]string{}, head...)
+						for i := 0; i < at; i++ {
+							args = append(args, "named")
+						}
+						args = append(append(args, before...), blank, "more")
+						if checkTargetFlags(verb, args) == nil {
+							t.Errorf("%s %q was accepted", verb, args)
+						}
+					}
+				}
+			}
+			named := append(append([]string{}, head...), "one", "two", "")
+			if err := checkTargetFlags(verb, named); err != nil {
+				t.Errorf("%s %q: %v", verb, named, err)
+			}
+		}
+	}
+}
+
+func TestBlankTargetsThatActedOnSomethingElse(t *testing.T) {
+	for _, args := range [][]string{
+		{"term", "split", "", "--off"}, {"term", "split", "--off", ""}, {"backlog", "clear", "--project", ""},
+		{"backlog", "pause", "--project="}, {"browser", "type", "hi", "--panel", ""}, {"browser", "watch", "--panel", ""},
+		{"interview", "close", "--id", ""}, {"surface", "close", "x", "--owner", ""}, {"activity", "status", "clear", "--id", ""},
+		{"fleet", "release", ""}, {"op", "start", "--report-to", "", "--", "make"},
+	} {
+		if checkTargetFlags(args[0], args[1:]) == nil {
+			t.Errorf("%q was accepted", args)
+		}
+	}
+	for _, args := range [][]string{
+		{"hooks", "install", "--project"}, {"open", "--panel", "https://example.com"}, {"fleet", "release"},
+		{"term", "split", "--off"}, {"term", "send", "p1", ""}, {"term", "send", "p1", "--", ""}, {"msg", "ack", "--all"},
+		{"msg", "send", "--thread", "", "bob", "hi"}, {"browser", "type", ""}, {"backlog", "clear"},
+		{"activity", "status", "working", "--id", ""}, // the terminal's own record, as with no --id
+	} {
+		if err := checkTargetFlags(args[0], args[1:]); err != nil {
+			t.Errorf("%q: %v", args, err)
+		}
+	}
+}
+
+func TestEveryMCPToolRefusesABlankID(t *testing.T) {
+	dialled := 0
+	s := newMCPServer(func(string) (*Client, error) { dialled++; return nil, io.EOF }, io.Discard)
+	call := func(name string, args map[string]any) (bool, string) {
+		params, _ := json.Marshal(map[string]any{"name": name, "arguments": args})
+		r := s.callTool(params)
+		text, _ := json.Marshal(r)
+		return r["isError"] == true, string(text)
+	}
+	for name := range s.index {
+		for _, arg := range targetIDs {
+			for _, bad := range []any{"", "  ", 7} {
+				if refused, text := call(name, map[string]any{arg: bad}); !refused || !strings.Contains(text, arg+" ") {
+					t.Errorf("%s %s=%v: %s", name, arg, bad, text)
+				}
+			}
+		}
+	}
+	for _, c := range []struct {
+		domain, cmd, field string
+		args               map[string]any
+	}{
+		{"browser", "press", "panel", map[string]any{"key": "Enter"}}, {"browser", "close", "panelId", map[string]any{}},
+		{"browser", "watch", "panel", map[string]any{}}, {"chat", "open", "desktop", map[string]any{"kind": "claude"}},
+		{"chat", "close", "id", map[string]any{}}, {"panel", "open", "repo", map[string]any{"kind": "gitStatus"}},
+	} {
+		c.args[c.field] = " "
+		if refused, text := call("ui", map[string]any{"domain": c.domain, "cmd": c.cmd, "args": c.args}); !refused ||
+			!strings.Contains(text, c.field+" was given without a value") {
+			t.Errorf("ui %s %s with a blank %s: %s", c.domain, c.cmd, c.field, text)
+		}
+	}
+	if dialled != 0 {
+		t.Errorf("a refused call reached a session server %d times", dialled)
+	}
+}
+
+// tmux reads a blank -t as the current pane; for a command that ends or types, that is a pane nobody named.
+func TestTmuxRefusesABlankTargetOnlyWhereItEndsOrTypes(t *testing.T) {
+	for _, args := range [][]string{
+		{"kill-pane", "-t", ""}, {"kill-pane", "-a", "-t", " "}, {"killp", "-t"}, {"respawn-pane", "-k", "-t", ""},
+		{"send-keys", "-t", "", "ls", "Enter"},
+	} {
+		d := newFakeDaemon()
+		code, _, _, errOut := runTmux(t, d, args...)
+		if code == 0 || !strings.Contains(errOut, "can't find pane: ") {
+			t.Errorf("%q: exit %d, %q", args, code, errOut)
+		}
+		for _, m := range []string{"pane.kill", "pane.respawn", "process.input"} {
+			if d.last(m) != nil {
+				t.Errorf("%q called %s", args, m)
+			}
+		}
+	}
+	if code, _, _, errOut := runTmux(t, newFakeDaemon(), "display-message", "-p", "-t", "", "#{pane_id}"); code != 0 {
+		t.Errorf("reading with a blank -t: %s", errOut)
 	}
 }

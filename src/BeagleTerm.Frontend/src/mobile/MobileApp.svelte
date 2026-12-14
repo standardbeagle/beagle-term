@@ -19,8 +19,7 @@
   import ApproveControl from './components/ApproveControl.svelte';
   import { createApprovals, type Approvals } from './approvals';
   import TerminalsView from './components/TerminalsView.svelte';
-  import AgentChats from './components/AgentChats.svelte';
-  import { canAllowAll, createAgentChats, type AgentChats as AgentChatsStore } from './agent-chats.svelte';
+  import ChatPermission from './components/ChatPermission.svelte';
   import UndoSnackbar from './components/UndoSnackbar.svelte';
   import {
     browserUpdateEnv,
@@ -44,6 +43,9 @@
   import { edgeSwipeOpen } from './edge-drawer';
   import { quickReplies } from './quick-replies.svelte';
   import type { ProjectGroup } from './terminals-model';
+  import ChatsView from './components/ChatsView.svelte';
+  import ChatView from './components/ChatView.svelte';
+  import { createMobileChats, type MobileChats } from './chats.svelte';
 
   /** A host the inbox cannot reach, as the rest of the app names it; the link itself is "Your computer". */
   const hostName = (h: InboxHost) => (h.hostKey ? hostLabelOf(h.hostKey, h.label) : 'Your computer');
@@ -64,7 +66,7 @@
   let { transport: given, push: givenPush, approvals: givenApprovals, updates: givenUpdates, changelog: givenChangelog }: Props = $props();
 
   /** Which list is on screen: what needs the user, or every terminal. */
-  let view = $state<'inbox' | 'terminals'>('inbox');
+  let view = $state<'inbox' | 'terminals' | 'chats'>('inbox');
   /** The settings drawer (☰, the bottom bar, or a swipe from just inside the left edge). */
   let drawerOpen = $state(false);
   /** A project's own screen, in a bottom sheet. */
@@ -137,7 +139,7 @@
     refreshing = true;
     try {
       const check = updater.check({ manual: true }).catch(() => 'current' as const);
-      if (store) await Promise.all([store.refresh(), chats?.refresh()]);
+      if (store) await store.refresh();
       else if (session.kind !== 'ready' && session.kind !== 'starting') await begin();
       await check;
     } finally {
@@ -161,8 +163,8 @@
 
   let session = $state<SessionState | { kind: 'starting' }>({ kind: 'starting' });
   let store = $state<MobileInboxStore | null>(null);
-  /** Every running `/acp` chat and its permission level, on the Terminals view. */
-  let chats = $state.raw<AgentChatsStore | null>(null);
+  /** The `/acp` agent chats (the Agent chats scope): listed while the Chats tab or a project is on screen. */
+  let chats = $state.raw<MobileChats | null>(null);
   let destroyed = false;
   let transport = $state.raw<MobileTransport | null>(null);
   let unsubLost: (() => void) | null = null;
@@ -187,9 +189,10 @@
     next.start();
     store = next;
     chats?.stop();
-    const nextChats = createAgentChats(transport, () => next.remoteHosts);
-    nextChats.start();
-    chats = nextChats;
+    chats = createMobileChats(transport, () => [
+      null,
+      ...next.remoteHosts.filter((h) => h.state === 'online').map((h) => h.sessionManagerId)
+    ]);
     wireUpdates(transport);
     // A device revoked (or expired) while the page is open: back to the pairing screen, nothing more asked.
     unsubLost ??=
@@ -253,18 +256,28 @@
   });
   const opened = $derived(store?.opened ?? null);
   /**
-   * The device's scopes, re-read whenever a terminal or a project opens, or the Terminals view (with its agent chats'
-   * permission levels) shows (Full terminal and Start agents can be turned on or off at the computer).
+   * The device's scopes, re-read whenever a terminal or a project opens (Full terminal and Start agents can be turned
+   * on or off at the computer).
    */
   let scopes = $state<readonly string[]>(['observe', 'respond']);
+  const openedChat = $derived(chats?.opened ?? null);
   $effect(() => {
-    if ((!opened && !project && view !== 'terminals') || !transport) return;
+    if ((!opened && !project && !openedChat && view !== 'chats') || !transport) return;
     void transport.scopes().then((s) => (scopes = s)).catch(() => {});
   });
-  // The Terminals view lists the agent chats again each time it shows, and when a remote host comes or goes.
-  $effect(() => {
-    if (view === 'terminals' && chats) void chats.refresh();
-  });
+  /** Chats that wait on the user, for the dock's count. */
+  const chatsWaiting = $derived(chats ? chats.chats.filter((c) => !c.exited && c.waiting > 0).length : 0);
+  /** A chat's project, for the open chat's title. */
+  const chatWhere = (chatId: string): string | null => {
+    const c = chats?.chats.find((x) => x.chatId === chatId);
+    return c ? (c.place?.project ?? c.place?.folder ?? null) : null;
+  };
+  /** A host's name for a routing id, as the rest of the phone names it (null: this computer). */
+  const chatHostName = (via: string | null): string | null => {
+    if (!via) return null;
+    const h = store?.remoteHosts.find((r) => r.sessionManagerId === via);
+    return h ? hostLabelOf(h.connectionKey, h.hostLabel) : null;
+  };
   const linkWord = $derived(
     store?.link === 'connected' ? 'Connected' : store?.link === 'disconnected' ? 'Offline' : 'Connecting…'
   );
@@ -279,7 +292,7 @@
         <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
       </button>
     {/if}
-    <h1>{view === 'inbox' ? 'Inbox' : 'Terminals'}</h1>
+    <h1>{view === 'inbox' ? 'Inbox' : view === 'chats' ? 'Chats' : 'Terminals'}</h1>
     {#if upd.status === 'updated'}
       <button type="button" class="chip" data-testid="mobile-updated" aria-label="Updated. See what's new"
         disabled={!news} onclick={openWhatsNew}>Updated</button>
@@ -315,11 +328,12 @@
         <p>{session.message}</p>
         <button type="button" class="primary" onclick={() => void begin()}>Try again</button>
       </section>
+    {:else if store && chats && view === 'chats'}
+      <ChatsView {chats} {scopes} hostName={chatHostName} />
     {:else if store && inbox && view === 'terminals'}
       {#each inbox.unreachable as h ((h.hostKey ?? '') + (h.sessionManagerId ?? ''))}
         <p class="banner" role="alert" data-testid="mobile-unreachable"><strong>{hostName(h)}</strong> {h.reason}</p>
       {/each}
-      {#if chats}<AgentChats {chats} canAllowAll={canAllowAll(scopes)} />{/if}
       <TerminalsView {store} onproject={(g) => (project = g)} />
     {:else if store && inbox}
       {#each inbox.unreachable as h ((h.hostKey ?? '') + (h.sessionManagerId ?? ''))}
@@ -356,6 +370,12 @@
           d="M3 5h18v14H3zm2 2v10h14V7zm2 2 4 3-4 3v-2l1.5-1L7 11zm5 5h5v1.5h-5z"/></svg>
         <span>Terminals</span>
       </button>
+      <button type="button" class="dock-btn" aria-pressed={view === 'chats'} data-testid="mobile-tab-chats"
+        onclick={() => (view = 'chats')}>
+        <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor"
+          d="M4 4h16v11H8l-4 4zm2 2v8.2L7.2 13H18V6zm2 2h8v1.5H8zm0 3h5v1.5H8z"/></svg>
+        <span>Chats</span>{#if chatsWaiting}<span class="count">{chatsWaiting}</span>{/if}
+      </button>
       <button type="button" class="dock-btn" aria-pressed={drawerOpen} data-testid="mobile-tab-settings" onclick={() => (drawerOpen = true)}>
         <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor"
           d="M12 8a4 4 0 1 1 0 8 4 4 0 0 1 0-8zm8.5 4 2-1.6-2-3.4-2.4.8a7 7 0 0 0-1.7-1L16 4h-4l-.4 2.8a7 7 0 0 0-1.7 1L7.5 7 5.5 10.4 7.5 12l-2 1.6 2 3.4 2.4-.8c.5.4 1.1.8 1.7 1L12 20h4l.4-2.8c.6-.2 1.2-.6 1.7-1l2.4.8 2-3.4z"/></svg>
@@ -380,14 +400,27 @@
     <WhatsNew from={news.from} to={news.to} load={givenChangelog ?? fetchChangelog} onclose={() => (whatsNewOpen = false)} />
   {/if}
 
-  {#if store && project && !opened}
+  {#if store && project && !opened && !openedChat}
     {#key project.id}
-      <ProjectScreen {store} transport={transport ?? undefined} {scopes} group={project} onclose={() => (project = null)} />
+      <ProjectScreen {store} transport={transport ?? undefined} {scopes} group={project} onclose={() => (project = null)}
+        chats={chats ?? undefined} />
     {/key}
   {/if}
 
   {#if store && !opened}
     <UndoSnackbar pending={store.pending} onundo={(key) => store?.undoClear(key)} />
+  {/if}
+
+  {#if chats && openedChat && transport && !opened}
+    {#key openedChat.chatId}
+      <ChatView {transport} target={openedChat} onclose={() => chats?.close()}
+        where={chatWhere(openedChat.chatId)}
+        onresume={scopes.includes('agents') ? () => chats!.resume(openedChat) : undefined}>
+        {#snippet permission(p)}
+          <ChatPermission transport={transport!} {scopes} {...p} />
+        {/snippet}
+      </ChatView>
+    {/key}
   {/if}
 
   {#if store && opened && transport}

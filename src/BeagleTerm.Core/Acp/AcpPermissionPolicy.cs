@@ -188,10 +188,11 @@ public static class AcpPermissionPolicy
         ModeOf(options) is { } mode && mode.Options.FirstOrDefault(c => c.Value == mode.CurrentValue) is { } current && Skips(level, current)
             ? current.Name ?? current.Value : null;
 
-    /// <summary>Whether setting <paramref name="value"/> puts the agent in a mode that skips questions: the user's to choose, as the levels are.</summary>
-    public static bool IsSkippingMode(IReadOnlyList<AcpConfigOption> options, string optionId, string value) =>
+    /// <summary>Whether setting <paramref name="value"/> puts the agent in a mode that skips questions: the user's to choose,
+    /// as the levels are. <paramref name="bypassOnly"/>: leave accept-edits modes out.</summary>
+    public static bool IsSkippingMode(IReadOnlyList<AcpConfigOption> options, string optionId, string value, bool bypassOnly = false) =>
         ModeOf(options) is { } mode && mode.Id == optionId
-        && mode.Options.FirstOrDefault(c => c.Value == value) is var choice && Skips(AcpPermissionLevel.Ask, choice ?? new AcpConfigOptionChoice { Value = value });
+        && mode.Options.FirstOrDefault(c => c.Value == value) is var choice && Skips(bypassOnly ? AcpPermissionLevel.AcceptEdits : AcpPermissionLevel.Ask, choice ?? new AcpConfigOptionChoice { Value = value });
 
     private static AcpConfigOption? ModeOf(IReadOnlyList<AcpConfigOption> options) => options.FirstOrDefault(o => o.Category == "mode" && o.Options.Count > 0);
 

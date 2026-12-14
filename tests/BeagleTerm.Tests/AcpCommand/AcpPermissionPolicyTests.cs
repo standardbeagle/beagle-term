@@ -195,6 +195,9 @@ public class AcpPermissionPolicyTests
             Assert.Equal(skips, AcpPermissionPolicy.IsSkippingMode(claude, "m", value));
         Assert.True(AcpPermissionPolicy.IsSkippingMode(claude, "m", "bypass-permissions"));      // a spelling the agent might take
         Assert.False(AcpPermissionPolicy.IsSkippingMode(claude, "model", "yolo"));
+        // What a phone may not choose: a bypass, but accept-edits is its to pick, as that level is.
+        Assert.True(AcpPermissionPolicy.IsSkippingMode(claude, "m", "bypassPermissions", bypassOnly: true));
+        Assert.False(AcpPermissionPolicy.IsSkippingMode(claude, "m", "acceptEdits", bypassOnly: true));
     }
 
     [Fact]

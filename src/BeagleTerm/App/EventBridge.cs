@@ -218,7 +218,7 @@ internal sealed class EventBridge : IDisposable
                         stageMessage = e.StageMessage,
                         // What the host lacks and the command that fixes it (failureReason hostsetupneeded).
                         setup = e.Setup is { } s
-                            ? new { kind = s.Wire, reason = s.Reason, command = s.Command, advice = s.Advice }
+                            ? new { kind = s.Wire, reason = s.Reason, command = s.Command, advice = s.Advice, terminal = s.Terminal }
                             : null
                     });
                     EmitSmStateChanged(e);
@@ -231,6 +231,16 @@ internal sealed class EventBridge : IDisposable
             _tracker.Track(
                 () => manager.ConnectionStateChanged += onState,
                 () => manager.ConnectionStateChanged -= onState);
+
+            // What the host lacked is there: the window connects again, as Try again would.
+            EventHandler<string> onSetup = (_, key) =>
+            {
+                try { _sender.Send("connection:setupResolved", new { connectionKey = key }); }
+                catch (Exception ex) { DiagnosticLog.Log($"Failed to send connection:setupResolved for {key}: {ex.Message}"); }
+            };
+            _tracker.Track(
+                () => manager.HostSetupResolved += onSetup,
+                () => manager.HostSetupResolved -= onSetup);
 
             // A connection that kept an older session server (nobody approved replacing it). The
             // tab shows it until the key's next state change, with a "replace now" that sends

@@ -175,7 +175,9 @@ public abstract record TransportConfig
                 Hostname = hostname,
                 Port = port ?? 22,
                 PortIsDefaulted = port is null,
-                Username = username
+                Username = username,
+                AskBeforeTrustingNewHostKey =
+                    HostInputResolver.BlockNaming(hostname, port, ListSshHostsOrNone(sshConfigPath)) is null
             };
             return WithKnownAs(ApplySshConfig(config, hostname, port, sshConfigPath), sshConfigPath);
         }
@@ -240,6 +242,12 @@ public abstract record TransportConfig
 
         return SshConfigReader.ListHosts(File.ReadAllLines(sshConfigPath),
             Path.GetDirectoryName(Path.GetFullPath(sshConfigPath)) ?? ".");
+    }
+
+    private static IReadOnlyList<(string Alias, SshHostConfig Config)> ListSshHostsOrNone(string? sshConfigPath)
+    {
+        try { return ListSshHosts(sshConfigPath); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return []; }
     }
 
     /// <summary>
@@ -482,7 +490,34 @@ public sealed record WorkspaceTransportConfig : TransportConfig
     /// </summary>
     public string? HostAlias { get; init; }
 
+    /// <summary>
+    /// True for a host typed by hand: no <c>~/.ssh/config</c> Host block names it (by alias, or
+    /// by its address and port — <see cref="HostInputResolver.BlockNaming"/>). Its first host key
+    /// is then shown to the person and trusted only when they say so, instead of on sight; a
+    /// block-named host keeps trust-on-first-use. Set by <see cref="TransportConfig.Parse(string?)"/>;
+    /// false (the old behaviour) for a config built any other way.
+    /// </summary>
+    public bool AskBeforeTrustingNewHostKey { get; init; }
+
     public override string Kind => "workspace";
+
+    /// <summary>
+    /// What a list names this destination by (Recent): the <c>~/.ssh/config</c> alias it was named
+    /// through, else <c>user@host</c> (or the host alone when no user was given), with the port only
+    /// when one was spelled out and is not 22. Never the URI.
+    /// </summary>
+    public string ShortLabel
+    {
+        get
+        {
+            if (HostAlias is { Length: > 0 } alias) return alias;
+            var host = Hostname.Contains(':') ? $"[{Hostname}]" : Hostname;
+            var user = Username is { Length: > 0 } u ? u + "@" : "";
+            var port = !PortIsDefaulted && Port != 22 ? $":{Port}" : "";
+            return user + host + port;
+        }
+    }
+
     /// <summary>
     /// Always carries the port and a user: two configs for one host that differ only in whether
     /// the user was spelled out must share a connection, not open two.

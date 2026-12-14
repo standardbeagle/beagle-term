@@ -372,12 +372,22 @@ daemon and sends them over that bridge (§4.1):
 
 ```
 secret.leasesFor { connectionKey, leaseSeconds? } -> { leases[] }   GUI backend -> local daemon
+secret.credential { name, keys[] } -> { value | null }             GUI backend -> local daemon
 secret.lease { leases[{name, aliases, envName, value, delivery, expiresAt}], replace }
                                                                     GUI backend -> remote daemon
 secret.revoke { names[] | all }                                     GUI backend -> remote daemon
 secret.status -> { hasVault, held[{name, aliases, envName, delivery, expiresAt}], conflicts[{variable, secrets}] }
                                                                     any daemon, no values
 ```
+
+`secret.credential` is how a remembered SSH login password reaches the login it was saved for, and
+nothing else. The GUI backend saves one only when the person ticks "Remember this password" on the
+login prompt, and only after that login succeeds. It is stored as `SSH_PASSWORD_<…>`, delivery
+`on-request`, scoped `host:ssh-login:<user@host:port>`. That login identity is never a session
+server's connection key, so `secret.leasesFor` never lends it to a host. `secret.credential` gives a
+value only under an explicit `host:` scope naming one of `keys`, never `hosts:*`, which is the rule
+the `psremote://` credential already follows. It refuses a request carrying a process token. Deleting
+the secret in Settings > Secrets forgets the password.
 
 Every send is the host's whole answer (`replace: true`), so a narrowed scope or a delete is
 forgotten by the same message that renews the rest; the broker re-sends to every connected host

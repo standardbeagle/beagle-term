@@ -133,8 +133,12 @@ jobs:
     # a cold tool cache adds ~7m of setup (.NET SDK ~3m, Playwright ~2.5m), which the 25m cap
     # that replaced 15 was sized for. So the tests get a 16m budget of their own (playwright
     # --global-timeout: a slow day ends as a FAILED run with a report naming what did not
-    # finish), the step 20m, and the job 30m: a cold setup plus a step at its cap still fits.
-    timeout-minutes: 30
+    # finish), the step 20m, and 30m covers a cold setup plus a step at its cap.
+    # The job's limit is higher because its clock starts before the work does: a self-hosted runner's
+    # job-started hook first waits for room in the machine's shared build queue, inside the job. On
+    # 2026-12-13 that wait alone was 24m for one job and over 30m for another, and both ended
+    # "cancelled" at 30m with nothing wrong. So: 30m for the work, 60m for the queue.
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       # Built by the changes job: Windows unless deferred, macOS while the repository is public.

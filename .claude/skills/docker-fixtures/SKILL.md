@@ -92,6 +92,7 @@ args (`tests/playwright/fixtures/ssh/docker-compose.yml`):
 | 2227 | `beagleterm-ssh-ecdsa` | ECDSA key | yes | FD | key-type coverage |
 | 2228 | `beagleterm-ssh-passphrase` | passphrase RSA key | yes | FD | key-decrypt prompt |
 | 2229 | `beagleterm-ssh-nodotnet` | RSA key | **no** | linux-x64 (SC) | self-contained deploy path |
+| 2230 | `beagleterm-ssh-stock` | RSA key | **no** | none | first connect to a stock Ubuntu 26.04 (no ICU) |
 
 - **Port 2232, not 2222**, for the primary fixture: on some dev hosts a netsh
   portproxy or other service squats `0.0.0.0:2222` and silently shadows the

@@ -1930,6 +1930,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
       }
 
       ctx.updateProcessState(processId, (state) => {
+        endCutOffCommands(state, rebuilt);
         // "Empty" means nothing the USER put here. A tombstone for a session the daemon restart
         // took, and a terminal restore reattached, are restore's own doing, and both land before
         // this reply — the list is asked first. Counting them refused history to exactly the
@@ -2010,6 +2011,28 @@ export function createDesktopRestore(deps: RestoreDeps) {
       // write so the mutation also happens under vitest's no-op `flushSync(fn)`.
       flushSync();
     });
+  }
+
+  /**
+   * The server went and came back while this page stayed up, so its blocks are still here — among them the command
+   * that was running, which nobody will ever complete: the daemon that ran it is gone, and the one that answers has
+   * it in its history as cut off. It kept saying "Running..." (and the prompt "type to queue") for good. Ended here as
+   * that history has it, with what the history says about the cut; its output stays as the page has it.
+   */
+  function endCutOffCommands(state: { executions: Execution[]; activeExecutionIds: string[] }, rebuilt: readonly Execution[]) {
+    const ended = new Map(rebuilt.filter((e) => e.recovered && !isStillRunning(e)).map((e) => [e.id, e]));
+    for (const e of state.executions) {
+      const past = ended.get(e.id);
+      if (!past || !isStillRunning(e) || isRestoreOwnBlock(e)) continue;
+      // Its own terminal, if it had one, is the process id-space's to verify.
+      if (e.outputs.some((o) => o.type === 'pty')) continue;
+      const last = past.outputs.at(-1);
+      if (last?.type === 'error') e.outputs = [...e.outputs, last];
+      e.recovered = past.recovered;
+      if (past.exitCode === undefined) e.cancelled = true;
+      endExecution(e, { exit: past.exitCode, endTime: past.endTime, reason: 'lost' });
+      state.activeExecutionIds = state.activeExecutionIds.filter((id) => id !== e.id);
+    }
   }
 
   /** A block restore itself rendered — a restart tombstone or a reattached terminal. */

@@ -107,10 +107,10 @@ public class AcpPermissionRpcTests : IAsyncLifetime
         var heard = Last(await ReadUntilAsync(window, "acp.permissionLevel"), "acp.permissionLevel");
         Assert.Equal(("ask", "remote"), (heard.GetProperty("level").GetString(), heard.GetProperty("by").GetString()));
 
-        var list = await RequestAsync(phone, "acp.permissions", new { window = true, remote = true });
+        var list = await RequestAsync(phone, "acp.list", new { window = true, remote = true });
         Ok(list);
-        var chat = list.GetProperty("result").GetProperty("chats").EnumerateArray().Single(c => c.GetProperty("sessionId").GetString() == "perm-window");
-        Assert.Equal("ask", chat.GetProperty("level").GetString());
+        var chat = list.GetProperty("result").GetProperty("sessions").EnumerateArray().Single(c => c.GetProperty("sessionId").GetString() == "perm-window");
+        Assert.Equal("ask", chat.GetProperty("permission").GetString());
 
         // A reader that attaches later is shown the approval too: it is in the chat's record.
         Ok(await RequestAsync(window, "acp.detach", new { sessionId = "perm-window" }));
@@ -252,6 +252,36 @@ public class AcpPermissionRpcTests : IAsyncLifetime
         window.Notifications.Clear();
         Ok(await RequestAsync(window, "acp.setConfigOption", new { sessionId = "mode-window", optionId = "mode", value = "accept-edits" }));
         Assert.Equal("Accept edits", Last(await ReadUntilAsync(window, "acp.configOptions"), "acp.configOptions").GetProperty("skipsQuestions").GetString());
+    }
+
+    /// <summary>
+    /// Starting a chat, and changing an agent's settings, need only the phone's Agent chats scope; Allow all needs Full
+    /// terminal, which the web host checks on <c>acp:setPermission</c> alone. So neither of the others may amount to it.
+    /// </summary>
+    [SkippableFact]
+    public async Task APhone_ReachesAllowAllOnlyThroughTheLevel_NeverByStartingAChatOrByAnAgentsOwnMode()
+    {
+        var command = MockAcpCommand();
+        Skip.If(command is null, "Node or mock-acp.js unavailable");
+        await using var phone = await ConnectAsync();
+
+        Ok(await RequestAsync(phone, "acp.create", new { sessionId = "phone-default", command, cwd = Cwd, defaultPermission = "allow-all", window = true, remote = true }));
+        Assert.Equal("ask", Last(await ReadUntilAsync(phone, "acp.created"), "acp.created").GetProperty("permission").GetString());
+        var asked = await RequestAsync(phone, "acp.create", new { sessionId = "phone-asked", command, cwd = Cwd, permission = "allow-all", window = true, remote = true });
+        Assert.Equal("user-only", asked.GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
+
+        phone.Notifications.Clear();
+        Ok(await RequestAsync(phone, "acp.create", new { sessionId = "phone-mode", command = command + " --modes=agy", cwd = Cwd, window = true, remote = true }));
+        await ReadUntilAsync(phone, "acp.configOptions");
+        var reviews = await RequestAsync(phone, "acp.create", new { sessionId = "phone-review", command, cwd = Cwd, permission = "review", window = true, remote = true });
+        Assert.Equal("user-only", reviews.GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
+        foreach (var bypass in new[] { "bypassPermissions", "yolo" })
+        {
+            var refused = await RequestAsync(phone, "acp.setConfigOption", new { sessionId = "phone-mode", optionId = "mode", value = bypass, window = true, remote = true });
+            Assert.True(refused.TryGetProperty("error", out var error), $"a phone put the agent in {bypass}");
+            Assert.Equal("user-only", error.GetProperty("data").GetProperty("reason").GetString());
+        }
+        Ok(await RequestAsync(phone, "acp.setConfigOption", new { sessionId = "phone-mode", optionId = "mode", value = "accept-edits", window = true, remote = true }));
     }
 
     /// <summary>A reply that must have succeeded; its error, if it has one, is the failure message.</summary>

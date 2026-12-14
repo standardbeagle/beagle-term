@@ -363,7 +363,7 @@ export function createUpdater(env: UpdateEnv, hooks: { beforeReload?(): void } =
 
 /** Where the page was, so the page after a reload can go back there. */
 export interface ResumePoint {
-  view: 'inbox' | 'terminals';
+  view: 'inbox' | 'terminals' | 'chats';
   /** The terminal open in the terminal view, if one was. */
   opened: string | null;
   scrollTop: number;
@@ -377,7 +377,7 @@ export function saveResume(session: KV | null, point: ResumePoint): void {
 export function takeResume(session: KV | null): ResumePoint | null {
   const p = read<ResumePoint>(session, RESUME_KEY);
   write(session, RESUME_KEY, null);
-  if (!p || (p.view !== 'inbox' && p.view !== 'terminals')) return null;
+  if (!p || (p.view !== 'inbox' && p.view !== 'terminals' && p.view !== 'chats')) return null;
   return {
     view: p.view,
     opened: typeof p.opened === 'string' && p.opened ? p.opened : null,

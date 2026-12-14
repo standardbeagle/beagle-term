@@ -249,12 +249,26 @@ internal sealed class PtyHostServer
                     }
                     break;
 
+                case "note":
+                {
+                    var session = Session(msg);
+                    var kept = session.SetNote(client, msg["note"]?.GetValue<string>());
+                    if (req is not null) await Reply(client, req, "noted", new JsonObject { ["session"] = session.Id, ["kept"] = kept }).ConfigureAwait(false);
+                    break;
+                }
+
                 case "list":
+                {
+                    // With notes, one session at a time may be asked for: many full notes would not fit one frame.
+                    var withNotes = msg["notes"]?.GetValue<bool>() == true;
+                    var only = msg["session"]?.GetValue<uint>();
                     await Reply(client, req, "listed", new JsonObject
                     {
-                        ["sessions"] = new JsonArray(_sessions.Values.OrderBy(x => x.Id).Select(x => (JsonNode)x.Describe()).ToArray()),
+                        ["sessions"] = new JsonArray(_sessions.Values.Where(x => only is null || x.Id == only)
+                            .OrderBy(x => x.Id).Select(x => (JsonNode)x.Describe(withNotes && only is not null)).ToArray()),
                     }).ConfigureAwait(false);
                     break;
+                }
 
                 default:
                     if (req is not null) await ReplyError(client, req, $"unknown op '{op}'").ConfigureAwait(false);
@@ -356,6 +370,7 @@ internal sealed class HostSession
     // that makes it the holder, or the client drops it as output for a session it does not hold.
     private bool _ready;
     private long _sentTo;
+    private string? _note;
     private bool _readDone;
     private bool _exited;
     private int _exitCode;
@@ -431,6 +446,21 @@ internal sealed class HostSession
         }
     }
 
+    /// <summary>
+    /// The holder's note about this session (<see cref="PtyHostProtocol.Features.Note"/>). Only the holder's: a client
+    /// that has lost the session must not overwrite what its successor wrote. False when it was not kept.
+    /// </summary>
+    public bool SetNote(HostClient client, string? note)
+    {
+        if (note is { Length: > PtyHostProtocol.MaxNoteChars }) return false;
+        lock (_lock)
+        {
+            if (_attached != client) return false;
+            _note = note;
+            return true;
+        }
+    }
+
     public void Input(byte[] data)
     {
         if (Volatile.Read(ref _closed) == 0) _input.Writer.TryWrite(data);
@@ -468,11 +498,11 @@ internal sealed class HostSession
         });
     }
 
-    public JsonObject Describe()
+    public JsonObject Describe(bool withNote = false)
     {
         lock (_lock)
         {
-            return new JsonObject
+            var described = new JsonObject
             {
                 ["session"] = Id,
                 ["pid"] = Pid,
@@ -483,7 +513,14 @@ internal sealed class HostSession
                 ["cols"] = Cols,
                 ["rows"] = Rows,
                 ["stdio"] = Stdio,
+                ["noted"] = _note is not null,
             };
+            if (withNote)
+            {
+                described["note"] = _note;
+                described["sent"] = _sentTo;
+            }
+            return described;
         }
     }
 

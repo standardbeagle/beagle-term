@@ -45,7 +45,8 @@ What the agent says about a command is never considered. Only the command is.
 
 Each covers exactly that command in that folder, or exactly those files. They are listed and can be removed in **Settings › Shell › Remembered review answers**. A command BeagleTerm could not read completely cannot be remembered.
 
-Only you can turn this level on, in the window or on a paired phone with Full terminal. An agent cannot.
+Only you can turn this level on, in the window or on a paired phone with Full terminal. An agent cannot. A chat
+the phone starts or resumes begins at Ask or Accept edits; turn reviews on in the chat's settings there.
 
 ## What agy does without asking
 
