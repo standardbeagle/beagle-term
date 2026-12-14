@@ -57,6 +57,8 @@ export function applyWindowCommand(c: WindowCommand, deps: WindowCommandDeps): s
     return undefined;
   }
   if (c.cmd === 'split') {
+    // A terminal that was named and is not here is an error, never "then the active desktop".
+    if (c.process != null && !locateProcess(deps.desktops(), c.process)) return `no terminal ${c.process}`;
     const desktopId = c.desktop ?? (c.process ? locateProcess(deps.desktops(), c.process)?.desktopId : undefined) ?? deps.activeDesktopId();
     if (!desktopId) return 'no desktop to split';
     if (c.off) {
