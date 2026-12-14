@@ -345,7 +345,7 @@ public sealed class LocalSessionBridgeManagerReconnectTests
         for (var i = 0; i < 2 * LocalSessionBridgeManager.MaxRestarts; i++) Assert.False(await manager.TryInitializeAsync());
 
         Assert.False(manager.KeepsStopping);
-        var said = await Assert.ThrowsAsync<LocalServerUnavailableException>(() => manager.GetOrCreateBridgeAsync(TransportConfig.Parse("local://")!));
+        var said = await Assert.ThrowsAsync<LocalServerUnavailableException>(() => manager.GetOrCreateBridgeAsync(new LocalTransportConfig()));
         Assert.Contains("still starting", said.Message);
         Assert.Contains("left running", said.Message);
 
