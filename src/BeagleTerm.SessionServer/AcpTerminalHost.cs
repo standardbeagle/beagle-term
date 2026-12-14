@@ -62,19 +62,17 @@ internal sealed class AcpTerminalHost : IAcpTerminalHost
         var (program, args) = AcpTerminalCommandLine.Launch(spec.Command, spec.Args, OperatingSystem.IsWindows());
         var line = AcpTerminalCommandLine.Display(spec.Command, spec.Args);
         var buffer = new AcpTerminalOutputBuffer(spec.OutputByteLimit);
-        Terminal? terminal = null;
-        // Exit can be reported before the spawn returns (a command that fails at once): held until registered.
-        var early = new TaskCompletionSource<(int?, ManagedProcess?)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        // The exit can be reported at any point from here, before the spawn even returns (a command that
+        // fails at once). It always goes through this: the continuation below is attached once the terminal
+        // is registered and announced, so no exit is lost between the two and "exited" never precedes
+        // "running". Continuations run inline on purpose: the process's last screen is readable only then.
+        var ended = new TaskCompletionSource<(int? Code, ManagedProcess? Exiting)>();
 
         ManagedProcess managed;
         try
         {
             managed = await _processes.SpawnAgentTerminalAsync(sm, program, args, spec.Cwd, spec.Env, buffer.Append,
-                (code, exiting) =>
-                {
-                    if (Volatile.Read(ref terminal) is { } t) OnExited(t, code, exiting);
-                    else early.TrySetResult((code, exiting));
-                }, ct).ConfigureAwait(false);
+                (code, exiting) => ended.TrySetResult((code, exiting)), ct).ConfigureAwait(false);
         }
         catch (ExecutableNotFoundException)
         {
@@ -83,7 +81,6 @@ internal sealed class AcpTerminalHost : IAcpTerminalHost
 
         var created = new Terminal(managed.Id, chatId, line, spec.Cwd, managed.Model.SessionManagerId, buffer);
         _terminals[created.Id] = created;
-        Volatile.Write(ref terminal, created);
         ServerLog.Log($"acp terminal: created {created.Id} for chat {chatId}");
         _notify(chatId, new
         {
@@ -94,11 +91,8 @@ internal sealed class AcpTerminalHost : IAcpTerminalHost
             cwd = spec.Cwd,
             sessionManagerId = created.SessionManagerId,
         });
-        if (early.Task.IsCompleted)
-        {
-            var (code, exiting) = early.Task.Result;
-            OnExited(created, code, exiting);
-        }
+        _ = ended.Task.ContinueWith(t => OnExited(created, t.Result.Code, t.Result.Exiting), CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
         return created.Id;
     }
 

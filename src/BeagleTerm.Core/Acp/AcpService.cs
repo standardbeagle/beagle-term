@@ -1020,6 +1020,13 @@ public sealed class AcpService : IAsyncDisposable
         }
 
         var terminalId = await Terminals!.CreateAsync(session.Id, spec, CancellationToken.None).ConfigureAwait(false);
+        // The chat ended while the command was starting: its terminals were released before this one
+        // existed, and nothing else would ever end it.
+        if (!_sessions.TryGetValue(session.Id, out var live) || !ReferenceEquals(live, session))
+        {
+            await Terminals.ReleaseAllAsync(session.Id).ConfigureAwait(false);
+            throw new AcpUserFacingException("The session has ended.");
+        }
         return new { terminalId };
     }
 
