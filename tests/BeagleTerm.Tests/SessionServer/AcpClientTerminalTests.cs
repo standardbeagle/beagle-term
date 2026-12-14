@@ -208,7 +208,9 @@ public sealed class AcpClientTerminalTests : IAsyncLifetime
         var result = MessageText(await ResultAsync(chat));
         Assert.Matches("^TERMINAL: exit=null signal=SIG(HUP|KILL) ", result);
         var exited = (await WaitForAsync("acp.terminal", p => Str(p, "terminalId") == terminalId && Str(p, "state") == "exited")).Params;
-        Assert.Equal(JsonValueKind.Null, exited.GetProperty("exitCode").ValueKind);
+        // Ended by a signal: no exit code (the wire omits a null).
+        Assert.False(exited.TryGetProperty("exitCode", out var code) && code.ValueKind == JsonValueKind.Number);
+        Assert.Matches("^SIG(HUP|KILL)$", Str(exited, "signal"));
     }
 
     [SkippableFact]
@@ -248,7 +250,7 @@ public sealed class AcpClientTerminalTests : IAsyncLifetime
                 CreateNoWindow = true,
             });
             if (p is null) return null;
-            if (!p.WaitForExit(5000) || p.ExitCode != 0) return null;
+            if (!p.WaitForExit(TestTimeouts.Hang) || p.ExitCode != 0) return null;
         }
         catch { return null; }
         return $"node {script}";

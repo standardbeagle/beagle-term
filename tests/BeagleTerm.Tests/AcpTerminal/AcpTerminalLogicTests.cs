@@ -233,13 +233,13 @@ public class AcpTerminalCommandLineTests
     [Fact]
     public void A_whole_command_line_runs_through_the_hosts_shell()
     {
-        Assert.Equal(("/bin/sh", new[] { "-c", "ls | wc -l" }),
-            Normalize(AcpTerminalCommandLine.Launch("ls | wc -l", [], windows: false)));
-        Assert.Equal(("cmd.exe", new[] { "/d", "/s", "/c", "npm test" }),
-            Normalize(AcpTerminalCommandLine.Launch("npm test", [], windows: true)));
+        var (sh, shArgs) = AcpTerminalCommandLine.Launch("ls | wc -l", [], windows: false);
+        Assert.Equal("/bin/sh", sh);
+        Assert.Equal(["-c", "ls | wc -l"], shArgs);
+        var (cmd, cmdArgs) = AcpTerminalCommandLine.Launch("npm test", [], windows: true);
+        Assert.Equal("cmd.exe", cmd);
+        Assert.Equal(["/d", "/s", "/c", "npm test"], cmdArgs);
     }
-
-    private static (string, string[]) Normalize((string Program, string[] Args) x) => (x.Program, x.Args);
 
     [Fact]
     public void The_display_line_quotes_arguments_that_need_it()
