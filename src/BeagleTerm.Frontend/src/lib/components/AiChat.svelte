@@ -8,6 +8,7 @@
   import type { Attachment } from 'svelte/attachments';
   // marked + KaTeX load on first use, not at app start; until then replies render as plain text.
   import { markdownRenderer } from '$lib/utils/markdown-renderer.svelte';
+  import { attachStickToBottom, type StickToBottom } from '$lib/utils/stick-to-bottom';
   import { attentionStore } from '$lib/stores/attention.svelte';
   import StateRing from '$lib/components/StateRing.svelte';
   import AgentStatsStrip from '$lib/components/AgentStatsStrip.svelte';
@@ -165,18 +166,22 @@
   // Started as the chat is created, so it is usually in before the first reply is.
   void markdownRenderer.ensure();
 
-  // Autoscroll on every change to the transcript's SIZE or its LAST message's text. Depending on
-  // the array alone was not enough: providers stream by mutating `.content` in place on the last
-  // message, which never touches the array signal, so the view only caught up when the turn
-  // went idle and the array was rebuilt.
+  // Stick to the end while the reader is there (stick-to-bottom.ts). It follows the transcript's
+  // SIZE — streamed text, tool rows, folds, late-laying-out markdown, a replay — not "a message
+  // arrived", and stops while the reader has scrolled up; the button below brings them back.
+  let stick: StickToBottom | null = null;
+  let followingEnd = $state(true);
+  let unseenOutput = $state(false);
+
+  // A prompt the user sent always jumps to the end, whichever path added it (Enter, a queue, a
+  // one-shot command). Seeded with the last one at mount so a remount restores rather than jumps.
+  let lastUserMessageId = untrack(() =>
+    [...session.messages].reverse().find(m => m.role === 'user')?.id);
   $effect(() => {
-    session.messages.length;
-    session.messages[session.messages.length - 1]?.content;
-    tick().then(() => {
-      if (messagesRef) {
-        messagesRef.scrollTop = messagesRef.scrollHeight;
-      }
-    });
+    const last = session.messages[session.messages.length - 1];
+    if (last?.role !== 'user' || last.id === lastUserMessageId) return;
+    lastUserMessageId = last.id;
+    tick().then(() => stick?.jumpToEnd());
   });
 
   // The latest assistant message content is a pure derivation of session.messages.
@@ -580,10 +585,18 @@
   onMount(() => {
     const cleanup = onSetup(session, helpers);
 
+    if (messagesRef) {
+      stick = attachStickToBottom(messagesRef, (s) => {
+        followingEnd = s.following;
+        unseenOutput = s.unseen;
+      });
+    }
+
     tick().then(() => {
-      if (messagesRef && session.scrollTop > 0) {
-        messagesRef.scrollTop = session.scrollTop;
-      }
+      // A saved position is a reader who had scrolled up (one following the end saves 0);
+      // anything else — opening, reattaching, a replay — lands at the end.
+      if (session.scrollTop > 0) stick?.restore(session.scrollTop);
+      else stick?.jumpToEnd();
       if (inputRef && session.inputValue) {
         inputRef.style.height = 'auto';
         inputRef.style.height = Math.min(inputRef.scrollHeight, 200) + 'px';
@@ -595,8 +608,11 @@
 
     return () => {
       if (messagesRef) {
-        session.scrollTop = messagesRef.scrollTop;
+        // 0 means "follow the end"; a reader scrolled up keeps their place (at least 1).
+        session.scrollTop = stick?.following ? 0 : Math.max(1, messagesRef.scrollTop);
       }
+      stick?.dispose();
+      stick = null;
       // This page's wait on a stop goes with it; the turn's state lives on the session.
       disposeStopWait?.();
       disposeStopWait = null;
@@ -855,6 +871,18 @@
       </div>
     {/if}
   </div>
+
+  {#if !followingEnd}
+    <!-- Zero-height anchor so the button floats over the transcript's bottom edge. -->
+    <div class="jump-latest-anchor">
+      <button
+        type="button"
+        class="jump-latest"
+        data-testid="chat-jump-latest"
+        onclick={() => stick?.jumpToEnd(true)}
+      >↓ {unseenOutput ? 'New output' : 'Jump to latest'}</button>
+    </div>
+  {/if}
 
   {#if reattachFailure}
     <div class="reattach-failure" role="alert" data-testid="reattach-failure">
@@ -1454,6 +1482,36 @@
   .empty-state .hint {
     font-size: 0.85em;
     opacity: 0.7;
+  }
+
+  .jump-latest-anchor {
+    position: relative;
+    height: 0;
+    display: flex;
+    justify-content: center;
+  }
+
+  .jump-latest {
+    position: absolute;
+    bottom: var(--spacing-sm);
+    z-index: 1;
+    padding: 0.25rem 0.75rem;
+    border-radius: 999px;
+    border: 1px solid var(--border-color);
+    background: var(--bg-secondary);
+    color: var(--text-primary);
+    font-size: 0.8rem;
+    cursor: pointer;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+    animation: fadeIn 0.15s ease-out;
+  }
+
+  .jump-latest:hover {
+    border-color: var(--provider-accent);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .jump-latest { animation: none; }
   }
 
   .reattach-failure {

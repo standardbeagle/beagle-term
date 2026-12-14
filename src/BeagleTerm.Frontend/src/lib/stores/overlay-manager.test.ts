@@ -845,6 +845,15 @@ describe('multiple agent chats of one kind per desktop', () => {
       desktopId: 'd1', process: expect.objectContaining({ type: 'agent', command: 'acp' })
     }));
   });
+
+  // What `chat open {kind: acp, agent}` hands on: the named agent is the chat's command, which
+  // AcpChat sends as `acp:create {command}`. An absent one would start the default agent.
+  it.each(['copilot', 'agy', 'opencode', 'codex', 'cursor', 'agy acp'])('an acp request for %s opens a chat that runs it', (agent) => {
+    const manager = createOverlayManager(() => {});
+    const overlay = manager.getOrCreateOverlay('d1');
+    manager.handlePtyRequest(overlay, { type: 'acp', command: agent, args: [] }, { focus: false });
+    expect(overlay.chatsOf('acp').map((s) => s.session.init?.command)).toEqual([agent]);
+  });
 });
 
 /**
