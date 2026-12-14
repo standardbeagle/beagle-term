@@ -60,7 +60,7 @@ public class ProfileMessageHandlerTests : IDisposable
             "profile:list", "profile:get", "profile:create", "profile:update",
             "profile:delete", "profile:pin", "profile:import-ssh", "profile:detect-wsl",
             "profile:detect-docker", "profile:connect",
-            "history:recent", "history:clear"
+            "history:recent", "history:clear", "history:add"
         };
 
         foreach (var type in expectedTypes)
@@ -601,6 +601,31 @@ public class ProfileMessageHandlerTests : IDisposable
         await InvokeHandler("history:recent", "{}");
         var historyMsg = GetLastMessage();
         Assert.Equal(0, historyMsg.Payload.GetProperty("entries").GetArrayLength());
+    }
+
+    /// <summary>A host typed into the picker's Host box comes back under Recent once it connected.</summary>
+    [Fact]
+    public async Task HistoryAdd_RecordsATypedHost_WithTheKindItsUriParsesAs()
+    {
+        await InvokeHandler("history:add", """{ "sourceUri": "workspace://beagle@10.0.0.7:2222" }""");
+        Assert.Equal("history:added", GetLastMessage().Type);
+
+        await InvokeHandler("history:recent", "{}");
+        var entry = GetLastMessage().Payload.GetProperty("entries")[0];
+        Assert.Equal("workspace://beagle@10.0.0.7:2222", entry.GetProperty("sourceUri").GetString());
+        Assert.Equal("workspace", entry.GetProperty("sourceKind").GetString());
+    }
+
+    [Theory]
+    [InlineData("{}")]
+    [InlineData("""{ "sourceUri": "ftp://host" }""")]
+    [InlineData("""{ "sourceUri": "docker://box" }""")]
+    [InlineData("""{ "sourceUri": 42 }""")]
+    public async Task HistoryAdd_RefusesWhatIsNotAHostUri(string payload)
+    {
+        await InvokeHandler("history:add", payload);
+        Assert.Equal("profile:error", GetLastMessage().Type);
+        Assert.Empty(_store.GetRecentHistory());
     }
 
     // -- History Edge Cases ----------------------------------------------------

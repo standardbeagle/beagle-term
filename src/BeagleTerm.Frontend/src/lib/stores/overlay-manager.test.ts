@@ -73,7 +73,7 @@ function emit(type: string, payload: unknown) {
 }
 
 import { tick } from 'svelte';
-import { overlaysToClose, overlaysToRelease, createOverlayManager, applyAgentRestore } from './overlay-manager.svelte';
+import { overlaysToClose, overlaysToRelease, createOverlayManager, applyAgentRestore, chatsToRecheck } from './overlay-manager.svelte';
 import { createDesktopOverlayState, agentChatLabel } from './desktop-overlay.svelte';
 import { chatActivityState, chatNeedsClock } from './ai-chat.svelte';
 import { STALL_AFTER_MS } from '$lib/utils/activity-state';
@@ -952,5 +952,23 @@ describe('reaching and reading every chat of a desktop', () => {
     expect(agentChatLabel(a, 0)).toBe('1 · opencode');
     expect(agentChatLabel(b, 1)).toBe('2 · refactor the parser modu…');
     expect(agentChatLabel(c, 0)).toBe('1 · Claude');
+  });
+});
+
+describe('the chats a replaced daemon is asked about', () => {
+  it('is every open ACP chat on that host that shows a live agent', () => {
+    const overlay = createDesktopOverlayState();
+    const here = overlay.openChat('acp', { sessionManagerId: 'sm-local' });
+    const retired = overlay.openChat('acp', { sessionManagerId: 'sm-the-page-forgot' });
+    const there = overlay.openChat('acp', { sessionManagerId: 'sm-remote' });
+    const over = overlay.openChat('acp', { sessionManagerId: 'sm-local' });
+    const claude = overlay.openChat('claude', { sessionManagerId: 'sm-local' });
+    for (const slot of [here, retired, there, claude]) slot.session.isConnected = true;
+    over.session.isConnected = false;
+
+    const hostOf = (sm: string | undefined) => ({ 'sm-local': 'local', 'sm-remote': 'me@host:22' })[sm ?? ''];
+    const open = [here, retired, there, over, claude];
+    expect(chatsToRecheck(open, 'local', hostOf)).toEqual([here, retired]);
+    expect(chatsToRecheck(open, 'me@host:22', hostOf)).toEqual([there]);
   });
 });

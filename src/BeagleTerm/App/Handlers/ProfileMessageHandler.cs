@@ -54,6 +54,7 @@ internal sealed class ProfileMessageHandler : IMessageHandler
 
         register("history:recent", p => { HandleHistoryRecent(p); return Task.CompletedTask; });
         register("history:clear", p => { HandleHistoryClear(p); return Task.CompletedTask; });
+        register("history:add", p => { HandleHistoryAdd(p); return Task.CompletedTask; });
     }
 
     // -- Profile CRUD ---------------------------------------------------------
@@ -363,6 +364,50 @@ internal sealed class ProfileMessageHandler : IMessageHandler
         catch (Exception ex)
         {
             DiagnosticLog.Log($"[ProfileMessageHandler] HandleHistoryRecent failed: {ex}");
+            _sender.ReplyErrorAs("profile:error", ids, ErrorSanitizer.ForClient(ex));
+        }
+    }
+
+    /// <summary>
+    /// Records a connect made from a typed host (the picker's Host box) once it has connected, so
+    /// it comes back under Recent and can be saved by name. A profile connect is recorded by
+    /// <c>profile:connect</c>; this is the only other writer, and it takes only a URI the
+    /// transport can parse — the kind is read from the parse, never from the client.
+    /// </summary>
+    private void HandleHistoryAdd(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var uri = payload.TryGetProperty("sourceUri", out var uriEl) && uriEl.ValueKind == JsonValueKind.String
+            ? uriEl.GetString()
+            : null;
+        TransportConfig? config;
+        try
+        {
+            config = uri is { Length: > 0 and <= 1024 } ? TransportConfig.Parse(uri) : null;
+        }
+        catch (ArgumentException)
+        {
+            config = null;
+        }
+        if (uri is null || config is null || config.Kind is not ("workspace" or "wsl"))
+        {
+            _sender.ReplyErrorAs("profile:error", ids, "history:add needs a workspace:// or wsl:// URI");
+            return;
+        }
+
+        try
+        {
+            _store.AddHistoryEntry(new ConnectionHistoryEntry
+            {
+                SourceKind = config.Kind,
+                SourceUri = uri,
+                UsedAt = DateTime.UtcNow,
+            });
+            _sender.ReplyAs("history:added", ids, new Dictionary<string, object?> { ["success"] = true });
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[ProfileMessageHandler] HandleHistoryAdd failed: {ex}");
             _sender.ReplyErrorAs("profile:error", ids, ErrorSanitizer.ForClient(ex));
         }
     }

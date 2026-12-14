@@ -96,6 +96,12 @@ internal static class ShutdownNegotiation
         /// and the next connection to the host picks the wait up again (<see cref="ResumeUntilIdleAsync"/>).
         /// </summary>
         Abandoned,
+
+        /// <summary>
+        /// The plan is still pending and has waited as long as the caller asked to (<c>askAfter</c>): the daemon said so
+        /// (<c>overdue</c>). The plan is left as it is; the caller decides — an upgrade deferred for working chats asks.
+        /// </summary>
+        Overdue,
     }
 
     /// <summary>
@@ -114,7 +120,7 @@ internal static class ShutdownNegotiation
     /// </param>
     internal static async Task<IdleWaitOutcome> WaitUntilIdleAsync(Func<string, object?, CancellationToken, Task<JsonRpcResponse>> send,
         string reason, TimeSpan? pollEvery, Action<string>? log, CancellationToken ct, TimeProvider? time = null,
-        Action<string?, int, int, bool>? onDrain = null, bool liveUpgrade = false)
+        Action<string?, int, int, bool>? onDrain = null, bool liveUpgrade = false, TimeSpan? askAfter = null)
     {
         time ??= TimeProvider.System;
         var every = pollEvery ?? IdlePollEvery;
@@ -134,7 +140,10 @@ internal static class ShutdownNegotiation
         JsonRpcResponse announce;
         try
         {
-            announce = await send("server.announceShutdown", new { action = "replace", reason, untilIdle = true, liveUpgrade }, ct).ConfigureAwait(false);
+            announce = askAfter is { } after
+                ? await send("server.announceShutdown", new { action = "replace", reason, untilIdle = true, liveUpgrade,
+                    askAfterSeconds = (int)Math.Ceiling(after.TotalSeconds) }, ct).ConfigureAwait(false)
+                : await send("server.announceShutdown", new { action = "replace", reason, untilIdle = true, liveUpgrade }, ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -149,7 +158,7 @@ internal static class ShutdownNegotiation
         if (Flag(result, "proceeding")) return IdleWaitOutcome.Replace;
         if (!Flag(result, "pending")) return IdleWaitOutcome.Keep;
         ReportDrain(result, onDrain);
-        return await PollPlanAsync(send, every, log, ct, time, onDrain).ConfigureAwait(false);
+        return await PollPlanAsync(send, every, log, ct, time, onDrain, stopWhenOverdue: askAfter is not null).ConfigureAwait(false);
     }
 
     /// <summary>The plan's id and what it waits on, off an announce or a status reply (the plan, or its top level).</summary>
@@ -185,7 +194,8 @@ internal static class ShutdownNegotiation
     }
 
     private static async Task<IdleWaitOutcome> PollPlanAsync(Func<string, object?, CancellationToken, Task<JsonRpcResponse>> send,
-        TimeSpan every, Action<string>? log, CancellationToken ct, TimeProvider time, Action<string?, int, int, bool>? onDrain = null)
+        TimeSpan every, Action<string>? log, CancellationToken ct, TimeProvider time, Action<string?, int, int, bool>? onDrain = null,
+        bool stopWhenOverdue = false)
     {
         while (true)
         {
@@ -212,6 +222,7 @@ internal static class ShutdownNegotiation
             // A plan that is pending is waited on. One that is someone else's (the user switched it to a stop) is theirs.
             if (!Flag(s, "pending")) return IdleWaitOutcome.Replace;
             ReportDrain(s, onDrain);
+            if (stopWhenOverdue && Flag(plan, "overdue")) return IdleWaitOutcome.Overdue;
         }
     }
 

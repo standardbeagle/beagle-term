@@ -237,6 +237,23 @@ function createSessionStore() {
     flushSync();
   }
 
+  /**
+   * A host typed into the picker's Host box connected: record it so it comes back under Recent,
+   * where it can be connected again or saved by name. Best effort — a failure loses a suggestion,
+   * never a connection — so it is logged, not raised.
+   */
+  async function recordTypedHost(sourceUri: string): Promise<void> {
+    const outcome = await tryRequest('history:add', { sourceUri }, {
+      resultTypes: ['history:added'],
+      errorTypes: PROFILE_ERROR
+    });
+    if (!outcome.ok) {
+      console.warn('[session] history:add failed:', outcome.error.message);
+      return;
+    }
+    await loadRecentConnections();
+  }
+
   async function clearHistory(): Promise<void> {
     const previous = recentConnections;
     recentConnections = [];
@@ -336,6 +353,7 @@ function createSessionStore() {
     detectWsl,
     detectDockerContainers,
     connectProfile,
+    recordTypedHost,
     loadRecentConnections,
     clearHistory,
     initialize,

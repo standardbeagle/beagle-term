@@ -14,9 +14,14 @@
 
   interface Props {
     onClose: () => void;
+    /**
+     * Start on a NEW profile filled in from this (the picker's "Save as profile…" for a host typed
+     * into its Host box). Nothing is saved until Save is pressed.
+     */
+    draft?: Partial<ConnectionProfile> | null;
   }
 
-  let { onClose }: Props = $props();
+  let { onClose, draft = null }: Props = $props();
 
   let selectedId = $state<string | null>(null);
   let formDirty = $state(false);
@@ -391,8 +396,23 @@
     }
   }
 
+  function loadDraft(d: Partial<ConnectionProfile>) {
+    handleAddNew();
+    formName = d.name ?? '';
+    formKind = d.transportKind ?? 'ssh';
+    formHostname = d.hostname ?? '';
+    formPort = d.port ?? 22;
+    formUsername = d.username ?? '';
+    formAuthMethod = d.authMethod ?? 'agent';
+    formDistro = d.distro ?? '';
+    // Unsaved: Save is enabled and Cancel goes back to an empty form.
+    formDirty = true;
+  }
+
   onMount(() => {
-    if (sessionStore.profiles.length > 0) {
+    if (draft) {
+      loadDraft(draft);
+    } else if (sessionStore.profiles.length > 0) {
       selectProfile(sessionStore.profiles[0].id);
     }
     return () => lifetime.abort();

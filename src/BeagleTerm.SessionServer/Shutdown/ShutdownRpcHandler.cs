@@ -57,6 +57,15 @@ internal sealed class ShutdownRpcHandler : RpcHandlerBase
             ? TimeSpan.FromSeconds(Math.Min(s, ShutdownPlanner.MaxGrace.TotalSeconds))
             : null;
 
+    /// <summary>
+    /// <c>askAfterSeconds</c>: an until-idle plan the requester wants to hear back from once it has waited that long — the
+    /// plan's view then says <c>overdue</c> and keeps waiting; what to do about it is the requester's question to ask.
+    /// </summary>
+    internal static TimeSpan? AskAfterOf(JsonRpcRequest request)
+        => request.GetParam("askAfterSeconds") is { ValueKind: JsonValueKind.Number } n && n.TryGetDouble(out var s) && s > 0 && double.IsFinite(s)
+            ? TimeSpan.FromSeconds(Math.Min(s, ShutdownPlanner.MaxGrace.TotalSeconds))
+            : null;
+
     private async Task HandleAnnounce(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         if (WhyRefused(client, request, out var by) is { } refused)
@@ -75,7 +84,7 @@ internal sealed class ShutdownRpcHandler : RpcHandlerBase
             GraceOf(request) ?? ShutdownPlanner.DefaultGrace,
             Flag(request, "whenIdle"), Flag(request, "immediately"),
             request.GetStringParam("replaceWith"), by, UntilIdle: Flag(request, "untilIdle"),
-            LiveUpgrade: Flag(request, "liveUpgrade")), ct);
+            LiveUpgrade: Flag(request, "liveUpgrade"), AskAfter: AskAfterOf(request)), ct);
         if (!request.IsNotification)
             await client.ReplyAsync(request, WithFlags(announced.Plan, announced.AlreadyPending), ct);
         // After the reply: the final step of a stop ends the run loop the reply is written through.
