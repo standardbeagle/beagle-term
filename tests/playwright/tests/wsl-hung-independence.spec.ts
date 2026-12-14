@@ -105,7 +105,10 @@ test.describe('a hung WSL costs only WSL', () => {
       // It used to wait for wsl.exe before listing SSH hosts: with WSL hung the picker showed no SSH host either.
       expect(reply.connections[0].kind).toBe('local');
       if (await checkSshFixture()) {
-        expect(reply.connections.some((c: { uri?: string }) => c.uri?.includes('beagle-test-ssh'))).toBe(true);
+        // An SSH entry is named by its config alias; its `uri` carries the block's resolved HostName and port
+        // (`workspace://testuser@127.0.0.1:2226`), which never spells the alias.
+        expect(reply.connections.some((c: { kind?: string; name?: string }) =>
+          c.kind === 'workspace' && c.name?.startsWith('beagle-test-ssh'))).toBe(true);
       }
       // Either WSL is still being asked (pending), or it has already been found not to respond.
       if (!reply.wslPending) expect(reply.wsl?.state).toBe('not-responding');
