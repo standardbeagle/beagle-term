@@ -71,7 +71,7 @@
   </ItemGroup>
   <Target Name="BuildDevTmuxShim" AfterTargets="Build"
           Condition="'$(Configuration)' == 'Debug' and '$(RuntimeIdentifier)' == '' and '$(OS)' == 'Windows_NT' and '$(BEAGLE_SKIP_TMUX_SHIM)' != 'true'"
-          Inputs="@(_BeaglectlSource)" Outputs="$(OutDir)tmux-shim\tmux.exe">
+          Inputs="@(_BeaglectlSource)" Outputs="$(OutDir)tmux-shim\tmux.exe;$(OutDir)beaglectl.exe">
     <Exec Command="where go" IgnoreExitCode="true" StandardOutputImportance="low" StandardErrorImportance="low" EchoOff="true">
       <Output TaskParameter="ExitCode" PropertyName="_GoProbeExit" />
     </Exec>
@@ -82,6 +82,10 @@
     <!-- The same binary as program-ask, the Program Question Protocol's helper (PROGRAM_QUESTION_ASK). -->
     <Copy Condition="Exists('$(OutDir)tmux-shim\tmux.exe')" SourceFiles="$(OutDir)tmux-shim\tmux.exe"
           DestinationFiles="$(OutDir)program-ask.exe" ContinueOnError="WarnAndContinue" />
+    <!-- And as beaglectl itself (it dispatches on its own name), as a package ships it: an /acp chat is
+         offered `beaglectl mcp` from the daemon's tool directory (AcpMcpOffer), and a dev tree had none. -->
+    <Copy Condition="Exists('$(OutDir)tmux-shim\tmux.exe')" SourceFiles="$(OutDir)tmux-shim\tmux.exe"
+          DestinationFiles="$(OutDir)beaglectl.exe" ContinueOnError="WarnAndContinue" />
   </Target>
 
 </Project>

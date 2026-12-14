@@ -67,7 +67,7 @@ test.describe('/acp agents get BeagleTerm tools', () => {
     try {
       await openAcp(page);
       await ask(page, '/mcp');
-      await expect(acpChatMessages(page)).toContainText('MCP: <none>', { timeout: 30_000 });
+      await expect(acpChatMessages(page)).toContainText('MCP: none', { timeout: 30_000 });
     } finally {
       await page.evaluate(async () => {
         const m = (await import('/src/lib/stores/acp-mcp-preferences.svelte.ts' as string)) as { acpBeagletermTools: { reset(): void } };

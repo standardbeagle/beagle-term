@@ -265,7 +265,7 @@ function handle(msg) {
           reply(id, { stopReason: 'end_turn' });
         };
         if (trimmed === '/mcp') {
-          say('MCP: ' + (mcpServers.map((s) => s.name + '(' + (s.type || 'stdio') + ')').join(',') || '<none>'));
+          say('MCP: ' + (mcpServers.map((s) => s.name + '(' + (s.type || 'stdio') + ')').join(',') || 'none'));
         } else if (trimmed === '/mcp-tools') {
           mcpSession('beagleterm', [['tools/list', {}]]).then((r) => {
             if (r.error) { say('MCP-TOOLS: ERROR ' + r.error); return; }
