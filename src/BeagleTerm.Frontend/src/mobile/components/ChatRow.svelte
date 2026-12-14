@@ -24,8 +24,8 @@
 <button type="button" class="row" onclick={onopen} data-testid="mobile-chat-row" data-chat-id={chat.chatId} data-state={ring}>
   <StateRing state={ring} announce={false} />
   <span class="text">
-    <strong>{agentName(chat.agent)}</strong>{#if where}<span class="where"> · {where}</span>{/if}
-    <span class="doing" data-waiting={chat.waiting > 0 || undefined}>{doing}{#if chat.attached} · open on a computer{/if}</span>
+    <strong>{agentName(chat.agent)}</strong>{#if where}<span class="where">{` · ${where}`}</span>{/if}
+    <span class="doing" data-waiting={chat.waiting > 0 || undefined}>{doing}{chat.attached ? ' · open on a computer' : ''}</span>
   </span>
   <span class="chev" aria-hidden="true">›</span>
 </button>
