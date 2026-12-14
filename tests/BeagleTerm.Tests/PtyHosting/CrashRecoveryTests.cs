@@ -213,6 +213,47 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
     }
 
     /// <summary>
+    /// The host itself does not answer at start (a busy machine): it runs, so its terminals do. Nothing is called lost, no
+    /// upgrade leaves them behind, and they are taken over once it answers.
+    /// </summary>
+    [SkippableFact]
+    public async Task AHostThatDoesNotAnswerAtStart_LosesNothing()
+    {
+        SkipUnlessShell();
+        UseHost();
+        var first = await StartAsync(Daemon.CreateIsolatedForTests());
+        Daemon? next = null;
+        try
+        {
+            var (processId, pid, managerId) = await LiveUpgradeTests.StartTickingTerminalAsync(first);
+            await first.WriteCrashNotesAsync();
+            Assert.True(PtyHostRouting.HostRuns());
+            await CrashAsync(first);
+
+            var silent = true;
+            PtyHostRouting.SilentForTests = () => Volatile.Read(ref silent);
+            next = await StartAsync(Daemon.CreateSuccessorForTests(first));
+            await using var client = await DaemonWireClient.ConnectAsync(next);
+            var reconcile = LiveUpgradeTests.Result(await client.RequestAsync("sm.reconcile", new { sessionManagerId = managerId }), "sm.reconcile");
+            Assert.True(reconcile.GetProperty("stillRunning").GetProperty("unnamed").GetBoolean());
+            Assert.DoesNotContain("not found", (await client.RequestAsync("process.attach", new { processId })).GetRawText());
+            var upgrade = await next.UpgradeAsync(_ => throw new InvalidOperationException("no successor may be started"), CancellationToken.None);
+            Assert.False(upgrade.Upgraded);
+
+            Volatile.Write(ref silent, false);
+            LiveUpgradeTests.Result(await client.RequestAsync("process.attach", new { processId }), "process.attach");
+            Assert.True(LiveUpgradeTests.IsAlive(pid));
+            Assert.False(next.LeftRunning.Unnamed);
+        }
+        finally
+        {
+            PtyHostRouting.SilentForTests = null;
+            await first.DisposeAsync();
+            if (next is not null) await next.DisposeAsync();
+        }
+    }
+
+    /// <summary>
     /// The server takes terminals over before it accepts a client. Building their PowerShell sessions is not part of that:
     /// it takes seconds on a cold server, the window killed servers that were doing it, and did so until the terminal was
     /// given up on.

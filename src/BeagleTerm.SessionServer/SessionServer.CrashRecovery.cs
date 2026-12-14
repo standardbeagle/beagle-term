@@ -128,7 +128,13 @@ public sealed partial class SessionServer
         using var budget = new CancellationTokenSource(CrashRecoveryBudget);
         try
         {
-            if (await PtyHostRouting.ExistingAsync(budget.Token).ConfigureAwait(false) is not { } client) return;
+            var client = await PtyHostRouting.ExistingAsync(budget.Token).ConfigureAwait(false);
+            while (client is null && PtyHostRouting.HostRuns())
+            {
+                await Task.Delay(200, budget.Token).ConfigureAwait(false);
+                client = await PtyHostRouting.ExistingAsync(budget.Token).ConfigureAwait(false);
+            }
+            if (client is null) return;
             var unheld = (await client.ListAsync(budget.Token).ConfigureAwait(false)).Where(s => !s.Attached).ToList();
             if (unheld.Count == 0) return;
 
@@ -150,7 +156,12 @@ public sealed partial class SessionServer
             AdoptHandover(package);
             ServerLog.Log($"crash-recovery: session server {Short(package.Manifest.DonorInstanceId)} ended without a word; took over {taken.Count} terminal(s) it had running");
         }
-        catch (Exception ex) { ServerLog.Log($"crash-recovery: failed: {ex.GetType().Name}: {ex.Message}"); }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"crash-recovery: failed: {ex.GetType().Name}: {ex.Message}");
+            // A host that runs holds terminals this server knows nothing of: they are asked for again, never called lost.
+            if (PtyHostRouting.HostRuns()) { _hostUnread = true; NoteLeft([], []); }
+        }
     }
 
     // ---- Terminals that did not answer at start: still running, and taken over as soon as they do ----------------
@@ -165,6 +176,9 @@ public sealed partial class SessionServer
     /// <summary>By host session: the process id, null when its note could not be read either.</summary>
     private readonly ConcurrentDictionary<uint, string?> _left = new();
     private readonly object _leftLock = new();
+    /// <summary>The host runs and what it holds could not be read at start: anything may still be running.</summary>
+    private volatile bool _hostUnread;
+    private bool NothingLeft => _left.IsEmpty && !_hostUnread;
     private Task? _leftPass;
     private Timer? _leftTimer;
 
@@ -174,7 +188,7 @@ public sealed partial class SessionServer
         get
         {
             var ids = _left.Values.ToList();
-            return ([.. ids.OfType<string>()], ids.Any(i => i is null));
+            return ([.. ids.OfType<string>()], _hostUnread || ids.Any(i => i is null));
         }
     }
 
@@ -184,7 +198,7 @@ public sealed partial class SessionServer
         foreach (var l in left) _left[l.Session] = l.ProcessId ?? _left.GetValueOrDefault(l.Session);
         lock (_leftLock)
         {
-            if (_left.IsEmpty) { _leftTimer?.Dispose(); _leftTimer = null; }
+            if (NothingLeft) { _leftTimer?.Dispose(); _leftTimer = null; }
             else _leftTimer ??= new Timer(_ => _ = TakeOverLeftAsync(), null, LeftRetryEvery, LeftRetryEvery);
         }
     }
@@ -195,7 +209,7 @@ public sealed partial class SessionServer
     /// </summary>
     internal async Task RetryLeftAsync(CancellationToken ct)
     {
-        if (_left.IsEmpty) return;
+        if (NothingLeft) return;
         try { await TakeOverLeftAsync().WaitAsync(LeftRequestWait, ct).ConfigureAwait(false); }
         catch (TimeoutException) { }
     }
@@ -209,13 +223,18 @@ public sealed partial class SessionServer
         {
             try
             {
-                if (_left.IsEmpty || Volatile.Read(ref _disposed) == 1 || Volatile.Read(ref _upgrading) == 1 || HandedOver) return;
+                if (NothingLeft || Volatile.Read(ref _disposed) == 1 || Volatile.Read(ref _upgrading) == 1 || HandedOver) return;
                 // AdoptHandover starts a rebuild of its own: never two at once.
                 await _handoverRebuild.ConfigureAwait(false);
                 using var budget = new CancellationTokenSource(CrashRecoveryBudget);
-                if (await PtyHostRouting.ExistingAsync(budget.Token).ConfigureAwait(false) is not { } client) return;
+                if (await PtyHostRouting.ExistingAsync(budget.Token).ConfigureAwait(false) is not { } client)
+                {
+                    if (!PtyHostRouting.HostRuns()) { _hostUnread = false; NoteLeft([], _left.Keys.ToList()); } // gone, with all it held
+                    return;
+                }
                 var listed = await client.ListAsync(budget.Token).ConfigureAwait(false);
-                var waiting = listed.Where(s => !s.Attached && _left.ContainsKey(s.Session)).ToList();
+                var unread = _hostUnread;
+                var waiting = listed.Where(s => !s.Attached && (_left.ContainsKey(s.Session) || (unread && s.Noted))).ToList();
                 var gone = _left.Keys.Except(waiting.Select(s => s.Session)).ToList();
                 var tried = await Task.WhenAll(waiting.Select(s => TakeOverAsync(client, s, budget.Token))).ConfigureAwait(false);
                 var taken = tried.OfType<Recovered>().ToList();
@@ -234,7 +253,8 @@ public sealed partial class SessionServer
                     ServerLog.Log($"crash-recovery: took over {taken.Count} terminal(s) that had not answered at start");
                     await _handoverRebuild.ConfigureAwait(false);
                 }
-                NoteLeft([], gone.Concat(tried.Where(t => t is not Left).Select(t => t.Session)));
+                if (unread) _hostUnread = false;
+                NoteLeft(tried.OfType<Left>(), gone.Concat(tried.Where(t => t is not Left).Select(t => t.Session)));
             }
             catch (Exception ex) { ServerLog.Log($"crash-recovery: another try failed: {ex.GetType().Name}: {ex.Message}"); }
         }

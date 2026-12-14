@@ -734,11 +734,13 @@ public sealed partial class SessionServer : IAsyncDisposable
             var dir = Path.GetDirectoryName(_socketPath)!;
             BeagleTerm.Utilities.PrivateDirectory.EnsureSocketDirectory(dir);
 
+            using var bindLock = await LocalSocketGuard.LockForBindAsync(_socketPath, LocalSocketGuard.BindLockTimeout, cancellationToken);
             await LocalSocketGuard.ClearStaleOrThrowAsync(_socketPath, m => ServerLog.Log(m), cancellationToken);
 
             _listener = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
             _listener.Bind(new UnixDomainSocketEndPoint(_socketPath));
-            _listener.Listen(10);
+            _listener.Listen(LocalSocketGuard.Backlog);
+            bindLock?.Dispose();
             _boundSocket = true;
 
             if (!OperatingSystem.IsWindows())
@@ -781,11 +783,13 @@ public sealed partial class SessionServer : IAsyncDisposable
         var dir = Path.GetDirectoryName(_socketPath)!;
         BeagleTerm.Utilities.PrivateDirectory.EnsureSocketDirectory(dir);
 
+        using var bindLock = await LocalSocketGuard.LockForBindAsync(_socketPath, LocalSocketGuard.BindLockTimeout, cancellationToken);
         await LocalSocketGuard.ClearStaleOrThrowAsync(_socketPath, m => ServerLog.Log(m), cancellationToken);
 
         _listener = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
         _listener.Bind(new UnixDomainSocketEndPoint(_socketPath));
-        _listener.Listen(10);
+        _listener.Listen(LocalSocketGuard.Backlog);
+        bindLock?.Dispose();
         _boundSocket = true;
 
         if (!OperatingSystem.IsWindows())

@@ -625,8 +625,8 @@ nothing is wrong (`SessionServer.CrashRecovery.cs`).
   takes them). It attaches each noted session from its offset, replays onto the screen what the
   crashed daemon had already been sent (nobody is notified of it again), and adopts them through
   `AdoptHandover`. Clients see an upgrade: the same ids, and a lineage naming the daemon that went.
-  The whole step is bounded (6 s; the window waits 10 s for a new daemon). A terminal that does not
-  answer in time is left running, unheld, for the next start.
+  The whole step is bounded (15 s). A terminal that does not answer in time is left running and tried
+  again while the daemon serves (below).
 - **What is still ended:** a session with no note this build can read (a host from before notes, a
   later note format).
 - **A terminal that takes its daemon with it** cannot do so every second: after three daemons in a row
@@ -636,6 +636,12 @@ nothing is wrong (`SessionServer.CrashRecovery.cs`).
 - **A terminal whose host does not answer in time** runs on. The daemon serves without it, says
   `stillRunning` on every list and reconcile, tries again every five seconds and whenever a window asks
   (its Retry now), and the window says "Still running", never "lost".
+- **A host that runs and does not answer at all** (it holds its lock file) is the same case for everything
+  in it. Until it answers, a terminal the daemon does not know "may still be running", never "not found".
+  No live upgrade starts while anything is left: a successor looks for nothing it was not handed.
+- **Two daemons never share the terminals.** One that was stuck and wakes up finds the socket served and
+  exits without touching the host. Finding the socket dead, removing it and binding are one step under
+  `<socket>.bind`, and a probe nobody refuses counts as alive (`LocalSocketGuard`).
 - **The window never kills a starting daemon** (`LocalServerStart`). An attempt that stops waiting leaves
   it, and the next one waits for the same process. `LocalServerBar` shows how long it has been starting
   and after a minute offers the user another.

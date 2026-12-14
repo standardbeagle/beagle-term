@@ -143,12 +143,33 @@ internal static class PtyHostRouting
         await Gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
+            if (SilentForTests?.Invoke() == true) return null;
             if (_client is { IsClosed: false } live) return live;
             try { return _client = await PtyHostClient.ConnectAsync(options.PipeName, TimeSpan.FromMilliseconds(500), ct).ConfigureAwait(false); }
             catch (PtyHostIncompatibleException) { return null; }
         }
         finally { Gate.Release(); }
     }
+
+    /// <summary>
+    /// Whether a host process runs, whatever it answers: it holds its lock file for life and the OS drops that with the
+    /// process. What tells "no host, so no terminals" from "a host too busy to answer", whose terminals run on.
+    /// </summary>
+    public static bool HostRuns()
+    {
+        if (Current is not { } options || !File.Exists(options.LockPath)) return false;
+        try
+        {
+            using var probe = new FileStream(options.LockPath, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 1);
+            return false;
+        }
+        catch (FileNotFoundException) { return false; }
+        catch (IOException) { return true; }
+        catch (UnauthorizedAccessException) { return false; }
+    }
+
+    /// <summary>Test seam: a host that runs and does not answer.</summary>
+    internal static Func<bool>? SilentForTests { get; set; }
 
     private static async Task<PtyHostClient?> ConnectWithRetryAsync(string pipe, TimeSpan budget, CancellationToken ct)
     {
