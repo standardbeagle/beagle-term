@@ -375,8 +375,9 @@ function handle(msg) {
       // `/edit` and `/run` are test probes: a permission request the way real agents send one — a tool call with a
       // `kind` (edit / execute) and options with ACP kinds — answered back as `PERMISSION <kind>: <outcome>:<optionId>`,
       // so a test can see which option the client chose and that the turn went on.
-      if (text.trim() === '/edit' || text.trim() === '/run') {
-        const kind = text.trim() === '/edit' ? 'edit' : 'execute';
+      if (text.trim() === '/edit' || text.startsWith('/edit ') || text.trim() === '/run') {
+        const kind = text.trim() === '/run' ? 'execute' : 'edit';
+        const editPath = text.trim().slice(5).trim() || 'notes.txt';
         request('session/request_permission', {
           sessionId,
           options: [
@@ -384,7 +385,11 @@ function handle(msg) {
             { optionId: 'allow-always', name: 'Always allow', kind: 'allow_always' },
             { optionId: 'reject-once', name: 'Reject', kind: 'reject_once' },
           ],
-          toolCall: { toolCallId: 'tc-' + kind, title: kind === 'edit' ? 'Edit notes.txt' : 'Run npm test', kind },
+          toolCall: {
+            toolCallId: 'tc-' + kind, title: kind === 'edit' ? 'Edit notes.txt' : 'Run npm test', kind,
+            // `/edit` is a file of the project; `/edit <path>` names another, as agy does when it asks to write elsewhere.
+            ...(kind === 'edit' ? { rawInput: { Path: editPath, Content: 'x' }, locations: [{ path: editPath }] } : {}),
+          },
         }).then((answer) => {
           const o = answer.outcome === 'ok' && answer.result ? answer.result.outcome : null;
           const said = o ? o.outcome + ':' + (o.optionId || '') : answer.outcome;

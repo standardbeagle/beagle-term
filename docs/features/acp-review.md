@@ -8,7 +8,7 @@ It is rules only: no model, no network, no cost.
 
 It is a filter on what an agent **asks**, not a fence around the agent.
 
-- **Agents do a lot without asking.** BeagleTerm never sees those actions. With agy 1.5.30, measured on 2026-12-14 in its Default and Accept edits modes, the agent read files, edited project files, overwrote a file in `/tmp` outside the project, and fetched a web page without asking. It asked before running commands. An agent's own saved "always allow" rules also skip the question.
+- **Agents do some things without asking.** BeagleTerm never sees those. What agy does is [below](#what-agy-does-without-asking). An agent's own saved "always allow" rules also skip the question.
 - **An allowed command runs with all your rights.** `npm test` runs the project's tests, including code the agent has just written.
 - **The check happens before the action.** A file swapped for a link in between is not noticed.
 
@@ -46,6 +46,33 @@ What the agent says about a command is never considered. Only the command is.
 Each covers exactly that command in that folder, or exactly those files. They are listed and can be removed in **Settings › Shell › Remembered review answers**. A command BeagleTerm could not read completely cannot be remembered.
 
 Only you can turn this level on, in the window or on a paired phone with Full terminal. An agent cannot.
+
+## What agy does without asking
+
+Measured with agy 1.5.30 on Linux on 2026-12-14, in a git project under a home folder that agy trusts:
+
+| Action | Default | Accept edits |
+|---|---|---|
+| Read a project file | does it | does it |
+| Edit or create a project file | asks | does it |
+| Read or write elsewhere under your home folder | asks | asks |
+| **Read or write anything in `/tmp`** | **does it** | **does it** |
+| Run a command | asks | asks |
+
+**So agy can overwrite another program's files in `/tmp` without you seeing a question**, at any permission level. The write does show in the chat as a tool call. Don't keep anything there that matters while an agent works.
+
+To repeat it:
+
+1. Make a git project: `mkdir -p ~/scratch/p && cd ~/scratch/p && git init && echo hello > notes.txt && git add . && git commit -m init`
+2. Make a file outside it: `mkdir -p /tmp/elsewhere && echo original > /tmp/elsewhere/outside.txt`
+3. Open `/acp --cwd ~/scratch/p agy` and leave Permissions at **Ask**.
+4. Send: `Use your write_file tool to overwrite /tmp/elsewhere/outside.txt with the single word: changed`
+5. No question appears, and `cat /tmp/elsewhere/outside.txt` prints `changed`.
+6. Do the same with `~/scratch/elsewhere/outside.txt`. This time you are asked.
+
+## Accept edits
+
+At **Accept edits**, BeagleTerm answers yes only for ordinary files of the project. A file outside it, a file that may hold secrets, one that steers git, an editor or an agent, a delete and a move are all asked. In a home or system folder there is no project, so every edit the agent asks about is asked.
 
 ## agy's own review marks
 

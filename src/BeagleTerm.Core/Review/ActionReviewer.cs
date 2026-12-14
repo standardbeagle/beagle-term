@@ -124,7 +124,7 @@ public sealed class ActionReviewer
         var at = paths.Locate(raw, cwd);
         if (at.Problem is { } problem) return Outside(problem);
         var rel = paths.Relative(at.Real!);
-        if (ReviewPaths.IsSecret(Last(raw)) || ReviewPaths.IsSecret(rel)) return ReviewVerdict.Risky("reads a file that may hold secrets");
+        if (ReviewPaths.IsSecret(ReviewPaths.Last(raw)) || ReviewPaths.IsSecret(rel)) return ReviewVerdict.Risky("reads a file that may hold secrets");
         if (rel == ".git" || rel.StartsWith(".git/", StringComparison.OrdinalIgnoreCase)) return ReviewVerdict.Unclear("reads git's own files, which can hold passwords");
         if (whole && Directory.Exists(at.Real))
             return _probe.HoldsSecrets(at.Real!, hidden) switch
@@ -136,21 +136,8 @@ public sealed class ActionReviewer
         return null;
     }
 
-    private static ReviewVerdict? Write(string raw, string cwd, ReviewPaths paths)
-    {
-        var at = paths.Locate(raw, cwd);
-        if (at.Problem is { } problem) return Outside(problem);
-        var rel = paths.Relative(at.Real!);
-        if (rel == ".") return ReviewVerdict.Unclear("it names a folder, not a file");
-        if (ReviewPaths.IsSecret(Last(raw)) || ReviewPaths.IsSecret(rel)) return ReviewVerdict.Risky("changes a file that may hold secrets");
-        if (ReviewPaths.IsControl(Last(raw)) || ReviewPaths.IsControl(rel)) return ReviewVerdict.Risky("changes how git, an editor or an agent behaves in this project");
-        if (ReviewPaths.IsInstalled(rel)) return ReviewVerdict.Risky("changes installed packages");
-        return null;
-    }
-
-    /// <summary>The name as the request spells it: a link called <c>.env</c> is a secret whatever it points at. Only the
-    /// last part, or a folder ABOVE the project (<c>~/.claude/worktrees/x</c>) would mark everything in it.</summary>
-    private static string Last(string raw) => raw.TrimEnd('/', '\\')[(raw.TrimEnd('/', '\\').LastIndexOfAny(['/', '\\']) + 1)..];
+    private static ReviewVerdict? Write(string raw, string cwd, ReviewPaths paths) =>
+        paths.WriteProblem(raw, cwd) is { } problem ? ReviewVerdict.Risky(problem) : null;
 
     private static bool Defines(string raw, string cwd, ReviewPaths paths) =>
         paths.Locate(raw, cwd) is { Problem: null, Real: { } real } && ReviewPaths.DefinesCommands(paths.Relative(real));

@@ -86,6 +86,25 @@ internal sealed partial class ReviewPaths
         return new(real, null);
     }
 
+    /// <summary>
+    /// Why a write to <paramref name="raw"/> is the user's to allow, or null for an ordinary file of the project: outside
+    /// it, a secret, what steers git, an editor or an agent, or an installed package.
+    /// </summary>
+    public string? WriteProblem(string raw, string cwd)
+    {
+        var at = Locate(raw, cwd);
+        if (at.Problem is { } problem) return problem;
+        var rel = Relative(at.Real!);
+        if (rel == ".") return "it names a folder, not a file";
+        if (IsSecret(Last(raw)) || IsSecret(rel)) return "changes a file that may hold secrets";
+        if (IsControl(Last(raw)) || IsControl(rel)) return "changes how git, an editor or an agent behaves in this project";
+        return IsInstalled(rel) ? "changes installed packages" : null;
+    }
+
+    /// <summary>The name as the request spells it: a link called <c>.env</c> is a secret whatever it points at. Only the
+    /// last part, or a folder ABOVE the project (<c>~/.claude/worktrees/x</c>) would mark everything in it.</summary>
+    internal static string Last(string raw) => raw.TrimEnd('/', '\\')[(raw.TrimEnd('/', '\\').LastIndexOfAny(['/', '\\']) + 1)..];
+
     /// <summary>Walks <paramref name="path"/> from <paramref name="from"/> as the file system does. Null when a link cannot be followed.</summary>
     internal static string? Physical(string from, string path)
     {
