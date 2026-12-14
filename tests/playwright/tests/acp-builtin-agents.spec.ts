@@ -27,6 +27,8 @@ import {
  * gap and skips; with it set, nothing after may skip — a chat that never answers IS the defect.
  */
 const AGENT_SHIMS = process.env.BEAGLE_E2E_AGENT_SHIMS;
+/** The stand-in by full path on Linux, where the daemon's PATH is the login shell's and a real agent may come first. */
+const shim = (name: string) => (process.platform === 'win32' ? name : `${AGENT_SHIMS}/${name}`);
 
 test.describe.configure({ mode: 'serial' });
 
@@ -50,7 +52,7 @@ test.describe('agent chat commands', () => {
     test.skip(!AGENT_SHIMS, 'agent shims not on the backend PATH (set BEAGLE_E2E_AGENT_SHIMS; see this file)');
     test.setTimeout(120_000);
 
-    await textarea(page).fill('/acp copilot');
+    await textarea(page).fill(`/acp ${shim('copilot')}`);
     await textarea(page).press('Enter');
 
     await expect(acpChat(page), 'ACP panel did not open for /acp copilot').toBeVisible({ timeout: 10_000 });
@@ -85,7 +87,7 @@ test.describe('agent chat commands', () => {
     test.skip(!AGENT_SHIMS, 'agent shims not on the backend PATH (set BEAGLE_E2E_AGENT_SHIMS; see this file)');
     test.setTimeout(120_000);
 
-    await textarea(page).fill('/acp agy --dangerously-skip-permissions');
+    await textarea(page).fill(`/acp ${shim('agy')} --dangerously-skip-permissions`);
     await textarea(page).press('Enter');
 
     await expect(acpChat(page), 'ACP panel did not open for /acp agy').toBeVisible({ timeout: 10_000 });

@@ -28,6 +28,12 @@ import {
  * Needs the agent shims on the backend's PATH (BEAGLE_E2E_AGENT_SHIMS); unset is a fixture gap and skips.
  */
 const AGENT_SHIMS = process.env.BEAGLE_E2E_AGENT_SHIMS;
+/**
+ * The stand-in by its full path, never by name: on Linux the daemon's PATH is the login shell's, where a machine's
+ * real, signed-in agy comes first — and these tests turn on Allow all. (Windows finds `agy.cmd` through the PATH the
+ * runner sets; the pool's boxes have no agent of their own.)
+ */
+const AGY = process.platform === 'win32' ? 'agy' : `${AGENT_SHIMS}/agy`;
 
 test.describe.configure({ mode: 'serial' });
 
@@ -94,7 +100,7 @@ test.describe('/acp permission level', () => {
 
   test('Ask shows the request and waits for the user', async ({ localPage: page }) => {
     test.setTimeout(120_000);
-    await openAgy(page, '/acp agy');
+    await openAgy(page, `/acp ${AGY}`);
     // A level chosen in an earlier run is remembered for agy in this project: start from Ask.
     await setLevel(page, 'ask');
     await expect(allowAllBadge(page)).toHaveCount(0);
@@ -109,7 +115,7 @@ test.describe('/acp permission level', () => {
 
   test('Accept edits selects the agent’s mode, approves edits, and still asks for commands', async ({ localPage: page }) => {
     test.setTimeout(150_000);
-    await openAgy(page, '/acp agy');
+    await openAgy(page, `/acp ${AGY}`);
     await setLevel(page, 'accept-edits');
 
     await say(page, '/mode');
@@ -131,7 +137,7 @@ test.describe('/acp permission level', () => {
 
   test('a typed --dangerously-skip-permissions is Allow all: approved, recorded, badged', async ({ localPage: page }) => {
     test.setTimeout(150_000);
-    await openAgy(page, '/acp agy --dangerously-skip-permissions');
+    await openAgy(page, `/acp ${AGY} --dangerously-skip-permissions`);
     await expect(levelSelect(page)).toHaveValue('allow-all');
     await expect(allowAllBadge(page), 'Allow all is not badged in the header').toBeVisible();
 
@@ -152,7 +158,7 @@ test.describe('/acp permission level', () => {
 
   test('the phone shows a chat’s level and changes it, and the window follows', async ({ localPage: page, browser, baseURL }, testInfo) => {
     test.setTimeout(180_000);
-    await openAgy(page, '/acp agy --dangerously-skip-permissions');
+    await openAgy(page, `/acp ${AGY} --dangerously-skip-permissions`);
     await expect(allowAllBadge(page)).toBeVisible();
     await say(page, '/run');
     await expect(acpChatMessages(page)).toContainText('Approved automatically (Allow all): Run npm test', { timeout: 15_000 });
