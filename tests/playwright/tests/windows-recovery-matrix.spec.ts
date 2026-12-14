@@ -201,9 +201,14 @@ async function walk(page: Page, w: Work) {
   return out;
 }
 
+/**
+ * THIS checkout's backend process(es), by command line. Never by the port's owner: the listener is http.sys, so that
+ * answers pid 4, the System process.
+ */
 function backendPids(): number[] {
   const port = process.env.BACKEND_PORT || '5280';
-  return pwsh(`(Get-NetTCPConnection -LocalPort ${port} -State Listen -ErrorAction SilentlyContinue).OwningProcess | Sort-Object -Unique`).split(/\s+/).map(Number).filter((n) => n > 0);
+  return procs().filter((p) => /^BeagleTerm(\.exe)?$/i.test(p.name) && p.cmd.includes('--dev-server') && p.cmd.includes(`--port ${port}`)
+    && p.cmd.toLowerCase().includes(repo.toLowerCase())).map((p) => p.pid);
 }
 async function startBackend(extra: Record<string, string> = {}): Promise<number> {
   const t = Date.now();
@@ -214,7 +219,7 @@ async function startBackend(extra: Record<string, string> = {}): Promise<number>
   while (Date.now() - t < 90_000 && !(await backendHealthy())) await sleep(300);
   return Date.now() - t;
 }
-const kill = (pids: number[]) => { for (const p of pids) { try { process.kill(p, 'SIGKILL'); } catch { /* gone */ } } };
+const kill = (pids: number[]) => { for (const p of pids.filter((x) => x > 100)) { try { process.kill(p, 'SIGKILL'); } catch { /* gone */ } } };
 async function untilNewDaemon(old: number, ms = 60_000): Promise<number | null> {
   const t = Date.now();
   while (Date.now() - t < ms) { const d = daemonPid(); if (d && d !== old && alive(d)) return Date.now() - t; await sleep(100); }
@@ -244,7 +249,7 @@ const EVENT: Record<string, (c: Ctx) => Promise<Page | void>> = {
   },
   // Sign-out / reboot as a process sees it: everything of the user's ends with no notice. SIMULATED.
   'sign-out': async ({ w, r, reopen }) => {
-    const all = procs(); const b = backendPids(); const d = daemonPid();
+    const all = procs(); const b = backendPids(); r.backend = b; const d = daemonPid();
     kill([...b, ...hosts(all).map((p) => p.pid), ...psHosts(all).map((p) => p.pid), d, ...Object.values(w.pids)]);
     await sleep(3_000); r.backendUpMs = await startBackend(); return reopen();
   },
@@ -264,7 +269,7 @@ const EVENT: Record<string, (c: Ctx) => Promise<Page | void>> = {
   },
   'db-corrupt': async ({ r, reopen }) => {
     const d = daemonPid(); const b = backendPids(); kill([...b, d]); await sleep(1_500);
-    const f = join(dataDir(), 'desktops.db'); r.file = existsSync(f) ? statSync(f).size : 'missing';
+    const f = join(dataDir(), 'desktops.db'); r.backend = b; r.file = existsSync(f) ? statSync(f).size : 'missing';
     const fd = openSync(f, 'r+'); writeSync(fd, Buffer.alloc(8192, 0x5a), 0, 8192, 0); closeSync(fd);
     r.backendUpMs = await startBackend(); return reopen();
   },
