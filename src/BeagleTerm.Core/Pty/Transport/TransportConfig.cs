@@ -500,6 +500,24 @@ public sealed record WorkspaceTransportConfig : TransportConfig
     public bool AskBeforeTrustingNewHostKey { get; init; }
 
     public override string Kind => "workspace";
+
+    /// <summary>
+    /// What a list names this destination by (Recent): the <c>~/.ssh/config</c> alias it was named
+    /// through, else <c>user@host</c> (or the host alone when no user was given), with the port only
+    /// when one was spelled out and is not 22. Never the URI.
+    /// </summary>
+    public string ShortLabel
+    {
+        get
+        {
+            if (HostAlias is { Length: > 0 } alias) return alias;
+            var host = Hostname.Contains(':') ? $"[{Hostname}]" : Hostname;
+            var user = Username is { Length: > 0 } u ? u + "@" : "";
+            var port = !PortIsDefaulted && Port != 22 ? $":{Port}" : "";
+            return user + host + port;
+        }
+    }
+
     /// <summary>
     /// Always carries the port and a user: two configs for one host that differ only in whether
     /// the user was spelled out must share a connection, not open two.

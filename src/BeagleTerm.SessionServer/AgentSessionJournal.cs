@@ -545,9 +545,18 @@ internal sealed class AgentSessionJournal
     /// live, or null when it must only be buffered (nobody attached, or a replay in flight).
     /// </summary>
     public string? RecordAndResolveOwner(string sessionId, string notification)
+        => RecordAndResolveOwner(sessionId, notification, out _);
+
+    /// <summary>
+    /// <see cref="RecordAndResolveOwner(string,string)"/>, reporting the sequence number the notification was recorded
+    /// under (-1 when the session is unknown), which is how a chat's watchers tell a live notification from one their
+    /// snapshot already held (<see cref="AgentSessionEntry.SnapshotAndObserve"/>).
+    /// </summary>
+    public string? RecordAndResolveOwner(string sessionId, string notification, out long seq)
     {
+        seq = -1;
         if (!_entries.TryGetValue(sessionId, out var entry)) return null;
-        return entry.Record(notification);
+        return entry.Record(notification, out seq);
     }
 
     /// <summary>
@@ -885,13 +894,17 @@ internal sealed class AgentSessionEntry
     /// Buffers <paramref name="notification"/> and returns the client to send it to live, or null
     /// when it must stay buffered.
     /// </summary>
-    public string? Record(string notification)
+    public string? Record(string notification) => Record(notification, out _);
+
+    /// <summary><see cref="Record(string)"/>, reporting the sequence number the notification took.</summary>
+    public string? Record(string notification, out long seq)
     {
         string? owner;
         Action<string>? persist;
         lock (_lock)
         {
             LastActivity = DateTime.UtcNow;
+            seq = _seqCounter;
             Append(notification);
             owner = _replayingFor is null ? OwnerClientId : null;
             persist = Persist;
@@ -940,6 +953,20 @@ internal sealed class AgentSessionEntry
             DetachedAt = null;
             _replayingFor = clientId;
             return ++_replayWindow;
+        }
+    }
+
+    /// <summary>
+    /// The transcript as it stands, and the sequence number the next notification will take, read together with
+    /// <paramref name="observe"/> run under the same lock: a watcher registered there hears every notification from
+    /// that number on, and its snapshot holds every one before it — none missed, none twice.
+    /// </summary>
+    public IReadOnlyList<string> SnapshotAndObserve(Action<long> observe)
+    {
+        lock (_lock)
+        {
+            observe(_seqCounter);
+            return _transcript.Select(item => item.Json).ToList();
         }
     }
 

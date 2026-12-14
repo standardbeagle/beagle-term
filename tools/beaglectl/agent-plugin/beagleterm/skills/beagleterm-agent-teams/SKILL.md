@@ -87,6 +87,9 @@ The same holds for `kill-pane` and `respawn-pane`: `tmux split-window \; kill-pa
 pane, not yours. Reading commands (`display-message`, `list-panes`, `send-keys`, `capture-pane`)
 with no `-t` still mean your own pane.
 
+Unlike tmux, `kill-pane`, `respawn-pane` and `send-keys` refuse a blank `-t ""` (`can't find pane: `): it is
+an unset variable, not your own pane. Leave `-t` out to mean the current pane.
+
 ## Scope: what kill-pane may end
 
 Every BeagleTerm terminal is a pane, so `%N` and `@N` can name a terminal on any desktop, and

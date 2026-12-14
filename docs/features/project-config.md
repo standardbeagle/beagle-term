@@ -160,8 +160,12 @@ apply. Errors are shown by `beaglectl project config` and in the trust notice.
 
 A config is applied only when the user trusted **its exact bytes**. The trust key is the repository
 root plus a SHA-256 over every file's name, length and bytes, in name order, together with any
-unreadable file's error. Any byte changed, or any file added, removed or renamed, gives a new hash.
+refused file's error. Any byte changed, or any file added, removed or renamed, gives a new hash.
 The new hash is untrusted and is asked about again.
+
+A file that is locked, or takes more than two seconds to read, leaves the bytes unknown. There is then no
+hash: the config is `untrusted`, its error is listed, nothing is asked, and the daemon reads it again at the
+next look (at most every two seconds). An earlier answer stands once the same bytes are read.
 
 | State | Meaning | Applied |
 | --- | --- | --- |
@@ -187,7 +191,7 @@ still unanswered after a daemon restart, whose notice is still in the queue, is 
 
 **The answer** is `notice.action`, which only a window can send, so no agent or CLI can trust a config
 for the user. The daemon records the answer only if the files still hash to what the question named. A
-press for bytes that changed in the meantime trusts nothing, and the new bytes are asked about.
+press for bytes that changed, or could not be read just then, trusts nothing, and is asked again.
 
 - No agent can post or replace the question. `notice.post` refuses a key or category that starts with
   `beagleterm.` (`reason: "reserved"`).

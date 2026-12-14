@@ -802,6 +802,34 @@
       });
     });
 
+    /*
+     * The same chat on the user's phone (acp.watch): its prompt shows here as the user's message, and a question it
+     * answered is put away here. Only a prompt with a promptId came from another window's composer: this chat's own
+     * prompts carry none, and it has already shown them.
+     */
+    const unsubPrompted = lifecycle.on<{ sessionId: string; content?: string; promptId?: string | null }>('acp:prompted', (payload) => {
+      if (payload.sessionId !== sess.sessionId || !payload.promptId || typeof payload.content !== 'string') return;
+      if (sess.messages.some((m) => m.id === payload.promptId)) return;
+      flushSync(() => {
+        sess.isProcessing = true;
+        sess.updateStatus('Thinking...', sess.lastResponse);
+        sess.messages = [...sess.messages, {
+          id: payload.promptId!, role: 'user' as const, content: payload.content!, timestamp: new Date()
+        }];
+      });
+    });
+    const unsubResolved = lifecycle.on<{ sessionId: string; requestId?: string }>('acp:permissionResolved', (payload) => {
+      if (payload.sessionId !== sess.sessionId || !payload.requestId) return;
+      if (kept.pendingPermission?.requestId !== payload.requestId) return;
+      flushSync(() => {
+        kept.pendingPermission = null;
+        kept.answeredPermission = null;
+        activity.noteUserResponded();
+        sess.isProcessing = true;
+        sess.updateStatus('Responding...', sess.lastResponse);
+      });
+    });
+
     const unsubError = lifecycle.on<{ sessionId?: string | null; error: string; correlationId?: string; requestId?: string }>('acp:error', (payload) => {
       if (!sess.isOurReply(payload, attachSessionId)) return;
       const unbound = !sess.sessionId;
@@ -993,6 +1021,8 @@
       unsubExited();
       unsubError();
       unsubDisplaced();
+      unsubPrompted();
+      unsubResolved();
       unsubUpdate();
       unsubToolStart();
       unsubToolComplete();
