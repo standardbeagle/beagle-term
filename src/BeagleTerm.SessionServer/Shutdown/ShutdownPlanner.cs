@@ -538,6 +538,12 @@ internal sealed class ShutdownPlanner : IDisposable
         return cuts;
     }
 
+    /// <summary>A plan is in force (pending or proceeding). Cheap: what the prompt queue asks at every turn end.</summary>
+    public bool HasPlan
+    {
+        get { lock (_gate) return _plan is not null; }
+    }
+
     /// <summary>The plan in force, or null. For the health reply, which lists no terminals.</summary>
     public ShutdownPlanView? Current()
     {

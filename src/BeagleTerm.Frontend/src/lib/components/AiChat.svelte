@@ -22,6 +22,7 @@
   import { startPendingAttempt } from '$lib/stores/agent-attempt';
   import type { Snippet } from 'svelte';
   import AgentCarousel from './surfaces/AgentCarousel.svelte';
+  import { composerSendAction } from '$lib/stores/chat-queue';
   import ChatPlaceChip from './ChatPlaceChip.svelte';
   import { chatPlaces } from '$lib/stores/chat-places.svelte';
 
@@ -63,6 +64,14 @@
     onStopSettled?: () => void;
     /** Whether the input should be enabled during processing (an agent asking a question mid-turn). */
     inputEnabledDuringProcessing?: boolean;
+    /**
+     * Opts the provider into the daemon's prompt queue (design §6.1): the composer stays open while a turn
+     * runs, Enter then QUEUES the prompt and Ctrl+Enter is Interrupt & send. The shell only says which; the
+     * provider passes it to the daemon, which decides when it is sent and shows it as the user's message then.
+     * The composer has been cleared; a provider whose request is refused puts the text back. Providers that
+     * omit it keep the old behaviour (the composer is closed while a turn runs).
+     */
+    onQueueMessage?: (session: AiChatSession, content: string, interrupt: boolean) => void;
     /** Placeholder override when processing. */
     processingPlaceholder?: string;
     onClose?: () => void;
@@ -132,7 +141,7 @@
 
   let {
     session, surfaceOwner = null, provider, onSetup, onSendMessage, onAbortRequest, onStopSettled,
-    inputEnabledDuringProcessing = false, processingPlaceholder,
+    inputEnabledDuringProcessing = false, onQueueMessage, processingPlaceholder,
     desktopId,
     onClose, onBackground, onInsertCommand,
     headerExtra, headerRightExtra, messagesExtra, belowMessages, overlays, toolBatch,
@@ -403,10 +412,19 @@
     void sendMessage();
   }
 
-  async function sendMessage() {
+  /** @param modifier Ctrl/Cmd held: Interrupt & send, for a provider with a queue. */
+  async function sendMessage(modifier = false) {
     const content = session.inputValue.trim();
     if (content && runLocalCommand(content)) return;
     if (!content || !session.sessionId) return;
+    if (onQueueMessage) {
+      const action = composerSendAction(session.isProcessing, modifier);
+      if (action !== 'send') {
+        session.inputValue = '';
+        onQueueMessage(session, content, action === 'interrupt');
+        return;
+      }
+    }
     if (session.isProcessing && !inputEnabledDuringProcessing) return;
     const oneShot = expandOneShot(content, slashCommands);
     if (oneShot?.kind === 'empty') {
@@ -435,7 +453,7 @@
   function handleKeyDownInner(event: KeyboardEvent) {
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
-      sendMessage();
+      sendMessage(event.ctrlKey || event.metaKey);
     }
     if (event.key === 'Escape') {
       // resolveChatEscapeAction: abort > background > close. A processing turn with no
@@ -602,14 +620,19 @@
     };
   });
 
+  /** The composer stays open during a turn: the provider takes input then (Copilot's requests, a queue). */
+  const openDuringTurn = $derived(inputEnabledDuringProcessing || onQueueMessage != null);
+
   const inputDisabled = $derived(
-    !session.isConnected || (session.isProcessing && !inputEnabledDuringProcessing)
+    !session.isConnected || (session.isProcessing && !openDuringTurn)
   );
 
   const placeholder = $derived(
-    session.isProcessing && !inputEnabledDuringProcessing
+    session.isProcessing && !openDuringTurn
       ? (processingPlaceholder ?? 'Waiting for response...')
-      : `Type a message...`
+      : session.isProcessing && onQueueMessage
+        ? 'Enter queues · Ctrl+Enter interrupts and sends'
+        : `Type a message...`
   );
 
   const sendDisabled = $derived(
@@ -918,11 +941,11 @@
     <button
       type="button"
       class="send-btn"
-      onclick={sendMessage}
+      onclick={() => sendMessage()}
       disabled={sendDisabled}
-      title="Send (Enter)"
+      title={session.isProcessing && onQueueMessage ? 'Queue (Enter) · Interrupt and send (Ctrl+Enter)' : 'Send (Enter)'}
     >
-      {#if session.isProcessing && !inputEnabledDuringProcessing}
+      {#if session.isProcessing && !openDuringTurn}
         <span class="spinner"></span>
       {:else}
         &#10148;

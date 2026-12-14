@@ -12,6 +12,7 @@
  * (`.claude/rules/no-dom-state`: what must survive a desktop switch belongs in a store.)
  */
 import { createAcpActivity } from './acp-activity.svelte';
+import { EMPTY_QUEUE, type ChatQueueState } from './chat-queue';
 import { createAcpTerminals } from './acp-terminals.svelte';
 import type { AiChatSession } from './ai-chat.svelte';
 import type { AcpSignIn } from '$lib/utils/acp-sign-in';
@@ -93,6 +94,9 @@ export function createAcpChatState() {
   let pendingPermission = $state<AcpPermissionPrompt | null>(null);
   let configOptions = $state<AcpConfigOption[]>([]);
   let reasoningContent = $state('');
+  let queue = $state<ChatQueueState>(EMPTY_QUEUE);
+  let queueError = $state<string | null>(null);
+  let queueSupported = $state(false);
   let signedOut = $state<AcpSignIn | null>(null);
 
   return {
@@ -110,6 +114,15 @@ export function createAcpChatState() {
     set configOptions(v) { configOptions = v; },
     get reasoningContent() { return reasoningContent; },
     set reasoningContent(v) { reasoningContent = v; },
+    /** The daemon's prompt queue for this chat, as last sent (design §6.1). */
+    get queue() { return queue; },
+    set queue(v) { queue = v; },
+    /** The last queue op the daemon refused, until the next op. */
+    get queueError() { return queueError; },
+    set queueError(v) { queueError = v; },
+    /** The host keeps a prompt queue for this chat (`queues` on acp:created, `queue` on acp:attached). */
+    get queueSupported() { return queueSupported; },
+    set queueSupported(v) { queueSupported = v; },
     /** The daemon said the agent is signed out (D9, `acp:signedOut`): the card on screen, or null. */
     get signedOut() { return signedOut; },
     set signedOut(v) { signedOut = v; },

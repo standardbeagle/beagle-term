@@ -924,6 +924,9 @@ public sealed partial class SessionServer : IAsyncDisposable
         // A plan lives only in its daemon's memory: a shutdown notice an earlier daemon left behind is about one that is over.
         _hostNotices.ClearStale();
         _shutdownHandler = new Shutdown.ShutdownRpcHandler(_shutdown);
+        // A pending upgrade (or any shutdown plan) holds every chat's prompt queue at turn end, so a busy queue
+        // never starves it; the queue drains when the plan is cancelled. Read through the field: tests swap it.
+        _acpHandler.UpgradeHolds = () => _shutdown?.HasPlan == true;
         _processHandler.Bus = _events;
         _operationHandler.Bus = _events;
         _messageHandler.Bus = _events;

@@ -50,6 +50,8 @@ internal sealed class RemoteAcpChannel : IAcpChannel, IDisposable
             ["acp.signedOut"] = "acp:signedOut",
             ["acp.update"] = "acp:update",
             ["acp.attached"] = "acp:attached",
+            // The prompt queue changed (design §6.1): the whole queue, and the item just sent, if one was.
+            ["acp.queue"] = "acp:queue",
             // Where the agent works changed (a turn's end, a git state that moved): §6.3.
             ["acp.placeChanged"] = "acp:placeChanged",
             // Another client named this bridge in a takeover and the host handed it the chat.
@@ -119,7 +121,7 @@ internal sealed class RemoteAcpChannel : IAcpChannel, IDisposable
 
         await _context.Agents.CreateAcpSessionAsync(
             request.SessionId, request.CorrelationId, request.Command, cwd, request.InitialPrompt, ct,
-            request.ResumeAgentSessionId, request.AutoContinue, request.Mcp)
+            request.ResumeAgentSessionId, request.AdoptQueueOf, request.AutoContinue, request.Mcp)
             .ConfigureAwait(false);
     }
 
@@ -193,6 +195,10 @@ internal sealed class RemoteAcpChannel : IAcpChannel, IDisposable
     public Task SetConfigOptionAsync(
         string sessionId, string optionId, string value, CancellationToken ct = default)
         => _context.Agents.SetAcpConfigOptionAsync(sessionId, optionId, value, ct);
+
+    public Task<JsonElement?> QueueAsync(
+        string sessionId, string op, string? text, string? itemId, CancellationToken ct = default)
+        => _context.Agents.AcpQueueAsync(sessionId, op, text, itemId, ct);
 
     /// <summary>The place the host reads now; the <c>place</c> field of its <c>acp.place</c> answer.</summary>
     public async Task<JsonElement?> PlaceAsync(string sessionId, CancellationToken ct = default)
