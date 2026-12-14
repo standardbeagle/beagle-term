@@ -477,7 +477,7 @@ public sealed class DeviceGateTests
         var union = DeviceGate.Scopes.Values.SelectMany(s => s).ToHashSet();
         Assert.Equal(union.OrderBy(t => t), WebHost.Gate.AllowedTypes!.OrderBy(t => t));
         Assert.Empty(DeviceGate.Scopes[DeviceGate.Approve]);
-        Assert.Equal(["process:spawnInProject", "prompt:answer", "screen:inputAny"], DeviceGate.Scopes[DeviceGate.Terminal].Order(StringComparer.Ordinal));
+        Assert.Equal(["process:spawnInProject", "prompt:answer", "screen:inputAny", "shell:list"], DeviceGate.Scopes[DeviceGate.Terminal].Order(StringComparer.Ordinal));
     }
 
     [Theory]
