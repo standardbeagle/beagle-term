@@ -77,6 +77,12 @@ export interface AiChatSession {
   isConnected: boolean;
   /** Whether a response is being processed. */
   isProcessing: boolean;
+  /**
+   * Work the agent started that runs outside a turn — an ACP agent's terminals still running
+   * (ACP client terminals). Nonzero is the chat working even between turns; it never reads as
+   * stalled, because that output is the terminal's, shown in its own block, not the agent's.
+   */
+  backgroundWork: number;
   /** Whether the initial prompt has been sent. */
   initialPromptSent: boolean;
   /**
@@ -310,14 +316,17 @@ export function noteHeldDropped(session: Pick<AiChatSession, 'messages'>, count:
  * `now` comes from the caller's clock (the shared `activityClock`, or a test's fixed time).
  */
 export function chatActivityState(
-  session: Pick<AiChatSession, 'isConnected' | 'isProcessing' | 'blockedOnUser' | 'lastActivityAt'>,
+  session: Pick<AiChatSession, 'isConnected' | 'isProcessing' | 'blockedOnUser' | 'lastActivityAt'>
+    & Partial<Pick<AiChatSession, 'backgroundWork'>>,
   now: number
 ): ActivityState {
+  const background = (session.backgroundWork ?? 0) > 0;
   return resolveActivityState({
     connected: session.isConnected,
-    busy: session.isProcessing,
+    busy: session.isProcessing || background,
     blockedOnUser: session.blockedOnUser,
-    lastActivityAt: session.lastActivityAt,
+    // A running terminal's silence is not the agent's: with no turn in flight it is working, never stalled.
+    lastActivityAt: !session.isProcessing && background ? now : session.lastActivityAt,
     now
   });
 }
@@ -369,6 +378,7 @@ export function createAiChatSession(
   let _inputValue = $state('');
   let _isConnected = $state(false);
   let _isProcessing = $state(false);
+  let _backgroundWork = $state(0);
   let _initialPromptSent = $state(false);
   let _scrollTop = $state(0);
   let _agentCwd: string | null = $state(null);
@@ -407,6 +417,7 @@ export function createAiChatSession(
     _inputValue = '';
     _isConnected = false;
     _isProcessing = false;
+    _backgroundWork = 0;
     _initialPromptSent = false;
     _scrollTop = 0;
     _agentCwd = null;
@@ -443,6 +454,8 @@ export function createAiChatSession(
     set isConnected(v) { _isConnected = v; },
     get isProcessing() { return _isProcessing; },
     set isProcessing(v) { _isProcessing = v; syncStats(); },
+    get backgroundWork() { return _backgroundWork; },
+    set backgroundWork(v) { _backgroundWork = Math.max(0, v); },
     get initialPromptSent() { return _initialPromptSent; },
     set initialPromptSent(v) { _initialPromptSent = v; },
     get pendingStart() { return _pendingStart; },

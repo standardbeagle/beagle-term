@@ -13,10 +13,16 @@ namespace BeagleTerm.PowerShell;
 internal sealed class BridgeAiContext : ISessionAgents
 {
     private readonly Func<CancellationToken, Task<ISessionBridge>> _getBridge;
+    private readonly Func<string?> _sessionManagerId;
 
-    public BridgeAiContext(Func<CancellationToken, Task<ISessionBridge>> getBridge)
+    /// <param name="sessionManagerId">
+    /// The session's manager id on its host, named in <c>acp.create</c> so the agent's terminals (ACP
+    /// client terminals) run under it — and so the chat's terminal blocks can attach through it.
+    /// </param>
+    public BridgeAiContext(Func<CancellationToken, Task<ISessionBridge>> getBridge, Func<string?>? sessionManagerId = null)
     {
         _getBridge = getBridge;
+        _sessionManagerId = sessionManagerId ?? (() => null);
     }
 
     public async Task CreateAcpSessionAsync(
@@ -32,7 +38,8 @@ internal sealed class BridgeAiContext : ISessionAgents
             cwd,
             initialPrompt,
             resumeAgentSessionId,
-            autoContinue
+            autoContinue,
+            sessionManagerId = _sessionManagerId()
         }, ct);
 
         // The daemon's error text is already allowlisted (RpcErrorScrub, or an
@@ -92,6 +99,14 @@ internal sealed class BridgeAiContext : ISessionAgents
     {
         var bridge = await _getBridge(ct);
         var response = await bridge.SendRequestAsync("acp.close", new { sessionId }, ct);
+        if (response.IsError)
+            throw new BeagleTerm.Acp.AcpUserFacingException(response.Error!.Message);
+    }
+
+    public async Task KillAcpTerminalAsync(string sessionId, string terminalId, CancellationToken ct = default)
+    {
+        var bridge = await _getBridge(ct);
+        var response = await bridge.SendRequestAsync("acp.terminalKill", new { sessionId, terminalId }, ct);
         if (response.IsError)
             throw new BeagleTerm.Acp.AcpUserFacingException(response.Error!.Message);
     }
