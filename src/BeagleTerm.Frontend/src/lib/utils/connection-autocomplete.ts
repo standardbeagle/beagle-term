@@ -1,7 +1,15 @@
+import type { ShellChoice } from './windows-shells';
+
 export interface ConnectionEntry {
   kind: string;
   name: string;
   uri?: string;
+  /** A Windows shell on a connected WSL host (windows-shells.ts): opened as a terminal there, not connected to. */
+  shell?: ShellChoice;
+  /** Shown beside the name in place of the URI. */
+  detail?: string;
+  /** Cannot be chosen; `detail` says why. */
+  disabled?: boolean;
 }
 
 /** Maps a connection kind to its short display label. */
@@ -12,6 +20,7 @@ export function kindIcon(kind: string): string {
     case 'ssh': return 'SSH';
     case 'workspace': return 'WS';
     case 'docker': return 'DKR';
+    case 'windows': return 'WIN';
     default: return kind;
   }
 }

@@ -103,7 +103,7 @@ internal sealed partial class ProcessRpcHandler
             remembered = NameMemory.TitleFor(key);
         }
         var (_, project, folder) = place is { } known ? Remember(managed, known) : PlaceOf(managed);
-        var result = TerminalNaming.Resolve(new TerminalNaming.Facts(given, title, remembered, agent, project, folder, m.Command, m.Args));
+        var result = TerminalNaming.Resolve(new TerminalNaming.Facts(given, title, remembered, agent, project, folder, m.Command, m.Args, managed.ShellTitle));
         // Only the live title is remembered: a remembered one is already there, and a given name is not the agent's.
         if (key is not null && result.Source == TerminalNaming.SourceTitle && TerminalNaming.CleanTitle(title, TerminalNaming.ProgramOf(m.Command), agent) is { } live)
             NameMemory.Remember(key, live);

@@ -61,6 +61,17 @@ the list command to run; a bad file is listed by `beaglectl templates` with the 
 MCP: `templates_list`, then `run_command` or `terminal_split` with `template` and `task` (and
 optionally `name`). Writing a template: docs/guides/agent-templates.md.
 
+## Run something in Windows from a WSL host
+
+A WSL host can open a Windows shell on its own computer: `windows:pwsh`, `windows:powershell`,
+`windows:cmd`. The name is the command, anywhere a command goes; arguments follow it.
+
+    beaglectl shells                                           # which it has, and why one is unavailable
+    beaglectl op start --wait -- windows:pwsh -NoProfile -Command "Get-Service"
+
+A Windows exit code comes back as its low 8 bits. A shell that would have administrator rights is
+refused (`windows-elevated`): tell the user, never work around it. MCP: `shells_list`, then `run_command`.
+
 `op cancel` refuses an operation whose terminal another client holds. When that is the user's
 window, only the user can allow it: ask them, and if they agree repeat it with `--force user`, which
 shows them an Allow / Deny question in the window (MCP: `force: "user"`). When it is another agent's
