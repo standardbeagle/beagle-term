@@ -122,6 +122,18 @@ internal static partial class DeviceGate
     /// <summary>Pushed: a host's backlog changed (to every socket, like the other host-wide pushes).</summary>
     private static readonly string[] BacklogPushes = ["backlog:changed", "backlog:removed", "backlog:state"];
 
+    // --- Agent chats' permission levels (the /acp permission control) ----------------------------------------------
+
+    /// <summary>Observe: every running /acp chat on a host and its permission level (display fields only).</summary>
+    private static readonly string[] AcpPermissionReads = ["acp:permissions"];
+
+    /// <summary>
+    /// Respond: change a chat's permission level. Lowering it, or Accept edits, is an answer to the agent like any other.
+    /// <b>Allow all</b> lets the agent run any command without asking, which is what Full terminal already grants a
+    /// device — so it needs the <see cref="Terminal"/> scope as well (<see cref="Refuse"/>), never respond alone.
+    /// </summary>
+    private static readonly string[] AcpPermissionSet = ["acp:setPermission"];
+
     /// <summary>What a device's <c>backlog:add</c> may not carry: it names a project key, never a place or a desktop.</summary>
     private static readonly string[] AgentStartRefused = ["cwd", "desktop", "estimate", "source"];
 
@@ -159,7 +171,8 @@ internal static partial class DeviceGate
             "notice:list", "notice:get", "post:list", "post:get", "project:list",
             // The project view's data (each host's project.summary), for the mobile project screen.
             "project:summary",
-        }.Concat(RemoteHostReads).Concat(TerminalViewReads).Concat(BacklogReads).Concat(PromptReads).ToFrozenSet(StringComparer.Ordinal),
+        }.Concat(RemoteHostReads).Concat(TerminalViewReads).Concat(BacklogReads).Concat(PromptReads).Concat(AcpPermissionReads)
+            .ToFrozenSet(StringComparer.Ordinal),
         [Respond] = new[]
         {
             "surface:action", "surface:dismiss",
@@ -168,7 +181,7 @@ internal static partial class DeviceGate
             // Reading an agent's ended turn (the inbox's "Finished its turn" row): the same clear the desktop window
             // makes, so a row cleared on the phone is gone there too and after a reload. It changes no terminal.
             "process:settle-outcome",
-        }.Concat(AgentInput).ToFrozenSet(StringComparer.Ordinal),
+        }.Concat(AgentInput).Concat(AcpPermissionSet).ToFrozenSet(StringComparer.Ordinal),
         [Approve] = FrozenSet<string>.Empty,
         [Terminal] = AnyTerminalInput.Concat(NewTerminal).ToFrozenSet(StringComparer.Ordinal),
         [Agents] = AgentStart.ToFrozenSet(StringComparer.Ordinal),
@@ -192,6 +205,7 @@ internal static partial class DeviceGate
             if (id is null || id.StartsWith(DaemonQuestionNamespace, StringComparison.Ordinal)) return "approve";
         }
         if (type == "backlog:add") return RefuseAgentStart(payload);
+        if (type == "acp:setPermission" && IsAllowAll(payload) && !scopes.Contains(Terminal)) return "scope";
         return null;
     }
 
@@ -200,6 +214,12 @@ internal static partial class DeviceGate
     /// <c>repo:…</c>, <c>folder:…</c>) — never a path, which the session server would record as a new project, nor a
     /// name another project could share — and carries no folder, desktop, estimate or source of its own.
     /// </summary>
+    /// <summary>Whether an <c>acp:setPermission</c> asks for Allow all (the spelling the host reads, case aside).</summary>
+    private static bool IsAllowAll(JsonElement payload) =>
+        payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("level", out var l)
+        && l.ValueKind == JsonValueKind.String
+        && BeagleTerm.Acp.AcpPermissionPolicy.Parse(l.GetString()) == BeagleTerm.Acp.AcpPermissionLevel.AllowAll;
+
     private static string? RefuseAgentStart(JsonElement payload)
     {
         if (payload.ValueKind != JsonValueKind.Object) return "agents";

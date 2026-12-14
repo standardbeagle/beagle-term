@@ -74,6 +74,8 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
                        () => _service.ToolExecutionCompleted -= OnToolComplete);
         _tracker.Track(() => _service.PermissionRequested += OnPermission,
                        () => _service.PermissionRequested -= OnPermission);
+        _tracker.Track(() => _service.PermissionAutoAnswered += OnAutoApproved,
+                       () => _service.PermissionAutoAnswered -= OnAutoApproved);
         _tracker.Track(() => _service.SessionExited += OnExited,
                        () => _service.SessionExited -= OnExited);
         _tracker.Track(() => _service.ConfigOptionsReceived += OnConfigOptions,
@@ -130,9 +132,14 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
                 ?? throw new InvalidOperationException(
                     $"Cannot start an ACP agent: session '{request.Scope.SessionId}' has no resolvable working directory.");
 
+            // No daemon here to decide or remember a level: this channel serves the window itself, so it takes what
+            // the window asked for — a typed allow-all flag first, then the request, then the user's default.
+            var permission = AcpService.ResolveAgent(request.Command).AllowAll ? AcpPermissionLevel.AllowAll
+                : AcpPermissionPolicy.Parse(request.Permission) ?? AcpPermissionPolicy.Parse(request.DefaultPermission)
+                  ?? AcpPermissionLevel.Ask;
             await _service.CreateSessionAsync(
                 request.InitialPrompt, cwd, request.Command, request.SessionId, ct: ct,
-                resumeAgentSessionId: request.ResumeAgentSessionId)
+                resumeAgentSessionId: request.ResumeAgentSessionId, permission: permission)
                 .ConfigureAwait(false);
         }
         catch
@@ -310,7 +317,11 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
     {
         // Consume the correlation id: it binds exactly one acp:created to one open chat.
         _correlationIds.TryRemove(sessionId, out var correlationId);
-        var created = new AcpChannelEvent("acp:created", new { sessionId, correlationId }, sessionId);
+        var created = new AcpChannelEvent("acp:created", new
+        {
+            sessionId, correlationId,
+            permission = _service.PermissionOf(sessionId) is { } level ? AcpPermissionPolicy.Wire(level) : null,
+        }, sessionId);
 
         // Created, then what the handshake said, in order — under the gate, so nothing raised
         // meanwhile on another thread can slip between them (see _held).
@@ -349,6 +360,9 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
 
     private void OnPermission(string sessionId, string requestJson)
         => Emit("acp:permissionRequest", new { sessionId, request = requestJson }, sessionId);
+
+    private void OnAutoApproved(string sessionId, AcpAutoApproval approval)
+        => Emit("acp:permissionAutoApproved", approval.Wire(sessionId), sessionId);
 
     // Carries the correlation id when the agent dies BEFORE created: the chat has no session id
     // yet and would otherwise drop the one event telling it the agent is gone.

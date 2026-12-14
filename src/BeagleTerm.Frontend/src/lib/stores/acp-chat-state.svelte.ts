@@ -11,6 +11,7 @@
  * already lived on the session; this is the rest of what a remount must find where it left it.
  * (`.claude/rules/no-dom-state`: what must survive a desktop switch belongs in a store.)
  */
+import type { AcpPermissionLevel } from '$lib/stores/acp-permission.svelte';
 import { createAcpActivity } from './acp-activity.svelte';
 import type { AiChatSession } from './ai-chat.svelte';
 import type { AcpElicitation } from '$lib/utils/acp-elicitation';
@@ -89,6 +90,7 @@ export class RecentSet<T> extends Set<T> {
 
 export function createAcpChatState() {
   let pendingPermission = $state<AcpPermissionPrompt | null>(null);
+  let permission = $state<AcpPermissionLevel | null>(null);
   let configOptions = $state<AcpConfigOption[]>([]);
   let reasoningContent = $state('');
 
@@ -100,6 +102,12 @@ export function createAcpChatState() {
     /** The prompt on screen, or null. */
     get pendingPermission() { return pendingPermission; },
     set pendingPermission(v) { pendingPermission = v; },
+    /**
+     * The chat's permission level as the host last reported it (`acp:created`, `acp:attached`, `acp:permissionLevel`);
+     * null until bound, or for a host that reports none.
+     */
+    get permission() { return permission; },
+    set permission(v) { permission = v; },
     /** Settings the agent reports about itself (opencode: model / mode / effort). */
     get configOptions() { return configOptions; },
     set configOptions(v) { configOptions = v; },

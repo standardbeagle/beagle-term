@@ -19,6 +19,8 @@
   import ApproveControl from './components/ApproveControl.svelte';
   import { createApprovals, type Approvals } from './approvals';
   import TerminalsView from './components/TerminalsView.svelte';
+  import AgentChats from './components/AgentChats.svelte';
+  import { canAllowAll, createAgentChats, type AgentChats as AgentChatsStore } from './agent-chats.svelte';
   import UndoSnackbar from './components/UndoSnackbar.svelte';
   import {
     browserUpdateEnv,
@@ -135,7 +137,7 @@
     refreshing = true;
     try {
       const check = updater.check({ manual: true }).catch(() => 'current' as const);
-      if (store) await store.refresh();
+      if (store) await Promise.all([store.refresh(), chats?.refresh()]);
       else if (session.kind !== 'ready' && session.kind !== 'starting') await begin();
       await check;
     } finally {
@@ -159,6 +161,8 @@
 
   let session = $state<SessionState | { kind: 'starting' }>({ kind: 'starting' });
   let store = $state<MobileInboxStore | null>(null);
+  /** Every running `/acp` chat and its permission level, on the Terminals view. */
+  let chats = $state.raw<AgentChatsStore | null>(null);
   let destroyed = false;
   let transport = $state.raw<MobileTransport | null>(null);
   let unsubLost: (() => void) | null = null;
@@ -182,12 +186,18 @@
     const next = createMobileInbox(transport, { approvals });
     next.start();
     store = next;
+    chats?.stop();
+    const nextChats = createAgentChats(transport, () => next.remoteHosts);
+    nextChats.start();
+    chats = nextChats;
     wireUpdates(transport);
     // A device revoked (or expired) while the page is open: back to the pairing screen, nothing more asked.
     unsubLost ??=
       transport.onSessionLost?.((lost) => {
         store?.stop();
         store = null;
+        chats?.stop();
+        chats = null;
         session = lost;
       }) ?? null;
   }
@@ -216,6 +226,7 @@
       document.removeEventListener('visibilitychange', onVisible);
       unsubLost?.();
       store?.stop();
+      chats?.stop();
     };
   });
 
@@ -242,13 +253,17 @@
   });
   const opened = $derived(store?.opened ?? null);
   /**
-   * The device's scopes, re-read whenever a terminal or a project opens (Full terminal and Start agents can be turned
-   * on or off at the computer).
+   * The device's scopes, re-read whenever a terminal or a project opens, or the Terminals view (with its agent chats'
+   * permission levels) shows (Full terminal and Start agents can be turned on or off at the computer).
    */
   let scopes = $state<readonly string[]>(['observe', 'respond']);
   $effect(() => {
-    if ((!opened && !project) || !transport) return;
+    if ((!opened && !project && view !== 'terminals') || !transport) return;
     void transport.scopes().then((s) => (scopes = s)).catch(() => {});
+  });
+  // The Terminals view lists the agent chats again each time it shows, and when a remote host comes or goes.
+  $effect(() => {
+    if (view === 'terminals' && chats) void chats.refresh();
   });
   const linkWord = $derived(
     store?.link === 'connected' ? 'Connected' : store?.link === 'disconnected' ? 'Offline' : 'Connecting…'
@@ -304,6 +319,7 @@
       {#each inbox.unreachable as h ((h.hostKey ?? '') + (h.sessionManagerId ?? ''))}
         <p class="banner" role="alert" data-testid="mobile-unreachable"><strong>{hostName(h)}</strong> {h.reason}</p>
       {/each}
+      {#if chats}<AgentChats {chats} canAllowAll={canAllowAll(scopes)} />{/if}
       <TerminalsView {store} onproject={(g) => (project = g)} />
     {:else if store && inbox}
       {#each inbox.unreachable as h ((h.hostKey ?? '') + (h.sessionManagerId ?? ''))}

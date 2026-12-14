@@ -71,6 +71,13 @@ public class WindowAuthorityInvariantTests
         [Ss + "MessageRpcHandler.Bridge.cs::var mine = ids.Where(id => Mailboxes.Recall(id) is { } s && (client.IsLocalWindow || s.From.ProcessId is null || s.From.ProcessId == caller.ProcessId))"] =
             (Needs.Local, "msg.status for another host's ids: the same sender rule, before it is relayed"),
         // ---- any window, remote included --------------------------------------------------------
+        [Ss + "AcpRpcHandler.cs::var isWindow = client.IsWindow;"] =
+            (Needs.Any, "acp.setPermission: an /acp chat's Allow all is the user's to set, from the desktop or a paired phone " +
+                        "(whose web host gate requires the Full terminal scope for it first); any other client is refused"),
+        [Ss + "AcpRpcHandler.cs::var permission = AcpPermissionAuthority.ForCreate(client.IsWindow, typedAllowAll, requested,"] =
+            (Needs.Any, "acp.create: a chat may start at Allow all (typed, requested or remembered) only when the user opens it"),
+        [Ss + "WindowCallRpcHandler.cs::var (prepared, refused) = await ChatOpenPermission.PrepareAsync(args, client.IsWindow, callerProcessId,"] =
+            (Needs.Any, "chat open at Allow all: a window's own request is the user's; any other caller's asks the user first (UserConsent)"),
         [Ss + "Surfaces/SurfaceRpcHandler.cs::if (!client.IsWindow) { await WindowOnlyAsync(client, request, ct); return; }"] =
             (Needs.Any, "surface.action and close by:\"user\": answering an agent's question is what a phone is for; " +
                         "a consent card's extra proof (WebAuthn) is the web host's, before it relays, and the daemon " +

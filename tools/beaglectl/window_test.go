@@ -372,3 +372,32 @@ func TestBrowserCall_DoesNotFallBackOnAWindowsRefusal(t *testing.T) {
 		t.Fatal("the control socket must not be asked after a window refused")
 	}
 }
+
+func TestWindowArgs_ChatPermission(t *testing.T) {
+	cwd := t.TempDir()
+	chat := findWindowVerb("chat", "open")
+	for _, level := range []string{"ask", "accept-edits", "allow-all"} {
+		got, err := windowArgs(chat, map[string]any{"kind": "acp", "agent": "agy", "permission": level}, cwd)
+		if err != nil || got["permission"] != level {
+			t.Fatalf("permission %s must pass through: %v %v", level, got, err)
+		}
+	}
+	if _, err := windowArgs(chat, map[string]any{"kind": "acp", "permission": "yolo"}, cwd); err == nil ||
+		!strings.Contains(err.Error(), "ask, accept-edits or allow-all") {
+		t.Fatalf("an unknown level must be refused naming the levels: %v", err)
+	}
+	if _, err := windowArgs(chat, map[string]any{"kind": "claude", "permission": "ask"}, cwd); err == nil {
+		t.Fatal("permission applies to an acp chat only")
+	}
+	got, err := windowArgs(chat, map[string]any{"kind": "acp"}, cwd)
+	if err != nil || got["permission"] != nil {
+		t.Fatalf("no permission sends none (the remembered level applies): %v %v", got, err)
+	}
+	raw, _, err := parseWindowCLI(chat, []string{"acp", "--agent", "agy", "--permission", "allow-all"}, cwd, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if args, err := windowArgs(chat, raw, cwd); err != nil || args["permission"] != "allow-all" || args["agent"] != "agy" {
+		t.Fatalf("CLI --permission: %v %v", args, err)
+	}
+}

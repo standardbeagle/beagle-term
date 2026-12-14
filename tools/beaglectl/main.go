@@ -200,7 +200,7 @@ Usage:
   beaglectl viewer open|list|close [<path|id>]   Viewer overlays (images, PDF, markdown …)
   beaglectl panel kinds|open|list|read|refresh|close [<kind|id>] [--repo dir] [--process id]
                                 Widget panels (git status, log, branches …) bound to a repository
-  beaglectl chat open|list|close [<acp|claude|id>] [--agent copilot|agy|opencode|codex|cursor|<cmd>]   Agent chat overlays
+  beaglectl chat open|list|close [<acp|claude|id>] [--agent copilot|agy|opencode|codex|cursor|<cmd>] [--permission ask|accept-edits|allow-all]   Agent chat overlays
   beaglectl overlay list|focus [<id>]       Everything shown over a desktop, and bring one forward
   beaglectl dock list|move|show|hide        The dock: its columns, and moving a terminal to one
   beaglectl screenshot [--out file.png] [--max-width N] [--desktop D]

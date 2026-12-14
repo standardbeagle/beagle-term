@@ -1,0 +1,186 @@
+import { test, expect } from '../fixtures/shared';
+import { devices, type Page, type Browser, type TestInfo } from '@playwright/test';
+import { mkdirSync, copyFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import {
+  resetAppState,
+  textarea,
+  acpChat,
+  acpChatHeader,
+  acpChatMessages,
+  acpChatInput,
+  acpChatCloseBtn,
+} from '../fixtures';
+
+/**
+ * An /acp chat's permission level, end to end, with the mock agent standing in for agy
+ * (fixtures/agent-shims/agy — it reports agy's real modes: default, accept-edits, plan):
+ *
+ *   - Ask: every permission request is shown and waits for the user;
+ *   - Accept edits: the agent is put in its accept-edits mode, file edits are approved by BeagleTerm and recorded,
+ *     a command is still asked;
+ *   - Allow all — here from the typed `--dangerously-skip-permissions`, which must never replace agy's `acp`
+ *     argument: every request is approved automatically, each recorded in the chat, and the header badges it.
+ *
+ * The mock's `/edit` and `/run` send a permission request the way real agents do (a tool call with a kind, options
+ * with ACP kinds) and say which option came back (`PERMISSION edit: selected:allow-once`); `/mode` says its mode.
+ *
+ * Needs the agent shims on the backend's PATH (BEAGLE_E2E_AGENT_SHIMS); unset is a fixture gap and skips.
+ */
+const AGENT_SHIMS = process.env.BEAGLE_E2E_AGENT_SHIMS;
+
+test.describe.configure({ mode: 'serial' });
+
+const levelSelect = (page: Page) => page.locator('.acp-layer [data-testid="acp-permission-select"]');
+const allowAllBadge = (page: Page) => page.locator('.acp-layer [data-testid="acp-allow-all-badge"]');
+const promptAllow = (page: Page) => page.locator('.acp-layer .acp-option-btn', { hasText: /^Allow$/ });
+
+async function openAgy(page: Page, command: string) {
+  await textarea(page).fill(command);
+  await textarea(page).press('Enter');
+  await expect(acpChat(page), `no ACP panel for ${command}`).toBeVisible({ timeout: 10_000 });
+  await expect(acpChatHeader(page), 'agy never finished the ACP handshake').not.toContainText('Starting...', { timeout: 30_000 });
+  await expect(acpChatInput(page)).toBeEnabled({ timeout: 15_000 });
+  await expect(levelSelect(page), 'the chat header shows no permission level').toBeVisible({ timeout: 10_000 });
+}
+
+async function say(page: Page, text: string) {
+  await acpChatInput(page).fill(text);
+  await acpChatInput(page).press('Enter');
+}
+
+/** Chooses a level in the header (confirming Allow all) and waits for the host to report it. */
+async function setLevel(page: Page, level: 'ask' | 'accept-edits' | 'allow-all') {
+  if ((await levelSelect(page).inputValue()) === level) return;
+  await levelSelect(page).selectOption(level);
+  if (level === 'allow-all') await page.locator('.acp-layer [data-testid="acp-allow-all-yes"]').click();
+  await expect(levelSelect(page)).toHaveValue(level, { timeout: 10_000 });
+}
+
+/** An iPhone 13 in Chromium: its viewport, scale, touch and user agent, not its WebKit (as mobile-inbox.spec.ts). */
+const iphone: Record<string, unknown> = { ...devices['iPhone 13'] };
+delete iphone.defaultBrowserType;
+
+/** Screenshots for the PR: attached to the test, and copied to tests/playwright/.screenshots/ (gitignored). */
+const shotsDir = resolve(__dirname, '../.screenshots/acp-permission');
+async function shoot(target: Page | ReturnType<Page['locator']>, name: string, testInfo: TestInfo) {
+  const path = testInfo.outputPath(`${name}.png`);
+  await target.screenshot({ path });
+  await testInfo.attach(name, { path, contentType: 'image/png' });
+  mkdirSync(shotsDir, { recursive: true });
+  copyFileSync(path, join(shotsDir, `${name}.png`));
+}
+
+async function openPhone(browser: Browser, baseURL: string | undefined): Promise<Page> {
+  // `?scopes=terminal`: the dev transport grants what a device paired with Full terminal has (Allow all needs it).
+  const context = await browser.newContext({ ...iphone, baseURL, colorScheme: 'dark' });
+  const phone = await context.newPage();
+  await phone.goto('/m/?scopes=terminal');
+  await expect(phone.getByTestId('mobile-app')).toBeVisible({ timeout: 30_000 });
+  await expect(phone.getByTestId('mobile-link')).toHaveAttribute('data-link', 'connected', { timeout: 30_000 });
+  return phone;
+}
+
+async function closeChat(page: Page) {
+  await acpChatCloseBtn(page).click();
+  await expect(acpChat(page)).not.toBeVisible({ timeout: 5_000 });
+}
+
+test.describe('/acp permission level', () => {
+  test.beforeEach(async ({ localPage }) => {
+    test.skip(!AGENT_SHIMS, 'agent shims not on the backend PATH (set BEAGLE_E2E_AGENT_SHIMS)');
+    await resetAppState(localPage);
+  });
+
+  test('Ask shows the request and waits for the user', async ({ localPage: page }) => {
+    test.setTimeout(120_000);
+    await openAgy(page, '/acp agy');
+    // A level chosen in an earlier run is remembered for agy in this project: start from Ask.
+    await setLevel(page, 'ask');
+    await expect(allowAllBadge(page)).toHaveCount(0);
+
+    await say(page, '/edit');
+    await expect(promptAllow(page), 'Ask did not show the edit request').toBeVisible({ timeout: 15_000 });
+    await expect(acpChatMessages(page)).not.toContainText('Approved automatically');
+    await promptAllow(page).click();
+    await expect(acpChatMessages(page)).toContainText('PERMISSION edit: selected:allow-once', { timeout: 15_000 });
+    await closeChat(page);
+  });
+
+  test('Accept edits selects the agent’s mode, approves edits, and still asks for commands', async ({ localPage: page }) => {
+    test.setTimeout(150_000);
+    await openAgy(page, '/acp agy');
+    await setLevel(page, 'accept-edits');
+
+    await say(page, '/mode');
+    await expect(acpChatMessages(page), 'agy was not put in its accept-edits mode').toContainText('MODE: accept-edits', { timeout: 15_000 });
+
+    await say(page, '/edit');
+    await expect(acpChatMessages(page)).toContainText('PERMISSION edit: selected:allow-once', { timeout: 15_000 });
+    await expect(acpChatMessages(page)).toContainText('Approved automatically (Accept edits): Edit notes.txt');
+
+    await say(page, '/run');
+    await expect(promptAllow(page), 'Accept edits approved a command').toBeVisible({ timeout: 15_000 });
+    await promptAllow(page).click();
+    await expect(acpChatMessages(page)).toContainText('PERMISSION execute: selected:allow-once', { timeout: 15_000 });
+
+    // Leave agy in this project at Ask for the next run (the level is remembered).
+    await setLevel(page, 'ask');
+    await closeChat(page);
+  });
+
+  test('a typed --dangerously-skip-permissions is Allow all: approved, recorded, badged', async ({ localPage: page }) => {
+    test.setTimeout(150_000);
+    await openAgy(page, '/acp agy --dangerously-skip-permissions');
+    await expect(levelSelect(page)).toHaveValue('allow-all');
+    await expect(allowAllBadge(page), 'Allow all is not badged in the header').toBeVisible();
+
+    await say(page, '/run');
+    await expect(acpChatMessages(page)).toContainText('PERMISSION execute: selected:allow-once', { timeout: 15_000 });
+    await expect(acpChatMessages(page), 'the automatic approval is not recorded in the chat')
+      .toContainText('Approved automatically (Allow all): Run npm test');
+    await expect(promptAllow(page)).toHaveCount(0);
+
+    // Lowering it takes effect at the next request.
+    await setLevel(page, 'ask');
+    await expect(allowAllBadge(page)).toHaveCount(0);
+    await say(page, '/run');
+    await expect(promptAllow(page), 'Ask did not take effect after Allow all').toBeVisible({ timeout: 15_000 });
+    await promptAllow(page).click();
+    await closeChat(page);
+  });
+
+  test('the phone shows a chat’s level and changes it, and the window follows', async ({ localPage: page, browser, baseURL }, testInfo) => {
+    test.setTimeout(180_000);
+    await openAgy(page, '/acp agy --dangerously-skip-permissions');
+    await expect(allowAllBadge(page)).toBeVisible();
+    await say(page, '/run');
+    await expect(acpChatMessages(page)).toContainText('Approved automatically (Allow all): Run npm test', { timeout: 15_000 });
+    await shoot(page, 'desktop-allow-all', testInfo);
+    await shoot(page.locator('.acp-layer .chat-header'), 'desktop-header-allow-all', testInfo);
+
+    const phone = await openPhone(browser, baseURL);
+    try {
+      await phone.getByTestId('mobile-tab-terminals').click();
+      const row = phone.getByTestId('mobile-agent-chat').filter({ has: phone.getByTestId('mobile-permission-allow-all') });
+      await expect(row.first(), 'the phone does not list the Allow all chat').toBeVisible({ timeout: 20_000 });
+      await shoot(phone, 'phone-allow-all', testInfo);
+
+      await row.first().locator('[data-testid="mobile-permission-level"][data-level="ask"]').click();
+      await expect(levelSelect(page), 'the window did not follow the phone’s change').toHaveValue('ask', { timeout: 15_000 });
+      await expect(allowAllBadge(page)).toHaveCount(0);
+      await expect(phone.locator('[data-testid="mobile-agent-chat"][data-level="ask"]').first()).toBeVisible({ timeout: 15_000 });
+      await shoot(phone, 'phone-ask', testInfo);
+
+      // Allow all from the phone asks first.
+      await phone.locator('[data-testid="mobile-agent-chat"][data-level="ask"]').first()
+        .locator('[data-testid="mobile-permission-level"][data-level="allow-all"]').click();
+      await expect(phone.getByTestId('mobile-permission-confirm')).toBeVisible();
+      await shoot(phone, 'phone-allow-all-confirm', testInfo);
+      await phone.getByTestId('mobile-permission-confirm-no').click();
+    } finally {
+      await phone.context().close();
+    }
+    await closeChat(page);
+  });
+});

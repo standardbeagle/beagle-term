@@ -289,6 +289,9 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
             ResumeAgentSessionId = JsonPayload.String(payload, "resumeAgentSessionId"),
             AutoContinue = payload.TryGetProperty("autoContinue", out var autoContinue)
                 && autoContinue.ValueKind is JsonValueKind.True or JsonValueKind.False ? autoContinue.GetBoolean() : null,
+            // The level asked for (a chat opened with --permission) and the user's default; the host decides.
+            Permission = JsonPayload.String(payload, "permission"),
+            DefaultPermission = JsonPayload.String(payload, "defaultPermission"),
         };
 
         var channel = await ResolveChannelAsync(sessionManagerId);

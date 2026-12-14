@@ -316,6 +316,25 @@ describe('chat', () => {
     expect(await t.call('chat', 'open', { kind: 'gpt' })).toMatchObject({ ok: false, reason: 'invalid' });
   });
 
+  it('passes a requested permission level to the chat, with the host’s consent stamp', async () => {
+    const t = setup();
+    expect(await t.call('chat', 'open', { kind: 'acp', agent: 'agy', permission: 'accept-edits' })).toMatchObject({ ok: true });
+    expect(t.deps.overlays.handlePtyRequest).toHaveBeenLastCalledWith(t.overlays.get('d1'),
+      expect.objectContaining({ type: 'acp', command: 'agy', permission: 'accept-edits' }), { focus: false });
+    expect(await t.call('chat', 'open', { kind: 'acp', agent: 'agy', permission: 'allow-all', permissionConsent: 'user' }))
+      .toMatchObject({ ok: true });
+    expect(t.deps.overlays.handlePtyRequest).toHaveBeenLastCalledWith(t.overlays.get('d1'),
+      expect.objectContaining({ permission: 'allow-all', permissionConsent: 'user' }), { focus: false });
+  });
+
+  it('refuses Allow all the user did not consent to, rather than opening at another level', async () => {
+    const t = setup();
+    expect(await t.call('chat', 'open', { kind: 'acp', agent: 'agy', permission: 'allow-all' }))
+      .toMatchObject({ ok: false, reason: 'refused' });
+    expect(await t.call('chat', 'open', { kind: 'claude', permission: 'ask' })).toMatchObject({ ok: false, reason: 'invalid' });
+    expect(t.deps.overlays.handlePtyRequest).not.toHaveBeenCalled();
+  });
+
   it('no longer opens a copilot chat: Copilot CLI is the acp agent `copilot`', async () => {
     const t = setup();
     expect(await t.call('chat', 'open', { kind: 'copilot' })).toMatchObject({ ok: false, reason: 'invalid' });

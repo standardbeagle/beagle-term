@@ -462,8 +462,18 @@ export function createWindowCommandDomains(deps: WindowCommandDeps): Record<stri
       // `cwd` (acp, claude): a directory on that host, made absolute by the caller; the host refuses one that is not there.
       const command = type === 'acp' ? (str(args.agent) ?? str(args.command)) : str(args.command);
       const cwd = str(args.cwd);
+      // `permission` (acp): the level asked for. The caller's host checked it and, for Allow all from anything but a
+      // window, asked the user first and stamped `permissionConsent` (ChatOpenPermission); unstamped Allow all is
+      // refused here rather than quietly opened at a lower level the caller did not ask for.
+      const permission = str(args.permission);
+      const permissionConsent = str(args.permissionConsent);
+      if (permission && type !== 'acp') throw new WindowCommandError('invalid', 'permission applies to an acp chat only');
+      if (permission === 'allow-all' && permissionConsent !== 'user') {
+        throw new WindowCommandError('refused', 'Allow all needs the user’s consent; ask for it through a BeagleTerm terminal');
+      }
       deps.overlays.handlePtyRequest(overlay, {
-        type, args: [], command, sessionManagerId, ...(cwd ? { cwd } : {})
+        type, args: [], command, sessionManagerId, ...(cwd ? { cwd } : {}),
+        ...(permission ? { permission } : {}), ...(permissionConsent ? { permissionConsent } : {})
       }, { focus: false });
       const slot = overlay.allChats().find((s) => !before.has(s.id));
       if (!slot) throw new WindowCommandError('failed', 'the chat did not open');

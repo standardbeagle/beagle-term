@@ -124,6 +124,28 @@ describe('settingsStore initial load', () => {
     expect(mockSend).toHaveBeenCalledWith('ui:pref:set', { key: 'settings.claude.tui', value: 'off' });
   });
 
+  it('loads the default /acp permission level, ignores junk, and persists a change', async () => {
+    settingsStore.setAcpPermissionDefault('ask');
+    settingsStore.initialize();
+    for (const [key, id] of gets()) {
+      emit('ui:pref:value', { key, value: key === 'settings.agents.acpPermission' ? 'accept-edits' : null, correlationId: id });
+    }
+    await flush();
+    expect(settingsStore.acpPermissionDefault).toBe('accept-edits');
+
+    settingsStore.setAcpPermissionDefault('allow-all');
+    expect(mockSend).toHaveBeenCalledWith('ui:pref:set', { key: 'settings.agents.acpPermission', value: 'allow-all' });
+
+    settingsStore.cleanup();
+    mockSend.mockClear();
+    settingsStore.initialize();
+    for (const [key, id] of gets()) {
+      emit('ui:pref:value', { key, value: key === 'settings.agents.acpPermission' ? 'yolo' : null, correlationId: id });
+    }
+    await flush();
+    expect(settingsStore.acpPermissionDefault).toBe('ask');
+  });
+
   it('keeps the renderer default when the stored value is not one', async () => {
     settingsStore.setClaudeTui('fullscreen');
     settingsStore.initialize();

@@ -1,0 +1,210 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Text.Json;
+using BeagleTerm.Acp;
+using BeagleTerm.Tests.Helpers;
+using Xunit;
+
+namespace BeagleTerm.Tests.Acp;
+
+/// <summary>
+/// An /acp chat's permission level against a real ACP agent (Fixtures/mock-acp.js): Ask shows every request, Accept
+/// edits answers file edits and asks for commands and selects the agent's accept-edits mode, Allow all answers
+/// everything with the agent's allow-once option and records each — and a level raised while a request waits answers
+/// it. Who may set a level is the daemon's rule (<c>AcpPermissionAuthorityTests</c>), not the service's.
+/// </summary>
+[Trait("Category", "Integration")]
+public class AcpPermissionLevelLifecycleTests
+{
+    private static readonly TimeSpan Timeout = TestTimeouts.Hang;
+    private static string Cwd => AppContext.BaseDirectory;
+
+    private static string? MockCommand(bool agyModes = false)
+    {
+        var script = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "Fixtures", "mock-acp.js"));
+        if (!File.Exists(script) || script.Contains(' ') || !NodeAvailable()) return null;
+        return agyModes ? $"node {script} --modes=agy" : $"node {script}";
+    }
+
+    private static bool NodeAvailable()
+    {
+        try
+        {
+            using var p = Process.Start(new ProcessStartInfo
+            {
+                FileName = "node", Arguments = "--version", RedirectStandardOutput = true, RedirectStandardError = true,
+                UseShellExecute = false, CreateNoWindow = true,
+            });
+            if (p is null) return false;
+            p.WaitForExit(TestTimeouts.Hang);
+            return p.HasExited && p.ExitCode == 0;
+        }
+        catch { return false; }
+    }
+
+    /// <summary>The events one chat raises, and the text of each turn.</summary>
+    private sealed class Watch
+    {
+        public readonly ConcurrentQueue<string> Asked = new();
+        public readonly ConcurrentQueue<AcpAutoApproval> Approved = new();
+        public readonly ConcurrentQueue<IReadOnlyList<AcpConfigOption>> Options = new();
+        private readonly System.Text.StringBuilder _text = new();
+        private TaskCompletionSource _idle = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private TaskCompletionSource<string> _asked = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Watch(AcpService svc)
+        {
+            svc.PermissionRequested += (_, json) => { Asked.Enqueue(json); _asked.TrySetResult(json); };
+            svc.PermissionAutoAnswered += (_, a) => Approved.Enqueue(a);
+            svc.ConfigOptionsReceived += (_, o) => Options.Enqueue(o);
+            svc.DeltaReceived += (_, d) => { lock (_text) _text.Append(d); };
+            svc.SessionIdle += (_, _) => _idle.TrySetResult();
+        }
+
+        public async Task<string> TurnAsync(AcpService svc, string sessionId, string prompt)
+        {
+            lock (_text) _text.Clear();
+            _idle = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            await svc.SendMessageAsync(sessionId, prompt).WaitAsync(Timeout);
+            await _idle.Task.WaitAsync(Timeout);
+            lock (_text) return _text.ToString();
+        }
+
+        public Task<string> AskedTask => _asked.Task;
+        public Task IdleTask => _idle.Task;
+        public void ResetIdle() => _idle = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    [SkippableFact]
+    public async Task AllowAll_ApprovesEveryRequest_WithItsAllowOnceOption_AndRecordsEach()
+    {
+        var command = MockCommand();
+        Skip.If(command is null, "Node or space-free mock-acp.js path unavailable");
+        await using var svc = new AcpService();
+        var watch = new Watch(svc);
+        await svc.CreateSessionAsync(null, Cwd, command, "perm-all", sendInitialPrompt: false,
+            permission: AcpPermissionLevel.AllowAll).WaitAsync(Timeout);
+
+        Assert.Equal("PERMISSION execute: selected:allow-once", await watch.TurnAsync(svc, "perm-all", "/run"));
+        Assert.Equal("PERMISSION edit: selected:allow-once", await watch.TurnAsync(svc, "perm-all", "/edit"));
+
+        Assert.Empty(watch.Asked);
+        var approvals = watch.Approved.ToArray();
+        Assert.Equal(["execute", "edit"], approvals.Select(a => a.ToolKind));
+        Assert.All(approvals, a => Assert.Equal(AcpPermissionLevel.AllowAll, a.Level));
+        Assert.Equal("Run npm test", approvals[0].Title);
+        Assert.Equal(AcpPermissionLevel.AllowAll, svc.PermissionOf("perm-all"));
+    }
+
+    [SkippableFact]
+    public async Task AcceptEdits_ApprovesEdits_AsksForCommands_AndSelectsTheAgentsMode()
+    {
+        var command = MockCommand(agyModes: true);
+        Skip.If(command is null, "Node or space-free mock-acp.js path unavailable");
+        await using var svc = new AcpService();
+        var watch = new Watch(svc);
+        await svc.CreateSessionAsync(null, Cwd, command, "perm-edits", sendInitialPrompt: false,
+            permission: AcpPermissionLevel.AcceptEdits).WaitAsync(Timeout);
+
+        // The mode is set after created, without blocking it: wait for the agent's answer.
+        await WaitUntilAsync(() => watch.Options.Any(o => o.Any(x => x.Id == "mode" && x.CurrentValue == "accept-edits")));
+        Assert.Equal("MODE: accept-edits", await watch.TurnAsync(svc, "perm-edits", "/mode"));
+
+        Assert.Equal("PERMISSION edit: selected:allow-once", await watch.TurnAsync(svc, "perm-edits", "/edit"));
+        Assert.Single(watch.Approved);
+
+        // A command is still the user's: it is asked, and the turn waits for the answer.
+        watch.ResetIdle();
+        var turn = svc.SendMessageAsync("perm-edits", "/run");
+        using var asked = JsonDocument.Parse(await watch.AskedTask.WaitAsync(Timeout));
+        Assert.False(watch.IdleTask.IsCompleted);
+        var requestId = asked.RootElement.GetProperty("requestId").GetString()!;
+        Assert.True(svc.RespondPermission("perm-edits", requestId, "reject-once", cancelled: false));
+        await turn.WaitAsync(Timeout);
+        await watch.IdleTask.WaitAsync(Timeout);
+        Assert.Single(watch.Approved);
+
+        // Back to Ask: the agent leaves the accept-edits mode the level put it in.
+        await svc.SetPermissionAsync("perm-edits", AcpPermissionLevel.Ask).WaitAsync(Timeout);
+        Assert.Equal("MODE: default", await watch.TurnAsync(svc, "perm-edits", "/mode"));
+    }
+
+    [SkippableFact]
+    public async Task Ask_ShowsEveryRequest()
+    {
+        var command = MockCommand();
+        Skip.If(command is null, "Node or space-free mock-acp.js path unavailable");
+        await using var svc = new AcpService();
+        var watch = new Watch(svc);
+        await svc.CreateSessionAsync(null, Cwd, command, "perm-ask", sendInitialPrompt: false).WaitAsync(Timeout);
+        Assert.Equal(AcpPermissionLevel.Ask, svc.PermissionOf("perm-ask"));
+
+        var turn = svc.SendMessageAsync("perm-ask", "/edit");
+        using var asked = JsonDocument.Parse(await watch.AskedTask.WaitAsync(Timeout));
+        Assert.Empty(watch.Approved);
+        Assert.True(svc.RespondPermission("perm-ask", asked.RootElement.GetProperty("requestId").GetString()!, "allow-once", cancelled: false));
+        await turn.WaitAsync(Timeout);
+    }
+
+    /// <summary>The phone's case: a chat is blocked on a prompt, and choosing Allow all answers it and lets the turn go on.</summary>
+    [SkippableFact]
+    public async Task RaisingTheLevel_AnswersTheRequestAlreadyWaiting()
+    {
+        var command = MockCommand();
+        Skip.If(command is null, "Node or space-free mock-acp.js path unavailable");
+        await using var svc = new AcpService();
+        var watch = new Watch(svc);
+        await svc.CreateSessionAsync(null, Cwd, command, "perm-raise", sendInitialPrompt: false).WaitAsync(Timeout);
+
+        var turn = svc.SendMessageAsync("perm-raise", "/run");
+        using var asked = JsonDocument.Parse(await watch.AskedTask.WaitAsync(Timeout));
+        var requestId = asked.RootElement.GetProperty("requestId").GetString()!;
+
+        // Accept edits does not approve a command: it stays the user's.
+        Assert.Empty(await svc.SetPermissionAsync("perm-raise", AcpPermissionLevel.AcceptEdits).WaitAsync(Timeout));
+        Assert.Equal([requestId], svc.PendingPermissionRequestIds("perm-raise"));
+
+        Assert.Equal([requestId], await svc.SetPermissionAsync("perm-raise", AcpPermissionLevel.AllowAll).WaitAsync(Timeout));
+        await turn.WaitAsync(Timeout);
+        Assert.Empty(svc.PendingPermissionRequestIds("perm-raise"));
+        Assert.Equal(requestId, Assert.Single(watch.Approved).RequestId);
+        // An answered request cannot be answered twice.
+        Assert.False(svc.RespondPermission("perm-raise", requestId, "allow-once", cancelled: false));
+    }
+
+    [SkippableFact]
+    public async Task LoweringTheLevel_TakesEffectAtTheNextRequest()
+    {
+        var command = MockCommand();
+        Skip.If(command is null, "Node or space-free mock-acp.js path unavailable");
+        await using var svc = new AcpService();
+        var watch = new Watch(svc);
+        await svc.CreateSessionAsync(null, Cwd, command, "perm-lower", sendInitialPrompt: false,
+            permission: AcpPermissionLevel.AllowAll).WaitAsync(Timeout);
+        Assert.Equal("PERMISSION execute: selected:allow-once", await watch.TurnAsync(svc, "perm-lower", "/run"));
+
+        await svc.SetPermissionAsync("perm-lower", AcpPermissionLevel.Ask).WaitAsync(Timeout);
+        var turn = svc.SendMessageAsync("perm-lower", "/run");
+        using var asked = JsonDocument.Parse(await watch.AskedTask.WaitAsync(Timeout));
+        Assert.Single(watch.Approved);
+        svc.Abort("perm-lower");
+        await turn.WaitAsync(Timeout);
+    }
+
+    [Fact]
+    public async Task SetPermission_OnAnUnknownChat_Throws()
+    {
+        await using var svc = new AcpService();
+        await Assert.ThrowsAsync<KeyNotFoundException>(() => svc.SetPermissionAsync("nope", AcpPermissionLevel.AllowAll));
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> condition)
+    {
+        using var cts = new CancellationTokenSource(Timeout);
+        while (!condition())
+        {
+            cts.Token.ThrowIfCancellationRequested();
+            await Task.Delay(20, cts.Token);
+        }
+    }
+}

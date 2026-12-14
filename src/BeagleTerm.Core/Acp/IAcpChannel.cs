@@ -88,6 +88,15 @@ public sealed record AcpCreateRequest
     /// cut-off chat's resume would otherwise start with. Null leaves it to the daemon's default (on).
     /// </summary>
     public bool? AutoContinue { get; init; }
+
+    /// <summary>
+    /// A permission level the opener asked for (<c>chat open --permission</c>), as the wire spells it; null for none.
+    /// The host decides the level (the daemon's <c>AcpPermissionAuthority</c>) — this is a request, never the answer.
+    /// </summary>
+    public string? Permission { get; init; }
+
+    /// <summary>The user's default level from Settings, for a chat with nothing more specific; null for none.</summary>
+    public string? DefaultPermission { get; init; }
 }
 
 /// <summary>

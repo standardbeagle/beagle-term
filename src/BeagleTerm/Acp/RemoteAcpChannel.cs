@@ -45,6 +45,9 @@ internal sealed class RemoteAcpChannel : IAcpChannel, IDisposable
             ["acp.toolStart"] = "acp:toolStart",
             ["acp.toolComplete"] = "acp:toolComplete",
             ["acp.permissionRequest"] = "acp:permissionRequest",
+            // A permission request the host approved at the chat's level, and a change of that level.
+            ["acp.permissionAutoApproved"] = "acp:permissionAutoApproved",
+            ["acp.permissionLevel"] = "acp:permissionLevel",
             ["acp.configOptions"] = "acp:configOptions",
             ["acp.update"] = "acp:update",
             ["acp.attached"] = "acp:attached",
@@ -112,7 +115,7 @@ internal sealed class RemoteAcpChannel : IAcpChannel, IDisposable
 
         await _context.Agents.CreateAcpSessionAsync(
             request.SessionId, request.CorrelationId, request.Command, cwd, request.InitialPrompt, ct,
-            request.ResumeAgentSessionId, request.AutoContinue)
+            request.ResumeAgentSessionId, request.AutoContinue, request.Permission, request.DefaultPermission)
             .ConfigureAwait(false);
     }
 

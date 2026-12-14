@@ -43,19 +43,20 @@ type windowVerb struct {
 var windowPathFields = map[string]bool{"path": true, "repo": true, "cwd": true}
 
 var windowFields = map[string]map[string]any{
-	"path":     str("A file on this host. A relative path is taken against the caller's working directory."),
-	"id":       str("The id a list or open call returned."),
-	"line":     num("Line to put the cursor on (1-based)."),
-	"column":   num("Column to put the cursor on (1-based)."),
-	"desktop":  str("A desktop: its id or name. Omit for the desktop holding the caller's terminal, else the active one."),
-	"text":     str("The editor's new contents (replaces the buffer; it is left unsaved)."),
-	"kind":     str("Which kind to open (panel_kinds lists the panel kinds; a chat is acp or claude)."),
-	"agent":    str("For an acp chat, the ACP agent to run: copilot (GitHub Copilot CLI), agy (Antigravity), opencode (the default), codex, cursor, or any ACP agent's command line."),
-	"repo":     str("Repository directory on this host. Omit for the caller terminal's working directory."),
-	"cwd":      str("Directory on this host the agent starts in (acp, claude). Omit for the bound terminal's session directory."),
-	"process":  str("A terminal on the desktop to bind it to (the processId terminal_list prints). Omit for the caller's."),
-	"discard":  flag("Drop unsaved changes. The window refuses this today: close a dirty editor in the window."),
-	"maxWidth": num("Widest the picture may be, in pixels (default 1600, 200-4096); it is scaled down to fit, never up."),
+	"path":       str("A file on this host. A relative path is taken against the caller's working directory."),
+	"id":         str("The id a list or open call returned."),
+	"line":       num("Line to put the cursor on (1-based)."),
+	"column":     num("Column to put the cursor on (1-based)."),
+	"desktop":    str("A desktop: its id or name. Omit for the desktop holding the caller's terminal, else the active one."),
+	"text":       str("The editor's new contents (replaces the buffer; it is left unsaved)."),
+	"kind":       str("Which kind to open (panel_kinds lists the panel kinds; a chat is acp or claude)."),
+	"agent":      str("For an acp chat, the ACP agent to run: copilot (GitHub Copilot CLI), agy (Antigravity), opencode (the default), codex, cursor, or any ACP agent's command line."),
+	"permission": str("For an acp chat, what it may do without asking: ask (the agent asks before each tool call), accept-edits (file edits approved, everything else asked), allow-all (every request approved, each recorded in the chat). allow-all from a terminal asks the user first in the BeagleTerm window (Allow/Deny on the calling terminal); declined or unanswered, the call fails with reason refused. Omit for the level remembered for this project and agent."),
+	"repo":       str("Repository directory on this host. Omit for the caller terminal's working directory."),
+	"cwd":        str("Directory on this host the agent starts in (acp, claude). Omit for the bound terminal's session directory."),
+	"process":    str("A terminal on the desktop to bind it to (the processId terminal_list prints). Omit for the caller's."),
+	"discard":    flag("Drop unsaved changes. The window refuses this today: close a dirty editor in the window."),
+	"maxWidth":   num("Widest the picture may be, in pixels (default 1600, 200-4096); it is scaled down to fit, never up."),
 }
 
 // windowFlagAliases are CLI spellings of a field (--max-width for maxWidth).
@@ -82,7 +83,7 @@ var windowVerbs = []windowVerb{
 	{domain: "panel", name: "refresh", desc: "Have a widget panel re-read its repository.", primary: "id", fields: []string{"id"}, require: []string{"id"}},
 	{domain: "panel", name: "close", desc: "Close a widget panel.", primary: "id", fields: []string{"id"}, require: []string{"id"}, destroy: true},
 
-	{domain: "chat", name: "open", desc: "Open an agent chat overlay (acp or claude) on a desktop; agent picks the ACP agent, cwd the directory it starts in. Returns its id.", primary: "kind", fields: []string{"kind", "agent", "cwd", "process", "desktop"}, require: []string{"kind"}},
+	{domain: "chat", name: "open", desc: "Open an agent chat overlay (acp or claude) on a desktop; agent picks the ACP agent, permission its approval level (ask | accept-edits | allow-all), cwd the directory it starts in. Returns its id.", primary: "kind", fields: []string{"kind", "agent", "permission", "cwd", "process", "desktop"}, require: []string{"kind"}},
 	{domain: "chat", name: "list", desc: "List the agent chat overlays with their kind, owner terminal and state (a legacy copilot chat is a read-only transcript).", fields: []string{"desktop"}, ro: true},
 	{domain: "chat", name: "close", desc: "Close an agent chat overlay.", primary: "id", fields: []string{"id"}, require: []string{"id"}, destroy: true},
 
@@ -165,9 +166,19 @@ func windowArgs(v *windowVerb, in map[string]any, cwd string) (map[string]any, e
 	if v.domain == "chat" && v.name == "open" {
 		switch out["kind"] {
 		case "acp":
+			if p, ok := out["permission"]; ok {
+				switch p {
+				case "ask", "accept-edits", "allow-all":
+				default:
+					return nil, fmt.Errorf("permission must be ask, accept-edits or allow-all")
+				}
+			}
 		case "claude":
 			if _, ok := out["agent"]; ok {
 				return nil, fmt.Errorf("agent applies to an acp chat only")
+			}
+			if _, ok := out["permission"]; ok {
+				return nil, fmt.Errorf("permission applies to an acp chat only")
 			}
 		default:
 			return nil, fmt.Errorf("chat kind must be acp or claude")
