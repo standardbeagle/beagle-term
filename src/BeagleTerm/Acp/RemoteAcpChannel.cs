@@ -50,6 +50,8 @@ internal sealed class RemoteAcpChannel : IAcpChannel, IDisposable
             ["acp.attached"] = "acp:attached",
             // The prompt queue changed (design §6.1): the whole queue, and the item just sent, if one was.
             ["acp.queue"] = "acp:queue",
+            // Where the agent works changed (a turn's end, a git state that moved): §6.3.
+            ["acp.placeChanged"] = "acp:placeChanged",
             // Another client named this bridge in a takeover and the host handed it the chat.
             ["acp.displaced"] = "acp:displaced",
         };
@@ -177,8 +179,8 @@ internal sealed class RemoteAcpChannel : IAcpChannel, IDisposable
 
     public Task RespondPermissionAsync(
         string sessionId, string requestId, string? optionId, bool cancelled,
-        CancellationToken ct = default)
-        => _context.Agents.RespondAcpPermissionAsync(sessionId, requestId, optionId, cancelled, ct);
+        CancellationToken ct = default, AcpQuestionAnswer? answer = null)
+        => _context.Agents.RespondAcpPermissionAsync(sessionId, requestId, optionId, cancelled, ct, answer);
 
     public Task SetConfigOptionAsync(
         string sessionId, string optionId, string value, CancellationToken ct = default)
@@ -187,6 +189,16 @@ internal sealed class RemoteAcpChannel : IAcpChannel, IDisposable
     public Task<JsonElement?> QueueAsync(
         string sessionId, string op, string? text, string? itemId, CancellationToken ct = default)
         => _context.Agents.AcpQueueAsync(sessionId, op, text, itemId, ct);
+
+    /// <summary>The place the host reads now; the <c>place</c> field of its <c>acp.place</c> answer.</summary>
+    public async Task<JsonElement?> PlaceAsync(string sessionId, CancellationToken ct = default)
+    {
+        var result = await _context.Agents.PlaceAcpAsync(sessionId, ct).ConfigureAwait(false);
+        return result is { ValueKind: JsonValueKind.Object } r && r.TryGetProperty("place", out var place)
+            && place.ValueKind == JsonValueKind.Object
+            ? place.Clone()
+            : null;
+    }
 
     public void Dispose()
     {

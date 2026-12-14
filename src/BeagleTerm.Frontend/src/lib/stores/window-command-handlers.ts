@@ -459,8 +459,12 @@ export function createWindowCommandDomains(deps: WindowCommandDeps): Record<stri
       const before = new Set(overlay.allChats().map((s) => s.id));
       // Exactly what typing `/claude` (or `/acp <agent>`) in that terminal does. `agent` names the
       // ACP agent (copilot, agy, opencode, codex, cursor, or any ACP CLI command line); `command` is its older name.
+      // `cwd` (acp, claude): a directory on that host, made absolute by the caller; the host refuses one that is not there.
       const command = type === 'acp' ? (str(args.agent) ?? str(args.command)) : str(args.command);
-      deps.overlays.handlePtyRequest(overlay, { type, args: [], command, sessionManagerId }, { focus: false });
+      const cwd = str(args.cwd);
+      deps.overlays.handlePtyRequest(overlay, {
+        type, args: [], command, sessionManagerId, ...(cwd ? { cwd } : {})
+      }, { focus: false });
       const slot = overlay.allChats().find((s) => !before.has(s.id));
       if (!slot) throw new WindowCommandError('failed', 'the chat did not open');
       return { id: slot.id, kind, desktop: desktop.id };

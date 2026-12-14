@@ -33,6 +33,8 @@ import { processActivityState } from '$lib/utils/process-activity-state';
 import { chosenName, dockIdentity, type DockIdentity } from '$lib/utils/dock-identity';
 import { dockHoverRows, lastNonBlank, type HoverRow } from '$lib/utils/dock-hover';
 import { collapseHome, isCaseInsensitivePlatform } from '$lib/utils/path-display';
+import { chatPlaces } from '$lib/stores/chat-places.svelte';
+import { placeRepoIdentity } from '$lib/utils/chat-place';
 
 /** The id the daemon reports this process's activity and screen under. */
 function activityIdOf(process: DesktopProcess): string {
@@ -52,6 +54,9 @@ export function processWhere(process: DesktopProcess, chat?: AgentChatSlot): Pro
     return { cwd: sm?.cwd || process.source?.cwd, repo: sm?.repo };
   }
   if (process.type === 'agent') {
+    // The daemon's own word on where the agent works (§6.3) when it has given one: nothing to guess or ask.
+    const place = chatPlaces.get(chat?.session.sessionId);
+    if (place) return { cwd: place.cwd, repo: placeRepoIdentity(place) ?? { state: 'none' } };
     const cwd = chat?.session.agentCwd ?? undefined;
     return { cwd, repo: cwd ? projectsStore().identityOf(hostKey, cwd) : undefined };
   }

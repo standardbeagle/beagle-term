@@ -464,10 +464,7 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
                     ? await DeliverWhenReadyAsync(peer, message, typedText!, client, request, senderPeer, submit, forced, timeout,
                         device ? t => InputPolicy.DeviceMessageWhenReady(t, fullTerminal) : null)
                     : await DeliverTypedAsync(peer, message, typedText!, client, request, senderPeer, interrupt, submit, forced, ct,
-                        device ? InputPolicy.TypedMessage(interrupt) with
-                        {
-                            LogName = "input.remote", HolderMustBeNamed = true, AgentOnly = !fullTerminal, RefuseSecretPrompt = true,
-                        } : null);
+                        device ? InputPolicy.DeviceMessage(interrupt, fullTerminal) : null);
             delivery = delivery.WithStatus();
             results.Add(delivery);
             if (delivery.Delivered)

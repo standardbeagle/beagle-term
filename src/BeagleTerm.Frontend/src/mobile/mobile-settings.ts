@@ -1,7 +1,7 @@
 /**
  * The phone's own settings, kept on the device (localStorage): the quick replies offered beside an agent ("continue",
  * "yes", "stop"). They are this phone's, like its text size — nothing here reaches the computer until one is tapped,
- * and then it goes as a message the agent reads at its prompt (`msg:send`, the respond scope).
+ * and then it is typed into the agent's terminal at once, as the user's own words (`msg:send`, the respond scope).
  */
 
 export const QUICK_REPLIES_KEY = 'beagle.mobile.quickReplies';

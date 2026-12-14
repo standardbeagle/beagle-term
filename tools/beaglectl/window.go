@@ -40,7 +40,7 @@ type windowVerb struct {
 }
 
 // windowPathFields hold a path on the caller's host; a relative one is made absolute before sending.
-var windowPathFields = map[string]bool{"path": true, "repo": true}
+var windowPathFields = map[string]bool{"path": true, "repo": true, "cwd": true}
 
 var windowFields = map[string]map[string]any{
 	"path":     str("A file on this host. A relative path is taken against the caller's working directory."),
@@ -52,6 +52,7 @@ var windowFields = map[string]map[string]any{
 	"kind":     str("Which kind to open (panel_kinds lists the panel kinds; a chat is acp or claude)."),
 	"agent":    str("For an acp chat, the ACP agent to run: copilot (GitHub Copilot CLI), agy (Antigravity), opencode (the default), codex, cursor, or any ACP agent's command line."),
 	"repo":     str("Repository directory on this host. Omit for the caller terminal's working directory."),
+	"cwd":      str("Directory on this host the agent starts in (acp, claude). Omit for the bound terminal's session directory."),
 	"process":  str("A terminal on the desktop to bind it to (the processId terminal_list prints). Omit for the caller's."),
 	"discard":  flag("Drop unsaved changes. The window refuses this today: close a dirty editor in the window."),
 	"maxWidth": num("Widest the picture may be, in pixels (default 1600, 200-4096); it is scaled down to fit, never up."),
@@ -81,7 +82,7 @@ var windowVerbs = []windowVerb{
 	{domain: "panel", name: "refresh", desc: "Have a widget panel re-read its repository.", primary: "id", fields: []string{"id"}, require: []string{"id"}},
 	{domain: "panel", name: "close", desc: "Close a widget panel.", primary: "id", fields: []string{"id"}, require: []string{"id"}, destroy: true},
 
-	{domain: "chat", name: "open", desc: "Open an agent chat overlay (acp or claude) on a desktop; agent picks the ACP agent. Returns its id.", primary: "kind", fields: []string{"kind", "agent", "process", "desktop"}, require: []string{"kind"}},
+	{domain: "chat", name: "open", desc: "Open an agent chat overlay (acp or claude) on a desktop; agent picks the ACP agent, cwd the directory it starts in. Returns its id.", primary: "kind", fields: []string{"kind", "agent", "cwd", "process", "desktop"}, require: []string{"kind"}},
 	{domain: "chat", name: "list", desc: "List the agent chat overlays with their kind, owner terminal and state (a legacy copilot chat is a read-only transcript).", fields: []string{"desktop"}, ro: true},
 	{domain: "chat", name: "close", desc: "Close an agent chat overlay.", primary: "id", fields: []string{"id"}, require: []string{"id"}, destroy: true},
 
