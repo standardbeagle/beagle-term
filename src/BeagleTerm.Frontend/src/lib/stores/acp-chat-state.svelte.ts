@@ -13,15 +13,38 @@
  */
 import { createAcpActivity } from './acp-activity.svelte';
 import type { AiChatSession } from './ai-chat.svelte';
+import type { AcpElicitation } from '$lib/utils/acp-elicitation';
 
-export interface AcpConfigChoice { value: string; name?: string }
+export interface AcpConfigChoice {
+  value: string;
+  name?: string;
+  description?: string;
+  /** The agent's name for the group this value is in, when it grouped its values. */
+  group?: string;
+}
 export interface AcpConfigOption {
   id: string;
   name?: string;
+  description?: string;
   category?: string;
+  /** `select`, or `boolean` with `currentValue` `"true"` / `"false"`. */
   type?: string;
   currentValue?: string;
   options?: AcpConfigChoice[];
+}
+
+/**
+ * A select's values in the agent's order, split into runs by group (an ungrouped run has no name),
+ * so a `<select>` can render the agent's groups as `<optgroup>`s.
+ */
+export function groupedChoices(choices: AcpConfigChoice[]): { name?: string; choices: AcpConfigChoice[] }[] {
+  const runs: { name?: string; choices: AcpConfigChoice[] }[] = [];
+  for (const choice of choices) {
+    const last = runs[runs.length - 1];
+    if (last && last.name === choice.group) last.choices.push(choice);
+    else runs.push({ name: choice.group, choices: [choice] });
+  }
+  return runs;
 }
 
 export interface AcpPermissionOption { optionId: string; name?: string; kind?: string; }
@@ -29,6 +52,11 @@ export interface AcpPermissionPrompt {
   requestId: string;
   title: string;
   options: AcpPermissionOption[];
+  /**
+   * Set when this is the agent ASKING something (ACP `elicitation/create`) rather than asking
+   * permission: answered with a form or a link, on the same path (AcpQuestionCard).
+   */
+  elicitation?: AcpElicitation;
   /** Set when an answer to this prompt was not delivered: shown on the card, with Dismiss. */
   failure?: string;
 }

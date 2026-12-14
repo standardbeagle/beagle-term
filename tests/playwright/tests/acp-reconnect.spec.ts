@@ -91,6 +91,12 @@ test.describe('/acp survives a reload', () => {
         acpChatMessages(page),
         'the reattached chat is empty — the transcript was not replayed'
       ).toContainText(marker, { timeout: 30_000 });
+      // Both sides of it: the prompt the user typed comes back as the user's turn, once — not only
+      // the agent's echo of it. The host records each prompt in the chat's transcript.
+      await expect(
+        acpChatMessages(page).locator('.message.user', { hasText: marker }),
+        'the reattached chat lost the user\'s own turn — only the agent\'s side was replayed'
+      ).toHaveCount(1, { timeout: 10_000 });
 
       // Restored, not just rendered. A chat the user cannot type into is a screenshot.
       const followUp = `after-reload-${Date.now()}`;

@@ -18,6 +18,34 @@ const os = require('os');
 const path = require('path');
 
 let sessionCounter = 0;
+// What the client said it can do at initialize; `/question` asks only a client that can answer.
+let clientCaps = null;
+let fastMode = false;
+let mockModel = 'mock/model-a';
+
+// The settings the mock reports: a model picker (opencode's shape, trimmed) and, for a client that
+// said it renders booleans, codex-acp's "fast mode" toggle — an agent must not send a boolean
+// option to a client that did not advertise session.configOptions.boolean.
+function mockConfigOptions() {
+  const options = [
+    {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      currentValue: mockModel,
+      options: [
+        { value: 'mock/model-a', name: 'Mock Model A' },
+        { value: 'mock/model-b', name: 'Mock Model B' },
+      ],
+    },
+  ];
+  const session = clientCaps && clientCaps.session;
+  if (session && session.configOptions && session.configOptions.boolean) {
+    options.push({ id: 'fast-mode', name: 'Fast mode', category: 'model_config', type: 'boolean', currentValue: fastMode });
+  }
+  return options;
+}
 // cwd as the client declared it in session/new. Echoed back on prompt so a test can assert the
 // agent was started where the user actually is — an agent's cwd selects which project config it
 // loads, and a wrong one fails silently (the agent just answers about the wrong directory).
@@ -102,6 +130,7 @@ function handle(msg) {
       fs.closeSync(1);
       break;
     case 'initialize':
+      clientCaps = (params && params.clientCapabilities) || null;
       reply(id, {
         protocolVersion: 1,
         agentCapabilities: { loadSession: true },
@@ -144,20 +173,14 @@ function handle(msg) {
         // alone let a new session load a stale conversation from an earlier run.
         sessionId: 'acp-mock-' + process.pid + '-' + sessionCounter + '-'
           + require('crypto').randomBytes(4).toString('hex'),
-        configOptions: [
-          {
-            id: 'model',
-            name: 'Model',
-            category: 'model',
-            type: 'select',
-            currentValue: 'mock/model-a',
-            options: [
-              { value: 'mock/model-a', name: 'Mock Model A' },
-              { value: 'mock/model-b', name: 'Mock Model B' },
-            ],
-          },
-        ],
+        configOptions: mockConfigOptions(),
       });
+      break;
+    // A setting changed from the chat header: answered with the full list, as the spec says.
+    case 'session/set_config_option':
+      if (params && params.configId === 'fast-mode') fastMode = params.value === true;
+      if (params && params.configId === 'model' && typeof params.value === 'string') mockModel = params.value;
+      reply(id, { configOptions: mockConfigOptions() });
       break;
     case 'session/prompt': {
       const sessionId = params && params.sessionId;
@@ -201,6 +224,76 @@ function handle(msg) {
         break;
       }
 
+      // `/question` is a test probe: ask the user a question mid-turn (elicitation/create, form
+      // mode) the way codex-acp asks its plan-mode questions, and echo the answer. Asked only of a
+      // client that advertised elicitation.form at initialize, as the real agents do.
+      if (text.trim() === '/question') {
+        if (!(clientCaps && clientCaps.elicitation && clientCaps.elicitation.form)) {
+          notify('session/update', {
+            sessionId,
+            update: { sessionUpdate: 'agent_message_chunk', content: { text: 'QUESTION: not asked' } },
+          });
+          reply(id, { stopReason: 'end_turn' });
+          break;
+        }
+        request('elicitation/create', {
+          sessionId,
+          mode: 'form',
+          message: 'Mock needs your input to continue.',
+          requestedSchema: {
+            type: 'object',
+            properties: {
+              color: { type: 'string', title: 'Which color?', oneOf: [{ const: 'Red', title: 'Red' }, { const: 'Blue', title: 'Blue' }] },
+            },
+            required: ['color'],
+          },
+        }).then((answer) => {
+          // Echo the client's reply exactly as it came over the wire — the JSON-RPC result,
+          // `{action, content?}` per ACP's CreateElicitationResponse — not request()'s own
+          // `{outcome, result}` wrapper (which the permission probe's "PERMISSION: ok" reads).
+          // An error reply is echoed as the error.
+          const echoed = answer.outcome === 'ok' ? answer.result : { error: answer.error };
+          notify('session/update', {
+            sessionId,
+            update: { sessionUpdate: 'agent_message_chunk', content: { text: 'QUESTION: ' + JSON.stringify(echoed) } },
+          });
+          reply(id, { stopReason: 'end_turn' });
+        });
+        break;
+      }
+
+      // `/commands` is a test probe: advertise slash commands, as agents do after session/new
+      // (available_commands_update). A probe rather than always, so no other test sees them.
+      if (text.trim() === '/commands') {
+        notify('session/update', {
+          sessionId,
+          update: {
+            sessionUpdate: 'available_commands_update',
+            availableCommands: [{ name: 'compact', description: 'Summarize the conversation to free context' }],
+          },
+        });
+        notify('session/update', {
+          sessionId,
+          update: { sessionUpdate: 'agent_message_chunk', content: { text: 'COMMANDS: sent' } },
+        });
+        reply(id, { stopReason: 'end_turn' });
+        break;
+      }
+
+      // `/compact` is the agent's own command: report the compaction (compaction_update), only to a
+      // client that advertised session.compaction, and end the turn with its token counts.
+      if (text.trim() === '/compact') {
+        const caps = clientCaps && clientCaps.session;
+        if (caps && caps.compaction) {
+          notify('session/update', { sessionId, update: { sessionUpdate: 'compaction_update', compactionId: 'cmp-1', status: 'in_progress' } });
+          notify('session/update', { sessionId, update: { sessionUpdate: 'compaction_summary_chunk', compactionId: 'cmp-1', content: { type: 'text', text: 'MOCK SUMMARY' } } });
+          notify('session/update', { sessionId, update: { sessionUpdate: 'compaction_update', compactionId: 'cmp-1', status: 'completed' } });
+        }
+        notify('session/update', { sessionId, update: { sessionUpdate: 'usage_update', used: 1200, size: 200000 } });
+        reply(id, { stopReason: 'end_turn', usage: { inputTokens: 1200, outputTokens: 80, totalTokens: 1280 } });
+        break;
+      }
+
       if (text.trim() === '/permission') {
         request('session/request_permission', {
           sessionId,
@@ -228,7 +321,8 @@ function handle(msg) {
           content: { text: body },
         },
       });
-      reply(id, { stopReason: 'end_turn' });
+      // A turn's token counts ride its result, as opencode / codex-acp / agy send them.
+      reply(id, { stopReason: 'end_turn', usage: { inputTokens: 3, outputTokens: 2, cachedReadTokens: 5, totalTokens: 10 } });
       break;
     }
     default:
