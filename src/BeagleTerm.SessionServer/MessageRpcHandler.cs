@@ -923,13 +923,16 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
             return null;
         }
         var (self, refused) = CallerIdentity.Self(caller, who, Resolve, p => p.Id);
-        if (self is not null) return new MailboxOwner(self.Address, self.Id, self.PaneId);
+        if (self is not null) return new MailboxOwner(self.Address, self.Id, self.PaneId, self.Process);
         await RefuseAsync(client, request, new(refused!.Message, new { reason = refused.Reason }), ct);
         return null;
     }
 
-    /// <summary>Whose mailbox a read names: a terminal's (its pane or process address) or an /acp chat's.</summary>
-    private sealed record MailboxOwner(string Address, string Id, string? PaneId);
+    /// <summary>
+    /// Whose mailbox a read names: a terminal's (its pane or process address) or an /acp chat's, which has no
+    /// <paramref name="Process"/>.
+    /// </summary>
+    private sealed record MailboxOwner(string Address, string Id, string? PaneId, ManagedProcess? Process = null);
 
     private async Task HandleRecv(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
