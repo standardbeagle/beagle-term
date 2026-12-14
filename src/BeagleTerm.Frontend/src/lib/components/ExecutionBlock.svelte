@@ -16,6 +16,7 @@
   import { stopControlFor, stopControlLabel } from '$lib/utils/execution-stop';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { hostLabelOf, hostTitleOf } from '$lib/utils/host-name';
+  import { remoteTargetOf } from '$lib/utils/remote-terminal-command';
   import { hostWorthShowing } from '$lib/utils/card-identity';
   import { managerConnectionKey } from '$lib/utils/connection';
   import { collapseHome, isCaseInsensitivePlatform } from '$lib/utils/path-display';
@@ -153,10 +154,17 @@
     const key = sm ? managerConnectionKey(sm) : undefined;
     // Named only when it tells the user something (docs/design/terminal-names.md, Decision 3): not on this computer,
     // and not when every session the window holds is on this one host — then the alias, never the system's name.
-    const where = key && hostWorthShowing([key, ...otherHostKeys()], 'local')(key) ? hostLabelOf(key, sm?.hostLabel) : undefined;
-    const whereTitle = key ? hostTitleOf(key, sm?.hostLabel) : undefined;
+    const runsOn = key && hostWorthShowing([key, ...otherHostKeys()], 'local')(key) ? hostLabelOf(key, sm?.hostLabel) : undefined;
+    // An ssh or docker terminal is on its target, always named: the host its client runs on is only where it left from.
+    const target = remoteTargetOf(pty?.command, pty?.args);
+    const where = target?.name ?? runsOn;
+    const whereTitle = target
+      ? `${target.full}, from ${key ? hostLabelOf(key, sm?.hostLabel) : 'this computer'}`
+      : key ? hostTitleOf(key, sm?.hostLabel) : undefined;
     const title = titleWorthShowing(execution.renderState?.title, execution.command);
     if (!where && !cwd && !title) return null;
+    // Beside a target's name the directory would read as one on it, and it is where the client was started.
+    if (target) return { where, whereTitle, cwd: undefined, rawCwd: undefined, title };
     return { where, whereTitle, cwd, rawCwd, title };
   });
 

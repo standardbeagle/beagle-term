@@ -254,7 +254,7 @@ test.describe('PTY via ED25519 key (beagle-test-ssh-ed25519)', () => {
 test('/ssh opens the host it names, and runs a command there, not here', async ({ browser }) => {
   test.setTimeout(120_000);
   test.skip(!(await checkSshFixture()), 'SSH fixture not running (cd tests/playwright/fixtures/ssh && ./setup.sh)');
-  // ssh's own -F: the fixture's aliases and keys, never the user's SSH files (security rule 4).
+  // The header names the far host too. ssh's own -F: the fixture's aliases and keys, never the user's SSH files (security rule 4).
   const config = resolve(__dirname, '../.ssh-test-state', process.platform === 'win32' ? 'config.windows' : 'config.posix');
 
   const context = await browser.newContext();
@@ -266,6 +266,7 @@ test('/ssh opens the host it names, and runs a command there, not here', async (
     await textarea(page).press('Enter');
     await expect(xtermContainer(page).first()).toBeVisible({ timeout: 20_000 });
     await expectXtermText(page, 'on:beagle-test-ssh', 30_000);
+    await expect(page.getByTestId('pty-host').first()).toHaveText('beagle-test-ssh');
   } finally {
     await context.close();
   }

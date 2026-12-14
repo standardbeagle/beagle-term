@@ -639,7 +639,7 @@ export function createExecutionActions(ctx: DesktopContext) {
 
   function createPtyExecution(
     command: string,
-    ptyInfo: { command?: string; args: string[]; host?: string; psSessionId?: string; attachSessionId?: string; sessionManagerId?: string; cwd?: string }
+    ptyInfo: { command?: string; args: string[]; psSessionId?: string; attachSessionId?: string; sessionManagerId?: string; cwd?: string }
   ): string | null {
     const foregroundProcessId = ctx.getForegroundProcessId();
     if (!foregroundProcessId) return null;
@@ -654,7 +654,7 @@ export function createExecutionActions(ctx: DesktopContext) {
   function createPtyExecutionOn(
     target: ExecutionTarget,
     command: string,
-    ptyInfo: { command?: string; args: string[]; host?: string; psSessionId?: string; attachSessionId?: string; sessionManagerId?: string; cwd?: string }
+    ptyInfo: { command?: string; args: string[]; psSessionId?: string; attachSessionId?: string; sessionManagerId?: string; cwd?: string }
   ): string | null {
     if (!resolveTarget(target)) {
       reportDroppedCommand(command);
@@ -671,7 +671,7 @@ export function createExecutionActions(ctx: DesktopContext) {
   function createPtyExecutionForProcess(
     processId: string,
     command: string,
-    ptyInfo: { command?: string; args: string[]; host?: string; psSessionId?: string; attachSessionId?: string; sessionManagerId?: string; cwd?: string; respawnOf?: string; continueOf?: string }
+    ptyInfo: { command?: string; args: string[]; psSessionId?: string; attachSessionId?: string; sessionManagerId?: string; cwd?: string; respawnOf?: string; continueOf?: string }
   ): string | null {
     const foregroundProcessId = processId;
     const ownerState = ctx.getProcessState(foregroundProcessId);
@@ -716,7 +716,6 @@ export function createExecutionActions(ctx: DesktopContext) {
         type: 'pty' as const,
         command: ptyInfo.command,
         args: ptyInfo.args,
-        host: ptyInfo.host,
         psSessionId: ptyInfo.psSessionId,
         attachSessionId: ptyInfo.attachSessionId,
         sessionManagerId: ptyInfo.sessionManagerId,

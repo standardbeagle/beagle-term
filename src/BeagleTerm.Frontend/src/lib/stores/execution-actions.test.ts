@@ -1155,7 +1155,6 @@ describe('createPtyExecution passes sessionManagerId', () => {
     const execId = actions.createPtyExecution('/x htop', {
       command: 'htop',
       args: ['--tree'],
-      host: 'wsl://Ubuntu',
       psSessionId: 'ps-1',
       sessionManagerId: 'sm-1'
     });
@@ -1167,7 +1166,6 @@ describe('createPtyExecution passes sessionManagerId', () => {
     if (ptyOutput.type === 'pty') {
       expect(ptyOutput.command).toBe('htop');
       expect(ptyOutput.args).toEqual(['--tree']);
-      expect(ptyOutput.host).toBe('wsl://Ubuntu');
       expect(ptyOutput.psSessionId).toBe('ps-1');
       expect(ptyOutput.sessionManagerId).toBe('sm-1');
     }
