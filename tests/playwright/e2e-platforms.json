@@ -187,6 +187,7 @@
     "web-pairing.spec.ts": "linux",
     "window-commands.spec.ts": "windows: branches on win32",
     "windows-crash-recovery.spec.ts": "windows: local shell or ConPTY terminal",
+    "windows-crash-loop.spec.ts": "windows: local shell or ConPTY terminal",
     "wsl-bootstrap.spec.ts": "windows: drives WSL",
     "wsl-hung-independence.spec.ts": "windows: drives WSL",
     "wsl-program-resume.spec.ts": "windows: drives WSL",
