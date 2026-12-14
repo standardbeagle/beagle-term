@@ -81,7 +81,7 @@ public static class ChatTurnStates
 /// </summary>
 public sealed class ChatTurnFold
 {
-    /// <summary>Rows carried on the wire; the rest are counted, never listed.</summary>
+    /// <summary>Rows carried on the wire; the rest are counted, never listed. Which ones: <see cref="ListedRows"/>.</summary>
     public const int MaxRows = 200;
     /// <summary>Calls tracked at all. A turn past this is pathological; later calls are counted only.</summary>
     public const int MaxTrackedCalls = 4096;
@@ -327,11 +327,27 @@ public sealed class ChatTurnFold
            && seg.Last != '?'
            && _order.Any(r => r.AfterSeg > seg.Index);
 
+    /// <summary>
+    /// Which rows a turn of more than <see cref="MaxRows"/> calls lists; null when it lists them all. What must stay
+    /// in front is never the part left out: first a call that runs or waits on the user, then one that names a terminal
+    /// (its command may outlive the call, and the window shows the terminal and its Stop in the row), then a failure —
+    /// the latest of each first — and the turn's first calls in the room that is left.
+    /// </summary>
+    private HashSet<Row>? ListedRows()
+    {
+        if (_order.Count <= MaxRows) return null;
+        static int Rank(Row r) => r.AwaitingUser || ChatToolStatuses.IsOpen(r.Status) ? 0
+            : r.Terminals is { Count: > 0 } ? 1
+            : r.Status == ChatToolStatuses.Failed || r.Kind == ChatToolKinds.Question ? 2 : 3;
+        return _order.OrderBy(Rank).ThenBy(r => Rank(r) < 3 ? -r.Order : r.Order).Take(MaxRows).ToHashSet();
+    }
+
     /// <summary>The turn as the window renders it, at this moment.</summary>
     public ChatTurnFoldSnapshot Snapshot()
     {
         var now = _time.GetUtcNow();
         var rows = new List<ChatTurnFoldRow>(Math.Min(_order.Count, MaxRows));
+        var listed = ListedRows();
         int edits = 0, commands = 0, commandsFailed = 0, reads = 0, searches = 0, fetches = 0, other = 0;
         var failed = 0;
         var editPaths = new HashSet<string>(StringComparer.Ordinal);
@@ -357,7 +373,7 @@ public sealed class ChatTurnFold
                 case ChatToolKinds.Question: break;
                 default: other++; break;
             }
-            if (rows.Count < MaxRows)
+            if (listed is null || listed.Contains(row))
             {
                 rows.Add(new ChatTurnFoldRow(row.Id, row.Kind, row.Title, row.Path, row.Status, row.AfterSeg,
                     RowFolded(row), row.AwaitingUser, row.Parent,
