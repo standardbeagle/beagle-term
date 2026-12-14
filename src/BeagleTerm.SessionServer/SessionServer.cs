@@ -744,8 +744,10 @@ public sealed partial class SessionServer : IAsyncDisposable
             WritePidFile();
             WriteAuthKeyFile();
 
+            if (TakesCrashLeftovers) await RecoverFromCrashAsync().ConfigureAwait(false);
             StartAccepting();
             StartAbandonedSweep();
+            StartCrashNotes();
             // No runspace prewarm here. The daemon's Program warms a COMPLETE PowerShellHost in
             // the background (WarmPowerShellInBackground, gated by PowerShellWarmup); a bare
             // runspace open warmed 32ms of a ~6.5s cold session and measured as no improvement.
@@ -792,8 +794,10 @@ public sealed partial class SessionServer : IAsyncDisposable
         if (_isolatedStateRoot is null) PtyEnvironment.DaemonSocketPath = _socketPath;
         await StartProgramQuestionAsync(cancellationToken);
 
+        if (TakesCrashLeftovers) await RecoverFromCrashAsync().ConfigureAwait(false);
         StartAccepting();
         StartAbandonedSweep();
+        StartCrashNotes();
         // The operations a replace cut off that no desktop shows: this daemon runs them again itself.
         _ = RelaunchCutOperationsAsync(_acceptCts!.Token);
         // What the daemon before this one recorded and nothing has brought back by now is said, with why.
@@ -2322,6 +2326,7 @@ public sealed partial class SessionServer : IAsyncDisposable
 
         _acceptCts?.Cancel();
         _abandonedSweepTimer?.Dispose();
+        _crashNoteTimer?.Dispose();
         _backlogHandler?.Sources?.Dispose();
         _backlogHandler?.Service.Dispose();
         _pqService?.Dispose();
