@@ -287,6 +287,36 @@ public sealed class LocalSessionBridgeManagerReconnectTests
         Assert.Same(rpcBridge, manager.CurrentBridge);
     }
 
+    /// <summary>Asked about a bridge as it is published: the moment at which it is lost here.</summary>
+    private sealed class LosesItOnceAsked(Func<int, bool> when, Action lose) : BeagleTerm.Utilities.IServerReplacementConfirmer
+    {
+        private int _asked;
+        public bool AutoUpgradesLive
+        {
+            get { if (when(Interlocked.Increment(ref _asked))) lose(); return false; }
+        }
+        public Task<bool> ConfirmReplaceAsync(string connectionKey, BeagleTerm.Utilities.ServerReplacementContext context, CancellationToken ct) => Task.FromResult(false);
+    }
+
+    [Fact]
+    public async Task AServerLostTheMomentItIsConnected_IsReconnected()
+    {
+        // The loop that published it was still running and was taken for the one that would reconnect; it was ending, and
+        // the window stayed without a server.
+        var built = 0;
+        using var manager = NewManager(_ => { Interlocked.Increment(ref built); return Task.FromResult<ISessionBridge?>(new FakeBridge()); });
+        Assert.True(await manager.TryInitializeAsync());
+        var first = (FakeBridge)manager.CurrentBridge!;
+        manager.ReplacementConfirmer = new LosesItOnceAsked(
+            n => n == 2, () => ((FakeBridge)manager.CurrentBridge!).RaiseDisconnected()); // 1: the bridge there is; 2: the next one
+        ISessionBridge? announced = null;
+        manager.BridgeReconnected += (_, e) => Volatile.Write(ref announced, e.NewBridge);
+        first.RaiseDisconnected();
+
+        Assert.True(await WaitFor(() => Volatile.Read(ref built) == 3 && manager.IsAvailable), "nobody reconnected");
+        Assert.True(await WaitFor(() => ReferenceEquals(Volatile.Read(ref announced), manager.CurrentBridge)), "the server that is there was never announced");
+    }
+
     /// <summary>Loses the server <paramref name="times"/> times, waiting for its replacement in between (not after the last).</summary>
     private static async Task LoseAsync(LocalSessionBridgeManager manager, int times)
     {
