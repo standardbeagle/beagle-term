@@ -1,0 +1,260 @@
+using System.Reflection;
+using System.Text.Json;
+using BeagleTerm.SessionServer;
+using BeagleTerm.Terminal;
+using BeagleTerm.Tests.Helpers;
+using Xunit;
+
+namespace BeagleTerm.Tests.Acp;
+
+/// <summary>
+/// <c>acp.watch</c>: a second window (the paired phone, through the web host) sees an <c>/acp</c> chat live without
+/// taking it from the window that holds it — the conversation so far, then each notification — and acts in it as the
+/// user. Against the real handler and a real (mock) agent process, like <see cref="AcpReconnectSurvivalTests"/>.
+/// </summary>
+[Trait("Category", "Integration")]
+[Collection("IntegrationServer")]
+public class AcpWatchTests : IAsyncLifetime
+{
+    private BeagleTerm.SessionServer.SessionServer _server = null!;
+    private int _requestId;
+
+    public async Task InitializeAsync()
+    {
+        _server = new BeagleTerm.SessionServer.SessionServer(port: 9161);
+        await _server.StartLocalAsync();
+    }
+
+    public Task DisposeAsync() => _server.DisposeAsync().AsTask();
+
+    private sealed class Conn : IAsyncDisposable
+    {
+        public required Stream Stream { get; init; }
+        public required StreamReader Reader { get; init; }
+        public required StreamWriter Writer { get; init; }
+        public List<JsonElement> Notifications { get; } = [];
+
+        public ValueTask DisposeAsync()
+        {
+            Writer.Dispose();
+            Reader.Dispose();
+            Stream.Dispose();
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    private async Task<Conn> ConnectAsync()
+    {
+        var stream = await UdsTestClient.ConnectAsync(_server.LocalSocketPath);
+        return new Conn
+        {
+            Stream = stream,
+            Reader = new StreamReader(stream, leaveOpen: true),
+            Writer = new StreamWriter(stream, leaveOpen: true) { AutoFlush = true },
+        };
+    }
+
+    private async Task<JsonElement> RequestAsync(Conn conn, string method, object? parameters = null)
+    {
+        var id = Interlocked.Increment(ref _requestId);
+        await conn.Writer.WriteLineAsync(parameters is null
+            ? JsonRpcProtocol.SerializeRequest(id, method)
+            : JsonRpcProtocol.SerializeRequest(id, method, parameters));
+        using var timeout = TestTimeouts.HangToken();
+        while (true)
+        {
+            var line = await conn.Reader.ReadLineAsync(timeout.Token);
+            Assert.NotNull(line);
+            var el = JsonDocument.Parse(line!).RootElement.Clone();
+            if (el.TryGetProperty("id", out var replyId) && replyId.ValueKind == JsonValueKind.Number && replyId.GetInt32() == id)
+                return el;
+            if (el.TryGetProperty("method", out _) && !IsProgress(el)) conn.Notifications.Add(el);
+        }
+    }
+
+    private static bool IsProgress(JsonElement e) => e.TryGetProperty("method", out var m) && m.GetString() == "$/progress";
+
+    private static bool Is(JsonElement e, string method) =>
+        e.TryGetProperty("method", out var m) && m.GetString() == method;
+
+    /// <summary>The inner notification of an <c>acp.watchEvent</c>, or default.</summary>
+    private static JsonElement Inner(JsonElement e) =>
+        Is(e, "acp.watchEvent") ? e.GetProperty("params").GetProperty("event") : default;
+
+    private static string Text(JsonElement notifications) => notifications.GetRawText();
+
+    /// <summary>Reads until a notification matches (kept in <see cref="Conn.Notifications"/>), bounded.</summary>
+    private static async Task<JsonElement> ReadUntilAsync(Conn conn, Func<JsonElement, bool> match)
+    {
+        foreach (var e in conn.Notifications)
+            if (match(e)) return e;
+        using var timeout = TestTimeouts.HangToken();
+        while (true)
+        {
+            var line = await conn.Reader.ReadLineAsync(timeout.Token);
+            Assert.NotNull(line);
+            var el = JsonDocument.Parse(line!).RootElement.Clone();
+            if (!el.TryGetProperty("method", out _) || IsProgress(el)) continue;
+            conn.Notifications.Add(el);
+            if (match(el)) return el;
+        }
+    }
+
+    private static bool WatchedIs(JsonElement e, string method, string? contains = null) =>
+        Inner(e) is { ValueKind: JsonValueKind.Object } inner && Is(inner, method)
+        && (contains is null || inner.GetRawText().Contains(contains, StringComparison.Ordinal));
+
+    private static T GetPrivate<T>(object target, string name) =>
+        (T)target.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(target)!;
+
+    private static string? MockAcpCommand()
+    {
+        var script = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "Fixtures", "mock-acp.js"));
+        if (!File.Exists(script) || script.Contains(' ')) return null;
+        try
+        {
+            using var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = "node", Arguments = "--version", RedirectStandardOutput = true, RedirectStandardError = true,
+                UseShellExecute = false, CreateNoWindow = true,
+            });
+            if (p is null) return null;
+            p.WaitForExit(5000);
+            if (!p.HasExited || p.ExitCode != 0) return null;
+        }
+        catch { return null; }
+        return $"node {script}";
+    }
+
+    private async Task<(Conn Owner, string ChatId)> StartChatAsync(string chatId)
+    {
+        var command = MockAcpCommand()!;
+        var owner = await ConnectAsync();
+        var created = await RequestAsync(owner, "acp.create", new { sessionId = chatId, command, cwd = AppContext.BaseDirectory });
+        Assert.False(created.TryGetProperty("error", out _), created.GetRawText());
+        await ReadUntilAsync(owner, e => Is(e, "acp.configOptions"));
+        await RequestAsync(owner, "acp.input", new { sessionId = chatId, content = "first" });
+        await ReadUntilAsync(owner, e => Is(e, "acp.idle"));
+        return (owner, chatId);
+    }
+
+    [SkippableFact]
+    public async Task AWatcherSeesTheConversationSoFar_ThenLive_AndTheHolderKeepsTheChat()
+    {
+        Skip.If(MockAcpCommand() is null, "Node or a space-free mock-acp.js path is unavailable");
+        var (owner, chatId) = await StartChatAsync("watch-live");
+        await using var _ = owner;
+        await using var phone = await ConnectAsync();
+
+        var watched = await RequestAsync(phone, "acp.watch", new { sessionId = chatId, window = true, remote = true });
+        var result = watched.GetProperty("result");
+        var watchId = result.GetProperty("watchId").GetString();
+        Assert.False(string.IsNullOrEmpty(watchId));
+        Assert.Equal(chatId, result.GetProperty("sessionId").GetString());
+
+        // The replay: the earlier answer, then the statement of what is live.
+        await ReadUntilAsync(phone, e => WatchedIs(e, "acp.delta", "Echo: first"));
+        var statement = await ReadUntilAsync(phone, e => WatchedIs(e, "acp.attached"));
+        Assert.Equal(watchId, statement.GetProperty("params").GetProperty("watchId").GetString());
+        Assert.Equal(chatId, statement.GetProperty("params").GetProperty("chatId").GetString());
+        Assert.False(Inner(statement).GetProperty("params").GetProperty("busy").GetBoolean());
+
+        // Live: the holder's next prompt reaches both, and the holder still holds it.
+        await RequestAsync(owner, "acp.input", new { sessionId = chatId, content = "second" });
+        await ReadUntilAsync(owner, e => Is(e, "acp.delta") && Text(e).Contains("Echo: second"));
+        await ReadUntilAsync(phone, e => WatchedIs(e, "acp.delta", "Echo: second"));
+        await ReadUntilAsync(phone, e => WatchedIs(e, "acp.prompted", "second"));
+
+        var handler = GetPrivate<AcpRpcHandler>(_server, "_acpHandler");
+        var journal = GetPrivate<AgentSessionJournal>(handler, "_journal");
+        Assert.True(journal.TryGet(chatId, out var entry));
+        Assert.NotNull(entry.OwnerClientId);
+        Assert.Equal(1, handler.WatchCountForTest);
+
+        // The phone's own listing says what it needs without opening one.
+        var list = await RequestAsync(phone, "acp.list");
+        var row = list.GetProperty("result").GetProperty("sessions").EnumerateArray().Single(s => s.GetProperty("sessionId").GetString() == chatId);
+        Assert.False(row.GetProperty("busy").GetBoolean());
+        Assert.Equal(0, row.GetProperty("waiting").GetInt32());
+
+        // Unwatched: nothing more, and the watch is gone.
+        var unwatched = await RequestAsync(phone, "acp.unwatch", new { watchId });
+        Assert.True(unwatched.GetProperty("result").GetProperty("unwatched").GetBoolean());
+        Assert.Equal(0, handler.WatchCountForTest);
+    }
+
+    [SkippableFact]
+    public async Task AWatchingWindowPromptsAndAnswers_AsTheUser_AndTheHolderIsTold()
+    {
+        Skip.If(MockAcpCommand() is null, "Node or a space-free mock-acp.js path is unavailable");
+        var (owner, chatId) = await StartChatAsync("watch-act");
+        await using var _ = owner;
+        await using var phone = await ConnectAsync();
+        await RequestAsync(phone, "acp.watch", new { sessionId = chatId, window = true, remote = true });
+        await ReadUntilAsync(phone, e => WatchedIs(e, "acp.attached"));
+
+        // A prompt from the phone: the holder is told it, with the phone's id, so it shows the user's message.
+        var input = await RequestAsync(phone, "acp.input",
+            new { sessionId = chatId, content = "/permission", promptId = "p-phone-1", window = true, remote = true });
+        Assert.False(input.TryGetProperty("error", out _), input.GetRawText());
+        var prompted = await ReadUntilAsync(owner, e => Is(e, "acp.prompted"));
+        Assert.Equal("p-phone-1", prompted.GetProperty("params").GetProperty("promptId").GetString());
+        Assert.Equal("/permission", prompted.GetProperty("params").GetProperty("content").GetString());
+
+        // The agent asks; both see it; the phone answers; the holder is told to put its card away.
+        var asked = await ReadUntilAsync(owner, e => Is(e, "acp.permissionRequest"));
+        await ReadUntilAsync(phone, e => WatchedIs(e, "acp.permissionRequest"));
+        var requestId = JsonDocument.Parse(asked.GetProperty("params").GetProperty("request").GetString()!)
+            .RootElement.GetProperty("requestId").GetString();
+        var answer = await RequestAsync(phone, "acp.permissionResponse",
+            new { sessionId = chatId, requestId, optionId = "allow", window = true, remote = true });
+        Assert.False(answer.TryGetProperty("error", out _), answer.GetRawText());
+        var resolved = await ReadUntilAsync(owner, e => Is(e, "acp.permissionResolved"));
+        Assert.Equal(requestId, resolved.GetProperty("params").GetProperty("requestId").GetString());
+        await ReadUntilAsync(owner, e => Is(e, "acp.delta") && Text(e).Contains("PERMISSION: "));
+        await ReadUntilAsync(phone, e => WatchedIs(e, "acp.permissionResolved"));
+    }
+
+    [SkippableFact]
+    public async Task AClientThatNeitherHoldsNorWatchesAsAWindow_IsRefused_AndADroppedWatcherIsForgotten()
+    {
+        Skip.If(MockAcpCommand() is null, "Node or a space-free mock-acp.js path is unavailable");
+        var (owner, chatId) = await StartChatAsync("watch-refuse");
+        await using var _ = owner;
+
+        await using (var stranger = await ConnectAsync())
+        {
+            var refused = await RequestAsync(stranger, "acp.input", new { sessionId = chatId, content = "hi" });
+            Assert.True(refused.TryGetProperty("error", out _), refused.GetRawText());
+        }
+
+        var handler = GetPrivate<AcpRpcHandler>(_server, "_acpHandler");
+        var phone = await ConnectAsync();
+        await RequestAsync(phone, "acp.watch", new { sessionId = chatId, window = true, remote = true });
+        Assert.Equal(1, handler.WatchCountForTest);
+        await phone.DisposeAsync();
+        using var timeout = TestTimeouts.HangToken();
+        while (handler.WatchCountForTest != 0) await Task.Delay(20, timeout.Token);
+    }
+
+    [SkippableFact]
+    public async Task ACreateNamesAProjectOrAnEndedChat_NeverARunningOne()
+    {
+        Skip.If(MockAcpCommand() is null, "Node or a space-free mock-acp.js path is unavailable");
+        var (owner, chatId) = await StartChatAsync("watch-create");
+        await using var _ = owner;
+        await using var phone = await ConnectAsync();
+
+        var running = await RequestAsync(phone, "acp.create", new { sessionId = "resume-1", resumeOf = chatId, unheld = true, window = true, remote = true });
+        Assert.Equal("running", running.GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
+
+        var unknown = await RequestAsync(phone, "acp.create", new { sessionId = "proj-1", project = "origin:nowhere", command = "codex", unheld = true, window = true, remote = true });
+        Assert.True(unknown.TryGetProperty("error", out _), unknown.GetRawText());
+
+        var notAnAgent = await RequestAsync(phone, "acp.create", new { sessionId = "proj-2", project = "origin:nowhere", command = "node evil.js", unheld = true, window = true, remote = true });
+        Assert.Equal("bad-agent", notAnAgent.GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
+
+        var both = await RequestAsync(phone, "acp.create", new { sessionId = "proj-3", project = "origin:x", resumeOf = chatId, window = true, remote = true });
+        Assert.Equal("bad-request", both.GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
+    }
+}

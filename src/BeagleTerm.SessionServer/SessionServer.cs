@@ -1044,6 +1044,8 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// </summary>
     private void WireBacklog()
     {
+        // A chat started in a project (acp.create {project}) starts where the project's terminals do.
+        _acpHandler.ProjectRoot = key => Projects.ProjectRegistry.RootOf(_projectHandler.Registry.Get(key));
         var dir = _isolatedStateRoot ?? BeagleTermPaths.DataDirectory;
         var service = new Backlog.BacklogService(new Backlog.BacklogStore(Path.Combine(dir, "backlog.db")))
         {
