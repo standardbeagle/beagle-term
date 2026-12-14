@@ -12,6 +12,9 @@ namespace BeagleTerm.App.Handlers;
 /// <item><c>connection:stopLocalHolder {pid}</c> → "Stop it and start fresh": a graceful <c>server.shutdown</c> over the
 /// socket, a kill if that fails and the process is ours to kill, then this window's own connect. The pid must be the
 /// holder's (a stale banner stops nothing). Answers <c>{stopped, connected, message}</c>.</item>
+/// <item><c>connection:getLocalServer</c> → whether this computer's server is being started and for how long
+/// (<see cref="ServerPayload"/>), for a page that loaded after <c>connection:localServer</c> was sent.</item>
+/// <item><c>connection:restartLocalServer</c> → "Restart it", for one that does not get there. Answers <c>{restarted, message}</c>.</item>
 /// </list>
 /// </summary>
 internal sealed class LocalHolderHandler(MessageSender sender, LocalSessionBridgeManager local) : IMessageHandler
@@ -24,7 +27,29 @@ internal sealed class LocalHolderHandler(MessageSender sender, LocalSessionBridg
             return Task.CompletedTask;
         });
         register("connection:stopLocalHolder", StopAsync);
+        register("connection:getLocalServer", p =>
+        {
+            sender.Reply("connection:getLocalServer", RequestIds.From(p), ServerPayload(local.ServerStart.Pending));
+            return Task.CompletedTask;
+        });
+        register("connection:restartLocalServer", p =>
+        {
+            var message = local.RestartStarting(); // a fixed sentence, composed for the user
+            sender.Reply("connection:restartLocalServer", RequestIds.From(p),
+                new Dictionary<string, object?> { ["restarted"] = message is null, ["message"] = message });
+            return Task.CompletedTask;
+        });
     }
+
+    /// <summary>
+    /// The wire shape of a server being started: <c>startingMs</c> so far, absent when none is. <c>keepsTerminals</c>: its
+    /// terminals run in a process of their own (Windows), so ending it leaves them running.
+    /// </summary>
+    internal static Dictionary<string, object?> ServerPayload(LocalServerStart.Starting? starting) => new()
+    {
+        ["startingMs"] = starting is null ? null : (long)starting.For.TotalMilliseconds,
+        ["keepsTerminals"] = OperatingSystem.IsWindows(),
+    };
 
     /// <summary>The wire shape of a holder; <c>held: false</c> when there is none.</summary>
     internal static Dictionary<string, object?> Payload(LocalDaemonHolder? holder)
