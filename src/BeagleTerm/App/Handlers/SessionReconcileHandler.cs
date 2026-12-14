@@ -83,7 +83,9 @@ internal sealed class SessionReconcileHandler : IMessageHandler
                 failure = ex.Message;
             }
 
-            var verdicts = SessionReconciler.FromSmReconcile(response, processIds, failure);
+            var recorded = entry.TryGetProperty("daemonInstanceId", out var daemonEl) && daemonEl.ValueKind == JsonValueKind.String
+                ? daemonEl.GetString() : null;
+            var verdicts = SessionReconciler.FromSmReconcile(response, processIds, failure, recorded);
             var restarted = new List<string>();
             string? restartedDaemon = null;
             foreach (var (processId, verdict) in verdicts)
