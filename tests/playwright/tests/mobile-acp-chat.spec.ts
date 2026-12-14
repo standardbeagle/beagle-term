@@ -117,6 +117,50 @@ test.describe('mobile /acp chat', () => {
     }
   });
 
+  test('a command the agent runs shows its output on the phone, and Stop there ends it on both', async ({ localPage: page, browser, baseURL }) => {
+    await textarea(page).fill('/acp');
+    await textarea(page).press('Enter');
+    await expect(acpChat(page), 'ACP panel did not open').toBeVisible({ timeout: 8_000 });
+    await expect(acpChatInput(page)).toBeEnabled({ timeout: 20_000 });
+    // The mock's `/term` probe: asks, runs the command through terminal/create, waits for it (acp-terminal.spec.ts).
+    const ticker = { command: 'node', args: ['-e', "let i=0;setInterval(()=>console.log('tick-'+(i++)),250)"] };
+    await acpChatInput(page).fill('/term ' + JSON.stringify(ticker));
+    await acpChatInput(page).press('Enter');
+
+    const phone = await openPhone(browser, baseURL, '?scopes=chats');
+    try {
+      await phone.getByTestId('mobile-tab-chats').tap();
+      // Other specs leave chats behind; this one is the one that asks.
+      const row = phone.locator('[data-testid="mobile-chat-row"][data-state="needs-input"]').first();
+      await expect(row).toBeVisible({ timeout: 30_000 });
+      await row.tap();
+      const chat = phone.getByTestId('chat-view');
+      await chat.getByTestId('chat-question').locator('[data-option-id^="allow"]').first().tap();
+
+      const term = chat.getByTestId('chat-terminal');
+      await expect(term, 'the phone shows no terminal block').toBeVisible({ timeout: 30_000 });
+      await expect(term).toHaveAttribute('data-state', 'running');
+      const output = term.getByTestId('chat-terminal-output');
+      await expect(output, 'no output reached the phone').toContainText('tick-3', { timeout: 20_000 });
+      const lastTick = async () => Math.max(...[...(await output.innerText()).matchAll(/tick-(\d+)/g)].map((m) => Number(m[1])));
+      const before = await lastTick();
+      await expect.poll(lastTick, { message: 'the output is not live', timeout: 15_000 }).toBeGreaterThan(before);
+      await expect(chat).toHaveAttribute('data-state', 'working');
+      await shot(phone, 'mobile-acp-terminal-running');
+
+      await term.getByTestId('chat-terminal-stop').tap();
+      await expect(term, 'Stop did not end the command').toHaveAttribute('data-state', 'exited', { timeout: 20_000 });
+      await expect(output, 'the output went away with the command').toContainText('tick-');
+      await expect(chat.getByTestId('chat-messages')).toContainText('TERMINAL: exit=', { timeout: 15_000 });
+      await shot(phone, 'mobile-acp-terminal-stopped');
+      // The desktop's live block heard it too.
+      await expect(acpChat(page).locator('[data-testid="acp-terminal"][data-state="running"]')).toHaveCount(0, { timeout: 15_000 });
+      await expect(acpChatMessages(page)).toContainText('TERMINAL: exit=');
+    } finally {
+      await phone.context().close();
+    }
+  });
+
   test('without the Agent chats scope the tab says how to turn it on', async ({ browser, baseURL }) => {
     const phone = await openPhone(browser, baseURL);
     try {

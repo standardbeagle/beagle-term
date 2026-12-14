@@ -180,7 +180,7 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
         Register("acp.list", RpcWork.Plumbing, HandleList);
         Register("acp.attach", RpcWork.Plumbing, HandleAttach);
         Register("acp.detach", RpcWork.Plumbing, (c, r, ct) => AgentSessionAttach.DetachAsync(_journal, c, r, ct));
-        Register("acp.terminalKill", RpcWork.Plumbing, HandleTerminalKill);
+        RegisterTerminals();
         RegisterPlace();
         RegisterWatch();
     }
@@ -643,7 +643,7 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
     /// <c>acp.terminalKill {sessionId, terminalId}</c> — the user's Stop on an agent terminal's block. It is
     /// the spec's <c>terminal/kill</c>: the command ends, the terminal stays readable, and the agent (which
     /// is usually waiting on it) reads the output and the exit and releases it as it would after its own
-    /// kill. Owner-checked like every other mutation of a chat.
+    /// kill. Checked like every other mutation of a chat: its holder, or a window watching it.
     /// </summary>
     private async Task HandleTerminalKill(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
@@ -655,15 +655,14 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
                 "Missing required 'sessionId' and/or 'terminalId' parameter", ct);
             return;
         }
-        if (await OwnershipGuard.RefuseIfForeignAsync(client, request, _journal.OwnerOf(sessionId), ct))
+        if (await RefuseIfForeignAsync(client, request, sessionId, ct))
             return;
 
         try
         {
             var killed = await _acp.KillTerminalAsync(sessionId, terminalId, ct);
             if (killed) await client.ReplyAsync(request, new { sessionId, terminalId, killed = true }, ct);
-            else await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
-                "That terminal is no longer open: the agent released it, or its chat has ended", ct);
+            else await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, TerminalGone, ct);
         }
         catch (Exception ex)
         {
@@ -702,7 +701,7 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
             // B11. Null for a recovered conversation: its agent is gone and so are its turns.
             turnState = _acp.TurnState(s.SessionId)?.ToWire(),
             // What a list of chats shows without opening one (the phone's): working, waiting on the user, where.
-            busy = !s.Exited && _acp.IsTurnInFlight(s.SessionId),
+            busy = !s.Exited && (_acp.IsTurnInFlight(s.SessionId) || _acp.HasRunningTerminals(s.SessionId)),
             waiting = s.Exited ? 0 : _acp.PendingPermissionRequestIds(s.SessionId).Count,
             place = PeekPlace(s.Cwd),
         }).ToList();

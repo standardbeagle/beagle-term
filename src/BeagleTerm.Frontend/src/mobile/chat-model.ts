@@ -12,6 +12,7 @@
  */
 import { readElicitation, type AcpElicitation } from '$lib/utils/acp-elicitation';
 import type { AcpConfigOption } from '$lib/stores/acp-chat-state.svelte';
+import { foldTerminal, type AcpTerminalState } from '$lib/utils/acp-terminal';
 import type { ActivityState } from '$lib/utils/activity-state';
 import { resolveActivityState } from '$lib/utils/activity-state';
 
@@ -35,7 +36,9 @@ export type ChatItem =
   | { id: string; type: 'assistant'; text: string; streaming: boolean }
   | { id: string; type: 'system'; text: string; tone: 'info' | 'error' }
   /** One turn's tool calls, collapsed: their ids in the order first seen. */
-  | { id: string; type: 'tools'; toolIds: string[] };
+  | { id: string; type: 'tools'; toolIds: string[] }
+  /** A command the agent runs as a BeagleTerm terminal, where it started. */
+  | { id: string; type: 'terminal'; terminalId: string };
 
 export interface ChatQuestion {
   requestId: string;
@@ -56,6 +59,8 @@ export interface ChatModel {
   agent: string | null;
   items: ChatItem[];
   tools: Record<string, ChatTool>;
+  /** The agent's terminals, by id (the conversation's `terminal` items name them). */
+  terminals: Record<string, AcpTerminalState>;
   plan: PlanEntry[];
   /** The agent's thinking in the running turn (cleared when it ends). */
   thinking: string;
@@ -103,7 +108,7 @@ export const localId = (prefix: string): string =>
 
 export function createChat(chatId: string, agent: string | null = null, now = Date.now()): ChatModel {
   return {
-    chatId, agent, items: [], tools: {}, plan: [], thinking: '', options: [], busy: false, exited: false,
+    chatId, agent, items: [], tools: {}, terminals: {}, plan: [], thinking: '', options: [], busy: false, exited: false,
     recovered: false, closed: false, replaying: true, question: null, replayedQuestion: null, queue: [],
     lastActivityAt: now, turnTools: null, dropped: 0
   };
@@ -111,7 +116,9 @@ export function createChat(chatId: string, agent: string | null = null, now = Da
 
 function push(chat: ChatModel, item: ChatItem): void {
   chat.items.push(item);
-  if (chat.items.length > MAX_ITEMS) chat.items.splice(0, chat.items.length - MAX_ITEMS);
+  if (chat.items.length <= MAX_ITEMS) return;
+  for (const gone of chat.items.splice(0, chat.items.length - MAX_ITEMS))
+    if (gone.type === 'terminal') delete chat.terminals[gone.terminalId];
 }
 
 function system(chat: ChatModel, text: string, tone: 'info' | 'error' = 'info'): void {
@@ -129,6 +136,31 @@ function endTurn(chat: ChatModel): void {
   chat.turnTools = null;
   endStreaming(chat);
   for (const t of Object.values(chat.tools)) if (t.status === 'pending' || t.status === 'in_progress') t.status = 'interrupted';
+}
+
+/** One of the agent's terminals started, was read or ended (`acp.terminal`, a read, the attach statement). */
+export function applyTerminal(chat: ChatModel, payload: unknown): void {
+  const next = foldTerminal((id) => chat.terminals[id], payload);
+  if (!next) return;
+  const isNew = !chat.terminals[next.terminalId];
+  chat.terminals[next.terminalId] = next;
+  if (isNew) push(chat, { id: `term-${next.terminalId}`, type: 'terminal', terminalId: next.terminalId });
+}
+
+/** What the statement says is open now; one the replay left running that it does not list ended unseen. */
+function applyTerminals(chat: ChatModel, list: unknown): void {
+  const listed = new Set<string>();
+  for (const t of Array.isArray(list) ? list : []) {
+    applyTerminal(chat, t);
+    if (isObj(t) && typeof t.terminalId === 'string') listed.add(t.terminalId);
+  }
+  for (const t of Object.values(chat.terminals))
+    if (t.state === 'running' && !listed.has(t.terminalId)) applyTerminal(chat, { terminalId: t.terminalId, state: 'exited' });
+}
+
+/** Whether a command of the agent's is still running: the chat is then working, turn or no turn. */
+export function hasRunningTerminal(chat: Pick<ChatModel, 'terminals'>): boolean {
+  return Object.values(chat.terminals).some((t) => t.state === 'running');
 }
 
 function userText(chat: ChatModel, text: string, id?: string): void {
@@ -251,6 +283,10 @@ export function applyEvent(chat: ChatModel, event: unknown, now = Date.now()): v
       chat.lastActivityAt = now;
       return;
     }
+    case 'acp.terminal':
+      applyTerminal(chat, p);
+      chat.lastActivityAt = now;
+      return;
     case 'acp.permissionRequest': {
       const q = readQuestion(p.request);
       if (!q) {
@@ -324,8 +360,10 @@ export function applyAttached(chat: ChatModel, p: Obj): void {
     chat.exited = true;
     chat.recovered = p.recovered === true;
     chat.question = null;
+    applyTerminals(chat, []);   // an agent that is gone holds none
     return;
   }
+  applyTerminals(chat, p.terminals);
   const busy = p.busy === true;
   if (!busy) endTurn(chat);
   else chat.busy = true;
@@ -334,7 +372,9 @@ export function applyAttached(chat: ChatModel, p: Obj): void {
 }
 
 /** The state ring's word for the chat (the app's shared vocabulary). */
-export function chatActivity(chat: Pick<ChatModel, 'exited' | 'busy' | 'question' | 'lastActivityAt'>, connected: boolean, now: number): ActivityState {
+export function chatActivity(chat: Pick<ChatModel, 'exited' | 'busy' | 'question' | 'lastActivityAt' | 'terminals'>, connected: boolean, now: number): ActivityState {
+  // A running command is work however quiet it is: never "ready", and never "stalled".
+  if (connected && !chat.exited && !chat.question && hasRunningTerminal(chat)) return 'working';
   return resolveActivityState({
     connected: connected && !chat.exited,
     busy: chat.busy,

@@ -257,4 +257,64 @@ public class AcpWatchTests : IAsyncLifetime
         var both = await RequestAsync(phone, "acp.create", new { sessionId = "proj-3", project = "origin:x", resumeOf = chatId, window = true, remote = true });
         Assert.Equal("bad-request", both.GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
     }
+
+    [SkippableFact]
+    public async Task AWatchingWindowReadsAndStopsTheChatsOwnTerminals_AndNoOthers()
+    {
+        Skip.If(MockAcpCommand() is null, "Node or a space-free mock-acp.js path is unavailable");
+        Skip.If(OperatingSystem.IsWindows(), "The command here is a POSIX one");
+        var (owner, chatId) = await StartChatAsync("watch-term");
+        await using var holder = owner;
+        // A session for the terminal to run in.
+        var sm = await RequestAsync(owner, "sm.connect", new { connectionKind = "local", sessionKey = $"acp-watch-term-{Guid.NewGuid():N}" });
+        Assert.False(sm.TryGetProperty("error", out _), sm.GetRawText());
+        await using var phone = await ConnectAsync();
+        await RequestAsync(phone, "acp.watch", new { sessionId = chatId, window = true, remote = true });
+
+        await RequestAsync(owner, "acp.input", new
+        {
+            sessionId = chatId, content = """/term {"command":"sh","args":["-c","echo phone-sees-this; sleep 600"]}""",
+        });
+        var asked = await ReadUntilAsync(owner, e => Is(e, "acp.permissionRequest"));
+        using var question = JsonDocument.Parse(asked.GetProperty("params").GetProperty("request").GetString()!);
+        await RequestAsync(phone, "acp.permissionResponse", new
+        {
+            sessionId = chatId, requestId = question.RootElement.GetProperty("requestId").GetString(),
+            optionId = "allow-once", window = true, remote = true,
+        });
+
+        // The phone hears of it, though it never attached anything, and reads its screen.
+        var started = await ReadUntilAsync(phone, e => WatchedIs(e, "acp.terminal", "running"));
+        var terminalId = Inner(started).GetProperty("params").GetProperty("terminalId").GetString();
+        JsonElement read;
+        using (var timeout = TestTimeouts.HangToken())
+            do
+            {
+                timeout.Token.ThrowIfCancellationRequested();
+                read = (await RequestAsync(phone, "acp.terminalRead", new { sessionId = chatId, terminalId })).GetProperty("result");
+                await Task.Delay(50);
+            }
+            while (!read.GetRawText().Contains("phone-sees-this", StringComparison.Ordinal));
+        Assert.Equal("running", read.GetProperty("state").GetString());
+
+        // By chat and terminal together: another chat's id, or any process that is not this chat's, reads nothing.
+        var otherChat = await RequestAsync(phone, "acp.terminalRead", new { sessionId = "another-chat", terminalId });
+        Assert.Equal("terminal-gone", otherChat.GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
+        var otherProcess = await RequestAsync(phone, "acp.terminalRead", new { sessionId = chatId, terminalId = "not-a-terminal" });
+        Assert.True(otherProcess.TryGetProperty("error", out _));
+
+        // Listed as working while the command runs.
+        var list = await RequestAsync(phone, "acp.list");
+        Assert.True(list.GetProperty("result").GetProperty("sessions").EnumerateArray()
+            .Single(s => s.GetProperty("sessionId").GetString() == chatId).GetProperty("busy").GetBoolean());
+
+        // A client that neither holds nor watches it may not stop it; the watching window may.
+        await using (var stranger = await ConnectAsync())
+            Assert.True((await RequestAsync(stranger, "acp.terminalKill", new { sessionId = chatId, terminalId })).TryGetProperty("error", out _));
+        var stopped = await RequestAsync(phone, "acp.terminalKill", new { sessionId = chatId, terminalId, window = true, remote = true });
+        Assert.False(stopped.TryGetProperty("error", out _), stopped.GetRawText());
+        var ended = await ReadUntilAsync(phone, e => WatchedIs(e, "acp.terminal", "exited"));
+        Assert.Contains("phone-sees-this", Inner(ended).GetProperty("params").GetProperty("screen").GetString());
+        await ReadUntilAsync(owner, e => Is(e, "acp.idle") && owner.Notifications.Any(n => n.GetRawText().Contains("TERMINAL: exit=", StringComparison.Ordinal)));
+    }
 }

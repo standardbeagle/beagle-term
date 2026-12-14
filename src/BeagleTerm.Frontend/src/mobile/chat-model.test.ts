@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   applyEvent,
+  applyTerminal,
   chatActivity,
   chatTitle,
   createChat,
@@ -239,5 +240,42 @@ describe('chat-model: the list', () => {
     expect(groups[0].chats.map((c) => c.chatId)).toEqual(['b', 'a']);
     expect(chatTitle(list[0])).toBe('Codex · web');
     expect(chatTitle(list[2])).toBe('opencode');
+  });
+});
+
+describe('chat-model: the commands the agent runs as terminals', () => {
+  const start = ev('acp.terminal', { terminalId: 't1', state: 'running', command: 'npm test' });
+
+  it('shows one where it started, as work that is never idle or stalled, until it ends', () => {
+    const chat = live();
+    applyEvent(chat, start, 0);
+    expect(chat.items).toEqual([expect.objectContaining({ type: 'terminal', terminalId: 't1' })]);
+    expect(chatActivity(chat, true, 10 * 60_000)).toBe('working');
+    applyEvent(chat, ev('acp.terminal', { terminalId: 't1', state: 'exited', exitCode: 2, screen: 'boom' }));
+    expect(chat.terminals.t1).toMatchObject({ state: 'exited', exitCode: 2, screen: 'boom', command: 'npm test' });
+    expect(chat.items).toHaveLength(1);
+    expect(chatActivity(chat, true, 10 * 60_000)).toBe('ready');
+  });
+
+  it('an exit is final: neither a replayed start nor a read that was on its way revives it', () => {
+    const chat = live();
+    applyEvent(chat, start);
+    applyEvent(chat, ev('acp.terminal', { terminalId: 't1', state: 'exited', exitCode: 0, screen: 'done' }));
+    applyEvent(chat, start);
+    applyTerminal(chat, { terminalId: 't1', state: 'running', screen: 'old' });
+    expect(chat.terminals.t1).toMatchObject({ state: 'exited', screen: 'done' });
+  });
+
+  it('the statement says which are open now; one it does not list ended unseen, and a gone agent has none', () => {
+    const chat = createChat('c1');
+    applyEvent(chat, start);
+    applyEvent(chat, ev('acp.terminal', { terminalId: 't2', state: 'running' }));
+    applyEvent(chat, attached(true, { terminals: [{ terminalId: 't2', state: 'running' }] }));
+    expect([chat.terminals.t1.state, chat.terminals.t2.state]).toEqual(['exited', 'running']);
+
+    const gone = createChat('c1');
+    applyEvent(gone, start);
+    applyEvent(gone, attached(false, { recovered: true }));
+    expect(gone.terminals.t1.state).toBe('exited');
   });
 });

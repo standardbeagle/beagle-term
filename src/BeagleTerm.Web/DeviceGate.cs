@@ -154,6 +154,8 @@ internal static partial class DeviceGate
     [
         "chat:list", "chat:watch", "chat:unwatch",
         "chat:prompt", "chat:cancel", "chat:answer", "chat:setOption",
+        // A command the chat's agent runs: its output, and Stop. Both name the chat, so they reach no other terminal.
+        "chat:terminalRead", "chat:terminalStop",
         "chat:start", "chat:resume",
     ];
 

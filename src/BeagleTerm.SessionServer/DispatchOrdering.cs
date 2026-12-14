@@ -352,6 +352,8 @@ internal static class DispatchOrdering
             "acp.setConfigOption", "acp.list", "acp.attach", "acp.detach", "acp.watch", "acp.terminalKill");
         // Ending a watch (AgentSurface.Watch) touches only the surface's thread-safe watch table, and names no session.
         Add(Unordered, "acp.unwatch");
+        // A read of one agent terminal's screen, under that screen's own lock: polled, and never queued behind a turn.
+        Add(Unordered, "acp.terminalRead");
         // A chat's place (ChatPlaces): reads the journaled cwd or a process's directory and runs a bounded git status
         // in that tree. No stream, no per-client state — and never queued behind a turn, a create or a replay.
         Add(Unordered, "acp.place", "process.place");

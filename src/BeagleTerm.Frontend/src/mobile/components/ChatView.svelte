@@ -10,6 +10,7 @@
   import { onMount, type Snippet } from 'svelte';
   import StateRing from '$lib/components/StateRing.svelte';
   import AcpQuestionCard from '$lib/components/AcpQuestionCard.svelte';
+  import ChatTerminal from './ChatTerminal.svelte';
   import type { MobileTransport } from '../transport';
   import { createChatView } from '../chat-view.svelte';
   import { agentName, chatActivity, MAX_PROMPT_CHARS, toolsSummary, type ChatTool } from '../chat-model';
@@ -162,6 +163,10 @@
         <div class="msg assistant" data-testid="chat-assistant-message" data-streaming={item.streaming || undefined}>{item.text}</div>
       {:else if item.type === 'system'}
         <div class="msg system" data-tone={item.tone} role={item.tone === 'error' ? 'alert' : undefined} data-testid="chat-system-message">{item.text}</div>
+      {:else if item.type === 'terminal'}
+        {#if chat.terminals[item.terminalId]}
+          <ChatTerminal terminal={chat.terminals[item.terminalId]} live={!chat.replaying} onread={view.readTerminal} onstop={view.stopTerminal} />
+        {/if}
       {:else}
         {@const s = toolsSummary(chat, item.toolIds)}
         <div class="tools" data-testid="chat-tools">

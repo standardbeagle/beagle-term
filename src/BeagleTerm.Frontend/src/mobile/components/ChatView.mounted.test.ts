@@ -20,13 +20,14 @@ type Sent = { method: string; payload: Record<string, unknown> };
 function fakeTransport(refuse: Record<string, string> = {}) {
   const subs = new Map<string, Set<(p: unknown) => void>>();
   const sent: Sent[] = [];
+  const reply: Record<string, unknown> = {};
   const transport: Pick<MobileTransport, 'request' | 'on' | 'onLink'> = {
     request: async <T,>(method: string, payload?: unknown): Promise<RpcOutcome<T>> => {
       sent.push({ method, payload: (payload ?? {}) as Record<string, unknown> });
       if (refuse[method])
         return { ok: false, error: new RpcError('backend', method, 'c', 'refused', { code: refuse[method] }) } as RpcOutcome<T>;
       if (method === 'chat:watch') return { ok: true, value: { watchId: 'w-1', agent: 'codex' } as T };
-      return { ok: true, value: {} as T };
+      return { ok: true, value: (reply[method] ?? {}) as T };
     },
     on: <T,>(type: string, h: (p: T) => void) => {
       const set = subs.get(type) ?? new Set();
@@ -38,7 +39,7 @@ function fakeTransport(refuse: Record<string, string> = {}) {
   };
   const emit = (method: string, params: Record<string, unknown> = {}, watchId = 'w-1') =>
     subs.get('chat:event')?.forEach((h) => h({ watchId, chatId: 'chat-1', event: { method, params: { sessionId: 'chat-1', ...params } } }));
-  return { transport, sent, emit };
+  return { transport, sent, emit, reply };
 }
 
 let mounted: Record<string, unknown> | null = null;
@@ -191,5 +192,42 @@ describe('the phone’s agent chat', () => {
     const off = fakeTransport({ 'chat:watch': 'chats' });
     const refused = await render(off);
     await vi.waitFor(() => expect($(refused, 'chat-watch-error')?.textContent).toContain('Agent chats'));
+  });
+
+  it('shows a command the agent runs: reads its output once the history is in, stops it, and keeps how it ended', async () => {
+    const t = fakeTransport();
+    const host = await render(t);
+    const reads = () => t.sent.filter((s) => s.method === 'chat:terminalRead');
+    t.emit('acp.terminal', { terminalId: 't1', state: 'running', command: 'npm test' });
+    await tick();
+    expect(reads(), 'read a terminal the replay only mentions').toHaveLength(0);
+
+    t.reply['chat:terminalRead'] = { terminal: { terminalId: 't1', state: 'running', screen: 'tick-1' } };
+    t.emit('acp.attached', { busy: true, pendingPermissionIds: [], terminals: [{ terminalId: 't1', state: 'running' }] });
+    await vi.waitFor(() => expect($(host, 'chat-terminal-output')?.textContent).toBe('tick-1'));
+    expect(reads()[0].payload).toEqual({ chatId: 'chat-1', terminalId: 't1', sessionManagerId: 'host:wsl' });
+    expect($(host, 'chat-view')?.getAttribute('data-state')).toBe('working');
+
+    $(host, 'chat-terminal-stop')!.click();
+    await vi.waitFor(() => expect(t.sent.at(-1)).toEqual({ method: 'chat:terminalStop', payload: { chatId: 'chat-1', terminalId: 't1', sessionManagerId: 'host:wsl' } }));
+    t.emit('acp.terminal', { terminalId: 't1', state: 'exited', signal: 'SIGHUP', screen: 'tick-9' });
+    await tick();
+    expect($(host, 'chat-terminal-stop')).toBeNull();
+    expect($(host, 'chat-terminal-status')?.textContent).toBe('stopped (SIGHUP)');
+    expect($(host, 'chat-terminal-output')?.textContent, 'the output the user was reading folded away').toBe('tick-9');
+  });
+
+  it('folds a command that ended before the chat was opened, and opens it on a tap', async () => {
+    const t = fakeTransport();
+    const host = await render(t);
+    t.emit('acp.terminal', { terminalId: 't1', state: 'running', command: 'ls' });
+    t.emit('acp.terminal', { terminalId: 't1', state: 'exited', exitCode: 0, screen: 'a b' });
+    t.emit('acp.attached', { busy: false, pendingPermissionIds: [], terminals: [] });
+    await tick();
+    expect($(host, 'chat-terminal-output')).toBeNull();
+    $(host, 'chat-terminal-toggle')!.click();
+    await tick();
+    expect($(host, 'chat-terminal-output')?.textContent).toBe('a b');
+    expect(t.sent.some((s) => s.method === 'chat:terminalRead')).toBe(false);
   });
 });
