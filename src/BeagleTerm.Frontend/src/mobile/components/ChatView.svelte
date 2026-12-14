@@ -96,7 +96,7 @@
   data-busy={chat.busy || undefined} aria-label="Agent chat {title}">
   <header class="head">
     <button type="button" class="back" onclick={onclose} data-testid="chat-back" aria-label="Back to the chats">‹</button>
-    <StateRing state={ring} announce={false} />
+    <StateRing state={ring} still announce={false} />
     <h2 class="name">{title}</h2>
     {#if chat.options.length || permission}
       <button type="button" class="tool-btn" aria-expanded={showSettings} onclick={() => (showSettings = !showSettings)}

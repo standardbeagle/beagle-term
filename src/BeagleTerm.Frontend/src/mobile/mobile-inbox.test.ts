@@ -672,6 +672,26 @@ describe('every terminal, grouped by project', () => {
     store.stop();
   });
 
+  it('a WSL host\'s Windows shell is started by its name; only the ones it can open are offered', async () => {
+    const t = fakeTransport({
+      'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [] }),
+      'shell:list': () => ok({ windows: { shells: [
+        { command: 'windows:pwsh', name: 'p', title: 'PowerShell 7 (Windows · DEVBOX)', available: true },
+        { command: 'windows:ps-bash', name: 'b', title: 'b', available: false }
+      ] } }),
+      'process:spawnInProject': () => ok({ processId: 'p-win', sessionManagerId: 'sm-r', name: 'windows:pwsh' })
+    });
+    const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
+    store.start();
+    await settle();
+    const project = { key: 'repo:/w/web', name: 'web', hostKey: 'wsl:Ubuntu', via: 'sm-r' };
+    expect((await store.windowsShells(project)).map((s) => s.command)).toEqual(['windows:pwsh']);
+    expect(await store.newTerminal(project, 'windows:pwsh')).toBeNull();
+    expect(t.sent.find((s) => s.method === 'process:spawnInProject')?.payload)
+      .toEqual({ project: 'repo:/w/web', shell: 'windows:pwsh', sessionManagerId: 'sm-r' });
+    store.stop();
+  });
+
   it('says why when the web host refuses it (no Full terminal scope)', async () => {
     const t = fakeTransport({
       'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [] }),

@@ -156,7 +156,7 @@ public class AcpWatchTests : IAsyncLifetime
 
         var prompted = Inner(await ReadUntilAsync(phone, e => WatchedIs(e, "acp.prompted", "asked from the queue")));
         // The holder has shown it from `sent`, and passes over a prompt that names no composer.
-        Assert.Equal(JsonValueKind.Null, prompted.GetProperty("params").GetProperty("promptId").ValueKind);
+        Assert.False(prompted.GetProperty("params").TryGetProperty("promptId", out _));
         await ReadUntilAsync(phone, e => WatchedIs(e, "acp.delta", "asked from the queue"));
     }
 

@@ -89,6 +89,7 @@ func init() {
 		{name: "op", run: cmdOp},
 		{name: "check", run: cmdCheck},
 		{name: "templates", aliases: []string{"template"}, run: cmdTemplates},
+		{name: "shells", aliases: []string{"shell"}, run: cmdShells},
 		{name: "term", run: cmdTerm},
 		{name: "desktop", run: cmdDesktop},
 		{name: "browser", run: cmdBrowser},
@@ -175,6 +176,8 @@ Usage:
   beaglectl op start --template <name> [--name <title>] [--cwd <dir>] [--host <uri>] "<task>"   Start an agent template:
                                 the host's daemon fills in its command and role, the task is one argument
   beaglectl templates [--json] [--host <uri>]   The agent templates on this host: name, description, command
+  beaglectl shells [--json] [--host <uri>]   The Windows shells a WSL host can open, and why one cannot be:
+                                start one with  op start -- windows:pwsh
   (every "op" command takes --host wsl://[Distro] | ssh://[user@]host[:port], or BEAGLE_HOST)
   beaglectl check list|get|report  Build/test/lint results the daemon recognised: counts, file:line diagnostics,
                                 failed tests (beaglectl check help)

@@ -304,6 +304,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         Register("process.run", RpcWork.NewWork, HandleProcessRun);
         Register("process.spawn", RpcWork.NewWork, HandleProcessSpawn);
         RegisterTemplateMethods();
+        RegisterWindowsShellMethods();
         Register("process.list", RpcWork.Plumbing, HandleProcessList);
         Register("process.kill", RpcWork.Plumbing, HandleProcessKill);
         Register("process.input", RpcWork.Plumbing, HandleProcessInput);
@@ -694,7 +695,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             // "Internal error" left a /claude panel with nothing to act on.
             RpcErrorScrub.LogFault("process.spawn", notFound.InnerException ?? notFound);
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InternalError, notFound.Message,
-                new { command = notFound.Command, reason = "not-found" }, cancellationToken);
+                new { command = notFound.Command, reason = notFound.Reason }, cancellationToken);
         }
         catch (Exception ex)
         {
@@ -2033,6 +2034,10 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         // passed off as the program's: the window then says "ended", not "failed with -1".
         var exitCodeKnown = exiting?.ExitCodeKnown ?? true;
         ServerLog.Log($"process.exited: processId={processId} exitCode={exitCode}{(exitCodeKnown ? "" : " (unknown)")}");
+        // A Windows shell that ends as it starts says why only on its own screen (interop's error, a policy's
+        // refusal), which the window may never have drawn: kept in the log, and only from before anyone could type.
+        if (exiting is { ShellTitle: not null } && exitCode != 0 && DateTime.UtcNow - exiting.Model.StartedAt < TimeSpan.FromSeconds(3))
+            ServerLog.Log($"process.exited: {exiting.Model.Command} ended as it started, in {exiting.Model.Cols}x{exiting.Model.Rows}: {exiting.Preview()?.ReplaceLineEndings(" | ") ?? "(nothing on its screen)"}");
         _feeders.TryRemove(processId, out _);
         OnChatExited(processId);
         try { ExitObserved?.Invoke(processId, exitCode); }
