@@ -178,9 +178,10 @@ internal static partial class HostSetup
                     "Upgrade the host to a newer release of its distribution; glibc cannot be updated on its own.")
                 : Missing("libstdc++.so.6", "its libstdc++ is too old", os);
         }
-        // musl's loader names glibc's own symbols or its missing loader; a glibc binary under musl says only "not found".
+        // musl's loader names glibc's own symbols or its missing loader; a glibc binary under musl is only "not found".
         if (output.Contains("ld-musl", StringComparison.Ordinal)
-            || (os.Packages == PackageManager.Apk && output.Contains("not found", StringComparison.Ordinal)))
+            || (os.Packages == PackageManager.Apk && (output.Contains("not found", StringComparison.Ordinal)
+                || output.Contains("No such file or directory", StringComparison.Ordinal))))
             return new HostSetupProblem(HostSetupKind.Musl,
                 "it uses musl instead of glibc, and the session server is built for glibc", null,
                 "Use a glibc distribution for the host (Debian, Ubuntu, Fedora). Plain SSH terminals still work there.");

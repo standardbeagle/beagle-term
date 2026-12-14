@@ -41,6 +41,19 @@ public sealed class InstallerContainerTests(ITestOutputHelper output) : IDisposa
     public Task DebianSlim_WithoutIcu_GetsAWorkingSession() => DeploysAndWorksAsync("debian:13-slim", hasIcu: false);
 
     [SkippableFact]
+    public Task Fedora_WithoutIcu_GetsAWorkingSession() => DeploysAndWorksAsync("fedora:43", hasIcu: false);
+
+    /// <summary>The server is built for glibc: Alpine is told so, not "unreachable".</summary>
+    [SkippableFact]
+    public async Task Alpine_IsToldWhatItNeeds()
+    {
+        await StartAsync("alpine:3.22");
+        var report = StagedDeploy.Parse(Sh(PrepareScript()));
+        output.WriteLine(report.FailedDetail ?? "");
+        Assert.Equal(HostSetupKind.Musl, report.Setup?.Kind);
+    }
+
+    [SkippableFact]
     public async Task AMissingLibrary_IsNamed_WithThisDistributionsCommand()
     {
         await StartAsync("ubuntu:26.04");

@@ -68,6 +68,12 @@ public class HostSetupTests
         Assert.False(string.IsNullOrEmpty(problem.Advice));
     }
 
+    /// <summary>What busybox says of a glibc program on a stock Alpine 3.22, where the file itself is there.</summary>
+    [Fact]
+    public void Alpine_IsToldItUsesMusl() =>
+        Assert.Equal(HostSetupKind.Musl, HostSetup.Diagnose(
+            "timeout: can't execute '/root/.beagle-term.staging-x/workspace-server': No such file or directory", Os("alpine", "3.22.1"))!.Kind);
+
     [Fact]
     public void AnUnrecognisedCrash_IsNotGuessedAt() =>
         Assert.Null(HostSetup.Diagnose("Unhandled exception. System.Exception: boom", Os("ubuntu", "26.04")));
