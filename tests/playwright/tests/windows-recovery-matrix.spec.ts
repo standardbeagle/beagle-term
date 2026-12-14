@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
   acpChat, acpChatInput, acpChatMessages, addDesktop, backendHealthy, chatMessages, claudeChat, closeAllSessions, cmContent,
-  e2eSessionDaemons, resetAppState, tabs, textarea,
+  e2eSessionDaemons, resetAppState, tabs, textarea, unfoldActiveDesktop,
 } from '../fixtures';
 import { installBackendSocketSeam, waitForLayoutPersisted } from '../fixtures/layout-signals';
 
@@ -186,7 +186,10 @@ async function walk(page: Page, w: Work) {
   }
   // The PowerShell tab's variable.
   await tabs(page).first().click({ timeout: 5_000 }).catch(() => {});
+  await unfoldActiveDesktop(page).catch(() => {});
+  out.rows = await page.locator('.children[data-active] [data-testid="process-row"]').allInnerTexts().catch(() => []);
   await page.locator('.children[data-active] [data-testid="process-row"]').first().click({ timeout: 5_000 }).catch(() => {});
+  await sleep(1_000);
   try {
     await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 15_000 });
     await textarea(page).fill(`Write-Output "var=[$global:rm] mod=[$((Get-Module Microsoft.PowerShell.Archive).Name)]"`);
