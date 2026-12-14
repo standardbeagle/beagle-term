@@ -77,7 +77,7 @@ describe('AppMenu', () => {
     expect([...menu()!.querySelectorAll('[role="menuitem"]')].map((i) => i.getAttribute('data-testid'))).toEqual([
       'app-menu-settings', 'app-menu-shortcuts', 'app-menu-help',
       'app-menu-desktop-close', 'app-menu-desktop-shutdown',
-      'app-menu-update', 'app-menu-report', 'app-menu-feedback',
+      'app-menu-build', 'app-menu-update', 'app-menu-report', 'app-menu-feedback',
       'app-reload', 'app-exit', 'app-close-all'
     ]);
   });

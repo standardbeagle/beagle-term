@@ -126,6 +126,35 @@ describe('AcpChat permission prompt', () => {
     expect(session.blockedOnUser).toBe(true);
   });
 
+  it("shows the agent's question as a form and sends the answer on the permission path", async () => {
+    const { el, session } = await liveChat('acp-1');
+    deliver('acp:permissionRequest', {
+      sessionId: 'acp-1',
+      request: JSON.stringify({
+        requestId: 'q-1', kind: 'elicitation', options: [], toolCall: { title: 'Codex needs your input to continue.' },
+        elicitation: {
+          mode: 'form', message: 'Codex needs your input to continue.',
+          requestedSchema: { type: 'object', properties: { color: { type: 'string', title: 'Which color?', oneOf: [{ const: 'Red', title: 'Red' }, { const: 'Blue', title: 'Blue' }] } }, required: ['color'] }
+        }
+      })
+    });
+    await settle();
+
+    expect(el.querySelector('[data-testid="acp-question"]')).not.toBeNull();
+    expect(session.blockedOnUser).toBe(true);
+    const blue = [...el.querySelectorAll<HTMLInputElement>('input[type="radio"]')].find((r) => r.value === 'Blue')!;
+    blue.checked = true;
+    blue.dispatchEvent(new Event('change', { bubbles: true }));
+    await settle();
+    el.querySelector<HTMLButtonElement>('[data-testid="acp-question-submit"]')!.click();
+    await settle();
+
+    expect(sent('acp:permissionResponse')[0]).toEqual({
+      sessionId: 'acp-1', requestId: 'q-1', answer: { action: 'accept', content: { color: 'Blue' } }
+    });
+    expect(el.querySelector('[data-testid="acp-question"]')).toBeNull();
+  });
+
   it('a restored prompt can be dismissed without sending anything', async () => {
     const { el, session } = await prompted();
     button(el, 'Allow')!.click();
@@ -238,6 +267,47 @@ describe('AcpChat Stop', () => {
     await settle();
     expect(session.isProcessing).toBe(false);
     expect(lastMessage(session).content).toContain('did not confirm');
+  });
+});
+
+describe('AcpChat compaction and turn usage', () => {
+  it('writes one line per compaction, started and then settled', async () => {
+    const { session } = await liveChat('acp-1');
+    deliver('acp:update', { sessionId: 'acp-1', kind: 'compaction_update', update: { compactionId: 'c1', status: 'in_progress' } });
+    await settle();
+    deliver('acp:update', { sessionId: 'acp-1', kind: 'compaction_summary_chunk', update: { compactionId: 'c1', content: { type: 'text', text: 'secret summary' } } });
+    deliver('acp:update', { sessionId: 'acp-1', kind: 'compaction_update', update: { compactionId: 'c1', status: 'completed' } });
+    await settle();
+
+    const lines = session.messages.filter((m) => m.id === 'compaction:c1');
+    expect(lines).toHaveLength(1);
+    expect(lines[0].content).toMatch(/^Conversation compacted/);
+    expect(session.messages.some((m) => m.content.includes('secret summary'))).toBe(false);
+  });
+
+  it("adds a turn's token counts to the stats", async () => {
+    const { session } = await liveChat('acp-1');
+    deliver('acp:update', { sessionId: 'acp-1', kind: '_turn_usage', update: { inputTokens: 100, outputTokens: 20, cachedReadTokens: 50 } });
+    await settle();
+    expect(session.stats.inputTokens).toBe(100);
+    expect(session.stats.outputTokens).toBe(20);
+    expect(session.stats.cacheReadTokens).toBe(50);
+  });
+
+  it('offers Compact only when the agent advertises /compact, and sends it', async () => {
+    const { el, session } = await liveChat('acp-1');
+    expect(el.querySelector('[data-testid="chat-compact"]')).toBeNull();
+    deliver('acp:update', {
+      sessionId: 'acp-1', kind: 'available_commands_update',
+      update: { availableCommands: [{ name: 'compact', description: 'Compact the conversation' }] }
+    });
+    await settle();
+    const button = el.querySelector<HTMLButtonElement>('[data-testid="chat-compact"]');
+    expect(button).not.toBeNull();
+    button!.click();
+    await settle();
+    expect(sent('acp:input').at(-1)).toMatchObject({ sessionId: 'acp-1', content: '/compact' });
+    expect(session.messages.at(-1)?.content).toBe('/compact');
   });
 });
 
@@ -654,5 +724,64 @@ describe('AcpChat signed out (D9)', () => {
     deliver('acp:signedOut', signedOut);
     await settle();
     expect(el.querySelector('[data-testid="acp-signin-retry"]')).toBeNull();
+  });
+});
+
+describe('AcpChat resumed conversation', () => {
+  const userChunk = (text: string) => ({
+    sessionId: 'acp-1', kind: 'user_message_chunk',
+    update: { sessionUpdate: 'user_message_chunk', content: { type: 'text', text } }
+  });
+  const transcript = (session: AiChatSession) =>
+    session.messages.filter((m) => m.role === 'user' || m.role === 'assistant').map((m) => `${m.role}: ${m.content}`);
+
+  // What agy 1.5.30 sends for a two-turn conversation on session/load (and what the host's journal
+  // replays on a reattach): each prompt as user_message_chunk, each reply as agent_message_chunk.
+  it('shows both sides of a replayed conversation, each turn once and in order', async () => {
+    const session = openSession();
+    session.open({ resumeAgentSessionId: 'agent-conv-1' });
+    mountChat(session);
+    await settle();
+    deliver('acp:created', { sessionId: 'acp-1', correlationId: sent('acp:create')[0].correlationId, contextRestored: true });
+    deliver('acp:update', userChunk('Reply with exactly: alpha'));
+    deliver('acp:delta', { sessionId: 'acp-1', content: 'alpha' });
+    deliver('acp:update', userChunk('Reply with exactly: beta'));
+    deliver('acp:delta', { sessionId: 'acp-1', content: 'beta' });
+    deliver('acp:idle', { sessionId: 'acp-1' });
+    await settle();
+
+    expect(transcript(session)).toEqual([
+      'user: Reply with exactly: alpha',
+      'assistant: alpha',
+      'user: Reply with exactly: beta',
+      'assistant: beta'
+    ]);
+    expect(session.messages.some((m) => m.isStreaming)).toBe(false);
+    expect(session.isProcessing).toBe(false);
+
+    // The conversation carries on below its history, not inside the last reply.
+    deliver('acp:delta', { sessionId: 'acp-1', content: 'gamma' });
+    await settle();
+    expect(transcript(session).at(-1)).toBe('assistant: gamma');
+  });
+
+  it('joins a prompt sent in several chunks into one message', async () => {
+    const { session } = await liveChat('acp-1');
+    deliver('acp:update', userChunk('Reply with '));
+    deliver('acp:update', userChunk('exactly: alpha'));
+    deliver('acp:delta', { sessionId: 'acp-1', content: 'alpha' });
+    deliver('acp:update', userChunk('again'));
+    await settle();
+    expect(transcript(session)).toEqual(['user: Reply with exactly: alpha', 'assistant: alpha', 'user: again']);
+  });
+
+  it("shows the agent's title for the conversation", async () => {
+    const { el } = await liveChat('acp-1');
+    deliver('acp:update', {
+      sessionId: 'acp-1', kind: 'session_info_update',
+      update: { sessionUpdate: 'session_info_update', title: 'Alpha Request Response' }
+    });
+    await settle();
+    expect(el.querySelector('[data-testid="acp-session-title"]')?.textContent).toBe('Alpha Request Response');
   });
 });

@@ -221,10 +221,12 @@ internal sealed class AutoContinue
             if (verdict.State == ActivityClassifier.NeedsInput) return (Outcome.NeedsInput, null);
             var quiet = target.LastOutputAt is { } lastOutput ? now.UtcDateTime - lastOutput : TimeSpan.MaxValue;
             var idle = verdict is { State: ActivityClassifier.Idle, Generic: false } && target.HasPromptRules;
-            // The agent's own lifecycle hook says it is at its prompt (Stop, or SessionStart for a resume): that is
-            // the word to act on, settled from the report — a repainting footer is never quiet, and need not be.
+            // The agent's own word says it is at its prompt — a lifecycle hook (Stop, or SessionStart for a resume) or
+            // its program status (agy's OSC 7501 idle): that is the word to act on, settled from the report — a
+            // repainting footer is never quiet, and need not be. agy has no prompt rules, so without this an agy cut
+            // off by a restart was never continued (it gave up after ArmWait: "no prompt rules for this agent").
             if (verdict is { State: ActivityClassifier.Idle, ReportedAt: { } reportedAt, Source: { } source }
-                && source.StartsWith("hook:", StringComparison.Ordinal))
+                && ActivityClassifier.IsOwnWord(verdict))
             {
                 if (now.UtcDateTime - reportedAt >= Settle) return await FireAsync(target, request, ct).ConfigureAwait(false);
                 seenAtPrompt = true;

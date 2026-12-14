@@ -88,16 +88,18 @@ public sealed class ScreenHandlerTests
     }
 
     [Fact]
-    public async Task Send_IsTypedWhenReady_AsADevice_AndSaysWhatBecameOfIt()
+    public async Task Send_IsTypedNow_AsADevice_NeverHeldUntilReady_AndSaysWhatBecameOfIt()
     {
+        // A terminal is never queued by BeagleTerm: a busy TUI (Claude Code mid-turn) queues a typed line itself.
         var rig = new Rig();
-        rig.Bridge.On("msg.send", """{"messageId":"m1","results":[{"address":"%1","processId":"p1","delivered":false,"mode":"typed","reason":"queued","queued":true,"status":"queued"}]}""");
+        rig.Bridge.On("msg.send", """{"messageId":"m1","results":[{"address":"%1","processId":"p1","delivered":true,"mode":"typed","status":"delivered","submitted":true}]}""");
         var (type, payload) = await rig.SendAsync("msg:send", """{"correlationId":"c1","processId":"p1","text":"run the tests"}""");
         Assert.Equal("msg:send:result", type);
-        Assert.Equal("queued", payload.GetProperty("status").GetString());
+        Assert.Equal("delivered", payload.GetProperty("status").GetString());
         var sent = Assert.Single(rig.Bridge.Requests, r => r.Method != "server.capabilities").Params;
         Assert.Contains("\"mode\":\"typed\"", sent);
-        Assert.Contains("\"whenReady\":true", sent);
+        Assert.Contains("\"interrupt\":true", sent);
+        Assert.DoesNotContain("whenReady", sent);
         Assert.Contains("\"device\":true", sent);
     }
 
