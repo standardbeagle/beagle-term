@@ -15,10 +15,16 @@ namespace BeagleTerm.SessionServer;
 /// Lowering a level is always allowed to whoever may change the chat at all: asking more often is never the unsafe side.
 /// </para>
 /// <para>
-/// At create the level comes from, in order: an allow-all flag the user typed (<c>/acp agy
-/// --dangerously-skip-permissions</c>, for that chat only); a level the caller asked for (<c>chat open --permission</c>);
-/// the level the user last chose for this agent in this project on this host (<see cref="AcpPermissionMemory"/>); the
-/// user's default from Settings; else Ask.
+/// At create the level comes from, in order: a level the caller asked for (<c>chat open --permission</c>); an allow-all
+/// flag typed on the command (<c>/acp agy --dangerously-skip-permissions</c>, for that chat only); the level the user last
+/// chose for this agent in this project on this host (<see cref="AcpPermissionMemory"/>); the user's default from
+/// Settings; else Ask. An Allow all that a non-user caller did not ask for (remembered, or the default) is simply not
+/// given to it: its chat starts at Ask.
+/// </para>
+/// <para>
+/// <b>A resume never raises the level.</b> It continues at the level the conversation itself last had, not the one its
+/// command line was typed with: a chat opened with the flag and lowered to Ask stays at Ask across a daemon restart.
+/// With no record of its level, Allow all is not assumed.
 /// </para>
 /// </summary>
 internal static class AcpPermissionAuthority
@@ -35,21 +41,29 @@ internal static class AcpPermissionAuthority
         public const string Remembered = "remembered";
         public const string Default = "default";
         public const string None = "none";
+        /// <summary>The level the resumed conversation last had.</summary>
+        public const string Resumed = "resumed";
     }
 
     internal sealed record Decision(AcpPermissionLevel Level, string Source, string? Refusal);
 
-    public static Decision ForCreate(bool callerIsWindow, bool typedAllowAll, AcpPermissionLevel? requested,
-        AcpPermissionLevel? remembered, AcpPermissionLevel? userDefault)
+    /// <summary><paramref name="callerIsUser"/>: a window, opening the chat for the user rather than for a caller of
+    /// <c>chat open</c> the user was not asked about.</summary>
+    public static Decision ForCreate(bool callerIsUser, bool typedAllowAll, AcpPermissionLevel? requested,
+        AcpPermissionLevel? remembered, AcpPermissionLevel? userDefault, bool resuming = false, AcpPermissionLevel? resumed = null)
     {
-        var (level, source) = typedAllowAll ? (AcpPermissionLevel.AllowAll, Sources.Typed)
-            : requested is { } r ? (r, Sources.Requested)
+        if (resuming && resumed is { } own)
+            return new Decision(own == AcpPermissionLevel.AllowAll && !callerIsUser ? AcpPermissionLevel.Ask : own, Sources.Resumed, null);
+        var (level, source) = requested is { } r ? (r, Sources.Requested)
+            : typedAllowAll ? (AcpPermissionLevel.AllowAll, Sources.Typed)
             : remembered is { } m ? (m, Sources.Remembered)
             : userDefault is { } d ? (d, Sources.Default)
             : (AcpPermissionLevel.Ask, Sources.None);
-        return level == AcpPermissionLevel.AllowAll && !callerIsWindow
-            ? new Decision(AcpPermissionLevel.Ask, source, UserOnlyMessage)
-            : new Decision(level, source, null);
+        if (level != AcpPermissionLevel.AllowAll) return new Decision(level, source, null);
+        if (resuming) return new Decision(AcpPermissionLevel.Ask, Sources.None, null);
+        if (callerIsUser) return new Decision(level, source, null);
+        var asked = source is Sources.Requested or Sources.Typed;
+        return new Decision(AcpPermissionLevel.Ask, source, asked ? UserOnlyMessage : null);
     }
 
     /// <summary>Why <paramref name="level"/> may not be set by this caller, or null when it may.</summary>

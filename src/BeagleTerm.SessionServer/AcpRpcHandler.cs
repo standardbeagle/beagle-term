@@ -233,6 +233,10 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
     /// <summary>The remembered levels (<see cref="AcpPermissionMemory"/>); null in a test handler, which remembers nothing.</summary>
     internal AcpPermissionMemory? PermissionMemory { get; set; }
 
+    /// <summary>Each conversation's own level, by the agent's session id: what a resume continues at, so a restart never
+    /// raises a chat back to the flag it was typed with.</summary>
+    internal AcpPermissionMemory? ChatLevels { get; set; }
+
     /// <summary>The memory key for an agent in a directory: the directory's project where the daemon knows it.</summary>
     private string? PermissionKeyOf(string? command, string? cwd)
     {
@@ -285,6 +289,7 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
         _surface.SendGated(sessionId, "acp.permissionLevel", new { sessionId, level = wire, by });
         if (AcpPermissionAuthority.Remembers(isWindow) && _journal.TryGet(sessionId, out var entry))
             PermissionMemory?.Remember(PermissionKeyOf(entry.Command, entry.Cwd), level.Value);
+        ChatLevels?.Remember(AcpPermissionMemory.ChatKeyOf(_acp.AgentSessionIdOf(sessionId)), level.Value);
         ServerLog.Log($"ACP permission: {sessionId} -> {wire} by {by}" + (answered.Count > 0 ? $", {answered.Count} waiting request(s) approved" : ""));
         await client.ReplyAsync(request, new { sessionId, level = wire, answered = answered.Count }, ct);
     }
@@ -376,8 +381,12 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
         catch (AcpUserFacingException) { typedAllowAll = false; } // the create below reports the bad command itself
         // A window says so on the request (`window: true`, `remote` for the web host), as every window-only act does.
         client.TryDeclareWindow(request);
-        var permission = AcpPermissionAuthority.ForCreate(client.IsWindow, typedAllowAll, requested,
-            PermissionMemory?.LevelFor(PermissionKeyOf(command, cwd)), userDefault);
+        // A chat a caller had the window open (`chat open`), with no Allow from the user, is that caller's: not the user's act.
+        var callerIsUser = client.IsWindow && request.GetParam("openedByCaller") is not { ValueKind: JsonValueKind.True };
+        var resumeId = request.GetStringParam("resumeAgentSessionId");
+        var permission = AcpPermissionAuthority.ForCreate(callerIsUser, typedAllowAll, requested,
+            PermissionMemory?.LevelFor(PermissionKeyOf(command, cwd)), userDefault,
+            resuming: !string.IsNullOrEmpty(resumeId), resumed: ChatLevels?.LevelFor(AcpPermissionMemory.ChatKeyOf(resumeId)));
         if (permission.Refusal is { } refusal)
         {
             await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams, refusal,
@@ -399,7 +408,7 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
 
         // A restart of a recovered chat: resume the agent's own session when the agent can
         // (session/load); the transcript the client already holds is the fallback continuity.
-        var resumeAgentSessionId = request.GetStringParam("resumeAgentSessionId");
+        var resumeAgentSessionId = resumeId;
         var created = false;
 
         try
@@ -424,6 +433,7 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
             // The agent's own id, kept with the transcript so a recovered entry can be resumed.
             _journal.CommitCreate(registration, _acp.AgentSessionIdOf(sessionId));
             committed = true;
+            ChatLevels?.Remember(AcpPermissionMemory.ChatKeyOf(_acp.AgentSessionIdOf(sessionId)), permission.Level);
 
             // null: nothing was asked to resume. false: a fresh conversation in place of the one asked for.
             var contextRestored = string.IsNullOrEmpty(resumeAgentSessionId) ? (bool?)null : _acp.ContextRestoredOf(sessionId) == true;

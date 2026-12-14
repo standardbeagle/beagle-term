@@ -103,6 +103,10 @@ public sealed record AcpCreateRequest
     /// to the host as the request's window declaration; the host treats either as the user.
     /// </summary>
     public bool RemoteWindow { get; init; }
+
+    /// <summary>A caller of <c>chat open</c> had the window open this chat and the user was not asked: not the user's act,
+    /// so the host does not start it at Allow all.</summary>
+    public bool OpenedByCaller { get; init; }
 }
 
 /// <summary>

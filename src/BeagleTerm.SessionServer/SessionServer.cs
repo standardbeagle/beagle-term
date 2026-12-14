@@ -561,6 +561,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _processHandler.NameMemory = new TerminalNameMemory(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "terminal-names.json"));
         // The permission level the user last chose per agent and project (AcpPermissionMemory), beside it.
         _acpHandler.PermissionMemory = new AcpPermissionMemory(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "acp-permissions.json"));
+        _acpHandler.ChatLevels = new AcpPermissionMemory(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "acp-chat-permissions.json"));
         _desktopHandler.Window.HolderOf = _processHandler.HolderClientIdOf;
         _browserWatchHandler = new BrowserWatchRpcHandler(_desktopHandler.Window);
         _smHandler = new SmRpcHandler(_managerRegistry, _transcripts, _clients)
@@ -674,6 +675,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _processHandler.NameMemory = new TerminalNameMemory(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "terminal-names.json"));
         // The permission level the user last chose per agent and project (AcpPermissionMemory), beside it.
         _acpHandler.PermissionMemory = new AcpPermissionMemory(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "acp-permissions.json"));
+        _acpHandler.ChatLevels = new AcpPermissionMemory(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "acp-chat-permissions.json"));
         _desktopHandler.Window.HolderOf = _processHandler.HolderClientIdOf;
         _browserWatchHandler = new BrowserWatchRpcHandler(_desktopHandler.Window);
         _smHandler = new SmRpcHandler(_managerRegistry, _transcripts, _clients)

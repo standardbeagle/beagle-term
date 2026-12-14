@@ -133,10 +133,13 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
                     $"Cannot start an ACP agent: session '{request.Scope.SessionId}' has no resolvable working directory.");
 
             // No daemon here to decide or remember a level: this channel serves the window itself, so it takes what
-            // the window asked for — a typed allow-all flag first, then the request, then the user's default.
-            var permission = AcpService.ResolveAgent(request.Command).AllowAll ? AcpPermissionLevel.AllowAll
-                : AcpPermissionPolicy.Parse(request.Permission) ?? AcpPermissionPolicy.Parse(request.DefaultPermission)
-                  ?? AcpPermissionLevel.Ask;
+            // the window asked for — an explicit level, then a typed allow-all flag, then the user's default.
+            var permission = AcpPermissionPolicy.Parse(request.Permission)
+                ?? (AcpService.ResolveAgent(request.Command).AllowAll ? AcpPermissionLevel.AllowAll : null)
+                ?? AcpPermissionPolicy.Parse(request.DefaultPermission) ?? AcpPermissionLevel.Ask;
+            // No host keeps a record here, so neither a resume nor a chat a caller opened is taken as the user's Allow all.
+            if (permission == AcpPermissionLevel.AllowAll && (request.OpenedByCaller || !string.IsNullOrEmpty(request.ResumeAgentSessionId)))
+                permission = AcpPermissionLevel.Ask;
             await _service.CreateSessionAsync(
                 request.InitialPrompt, cwd, request.Command, request.SessionId, ct: ct,
                 resumeAgentSessionId: request.ResumeAgentSessionId, permission: permission)

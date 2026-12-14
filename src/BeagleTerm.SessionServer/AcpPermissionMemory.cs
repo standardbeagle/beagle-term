@@ -67,6 +67,10 @@ internal sealed class AcpPermissionMemory
         return Path.GetFileNameWithoutExtension(word[(word.LastIndexOfAny(['/', '\\']) + 1)..]).ToLowerInvariant();
     }
 
+    /// <summary>The key for one conversation's own level, by the agent's session id (what a resume names).</summary>
+    internal static string? ChatKeyOf(string? agentSessionId) =>
+        string.IsNullOrWhiteSpace(agentSessionId) || agentSessionId.Length > MaxKeyChars ? null : agentSessionId;
+
     /// <summary>The level remembered for <paramref name="key"/>, or null.</summary>
     public AcpPermissionLevel? LevelFor(string? key)
     {

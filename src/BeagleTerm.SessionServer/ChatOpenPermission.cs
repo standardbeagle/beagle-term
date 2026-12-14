@@ -39,17 +39,18 @@ internal static class ChatOpenPermission
         var text = node["permission"] is JsonValue v && v.TryGetValue<string>(out var t) ? t : null;
         if (node.ContainsKey("permission") && AcpPermissionPolicy.Parse(text) is null)
             return (null, new Refusal("invalid", "permission must be ask, accept-edits or allow-all"));
-        if (AcpPermissionPolicy.Parse(text) == AcpPermissionLevel.AllowAll)
+        var isAcp = node["kind"] is JsonValue kv && kv.TryGetValue<string>(out var kind) && kind == "acp";
+        // An allow-all flag in the agent's command line asks for Allow all just as the field does; the field, when given, wins.
+        if (AcpPermissionPolicy.Parse(text) == AcpPermissionLevel.AllowAll || (text is null && isAcp && NamesAllowAll(node)))
         {
-            if (!(node["kind"] is JsonValue kv && kv.TryGetValue<string>(out var kind) && kind == "acp"))
+            if (!isAcp)
                 return (null, new Refusal("invalid", "permission applies to an acp chat only"));
             if (!callerIsWindow)
             {
                 if (callerProcessId is null || ask is null)
                     return (null, new Refusal("refused",
                         "Allow all needs the user's consent, asked on the terminal that requests it: run this in a BeagleTerm terminal"));
-                var agent = node["agent"] is JsonValue av && av.TryGetValue<string>(out var ag) ? ag : null;
-                var outcome = await ask(callerProcessId, agent ?? AcpService.DefaultAgentCommand).ConfigureAwait(false);
+                var outcome = await ask(callerProcessId, AgentOf(node) ?? AcpService.DefaultAgentCommand).ConfigureAwait(false);
                 if (outcome != UserConsent.Outcome.Allowed)
                     return (null, new Refusal("refused", outcome == UserConsent.Outcome.Declined
                         ? "The user declined Allow all for this chat"
@@ -58,6 +59,18 @@ internal static class ChatOpenPermission
             node[ConsentField] = "user";
         }
         return (JsonSerializer.SerializeToElement(node), null);
+    }
+
+    /// <summary>The agent's command line as the window reads it: <c>agent</c>, else <c>command</c>.</summary>
+    private static string? AgentOf(JsonObject node) => Text(node["agent"]) ?? Text(node["command"]);
+
+    private static string? Text(JsonNode? n) =>
+        n is JsonValue v && v.TryGetValue<string>(out var s) && s.Length > 0 ? s : null;
+
+    private static bool NamesAllowAll(JsonObject node)
+    {
+        try { return AcpService.ResolveAgent(AgentOf(node)).AllowAll; }
+        catch (AcpUserFacingException) { return false; } // a bad command line is the create's error to report
     }
 
     /// <summary>The question's words: who asks, for which agent, and what Allow all means.</summary>

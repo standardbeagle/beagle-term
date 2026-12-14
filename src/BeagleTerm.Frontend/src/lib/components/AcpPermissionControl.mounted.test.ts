@@ -96,10 +96,9 @@ describe('acpPermissionFields', () => {
     expect(acpPermissionFields('accept-edits')).toEqual({ defaultPermission: 'ask', permission: 'accept-edits' });
   });
 
-  it('drops a requested Allow all that carries no consent stamp from the host', () => {
-    expect(acpPermissionFields('allow-all')).toEqual({ defaultPermission: 'ask' });
-    expect(acpPermissionFields('allow-all', 'agent')).toEqual({ defaultPermission: 'ask' });
-    expect(acpPermissionFields('allow-all', 'user')).toEqual({ defaultPermission: 'ask', permission: 'allow-all' });
+  it('tells the host a caller opened the chat, and leaves the decision to it', () => {
+    expect(acpPermissionFields('accept-edits', true)).toEqual({ defaultPermission: 'ask', permission: 'accept-edits', openedByCaller: true });
+    expect(acpPermissionFields('allow-all')).toEqual({ defaultPermission: 'ask', permission: 'allow-all' });
   });
 
   it('ignores a spelling it does not know', () => {

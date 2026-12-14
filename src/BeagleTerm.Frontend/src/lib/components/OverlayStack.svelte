@@ -800,7 +800,7 @@
             resumeAgentSessionId={slot.session.init?.resumeAgentSessionId as string | undefined}
             cwd={slot.session.init?.cwd as string | undefined}
             permission={slot.session.init?.permission as string | undefined}
-            permissionConsent={slot.session.init?.permissionConsent as string | undefined}
+            openedByCaller={slot.session.init?.openedByCaller as boolean | undefined}
             onRestart={(init) => void overlay.restartChat('acp', slot.id, {
               ...init,
               sessionManagerId: slot.session.init?.sessionManagerId

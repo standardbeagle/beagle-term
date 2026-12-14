@@ -38,16 +38,18 @@ export const acpPermissionDefault = {
 };
 
 /**
- * The permission fields an `acp:create` carries: the user's default always (the host prefers the level remembered for
- * the agent in the project, then this), and a requested level when the opener named one (`chat open --permission`),
- * with the host's consent stamp when it gave one. A typed allow-all flag needs nothing here: the host reads it.
+ * The permission facts an `acp:create` carries; the host decides from them (`AcpPermissionAuthority`). The user's
+ * default always; a requested level when the opener named one (`chat open --permission`); and `openedByCaller` for a
+ * chat that `chat open` opened with no Allow from the user, which the host never starts at Allow all. A typed
+ * allow-all flag needs nothing here: the host reads it from the command.
  */
-export function acpPermissionFields(requested?: unknown, consent?: unknown): {
-  defaultPermission: AcpPermissionLevel; permission?: AcpPermissionLevel;
+export function acpPermissionFields(requested?: unknown, openedByCaller = false): {
+  defaultPermission: AcpPermissionLevel; permission?: AcpPermissionLevel; openedByCaller?: true;
 } {
   const level = parseAcpPermission(requested);
-  // Allow all asked for by anything but the user arrives with the host's stamp (`permissionConsent`), set only after
-  // the user said Allow; without it the request is not the user's, and the chat starts at the default instead.
-  const allowed = level && (level !== 'allow-all' || consent === 'user') ? level : null;
-  return { defaultPermission: defaultLevel, ...(allowed ? { permission: allowed } : {}) };
+  return {
+    defaultPermission: defaultLevel,
+    ...(level ? { permission: level } : {}),
+    ...(openedByCaller ? { openedByCaller: true as const } : {})
+  };
 }

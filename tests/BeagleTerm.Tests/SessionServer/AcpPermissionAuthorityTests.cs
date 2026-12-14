@@ -13,12 +13,24 @@ namespace BeagleTerm.Tests.Sessions;
 public class AcpPermissionAuthorityTests
 {
     [Fact]
-    public void ATypedAllowAllFlag_WinsOverEverything_ForTheUser()
+    public void ATypedAllowAllFlag_WinsOverTheMemoryAndTheDefault_ButNotOverAnExplicitLevel()
     {
-        var d = AcpPermissionAuthority.ForCreate(true, typedAllowAll: true, AcpPermissionLevel.Ask, AcpPermissionLevel.AcceptEdits, AcpPermissionLevel.Ask);
-        Assert.Equal(AcpPermissionLevel.AllowAll, d.Level);
-        Assert.Equal(AcpPermissionAuthority.Sources.Typed, d.Source);
-        Assert.Null(d.Refusal);
+        var d = AcpPermissionAuthority.ForCreate(true, typedAllowAll: true, null, AcpPermissionLevel.AcceptEdits, AcpPermissionLevel.Ask);
+        Assert.Equal((AcpPermissionLevel.AllowAll, AcpPermissionAuthority.Sources.Typed, null), (d.Level, d.Source, d.Refusal));
+        Assert.Equal(AcpPermissionLevel.Ask, AcpPermissionAuthority.ForCreate(true, true, AcpPermissionLevel.Ask, null, null).Level);
+    }
+
+    /// <summary>A chat typed with the flag and then lowered must not come back at Allow all with the daemon.</summary>
+    [Fact]
+    public void AResume_ContinuesAtTheConversationsOwnLevel_AndNeverRaisesIt()
+    {
+        var lowered = AcpPermissionAuthority.ForCreate(true, typedAllowAll: true, null, AcpPermissionLevel.AllowAll, AcpPermissionLevel.AllowAll,
+            resuming: true, resumed: AcpPermissionLevel.Ask);
+        Assert.Equal((AcpPermissionLevel.Ask, AcpPermissionAuthority.Sources.Resumed), (lowered.Level, lowered.Source));
+        Assert.Equal(AcpPermissionLevel.AllowAll, AcpPermissionAuthority.ForCreate(true, false, null, null, null, true, AcpPermissionLevel.AllowAll).Level);
+        Assert.Equal(AcpPermissionLevel.Ask, AcpPermissionAuthority.ForCreate(false, false, null, null, null, true, AcpPermissionLevel.AllowAll).Level);
+        // No record: Allow all is not assumed, whatever the command says.
+        Assert.Equal(AcpPermissionLevel.Ask, AcpPermissionAuthority.ForCreate(true, true, null, null, null, true, null).Level);
     }
 
     [Fact]
@@ -35,11 +47,14 @@ public class AcpPermissionAuthorityTests
     }
 
     [Fact]
-    public void AllowAll_FromANonWindow_IsRefused_WhereverItCameFrom()
+    public void AllowAll_FromANonWindow_IsNeverGiven()
     {
         Assert.NotNull(AcpPermissionAuthority.ForCreate(false, true, null, null, null).Refusal);
         Assert.NotNull(AcpPermissionAuthority.ForCreate(false, false, AcpPermissionLevel.AllowAll, null, null).Refusal);
-        Assert.NotNull(AcpPermissionAuthority.ForCreate(false, false, null, AcpPermissionLevel.AllowAll, null).Refusal);
+        // One it did not ask for is simply not given to it.
+        foreach (var d in new[] { AcpPermissionAuthority.ForCreate(false, false, null, AcpPermissionLevel.AllowAll, null),
+                                  AcpPermissionAuthority.ForCreate(false, false, null, null, AcpPermissionLevel.AllowAll) })
+            Assert.Equal((AcpPermissionLevel.Ask, (string?)null), (d.Level, d.Refusal));
         Assert.NotNull(AcpPermissionAuthority.RefuseSet(false, AcpPermissionLevel.AllowAll));
     }
 
@@ -100,6 +115,20 @@ public class AcpPermissionAuthorityTests
             Args("""{"kind":"acp","permission":"allow-all"}"""), false, null, Answer(UserConsent.Outcome.Allowed, asked));
         Assert.Equal("refused", refused!.Reason);
         Assert.Empty(asked);
+    }
+
+    /// <summary>The flag in the agent's command line is the same request, and must not slip past the question.</summary>
+    [Theory]
+    [InlineData("""{"kind":"acp","agent":"agy --dangerously-skip-permissions"}""")]
+    [InlineData("""{"kind":"acp","command":"agy --yolo"}""")]
+    public async Task ChatOpen_AnAllowAllFlagInTheAgent_AsksTheUserToo(string json)
+    {
+        var asked = new List<string>();
+        var (_, refused) = await ChatOpenPermission.PrepareAsync(Args(json), false, "p1", Answer(UserConsent.Outcome.Declined, asked));
+        Assert.Equal("refused", refused!.Reason);
+        Assert.Single(asked);
+        var (args, _) = await ChatOpenPermission.PrepareAsync(Args(json), false, "p1", Answer(UserConsent.Outcome.Allowed, asked));
+        Assert.Equal("user", args!.Value.GetProperty(ChatOpenPermission.ConsentField).GetString());
     }
 
     /// <summary>A caller cannot bring its own stamp: it is removed before anything else, so only an Allow puts it back.</summary>

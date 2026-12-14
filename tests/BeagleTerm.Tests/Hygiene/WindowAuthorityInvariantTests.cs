@@ -74,7 +74,7 @@ public class WindowAuthorityInvariantTests
         [Ss + "AcpRpcHandler.cs::var isWindow = client.IsWindow;"] =
             (Needs.Any, "acp.setPermission: an /acp chat's Allow all is the user's to set, from the desktop or a paired phone " +
                         "(whose web host gate requires the Full terminal scope for it first); any other client is refused"),
-        [Ss + "AcpRpcHandler.cs::var permission = AcpPermissionAuthority.ForCreate(client.IsWindow, typedAllowAll, requested,"] =
+        [Ss + "AcpRpcHandler.cs::var callerIsUser = client.IsWindow && request.GetParam(\"openedByCaller\") is not { ValueKind: JsonValueKind.True };"] =
             (Needs.Any, "acp.create: a chat may start at Allow all (typed, requested or remembered) only when the user opens it"),
         [Ss + "WindowCallRpcHandler.cs::var (prepared, refused) = await ChatOpenPermission.PrepareAsync(args, client.IsWindow, callerProcessId,"] =
             (Needs.Any, "chat open at Allow all: a window's own request is the user's; any other caller's asks the user first (UserConsent)"),

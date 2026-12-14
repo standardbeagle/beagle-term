@@ -157,6 +157,37 @@ public class AcpPermissionRpcTests : IAsyncLifetime
         }
     }
 
+    /// <summary>
+    /// <c>chat open</c> has the window create the chat: the window's connection, but not the user's act. And a resume
+    /// continues at the conversation's own level, whatever the project remembers by then.
+    /// </summary>
+    [SkippableFact]
+    public async Task AChatACallerOpened_IsNeverAtAllowAll_AndAResumeKeepsItsOwnLevel()
+    {
+        var command = MockAcpCommand();
+        Skip.If(command is null, "Node or mock-acp.js unavailable");
+        await using var window = await ConnectAsync();
+
+        var refused = await RequestAsync(window, "acp.create", new { sessionId = "open-all", command, cwd = Cwd, permission = "allow-all", openedByCaller = true, window = true });
+        Assert.Equal("user-only", refused.GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
+        Ok(await RequestAsync(window, "acp.create", new { sessionId = "open-default", command, cwd = Cwd, defaultPermission = "allow-all", openedByCaller = true, window = true }));
+        Assert.Equal("ask", Last(await ReadUntilAsync(window, "acp.created"), "acp.created").GetProperty("permission").GetString());
+
+        window.Notifications.Clear();
+        Ok(await RequestAsync(window, "acp.create", new { sessionId = "lowered", command, cwd = Cwd, permission = "allow-all", window = true }));
+        await ReadUntilAsync(window, "acp.created");
+        Ok(await RequestAsync(window, "acp.setPermission", new { sessionId = "lowered", level = "ask", window = true }));
+        var list = await RequestAsync(window, "acp.list");
+        var row = list.GetProperty("result").GetProperty("sessions").EnumerateArray().Single(r => r.GetProperty("sessionId").GetString() == "lowered");
+        var conversation = row.GetProperty("agentSessionId").GetString();
+        Assert.False(string.IsNullOrEmpty(conversation));
+
+        window.Notifications.Clear();
+        Ok(await RequestAsync(window, "acp.create", new { sessionId = "again", command, cwd = Cwd, permission = "allow-all", resumeAgentSessionId = conversation, window = true }));
+        var again = Last(await ReadUntilAsync(window, "acp.created"), "acp.created");
+        Assert.Equal(("ask", "resumed"), (again.GetProperty("permission").GetString(), again.GetProperty("permissionSource").GetString()));
+    }
+
     /// <summary>A reply that must have succeeded; its error, if it has one, is the failure message.</summary>
     private static void Ok(JsonElement reply)
     {

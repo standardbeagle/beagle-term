@@ -296,6 +296,7 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
             Permission = JsonPayload.String(payload, "permission"),
             DefaultPermission = JsonPayload.String(payload, "defaultPermission"),
             RemoteWindow = Window.IsRemote,
+            OpenedByCaller = payload.TryGetProperty("openedByCaller", out var byCaller) && byCaller.ValueKind == JsonValueKind.True,
         };
 
         var channel = await ResolveChannelAsync(sessionManagerId);

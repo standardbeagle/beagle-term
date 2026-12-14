@@ -473,7 +473,10 @@ export function createWindowCommandDomains(deps: WindowCommandDeps): Record<stri
       }
       deps.overlays.handlePtyRequest(overlay, {
         type, args: [], command, sessionManagerId, ...(cwd ? { cwd } : {}),
-        ...(permission ? { permission } : {}), ...(permissionConsent ? { permissionConsent } : {})
+        ...(permission ? { permission } : {}),
+        // Not the user's own act unless they said Allow: the host then never starts it at Allow all, whether from a
+        // flag in `agent`, a remembered level or the default.
+        ...(type === 'acp' && permissionConsent !== 'user' ? { openedByCaller: true } : {})
       }, { focus: false });
       const slot = overlay.allChats().find((s) => !before.has(s.id));
       if (!slot) throw new WindowCommandError('failed', 'the chat did not open');

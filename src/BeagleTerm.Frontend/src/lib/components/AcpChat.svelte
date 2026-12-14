@@ -69,11 +69,11 @@
      */
     resumeAgentSessionId?: string;
     /**
-     * A permission level the opener asked for (`chat open --permission`). The host decides; Allow all is honoured only
-     * with `permissionConsent` — the stamp the caller's host sets after the user said Allow (ChatOpenPermission).
+     * A permission level the opener asked for (`chat open --permission`). The host decides.
+     * `openedByCaller`: `chat open` opened it and the user was not asked, so the host never starts it at Allow all.
      */
     permission?: string;
-    permissionConsent?: string;
+    openedByCaller?: boolean;
     /** Reopens this chat from the overlay stack with the init the one resume path built (or a fresh start). */
     onRestart?: (init: AiChatInit) => void;
     onClose?: () => void;
@@ -82,7 +82,7 @@
   }
 
   let { session, command, initialPrompt, cwd, sessionManagerId, desktopId, ownerProcessId,
-        attachSessionId, resumeAgentSessionId, permission, permissionConsent,
+        attachSessionId, resumeAgentSessionId, permission, openedByCaller,
         onRestart, onClose, onBackground, onInsertCommand }: Props = $props();
 
   const agentLabel = $derived(command?.trim().split(/\s+/)[0] ?? '');
@@ -346,7 +346,7 @@
       send('acp:create', {
         command, initialPrompt, cwd, correlationId: session.correlationId, sessionManagerId,
         resumeAgentSessionId, ...(resumeAgentSessionId ? autoContinueFields() : {}),
-        ...acpPermissionFields(permission, permissionConsent)
+        ...acpPermissionFields(permission, openedByCaller)
       });
       return session.correlationId;
     },

@@ -23,7 +23,7 @@ internal sealed class BridgeAiContext : ISessionAgents
     public async Task CreateAcpSessionAsync(
         string sessionId, string? correlationId, string? command, string? cwd, string? initialPrompt,
         CancellationToken ct = default, string? resumeAgentSessionId = null, bool? autoContinue = null,
-        string? permission = null, string? defaultPermission = null, bool remoteWindow = false)
+        string? permission = null, string? defaultPermission = null, bool remoteWindow = false, bool openedByCaller = false)
     {
         var bridge = await _getBridge(ct);
         // Only a window's backend builds this context, and it says which window it is: the daemon lets a window — the
@@ -39,6 +39,7 @@ internal sealed class BridgeAiContext : ISessionAgents
             ["autoContinue"] = autoContinue,
             ["permission"] = permission,
             ["defaultPermission"] = defaultPermission,
+            ["openedByCaller"] = openedByCaller,
         }), ct);
 
         // The daemon's error text is already allowlisted (RpcErrorScrub, or an

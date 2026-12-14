@@ -102,18 +102,18 @@ function systemText(session: AiChatSession): string[] {
 }
 
 describe('AcpChat permission level', () => {
-  it('asks the host to create at the user default, and at a requested level that carries consent', async () => {
+  it('asks the host to create at the user default, and at a requested level', async () => {
     const session = openSession();
-    mountChat(session, { permission: 'allow-all', permissionConsent: 'user' });
+    mountChat(session, { permission: 'allow-all' });
     await settle();
     expect(sent('acp:create')[0]).toMatchObject({ permission: 'allow-all', defaultPermission: 'ask' });
   });
 
-  it('never asks for Allow all on an opener’s word alone', async () => {
+  it('says when a caller, not the user, had the chat opened', async () => {
     const session = openSession();
-    mountChat(session, { permission: 'allow-all' });
+    mountChat(session, { command: 'agy --dangerously-skip-permissions', openedByCaller: true });
     await settle();
-    expect(sent('acp:create')[0].permission).toBeUndefined();
+    expect(sent('acp:create')[0]).toMatchObject({ openedByCaller: true });
   });
 
   it('shows the level the host bound the chat at, badged for Allow all', async () => {
