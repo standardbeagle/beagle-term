@@ -30,10 +30,10 @@ export interface Typography {
 }
 
 export const DEFAULT_TYPOGRAPHY: Typography = {
-  // Defaults to the MONO stack, not a sans one. The app has always been monospace throughout,
-  // and shipping a new default that silently restyles every existing install is a change nobody
-  // asked for. A proportional interface is available, as a choice.
-  uiFamily: "'Cascadia Code', 'Consolas', 'Monaco', 'Courier New', monospace",
+  // The system sans for chrome, as on the docs site and in its illustrations; terminal, code and
+  // input stay monospace (monoFamily). The old all-monospace look is a choice: UI font › "Match
+  // terminal font". A UI font the user picked is stored and is not affected by this default.
+  uiFamily: "'Segoe UI', system-ui, -apple-system, 'Helvetica Neue', Arial, sans-serif",
   monoFamily: "'Cascadia Code', 'Consolas', 'Monaco', 'Courier New', monospace",
   uiSize: 14,
   terminalSize: 14,

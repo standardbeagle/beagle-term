@@ -5,6 +5,26 @@ namespace BeagleTerm.Acp;
 /// Most are instructions for the user rather than something a client can perform — opencode's
 /// is "Run `opencode auth login` in the terminal" — so the description is shown verbatim.
 /// </summary>
+/// <summary>
+/// The user's answer to an agent's question (ACP <c>elicitation/create</c>), as the chat sends it:
+/// <c>accept</c> with the form's <c>content</c>, or <c>decline</c>. A cancel is the permission
+/// answer's <c>cancelled</c> flag, the same as for a permission prompt.
+/// </summary>
+public sealed record AcpQuestionAnswer(string Action, System.Text.Json.JsonElement? Content)
+{
+    /// <summary>The answer an <c>acp.permissionResponse</c> carries in <c>answer</c>, or null when it carries none.</summary>
+    public static AcpQuestionAnswer? From(System.Text.Json.JsonElement? answer)
+    {
+        if (answer is not { ValueKind: System.Text.Json.JsonValueKind.Object } a) return null;
+        var action = a.TryGetProperty("action", out var act) && act.ValueKind == System.Text.Json.JsonValueKind.String
+            ? act.GetString() : null;
+        if (string.IsNullOrEmpty(action)) return null;
+        var content = a.TryGetProperty("content", out var c) && c.ValueKind == System.Text.Json.JsonValueKind.Object
+            ? c.Clone() : (System.Text.Json.JsonElement?)null;
+        return new AcpQuestionAnswer(action!, content);
+    }
+}
+
 public sealed class AcpAuthMethod
 {
     public required string Id { get; init; }

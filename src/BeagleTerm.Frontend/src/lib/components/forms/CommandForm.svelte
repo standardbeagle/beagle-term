@@ -337,6 +337,6 @@
   .cf-ex-code:hover { border-color: var(--accent, #6af); }
   .cf-actions { display: flex; gap: 8px; justify-content: flex-end; }
   .cf-actions button { background: none; border: 1px solid var(--border-color, #555); color: inherit; border-radius: 3px; padding: 3px 12px; cursor: pointer; }
-  .cf-actions button.primary { background: var(--accent, #2a6ad0); border-color: transparent; color: #fff; }
+  .cf-actions button.primary { background: var(--accent, #2a6ad0); border-color: transparent; color: var(--text-on-accent); }
   .cf-actions button:disabled { opacity: 0.4; cursor: default; }
 </style>

@@ -49,7 +49,7 @@ public sealed class SessionStoreSchemaV8Tests : IDisposable
                     kind TEXT NOT NULL DEFAULT 'pty',
                     daemon_instance_id TEXT
                 );
-                -- Every real v7 database has this (migration 1); migration 20 extends it.
+                -- Every real v7 database has this (migration 1); migration 21 extends it.
                 CREATE TABLE connection_profiles (
                     id TEXT PRIMARY KEY, name TEXT NOT NULL, transport_kind TEXT NOT NULL,
                     hostname TEXT, port INTEGER DEFAULT 22, username TEXT, distro TEXT, container TEXT,

@@ -576,7 +576,7 @@ public class ProgramStatusProcessTests
 
     private sealed record Rig(ActivityPublisher Pub, FeedablePty Pty, MemoryStream Sink, ManagedProcess Proc, EventBus Bus);
 
-    private static Rig Make(string command = "bash")
+    private static Rig Make(string command = "bash", string id = "p1")
     {
         var clients = new ConcurrentDictionary<string, ServerClient>();
         var bus = new EventBus();
@@ -588,14 +588,14 @@ public class ProgramStatusProcessTests
         var pty = new FeedablePty();
         var model = new ProcessModel
         {
-            Id = "p1", SessionManagerId = "sm", Kind = ProcessKind.Pty, Command = command, Name = command,
+            Id = id, SessionManagerId = "sm", Kind = ProcessKind.Pty, Command = command, Name = command,
             StartedAt = DateTime.UtcNow, Cols = 100, Rows = 30,
         };
         // Nothing runs under a fake (pid 1 would "find" the developer's own agents).
         var proc = new ManagedProcess(model, pty, onExited: null) { ProcessTable = () => [] };
         proc.AttachAndStartReading(null);
         handler.SeedProcessForTest(proc);
-        handler.SeedOwnerForTest("p1", client.Id);
+        handler.SeedOwnerForTest(id, client.Id);
         return new Rig(new ActivityPublisher(handler) { Bus = bus }, pty, sink, proc, bus);
     }
 
@@ -615,6 +615,38 @@ public class ProgramStatusProcessTests
     }
 
     private static IEnumerable<string?> Ids(Rig rig) => rig.Proc.ProgramStatus.Select(v => v.Record.Id);
+
+    /// <summary>
+    /// agy has no prompt rules here; it says where it is over OSC 7501. That statement is the agent's own word, so a
+    /// message, a phone's input and the restart's continuation may go in at its idle — they were refused "no prompt
+    /// rules for agy" (msg.ping skipped, auto-continue gave up), though agy had said it was at its prompt.
+    /// </summary>
+    [Fact]
+    public async Task AnAgyIdleStatedOverOsc7501_IsItsOwnWord_AndOpensItsPrompt()
+    {
+        var id = "p-agy-" + Guid.NewGuid().ToString("N")[..8];
+        var rig = Make("agy", id);
+        ProcessTokens.Issue(id);
+        try
+        {
+            Assert.Equal("agy", rig.Proc.DetectedAgent);
+            var guessed = rig.Proc.CurrentActivity(DateTime.UtcNow)!;
+            Assert.False(ActivityClassifier.IsOwnWord(guessed));
+            Assert.Equal(InputOutcome.NoPromptRules, TerminalInputWriter.Precheck(rig.Proc, InputPolicy.MailboxPing)?.Reason);
+
+            await FeedAndSettle(rig, Osc("7501;state=working:app=antigravity"));
+            var working = rig.Proc.CurrentActivity(DateTime.UtcNow)!;
+            Assert.Equal(ActivityClassifier.Working, working.State);
+            Assert.Equal(InputOutcome.Busy, TerminalInputWriter.Precheck(rig.Proc, InputPolicy.MailboxPing)?.Reason);
+
+            await FeedAndSettle(rig, Osc("7501;state=idle:app=antigravity"));
+            var idle = rig.Proc.CurrentActivity(DateTime.UtcNow)!;
+            Assert.Equal(ActivityClassifier.Idle, idle.State);
+            Assert.True(ActivityClassifier.IsOwnWord(idle));
+            Assert.Null(TerminalInputWriter.Precheck(rig.Proc, InputPolicy.MailboxPing));
+        }
+        finally { ProcessTokens.Revoke(id); }
+    }
 
     [Theory]
     [InlineData("\u001b\\")]

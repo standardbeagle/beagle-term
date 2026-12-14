@@ -1100,7 +1100,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     },
     /**
      * A quick reply ("continue", "yes", "stop" — the phone's settings) to an agent, as the user's own words at its
-     * prompt: `msg:send`, held until the agent is ready, exactly as the terminal view's compose box sends it.
+     * prompt: `msg:send`, typed now (a busy agent's TUI queues it itself), exactly as the terminal view's compose box sends it.
      */
     async quickReply(a: TerminalActivity, text: string, rowKey: string): Promise<string | null> {
       const line = text.trim();
@@ -1113,7 +1113,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
       );
       if (!outcome.ok) return settleInput(rowKey, refusalOf(outcome.error));
       const r = outcome.value;
-      return settleInput(rowKey, r.status === 'delivered' || r.status === 'queued' ? null : refusalText(r.reason, undefined));
+      return settleInput(rowKey, r.status === 'delivered' ? null : refusalText(r.reason, undefined));
     },
     /** "Clear all": clears these rows (the Done section, `clearAllRows`) on their hosts. Resolves to the first refusal, or null. */
     clearAll(rows: readonly InboxRow[]): Promise<string | null> {
