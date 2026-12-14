@@ -146,6 +146,15 @@
   const activity = kept.activity;
 
   /**
+   * The commands the agent runs as BeagleTerm terminals (ACP client terminals), shown as live
+   * terminal blocks in their tool calls. A running one is the chat working, turn or no turn.
+   */
+  const terminals = kept.terminals;
+  $effect(() => {
+    session.backgroundWork = terminals.runningCount;
+  });
+
+  /**
    * Puts a marker in the transcript the first time a batch produces a tool call, so the run
    * renders where it happened — between the text before it and the text after.
    *
@@ -615,11 +624,16 @@
       turnState?: unknown;
       continuable?: unknown;
       queue?: unknown;
+      terminals?: unknown;
     }>('acp:attached', (payload) => {
       if (payload.sessionId !== sess.sessionId) return;
       lifecycle.endReplay();
       // The prompt queue as the daemon holds it now. A host that sends none has none (an older daemon).
       applyAttachedQueue(kept.queueState, payload.queue);
+      // Which of the agent's terminals are open now; one the replay left running that is not, ended unseen.
+      // An agent that is gone (exited, or ended with a previous daemon) holds none.
+      if (payload.terminals !== undefined || payload.exited || payload.recovered)
+        flushSync(() => terminals.applySnapshot(payload.exited || payload.recovered ? [] : payload.terminals));
       // The attach's snapshot (B11), after the replay. None (a recovered conversation, an older
       // daemon): the turn is unresolved.
       agentTurns.apply(payload.sessionId, 'snapshot', readTurnState(payload) ?? null);
@@ -687,6 +701,14 @@
       }
       // Mutated from a WS handler: paint now (rule flush-sync — mutate first, then an empty flushSync).
       flushSync();
+    });
+
+    // One of the agent's terminals started or ended (live, or replayed by an attach: its history is
+    // what lets a block whose command ended while nobody watched say how it ended).
+    const unsubTerminal = lifecycle.on<{ sessionId: string; terminalId?: string }>('acp:terminal', (payload) => {
+      if (payload.sessionId !== sess.sessionId) return;
+      // flushSync: $state mutated in a WS handler — paint now.
+      flushSync(() => terminals.apply(payload));
     });
 
     // D9: the daemon decided the agent is signed out (AcpSignIn) and named what to run. Replayed or
@@ -1014,6 +1036,7 @@
       unsubCreated();
       unsubConfigOptions();
       unsubQueue();
+      unsubTerminal();
       unsubSignedOut();
       unsubDelta();
       unsubReasoning();
@@ -1095,7 +1118,8 @@
   {/snippet}
 
   {#snippet toolBatch(batchId: string)}
-    <AcpActivity {activity} {batchId} processing={session.isProcessing} />
+    <AcpActivity {activity} {batchId} processing={session.isProcessing}
+      {terminals} chatSessionId={session.sessionId} {sessionManagerId} />
   {/snippet}
 
   {#snippet belowMessages()}
