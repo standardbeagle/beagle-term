@@ -147,7 +147,7 @@ describe('the phone’s agent chat', () => {
     expect($(host, 'chat-question')?.textContent).toContain('Run rm -rf build');
     ($$(host, 'chat-permission-option')[0] as HTMLButtonElement).click();
     await vi.waitFor(() => expect(t.sent.map((s) => s.method)).toContain('chat:answer'));
-    expect(t.sent.find((s) => s.method === 'chat:answer')!.payload).toEqual({ chatId: 'chat-1', requestId: 'r1', optionId: 'allow', sessionManagerId: 'host:wsl' });
+    expect(t.sent.find((s) => s.method === 'chat:answer')!.payload).toEqual({ chatId: 'chat-1', questionId: 'r1', optionId: 'allow', sessionManagerId: 'host:wsl' });
     await tick();
     expect($(host, 'chat-question')).toBeNull();
 

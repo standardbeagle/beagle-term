@@ -18,7 +18,7 @@ namespace BeagleTerm.App.Handlers;
 /// <item><c>chat:list</c> → <c>acp.list</c>: the host's chats, as display fields only — the agent by its registered id,
 /// never its command line; where it works by its project and folder (the daemon's place).</item>
 /// <item><c>chat:watch {sessionId}</c> → <c>acp.watch</c>: the conversation so far, then live, as <c>chat:event
-/// {watchId, sessionId, event}</c> — never an attach, so the window that holds the chat keeps it. On the web host the
+/// {watchId, chatId, event}</c> — never an attach, so the window that holds the chat keeps it. On the web host the
 /// hub sends each event to the socket that holds the watch. <c>chat:unwatch {watchId}</c> ends one.</item>
 /// <item><c>chat:prompt</c>, <c>chat:cancel</c>, <c>chat:answer</c>, <c>chat:setOption</c> → <c>acp.input</c>,
 /// <c>acp.abort</c>, <c>acp.permissionResponse</c>, <c>acp.setConfigOption</c>, as the user's window: the daemon
@@ -306,10 +306,12 @@ internal sealed class AgentChatHandler : IMessageHandler, IDisposable
     private async Task HandleAnswerAsync(JsonElement payload)
     {
         var (sessionManagerId, scope) = Begin("chat:answer", payload);
-        var requestId = Str(payload, "requestId");
+        // The question's id is `questionId`: `requestId` is a correlation-id alias on this hop (rpc.ts sends its
+        // correlation id under both names), so a question id there is overwritten before it leaves the page.
+        var requestId = Str(payload, "questionId");
         if (ChatId(payload) is not { } chatId || requestId is null)
         {
-            scope.Error("Missing 'chatId' or 'requestId'", "bad-request");
+            scope.Error("Missing 'chatId' or 'questionId'", "bad-request");
             return;
         }
         var args = Window.Into(new Dictionary<string, object?> { ["sessionId"] = chatId, ["requestId"] = requestId });

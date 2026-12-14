@@ -204,7 +204,7 @@ export function createChatView(transport: Pick<MobileTransport, 'request' | 'on'
       flushSync();
       const outcome = await transport.request('chat:answer', {
         chatId: target.chatId,
-        requestId: q.requestId,
+        questionId: q.requestId,
         ...(answer ? { answer } : optionId ? { optionId } : {}),
         ...routing()
       });
