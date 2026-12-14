@@ -9,6 +9,7 @@
 //   - session/cancel (notif) -> ends a `/slow` turn early with stopReason "cancelled"; else ignored
 //   - prompt "/slow <ms>"    -> streams "Slow: start", holds the turn for <ms> (opt-in; the prompt
 //                               queue tests need a turn that is still running), then "Slow: done"
+//   - "/stream <n> <ms>"     -> streams n chunks <ms> apart (a long, scrolling reply)
 //
 // Signed-out mode (D9), for the sign-in card:
 //   --auth-required             initialize lists authMethods; session/new answers ACP's
@@ -294,6 +295,27 @@ function handle(msg) {
         };
         const timer = setTimeout(() => finish('end_turn'), Number(slow[1]));
         slowTurn = { cancel: () => finish('cancelled') };
+        break;
+      }
+
+      // `/stream <lines> <ms>` is a test probe: stream a long reply as one agent_message_chunk per
+      // line, <ms> apart, then end the turn — a reply long enough to scroll, arriving while the
+      // reader watches (the chat's stick-to-bottom spec).
+      const stream = /^\/stream\s+(\d+)(?:\s+(\d+))?$/.exec(text.trim());
+      if (stream) {
+        const lines = Math.min(Number(stream[1]), 2000);
+        const gap = Math.min(Number(stream[2] || 20), 2000);
+        let n = 0;
+        const next = () => {
+          n++;
+          notify('session/update', {
+            sessionId,
+            update: { sessionUpdate: 'agent_message_chunk', content: { text: 'stream-line-' + n + '\n\n' } },
+          });
+          if (n < lines) setTimeout(next, gap);
+          else reply(id, { stopReason: 'end_turn' });
+        };
+        next();
         break;
       }
 
