@@ -406,6 +406,16 @@ public abstract class RemoteConnectionBase : ISessionBridge
     }
 
     /// <summary>
+    /// The failure of a deploy that left no server to use: what the host needs when that is known
+    /// (<see cref="ConnectionFailureReason.HostSetupNeeded"/>), else the step that failed.
+    /// </summary>
+    private protected ConnectionFailedException DeployFailure(StagedDeploy.Report failure, string detail) =>
+        failure.Setup is { } setup
+            ? ConnectionFailedException.HostSetupNeeded(setup, detail, DeployStage, Host)
+            : new ConnectionFailedException(ConnectionFailureReason.DeployFailed, detail,
+                stage: DeployStage, host: Host, hint: failure.UserPhrase());
+
+    /// <summary>
     /// This connect's deploy may replace the serving daemon ONLY by a live upgrade: if the daemon refuses the handover
     /// at swap time, the install is put back and the daemon keeps serving (<see cref="StagedDeploy.SwapScript"/>'s
     /// <c>liveOnly</c>) instead of being stopped and restarted. Set by the manager for an upgrade the user was told
@@ -1193,8 +1203,9 @@ public abstract class RemoteConnectionBase : ISessionBridge
         var log = layout.DaemonLogPath;
         // The daemon is told its instance, so it binds the socket RemoteSocketPathPrologue names
         // and keeps its data under that instance (see RemoteHostLayout.WithInstance).
-        var command = layout.WithInstance(serverCommand);
+        var command = layout.WithInstance(serverCommand, daemon: true);
         return
+            HostIcu.LaunchWordsScript($"$HOME/{layout.ServerDirName}") +
             $"_EXP=\"$(cd ~ && pwd)/{layout.ServerDirName}/{serverFile}\"; " +
             // _btd: the pids of THIS instance's daemons (its absolute install path + " --daemon")
             // that were not already running before the launch (_PRE). One fork per process to

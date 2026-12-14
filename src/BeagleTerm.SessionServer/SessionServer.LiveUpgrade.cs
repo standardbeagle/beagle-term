@@ -261,6 +261,8 @@ public sealed partial class SessionServer
             psi.FileName = argv[0];
             foreach (var a in argv.Skip(1)) psi.ArgumentList.Add(a);
         }
+        // This server started again: on a host without ICU it needs the same fallback to start at all.
+        GlobalizationFallback.ApplyTo(psi.Environment);
         using var process = Process.Start(psi) ?? throw new InvalidOperationException("the successor did not start");
         return process.Id;
     }
