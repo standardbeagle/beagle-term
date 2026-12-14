@@ -149,7 +149,7 @@ internal sealed partial class ProjectConfigService
     {
         if (_userDirectory is null) return null;
         var entry = Cached("user:" + _userDirectory, _userDirectory, null);
-        return new ProjectConfigView(_userDirectory, entry.Files, entry.Parsed, entry.Files.Hash is null ? TrustNone : TrustUser);
+        return new ProjectConfigView(_userDirectory, entry.Files, entry.Parsed, entry.Files is { Hash: null, Incomplete: false } ? TrustNone : TrustUser);
     }
 
     /// <summary>
@@ -174,10 +174,11 @@ internal sealed partial class ProjectConfigService
             if (!_cache.TryGetValue(key, out var cached) || _time.GetElapsedTime(cached.CheckedAt, now) >= RecheckInterval)
             {
                 var fingerprint = ProjectConfigFiles.Fingerprint(dir);
-                if (cached is not null && cached.Fingerprint == fingerprint) cached.CheckedAt = now;
+                if (cached is { Files.Incomplete: false } && cached.Fingerprint == fingerprint) cached.CheckedAt = now;
                 else
                 {
                     var files = fingerprint is null ? ProjectConfigFiles.None(dir) : ProjectConfigFiles.Read(dir);
+                    var wasIncomplete = cached is { Files.Incomplete: true };
                     cached = new Entry
                     {
                         Fingerprint = fingerprint,
@@ -187,6 +188,7 @@ internal sealed partial class ProjectConfigService
                         ProjectKey = cached?.ProjectKey,
                     };
                     _cache[key] = cached;
+                    if (files.Incomplete && !wasIncomplete) ServerLog.Log($"project config: {dir} could not be read whole, so it is not applied; reading it again at the next look");
                     if (files.Hash is not null) ServerLog.Log($"project config: {dir}: {files.Files.Count} file(s), hash {files.Hash[..16]}");
                     while (_cache.Count > MaxCached)
                         _cache.Remove(_cache.MinBy(kv => kv.Value.CheckedAt).Key);
@@ -198,7 +200,8 @@ internal sealed partial class ProjectConfigService
     }
 
     private string TrustOf(string root, ProjectConfigFiles files) =>
-        files.Hash is not { } hash ? TrustNone
+        files.Incomplete ? TrustUntrusted // bytes nobody has seen: not trusted, and not asked about until they are read
+        : files.Hash is not { } hash ? TrustNone
         : _trust.DecisionFor(root, hash) switch
         {
             ProjectTrustStore.Trusted => TrustTrusted,
@@ -244,8 +247,9 @@ internal sealed partial class ProjectConfigService
             if (!_asked.Add((view.Root, hash))) return;
             if (_asked.Count > MaxCached * 4) _asked.Clear();
         }
-        // Asked by an earlier daemon and still in the queue: not asked again (re-posting would mark it unread).
-        if (_notices.List(key).Any(n => IsOurs(n) && n.Body?.Contains($"config hash `{short16}`", StringComparison.Ordinal) == true))
+        // Asked by an earlier daemon and still waiting in the queue: not asked again (re-posting would mark it
+        // unread). One already pressed is no longer a question, and these bytes have no answer.
+        if (_notices.List(key).Any(n => IsOurs(n) && n.Pressed is null && n.Body?.Contains($"config hash `{short16}`", StringComparison.Ordinal) == true))
             return;
         var name = _registry?.Get(key)?.Name ?? ProjectRegistry.NameOf(id, null);
         _notices.Add(new Post("", key, name, "action", "warning", NoticeCategory, NoticeKey,
@@ -335,7 +339,12 @@ internal sealed partial class ProjectConfigService
             ServerLog.Log($"project config: {root} {decision} by the user (hash {short16})");
             answered = true;
         }
-        if (!answered) ServerLog.Log($"project config: answer for hash {short16} matched no current config in {n.ProjectKey}; it will be asked again");
+        if (!answered)
+        {
+            // Also when the files could not be read just now: they may turn out to be the bytes asked about.
+            lock (_lock) _asked.RemoveWhere(a => roots.Contains(a.Root));
+            ServerLog.Log($"project config: answer for hash {short16} matched no current config in {n.ProjectKey}; it will be asked again");
+        }
         return answered;
     }
 }

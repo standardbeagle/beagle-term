@@ -75,6 +75,10 @@ type checkRun struct {
 	Recovered  bool   `json:"recovered"`
 }
 
+func init() {
+	declareTargets("check", map[string]int{"get": 1}, "--id")
+}
+
 func cmdCheck(args []string) {
 	if len(args) == 0 {
 		fatal("check requires a subcommand\n" + checkUsage)

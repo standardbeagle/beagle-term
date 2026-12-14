@@ -7,7 +7,7 @@
  * `HostDisplayInvariant.test.ts` fails on one.
  */
 import { hostRename, hostNames } from '$lib/stores/host-names.svelte';
-import { computerNameOf, knownComputers } from '$lib/stores/host-identity.svelte';
+import { computerNameOf, knownComputers, rememberedLabelOf } from '$lib/stores/host-identity.svelte';
 import { hostAliases } from '$lib/stores/host-aliases.svelte';
 
 /** The local daemon's connection key (mirrors `LOCAL_CONNECTION_KEY`, which lives behind rpc). */
@@ -24,12 +24,19 @@ const LOCAL_CONNECTION_KEY = 'local';
  *    `uname -n` on the next. A connection made at an address takes the name its connection profile gives it
  *    (`hostAliases`: the profile's SSH-config host, else its name, when a bare name), and then a backend label that
  *    is a bare name. The computer's own name moves to the tooltip ({@link hostTitleOf}).
+ *    The backend's label is the one it gave on this connect, else the one it last gave for the key
+ *    (`rememberedLabelOf`): a host that is down still reads as the alias it was reached by.
+ * 1b. A connection typed by hand at an ADDRESS that no alias, profile or rename names is shown as
+ *    that address. The computer's own name (`uname -n`, often a vendor default like `owner-Laptop-1234`)
+ *    is not a name the user gave it, and on another host's chip it reads as a stranger; it goes
+ *    to the tooltip ({@link hostTitleOf}). The backend gives such a connection the SSH-config alias
+ *    whose `HostName` is the address as its label, so an address the user has a name for reads as it.
  * 2. The COMPUTER's name, as the backend decided it (`computerName`, remembered per key by
- *    `hostIdentity`): what the host's own daemon says it is called — `basehub`, never
- *    `100.64.0.12` — this computer's name for `local`, and `basebox (WSL Ubuntu)` for a distro,
- *    so a Windows machine and its distros read as one computer. When the same computer is known
- *    under more than one key (a tailnet address and a LAN address, an alias and an address, two
- *    users), each says what tells it apart: `basehub (100.64.0.12)`, `root@buildhost3`.
+ *    `hostIdentity`): what the host's own daemon says it is called — `basehub` for a key that
+ *    reached it by a DNS name (never for one at a bare address, 1b) — this computer's name for `local`,
+ *    and `basebox (WSL Ubuntu)` for a distro, so a Windows machine and its distros read as one
+ *    computer. When the same computer is known under more than one key (a tailnet name and a LAN
+ *    name, two users), each says what tells it apart: `basehub (hub.lan)`, `root@buildhost3`.
  * 3. "This PC" for the local daemon until its name is known.
  * 4. For an SSH key (`user@box:22`), the host part: the SSH-config alias when the user connected
  *    by one. (An address in the key gives way to a label that is a name.)
@@ -42,12 +49,13 @@ export function hostLabelOf(hostKey: string | null | undefined, label?: string |
   const key = hostKey || LOCAL_CONNECTION_KEY;
   const renamed = hostRename(key);
   if (renamed) return renamed;
+  label = label || rememberedLabelOf(key) || null;
   const computer = computerNameOf(key);
   const alias = aliasOf(key, computer) ?? labelAlias(key, label);
   if (alias) return computer ? disambiguated(key, computer, alias) : alias;
-  if (computer) return disambiguated(key, computer);
-  if (key === LOCAL_CONNECTION_KEY) return 'This PC';
   const ssh = parseSshKey(key);
+  if (computer && !(ssh && isAddress(ssh.host))) return disambiguated(key, computer);
+  if (key === LOCAL_CONNECTION_KEY) return 'This PC';
   // Of the key's host and the label, the one that is a NAME: an address is the last resort.
   if (ssh) return isAddress(ssh.host) && label && !isAddress(label) ? label : ssh.host;
   if (label) return label;

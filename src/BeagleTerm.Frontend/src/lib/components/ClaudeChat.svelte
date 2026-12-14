@@ -51,6 +51,7 @@
   import { parseResumeRecord, parseResumeRecords, type ResumeRecord } from '$lib/utils/process-resume';
   import { chatRestart, recordFits } from '$lib/stores/resume-records';
   import type { AiChatInit } from '$lib/stores/ai-chat.svelte';
+  import { noteCompaction, readClaudeCompactMetadata } from '$lib/utils/chat-compaction';
 
   interface Props {
     session: AiChatSession;
@@ -337,6 +338,9 @@
   const controlsEnabled = $derived(controls !== null && !recovered);
 
   let processId: string | null = null;
+  /** Compactions seen in this chat's stream, and whether the last one is still running. Plain: handlers only. */
+  let claudeCompactions = 0;
+  let claudeCompactionRunning = false;
   /**
    * The same id, reactive, for what the claude in this chat posts (an interview round, a plan to
    * approve: surfaces are owned by its BEAGLE_PROCESS_ID). A plain mirror rather than making
@@ -681,15 +685,15 @@
 
   // The dialog goes whether or not the answer could be sent. It used to stay up when there was no
   // process to send to — a modal over the chat that neither button could dismiss.
-  function answerPermission(request: ClaudePermissionRequest, allowed: boolean): boolean {
-    return sendResponse(buildPermissionResponse(request, allowed) + CLAUDE_INPUT_EOL) !== null;
+  function answerPermission(request: ClaudePermissionRequest, allowed: boolean, always = false): boolean {
+    return sendResponse(buildPermissionResponse(request, allowed, always) + CLAUDE_INPUT_EOL) !== null;
   }
 
-  function sendPermissionResponse(allowed: boolean) {
+  function sendPermissionResponse(allowed: boolean, always = false) {
     const request = session.pendingPermission;
     session.pendingPermission = null;
     if (!request) return;
-    if (!answerPermission(request, allowed)) noteUndelivered('permission answer');
+    if (!answerPermission(request, allowed, always)) noteUndelivered('permission answer');
   }
 
   function sendQuestionResponse(response: string) {
@@ -790,6 +794,19 @@
     switch (msg.type) {
       case 'system':
         if (msg.permissionMode) applyCliPermissionMode(msg.permissionMode);
+        // Compaction is reported as a status (`compacting`) and then a boundary. One line in the
+        // transcript, written at the start and rewritten at the end (chat-compaction.ts).
+        if (msg.subtype === 'status' && msg.status === 'compacting') {
+          if (!claudeCompactionRunning) claudeCompactions++;
+          claudeCompactionRunning = true;
+          noteCompaction(session, { id: `claude-${claudeCompactions}`, phase: 'running' });
+        } else if (msg.subtype === 'compact_boundary') {
+          if (!claudeCompactionRunning) claudeCompactions++;
+          claudeCompactionRunning = false;
+          noteCompaction(session, {
+            id: `claude-${claudeCompactions}`, phase: 'completed', ...readClaudeCompactMetadata(msg.compactMetadata)
+          });
+        }
         if (msg.subtype === 'init') {
           if (msg.sessionId) claudeSessionId = msg.sessionId;
           if (msg.model) runningModel = msg.model;
@@ -1539,6 +1556,7 @@
       <PermissionDialog
         request={session.pendingPermission}
         onApprove={() => sendPermissionResponse(true)}
+        onAlwaysAllow={() => sendPermissionResponse(true, true)}
         onDeny={() => sendPermissionResponse(false)}
       />
     {/if}

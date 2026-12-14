@@ -54,10 +54,11 @@ internal sealed class DeviceSocketHub : IMessageTransport, IDisposable
     private readonly TimeProvider _time;
     private readonly CancellationTokenSource _stopping = new();
     private readonly object _watchLock = new();
-    // A screen:watch in flight: correlation id -> the socket that asked.
-    private readonly Dictionary<string, string> _pendingWatches = new(StringComparer.Ordinal);
-    // A live watch: watch id -> the socket that holds it, and the routing id to unwatch it by.
-    private readonly Dictionary<string, (string ClientId, string? SessionManagerId)> _watches = new(StringComparer.Ordinal);
+    // A screen:watch / chat:watch in flight: correlation id -> the socket that asked, and which kind of watch.
+    private readonly Dictionary<string, (string ClientId, string Family)> _pendingWatches = new(StringComparer.Ordinal);
+    // A live watch: watch id -> the socket that holds it, the routing id to unwatch it by, and its kind
+    // ("screen", a terminal view; "chat", an /acp chat).
+    private readonly Dictionary<string, (string ClientId, string? SessionManagerId, string Family)> _watches = new(StringComparer.Ordinal);
     // A file transfer request in flight (files:*): correlation id -> the socket that asked. Its reply carries file
     // bytes or a host path, so it goes to that socket alone, never to every device.
     private readonly Dictionary<string, (string ClientId, DateTimeOffset At)> _pendingPrivate = new(StringComparer.Ordinal);
@@ -229,7 +230,8 @@ internal sealed class DeviceSocketHub : IMessageTransport, IDisposable
             var payload = root.TryGetProperty("payload", out var p) ? p : default;
             if (payload.ValueKind == JsonValueKind.Object) ids = RequestIds.From(payload);
             refusal = type is null ? "no-type" : DeviceGate.Refuse(client.Session.Scopes, type, payload);
-            if (refusal is null && type is "screen:watch" or "screen:unwatch") refusal = AdmitWatch(client, type!, payload, ids);
+            if (refusal is null && WatchFamily(type!) is { } family && type!.EndsWith("watch", StringComparison.Ordinal))
+                refusal = AdmitWatch(client, type, family, payload, ids);
             if (refusal is null && DeviceGate.IsPrivateReply(type!)) refusal = AdmitPrivate(client, ids);
         }
         catch (JsonException)
@@ -315,7 +317,8 @@ internal sealed class DeviceSocketHub : IMessageTransport, IDisposable
                 Close(target, WebSocketCloseStatus.PolicyViolation, "too slow");
             return;
         }
-        if (type is "screen:event" or "screen:watch:result" or "screen:watch:error")
+        if (type is "screen:event" or "screen:watch:result" or "screen:watch:error"
+            or "chat:event" or "chat:watch:result" or "chat:watch:error")
         {
             if (WatchTarget(type, message) is { } owner && _clients.TryGetValue(owner, out var target)
                 && !target.Outbound.Writer.TryWrite(message))
@@ -348,24 +351,25 @@ internal sealed class DeviceSocketHub : IMessageTransport, IDisposable
     /// bound (remembered by correlation id until its reply names the watch), a <c>screen:unwatch</c> only of a
     /// watch the device holds. Null to pass it on, else the refusal.
     /// </summary>
-    private string? AdmitWatch(Client client, string type, JsonElement payload, RequestIds ids)
+    private string? AdmitWatch(Client client, string type, string family, JsonElement payload, RequestIds ids)
     {
         var device = client.Session.DeviceId;
         lock (_watchLock)
         {
-            if (type == "screen:watch")
+            if (type == family + ":watch")
             {
                 if (ids.CorrelationId is not { Length: > 0 and <= 128 } correlation || _pendingWatches.ContainsKey(correlation))
                     return "no-correlation";
-                var held = _watches.Values.Count(w => DeviceOf(w.ClientId) == device)
-                           + _pendingWatches.Values.Count(c => DeviceOf(c) == device);
+                var held = _watches.Values.Count(w => w.Family == family && DeviceOf(w.ClientId) == device)
+                           + _pendingWatches.Values.Count(c => c.Family == family && DeviceOf(c.ClientId) == device);
                 if (held >= MaxWatchesPerDevice) return "limit";
-                _pendingWatches[correlation] = client.Id;
+                _pendingWatches[correlation] = (client.Id, family);
                 return null;
             }
             var watchId = payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("watchId", out var w)
                 && w.ValueKind == JsonValueKind.String ? w.GetString() : null;
-            if (watchId is null || !_watches.TryGetValue(watchId, out var owner) || DeviceOf(owner.ClientId) != device)
+            if (watchId is null || !_watches.TryGetValue(watchId, out var owner) || owner.Family != family
+                || DeviceOf(owner.ClientId) != device)
                 return "not-yours";
             _watches.Remove(watchId);
             return null;
@@ -396,21 +400,23 @@ internal sealed class DeviceSocketHub : IMessageTransport, IDisposable
         var orphaned = false;
         lock (_watchLock)
         {
-            if (type == "screen:event")
+            var family = WatchFamily(type)!;
+            if (type == family + ":event")
             {
-                if (watchId is null || !_watches.TryGetValue(watchId, out var owner)) return null;
-                if (eventType == "exit") _watches.Remove(watchId);   // the daemon's stream ends after exit
+                if (watchId is null || !_watches.TryGetValue(watchId, out var owner) || owner.Family != family) return null;
+                if (family == "screen" && eventType == "exit") _watches.Remove(watchId);   // the daemon's stream ends after exit
                 return owner.ClientId;
             }
-            if (correlation is null || !_pendingWatches.Remove(correlation, out asker)) return null;
-            if (type == "screen:watch:result" && watchId is not null)
+            if (correlation is null || !_pendingWatches.Remove(correlation, out var pending)) return null;
+            asker = pending.ClientId;
+            if (type == family + ":watch:result" && watchId is not null)
             {
-                if (_clients.ContainsKey(asker)) _watches[watchId] = (asker, sessionManagerId);
+                if (_clients.ContainsKey(asker)) _watches[watchId] = (asker, sessionManagerId, family);
                 else orphaned = true;
             }
         }
         // A socket that closed while its watch was being made: end the watch it will never show.
-        if (orphaned) Unwatch(watchId!, sessionManagerId);
+        if (orphaned) Unwatch(watchId!, sessionManagerId, WatchFamily(type)!);
         return asker;
 
         static string? Str(JsonElement el, string name) =>
@@ -469,24 +475,30 @@ internal sealed class DeviceSocketHub : IMessageTransport, IDisposable
     /// <summary>A closing socket's watches end with it: the router is told to unwatch each.</summary>
     private void EndWatchesOf(Client client)
     {
-        List<(string WatchId, string? SessionManagerId)> ended;
+        List<(string WatchId, string? SessionManagerId, string Family)> ended;
         lock (_watchLock)
         {
             foreach (var (correlation, asker) in _pendingWatches.ToList())
-                if (asker == client.Id) _pendingWatches.Remove(correlation);
+                if (asker.ClientId == client.Id) _pendingWatches.Remove(correlation);
             foreach (var (correlation, asker) in _pendingPrivate.ToList())
                 if (asker.ClientId == client.Id) _pendingPrivate.Remove(correlation);
-            ended = _watches.Where(w => w.Value.ClientId == client.Id).Select(w => (w.Key, w.Value.SessionManagerId)).ToList();
-            foreach (var (watchId, _) in ended) _watches.Remove(watchId);
+            ended = _watches.Where(w => w.Value.ClientId == client.Id)
+                .Select(w => (w.Key, w.Value.SessionManagerId, w.Value.Family)).ToList();
+            foreach (var (watchId, _, _) in ended) _watches.Remove(watchId);
         }
-        foreach (var (watchId, sessionManagerId) in ended) Unwatch(watchId, sessionManagerId);
+        foreach (var (watchId, sessionManagerId, family) in ended) Unwatch(watchId, sessionManagerId, family);
     }
 
-    private void Unwatch(string watchId, string? sessionManagerId)
+    /// <summary>The kind of watch a frame type belongs to (<c>screen</c> or <c>chat</c>), or null.</summary>
+    private static string? WatchFamily(string type) =>
+        type.StartsWith("screen:", StringComparison.Ordinal) ? "screen"
+        : type.StartsWith("chat:", StringComparison.Ordinal) ? "chat" : null;
+
+    private void Unwatch(string watchId, string? sessionManagerId, string family)
     {
         var payload = new Dictionary<string, object?>(StringComparer.Ordinal) { ["watchId"] = watchId };
         if (sessionManagerId is not null) payload["sessionManagerId"] = sessionManagerId;
-        try { MessageReceived?.Invoke(JsonSerializer.Serialize(new { type = "screen:unwatch", payload })); }
+        try { MessageReceived?.Invoke(JsonSerializer.Serialize(new { type = family + ":unwatch", payload })); }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             DiagnosticLog.Log($"[WebSockets] unwatch after close failed: {ex.GetType().Name}");

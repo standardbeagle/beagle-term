@@ -197,6 +197,8 @@ internal static class DispatchOrdering
         Add(Unordered, "health", "auth", "server.shutdown", SessionServer.ClientSupersedeMethod, ServerCapabilities.Method);
         // An in-memory counter read-and-reset: no stream, nothing to order behind.
         Add(Unordered, TelemetryRpcHandler.DrainMethod);
+        // A read of this daemon's build and a small file beside it: no stream, nothing to order behind.
+        Add(Unordered, BuildStatus.BuildStatusRpcHandler.Method);
         // A pending shutdown is one state: starting, joining and ending it keep the order they were sent in.
         Add((_, _) => "server:shutdown", Shutdown.ShutdownRpcHandler.Announce, Shutdown.ShutdownRpcHandler.Cancel, SessionServer.UpgradeMethod);
         Add(Unordered, Shutdown.ShutdownRpcHandler.Status, Shutdown.ShutdownRpcHandler.PreviewMethod);
@@ -347,7 +349,12 @@ internal static class DispatchOrdering
         // Agent conversations.
         Add(Conversation("acp"),
             "acp.create", "acp.input", "acp.close", "acp.abort", "acp.permissionResponse",
-            "acp.setConfigOption", "acp.list", "acp.attach", "acp.detach");
+            "acp.setConfigOption", "acp.list", "acp.attach", "acp.detach", "acp.watch");
+        // Ending a watch (AgentSurface.Watch) touches only the surface's thread-safe watch table, and names no session.
+        Add(Unordered, "acp.unwatch");
+        // A chat's place (ChatPlaces): reads the journaled cwd or a process's directory and runs a bounded git status
+        // in that tree. No stream, no per-client state — and never queued behind a turn, a create or a replay.
+        Add(Unordered, "acp.place", "process.place");
         Add(Conversation("ai"), "ai.create", "ai.input", "ai.close", "ai.list", "ai.attach", "ai.detach");
         // The legacy Copilot SDK transcript reader: one read-only file load, no stream of its own.
         Add(Unordered, "copilot.transcript");
@@ -371,7 +378,7 @@ internal static class DispatchOrdering
         // Reads own no stream. None is cancellable — every write is a mutation.
         Add((_, _) => "secret-vault", "secret.put", "secret.update", "secret.delete", "secret.leasesFor");
         Add((_, _) => "secret-lease", "secret.lease", "secret.revoke");
-        Add(Unordered, "secret.list", "secret.status", "secret.resolve", "secret.usage");
+        Add(Unordered, "secret.list", "secret.status", "secret.resolve", "secret.usage", "secret.credential");
         // secret.store on a host without a vault waits minutes for the user's answer in the window;
         // the window's take/answer must never queue behind it.
         Add(Unordered, "secret.store", "secret.takeStore", "secret.answerStore");

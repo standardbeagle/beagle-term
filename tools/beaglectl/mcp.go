@@ -58,6 +58,7 @@ func cmdMCP(args []string) {
 			"Tools take an optional host (wsl://… | ssh://…); BEAGLE_HOST sets the default.")
 		return
 	}
+	noteStartExe() // which build this long-lived server is, so a later upgrade can be named (stale_binary.go)
 	s := newMCPServer(func(host string) (*Client, error) {
 		if host == "" {
 			host = os.Getenv("BEAGLE_HOST")
@@ -170,6 +171,9 @@ func (s *mcpServer) callTool(params json.RawMessage) map[string]any {
 	}
 	if p.Arguments == nil {
 		p.Arguments = map[string]any{}
+	}
+	if err := checkTargetArguments(p.Arguments); err != nil {
+		return toolError(err.Error())
 	}
 	if t.content != nil {
 		blocks, err := t.content(s, p.Arguments)

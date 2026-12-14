@@ -30,7 +30,9 @@ internal sealed class TransportResolver : ITransportResolver
     public TransportResolver(BridgeManagerSet bridges)
     {
         _bridges = bridges;
-        _managers = bridges.Remote;
+        // All of them, this computer's included: "Start it again" and Reconnect on a local tab name its key here, and with
+        // only the remote managers asked the press reached nobody. A control it does not have it ignores.
+        _managers = bridges.All;
     }
 
     public bool TryParse(string? host, out TransportConfig? config)

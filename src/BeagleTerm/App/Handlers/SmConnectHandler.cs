@@ -145,9 +145,15 @@ internal sealed class SmConnectHandler : IMessageHandler
         // is `u@h:22` here. Re-deriving it from the URI meant a tile's connecting and failed
         // states were reported under a key nothing on the page matched, so the tile said nothing.
         var connectingKey = transportConfig?.ConnectionKey;
+        // And the host's label (an SSH-config alias for an address typed by hand): a host whose
+        // connect fails has never answered sm:connected, so this is the only time the page hears
+        // the name the user knows it by — without it the host reads as its address or its system
+        // name for as long as it is down.
+        var connectingLabel = transportConfig?.HostLabel;
         if (connectingKey is not null)
             scope = scope.WithErrorContext("connectionKey", connectingKey)
-                .WithErrorContext("connectionUri", connectionUri);
+                .WithErrorContext("connectionUri", connectionUri)
+                .WithErrorContext("hostLabel", connectingLabel);
         void SendConnecting(string stage, string? message) => _sender.Send("sm:connecting",
             new Dictionary<string, object?>(StringComparer.Ordinal)
             {
@@ -156,6 +162,7 @@ internal sealed class SmConnectHandler : IMessageHandler
                 ["message"] = message,
                 ["connectionKey"] = connectingKey,
                 ["connectionUri"] = connectionUri,
+                ["hostLabel"] = connectingLabel,
             });
 
         // Get the appropriate bridge for the connection.

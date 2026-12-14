@@ -747,7 +747,7 @@
   .action-btn.primary {
     background-color: var(--accent-blue);
     border-color: var(--accent-blue);
-    color: white;
+    color: var(--text-on-accent);
   }
 
   .action-btn.primary:hover {

@@ -78,14 +78,19 @@ func fleetMCPTools() []mcpTool {
 		},
 		{
 			Name:        "fleet_release",
-			Description: "End a lease this terminal holds or waits on (omit lease_id for all of them). Release as soon as you are done: others are waiting.",
-			InputSchema: noHost(map[string]map[string]any{"lease_id": str("The lease; omit for all of this terminal's.")}),
+			Description: "End a lease this terminal holds or waits on: pass the lease_id fleet_lease gave you. Omitted, it ends this terminal's lease only when there is exactly one; with several it is refused and lists them, since other agents in this terminal may be using them. all=true ends every one. Release as soon as you are done: others are waiting.",
+			InputSchema: noHost(map[string]map[string]any{
+				"lease_id": str("The lease to end (from fleet_lease). Omit to end this terminal's only lease."),
+				"all":      flag("End every lease this terminal holds or waits on, including other agents' in this terminal."),
+			}),
 			Annotations: destructive,
 			handler: func(s *mcpServer, a map[string]any) (string, error) {
 				return own(s, func(c *Client) (string, error) {
-					p := map[string]any{"all": true}
+					p := map[string]any{"only": true}
 					if id := strArg(a, "lease_id"); id != "" {
 						p = map[string]any{"leaseId": id}
+					} else if boolArg(a, "all") {
+						p = map[string]any{"all": true}
 					}
 					r, err := c.Call("fleet.release", p)
 					return string(r), err

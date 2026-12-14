@@ -6,6 +6,7 @@ using BeagleTerm.SessionServer.LiveUpgrade;
 using BeagleTerm.SessionServer.PtyHost;
 using BeagleTerm.Sessions;
 using BeagleTerm.Terminal;
+using BeagleTerm.Utilities;
 
 namespace BeagleTerm.SessionServer;
 
@@ -261,6 +262,8 @@ public sealed partial class SessionServer
             psi.FileName = argv[0];
             foreach (var a in argv.Skip(1)) psi.ArgumentList.Add(a);
         }
+        // This server started again: on a host without ICU it needs the same fallback to start at all.
+        GlobalizationFallback.ApplyTo(psi.Environment);
         using var process = Process.Start(psi) ?? throw new InvalidOperationException("the successor did not start");
         return process.Id;
     }
@@ -706,6 +709,14 @@ public sealed partial class SessionServer
                 PriorOperationIds = handed.PriorOperationIds ?? [],
             };
             managed.SeedScreen(handed.Screen);
+            if (package.Replays is { } replays)
+            {
+                // Its token first: a replay is raw output, and a token it holds is replaced on the screen as it always was.
+                ProcessTokens.Restore(handed.Id, handed.Token, handed.QuestionToken);
+                managed.SeedReplay(replays[index]);
+            }
+            // The seeded screen is the stream up to here: a crash note written before the next output must say so.
+            if (connection is HostPtyConnection hosted) managed.Pump.StreamResumesAt(hosted.Consumed);
             // After the screen: a snapshot can carry a reset, which clears what the program said.
             managed.RestoreProgramState(handed.Program);
             if (handed.CellWidth is { } w && handed.CellHeight is { } h) managed.RestoreCellSize(new CellPixelSize(w, h));

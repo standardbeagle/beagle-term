@@ -153,11 +153,11 @@ public sealed partial class SessionStore : IDisposable
             INSERT INTO connection_profiles
                 (id, name, transport_kind, hostname, port, username, distro, container,
                  auth_method, identity_files, ssh_config_host, color, icon, sort_order,
-                 created_at, updated_at)
+                 always_show, created_at, updated_at)
             VALUES
                 (@id, @name, @transportKind, @hostname, @port, @username, @distro, @container,
                  @authMethod, @identityFiles, @sshConfigHost, @color, @icon, @sortOrder,
-                 @createdAt, @updatedAt)
+                 @alwaysShow, @createdAt, @updatedAt)
             ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 transport_kind = excluded.transport_kind,
@@ -172,6 +172,7 @@ public sealed partial class SessionStore : IDisposable
                 color = excluded.color,
                 icon = excluded.icon,
                 sort_order = excluded.sort_order,
+                always_show = excluded.always_show,
                 updated_at = excluded.updated_at
             """;
 
@@ -193,6 +194,7 @@ public sealed partial class SessionStore : IDisposable
             cmd.Parameters.AddWithValue("@color", (object?)profile.Color ?? DBNull.Value);
             cmd.Parameters.AddWithValue("@icon", (object?)profile.Icon ?? DBNull.Value);
             cmd.Parameters.AddWithValue("@sortOrder", profile.SortOrder);
+            cmd.Parameters.AddWithValue("@alwaysShow", profile.AlwaysShow ? 1 : 0);
             cmd.Parameters.AddWithValue("@createdAt", profile.CreatedAt.ToString("o"));
             cmd.Parameters.AddWithValue("@updatedAt", profile.UpdatedAt.ToString("o"));
             cmd.ExecuteNonQuery();
@@ -455,12 +457,12 @@ public sealed partial class SessionStore : IDisposable
                 (id, desktop_id, name, type, command, connection_profile_id,
                  source_kind, source_uri, cwd, state, pid, is_foreground,
                  sort_order, created_at, daemon_process_id, daemon_instance_id, session_key,
-                 args_json, placement_json, tags_json, name_source)
+                 args_json, placement_json, tags_json, name_source, place_json)
             VALUES
                 (@id, @desktopId, @name, @type, @command, @connectionProfileId,
                  @sourceKind, @sourceUri, @cwd, @state, @pid, @isForeground,
                  @sortOrder, @createdAt, @daemonProcessId, @daemonInstanceId, @sessionKey,
-                 @argsJson, @placementJson, @tagsJson, @nameSource)
+                 @argsJson, @placementJson, @tagsJson, @nameSource, @placeJson)
             ON CONFLICT(id) DO UPDATE SET
                 desktop_id = excluded.desktop_id,
                 name = excluded.name,
@@ -480,7 +482,8 @@ public sealed partial class SessionStore : IDisposable
                 args_json = excluded.args_json,
                 placement_json = excluded.placement_json,
                 tags_json = excluded.tags_json,
-                name_source = excluded.name_source
+                name_source = excluded.name_source,
+                place_json = excluded.place_json
             """;
 
         lock (_connectionLock)
@@ -508,6 +511,7 @@ public sealed partial class SessionStore : IDisposable
             cmd.Parameters.AddWithValue("@placementJson", (object?)SerializePlacement(process.Placement) ?? DBNull.Value);
             cmd.Parameters.AddWithValue("@tagsJson", process.Tags is { Count: > 0 } tags ? SerializeArgs(tags)! : DBNull.Value);
             cmd.Parameters.AddWithValue("@nameSource", (object?)ProcessNameSources.Normalize(process.NameSource) ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("@placeJson", (object?)ProcessPlaces.Normalize(process.Place) ?? DBNull.Value);
             cmd.ExecuteNonQuery();
         }
     }
@@ -1104,6 +1108,7 @@ public sealed partial class SessionStore : IDisposable
             Color = GetNullableString(reader, "color"),
             Icon = GetNullableString(reader, "icon"),
             SortOrder = GetInt(reader, "sort_order"),
+            AlwaysShow = GetInt(reader, "always_show") != 0,
             CreatedAt = GetTimestamp(reader, "created_at"),
             UpdatedAt = GetTimestamp(reader, "updated_at"),
         };
@@ -1151,6 +1156,7 @@ public sealed partial class SessionStore : IDisposable
             // A string array like args_json; unreadable reads as none (the layout still loads).
             Tags = DeserializeArgs(GetNullableString(reader, "tags_json")),
             NameSource = ProcessNameSources.Normalize(GetNullableString(reader, "name_source")),
+            Place = ProcessPlaces.Normalize(GetNullableString(reader, "place_json")),
         };
     }
 
@@ -1557,6 +1563,19 @@ public sealed partial class SessionStore : IDisposable
         // made the command differ from what was typed. Additive and nullable: an older row has none.
         (19, """
             ALTER TABLE desktop_processes ADD COLUMN name_source TEXT;
+            """),
+
+        // Where a process was last seen working: its directory and repository, as its host's daemon
+        // last reported them. A terminal whose host is down keeps its project in the Projects lens
+        // instead of falling to "Unknown repository". Additive and nullable: an older row has none.
+        (20, """
+            ALTER TABLE desktop_processes ADD COLUMN place_json TEXT;
+            """),
+
+        // A profile the user pinned: its host is listed in the rail whether or not anything is open
+        // on it or connected to it. Opt-in, so an existing profile changes nothing.
+        (21, """
+            ALTER TABLE connection_profiles ADD COLUMN always_show INTEGER NOT NULL DEFAULT 0;
             """),
     ];
 }

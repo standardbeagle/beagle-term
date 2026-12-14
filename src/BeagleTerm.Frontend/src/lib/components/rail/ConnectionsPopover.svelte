@@ -134,7 +134,7 @@
   onkeydown={onKeydown}
 >
   {#each rows as row (row.key)}
-    <div class="hrow" data-testid="host-row" data-connection-key={row.key} data-state={row.state}>
+    <div class="hrow" data-testid="host-row" data-connection-key={row.key} data-state={row.state} data-pinned={row.pinned || undefined} data-idle={row.idle || undefined}>
       <span class="lead"><StateOrb state={orbOf(row)} /></span>
       <span class="tx">
         {#if renamingKey === row.key}

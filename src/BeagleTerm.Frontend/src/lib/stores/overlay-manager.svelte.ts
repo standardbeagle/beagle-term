@@ -14,7 +14,8 @@ import {
 import type { PendingAgentRestore } from './desktop-shared';
 import { desktopStore } from './desktop.svelte';
 import { centerFocus } from './center-focus.svelte';
-import { send } from './messages';
+import { on, send } from './messages';
+import { hostKeyOfSessionManager } from './host-recovery.svelte';
 import { sendLayoutCommand } from './layout-commands';
 import { editRounds } from './edit-rounds.svelte';
 import { railSources } from './rail-sources';
@@ -49,6 +50,8 @@ export interface PtyRequestEvent {
   host?: string;
   psSessionId?: string;
   sessionManagerId?: string;
+  /** A directory on the session's host the agent starts in (`/acp --cwd`, `/claude --cwd`), resolved by that host. */
+  cwd?: string;
   /**
    * The desktop process the new chat belongs to, when the caller knows it (a legacy Copilot chat's
    * "Start an ACP chat" opens beside itself, under its own owner). Otherwise it is resolved from
@@ -66,6 +69,7 @@ const nullAiChatSession: AiChatSession = {
   providerState: null, scrollTop: 0, agentCwd: null, totalCost: 0, stats: new AgentStats(),
   pendingPermission: null, pendingQuestion: null, pendingInputRequest: null,
   providerNeedsInput: false, blockedOnUser: false, focusRequest: 0, requestFocus: () => {}, takeFocusRequest: () => null,
+  recheckRequest: 0, requestRecheck: () => {}, takeRecheck: () => false,
   bridgeFailure: null,
   open: () => {}, close: () => {}, background: () => {}, foreground: () => {},
   // Epoch 0, not "now": this stand-in exists only while no desktop is active, and dating it to
@@ -222,6 +226,18 @@ export function overlaysToRelease(
   return out;
 }
 
+/** The open chats on a host that show a live agent no other path re-verifies: ACP ones (see the caller). */
+export function chatsToRecheck(
+  open: readonly AgentChatSlot[], connectionKey: string, hostOf: (sessionManagerId: string | undefined) => string | undefined
+): AgentChatSlot[] {
+  return open.filter((slot) => {
+    if (slot.kind !== 'acp' || !slot.session.isConnected) return false;
+    const sm = slot.session.init?.sessionManagerId;
+    // A manager the page no longer knows was retired with the daemon that had it: this computer's unless named.
+    return (hostOf(typeof sm === 'string' ? sm : undefined) ?? 'local') === connectionKey;
+  });
+}
+
 /**
  * Reopen one surviving agent chat in its own slot. Returns the slot, or null when the restore
  * was not applied.
@@ -241,7 +257,16 @@ export function applyAgentRestore(
 ): AgentChatSlot | null {
   const kind = restore.kind as AgentChatKind;
   if (!AGENT_CHAT_KINDS.includes(kind)) return null;
-  if (overlay.findChat(kind, restore.sessionId)) return null;
+  const open = overlay.findChat(kind, restore.sessionId);
+  if (open) {
+    // Already open — but a reconnect's re-verify can find its agent only as a RECOVERED transcript: the daemon was
+    // replaced (a live upgrade hands over terminals, never an ACP agent) or restarted while this page held the chat.
+    // Nothing else tells the open chat, so it kept showing a live agent — with a permission prompt still up that every
+    // click answered into nothing (the hub, 2026-12-13). Ask it to recheck: a chat that still claims a live agent
+    // re-attaches and the daemon's `acp:attached {recovered}` turns it read-only, with Resume.
+    if (restore.recovered && kind === 'acp') open.session.requestRecheck();
+    return null;
+  }
 
   const opts = { ownerProcessId: restore.ownerProcessId ?? null };
   if (kind === 'acp') {
@@ -381,6 +406,22 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
       ? overlay.editorContent : undefined;
     recordOverlay(desktopId, 'editor', path, draft);
   }));
+
+  /**
+   * A host's daemon was replaced while this page stayed up (a crash, a restart, a live upgrade). Its agents went with it
+   * (an upgrade hands over terminals, never an ACP agent), and an open chat has no other way to hear of it: it kept
+   * showing "Ready" over nothing. Each chat on that host asks the new daemon; one whose agent is there after all only
+   * re-attaches. /claude chats are processes and get their verdict from the process store's reconcile.
+   */
+  $effect(() => {
+    const unsubs = ['connection:daemonRestarted', 'connection:daemonUpgraded'].map((event) =>
+      on<{ connectionKey?: string }>(event, (payload) => {
+        if (!payload?.connectionKey) return;
+        const open = [...overlayStates.values()].flatMap((o) => [...o.allChats()]);
+        for (const slot of chatsToRecheck(open, payload.connectionKey, hostKeyOfSessionManager)) slot.session.requestRecheck();
+      }));
+    return () => unsubs.forEach((u) => u());
+  });
 
   function hostKeyFor(desktopId: string | undefined, pid: string | null): string | null {
     if (pid == null) return null;
@@ -560,7 +601,8 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
       let slot: AgentChatSlot;
       if (event.type === 'claude') {
         slot = overlay.openChat('claude',
-          { args: event.args, initialPrompt: event.initialPrompt, sessionManagerId: event.sessionManagerId },
+          { args: event.args, initialPrompt: event.initialPrompt, sessionManagerId: event.sessionManagerId,
+            ...(event.cwd ? { cwd: event.cwd } : {}) },
           { ownerProcessId });
       } else {
         // `command` is the CLI the ACP pipe attaches to (`/acp opencode`). Dropping it here
@@ -568,7 +610,8 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
         slot = overlay.openChat('acp', {
           command: event.command,
           initialPrompt: event.initialPrompt,
-          sessionManagerId: event.sessionManagerId
+          sessionManagerId: event.sessionManagerId,
+          ...(event.cwd ? { cwd: event.cwd } : {})
         }, { ownerProcessId });
       }
       linkNewChat(desktop?.id, overlay, slot);

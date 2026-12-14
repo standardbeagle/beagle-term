@@ -2,7 +2,25 @@
   <PropertyGroup>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
     <NuGetAuditMode>direct</NuGetAuditMode>
+    <!--
+      English-only satellite assemblies. The PowerShell SDK, Roslyn and System.ServiceModel ship
+      resources.dll for 13 cultures each (ru/, ja/, zh-Hans/, ...): 9.8 MB in EVERY output — the
+      app, its local daemon and both remote payloads. Nothing here is localized; a non-English
+      UI culture falls back to the neutral (English) resources inside each main assembly.
+      PowerShell help content (*-help.xml) and module files are content, not satellites, and stay.
+    -->
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
   </PropertyGroup>
+
+  <!--
+    The date of the commit a package was built from (BuildInfo.CommitDate, shown on the window's build chip). The
+    package scripts set BEAGLE_COMMIT_DATE from git (scripts/build.sh, scripts/publish-windows.ps1); an environment
+    variable rather than a -p: property so the payload publishes the app runs through Exec inherit it too. The
+    commit's date, never the clock's, so a rebuild of one commit is byte-identical and redeploys no remote host.
+  -->
+  <ItemGroup Condition="'$(BEAGLE_COMMIT_DATE)' != ''">
+    <AssemblyMetadata Include="BeagleCommitDate" Value="$(BEAGLE_COMMIT_DATE)" />
+  </ItemGroup>
 
   <!--
     Set IsolatedBuildRoot to an absolute path to keep intermediate and output artifacts

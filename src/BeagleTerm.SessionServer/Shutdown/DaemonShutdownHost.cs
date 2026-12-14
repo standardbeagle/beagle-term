@@ -46,8 +46,16 @@ internal sealed class DaemonShutdownHost(
             try { agent = managed.DetectedAgent; }
             catch (Exception) { agent = null; }
             var line = managed.Model.Args.Count > 0 ? managed.Model.Command + " " + string.Join(' ', managed.Model.Args) : managed.Model.Command;
+            // A /claude chat is a pipes process running claude: no screen, a conversation. It resumes when the CLI has
+            // told us its session id (its resume record, ManagedProcess.BindClaudeResume).
+            var chat = agent == "claude" && !managed.HasScreen;
             rows.Add(new ShutdownTerminal(id, pane, processes.NameOf(id) ?? managed.Model.Name, state, Tilde(cwd),
-                agent, line, managed.RunOnce) { Record = LedgerRecord(managed, state, agent, line, now) });
+                agent, line, managed.RunOnce)
+            {
+                Record = LedgerRecord(managed, state, agent, line, now),
+                Chat = chat,
+                Resumable = chat && managed.CurrentResume is not null,
+            });
         }
         return rows;
     }
@@ -65,11 +73,17 @@ internal sealed class DaemonShutdownHost(
             Attempt = managed.RelaunchAttempt,
             PriorOperationIds = managed.PriorOperationIds,
         };
-        if (agent != "claude" || !managed.HasScreen || ClaudeResumeArgv.IsClaude(managed.Model.Command)) return record;
+        if (agent is not ("claude" or "agy") || !managed.HasScreen) return record;
+        // A terminal spawned AS the agent is restarted as itself (its resume record or the window's rule); only a shell
+        // the user typed the agent into needs the agent typed back in.
+        if (ActivityClassifier.ProgramName(managed.Model.Command)?.ToLowerInvariant() == agent || ClaudeResumeArgv.IsClaude(managed.Model.Command))
+            return record;
         try
         {
-            var (argv, why) = ShellAgentResume.Find(managed.Model.Pid ?? 0, managed.ProcessTable(), processes.ClaudeProjectsRoot(),
-                pid => LiveCwd(pid), now);
+            var (argv, why) = agent == "agy"
+                ? ShellAgentResume.FindAgy(managed.Model.Pid ?? 0, managed.ProcessTable())
+                : ShellAgentResume.Find(managed.Model.Pid ?? 0, managed.ProcessTable(), processes.ClaudeProjectsRoot(),
+                    pid => LiveCwd(pid), now);
             return record with { ShellResume = argv, ShellResumeWhy = why };
         }
         catch (Exception ex)

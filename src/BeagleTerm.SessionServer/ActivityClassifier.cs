@@ -429,6 +429,19 @@ internal static class ActivityClassifier
         // agy: Google Antigravity's CLI. It reports its own state over OSC 7501, which outranks any screen reading.
         { "opencode", "copilot", "kimi", "goose", "aider", "amp", "crush", "cursor-agent", "qwen", "agy" };
 
+    /// <summary>The <see cref="Verdict.Source"/> of a verdict the program stated itself over OSC 7501 (or an alias).</summary>
+    internal const string OwnWordOsc = "osc";
+
+    /// <summary>
+    /// Whether <paramref name="verdict"/> is the agent's own statement — a lifecycle hook (<c>hook:…</c>) or its program
+    /// status (OSC 7501) — rather than a reading of its screen. Such an idle is the agent at its prompt even when this
+    /// daemon has no prompt rules for it (agy reports its state only this way): only a screen reading of a ruleless agent
+    /// is "merely quiet".
+    /// </summary>
+    internal static bool IsOwnWord(Verdict verdict) =>
+        verdict is { ReportedAt: not null, Source: { } source }
+        && (source == OwnWordOsc || source.StartsWith("hook:", StringComparison.Ordinal));
+
     /// <summary>Is this executable name an agent CLI this daemon can follow?</summary>
     internal static bool IsAgentProgram(string? name) =>
         !string.IsNullOrEmpty(name) && (Rules.ContainsKey(name) || RulelessAgents.Contains(name));

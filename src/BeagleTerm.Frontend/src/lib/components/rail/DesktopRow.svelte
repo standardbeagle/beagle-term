@@ -40,6 +40,7 @@
   import { aggregatePhrases, EMPTY_AGGREGATE, type NodeAggregate } from '$lib/utils/rail-nodes';
   import Monogram from './Monogram.svelte';
   import HostTag from './HostTag.svelte';
+  import UpgradeNow from './UpgradeNow.svelte';
   import { upgradeLabel, upgradeTooltip } from '$lib/utils/live-upgrade';
   import MetaLine, { type MetaPhrase } from './MetaLine.svelte';
   import RailIcon from './rail-icons.svelte';
@@ -351,6 +352,7 @@
     <!-- This computer's own server upgraded live: the same status, on a local desktop that has no host tag. -->
     <span class="local-upgrade" data-upgrade={localUpgrade.phase} title={upgradeTooltip(localUpgrade)} data-testid="local-upgrade">
       {upgradeLabel(localUpgrade)}
+      {#if localUpgrade.phase === 'pending'}<UpgradeNow connectionKey={localUpgrade.connectionKey} />{/if}
     </span>
   {/if}
 {/snippet}
@@ -382,7 +384,7 @@
     min-height: 40px;
     margin: 1px 6px;
     padding: 6px;
-    border-radius: 4px;
+    border-radius: 6px;
     border-left: 0 solid transparent;
     cursor: pointer;
     font-family: var(--font-ui);
@@ -405,11 +407,12 @@
     outline-offset: -2px;
   }
 
-  /* Selection: the pane's own surface and an accent bar. Attention is the badge, focus the
-     outline — three facts, three marks, none blended (§7.1). */
+  /* Selection: the pane's own surface and an accent outline, like the active tab in the docs site's
+     illustration. Attention is the badge, focus the 2px focus ring — three facts, three marks, none
+     blended (§7.1). */
   .card.active {
     background: var(--surface-base);
-    box-shadow: inset 3px 0 0 var(--accent), 0 0 0 1px var(--border);
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 65%, transparent);
     --bdg-bg: var(--surface-base);
   }
 

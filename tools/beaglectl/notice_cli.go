@@ -437,6 +437,10 @@ func parseNoticeTimeout(v string) (time.Duration, error) {
 	return d, nil
 }
 
+func init() {
+	declareTargets("notice", map[string]int{"wait": 1}, "--id", "--project")
+}
+
 func cmdNotice(args []string) {
 	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" || args[0] == "help" {
 		fmt.Fprintln(os.Stderr, noticeUsage)
