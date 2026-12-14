@@ -318,6 +318,20 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     }
 
     /// <summary>
+    /// Whether this terminal's agent — the one nearest its shell, looked up again now rather than from the last
+    /// poll — is an agent other than <paramref name="agent"/>. A hook of <paramref name="agent"/>'s then belongs to an
+    /// agent that terminal's agent started (a <c>claude -p</c> an agy runs as a tool), not to the terminal
+    /// (<see cref="ClaudeHookScope"/>). False when no agent is found: that is no evidence of nesting.
+    /// </summary>
+    internal bool RunsAnotherAgentThan(string agent, DateTime utcNow)
+    {
+        // A hook's report is a few a turn, not a poll: look again so an agent the user swapped in a moment ago counts.
+        lock (_activityLock) _agentLookedUpAt = DateTime.MinValue;
+        _ = EffectiveProgram(utcNow);
+        return DetectedAgent is { } found && !string.Equals(found, agent, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
     /// The program the classifier should treat this pane as: what it was spawned as when that is an agent,
     /// else an agent found under it, else the spawn command (so a plain shell stays unknown).
     /// </summary>
@@ -598,7 +612,11 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             lifecycle = _lifecycle is { } lc && (spoken is null || lc.At >= spoken.Value.At) ? lc : null;
             if (lifecycle is null && spoken is { } said)
             {
-                var v = OverUserWait(WithBackground(said.Verdict, utcNow));
+                // The program's own statement (OSC 7501 and its aliases) is stamped as such: it is the agent saying
+                // where it is, not a reading of its screen, so what acts on "at its prompt" may trust it as it trusts
+                // a lifecycle hook (ActivityClassifier.IsOwnWord) — agy has no prompt rules and says so this way.
+                var own = source == "osc" ? said.Verdict with { Source = ActivityClassifier.OwnWordOsc, ReportedAt = said.At } : said.Verdict;
+                var v = OverUserWait(WithBackground(own, utcNow));
                 LogTransitionLocked(v, source);
                 return Handed(v);
             }
@@ -712,6 +730,12 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     // ── Agent turns (B11): pipes processes only ─────────────────────────────────────────────
 
     private readonly AgentTurnState? _turns;
+
+    /// <summary>
+    /// Told when a pipes process's turn ends (B11), on the turn drainer's thread — it must only start work, never
+    /// wait. What a <c>/claude</c> chat's place re-reads on (ProcessRpcHandler.ChatPlace).
+    /// </summary>
+    internal Action<ManagedProcess>? TurnEnded { get; set; }
     private readonly Action<AgentTurnAnnouncement>? _turnSink;
     /// <summary>Built by the read loop once a turnStart has asked for it; touched only there.</summary>
     private ResultLineAssembler? _assembler;
@@ -806,6 +830,12 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// </summary>
     private void SendTurn(AgentTurnAnnouncement a)
     {
+        // A turn's end is when what the agent did to its working tree is worth reading (a chat's place, §6.3).
+        if (a.Kind == AgentTurnKinds.Ended && TurnEnded is { } ended)
+        {
+            try { ended(this); }
+            catch (Exception ex) { ServerLog.Log($"Process {Id} turn-end hook failed: {ex.GetType().Name}"); }
+        }
         var client = _pump.Client;
         if (client is null) return;
 
@@ -1672,7 +1702,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
 
                 // Every chunk goes through the ring (and the screen), then is drained to the
                 // attached client, if any — see PtyOutputPump.
-                var seq = _pump.Append(buffer, bytesRead);
+                var seq = _pump.Append(buffer, bytesRead, _connection is PtyHost.HostPtyConnection hosted ? hosted.Consumed : 0);
                 // OSC 7577 frames from the raw bytes (a report split across reads still frames), and
                 // never the ring's copy: it is not shown, kept or sent anywhere.
                 _resume?.Feed(buffer.AsSpan(0, bytesRead));
@@ -1788,6 +1818,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         (_connection as PtyHost.HostPtyConnection)?.Release();
         lock (_turnChainLock) _turnChainClosed = true;
     }
+
+    /// <summary>Output that follows the seeded screen, shown but not observed (<see cref="PtyOutputPump.SeedReplay"/>).</summary>
+    internal void SeedReplay(byte[] output) => _pump.SeedReplay(output);
 
     /// <summary>The adopter's half: the donor's screen, before the first live byte.</summary>
     internal void SeedScreen(string? snapshot)

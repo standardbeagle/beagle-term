@@ -335,6 +335,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         RegisterLookMethods();
         RegisterProjectTerminalMethods();
         RegisterNameMethods();
+        RegisterChatPlaceMethods();
         _panes.Changed = (processId, pane, opened) => Bus?.Emit(
             opened ? Events.EventTypes.PaneOpened : Events.EventTypes.PaneClosed,
             new Events.EventSubject(ProcessId: processId, PaneId: PaneRegistry.PaneId(pane.Number),
@@ -614,6 +615,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                         fleet = admission.Wire,
                         // A pipes chat a replace cut off mid-turn: the words its window sends to continue (ShutdownLedger).
                         @continue = ContinueFor(continued, usePty),
+                        // A pipes chat's place (§6.3), as it stands; a background read follows with git. Absent for a PTY.
+                        place = ChatPlaceNow(managed),
                     }, cancellationToken);
                     // WriteLineAsync swallows transport errors and marks the client faulted
                     // instead of throwing, so a "successful" write can still have gone nowhere.
@@ -658,6 +661,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             }
 
             managed.AttachAndStartReading(client);
+            RefreshChatPlaceInBackground(managed);
             ArmAutoContinue(managed, autoContinue, continueOf, continued);
 
             // The spawn can outlast the disconnect drain, so this client's cleanup may already
@@ -999,6 +1003,17 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         {
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
                 $"Process '{processId}' not found", ProcessNotFoundData(processId!), cancellationToken);
+            return;
+        }
+
+        // A Claude Code hook (`lifecycle: "hook:…"`, or `hook: "claude"` from beaglectl's activity hook) reporting for a
+        // terminal whose agent is not Claude is a Claude that agent started: its turn and its background are not the
+        // terminal's (ClaudeHookScope). Nothing of the report lands.
+        var claudeHook = AgentLifecycle.SourceOf(request.GetStringParam("lifecycle")) is not null
+            || request.GetStringParam("hook") == ClaudeHookScope.Agent;
+        if (claudeHook && !ClaudeHookScope.SpeaksFor(managed, state is null ? "its background" : $"{state} ({request.GetStringParam("lifecycle")})"))
+        {
+            await client.ReplyAsync(request, new { processId, ignored = "nested-agent" }, cancellationToken);
             return;
         }
 
@@ -1913,6 +1928,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                     // Absent for a PTY.
                     turnState = managed.Turns?.Snapshot().ToWire(),
                     secretNames = managed.SecretNames.Count > 0 ? managed.SecretNames : null,
+                    // A pipes chat's place (§6.3), as it stands; a background read follows with git. Absent for a PTY.
+                    place = ChatPlaceNow(managed),
                 }, cancellationToken);
             }
         }
@@ -1920,6 +1937,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         {
             await managed.ResumeAfterAttachAsync();
         }
+        RefreshChatPlaceInBackground(managed);
     }
 
     /// <summary>

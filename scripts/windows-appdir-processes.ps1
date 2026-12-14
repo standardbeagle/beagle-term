@@ -22,10 +22,25 @@ function Test-UnderDir($Process, [string]$AppDir) {
     ($Process.CommandLine -and $Process.CommandLine.IndexOf($prefix, [StringComparison]::OrdinalIgnoreCase) -ge 0)
 }
 
+# Every process on the machine. An answer without this very process is a query that failed (WMI refused, timed out
+# or stopped part-way), not a machine with nothing running: read as an empty list it meant "no window is open", and the
+# install replaced the app under the user. Asked again a few times, then an error: "could not look" never installs.
+function Get-AllProcesses {
+    $why = $null
+    foreach ($delay in 0, 500, 1000, 2000) {
+        if ($delay) { Start-Sleep -Milliseconds $delay }
+        $err = $null
+        $all = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue -ErrorVariable err)
+        if (@($all | Where-Object { [int]$_.ProcessId -eq $PID })) { return $all }
+        $why = if ($err) { "$($err[0])" } else { "the answer ($($all.Count) processes) did not include this one" }
+    }
+    throw "Could not list the running processes, so what runs from the install is unknown: $why"
+}
+
 # Every process running from $AppDir, except this script and the processes that started it (their command
 # lines may well name the directory).
 function Get-ProcessesUnderDir([string]$AppDir) {
-    $all = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)
+    $all = @(Get-AllProcesses)
     $byId = @{}
     foreach ($p in $all) { $byId[[int]$p.ProcessId] = $p }
     $mine = @{}
@@ -53,7 +68,7 @@ function Get-AppDirRole($Process) {
 # while it runs. Those daemons are not under $AppDir; each image names its install in .image-source.
 function Get-ImageDaemons([string]$AppDir) {
     $want = [IO.Path]::GetFullPath($AppDir).TrimEnd('\')
-    @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { Test-ImageDaemonOf $_ $want })
+    @(Get-AllProcesses | Where-Object { Test-ImageDaemonOf $_ $want })
 }
 
 # True when $Process is a session daemon running from a server image of $AppDir.

@@ -76,6 +76,8 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
                        () => _service.PermissionRequested -= OnPermission);
         _tracker.Track(() => _service.SessionExited += OnExited,
                        () => _service.SessionExited -= OnExited);
+        _tracker.Track(() => _service.SignInRequired += OnSignInRequired,
+                       () => _service.SignInRequired -= OnSignInRequired);
         _tracker.Track(() => _service.ConfigOptionsReceived += OnConfigOptions,
                        () => _service.ConfigOptionsReceived -= OnConfigOptions);
         _tracker.Track(() => _service.SessionUpdateReceived += OnSessionUpdate,
@@ -271,13 +273,13 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
 
     public Task RespondPermissionAsync(
         string sessionId, string requestId, string? optionId, bool cancelled,
-        CancellationToken ct = default)
+        CancellationToken ct = default, AcpQuestionAnswer? answer = null)
     {
         // The service says whether the click answered anything. Ignoring that reported success for
         // an answer that changed nothing: the chat had dismissed its dialog, and the agent stayed
         // blocked (or the question was long gone) with no sign of it. The daemon's acp.permission
         // handler refuses the same way, so both channels fail alike.
-        if (!_service.RespondPermission(sessionId, requestId, optionId, cancelled))
+        if (!_service.RespondPermission(sessionId, requestId, optionId, cancelled, answer))
             throw new AcpUserFacingException(PermissionNotWaitingError);
         return Task.CompletedTask;
     }
@@ -357,6 +359,10 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
         RememberExited(sessionId);
         Emit("acp:exited", new { sessionId, correlationId = Correlation(sessionId) }, sessionId);
     }
+
+    // D9: held like the rest until acp:created, so the chat has bound the session it names.
+    private void OnSignInRequired(string sessionId, AcpSignInRequired signIn)
+        => Emit("acp:signedOut", signIn.ToWire(sessionId), sessionId);
 
     private void OnConfigOptions(string sessionId, IReadOnlyList<AcpConfigOption> options)
         => Emit("acp:configOptions", new { sessionId, options }, sessionId);

@@ -427,6 +427,9 @@ public sealed class MessageRouter : IDisposable
 
             new ReportMessageHandler(_dispatcher.Sender),
 
+            // The window's build chip: this process's build plus the local daemon's build.status (docs/features/build-status.md).
+            new BuildStatusHandler(_dispatcher.Sender, LocalDaemonBuildStatusAsync),
+
             // Usage statistics and feedback: the window's router only (MessageRouterOptions.Telemetry). The
             // service is created on the page's first telemetry message, never by building a router.
             _telemetryHandler = _options.Telemetry && !_options.RemoteWindow
@@ -564,6 +567,18 @@ public sealed class MessageRouter : IDisposable
     internal ViewFileServer ViewFileServer => _services.ViewFileServer;
     internal SessionContextManager SessionContextManager => _services.SessionContextManager;
     internal ServiceContainer Services => _services;
+
+    /// <summary>
+    /// The local daemon's <c>build.status</c> result, or null: no daemon yet, an older daemon without the method, or an
+    /// error reply. Exceptions from the bridge propagate to <see cref="BuildStatusHandler"/>, which reports them as
+    /// <c>daemon-unavailable</c>.
+    /// </summary>
+    private async Task<JsonElement?> LocalDaemonBuildStatusAsync(CancellationToken ct)
+    {
+        if (_disposed || _services.LocalBridgeManager.CurrentBridge is not { } bridge) return null;
+        var response = await bridge.SendRequestAsync("build.status", null, ct).ConfigureAwait(false);
+        return response.IsError || response.Result is not { } r ? null : r;
+    }
 
     /// <summary>
     /// The local daemon's usage counts (<c>telemetry.drain</c>, which resets them there), or null: no daemon

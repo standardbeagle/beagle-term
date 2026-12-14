@@ -54,9 +54,10 @@ describe('tokens', () => {
 });
 
 describe('defaults', () => {
-  it('ships a monospace interface, matching how the app has always looked', () => {
-    // A new default that silently restyles every existing install is a change nobody asked for.
-    expect(DEFAULT_TYPOGRAPHY.uiFamily).toBe(DEFAULT_TYPOGRAPHY.monoFamily);
+  it('ships a sans interface beside a monospace terminal, and keeps all-monospace as a choice', () => {
+    expect(DEFAULT_TYPOGRAPHY.uiFamily).toBe(UI_FONTS.find((f) => f.id === 'system')?.stack);
+    expect(MONO_FONTS.find((f) => f.stack === DEFAULT_TYPOGRAPHY.monoFamily)?.mono).toBe(true);
+    expect(UI_FONTS.find((f) => f.id === 'match-mono')?.stack).toBe(DEFAULT_TYPOGRAPHY.monoFamily);
   });
 
   it('offers the default stacks as selectable choices', () => {

@@ -13,15 +13,39 @@
  */
 import { createAcpActivity } from './acp-activity.svelte';
 import type { AiChatSession } from './ai-chat.svelte';
+import type { AcpSignIn } from '$lib/utils/acp-sign-in';
+import type { AcpElicitation } from '$lib/utils/acp-elicitation';
 
-export interface AcpConfigChoice { value: string; name?: string }
+export interface AcpConfigChoice {
+  value: string;
+  name?: string;
+  description?: string;
+  /** The agent's name for the group this value is in, when it grouped its values. */
+  group?: string;
+}
 export interface AcpConfigOption {
   id: string;
   name?: string;
+  description?: string;
   category?: string;
+  /** `select`, or `boolean` with `currentValue` `"true"` / `"false"`. */
   type?: string;
   currentValue?: string;
   options?: AcpConfigChoice[];
+}
+
+/**
+ * A select's values in the agent's order, split into runs by group (an ungrouped run has no name),
+ * so a `<select>` can render the agent's groups as `<optgroup>`s.
+ */
+export function groupedChoices(choices: AcpConfigChoice[]): { name?: string; choices: AcpConfigChoice[] }[] {
+  const runs: { name?: string; choices: AcpConfigChoice[] }[] = [];
+  for (const choice of choices) {
+    const last = runs[runs.length - 1];
+    if (last && last.name === choice.group) last.choices.push(choice);
+    else runs.push({ name: choice.group, choices: [choice] });
+  }
+  return runs;
 }
 
 export interface AcpPermissionOption { optionId: string; name?: string; kind?: string; }
@@ -29,6 +53,11 @@ export interface AcpPermissionPrompt {
   requestId: string;
   title: string;
   options: AcpPermissionOption[];
+  /**
+   * Set when this is the agent ASKING something (ACP `elicitation/create`) rather than asking
+   * permission: answered with a form or a link, on the same path (AcpQuestionCard).
+   */
+  elicitation?: AcpElicitation;
   /** Set when an answer to this prompt was not delivered: shown on the card, with Dismiss. */
   failure?: string;
 }
@@ -63,6 +92,7 @@ export function createAcpChatState() {
   let pendingPermission = $state<AcpPermissionPrompt | null>(null);
   let configOptions = $state<AcpConfigOption[]>([]);
   let reasoningContent = $state('');
+  let signedOut = $state<AcpSignIn | null>(null);
 
   return {
     /** Live view of the agent's work, built from the raw acp:update stream. */
@@ -77,6 +107,9 @@ export function createAcpChatState() {
     set configOptions(v) { configOptions = v; },
     get reasoningContent() { return reasoningContent; },
     set reasoningContent(v) { reasoningContent = v; },
+    /** The daemon said the agent is signed out (D9, `acp:signedOut`): the card on screen, or null. */
+    get signedOut() { return signedOut; },
+    set signedOut(v) { signedOut = v; },
     /** The prompt last answered, until the turn moves on. Plain: handlers only. */
     answeredPermission: null as AcpPermissionPrompt | null,
     /** The last permission request seen in a replay. Plain: handlers only. */

@@ -16,7 +16,7 @@ import { randomUUID } from 'node:crypto';
 import { expect } from '@playwright/test';
 import type { BrowserContext, Page } from '@playwright/test';
 import { test } from '../fixtures/shared';
-import { checkSshFixture, checkWorkspaceServer, closeAllSessions, closeDockedProcesses, desktopSidebar, resetAppState, runCommand, waitForSession } from '../fixtures';
+import { addDesktop, checkSshFixture, checkWorkspaceServer, closeAllSessions, closeDockedProcesses, desktopSidebar, resetAppState, runCommand, waitForSession } from '../fixtures';
 import { e2eTmpdir } from '../fixtures/temp';
 
 const SSH_URI = 'workspace://testuser@beagle-test-ssh';
@@ -96,7 +96,11 @@ test.describe('Sessions rail host labels', () => {
     test.setTimeout(240_000);
     ctx = await browser.newContext();
     const page = await ctx.newPage();
-    await waitForSession(page, `/?auto-session=${encodeURIComponent(SSH_URI)}`);
+    // A desktop of its own on the SSH host. `?auto-session=` puts the SSH tab on the window's restored Desktop 1,
+    // beside the local tab the test above (or any earlier spec) left there. A desktop split one-to-one is at home on
+    // its first process's computer (desktopHomeHost), here this one, so its SSH rows rightly carry a host chip.
+    await waitForSession(page, '/');
+    await addDesktop(page, SSH_URI, 120_000);
 
     const token = randomUUID().slice(0, 8);
     const project = `railhost-${token}`;

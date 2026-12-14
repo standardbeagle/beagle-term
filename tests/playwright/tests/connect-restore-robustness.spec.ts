@@ -278,7 +278,7 @@ test.describe('restore robustness', () => {
         await openPtyWithMarker(page, marker);
         await waitForLayoutSave(page, 'pty');
 
-        const killed = await restartSessionDaemon();
+        const killed = await restartSessionDaemon(undefined, { endTerminals: true });
         expect(killed.length, 'no E2E session daemon was recorded — nothing to restart').toBeGreaterThan(0);
 
         await page.goto('/');
@@ -339,7 +339,7 @@ test.describe('restore robustness', () => {
         await openPtyWithMarker(page, marker);
         await waitForLayoutSave(page, 'pty');
 
-        const killed = await restartSessionDaemon();
+        const killed = await restartSessionDaemon(undefined, { endTerminals: true });
         expect(killed.length, 'no E2E session daemon was recorded — nothing to restart').toBeGreaterThan(0);
 
         await page.goto('/');
@@ -381,7 +381,7 @@ test.describe('restore robustness', () => {
         await waitForLayoutSave(page, 'pty');
         await expect(ptyBlocks(page)).toHaveCount(1);
 
-        const killed = await restartSessionDaemon();
+        const killed = await restartSessionDaemon(undefined, { endTerminals: true });
         expect(killed.length, 'no E2E session daemon was recorded — nothing to restart').toBeGreaterThan(0);
 
         // No page.goto, no keyboard: the daemon the PTY was recorded against is gone, and the

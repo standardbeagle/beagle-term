@@ -12,6 +12,7 @@
 #   beagleterm-ssh-ecdsa      (port 2227) — ECDSA key, workspace server (FD)
 #   beagleterm-ssh-passphrase (port 2228) — passphrase RSA key, workspace server (FD)
 #   beagleterm-ssh-nodotnet   (port 2229) — RSA key auth, NO .NET, workspace server (SC)
+#   beagleterm-ssh-stock      (port 2230) — RSA key auth, stock Ubuntu 26.04: no .NET, no ICU, NO workspace server
 #
 # Lifecycle (../lifecycle.sh): the containers belong to the run in TMAN_RUN_ID, carry the label
 # tman.run=<id>, and are removed by teardown.sh when that run ends (tman removes them if the run
@@ -137,6 +138,7 @@ CONTAINERS=(
     "beagleterm-ssh-ecdsa:2227"
     "beagleterm-ssh-passphrase:2228"
     "beagleterm-ssh-nodotnet:2229"
+    "beagleterm-ssh-stock:2230"
 )
 CONTAINER_NAMES=()
 for entry in "${CONTAINERS[@]}"; do CONTAINER_NAMES+=("${entry%%:*}"); done
@@ -390,6 +392,16 @@ Host beagle-test-ssh-nodotnet
   IdentityFile $rsa_key
   StrictHostKeyChecking no
   UserKnownHostsFile $config_known_hosts
+
+# RSA key auth, a stock host nothing was installed on
+Host beagle-test-ssh-stock
+  HostKeyAlias beagle-test-ssh-stock
+  HostName 127.0.0.1
+  Port 2230
+  User testuser
+  IdentityFile $rsa_key
+  StrictHostKeyChecking no
+  UserKnownHostsFile $config_known_hosts
 $MARKER_END
 EOF
     chmod 600 "$config_file" 2>/dev/null || true
@@ -417,7 +429,7 @@ write_ssh_config_block "$SSH_CONFIG_WINDOWS" \
 # cannot collide with a real [127.0.0.1]:2232 host in either direction, whichever file it lands in.
 HOST_PUBLIC_KEY="$(cut -d' ' -f1-2 "$SCRIPT_DIR/ssh_host_ed25519_key.pub")"
 : > "$KNOWN_HOSTS"
-for host_alias in beagle-test-ssh beagle-test-ssh-password beagle-test-ssh-multiauth                   beagle-test-ssh-noserver beagle-test-ssh-ed25519 beagle-test-ssh-ecdsa                   beagle-test-ssh-passphrase beagle-test-ssh-nodotnet; do
+for host_alias in beagle-test-ssh beagle-test-ssh-password beagle-test-ssh-multiauth                   beagle-test-ssh-noserver beagle-test-ssh-ed25519 beagle-test-ssh-ecdsa                   beagle-test-ssh-passphrase beagle-test-ssh-nodotnet beagle-test-ssh-stock; do
     printf '%s %s
 ' "$host_alias" "$HOST_PUBLIC_KEY" >> "$KNOWN_HOSTS"
 done
@@ -436,6 +448,7 @@ echo "    beagle-test-ssh-ed25519   → :2226 (ED25519 key, workspace server FD)
 echo "    beagle-test-ssh-ecdsa     → :2227 (ECDSA key, workspace server FD)"
 echo "    beagle-test-ssh-passphrase→ :2228 (passphrase key: testphrase, workspace server FD)"
 echo "    beagle-test-ssh-nodotnet  → :2229 (RSA key, no .NET, workspace server SC)"
+echo "    beagle-test-ssh-stock     → :2230 (RSA key, stock Ubuntu 26.04: no .NET, no ICU, no workspace server)"
 echo ""
 echo "==> Test connections:"
 echo "    Windows: ssh -F \"$SSH_CONFIG_WINDOWS\" beagle-test-ssh"
