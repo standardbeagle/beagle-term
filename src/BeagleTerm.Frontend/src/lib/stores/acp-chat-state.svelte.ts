@@ -1,18 +1,17 @@
 /**
  * What an `/acp` chat knows about its agent beyond the shared transcript — the open permission
- * prompt, the tool calls and plan the transcript's tool markers render from, the agent's own
- * settings — kept on the chat's SESSION (`AiChatSession.providerState`) rather than in the
+ * prompt, the agent's plan, the agent's own settings — kept on the chat's SESSION (`AiChatSession.providerState`) rather than in the
  * component.
  *
  * A desktop switch unmounts the chat while its agent runs on, and everything held in the
- * component went with it: the remount showed tool markers with nothing behind them, lost the
- * agent's settings, and dropped a permission prompt the agent was still blocked on — the card gone
+ * component went with it: the remount lost the agent's settings, and dropped a permission prompt the agent was still blocked on — the card gone
  * and the ring back to "working" (`providerNeedsInput` is written from this prompt). The messages
  * already lived on the session; this is the rest of what a remount must find where it left it.
  * (`.claude/rules/no-dom-state`: what must survive a desktop switch belongs in a store.)
  */
 import type { AcpPermissionLevel } from '$lib/stores/acp-permission.svelte';
 import { createAcpActivity } from './acp-activity.svelte';
+import { EMPTY_QUEUE, type ChatQueueState } from './chat-queue';
 import { createAcpTerminals } from './acp-terminals.svelte';
 import type { AiChatSession } from './ai-chat.svelte';
 import type { AcpSignIn } from '$lib/utils/acp-sign-in';
@@ -64,47 +63,22 @@ export interface AcpPermissionPrompt {
   failure?: string;
 }
 
-/**
- * Batch ids remembered as already marked. One is added per run of tools for the chat's whole life;
- * only the CURRENT batch is ever looked up again (a batch closes for good when the agent writes),
- * so the oldest can go.
- */
-export const MAX_PLACED_BATCHES = 256;
-
-/** A Set that forgets its oldest entries beyond `cap`. */
-export class RecentSet<T> extends Set<T> {
-  private readonly cap: number;
-
-  constructor(cap: number) {
-    super();
-    this.cap = cap;
-  }
-
-  override add(value: T): this {
-    super.add(value);
-    if (this.size > this.cap) {
-      const oldest = this.values().next();
-      if (!oldest.done) this.delete(oldest.value);
-    }
-    return this;
-  }
-}
-
 export function createAcpChatState() {
   let pendingPermission = $state<AcpPermissionPrompt | null>(null);
   let permission = $state<AcpPermissionLevel | null>(null);
   let skipsQuestions = $state<string | null>(null);
   let configOptions = $state<AcpConfigOption[]>([]);
   let reasoningContent = $state('');
+  let queue = $state<ChatQueueState>(EMPTY_QUEUE);
+  let queueError = $state<string | null>(null);
+  let queueSupported = $state(false);
   let signedOut = $state<AcpSignIn | null>(null);
 
   return {
-    /** Live view of the agent's work, built from the raw acp:update stream. */
+    /** The agent's plan, commands and modes, from the raw acp:update stream (its tool calls are the daemon's fold). */
     activity: createAcpActivity(),
     /** The agent's terminals (ACP client terminals), by id, as the daemon reports them. */
     terminals: createAcpTerminals(),
-    /** Tool batches already given a marker in the transcript. */
-    placedBatches: new RecentSet<string>(MAX_PLACED_BATCHES) as Set<string>,
     /** The prompt on screen, or null. */
     get pendingPermission() { return pendingPermission; },
     set pendingPermission(v) { pendingPermission = v; },
@@ -122,6 +96,15 @@ export function createAcpChatState() {
     set configOptions(v) { configOptions = v; },
     get reasoningContent() { return reasoningContent; },
     set reasoningContent(v) { reasoningContent = v; },
+    /** The daemon's prompt queue for this chat, as last sent (design §6.1). */
+    get queue() { return queue; },
+    set queue(v) { queue = v; },
+    /** The last queue op the daemon refused, until the next op. */
+    get queueError() { return queueError; },
+    set queueError(v) { queueError = v; },
+    /** The host keeps a prompt queue for this chat (`queues` on acp:created, `queue` on acp:attached). */
+    get queueSupported() { return queueSupported; },
+    set queueSupported(v) { queueSupported = v; },
     /** The daemon said the agent is signed out (D9, `acp:signedOut`): the card on screen, or null. */
     get signedOut() { return signedOut; },
     set signedOut(v) { signedOut = v; },

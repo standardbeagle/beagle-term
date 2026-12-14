@@ -6,7 +6,9 @@
 //   - session/new            -> { sessionId } (handshake step 2; REQUIRED or create fails)
 //   - session/prompt         -> streams one agent_message_chunk ("Echo: <text>")
 //                               then replies to end the turn (this fires SessionIdle)
-//   - session/cancel (notif) -> ignored (from AcpService.Abort)
+//   - session/cancel (notif) -> ends a `/slow` turn early with stopReason "cancelled"; else ignored
+//   - prompt "/slow <ms>"    -> streams "Slow: start", holds the turn for <ms> (opt-in; the prompt
+//                               queue tests need a turn that is still running), then "Slow: done"
 //   - "/stream <n> <ms>"     -> streams n chunks <ms> apart (a long, scrolling reply)
 //
 // Signed-out mode (D9), for the sign-in card:
@@ -52,6 +54,8 @@ function refuseAuth(id) {
 }
 
 let sessionCounter = 0;
+// The `/slow` turn in flight, if any: { cancel() }.
+let slowTurn = null;
 // What the client said it can do at initialize; `/question` asks only a client that can answer.
 let clientCaps = null;
 let fastMode = false;
@@ -240,8 +244,12 @@ function handle(msg) {
     return;
   }
 
-  // Notifications (no id) — e.g. session/cancel from Abort(). Nothing to reply.
-  if (id === undefined || id === null) return;
+  // Notifications (no id) — e.g. session/cancel from Abort(). Nothing to reply; a `/slow` turn
+  // in flight ends now, the way ACP says a cancelled prompt must: stopReason "cancelled".
+  if (id === undefined || id === null) {
+    if (method === 'session/cancel' && slowTurn) slowTurn.cancel();
+    return;
+  }
 
   switch (method) {
     case 'test/close-output':
@@ -373,6 +381,31 @@ function handle(msg) {
           update: { sessionUpdate: 'tool_call_update', toolCallId: 'tc-mock-1', status: 'completed' },
         });
         reply(id, { stopReason: 'end_turn' });
+        break;
+      }
+
+      const slow = /^\/slow\s+(\d+)\s*$/.exec(text.trim());
+      if (slow) {
+        notify('session/update', {
+          sessionId,
+          update: { sessionUpdate: 'agent_message_chunk', content: { text: 'Slow: start' } },
+        });
+        let done = false;
+        const finish = (stopReason) => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          slowTurn = null;
+          if (stopReason === 'end_turn') {
+            notify('session/update', {
+              sessionId,
+              update: { sessionUpdate: 'agent_message_chunk', content: { text: 'Slow: done' } },
+            });
+          }
+          reply(id, { stopReason });
+        };
+        const timer = setTimeout(() => finish('end_turn'), Number(slow[1]));
+        slowTurn = { cancel: () => finish('cancelled') };
         break;
       }
 

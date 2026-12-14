@@ -1,0 +1,443 @@
+using BeagleTerm.Agents;
+using BeagleTerm.SessionServer;
+using BeagleTerm.Tests.Helpers;
+using Microsoft.Extensions.Time.Testing;
+using Xunit;
+
+namespace BeagleTerm.Tests.Chat;
+
+/// <summary>
+/// The daemon-owned prompt queue's decisions (design §6.1), against a fake agent: what drains it, what pauses
+/// it, what holds it, and what survives a restart. No daemon, no sleeps — time is a <see cref="FakeTimeProvider"/>.
+/// </summary>
+public sealed class ChatQueueServiceTests : IAsyncLifetime
+{
+    private const string Chat = "chat-1";
+
+    private readonly string _dir = Path.Combine(Path.GetTempPath(), "bt-chat-queue-" + Guid.NewGuid().ToString("N"));
+    private readonly FakeTimeProvider _time = new();
+    private readonly FakeAgent _agent = new();
+    private readonly List<(string ChatId, ChatQueueSnapshot Queue, ChatQueueItem? Sent)> _published = [];
+    private TranscriptStore? _store;
+    private long _ordinal;
+
+    public Task InitializeAsync() => Task.CompletedTask;
+
+    public async Task DisposeAsync()
+    {
+        if (_store is not null) await _store.DisposeAsync();
+        try { Directory.Delete(_dir, recursive: true); } catch (DirectoryNotFoundException) { }
+    }
+
+    private sealed class FakeAgent : IChatQueueAgent
+    {
+        public bool Running;
+        public bool Question;
+        public bool Gone;
+        public readonly List<string> Sent = [];
+        public int Interrupts;
+
+        public bool IsTurnRunning(string chatId) => Running;
+        public bool HasPendingQuestion(string chatId) => Question;
+
+        public void StartTurn(string chatId, string text, Action accepted)
+        {
+            if (Gone) throw new KeyNotFoundException("gone");
+            if (Running) throw new InvalidOperationException("still answering");
+            Running = true;
+            accepted();
+            Sent.Add(text);
+        }
+
+        public void Interrupt(string chatId) => Interrupts++;
+    }
+
+    private ChatQueueService NewService(bool persistent = false, Func<bool>? holds = null)
+    {
+        ChatQueueStore? store = null;
+        if (persistent)
+        {
+            _store ??= new TranscriptStore(_dir);
+            store = new ChatQueueStore(_store);
+        }
+        var svc = new ChatQueueService(_agent, store, (id, q, sent) => _published.Add((id, q, sent)), _time);
+        if (holds is not null) svc.UpgradeHolds = holds;
+        return svc;
+    }
+
+    private Task EndTurn(ChatQueueService svc, string outcome, string chat = Chat)
+    {
+        _agent.Running = false;
+        return svc.OnTurnEndedAsync(chat, ++_ordinal, outcome);
+    }
+
+    private static List<string> Texts(ChatQueueSnapshot q) => q.Items.Select(i => (string)i["text"]!).ToList();
+    private static List<string> States(ChatQueueSnapshot q) => q.Items.Select(i => (string)i["state"]!).ToList();
+    private static string Id(ChatQueueSnapshot q, int index) => (string)q.Items[index]["id"]!;
+
+    [Fact]
+    public async Task Prompts_TypedDuringATurn_AreSentOnePerNormalTurnEnd_InOrder()
+    {
+        using var svc = NewService();
+        _agent.Running = true;
+        await svc.ApplyAsync(Chat, "add", "first", null);
+        await svc.ApplyAsync(Chat, "add", "second", null);
+        Assert.Empty(_agent.Sent);
+        Assert.Equal(["first", "second"], Texts(svc.Snapshot(Chat)));
+
+        await EndTurn(svc, AgentTurnOutcomes.Done);
+        Assert.Equal(["first"], _agent.Sent);
+        Assert.Equal(["second"], Texts(svc.Snapshot(Chat)));
+        // The window is told which item went, so it can show it as the user's message.
+        Assert.Contains(_published, p => p.Sent?.Text == "first");
+
+        await EndTurn(svc, AgentTurnOutcomes.Done);
+        Assert.Equal(["first", "second"], _agent.Sent);
+        Assert.Empty(svc.Snapshot(Chat).Items);
+    }
+
+    [Fact]
+    public async Task A_PromptAddedWhenTheAgentIsIdle_IsSentAtOnce()
+    {
+        using var svc = NewService();
+        var after = await svc.ApplyAsync(Chat, "add", "now", null);
+        Assert.Equal(["now"], _agent.Sent);
+        Assert.Empty(after.Items);
+    }
+
+    [Theory]
+    [InlineData(AgentTurnOutcomes.Failed, ChatQueuePauses.Failed)]
+    [InlineData(AgentTurnOutcomes.Cancelled, ChatQueuePauses.Stopped)]
+    [InlineData(null, ChatQueuePauses.Failed)]
+    public async Task A_TurnThatDidNotEndNormally_PausesTheQueue_UntilResume(string? outcome, string reason)
+    {
+        using var svc = NewService();
+        _agent.Running = true;
+        await svc.ApplyAsync(Chat, "add", "queued", null);
+
+        _agent.Running = false;
+        await svc.OnTurnEndedAsync(Chat, ++_ordinal, outcome);
+        Assert.Empty(_agent.Sent);
+        Assert.Equal(reason, svc.Snapshot(Chat).Paused);
+
+        // A later normal end does not drain a paused queue.
+        _agent.Running = true;
+        await EndTurn(svc, AgentTurnOutcomes.Done);
+        Assert.Empty(_agent.Sent);
+
+        await svc.ApplyAsync(Chat, "resume", null, null);
+        Assert.Equal(["queued"], _agent.Sent);
+        Assert.Null(svc.Snapshot(Chat).Paused);
+    }
+
+    [Fact]
+    public async Task Stop_PausesTheQueue()
+    {
+        using var svc = NewService();
+        _agent.Running = true;
+        await svc.ApplyAsync(Chat, "add", "queued", null);
+        await svc.OnUserStopAsync(Chat);
+        Assert.Equal(ChatQueuePauses.Stopped, svc.Snapshot(Chat).Paused);
+        // Even if the agent finishes its turn anyway, nothing goes.
+        await EndTurn(svc, AgentTurnOutcomes.Done);
+        Assert.Empty(_agent.Sent);
+    }
+
+    [Fact]
+    public async Task A_PermissionQuestion_And_AnAgentExit_PauseTheQueue()
+    {
+        using var svc = NewService();
+        _agent.Running = true;
+        await svc.ApplyAsync(Chat, "add", "queued", null);
+        await svc.OnPermissionRequestedAsync(Chat);
+        Assert.Equal(ChatQueuePauses.Permission, svc.Snapshot(Chat).Paused);
+        await EndTurn(svc, AgentTurnOutcomes.Done);
+        Assert.Empty(_agent.Sent);
+
+        await svc.OnAgentExitedAsync(Chat);
+        Assert.Equal(ChatQueuePauses.Exited, svc.Snapshot(Chat).Paused);
+    }
+
+    [Fact]
+    public async Task A_QuestionStillOpenAtTurnEnd_PausesInsteadOfSending()
+    {
+        using var svc = NewService();
+        _agent.Running = true;
+        await svc.ApplyAsync(Chat, "add", "queued", null);
+        _agent.Question = true;
+        await EndTurn(svc, AgentTurnOutcomes.Done);
+        Assert.Empty(_agent.Sent);
+        Assert.Equal(ChatQueuePauses.Permission, svc.Snapshot(Chat).Paused);
+    }
+
+    [Fact]
+    public async Task A_PauseApplies_OnlyToAQueueWithSomethingInIt()
+    {
+        using var svc = NewService();
+        await svc.OnUserStopAsync(Chat);
+        _agent.Running = true;
+        await svc.ApplyAsync(Chat, "add", "after-stop", null);
+        await EndTurn(svc, AgentTurnOutcomes.Done);
+        Assert.Equal(["after-stop"], _agent.Sent);
+    }
+
+    [Fact]
+    public async Task TheIdleA_ResumedLoadAnnounces_IsNotATurnEnd()
+    {
+        using var svc = NewService();
+        _agent.Running = true;
+        await svc.ApplyAsync(Chat, "add", "queued", null);
+        _agent.Running = false;
+        // session/load announces idle without ending a turn: the completed count does not rise.
+        await svc.OnTurnEndedAsync(Chat, completedOrdinal: 0, outcome: null);
+        Assert.Empty(_agent.Sent);
+        Assert.Null(svc.Snapshot(Chat).Paused);
+    }
+
+    [Fact]
+    public async Task A_PendingUpgrade_HoldsTheQueueAtTurnEnd_AndItDrainsWhenThePlanIsGone()
+    {
+        var plan = true;
+        using var svc = NewService(holds: () => plan);
+        _agent.Running = true;
+        await svc.ApplyAsync(Chat, "add", "held", null);
+
+        await EndTurn(svc, AgentTurnOutcomes.Done);
+        Assert.Empty(_agent.Sent);
+        var held = svc.Snapshot(Chat);
+        Assert.True(held.HeldForUpgrade);
+        Assert.Null(held.Paused);
+
+        // Still pending at the recheck: still held.
+        _time.Advance(svc.UpgradeRecheck);
+        Assert.Empty(_agent.Sent);
+
+        plan = false;
+        _time.Advance(svc.UpgradeRecheck);
+        await WaitFor(() => _agent.Sent.Count == 1);
+        Assert.Equal(["held"], _agent.Sent);
+        Assert.False(svc.Snapshot(Chat).HeldForUpgrade);
+    }
+
+    [Theory]
+    [InlineData(AgentTurnOutcomes.Cancelled)]
+    [InlineData(AgentTurnOutcomes.Done)]
+    public async Task InterruptAndSend_CancelsTheTurn_AndSendsOnlyOnceTheTurnHasEnded(string outcome)
+    {
+        using var svc = NewService();
+        _agent.Running = true;
+        await svc.ApplyAsync(Chat, "add", "later", null);
+        var q = await svc.ApplyAsync(Chat, "interrupt", "urgent", null);
+
+        Assert.Equal(1, _agent.Interrupts);
+        Assert.Empty(_agent.Sent);
+        Assert.Equal(["urgent", "later"], Texts(q));
+        Assert.Equal(Id(q, 0), q.Interrupting);
+
+        await EndTurn(svc, outcome);
+        Assert.Equal(["urgent"], _agent.Sent);
+        Assert.Equal(["later"], Texts(svc.Snapshot(Chat)));
+        Assert.Null(svc.Snapshot(Chat).Interrupting);
+    }
+
+    [Fact]
+    public async Task InterruptAndSend_WithNoConfirmation_KeepsTheItemFirst_AndPauses()
+    {
+        using var svc = NewService();
+        _agent.Running = true;
+        await svc.ApplyAsync(Chat, "add", "later", null);
+        await svc.ApplyAsync(Chat, "interrupt", "urgent", null);
+
+        _time.Advance(svc.InterruptTimeout - TimeSpan.FromMilliseconds(1));
+        Assert.Null(svc.Snapshot(Chat).Paused);
+        _time.Advance(TimeSpan.FromMilliseconds(1));
+        await WaitFor(() => svc.Snapshot(Chat).Paused is not null);
+
+        var q = svc.Snapshot(Chat);
+        Assert.Equal(ChatQueuePauses.InterruptTimedOut, q.Paused);
+        Assert.Equal(["urgent", "later"], Texts(q));
+        Assert.Equal(["queued", "queued"], States(q));
+        Assert.Null(q.Interrupting);
+
+        // The turn ending late does not send it: the queue is paused.
+        await EndTurn(svc, AgentTurnOutcomes.Cancelled);
+        Assert.Empty(_agent.Sent);
+    }
+
+    [Fact]
+    public async Task InterruptAndSend_WithNoTurnRunning_SendsAtOnce_EvenWhenPaused()
+    {
+        using var svc = NewService();
+        _agent.Running = true;
+        await svc.ApplyAsync(Chat, "add", "waiting", null);
+        await EndTurn(svc, AgentTurnOutcomes.Failed);
+        Assert.NotNull(svc.Snapshot(Chat).Paused);
+
+        await svc.ApplyAsync(Chat, "interrupt", "go", null);
+        Assert.Equal(0, _agent.Interrupts);
+        Assert.Equal(["go"], _agent.Sent);
+        Assert.Equal(["waiting"], Texts(svc.Snapshot(Chat)));
+    }
+
+    [Fact]
+    public async Task SendNow_DuringATurn_IsAnInterruptForThatItem()
+    {
+        using var svc = NewService();
+        _agent.Running = true;
+        await svc.ApplyAsync(Chat, "add", "a", null);
+        var q = await svc.ApplyAsync(Chat, "add", "b", null);
+
+        q = await svc.ApplyAsync(Chat, "sendNow", null, Id(q, 1));
+        Assert.Equal(["b", "a"], Texts(q));
+        Assert.Equal(1, _agent.Interrupts);
+
+        await EndTurn(svc, AgentTurnOutcomes.Cancelled);
+        Assert.Equal(["b"], _agent.Sent);
+    }
+
+    [Fact]
+    public async Task Edit_And_Remove_ChangeOnlyWaitingItems()
+    {
+        using var svc = NewService();
+        _agent.Running = true;
+        await svc.ApplyAsync(Chat, "add", "a", null);
+        var q = await svc.ApplyAsync(Chat, "add", "b", null);
+
+        q = await svc.ApplyAsync(Chat, "edit", "a2", Id(q, 0));
+        Assert.Equal(["a2", "b"], Texts(q));
+        q = await svc.ApplyAsync(Chat, "remove", null, Id(q, 1));
+        Assert.Equal(["a2"], Texts(q));
+
+        await Assert.ThrowsAsync<ChatQueueRefusedException>(() => svc.ApplyAsync(Chat, "edit", "x", "missing"));
+        await Assert.ThrowsAsync<ChatQueueRefusedException>(() => svc.ApplyAsync(Chat, "add", "   ", null));
+        await Assert.ThrowsAsync<ChatQueueRefusedException>(() => svc.ApplyAsync(Chat, "explode", null, null));
+    }
+
+    [Fact]
+    public async Task A_DispatchTheAgentRefuses_LeavesTheItemQueued()
+    {
+        using var svc = NewService();
+        _agent.Running = true;
+        await svc.ApplyAsync(Chat, "add", "a", null);
+        _agent.Gone = true;
+        await EndTurn(svc, AgentTurnOutcomes.Done);
+        var q = svc.Snapshot(Chat);
+        Assert.Equal(["queued"], States(q));
+        Assert.Equal(ChatQueuePauses.Exited, q.Paused);
+    }
+
+    [Fact]
+    public async Task TheQueue_SurvivesARestart_Paused_AndADeliveredItemLeavesTheFile()
+    {
+        using (var svc = NewService(persistent: true))
+        {
+            _agent.Running = true;
+            await svc.ApplyAsync(Chat, "add", "one", null);
+            await svc.ApplyAsync(Chat, "add", "two", null);
+            await EndTurn(svc, AgentTurnOutcomes.Done);
+            Assert.Equal(["one"], _agent.Sent);
+        }
+        await _store!.FlushAsync();
+
+        using var next = NewService(persistent: true);
+        Assert.Equal(1, next.LoadRecovered());
+        var q = next.Snapshot(Chat);
+        Assert.Equal(["two"], Texts(q));
+        Assert.Equal(ChatQueuePauses.Restored, q.Paused);
+
+        // Never replayed by itself: a turn end does not drain a restored queue.
+        await EndTurn(next, AgentTurnOutcomes.Done);
+        Assert.Equal(["one"], _agent.Sent);
+
+        // Drained to empty, the file goes.
+        await next.ApplyAsync(Chat, "resume", null, null);
+        Assert.Equal(["one", "two"], _agent.Sent);
+        await _store.FlushAsync();
+        Assert.False(_store.Exists(ChatQueueStore.Kind, Chat));
+    }
+
+    [Fact]
+    public async Task AnItemFoundDispatching_IsUncertain_WithResendAndDiscard()
+    {
+        _store = new TranscriptStore(_dir);
+        var file = new ChatQueueStore(_store);
+        await file.SaveAsync(Chat,
+        [
+            new ChatQueueItem { Id = "x1", Text = "maybe-sent", State = ChatQueueStates.Dispatching },
+            new ChatQueueItem { Id = "x2", Text = "waiting" },
+        ]);
+
+        using var svc = NewService(persistent: true);
+        svc.LoadRecovered();
+        Assert.Equal(["uncertain", "queued"], States(svc.Snapshot(Chat)));
+
+        // Resend puts it back first and, with the agent free, sends it.
+        await svc.ApplyAsync(Chat, "resend", null, "x1");
+        Assert.Equal(["maybe-sent"], _agent.Sent);
+
+        await Assert.ThrowsAsync<ChatQueueRefusedException>(() => svc.ApplyAsync(Chat, "resend", null, "x2"));
+        var q = await svc.ApplyAsync(Chat, "discard", null, "x2");
+        Assert.Empty(q.Items);
+        Assert.Equal(["maybe-sent"], _agent.Sent);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ARestartedChat_AdoptsTheRecoveredQueue(bool contextRestored)
+    {
+        _store = new TranscriptStore(_dir);
+        await new ChatQueueStore(_store).SaveAsync("old-chat",
+        [
+            new ChatQueueItem { Id = "u", Text = "uncertain", State = ChatQueueStates.Dispatching },
+            new ChatQueueItem { Id = "q", Text = "next" },
+        ]);
+        using var svc = NewService(persistent: true);
+        svc.LoadRecovered();
+
+        await svc.AdoptAsync("new-chat", "old-chat", contextRestored);
+        var q = svc.Snapshot("new-chat");
+        Assert.Empty(svc.Snapshot("old-chat").Items);
+        await _store.FlushAsync();
+        Assert.False(_store.Exists(ChatQueueStore.Kind, "old-chat"));
+
+        if (contextRestored)
+        {
+            // A proven session/load: it drains as normal — the agent is idle, so now. The uncertain item stays.
+            Assert.Equal(["next"], _agent.Sent);
+            Assert.Equal(["uncertain"], States(q));
+            Assert.Null(q.Paused);
+        }
+        else
+        {
+            Assert.Empty(_agent.Sent);
+            Assert.Equal(ChatQueuePauses.FreshSession, q.Paused);
+        }
+    }
+
+    [Fact]
+    public async Task Forget_DropsTheQueueAndItsFile()
+    {
+        using var svc = NewService(persistent: true);
+        _agent.Running = true;
+        await svc.ApplyAsync(Chat, "add", "a", null);
+        await _store!.FlushAsync();
+        Assert.True(_store.Exists(ChatQueueStore.Kind, Chat));
+
+        await svc.ForgetAsync(Chat);
+        await _store.FlushAsync();
+        Assert.False(_store.Exists(ChatQueueStore.Kind, Chat));
+        Assert.Empty(svc.Snapshot(Chat).Items);
+    }
+
+    /// <summary>For work a timer started on the thread pool: polled, bounded, never a fixed sleep.</summary>
+    private static async Task WaitFor(Func<bool> condition)
+    {
+        using var cts = TestTimeouts.HangToken();
+        while (!condition())
+        {
+            cts.Token.ThrowIfCancellationRequested();
+            await Task.Delay(5, cts.Token);
+        }
+    }
+}

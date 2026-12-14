@@ -351,7 +351,7 @@ internal static class DispatchOrdering
         // Agent conversations.
         Add(Conversation("acp"),
             "acp.create", "acp.input", "acp.close", "acp.abort", "acp.permissionResponse",
-            "acp.setConfigOption", "acp.setPermission", "acp.list", "acp.attach", "acp.detach", "acp.watch", "acp.terminalKill");
+            "acp.setConfigOption", "acp.setPermission", "acp.queue", "acp.list", "acp.attach", "acp.detach", "acp.watch", "acp.terminalKill");
         // Ending a watch (AgentSurface.Watch) touches only the surface's thread-safe watch table, and names no session.
         Add(Unordered, "acp.unwatch");
         // A chat's place (ChatPlaces): reads the journaled cwd or a process's directory and runs a bounded git status
