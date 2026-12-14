@@ -83,24 +83,20 @@ test.describe('the session server crashes', () => {
 
   test.afterEach(() => rmSync(slowFile, { force: true }));
 
-  // BEAGLE_E2E_BUSY_CORES=n: a machine with no time to spare. The backend and all it started (so each later server too)
+  // BEAGLE_E2E_BUSY_CORES=n: a machine with no time to spare. The backend and what it starts (each later server)
   // share n cores with twice as many loops that never wait. Nothing outside this run is slowed, and it uses n cores at most.
   const busyCores = Number(process.env.BEAGLE_E2E_BUSY_CORES ?? 0);
   let burners: ChildProcess[] = [];
-  test.beforeAll(() => {
+  test.beforeAll(async () => {
     if (!isWindows || !(busyCores > 0)) return;
     const mask = 2 ** busyCores - 1;
-    const pin = `$ErrorActionPreference = 'Stop'
-      $all = @(Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId)
-      $todo = [Collections.Generic.Queue[int]]::new(); $seen = @{}; $n = 0
-      Get-NetTCPConnection -LocalPort ${process.env.BACKEND_PORT ?? 5280} -State Listen | ForEach-Object { $todo.Enqueue([int]$_.OwningProcess) }
-      while ($todo.Count) { $id = $todo.Dequeue(); if ($seen[$id]) { continue }; $seen[$id] = $true
-        foreach ($c in $all) { if ($c.ParentProcessId -eq $id) { $todo.Enqueue([int]$c.ProcessId) } }
-        $p = Get-Process -Id $id -ErrorAction SilentlyContinue; if ($p) { $p.ProcessorAffinity = [IntPtr]${mask}; $n++ } }
-      "pinned $n processes"`;
+    // Its pid from /health: on Windows the port itself belongs to the kernel (HTTP.sys).
+    const { pid } = await (await fetch(`http://127.0.0.1:${process.env.BACKEND_PORT ?? 5280}/health`)).json() as { pid: number };
+    expect(pid).toBeGreaterThan(4);
+    const pin = `$ErrorActionPreference = 'Stop'; $p = Get-Process -Id ${pid}; $p.ProcessorAffinity = [IntPtr]${mask}; "pinned $($p.ProcessName) ${pid}"`;
     const pinned = execFileSync('pwsh', ['-NoProfile', '-EncodedCommand', encode(pin)], { encoding: 'utf8' }).trim();
     console.log(`[busy] ${busyCores} cores: ${pinned}`);
-    expect(pinned, 'the backend was not slowed down').toMatch(/pinned [1-9]/);
+    expect(pinned, 'the backend was not slowed down').toContain(`${pid}`);
     const burn = `$me = [Diagnostics.Process]::GetCurrentProcess(); $me.ProcessorAffinity = [IntPtr]${mask}
       while (Get-Process -Id ${process.pid} -ErrorAction SilentlyContinue) { for ($i = 0; $i -lt 5000000; $i++) { } }`;
     burners = Array.from({ length: busyCores * 2 }, () => spawn('pwsh', ['-NoProfile', '-EncodedCommand', encode(burn)], { stdio: 'ignore', windowsHide: true }));
@@ -171,6 +167,7 @@ test.describe('the session server crashes', () => {
         if (slow.start || slow.session) writeFileSync(slowFile, `start=${slow.start ?? 0}\nsession=${slow.session ?? 0}\n`);
         const before = maxTick(await allText(page), token);
         console.log(`[crash ${crash}] pids before: ${JSON.stringify(pids)}`);
+        const at = Date.now();
         const back = restartSessionDaemon(240_000);
         if (slow.start) {
           const bar = page.locator('[data-testid="local-server-bar"]');
@@ -186,6 +183,7 @@ test.describe('the session server crashes', () => {
           }
         }
         const killed = await back;
+        console.log(`[crash ${crash}] the next server answered after ${((Date.now() - at) / 1000).toFixed(1)} s`);
         expect(killed.length, 'no E2E session daemon was recorded: nothing to kill').toBeGreaterThan(0);
 
         // The programs: the same processes, not started again.
