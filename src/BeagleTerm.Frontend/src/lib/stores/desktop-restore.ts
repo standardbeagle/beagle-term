@@ -18,6 +18,7 @@
  * page still holds when a tab is detached, and the reattach path rebinds to it instead — the cold
  * path runs only when that memory is missing or its session managers are gone.
  */
+import { connectFailedStatus, setupOf } from '$lib/utils/host-setup';
 import { resumeFromRecord, type ResumeTarget } from './resume-records';
 import { flushSync } from 'svelte';
 import { send, on, onConnectionChange } from '$lib/stores/messages';
@@ -955,7 +956,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
       flushSync(() => {
         ctx.updateProcess(desktopId, p.id, (pr) => ({
           ...pr,
-          connectionStatus: `Connection failed: ${err.message}`
+          connectionStatus: connectFailedStatus(err)
         }));
       });
       // The status text alone is a placeholder inside a disabled textarea: it says what happened
@@ -965,6 +966,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
         processId,
         desktopId,
         message: err.message,
+        setup: setupOf(err),
         retry: () => { void connectProcess(desktopId, processId, transcriptClaimed, opts); }
       });
       flushSync();
@@ -2429,12 +2431,13 @@ export function createDesktopRestore(deps: RestoreDeps) {
       // Could not reach the session. Not a verdict: the tile stays, with a retry.
       ctx.updateProcess(desktopId, processId, (pr) => ({
         ...pr,
-        connectionStatus: `Connection failed: ${err.message}`
+        connectionStatus: connectFailedStatus(err)
       }));
       restoreStatus.reportConnectFailure({
         processId,
         desktopId,
         message: err.message,
+        setup: setupOf(err),
         retry: () => spawnUnstartedDesktopPty(desktopId, processId)
       });
       flushSync();
@@ -2768,12 +2771,13 @@ export function createDesktopRestore(deps: RestoreDeps) {
       // Could not reach the session at all. Not a verdict: the tile stays, with a retry.
       ctx.updateProcess(desktopId, processId, (pr) => ({
         ...pr,
-        connectionStatus: `Connection failed: ${err.message}`
+        connectionStatus: connectFailedStatus(err)
       }));
       restoreStatus.reportConnectFailure({
         processId,
         desktopId,
         message: err.message,
+        setup: setupOf(err),
         retry: () => verifyDesktopPty(desktopId, processId)
       });
       flushSync();

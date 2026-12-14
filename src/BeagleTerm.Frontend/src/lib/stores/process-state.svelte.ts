@@ -4,6 +4,7 @@
  * This is a sub-store of the desktop facade. It receives shared state accessors
  * via the context object and must not own any $state signals directly.
  */
+import { connectFailedStatus, setupOf } from '$lib/utils/host-setup';
 import { send } from '$lib/stores/messages';
 import { sendLayoutCommand } from './layout-commands';
 import { environmentStore } from '$lib/stores/environment.svelte';
@@ -212,7 +213,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
           { demand: 'Decide', groupKey: 'connection:failed' });
         return;
       }
-      ctx.updateProcess(desktopId, processId, (p) => ({ ...p, connectionStatus: `Connection failed: ${err.message}` }));
+      ctx.updateProcess(desktopId, processId, (p) => ({ ...p, connectionStatus: connectFailedStatus(err) }));
       // Recorded where every other failed connect is (desktop.svelte.ts `failPendingConnect`,
       // restore's `connectProcess`). The status text alone told nothing else that no session is
       // coming: a launcher command queued against this tab waited for good, and the tab had no
@@ -223,6 +224,8 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
           processId,
           desktopId,
           message: err.message,
+          setup: setupOf(err),
+          host: displayName || hostname,
           retry: () => { void ctx.rebindProcess?.(processId); }
         });
       }

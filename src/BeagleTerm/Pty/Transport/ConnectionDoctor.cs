@@ -148,6 +148,7 @@ internal sealed class ConnectionDoctor
         {
             WorkspaceTransportConfig workspace => DiagnoseWorkspaceAsync(workspace, progress, ct),
             WslTransportConfig wsl => DiagnoseWslAsync(wsl, progress, ct),
+            PsRemoteTransportConfig remoting => DiagnosePsRemoteAsync(remoting, progress, ct),
             _ => Task.FromResult(new List<DiagnosticResult>()),
         };
 
@@ -243,6 +244,74 @@ internal sealed class ConnectionDoctor
             Report(await CheckBridgeAsync(config, ct));
         }
 
+        return results;
+    }
+
+    /// <summary>
+    /// PowerShell remoting: the questions a failed connect asks (<see cref="PowerShell.Remoting.PsRemoteConnector.ExplainAsync"/>),
+    /// asked before one. Nothing is changed on either computer. A sign-in is tried only when it needs no password.
+    /// </summary>
+    private static async Task<List<DiagnosticResult>> DiagnosePsRemoteAsync(
+        PsRemoteTransportConfig config, IProgress<DiagnosticResult> progress, CancellationToken ct)
+    {
+        var results = new List<DiagnosticResult>();
+        void Report(DiagnosticResult r) { results.Add(r); progress.Report(r); }
+        static DiagnosticResult Needs(HostSetupProblem p, IReadOnlyList<string>? terminal) =>
+            new("remoting", DiagnosticStatus.Error, $"Setup needed: {p.Reason}" + (p.Opens is null ? "" : $". The command {p.Opens}."),
+                p.Command is null ? p.Advice : $"Run this on {p.RunOn ?? "the host"}, then try again:")
+            { Command = p.Command, Terminal = p.RunOn is null ? terminal : null };
+
+        if (config.EffectiveTransport == PsRemoteTransport.Ssh)
+        {
+            var answer = await BeagleTerm.PowerShell.Remoting.PsRemoteSshProbe.AskAsync(config, ct);
+            if (answer is null)
+            {
+                Report(new DiagnosticResult("ssh", DiagnosticStatus.Error,
+                    $"{config.HostLabel} could not be asked over SSH: it is unreachable, or refused your key (remoting over SSH uses keys, not passwords)"));
+                return results;
+            }
+            Report(new DiagnosticResult("ssh", DiagnosticStatus.Ok, $"Signed in to {config.HostLabel} over SSH"));
+            Report(BeagleTerm.PowerShell.Remoting.PsRemoteSshProbe.Judge(answer,
+                    subsystemRefused: await BeagleTerm.PowerShell.Remoting.PsRemoteSshProbe.SubsystemRefusedAsync(config, ct)) is { } problem
+                ? Needs(problem, HostTerminal.For(config, problem.Command))
+                : new DiagnosticResult("remoting", DiagnosticStatus.Ok, "PowerShell is installed there and runs"));
+            return results;
+        }
+
+        if (!BeagleTerm.PowerShell.Remoting.PsRemoteConnector.WsmanSupported)
+        {
+            Report(new DiagnosticResult("remoting", DiagnosticStatus.Error, "WinRM remoting needs BeagleTerm's session server to run on Windows",
+                "Use transport=ssh, or open the session from a Windows computer"));
+            return results;
+        }
+        switch (await BeagleTerm.PowerShell.Remoting.PsRemoteWinRm.TryPortAsync(config.Hostname, config.EffectivePort, ct))
+        {
+            case BeagleTerm.PowerShell.Remoting.PsRemoteWinRm.Port.Refused:
+                Report(Needs(BeagleTerm.PowerShell.Remoting.PsRemoteWinRm.NotListening(config), null));
+                return results;
+            case BeagleTerm.PowerShell.Remoting.PsRemoteWinRm.Port.NoAnswer:
+                Report(Needs(BeagleTerm.PowerShell.Remoting.PsRemoteWinRm.Blocked(config), null));
+                return results;
+            case BeagleTerm.PowerShell.Remoting.PsRemoteWinRm.Port.Unknown:
+                Report(new DiagnosticResult("winrm", DiagnosticStatus.Error, $"{config.HostLabel} could not be reached: check the name, DNS or VPN"));
+                return results;
+        }
+        Report(new DiagnosticResult("winrm", DiagnosticStatus.Ok, $"{config.HostLabel} answers on port {config.EffectivePort}"));
+
+        if (config.Credential != PsRemoteCredentialKind.Default)
+        {
+            Report(new DiagnosticResult("remoting", DiagnosticStatus.Warning, "The sign-in was not checked: this connection uses a password"));
+            return results;
+        }
+        try
+        {
+            using var runspace = await BeagleTerm.PowerShell.Remoting.PsRemoteConnector.OpenAsync(config, null, ct);
+            Report(new DiagnosticResult("remoting", DiagnosticStatus.Ok, "Signed in and opened a PowerShell session"));
+        }
+        catch (BeagleTerm.PowerShell.Remoting.PsRemoteException ex)
+        {
+            Report(ex.Setup is { } setup ? Needs(setup, null) : new DiagnosticResult("remoting", DiagnosticStatus.Error, ex.Message));
+        }
         return results;
     }
 

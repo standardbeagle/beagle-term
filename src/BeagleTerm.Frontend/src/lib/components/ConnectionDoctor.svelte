@@ -44,6 +44,8 @@
     'dotnet': '.NET Runtime',
     'host': 'Host Setup',
     'icu': 'Language Support',
+    'winrm': 'WinRM',
+    'remoting': 'PowerShell Remoting',
     'ca': 'CA Certificates',
     'tz': 'Time Zones',
     'deploy': 'Server Deployed',

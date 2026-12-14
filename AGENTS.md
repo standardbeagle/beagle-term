@@ -716,7 +716,15 @@ host's own output goes to the log whole (`HostSetup.Diagnose` reads a crash the 
 foresee). The window says "needs setup", never "unreachable"; "Install it for me" opens a visible
 terminal after showing the command, and nothing else ever runs `sudo`. `HostSetupWatch` then asks the
 host again with an attach-only connect, which uploads nothing, and the window reconnects once it can.
-What a host merely goes without (ICU, CA certificates, time zones) is a row in the doctor. `scripts/test-installer-containers.sh` deploys the real payload to stock
+What a host merely goes without (ICU, CA certificates, time zones) is a row in the doctor.
+
+PowerShell remoting answers in the same vocabulary. `PsRemoteConnector.ExplainAsync` asks after a
+failed open: over SSH an ordinary exec (`PsRemoteSshProbe`: is PowerShell installed, does it start,
+does sshd refuse the subsystem), over WinRM the error code and the port (`PsRemoteWinRm`). The SDK
+says only that its ssh process ended, so never classify an SSH failure from its text alone. The
+command that edits sshd_config copies it, checks it with `sshd -t` before the restart and puts the
+copy back when either fails; keep that order. A WinRM command is only ever shown, with the computer it
+runs on and what it opens. `scripts/test-installer-containers.sh` deploys the real payload to stock
 images.
 
 **Server-side terminal emulator.** Both PTY id-spaces — `ManagedSession` (`session.*`) and
