@@ -29,7 +29,7 @@ import {
 
 import { hostLabelOf } from './host-name';
 export { hostLabelOf };
-import { installOnHost } from './host-install';
+import { installOnHost, openWindowsHost } from './host-install';
 
 // --- Sentences -----------------------------------------------------------------------------------
 
@@ -89,7 +89,7 @@ function lowerFirst(s: string): string {
 
 // --- Acts ----------------------------------------------------------------------------------------
 
-export type HostActName = 'reconnect' | 'reconnect-now' | 'cancel' | 'diagnose' | 'new-desktop' | 'disconnect' | 'copy-command' | 'install';
+export type HostActName = 'reconnect' | 'reconnect-now' | 'cancel' | 'diagnose' | 'new-desktop' | 'disconnect' | 'copy-command' | 'install' | 'open-ssh' | 'open-psremote';
 
 export interface HostActButton {
   act: HostActName;
@@ -146,6 +146,19 @@ export function hostNote(label: string, f: HostFacts | undefined, view?: HostAct
         acts: [{ act: 'reconnect-now', label: 'Reconnect now' }, { act: 'cancel', label: 'Cancel' }]
       };
     default:
+      // A Windows computer: nothing to install or to try again, so what works there comes first.
+      if (f.failureReason === 'hostsetupneeded' && f.setup?.kind === 'windowshost') {
+        return {
+          phrases,
+          message: message ?? f.setup.advice ?? undefined,
+          tone: 'err',
+          acts: [
+            ...(f.setup.terminal?.length ? [{ act: 'open-ssh' as const, label: 'Open SSH terminal' }] : []),
+            ...(f.setup.psRemoteUri ? [{ act: 'open-psremote' as const, label: 'PowerShell remoting' }] : []),
+            { act: 'diagnose', label: 'Diagnose…' }
+          ]
+        };
+      }
       if (f.failureReason === 'hostsetupneeded' && f.setup) {
         const { command, advice } = f.setup;
         return {
@@ -175,7 +188,9 @@ const ENTER_VERB: Record<HostActName, string> = {
   'new-desktop': 'open a new desktop there',
   disconnect: 'disconnect',
   'copy-command': 'copy the command',
-  install: 'install it'
+  install: 'install it',
+  'open-ssh': 'open a plain SSH terminal',
+  'open-psremote': 'use PowerShell remoting'
 };
 
 /** "Reconnecting to prod-db, try 3 of 5. Enter to reconnect now; menu for more." (§5.3) */
@@ -587,6 +602,12 @@ export function performHostAct(act: HostActName, key: string, ctx: HostActContex
     case 'install': {
       const setup = connectionStore.getConnectionState(key)?.setup;
       if (setup) installOnHost(ctx.label ?? hostLabelOf(key), setup.command, setup.terminal, ctx.confirm);
+      return;
+    }
+    case 'open-ssh':
+    case 'open-psremote': {
+      const setup = connectionStore.getConnectionState(key)?.setup;
+      if (setup) openWindowsHost(act === 'open-ssh' ? 'ssh' : 'psremote', ctx.label ?? hostLabelOf(key), setup);
       return;
     }
     case 'disconnect': {

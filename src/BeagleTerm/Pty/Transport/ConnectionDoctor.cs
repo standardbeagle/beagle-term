@@ -182,6 +182,18 @@ internal sealed class ConnectionDoctor
         {
             HostShell shell = (script, token) => RunSshAsync(client, script, token);
 
+            // Windows answers every script below with "'sh' is not recognized": say what it is instead.
+            try
+            {
+                if (HostPreflight.AnswersWindows(await RunSshRawAsync(client, HostPreflight.WindowsQuestion, ct)))
+                {
+                    var windows = HostSetup.Windows(config);
+                    Report(new DiagnosticResult("host", DiagnosticStatus.Error, $"No session server can run here: {windows.Reason}", windows.Advice));
+                    return results;
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException) { /* the checks below report what is wrong */ }
+
             // 2. Architecture
             string remoteRid;
             try
@@ -635,6 +647,15 @@ internal sealed class ConnectionDoctor
                 $"SSH command failed (exit {exitCode}): {stdout}");
 
         return stdout;
+    }
+
+    /// <summary>One line for the account's own login shell, whatever it is (cmd included); its exit code says nothing.</summary>
+    private static async Task<string> RunSshRawAsync(SshClient client, string commandText, CancellationToken ct)
+    {
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        cts.CancelAfter(CommandTimeout);
+        using var process = await client.ExecuteAsync(commandText, cts.Token);
+        return (await process.ReadToEndAsStringAsync(readStdout: true, readStderr: false, cts.Token)).stdout;
     }
 
     /// <summary>Run a command inside WSL via wsl.exe.</summary>

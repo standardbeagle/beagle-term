@@ -716,6 +716,10 @@ host's own output goes to the log whole (`HostSetup.Diagnose` reads a crash the 
 foresee). The window says "needs setup", never "unreachable"; "Install it for me" opens a visible
 terminal after showing the command, and nothing else ever runs `sudo`. `HostSetupWatch` then asks the
 host again with an attach-only connect, which uploads nothing, and the window reconnects once it can.
+A Windows computer is told apart by the FIRST command of a connection (`HostPreflight.WindowsQuestion`, one line
+cmd, PowerShell and `sh` all accept): cmd runs the pieces of a POSIX script sent to it, and a Windows sshd answers
+later commands of a connection with the first one's result. Never put an exec before it. It is never watched:
+the window offers `ssh` in a terminal of this computer and PowerShell remoting instead.
 What a host merely goes without (ICU, CA certificates, time zones) is a row in the doctor. `scripts/test-installer-containers.sh` deploys the real payload to stock
 images.
 

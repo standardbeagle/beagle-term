@@ -181,7 +181,9 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
     /// <summary>Starts the watch when <paramref name="ex"/> says the host lacks something. An attach-only manager has its own caller's retries.</summary>
     private void WatchSetup(string key, Exception? ex)
     {
-        if (ex is ConnectionFailedException { Reason: ConnectionFailureReason.HostSetupNeeded }
+        if (ex is ConnectionFailedException { Reason: ConnectionFailureReason.HostSetupNeeded } failure
+            // No install turns a Windows computer into a Linux one: nothing to wait for.
+            && failure.Setup?.Kind != HostSetupKind.WindowsHost
             && ConnectPolicy == RemoteConnectPolicy.Full && !IsDisposed && !IsDetachedByUser(key))
             SetupWatch.Start(key);
     }
