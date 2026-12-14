@@ -159,6 +159,29 @@ public sealed class PtyHostTests : IAsyncLifetime
         Assert.Equal(7, connection.ExitCode);
     }
 
+    /// <summary>
+    /// More quiet terminals than the pool has threads at once, beside one that writes all the time (so the pool sees progress
+    /// and adds none). Each held a thread, and the host left requests unanswered past their 10 s: a terminal's saved state was
+    /// not written, and after a crash the next server could not take the terminals over.
+    /// </summary>
+    [Fact]
+    public async Task WithMoreQuietTerminalsThanCores_TheHostStillAnswers()
+    {
+        var (_, client) = await StartHostAsync();
+        var terminals = new List<HostPtyConnection> { await client.SpawnAsync(Ticker(), CancellationToken.None) };
+        try
+        {
+            for (var i = 0; i < Environment.ProcessorCount + 4; i++)
+                terminals.Add(await client.SpawnAsync(Shell(OperatingSystem.IsWindows() ? "Start-Sleep 600" : "sleep 600"), CancellationToken.None));
+            for (var i = 0; i < 30; i++)
+            {
+                Assert.Equal(terminals.Count, (await client.ListAsync(CancellationToken.None)).Count); // throws when not answered
+                await Task.Delay(100);
+            }
+        }
+        finally { foreach (var t in terminals) t.Dispose(); }
+    }
+
     [Fact]
     public async Task AStdioChild_ReadsItsStdin_AndOutlivesItsClient_WithNoByteLostOrDoubled()
     {
