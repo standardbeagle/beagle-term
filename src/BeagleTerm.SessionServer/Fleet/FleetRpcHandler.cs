@@ -285,13 +285,13 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
         {
             if (l.ValueKind != JsonValueKind.Object || !l.TryGetProperty("mine", out var m) || m.ValueKind != JsonValueKind.True) continue;
             if (Str(l, "id") is not { Length: > 0 and <= MaxIdChars } id) continue;
-            mine.Add(new HeldLease(id, Bounded(Str(l, "resource")), Bounded(Str(l, "target")), Bounded(Str(l, "state")),
+            mine.Add(new HeldLease(id, BoundedId(Str(l, "resource")), BoundedId(Str(l, "target")), BoundedId(Str(l, "state")),
                 EventTypes.Bound(Str(l, "reason"), FleetLeaseTable.MaxReasonChars)));
         }
         return mine;
     }
 
-    private static string? Bounded(string? s) => EventTypes.Bound(s, MaxIdChars);
+    private static string? BoundedId(string? s) => EventTypes.Bound(s, MaxIdChars);
 
     /// <summary>The ids a release's answer says it ended (<c>{released: [{id}]}</c>).</summary>
     private static IEnumerable<string> ReleasedIds(JsonElement? result)
