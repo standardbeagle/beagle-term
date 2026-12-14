@@ -526,11 +526,13 @@ internal sealed class PtyOutputPump
     /// Returns the ring sequence the chunk was stored under (B11: a /claude completion names the
     /// sequence of the chunk that held its result line).
     /// </summary>
-    public long Append(byte[] buffer, int count)
+    /// <param name="streamEnd">Where the chunk ends in the PTY host's stream (<see cref="CheckpointScreen"/>); 0 when it has none.</param>
+    public long Append(byte[] buffer, int count, long streamEnd = 0)
     {
         long seq;
         lock (_lock)
         {
+            _streamEnd = streamEnd;
             // Secrets this daemon holds, and live process tokens, are replaced before the ring, the
             // screen and any transcript see the bytes (docs/design/secrets/SPEC.md §7.1,
             // ProcessTokens.Redaction.cs). With neither this is two reads and the chunk passes through
@@ -735,6 +737,50 @@ internal sealed class PtyOutputPump
         if (!_hasScreen) return null;
         FlushRedactor();
         lock (_lock) return _screen.TrySerialize();
+    }
+
+    /// <summary>The end, in the PTY host's stream, of the last chunk taken in. Guarded by <see cref="_lock"/>.</summary>
+    private long _streamEnd;
+
+    /// <summary>An adopted terminal: its seeded screen stands for the stream up to <paramref name="offset"/>.</summary>
+    internal void StreamResumesAt(long offset) { lock (_lock) _streamEnd = offset; }
+
+    /// <summary>
+    /// The screen of a RUNNING terminal with the offset in the PTY host's stream it is exact for, for a crash note
+    /// (<see cref="PtyHost.CrashNote"/>): feeding the screen the stream from there continues it. Null while the
+    /// redactor holds a possible start of a secret back: those bytes are behind the offset and not on the screen.
+    /// </summary>
+    internal (string? Screen, long Offset)? CheckpointScreen()
+    {
+        if (!_hasScreen) return null;
+        lock (_lock)
+        {
+            if (_redactor.HasHeld) return null;
+            return (_streamEnd == 0 ? null : _screen.TrySerialize(), _streamEnd);
+        }
+    }
+
+    /// <summary>
+    /// Output that follows the seeded screen and was already delivered once, by a server that crashed: onto the screen,
+    /// redacted as live output is, with nobody told (no OSC notification or bell is raised a second time) and nothing
+    /// put in the ring (an attach paints the screen).
+    /// </summary>
+    internal void SeedReplay(ReadOnlySpan<byte> output)
+    {
+        if (!_hasScreen || output.IsEmpty) return;
+        lock (_lock)
+        {
+            var (osc, reset) = (_screen.OscObserver, _screen.ResetObserver);
+            (_screen.OscObserver, _screen.ResetObserver) = (null, null);
+            try
+            {
+                var redaction = Secrets.SecretLeaseCache.Process.Redaction;
+                _screen.Feed(_redactor.Process(redaction, output));
+                if (_redactor.HasHeld) _screen.Feed(_redactor.Flush(redaction));
+                ScreenChangedLocked();
+            }
+            finally { (_screen.OscObserver, _screen.ResetObserver) = (osc, reset); }
+        }
     }
 
     /// <summary>

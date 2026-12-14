@@ -111,19 +111,6 @@ public class HostSetupTests
     }
 
     [Fact]
-    public void Doctor_SaysTheServerRunsInBasicMode_AndHowToGetFullSupport()
-    {
-        Assert.Equal(DiagnosticStatus.Ok, ConnectionDoctor.InterpretLanguageSupport("ICU=ok\n").Status);
-
-        var basic = ConnectionDoctor.InterpretLanguageSupport(
-            $"ICU=missing\n{StagedDeploy.OsMarker}ID=ubuntu\n{StagedDeploy.OsMarker}VERSION_ID=\"26.04\"\n");
-        Assert.Equal(DiagnosticStatus.Warning, basic.Status);
-        Assert.Contains("basic mode", basic.Message);
-        Assert.Contains("sudo apt-get install -y libicu78", basic.Fix);
-        Assert.Null(basic.FixAction);
-    }
-
-    [Fact]
     public void Fallback_IsGivenOnlyToTheServerStartedAgain()
     {
         var env = new Dictionary<string, string?>();

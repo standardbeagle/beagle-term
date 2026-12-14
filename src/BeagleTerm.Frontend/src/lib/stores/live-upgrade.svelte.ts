@@ -7,7 +7,8 @@
  */
 import { flushSync } from 'svelte';
 import { on } from './messages';
-import { applyLiveUpgrade, visibleUpgrade, UPGRADED_SETTLE_MS, UPGRADING_CAP_MS, type LiveUpgradeStatus } from '$lib/utils/live-upgrade';
+import { tryRequest } from './rpc';
+import { applyLiveUpgrade, visibleUpgrade, settleAfterMs, type LiveUpgradeStatus } from '$lib/utils/live-upgrade';
 
 function createLiveUpgradeStore() {
   let statuses = $state<Record<string, LiveUpgradeStatus>>({});
@@ -40,7 +41,7 @@ function createLiveUpgradeStore() {
     const { key, status } = change;
     if (status) {
       statuses = { ...statuses, [key]: status };
-      settleLater(key, status.phase === 'upgraded' ? UPGRADED_SETTLE_MS : UPGRADING_CAP_MS);
+      settleLater(key, settleAfterMs(status));
     } else if (key in statuses) {
       clearTimer(key);
       const { [key]: _gone, ...rest } = statuses;
@@ -63,6 +64,15 @@ function createLiveUpgradeStore() {
 
     /** Applies one report (the subscription's own path; tests call it directly). */
     apply,
+
+    /**
+     * "Upgrade now" on a pending upgrade: the backend tells the daemon's waiting plan to proceed, and the waiting
+     * upgrade carries it out (the chats it waited for are cut off, and resume). The badge moves on by its own reports.
+     */
+    upgradeNow(key: string | null | undefined): void {
+      if (!key || statuses[key]?.phase !== 'pending') return;
+      void tryRequest('connection:replaceServer', { connectionKey: key, when: 'now' });
+    },
 
     /** The status to show on `key`'s badge now, or null. */
     statusOf(key: string | null | undefined, now = Date.now()): LiveUpgradeStatus | null {

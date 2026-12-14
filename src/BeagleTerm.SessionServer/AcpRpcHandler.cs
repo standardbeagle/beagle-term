@@ -181,6 +181,9 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
             {
                 Kind = Shutdown.LedgerKinds.Acp,
                 ConversationKey = conversation is null ? null : Shutdown.LedgerKinds.Conversation(Shutdown.LedgerKinds.Acp, conversation),
+                Chat = true,
+                // Only an agent that can load its session by id resumes it; any other starts over (session/new).
+                Resumable = conversation is not null && _acp.CanLoadSessionOf(s.SessionId),
             });
         }
         return rows;
@@ -298,10 +301,15 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
             _surface.BeginCreate(sessionId, correlationId);
             if (CreateReservedForTest is { } reserved) await reserved();
 
+            // The MCP servers the agent is offered (AcpMcpOffer): BeagleTerm's own, as this chat — its
+            // identity minted here and revoked when the chat ends — and the user's, from Settings.
+            var mcp = OfferMcp(sessionId, command, cwd, request.GetParam("mcp"));
+
             // sendInitialPrompt:false — we send acp.created first, then the prompt, so the
             // GUI binds its sessionId before any prompt output streams back.
             await _acp.CreateSessionAsync(initialPrompt, cwd, command, sessionId,
-                sendInitialPrompt: false, ct, resumeAgentSessionId: resumeAgentSessionId);
+                sendInitialPrompt: false, ct, resumeAgentSessionId: resumeAgentSessionId,
+                mcpServers: mcp.Servers);
             created = true;
             if (AfterCreateForTest is { } afterCreate) await afterCreate();
 
@@ -326,7 +334,8 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
                 RpcErrorScrub.LogFault("acp.create response", ex);
             }
             if (client.IsFaulted) _journal.Detach(sessionId, client.Id);
-            _surface.Send(sessionId, "acp.created", new { sessionId, correlationId, continued, contextRestored, place = PlaceNow(sessionId) });
+            _surface.Send(sessionId, "acp.created", new { sessionId, correlationId, continued, contextRestored, place = PlaceNow(sessionId),
+                mcp = McpWire(sessionId, mcp) });
             ServerLog.Log($"ACP session created: id={sessionId} owner={client.Id[..Math.Min(8, client.Id.Length)]}");
 
             // Release anything the agent reported during session/new — its model, mode and
@@ -360,6 +369,7 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
                 RpcErrorScrub.LogFault("acp.create after commit", ex);
                 return;
             }
+            EndChatCaller(sessionId);
             try
             {
                 if (created) await _acp.CloseSessionAsync(sessionId);
@@ -387,9 +397,10 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
                 finally { _surface.ForgetPending(sessionId); }
             }
 
-            if (ex is AcpUserFacingException)
+            if (ex is AcpUserFacingException or AcpMcpOfferException)
             {
-                // Composed for the user — the command it typed, the agent's own auth instructions.
+                // Composed for the user — the command it typed, the agent's own auth instructions,
+                // what is wrong with an MCP server listed in Settings.
                 await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError, ex.Message, ct);
                 return;
             }
@@ -414,6 +425,8 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
     /// </summary>
     private void OnAgentExited(string sessionId)
     {
+        // Its tools act for nobody once the agent is gone.
+        EndChatCaller(sessionId);
         if (!_journal.TryGet(sessionId, out var entry) || entry.Recovered)
         {
             _surface.ForgetPending(sessionId);
@@ -507,6 +520,7 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
     private async Task CloseCoreAsync(string sessionId, CancellationToken ct)
     {
         await _acp.CloseSessionAsync(sessionId, ct);
+        EndChatCaller(sessionId);
         _journal.MarkExited(sessionId);
         try { await _journal.ForgetAsync(sessionId, ct); }
         finally { _surface.ForgetPending(sessionId); }
@@ -704,5 +718,6 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
         if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
         _tracker.Dispose();
         await _acp.DisposeAsync();
+        foreach (var sessionId in _chatCallers.Keys) EndChatCaller(sessionId);
     }
 }

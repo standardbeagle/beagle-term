@@ -1,0 +1,304 @@
+# Windows: local sessions that persist, and a window that recovers by itself
+
+Status: the matrix in §2 is measured on main (e12a1058, 2026-12-14). The plan in §4 to §8 waits for
+the decisions in §9. The PRs in §8 marked **open** change no default and ask for nothing.
+
+The target: **a developer on a company Windows laptop never loses work to BeagleTerm, and never has
+to know what a session server is.** Local only. Remoting (Windows to Windows) has its own plan.
+
+## 1. What runs on a Windows machine
+
+| Process | What it holds | Started by | What ends it |
+|---|---|---|---|
+| The window (`BeagleTerm.exe`) | nothing that matters; it draws | the user | closing it |
+| The session server (`dotnet exec BeagleTerm.SessionServer.dll --local`) | PowerShell sessions, `/acp` agents, the desktops, history | the window | a crash, an upgrade, sign-out |
+| The PTY host (`BeagleTerm.PtyHost.exe`) | every terminal and every `/claude` chat, with its last 1 MB of output | the session server | a crash, sign-out |
+| A runspace host (`… --ps-host`), off by default | one PowerShell session | the session server | a crash, ten minutes with no server, sign-out |
+
+The split is right for this job: what changes often (the server) holds little, and what holds the
+terminals changes almost never. Most of the gaps below come from what happens *between* them.
+
+## 2. The recovery matrix
+
+Each event was run on real Windows 11 against an isolated instance, with one of each kind of work up:
+a terminal running a build, an idle shell, a full-screen program, a PowerShell tab with a variable and
+a module, a second one running a command, a `/claude` chat, an `/acp` chat (both against the test
+agents), and an editor with an unsaved draft. "Back" means usable in the window with nothing pressed.
+Events marked **sim** were simulated; what that leaves out is below the table.
+
+| Event | Terminals (build, idle shell, TUI) | PowerShell tab: state / running command | `/claude` | `/acp` | Draft, desktops | What the user is told |
+|---|---|---|---|---|---|---|
+| Window closed and reopened | running; back in about 3 s | kept / still running | running; back | running; back | back | nothing, correctly |
+| Window killed (its process ended) | running throughout | kept / still running | running | running | back | the crash dialog offers Try again after a crash; nothing after a kill |
+| Server killed or crashed | **ended by the next server** (they had survived) | lost / lost, **still shown "Running..."** | lost, **still shown "Ready"** | lost, **still shown "Ready"** | back | new server in 2 s; at 8 s each terminal says "session lost: the session daemon restarted", with Restart |
+| Server crashing again and again (killed 6 times) | as above | as above | as above | as above | back | **nothing while it loops**: 6 servers started in 29 s, with no bound |
+| Server hung (suspended 75 s) | programs kept running; nothing shown, no input | frozen | frozen | frozen | back | **nothing at all**. All of it came back when the server did |
+| PTY host killed | lost; **the tiles disappear** | kept / still running | lost: "Exited (-1)" | running | back | **nothing about the terminals** |
+| Upgrade | running; reconnect in about 2 s | lost / lost, **still shown "Running..."** | running | lost, **still shown "Ready"** | back | "Reconnecting to pwsh…" for a moment |
+| Server stopped on purpose | ended | lost / lost, **still shown "Running..."** | lost, **still shown "Ready"** | lost, **still shown "Ready"** | back | new server in 2.6 s; the same "session lost" markers at 16 s |
+| Sleep, hibernate, resume (**sim**) | running | kept / still running | running | running | back | nothing, correctly |
+| Sign-out, reboot, forced update restart, power cut (**sim**) | lost; a marker with Restart. **The screen is gone** | new session with its history; state lost, the cut-off command marked | read-only conversation; "Start over" | read-only conversation; "Start over" | back; the editor adds "Session '…' is not registered. Retry" | "lost its session when the session daemon restarted" |
+| Database locked by another program (**sim**, 40 s) | lost | lost | lost | lost | back once it was free | **no server could start for as long as it lasted** |
+| Data folder not writable: full disk, policy (**sim**) | lost | lost | lost | lost | back once it was writable | **no server could start for as long as it lasted** |
+
+Not measured yet, and so not in the table: **a damaged database** and **a killed runspace host**. Both
+runs were set up and did not complete. What the code says: nothing handles a `desktops.db` that will not
+open, so the server should fail at every start; a lost runspace host fails the running command and
+reports `sm.runspaceLost` (live-upgrade.md §11.7).
+
+What was read from the code rather than measured: the PowerShell state column for a closed window,
+sleep and upgrade (the server that holds it was or was not the same process); and the window coming
+back after its own process was killed (everything behind it was seen running throughout, but the test
+setup could not start the window's process again).
+
+What the simulated events do not show:
+
+- **Sleep and hibernate**: every process of the stack was suspended for 90 s and resumed. The clock
+  jump and a network that comes back late are not covered. Nothing local depends on either.
+- **Sign-out and reboot**: every process was ended at once with no warning, which is what a forced
+  update restart or a power cut does. Whether an ordinary sign-out gives the server a moment first is
+  still to be measured on a throwaway VM; the design in §6 does not depend on the answer.
+- **Full disk**: the data folder was made unwritable. A disk that fills mid-write is not covered;
+  continuous writers already stop at 256 MB free (`DiskSpaceGuard`).
+- **Low memory**: not run. Windows has no OOM killer; what it does is fail allocations, which ends
+  the process that asked. The rows for a killed server and a killed PTY host are what that looks like.
+- **Antivirus holding a file**: only the database case (a file locked by another process) was run.
+  The copy steps already retry a refused rename for 10 s (`PtyHostRouting.MoveIntoPlace`).
+
+### What the matrix says
+
+1. **The terminals were alive and BeagleTerm ended them.** After a server crash every terminal was
+   still running in the PTY host. The next server found them, could not tell what they were, and
+   ended them.
+2. **The window says things that are not true.** After a crash, and after a *live upgrade*, the open
+   `/acp` chat says "Ready" with its agent gone, and the PowerShell tab says "Running..." for a command
+   that will never finish. After a crash the `/claude` chat says "Ready" too. A page reload shows the
+   truth; nothing else does.
+3. **A lost PTY host is reported as if every program had quit.** The terminal tiles vanish from the
+   desktop. Nothing says why.
+4. **A server that hangs is never noticed.** Seventy-five seconds with every terminal and every
+   command dead, and the window showed nothing at all.
+5. **A server that keeps crashing is restarted for ever**, about every 4 s, silently.
+6. **A graceful stop keeps a record of what it cut off; a crash and a reboot do not.** The shutdown
+   ledger, which is what brings work back by itself, is written only when a stop is announced.
+7. **Recovered terminals have no past.** A tombstone says "pwsh lost its session" and offers
+   Restart. What was on the screen is gone.
+
+## 3. Principles
+
+- **Nothing is ended because we are unsure.** Work that cannot be identified is left or recorded,
+  never killed by default.
+- **Reopen a shell; never re-run a command by itself.** A shell opened again in the same folder does
+  nothing. A command does. After a crash or a reboot the window offers, and the user presses.
+- **Say what happened to the user's work, not to our processes.** "Your terminals kept running",
+  never "the session daemon restarted".
+- **The server owns the decisions.** The window reports what it shows, and draws the answer.
+- **Never work around a control.** Where a policy stops us we detect it, say which one, and say
+  what still works.
+
+## 4. Recovering from a crash
+
+### 4.1 Terminals survive a server crash (PR A, open)
+
+The server leaves what its successor needs beside each terminal, in the PTY host's memory, while
+nothing is wrong. The next server takes the terminals over through the live upgrade's own adoption.
+Design: live-upgrade.md §10.7. A terminal that three servers in a row went down with is left out.
+
+`/claude` chats are in the PTY host too and are the next step (PR E): their state is their whole
+output, which can be longer than the host's 1 MB, so the note has to name a position in the
+transcript file that is already on disk instead of carrying it.
+
+### 4.2 PowerShell sessions
+
+Only a runspace host can make these survive. §5.
+
+### 4.3 The window learns what was cut off (PR C, open)
+
+When this computer's server is replaced, the window asks the new one about every open chat, process
+and running command, instead of waiting for a page reload.
+
+### 4.4 A server that hangs (PR F)
+
+The window asks after 10 s of silence and again after that. After about 30 s it says "BeagleTerm's
+background process isn't answering. Programs in your terminals are still running." with **Restart
+it**. Restart ends that one process, never its tree, so the PTY host stays, and §4.1 brings the terminals back.
+The button is the default because a hang looks the same as a machine that is swapping. Whether it
+should also happen by itself is decision 4.
+
+### 4.5 A server that keeps crashing (PR B, open)
+
+Five losses in three minutes stop the automatic restart, and the window says so with **Start it
+again**. It lifts by itself after ten minutes.
+
+### 4.6 The PTY host is lost (PR D)
+
+This one does cost the terminals. `process.exited` gains the reason, and each tile stays where it is as
+"This terminal was lost: the process that runs terminals ended", with Reopen. One message for all of
+them, not one each.
+
+### 4.7 A database that cannot be opened (PR G)
+
+A damaged `desktops.db` is moved aside (never deleted), the newest good copy is used, and the user is
+told which desktops may be out of date. The server keeps one verified copy a day, for three days.
+A locked one is waited for, then said: which file, and that another program is holding it.
+
+## 5. Runspace hosts on by default?
+
+**Recommendation: yes on Windows, after the work below, behind one release as opt-in.** It is the only
+way a PowerShell tab's variables, modules and running command survive a crash or an upgrade, and
+PowerShell is what these users live in.
+
+What blocks it today, in order:
+
+1. **An upgrade or a crash does not hand a runspace host on.** live-upgrade.md §11.6 is designed and not
+   built. Without it a host just ends ten minutes later. (PR H, about 4 days)
+2. **There is no warm spare**, so every new tab starts a process cold. Measured on Linux at about 1 s;
+   on Windows the first host in a process took about 6.5 s in the server. (PR I, about 2 days)
+3. **Memory.** About 150 MB per PowerShell tab, 40 MB of it private, measured on Linux. Windows has to
+   be measured before the default changes. Decision 2.
+4. **It is one more process that runs from the user's profile.** See §7.1.
+
+A crashed server's runspace hosts are found again through the same kind of note as a terminal's:
+the server writes each host's pipe and position beside the desktop's record.
+
+## 6. After a reboot or a sign-in
+
+Nothing survives a reboot. What can come back is a *record* of it, so the record has to be on disk
+before anything goes wrong. No notice can be relied on: a forced update restart or a power cut gives none.
+
+### 6.1 The record
+
+Once a minute, and whenever a terminal opens or closes, the server writes what it would need to put the desktops
+back: for each terminal its shell, its folder, its name and place; for each chat its conversation. The desktops and
+chats are there already; the folder a shell has moved to since, and the screen, are not.
+
+**The screen** (the last 500 lines) is new on disk, and a terminal's screen can hold anything that
+was ever printed. It is encrypted with the user's Windows key (DPAPI, current user), bounded, kept
+out of anything that syncs, and deleted when the terminal is closed. Decision 3.
+
+### 6.2 What reopens
+
+| Work | After a reboot |
+|---|---|
+| A shell at its prompt | a new shell in the same folder, under the old screen, with a line between them: "Reopened after a restart at 03:12" |
+| A shell with a program running in it | the same, and the line names the program: "`npm run dev` was running", with **Run it again** |
+| A terminal that was one command (`/tile npm test`) | the old screen and **Run it again**. Never by itself |
+| A PowerShell tab | a new session in the same folder with its history; a line says the variables are gone |
+| A `/claude` or `/acp` chat | open on its conversation, resumed with no message sent. The agent waits for the user |
+| An editor draft, the desktops | as today: back |
+
+This differs on purpose from what an announced server replacement does. There the ledger re-runs a
+cut-off test run by itself, seconds later, with the user present. A reboot may be hours later and on
+another network, and a command typed yesterday against a database is not safe because it is not on a
+list of dangerous ones. **The re-run list does not apply after a reboot; everything asks.**
+
+### 6.3 What starts by itself
+
+Nothing that needs an administrator: no service, no scheduled task with elevation, no machine-wide key.
+
+- **The restart that Windows itself offers.** `RegisterApplicationRestart` tells Windows how to start
+  BeagleTerm again. Windows then reopens it after an update restart or a crash, and after a sign-in if
+  the user has "Automatically save my restartable apps" on. It is the user's own Windows setting, it adds no startup
+  entry, and only runs if BeagleTerm was open. Recommended on by default. Decision 1.
+- **Start at sign-in**, an ordinary per-user `Run` entry, in Settings and in Windows' own Startup Apps list. Opt-in.
+
+## 7. Corporate machines
+
+Each of these is a requirement. "Today" was read from the code and, where marked, from a real install.
+
+### 7.1 What runs, and from where
+
+| File | Where it runs from today | Signed by the release |
+|---|---|---|
+| `BeagleTerm.exe`, `beaglectl.exe`, `beagle-web.exe`, `program-ask.exe`, `tmux-shim\tmux.exe` | the per-user install folder | yes (every packed `.exe` and `.dll`, when the signing secrets are set) |
+| `Update.exe`, `Setup.exe` | the per-user install root | yes |
+| `dotnet.exe` running `BeagleTerm.SessionServer.dll` | a copy per build in `%USERPROFILE%\.config\beagleterm\server-images\<hash>\` | `dotnet.exe` by Microsoft; the DLLs as above |
+| `BeagleTerm.PtyHost.exe`, its DLLs, `conpty.dll`, `OpenConsole.exe` | `…\.config\beagleterm\ptyhost\<hash>\` | to be verified file by file (PR J) |
+| `dotnet.exe` as a runspace host | `…\.config\beagleterm\pshost\<hash>\` | as above |
+| The ps-bash module (`.psd1`, `.psm1`, `.ps1xml`) | unpacked to `%TEMP%\ps-bash` | **no** |
+| BeagleTerm's own PowerShell functions | from inside the DLLs, as text | as their DLL |
+| WebView2 | Microsoft's install | Microsoft |
+
+- **AppLocker and App Control (WDAC).** Publisher rules follow a signed file wherever it is, so the copies
+  are fine under them. Path rules are not: a company that allows `%LOCALAPPDATA%\Programs` does not
+  allow `.config`. Scripts unpacked to `%TEMP%` are the classic thing to block. Plan: copies move under one
+  folder beside the install, the module ships inside the install and signed, and the list above is
+  published with a ready-made publisher rule (PR J, PR K).
+- A blocked start is recognised (Win32 error 1260 and 4551) and said: which file, which rule
+  kind, and the sentence to send to IT. It is never retried from another place.
+
+### 7.2 PowerShell under policy
+
+- **Constrained Language Mode.** Nothing detects it locally today (only for remote sessions). BeagleTerm's own functions need
+  full language. Plan: read the session's mode at start; when it is constrained, load none of our functions, run the
+  session plainly, and say so once in the tab. We never ask for a different mode. Whether a PowerShell session hosted in
+  our process is held to the machine's policy the way `pwsh.exe` is has to be proved on a managed VM
+  **before** runspace hosts become a default: if it is not, we must hold it to the policy ourselves.
+- **Execution policy.** BeagleTerm sets the process-scope policy to `Bypass` and children inherit it
+  (`PowerShellHost`). Group Policy scopes win over the process scope, so a policy set by the company
+  still applies. A policy set with `Set-ExecutionPolicy` on the machine does **not**: we override it, and
+  for every script the user then runs. That is broader than we need (our own signed module) and an auditor
+  would call it evasion. Decision 5.
+
+### 7.3 Profiles and folders
+
+- `%USERPROFILE%\.config\beagleterm` holds the databases, the transcripts **and about 100 MB per
+  build of program files**. It is outside `AppData\Local`, so a roaming profile copies all of it at every
+  sign-in and sign-out. The debug logs are in `%APPDATA%`, which roams and is often redirected to a
+  network share. Plan: program copies, databases and logs in `%LOCALAPPDATA%\BeagleTerm`, moved once, with the old place read until
+  the move is verified (PR K). Decision 6.
+- OneDrive redirects Desktop, Documents and Pictures. We keep nothing there. The user's PowerShell profile
+  lives in Documents; a profile that is slow or offline has to show as "loading your profile", not as a hang.
+- A SQLite database on a network share is not safe. If the data folder resolves to one, say so and use the local folder.
+
+### 7.4 Network, antivirus, install
+
+- **Proxies.** .NET uses the Windows proxy settings, but not the signed-in user's credentials for a
+  proxy that asks for them. Updates then fail with nothing said. Plan: offer the default credentials to
+  the configured proxy, and name the proxy in the failure (PR L).
+- **Antivirus and EDR.** Every new build is new files that start processes and own consoles. Signing is
+  what helps. The crash-loop message names security software because that is the usual cause.
+- **No administrator rights** are needed for install, update or anything in this plan.
+
+## 8. The PRs, in order
+
+| | What | Effort | Needs a decision |
+|---|---|---|---|
+| **A** | Terminals survive a server crash | done, **open** | no |
+| **B** | A server that keeps crashing is stopped and said so; Reconnect works locally | done, **open** | no |
+| **C** | The window learns what a restart cut off (chats, running commands) | done, **open** | no |
+| D | A lost PTY host is a loss, said once, with Reopen | 2 days | no |
+| E | `/claude` chats survive a server crash | 3 days | no |
+| F | A hung server is noticed, with Restart it | 2 days | 4 for automatic |
+| G | A damaged or locked database: moved aside, daily good copy, said | 3 days | no |
+| H | Runspace hosts survive an upgrade and a crash | 4 days | no (still off) |
+| I | Warm spare runspace host; Windows memory and start-up measured | 2 days | no (still off) |
+| J | The file inventory as a test in the release (every file signed), and blocked starts explained | 2 days | no |
+| K | Program copies, databases and logs in `%LOCALAPPDATA%`; the ps-bash module shipped signed in the install | 4 days | 6 |
+| L | Proxy credentials for updates | 1 day | no |
+| M | The restart record on disk: shells, folders, programs | 3 days | no |
+| N | Screens in the record, encrypted | 2 days | 3 |
+| O | Reopen after a restart, with the lines in §6.2 | 4 days | 7 |
+| P | Windows reopens BeagleTerm after an update restart; Start at sign-in in Settings | 1 day | 1 |
+| Q | Constrained Language Mode and execution policy: detect, say, degrade | 3 days | 5 |
+| R | Runspace hosts on by default on Windows | 1 day | 2 |
+
+About 45 working days in all. A to D and F are the ones a user feels in the first week.
+
+## 9. Decisions
+
+1. **Should Windows reopen BeagleTerm by itself after an update restart?** *Recommended: yes, through Windows' own restart
+   registration, with "Start at sign-in" as a separate opt-in.* It only happens if the window was open.
+2. **PowerShell sessions in their own process by default, at about 150 MB a tab?** *Recommended: yes on Windows, after H and I, one
+   release as opt-in first.* The memory buys variables and running commands that survive a crash.
+3. **Save the last 500 lines of each terminal to disk so a reopened one shows its past?** *Recommended: yes,
+   encrypted for the Windows user, with a switch in Settings and a policy an administrator can set to off.*
+4. **Restart a hung server by itself?** *Recommended: no. Show it after 30 s with a button.* PowerShell sessions
+   in it are lost, and a machine short of memory looks the same.
+5. **Stop overriding the machine's execution policy for the user's own scripts?** *Recommended: yes.* Keep
+   `Bypass` to our own signed module. Someone on the Windows default will see their unsigned scripts
+   refused in BeagleTerm as in any PowerShell window; the message has to say how to change it.
+6. **Move BeagleTerm's files from `.config` to `%LOCALAPPDATA%` on Windows?** *Recommended: yes, once, verified, with the
+   old folder kept for one release.* `BEAGLE_DATA_DIR` keeps working.
+7. **After a reboot, reopen shells by itself, or show the old desktop with a button per terminal?** *Recommended: reopen shells and resume
+   chats without sending anything; ask for every command.*

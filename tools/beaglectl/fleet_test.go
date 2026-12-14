@@ -158,18 +158,67 @@ func TestFleetKeepAlive_ALostLease_IsTakenAgainByTheMachinesName(t *testing.T) {
 	}
 }
 
-func TestFleetRelease_NoIdReleasesAllOfThisTerminals(t *testing.T) {
+func TestFleetRelease_NoIdAsksForTheOnlyLease_AllNeedsTheFlag(t *testing.T) {
 	f := &fakeFleet{replies: map[string][]string{"fleet.release": {`{"released":[{"id":"l1","resource":"basebox-win"}]}`}}}
 	cli, out, _ := newFleetCLI(f)
-	if code := cli.run([]string{"release"}); code != 0 || f.params[0]["all"] != true {
+	// No id: the daemon ends the terminal's lease only if it is the only one; this never says "all".
+	if code := cli.run([]string{"release"}); code != 0 || f.params[0]["only"] != true || f.params[0]["all"] != nil {
 		t.Fatalf("exit %d params %v", code, f.params)
 	}
 	if !strings.Contains(out.String(), "released l1 (basebox-win)") {
 		t.Fatalf("out %q", out)
 	}
 	cli.run([]string{"release", "l7"})
-	if f.params[1]["leaseId"] != "l7" || f.params[1]["all"] != nil {
+	if f.params[1]["leaseId"] != "l7" || f.params[1]["all"] != nil || f.params[1]["only"] != nil {
 		t.Fatalf("params %v", f.params[1])
+	}
+	cli.run([]string{"release", "--all"})
+	if f.params[2]["all"] != true || f.params[2]["only"] != nil || f.params[2]["leaseId"] != nil {
+		t.Fatalf("params %v", f.params[2])
+	}
+	if code := cli.run([]string{"release", "l7", "--all"}); code != 1 || len(f.params) != 3 {
+		t.Fatalf("an id with --all must be refused locally: exit %d, %d calls", code, len(f.params))
+	}
+}
+
+func TestFleetRelease_PrintsTheDaemonsRefusalAsIs(t *testing.T) {
+	f := &fakeFleet{replies: map[string][]string{"fleet.release": {"!ambiguous"}}}
+	cli, _, errOut := newFleetCLI(f)
+	if code := cli.run([]string{"release"}); code == 0 {
+		t.Fatal("a refused release must fail")
+	}
+	if !strings.Contains(errOut.String(), "refused: ambiguous") {
+		t.Fatalf("the daemon's message is not printed: %q", errOut)
+	}
+}
+
+func TestFleetReleaseTool_NoIdAsksForTheOnlyLease_AllIsExplicit(t *testing.T) {
+	var mu sync.Mutex
+	var seen []map[string]any
+	sock := serveMany(t, func(req map[string]any) []string {
+		params, _ := req["params"].(map[string]any)
+		mu.Lock()
+		seen = append(seen, params)
+		mu.Unlock()
+		return reply(req, `{"released":[]}`)
+	})
+	// One call per run: the server may handle the lines of one run concurrently.
+	runMCP(t, sock, call(1, "fleet_release", `{}`))
+	runMCP(t, sock, call(2, "fleet_release", `{"all":true}`))
+	runMCP(t, sock, call(3, "fleet_release", `{"lease_id":"l4"}`))
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seen) != 3 {
+		t.Fatalf("calls %v", seen)
+	}
+	if seen[0]["only"] != true || seen[0]["all"] != nil {
+		t.Errorf("no lease_id must send only: %v", seen[0])
+	}
+	if seen[1]["all"] != true || seen[1]["only"] != nil {
+		t.Errorf("all=true must send all: %v", seen[1])
+	}
+	if seen[2]["leaseId"] != "l4" || seen[2]["all"] != nil || seen[2]["only"] != nil {
+		t.Errorf("lease_id must send just it: %v", seen[2])
 	}
 }
 

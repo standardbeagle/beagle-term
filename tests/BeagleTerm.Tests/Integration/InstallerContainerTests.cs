@@ -43,18 +43,47 @@ public sealed class InstallerContainerTests(ITestOutputHelper output) : IDisposa
     [SkippableFact]
     public Task Fedora_WithoutIcu_GetsAWorkingSession() => DeploysAndWorksAsync("fedora:43", hasIcu: false);
 
-    /// <summary>The server is built for glibc: Alpine is told so, not "unreachable".</summary>
-    [SkippableFact]
-    public async Task Alpine_IsToldWhatItNeeds()
+    /// <summary>
+    /// Hosts that cannot run the server, asked before anything is sent: each gets its own reason and, where a
+    /// package fixes it, its own command.
+    /// </summary>
+    [SkippableTheory]
+    [InlineData("alpine:3.22", "true", HostSetupKind.Musl, null)]
+    [InlineData("ubuntu:26.04", "rm -f /usr/bin/tar", HostSetupKind.MissingTool, "sudo apt-get update && sudo apt-get install -y tar")]
+    [InlineData("ubuntu:26.04", "rm -f /usr/lib/x86_64-linux-gnu/libssl.so*", HostSetupKind.MissingLibrary, "sudo apt-get update && sudo apt-get install -y openssl")]
+    [InlineData("fedora:43", "rm -f /usr/bin/tar /usr/lib64/libssl.so*", HostSetupKind.MissingLibrary, "sudo dnf install -y tar openssl-libs")]
+    [InlineData("centos:7", "true", HostSetupKind.GlibcTooOld, null)]
+    public async Task AHostThatCannotRunIt_IsToldWhy_BeforeTheUpload(string image, string damage, HostSetupKind kind, string? command)
     {
-        await StartAsync("alpine:3.22");
-        var report = StagedDeploy.Parse(Sh(PrepareScript()));
-        output.WriteLine(report.FailedDetail ?? "");
-        Assert.Equal(HostSetupKind.Musl, report.Setup?.Kind);
+        await StartAsync(image);
+        Sh(damage);
+
+        var report = Sh(HostPreflight.Script(_layout, readOnly: false));
+
+        output.WriteLine(report);
+        var problem = HostPreflight.Judge(report).Problem;
+        Assert.Equal(kind, problem?.Kind);
+        Assert.Equal(command, problem!.Command);
     }
 
+    [SkippableTheory]
+    [InlineData("ubuntu:26.04")]
+    [InlineData("debian:13-slim")]
+    [InlineData("fedora:43")]
+    public async Task AStockHost_PassesThePreflight(string image)
+    {
+        await StartAsync(image);
+        var report = Sh(HostPreflight.Script(_layout, readOnly: false));
+        output.WriteLine(report);
+        var verdict = HostPreflight.Judge(report);
+        Assert.NotSame(HostPreflight.Verdict.Unknown, verdict);
+        Assert.Null(verdict.Problem);
+        Assert.Contains(verdict.Limits, l => l.Token == "icu");
+    }
+
+    /// <summary>Past the preflight (an older install, a probe that misses): the server's own crash names the same thing.</summary>
     [SkippableFact]
-    public async Task AMissingLibrary_IsNamed_WithThisDistributionsCommand()
+    public async Task AMissingLibrary_IsNamedFromTheCrashToo()
     {
         await StartAsync("ubuntu:26.04");
         Sh("rm -f /usr/lib/x86_64-linux-gnu/libstdc++.so.6*");
@@ -62,10 +91,8 @@ public sealed class InstallerContainerTests(ITestOutputHelper output) : IDisposa
         var report = StagedDeploy.Parse(Sh(PrepareScript()));
 
         output.WriteLine(report.FailedDetail ?? "");
-        Assert.Equal("verify", report.FailedStage);
-        Assert.Equal(HostSetupKind.MissingLibrary, report.Setup?.Kind);
-        Assert.Equal("libstdc++ is not installed", report.Setup!.Reason);
-        Assert.Equal("sudo apt-get update && sudo apt-get install -y libstdc++6", report.Setup.Command);
+        Assert.Equal("libstdc++ is not installed", report.Setup?.Reason);
+        Assert.Equal("sudo apt-get update && sudo apt-get install -y libstdc++6", report.Setup!.Command);
     }
 
     private async Task DeploysAndWorksAsync(string image, bool hasIcu)
@@ -82,9 +109,10 @@ public sealed class InstallerContainerTests(ITestOutputHelper output) : IDisposa
         output.WriteLine(started);
         Assert.True(RemoteConnectionBase.DaemonStartReportedRunning(started), started);
 
-        var doctor = ConnectionDoctor.InterpretLanguageSupport(Sh(ConnectionDoctor.LanguageSupportScript));
-        output.WriteLine($"{doctor.Message} / {doctor.Fix}");
-        Assert.Equal(hasIcu ? DiagnosticStatus.Ok : DiagnosticStatus.Warning, doctor.Status);
+        var doctor = ConnectionDoctor.InterpretHost(Sh(HostPreflight.Script(_layout, readOnly: true)), config: null);
+        foreach (var r in doctor) output.WriteLine($"{r.Status} {r.Message} / {r.Fix} {r.Command}");
+        Assert.Equal(DiagnosticStatus.Ok, doctor.Single(r => r.Stage == "host").Status);
+        Assert.Equal(!hasIcu, doctor.Any(r => r.Stage == "icu" && r.Command is not null));
 
         // The relay exactly as an SSH connect starts it.
         using var relay = Process.Start(new ProcessStartInfo("docker")
