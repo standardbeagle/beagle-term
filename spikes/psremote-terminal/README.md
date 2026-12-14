@@ -1,0 +1,11 @@
+# Spike: terminals over PowerShell remoting
+
+Prototype behind `docs/design/psremote-terminals.md`. Not product code. Run it only on a throwaway Windows VM:
+it opens remoting sessions, and some cases kill processes.
+
+- `BtTerm.cs`: the remote half, sent as text and compiled on the target (C# 5).
+- `Client.cs`: the client half. `Proxy.cs`: link delay, stall and reset, on the client.
+- `channels.ps1` latency, `throughput.ps1`, `drop.ps1 <case>` recovery, `life.ps1` + `watch.ps1` lifetimes, `surv.ps1` survival.
+
+Setup: files in `C:\s`; `target.txt` there names the target (default 127.0.0.1), which must be in the client's
+TrustedHosts; `admin.clixml` and `user.clixml` hold credentials made with `Export-Clixml`. Never commit those.

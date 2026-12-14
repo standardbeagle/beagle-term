@@ -1,0 +1,1 @@
+$i=0; $sw=[Diagnostics.Stopwatch]::StartNew(); while($true){ $i++; [Console]::WriteLine(("tick {0:D6} {1,8}" -f $i,$sw.ElapsedMilliseconds)); while([Console]::KeyAvailable){ $k=[Console]::ReadKey($true).KeyChar; [Console]::WriteLine("KEY<$k>"); if($k -eq 'Q'){exit 0} }; Start-Sleep -m 100 }

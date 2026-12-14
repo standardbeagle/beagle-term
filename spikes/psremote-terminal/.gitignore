@@ -1,0 +1,5 @@
+*.clixml
+target.txt
+*.bin
+*.json
+proxy*.txt*

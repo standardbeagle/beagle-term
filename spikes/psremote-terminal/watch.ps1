@@ -1,0 +1,3 @@
+param($Sec=200) $seen=@{}; $end=(Get-Date).AddSeconds($Sec)
+while((Get-Date) -lt $end){ $now=@{}; Get-CimInstance Win32_Process -Filter "Name='wsmprovhost.exe' or Name='PING.EXE' or Name='conhost.exe' or Name='cmd.exe' or Name='powershell.exe' or Name='OpenConsole.exe'" | %{ $now["$($_.Name) $($_.ProcessId) parent=$($_.ParentProcessId)"]=1 }
+ foreach($k in @($now.Keys)){ if(-not $seen[$k]){ $seen[$k]=1; "$([DateTime]::UtcNow.ToString('HH:mm:ss'))Z + $k" } }; foreach($k in @($seen.Keys)){ if(-not $now[$k]){ $seen.Remove($k); "$([DateTime]::UtcNow.ToString('HH:mm:ss'))Z - $k" } }; Start-Sleep 1 }
