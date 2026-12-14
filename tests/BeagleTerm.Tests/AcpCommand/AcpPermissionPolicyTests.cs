@@ -152,19 +152,49 @@ public class AcpPermissionPolicyTests
     public void AllowAll_WithNoBypassMode_ChangesNoMode() =>
         Assert.Null(AcpPermissionPolicy.ModeFor(AcpPermissionLevel.AllowAll, AgyModes("default")));
 
-    [Fact]
-    public void AllowAll_SelectsABypassModeWhereTheAgentHasOne()
+    private static AcpConfigOption[] Modes(string current, params string[] values) =>
+        [new() { Id = "m", Category = "mode", CurrentValue = current, Options = values.Select(v => new AcpConfigOptionChoice { Value = v }).ToList() }];
+
+    /// <summary>
+    /// No level ever puts an agent in its own bypass mode: it would stop asking, so Allow all would record nothing and
+    /// lowering the level would be the agent's to refuse. An agent that is already in one is asked to leave it.
+    /// </summary>
+    [Theory]
+    [InlineData("bypassPermissions", "default,acceptEdits,plan,bypassPermissions", "default")]      // Claude Code's adapter
+    [InlineData("full-access", "read-only,auto,full-access", "read-only")]                          // codex
+    [InlineData("auto", "read-only,auto,full-access", "read-only")]
+    [InlineData("auto", "default,accept-edits,auto,plan", "default")]                               // agy, where it offers auto
+    [InlineData("autopilot", "agent,plan,autopilot", "agent")]                                      // Copilot
+    [InlineData("default", "default,acceptEdits,plan,bypassPermissions", null)]
+    [InlineData("plan", "default,acceptEdits,plan,bypassPermissions", null)]
+    [InlineData("build", "build,plan", null)]                                                       // opencode
+    [InlineData("agent", "agent,plan,ask", null)]                                                   // Cursor
+    public void NoLevel_SelectsABypassMode_AndEveryLevelLeavesOne(string current, string all, string? leaves)
     {
-        AcpConfigOption[] claudeLike =
-        [
-            new()
+        foreach (var level in Enum.GetValues<AcpPermissionLevel>())
+        {
+            var change = AcpPermissionPolicy.ModeFor(level, Modes(current, all.Split(',')));
+            if (level == AcpPermissionLevel.AcceptEdits && all.Contains("ccept", StringComparison.Ordinal) && current != "plan")
             {
-                Id = "session-mode", Category = "mode", CurrentValue = "default",
-                Options = [new() { Value = "default" }, new() { Value = "acceptEdits" }, new() { Value = "bypassPermissions" }],
-            },
-        ];
-        Assert.Equal(("session-mode", "bypassPermissions"), AcpPermissionPolicy.ModeFor(AcpPermissionLevel.AllowAll, claudeLike));
-        Assert.Equal(("session-mode", "acceptEdits"), AcpPermissionPolicy.ModeFor(AcpPermissionLevel.AcceptEdits, claudeLike));
+                Assert.Contains("ccept", change!.Value.Value);
+                continue;
+            }
+            Assert.Equal(leaves, change?.Value);
+        }
+    }
+
+    [Fact]
+    public void AModeThatSkipsQuestions_IsNamed_AndIsTheUsersToChoose()
+    {
+        var claude = Modes("acceptEdits", "default", "acceptEdits", "plan", "bypassPermissions");
+        Assert.Equal("acceptEdits", AcpPermissionPolicy.SkipsQuestions(AcpPermissionLevel.Ask, claude));
+        Assert.Null(AcpPermissionPolicy.SkipsQuestions(AcpPermissionLevel.AcceptEdits, claude));
+        Assert.Equal("yolo", AcpPermissionPolicy.SkipsQuestions(AcpPermissionLevel.AllowAll, Modes("yolo", "default", "yolo")));
+        Assert.Null(AcpPermissionPolicy.SkipsQuestions(AcpPermissionLevel.Ask, Modes("plan", "default", "plan")));
+        foreach (var (value, skips) in new[] { ("bypassPermissions", true), ("acceptEdits", true), ("default", false), ("plan", false) })
+            Assert.Equal(skips, AcpPermissionPolicy.IsSkippingMode(claude, "m", value));
+        Assert.True(AcpPermissionPolicy.IsSkippingMode(claude, "m", "bypass-permissions"));      // a spelling the agent might take
+        Assert.False(AcpPermissionPolicy.IsSkippingMode(claude, "model", "yolo"));
     }
 
     [Fact]

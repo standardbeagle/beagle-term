@@ -73,6 +73,8 @@ public class WindowAuthorityInvariantTests
         [Ss + "AcpRpcHandler.cs::if (client.IsLocalWindow) return false;"] =
             (Needs.Local, "acp.reviewRule / reviewRules / removeReviewRule: an 'always allow' outlives the chat it was made in, so it is given at the computer"),
         // ---- any window, remote included --------------------------------------------------------
+        [Ss + "AcpRpcHandler.cs::if (!client.IsWindow && _acp.ConfigOptionsOf(sessionId) is { } options && AcpPermissionPolicy.IsSkippingMode(options, optionId, value))"] =
+            (Needs.Any, "acp.setConfigOption: an agent's own bypass, auto or accept-edits mode does what a level does, so it is the user's to choose"),
         [Ss + "AcpRpcHandler.cs::var isWindow = client.IsWindow;"] =
             (Needs.Any, "acp.setPermission: an /acp chat's Allow all is the user's to set, from the desktop or a paired phone " +
                         "(whose web host gate requires the Full terminal scope for it first); any other client is refused"),

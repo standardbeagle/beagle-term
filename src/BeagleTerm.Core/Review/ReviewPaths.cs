@@ -16,6 +16,9 @@ internal sealed partial class ReviewPaths
 
     private readonly ReviewShell _shell;
 
+    /// <summary>The folder the project's git runs hooks from, when its config names one inside the project (<c>core.hooksPath</c>).</summary>
+    private readonly string? _hooks;
+
     /// <summary>The project's real folder, or null when the chat's folder is too broad to be one.</summary>
     public string? Root { get; }
 
@@ -23,6 +26,29 @@ internal sealed partial class ReviewPaths
     {
         _shell = shell;
         Root = ProjectRoot(chatCwd);
+        _hooks = Root is null ? null : HooksFolder(Root);
+    }
+
+    /// <summary>Reads <c>core.hooksPath</c> from the repository's own config, without git: a relative one is inside the project.</summary>
+    private static string? HooksFolder(string root)
+    {
+        try
+        {
+            var git = Path.Combine(root, ".git");
+            if (File.Exists(git))
+            {
+                // A linked worktree: `gitdir: <main>/.git/worktrees/<name>`, whose commondir holds the shared config.
+                var line = File.ReadLines(git).FirstOrDefault(l => l.StartsWith("gitdir:", StringComparison.OrdinalIgnoreCase));
+                if (line is null) return null;
+                git = Path.GetFullPath(Path.Combine(root, line["gitdir:".Length..].Trim()));
+                if (File.Exists(Path.Combine(git, "commondir"))) git = Path.GetFullPath(Path.Combine(git, File.ReadAllText(Path.Combine(git, "commondir")).Trim()));
+            }
+            var config = new FileInfo(Path.Combine(git, "config"));
+            if (!config.Exists || config.Length > 1024 * 1024) return null;
+            var match = File.ReadLines(config.FullName).Select(l => HooksPath().Match(l)).LastOrDefault(m => m.Success);
+            return match is null ? null : Physical(root, match.Groups[1].Value.Trim().Trim('"'));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { return null; }
     }
 
     /// <summary>
@@ -35,14 +61,22 @@ internal sealed partial class ReviewPaths
         if (!Path.IsPathFullyQualified(cwd) || !Directory.Exists(cwd)) return null;
         if (Physical(Path.GetPathRoot(cwd)!, cwd) is not { } real) return null;
         var root = real;
+        var repository = false;
         for (var d = new DirectoryInfo(real); d is not null; d = d.Parent)
         {
             var git = Path.Combine(d.FullName, ".git");
-            if (Directory.Exists(git) || File.Exists(git)) { root = d.FullName; break; }
+            if (Directory.Exists(git) || File.Exists(git)) { root = d.FullName; repository = true; break; }
         }
         root = Path.TrimEndingDirectorySeparator(root);
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        if (home.Length > 0 && Physical(Path.GetPathRoot(home)!, home) is { } h && (Same(root, h) || Under(h, root))) return null;
+        if (home.Length > 0 && Physical(Path.GetPathRoot(home)!, home) is { } h)
+        {
+            if (Same(root, h) || Under(h, root)) return null;
+            // ~/.config, ~/.ssh, ~/.local/bin: settings and programs that run by themselves, repository or not. Another dot
+            // folder may hold a real checkout (~/.claude/worktrees/x), so there a repository is asked for.
+            if (Under(root, h) && Path.GetRelativePath(h, root).Split(Path.DirectorySeparatorChar)[0] is var first
+                && (Personal().IsMatch(first) || (first.StartsWith('.') && !repository))) return null;
+        }
         if (Same(root, Path.TrimEndingDirectorySeparator(Path.GetPathRoot(root)!)) || Path.GetPathRoot(root) == root) return null;
         // /etc, /tmp, C:\Windows: a system folder right under the root is everybody's, never one project.
         if (string.Equals(Path.GetDirectoryName(root), Path.GetPathRoot(root), Compare) && System().IsMatch(Path.GetFileName(root))) return null;
@@ -97,8 +131,21 @@ internal sealed partial class ReviewPaths
         var rel = Relative(at.Real!);
         if (rel == ".") return "it names a folder, not a file";
         if (IsSecret(Last(raw)) || IsSecret(rel)) return "changes a file that may hold secrets";
-        if (IsControl(Last(raw)) || IsControl(rel)) return "changes how git, an editor or an agent behaves in this project";
+        // A folder git runs hooks from, or a bare repository (its config and hooks sit in plain sight, with no .git).
+        if (_hooks is { } hooks && (Same(at.Real!, hooks) || Under(at.Real!, hooks))) return "changes a git hook, which runs by itself";
+        for (var dir = Path.GetDirectoryName(at.Real!); dir is not null && !Same(dir, Root!); dir = Path.GetDirectoryName(dir))
+            if (File.Exists(Path.Combine(dir, "HEAD")) && Directory.Exists(Path.Combine(dir, "objects"))) return "changes another git repository's own files";
+        if (IsControl(Last(raw)) || IsControl(rel)) return "changes a file that runs by itself, or that steers git, an editor, an agent or CI";
         return IsInstalled(rel) ? "changes installed packages" : null;
+    }
+
+    /// <summary>Why a read of <paramref name="raw"/> is the user's to allow, or null. With no project only a secret is.</summary>
+    public string? ReadProblem(string raw, string cwd)
+    {
+        if (IsSecret(Last(raw))) return "reads a file that may hold secrets";
+        if (Root is null) return null;
+        var at = Locate(raw, cwd);
+        return at.Problem ?? (IsSecret(Relative(at.Real!)) ? "reads a file that may hold secrets" : null);
     }
 
     /// <summary>The name as the request spells it: a link called <c>.env</c> is a secret whatever it points at. Only the
@@ -168,12 +215,22 @@ internal sealed partial class ReviewPaths
 
     [GeneratedRegex(@"^(bin|boot|dev|etc|home|lib.*|media|mnt|opt|private|proc|root|run|sbin|srv|sys|system|library|applications|tmp|temp|usr|var|volumes|users|windows|program files.*|programdata|users)$", RegexOptions.IgnoreCase)]
     private static partial Regex System();
+    [GeneratedRegex(@"^(\.config|\.ssh|\.gnupg|\.aws|\.kube|\.local|bin|library)$", RegexOptions.IgnoreCase)] private static partial Regex Personal();
+    [GeneratedRegex(@"^\s*hooksPath\s*=\s*(.+?)\s*$", RegexOptions.IgnoreCase)] private static partial Regex HooksPath();
     [GeneratedRegex(@"~\d")] private static partial Regex ShortName();
     [GeneratedRegex(@"^(con|prn|aux|nul|com\d|lpt\d|conin\$|conout\$)(\..*)?$", RegexOptions.IgnoreCase)] private static partial Regex Device();
     [GeneratedRegex(@"^(\.env(\..+)?|.+\.env|\.envrc|.*\.(pem|key|pfx|p12|jks|keystore|kdbx|ppk|tfstate|tfvars|ovpn)|id_(rsa|dsa|ecdsa|ed25519).*|\.ssh|\.aws|\.azure|\.gnupg|\.kube|\.docker|\.gcloud|\.netrc|_netrc|\.npmrc|\.pypirc|\.yarnrc(\.yml)?|\.git-credentials|\.htpasswd|\.pgpass|credentials(\..+)?|secrets?(\..+)?|.*service[-_]?account.*\.json|.*(token|password)s?\.(txt|json|ya?ml))$", RegexOptions.IgnoreCase)]
     private static partial Regex Secret();
     [GeneratedRegex(@"\.(example|sample|template|dist)$", RegexOptions.IgnoreCase)] private static partial Regex Example();
-    [GeneratedRegex(@"^(\.git|\.hg|\.svn|\.gitattributes|\.gitmodules|\.husky|\.githooks|\.claude|\.claude-plugin|\.gemini|\.agents?|\.codex|\.cursor|\.cursorrules|\.copilot|\.opencode|opencode\.jsonc?|\.beagle-?term.*|\.vscode|\.idea|\.github|\.gitlab-ci\.yml|\.mcp\.json|mcp(_config)?\.json|hooks\.json|agents\.md|claude(\.local)?\.md|gemini\.md|copilot-instructions\.md|skill\.md)$", RegexOptions.IgnoreCase)]
+    // What runs by itself, or steers something that does, once the file is there: git and its hooks; an agent's, an
+    // editor's or a container's settings; CI; a shell's, a language's or a debugger's start-up file; a folder hook. Build
+    // files are not here: they run when a build is run, and that is asked or reviewed on its own (DefinesCommands).
+    [GeneratedRegex(@"^(\.git|\.hg|\.svn|\.jj|\.gitattributes|\.gitmodules|\.gitconfig|\.husky|\.githooks|\.hooks|hooks\.json|\.pre-commit.*|lefthook.*|\.lefthook.*|\.lintstagedrc.*|\.overcommit\.yml" +
+        @"|\.claude|\.claude-plugin|\.gemini|\.agents?|\.codex|\.cursor|\.cursorrules|\.windsurf.*|\.cline.*|\.roo.*|\.kiro|\.continue|\.aider.*|\.copilot|\.opencode|opencode\.jsonc?|\.beagle-?term.*|\.mcp\.json|mcp(_config)?\.json|agents\.md|claude(\.local)?\.md|gemini\.md|copilot-instructions\.md|skill\.md" +
+        @"|\.vscode|\.vs|\.idea|\.fleet|\.zed|.*\.code-workspace|.*\.sublime-project|\.devcontainer.*|devcontainer\.json|\.vimrc|\.nvimrc|\.exrc|\.nvim\.lua|\.lvimrc|\.emacs.*|\.dir-locals\.el" +
+        @"|\.github|\.gitea|\.forgejo|\.gitlab-ci.*|\.gitlab|\.circleci|\.travis\.yml|\.buildkite|\.drone\.ya?ml|\.woodpecker.*|\.teamcity|jenkinsfile.*|azure-pipelines.*|bitbucket-pipelines\.yml|appveyor\.yml|\.appveyor\.yml|buildspec.*\.ya?ml|cloudbuild.*\.ya?ml|\.cirrus\.yml" +
+        @"|\.bashrc|\.bash_.*|\.zsh.*|\.zprofile|\.zlog(in|out)|\.profile|\.psbashrc|\.kshrc|\.cshrc|\.tcshrc|\.inputrc|\.login|\.logout|config\.fish|.*profile\.ps1|\.tmux\.conf|\.screenrc" +
+        @"|\.direnv|\.mise.*|mise\..*toml|\.autoenv.*|\.env\.zsh|\.gdbinit|\.lldbinit|\.rprofile|\.renviron|\.irbrc|\.pryrc|\.pythonrc.*|.*\.pth|(site|user)customize\.py|autorun\.inf|desktop\.ini|.*\.(desktop|lnk|url|scf|service|plist))$", RegexOptions.IgnoreCase)]
     private static partial Regex Control();
     [GeneratedRegex(@"^(node_modules|\.venv|venv|site-packages|\.yarn|\.pnpm-store|vendor)$", RegexOptions.IgnoreCase)] private static partial Regex Installed();
     [GeneratedRegex(@"^(package\.json|pnpm-workspace\.yaml|\.pnpmfile\.c?js|bunfig\.toml|.*\.config\.[cm]?[jt]sx?|.*\.setup\.[cm]?[jt]sx?|.*\.conf\.[cm]?[jt]s|gulpfile.*|gruntfile.*|binding\.gyp|\..*rc(\..+)?|gnu?makefile|makefile.*|.*\.mk|cmakelists\.txt|.*\.cmake|.*\.(cs|fs|vb|vcx)proj|.*\.(props|targets|sln|slnx|rsp|runsettings)|global\.json|nuget\.config|dotnet-tools\.json|xunit\.runner\.json|.*\.gradle(\.kts)?|gradle.*\.properties|gradlew(\.bat)?|mvnw(\.cmd)?|pom\.xml|cargo\.toml|build\.rs|rust-toolchain(\.toml)?|go\.(mod|work)|pyproject\.toml|setup\.(py|cfg)|conftest\.py|tox\.ini|pytest\.ini|mypy\.ini|noxfile\.py|ruff\.toml|\.coveragerc|justfile|taskfile\.ya?ml|rakefile|gemfile|composer\.json|tsconfig.*\.json|turbo\.json|nx\.json|project\.json|lerna\.json|jest.*\.json|\.tool-versions|\.nvmrc|\.python-version|.*\.(sh|bash|ps1|psm1|cmd|bat))$", RegexOptions.IgnoreCase)]

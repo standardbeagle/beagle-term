@@ -791,13 +791,14 @@
       });
     });
 
-    const unsubConfigOptions = lifecycle.on<{ sessionId: string; options: AcpConfigOption[] }>(
+    const unsubConfigOptions = lifecycle.on<{ sessionId: string; options: AcpConfigOption[]; skipsQuestions?: string | null }>(
       'acp:configOptions',
       (payload) => {
         if (payload.sessionId !== sess.sessionId) return;
         // flushSync: the picker is built from $state mutated in a WS handler — paint now.
         flushSync(() => {
           kept.configOptions = payload.options ?? [];
+          kept.skipsQuestions = typeof payload.skipsQuestions === 'string' ? payload.skipsQuestions : null;
         });
       }
     );
@@ -1135,6 +1136,13 @@
       disabled={!session.isConnected}
       onchange={(level) => void setPermission(level)}
     />
+    {#if kept.skipsQuestions}
+      <!-- The level promises questions this mode of the agent's own does not ask. Said, because the level would mislead. -->
+      <span class="acp-mode-warning" data-testid="acp-mode-warning"
+        title="The agent is in its own mode “{kept.skipsQuestions}”, in which it acts without asking. BeagleTerm cannot ask about what the agent does not. Change Mode to have it ask.">
+        Mode “{kept.skipsQuestions}” may not ask
+      </span>
+    {/if}
 
     <!-- The agent's own settings (model, mode, thinking, approval preset), as it reports them. -->
     <AcpSettingControls
@@ -1278,6 +1286,7 @@
     font-style: italic;
   }
 
+  .acp-mode-warning { font-size: 0.75rem; color: var(--intent-warning); white-space: nowrap; }
   .acp-permission {
     display: flex;
     justify-content: center;

@@ -479,8 +479,9 @@ public sealed class AcpService : IAsyncDisposable
         if (session.ConfigOptions.Count > 0)
             ConfigOptionsReceived?.Invoke(sessionId, session.ConfigOptions);
 
-        // Accept edits (or Allow all, where the agent has a bypass mode) is the agent's own mode as well.
-        if (permission != AcpPermissionLevel.Ask) _ = ApplyModeAsync(session, permission);
+        // Accept edits is the agent's own mode as well; at any other level an agent whose own settings start it in a mode
+        // that skips questions is asked to leave it, or the level would promise questions nobody asks.
+        _ = ApplyModeAsync(session, permission);
 
         // A load replays the conversation as deltas and then simply returns: no turn ended, so
         // nothing says the agent is idle, and a chat that took the deltas for a live answer sits
@@ -679,6 +680,10 @@ public sealed class AcpService : IAsyncDisposable
             ConfigOptionsReceived?.Invoke(sessionId, updated);
         }
     }
+
+    /// <summary>The agent's settings as last reported, or null when there is no such session.</summary>
+    public IReadOnlyList<AcpConfigOption>? ConfigOptionsOf(string sessionId)
+        => _sessions.TryGetValue(sessionId, out var s) ? s.ConfigOptions : null;
 
     /// <summary>The session's permission level, or null when there is no such session.</summary>
     public AcpPermissionLevel? PermissionOf(string sessionId)
