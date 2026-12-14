@@ -162,9 +162,13 @@ public interface IAcpChannel
 
     Task AbortAsync(string sessionId, CancellationToken ct = default);
 
+    /// <param name="answer">
+    /// The answer to an agent's question (<c>elicitation/create</c>), which rides the permission
+    /// answer path; null for a permission prompt.
+    /// </param>
     Task RespondPermissionAsync(
         string sessionId, string requestId, string? optionId, bool cancelled,
-        CancellationToken ct = default);
+        CancellationToken ct = default, AcpQuestionAnswer? answer = null);
 
     /// <summary>
     /// Changes one of the agent's negotiated config options (model, mode, effort ...).
@@ -189,6 +193,13 @@ public interface IAcpChannel
     /// <summary>Why a channel without a session daemon has no prompt queue. Composed for the user.</summary>
     const string QueueUnavailable = "Queued prompts need the session server; wait for the agent to finish, then send.";
 
+    /// <summary>
+    /// Where the session's agent works, read now by its host (the daemon's <c>acp.place</c>: cwd, repository,
+    /// branch, git summary) — or null where the host reads no place (the in-process fallback, an older daemon).
+    /// </summary>
+    Task<System.Text.Json.JsonElement?> PlaceAsync(string sessionId, CancellationToken ct = default)
+        => Task.FromResult<System.Text.Json.JsonElement?>(null);
+
     /// <summary>Events from the agent, already shaped for the frontend.</summary>
     event Action<AcpChannelEvent>? Event;
 }
@@ -206,11 +217,31 @@ public sealed record AcpConfigOption
 {
     public required string Id { get; init; }
     public string? Name { get; init; }
+    public string? Description { get; init; }
     public string? Category { get; init; }
-    /// <summary>Control shape, e.g. <c>select</c>.</summary>
+    /// <summary>Control shape: <c>select</c> or <c>boolean</c> (<c>"true"</c>/<c>"false"</c> in <see cref="CurrentValue"/>).</summary>
     public string? Type { get; init; }
     public string? CurrentValue { get; init; }
     public IReadOnlyList<AcpConfigOptionChoice> Options { get; init; } = [];
+
+    /// <summary>
+    /// Which ACP mechanism changes this setting. Daemon-side only: the client always sends
+    /// <c>acp.setConfigOption</c>, and <see cref="AcpSessionSettings.SetRequest"/> turns that into
+    /// the method the agent reported the setting through.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public AcpSettingSource Source { get; init; } = AcpSettingSource.ConfigOption;
+}
+
+/// <summary>Where an agent reported a setting, and so how it is changed.</summary>
+public enum AcpSettingSource
+{
+    /// <summary><c>configOptions</c>, changed with <c>session/set_config_option</c>.</summary>
+    ConfigOption,
+    /// <summary>The older <c>modes</c> block, changed with <c>session/set_mode</c>.</summary>
+    SessionMode,
+    /// <summary>The unstable <c>models</c> block, changed with <c>session/set_model</c>.</summary>
+    SessionModel,
 }
 
 /// <summary>One selectable value for an <see cref="AcpConfigOption"/>.</summary>
@@ -218,4 +249,7 @@ public sealed record AcpConfigOptionChoice
 {
     public required string Value { get; init; }
     public string? Name { get; init; }
+    public string? Description { get; init; }
+    /// <summary>The name of the group the agent put this value in, when it grouped its values.</summary>
+    public string? Group { get; init; }
 }

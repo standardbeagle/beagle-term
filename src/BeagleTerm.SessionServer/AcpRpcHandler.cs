@@ -35,7 +35,7 @@ namespace BeagleTerm.SessionServer;
 /// has ACCEPTED the prompt; <c>acp.idle</c> and <c>acp.error</c> say when it ended.
 /// </para>
 /// </summary>
-internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
+internal sealed partial class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
 {
     private readonly AcpService _acp;
 
@@ -144,6 +144,19 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
         Action<string, string, System.Text.Json.JsonElement> onSessionUpdate = (sid, kind, update) =>
             _surface.SendGated(sid, "acp.update", new { sessionId = sid, kind, update });
 
+        // The user's own prompt, in the transcript where it was asked, so a reattach or a recovered
+        // chat shows both sides of the conversation. Recorded, not sent: the window that sent it
+        // already shows it. The shape is the one a session/load replay uses (user_message_chunk),
+        // so the chat renders both the same way.
+        Action<string, string> onPromptSent = (sid, text) =>
+            _surface.RecordGated(sid, "acp.update", new
+            {
+                sessionId = sid,
+                kind = "user_message_chunk",
+                update = new { sessionUpdate = "user_message_chunk", content = new { type = "text", text } },
+            });
+
+        _tracker.Track(() => _acp.PromptSent += onPromptSent, () => _acp.PromptSent -= onPromptSent);
         _tracker.Track(() => _acp.DeltaReceived += onDelta, () => _acp.DeltaReceived -= onDelta);
         _tracker.Track(() => _acp.ReasoningDeltaReceived += onReasoning, () => _acp.ReasoningDeltaReceived -= onReasoning);
         _tracker.Track(() => _acp.SessionIdle += onIdle, () => _acp.SessionIdle -= onIdle);
@@ -182,6 +195,7 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
         Register("acp.list", RpcWork.Plumbing, HandleList);
         Register("acp.attach", RpcWork.Plumbing, HandleAttach);
         Register("acp.detach", RpcWork.Plumbing, (c, r, ct) => AgentSessionAttach.DetachAsync(_journal, c, r, ct));
+        RegisterPlace();
     }
 
     /// <summary>What a stop or replace cuts off, kept for the daemon that comes next (<see cref="Shutdown.ShutdownLedger"/>).</summary>
@@ -417,12 +431,13 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
             }
             if (client.IsFaulted) _journal.Detach(sessionId, client.Id);
             // `queues`: this host keeps a prompt queue for the chat (acp.queue); an in-GUI channel has none.
-            _surface.Send(sessionId, "acp.created", new { sessionId, correlationId, continued, contextRestored, queues = true });
+            _surface.Send(sessionId, "acp.created", new { sessionId, correlationId, continued, contextRestored, place = PlaceNow(sessionId), queues = true });
             ServerLog.Log($"ACP session created: id={sessionId} owner={client.Id[..Math.Min(8, client.Id.Length)]}");
 
             // Release anything the agent reported during session/new — its model, mode and
             // effort options — now that the GUI has a session to attach them to.
             _surface.MarkCreated(sessionId);
+            RefreshPlaceInBackground(sessionId);
 
             if (!string.IsNullOrEmpty(initialPrompt))
             {
@@ -651,6 +666,9 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
         var requestId = request.GetStringParam("requestId");
         var optionId = request.GetStringParam("optionId");
         var cancelled = request.GetParam("cancelled") is { ValueKind: System.Text.Json.JsonValueKind.True };
+        // An agent question's answer (elicitation/create) rides the permission answer path, so it
+        // is journaled, gated, owned and released exactly like a permission prompt.
+        var answer = AcpQuestionAnswer.From(request.GetParam("answer"));
 
         if (string.IsNullOrEmpty(sessionId) || string.IsNullOrEmpty(requestId))
         {
@@ -662,7 +680,7 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
         if (await OwnershipGuard.RefuseIfForeignAsync(client, request, _journal.OwnerOf(sessionId), ct))
             return;
 
-        var answered = _acp.RespondPermission(sessionId, requestId, optionId, cancelled);
+        var answered = _acp.RespondPermission(sessionId, requestId, optionId, cancelled, answer);
         if (answered) _turns.NoteUserAnswered(sessionId);
         if (request.IsNotification) return;
 
@@ -783,7 +801,10 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
                 queue = _queue.Snapshot(sessionId).ToWire(),
                 // The running turn's work fold (§4.6); ended turns' folds were in the replay.
                 turnFold = _turns.Current(sessionId)?.ToWire(),
+                // Where the agent works, as it stands (§6.3); a background read follows with git.
+                place = PlaceNow(sessionId),
             }, ct);
+        RefreshPlaceInBackground(sessionId);
     }
 
     /// <summary>

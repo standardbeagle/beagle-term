@@ -17,6 +17,7 @@ export type AppMenuActId =
   | 'desktop-close'
   | 'desktop-shutdown'
   | 'update'
+  | 'build'
   | 'report'
   | 'feedback'
   | PowerActionId;
@@ -120,6 +121,8 @@ export function buildAppMenu(ctx: AppMenuContext): AppMenuSection[] {
     id: 'about',
     label: ctx.update.currentVersion ? `BeagleTerm ${ctx.update.currentVersion}` : 'BeagleTerm',
     items: [
+      // The status bar chip's panel: the running build, its update state and, when a pipeline says so, what is coming.
+      { id: 'build', label: 'Build and updates…', detail: 'what is running and what is coming', testId: 'app-menu-build' },
       ...(update ? [update] : []),
       { id: 'report', label: 'Report a problem…', testId: 'app-menu-report' },
       { id: 'feedback', label: 'Send feedback…', testId: 'app-menu-feedback' }

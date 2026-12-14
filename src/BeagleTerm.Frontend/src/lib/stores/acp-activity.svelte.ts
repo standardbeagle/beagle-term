@@ -33,6 +33,8 @@ export function createAcpActivity() {
   let commands = $state<AgentCommand[]>([]);
   let modes = $state<SessionMode[]>([]);
   let currentModeId = $state<string | null>(null);
+  /** The conversation's title, as the agent names it (`session_info_update`); null until it does. */
+  let title = $state<string | null>(null);
 
   /**
    * When the agent last said ANYTHING, of any kind — the input for "No output from the agent for
@@ -68,6 +70,10 @@ export function createAcpActivity() {
       case 'current_mode_update':
         currentModeId = str(update.modeId) ?? currentModeId;
         break;
+      case 'session_info_update':
+        // Sparse: an absent title leaves it; an explicit null clears it.
+        if ('title' in update) title = str(update.title) ?? null;
+        break;
     }
   }
 
@@ -80,6 +86,7 @@ export function createAcpActivity() {
   function reset() {
     plan = [];
     commands = [];
+    title = null;
     modes = [];
     currentModeId = null;
     lastEventAt = Date.now();
@@ -112,6 +119,7 @@ export function createAcpActivity() {
     get commands() { return commands; },
     get modes() { return modes; },
     get currentModeId() { return currentModeId; },
+    get title() { return title; },
     get lastEventAt() { return lastEventAt; },
     get awaitingUser() { return awaitingUser; },
     noteActivity,

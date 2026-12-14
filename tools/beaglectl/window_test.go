@@ -148,6 +148,17 @@ func TestWindowArgs_PanelRepoIsAbsolutisedAndRemoteRefusesRelative(t *testing.T)
 	}
 }
 
+func TestWindowArgs_ChatCwdIsAbsolutised(t *testing.T) {
+	cwd := t.TempDir()
+	args, err := windowArgs(findWindowVerb("chat", "open"), map[string]any{"kind": "claude", "cwd": "api"}, cwd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(cwd, "api"); args["cwd"] != want {
+		t.Fatalf("cwd = %v want %v", args["cwd"], want)
+	}
+}
+
 func TestParseWindowCLI_TargetIsAPathOrAnId(t *testing.T) {
 	cwd := t.TempDir()
 	if err := os.WriteFile(filepath.Join(cwd, "notes.md"), []byte("x"), 0o644); err != nil {

@@ -49,6 +49,8 @@ export interface PtyRequestEvent {
   host?: string;
   psSessionId?: string;
   sessionManagerId?: string;
+  /** A directory on the session's host the agent starts in (`/acp --cwd`, `/claude --cwd`), resolved by that host. */
+  cwd?: string;
   /**
    * The desktop process the new chat belongs to, when the caller knows it (a legacy Copilot chat's
    * "Start an ACP chat" opens beside itself, under its own owner). Otherwise it is resolved from
@@ -561,7 +563,8 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
       let slot: AgentChatSlot;
       if (event.type === 'claude') {
         slot = overlay.openChat('claude',
-          { args: event.args, initialPrompt: event.initialPrompt, sessionManagerId: event.sessionManagerId },
+          { args: event.args, initialPrompt: event.initialPrompt, sessionManagerId: event.sessionManagerId,
+            ...(event.cwd ? { cwd: event.cwd } : {}) },
           { ownerProcessId });
       } else {
         // `command` is the CLI the ACP pipe attaches to (`/acp opencode`). Dropping it here
@@ -569,7 +572,8 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
         slot = overlay.openChat('acp', {
           command: event.command,
           initialPrompt: event.initialPrompt,
-          sessionManagerId: event.sessionManagerId
+          sessionManagerId: event.sessionManagerId,
+          ...(event.cwd ? { cwd: event.cwd } : {})
         }, { ownerProcessId });
       }
       linkNewChat(desktop?.id, overlay, slot);

@@ -110,6 +110,21 @@ public sealed class AcpService : IAsyncDisposable
     public event Action<string, string, JsonElement>? SessionUpdateReceived;
 
     /// <summary>
+    /// A prompt was accepted and is about to be sent (sessionId, text). Raised once per turn,
+    /// after <see cref="TurnBegan"/> and before anything the agent says in answer, so a transcript
+    /// that records it holds the user's turn in its place. ACP agents do not echo a live prompt
+    /// back; they send it as <c>user_message_chunk</c> only when a <c>session/load</c> replays it.
+    /// </summary>
+    public event Action<string, string>? PromptSent;
+
+    /// <summary>
+    /// The <see cref="SessionUpdateReceived"/> kind that carries one turn's token counts (the
+    /// <c>usage</c> of the <c>session/prompt</c> result). Underscored: an extension name, never a
+    /// kind the protocol defines.
+    /// </summary>
+    public const string TurnUsageKind = "_turn_usage";
+
+    /// <summary>
     /// Resolve the agent executable + args from an explicit override, env var, or default.
     /// <para>
     /// A bare command name (<c>/acp opencode</c>) picks up its ACP activation arguments from
@@ -326,7 +341,16 @@ public sealed class AcpService : IAsyncDisposable
             var initRes = await conn.RequestAsync("initialize", new
             {
                 protocolVersion = 1,
-                clientCapabilities = new { fs = new { readTextFile = true, writeTextFile = true } }
+                clientCapabilities = new
+                {
+                    fs = new { readTextFile = true, writeTextFile = true },
+                    // Boolean config options (codex-acp's fast mode) and compaction progress: the agent
+                    // sends either only to a client that says it shows them.
+                    session = AcpSessionSettings.ClientCapability,
+                    // Questions mid-turn (codex-acp's plan-mode questions, agy's ask_question). An
+                    // agent asks only a client that says it can answer (AcpQuestions).
+                    elicitation = AcpQuestions.ClientCapability,
+                }
             }, handshake.Token).ConfigureAwait(false);
 
             // The agent lists how it can be authenticated. An agent that needs a login it has not
@@ -397,9 +421,9 @@ public sealed class AcpService : IAsyncDisposable
             // The agent's configuration arrives HERE, in the session/new result — there is no
             // config file for this app to read. opencode reports `model` (drawn from the
             // user's own credentials), `mode` and `effort`, with the resolved value in
-            // currentValue. Dropping this response is why /acp had no model picker and always
-            // ran whatever default the agent chose.
-            session.ConfigOptions = ParseConfigOptions(newRes);
+            // currentValue; an agent that still reports its mode or model only the older way
+            // (`modes`, `models`) gets the same pickers (AcpSessionSettings).
+            session.ConfigOptions = AcpSessionSettings.FromSessionResult(newRes);
         }
         catch (Exception ex)
         {
@@ -500,6 +524,7 @@ public sealed class AcpService : IAsyncDisposable
             throw new AcpUserFacingException("The agent is still answering the previous prompt; wait for it to finish or stop it first.");
 
         accepted?.Invoke();
+        PromptSent?.Invoke(s.Id, content);
         return RunTurnAsync(s, content);
     }
 
@@ -518,6 +543,14 @@ public sealed class AcpService : IAsyncDisposable
             if (result.ValueKind == JsonValueKind.Object
                 && result.TryGetProperty("stopReason", out var reason) && reason.ValueKind == JsonValueKind.String)
                 stopReason = reason.GetString();
+
+            // The turn's token counts are in its result (opencode, codex-acp, agy), not in any
+            // update; dropping the result is why /acp showed context and cost but never tokens.
+            // Forwarded as an update of BeagleTerm's own kind so it is journaled and replayed with
+            // the rest, before the idle that ends the turn.
+            if (result.ValueKind == JsonValueKind.Object
+                && result.TryGetProperty("usage", out var usage) && usage.ValueKind == JsonValueKind.Object)
+                SessionUpdateReceived?.Invoke(s.Id, TurnUsageKind, usage.Clone());
         }
         catch (Exception ex)
         {
@@ -604,15 +637,11 @@ public sealed class AcpService : IAsyncDisposable
         if (!_sessions.TryGetValue(sessionId, out var s) || s.AcpSessionId is null)
             throw new KeyNotFoundException($"ACP session '{sessionId}' not found");
 
+        var (method, parameters) = AcpSessionSettings.SetRequest(s.ConfigOptions, s.AcpSessionId, optionId, value);
         JsonElement result;
         try
         {
-            result = await s.Connection.RequestAsync("session/set_config_option", new
-            {
-                sessionId = s.AcpSessionId,
-                configId = optionId,
-                value
-            }, ct).ConfigureAwait(false);
+            result = await s.Connection.RequestAsync(method, parameters, ct).ConfigureAwait(false);
         }
         catch (InvalidOperationException ex) when (ex.Message.StartsWith("ACP error:", StringComparison.Ordinal))
         {
@@ -622,8 +651,10 @@ public sealed class AcpService : IAsyncDisposable
                 $"The agent did not accept '{value}' for '{optionId}': {ex.Message["ACP error:".Length..].Trim()}", ex);
         }
 
-        var updated = ParseConfigOptions(result);
-        if (updated.Count > 0)
+        // set_config_option answers with the full list; set_mode / set_model answer with nothing,
+        // and their acceptance is the confirmation.
+        if ((AcpSessionSettings.AfterConfigUpdate(s.ConfigOptions, result)
+             ?? AcpSessionSettings.AfterAccepted(s.ConfigOptions, optionId, value)) is { } updated)
         {
             s.ConfigOptions = updated;
             ConfigOptionsReceived?.Invoke(sessionId, updated);
@@ -635,10 +666,15 @@ public sealed class AcpService : IAsyncDisposable
     /// already answered, released by an abort, or never issued — so a caller can say so rather
     /// than report success for a click that changed nothing.
     /// </summary>
-    public bool RespondPermission(string sessionId, string requestId, string? optionId, bool cancelled)
+    public bool RespondPermission(
+        string sessionId, string requestId, string? optionId, bool cancelled, AcpQuestionAnswer? answer = null)
     {
         if (!_sessions.TryGetValue(sessionId, out var s)) return false;
         if (!s.PendingPermissions.TryRemove(requestId, out var tcs)) return false;
+
+        // An agent's question (elicitation/create) waits on the same table; its reply has its own shape.
+        if (s.Questions.TryRemove(requestId, out _))
+            return tcs.TrySetResult(AcpQuestions.Reply(answer, cancelled));
 
         object outcome = cancelled || optionId is null
             ? new { outcome = "cancelled" }
@@ -692,7 +728,12 @@ public sealed class AcpService : IAsyncDisposable
     {
         foreach (var requestId in session.PendingPermissions.Keys.ToList())
         {
-            if (session.PendingPermissions.TryRemove(requestId, out var pending))
+            if (!session.PendingPermissions.TryRemove(requestId, out var pending)) continue;
+            // A question is answered "cancel", which the protocol has for exactly this: the user
+            // did not answer and the agent should go on without one.
+            if (session.Questions.TryRemove(requestId, out _))
+                pending.TrySetResult(AcpQuestions.Cancelled);
+            else
                 pending.TrySetException(new OperationCanceledException($"Permission request abandoned: {reason}."));
         }
     }
@@ -762,61 +803,6 @@ public sealed class AcpService : IAsyncDisposable
         return methods;
     }
 
-    /// <summary>
-    /// Reads the <c>configOptions</c> array from a session/new result or a config_option_update
-    /// notification. Unknown shapes yield an empty list rather than throwing: a malformed or
-    /// absent block must not take down an otherwise working session — agents that report no
-    /// options at all are legitimate.
-    /// </summary>
-    private static IReadOnlyList<AcpConfigOption> ParseConfigOptions(JsonElement source)
-    {
-        if (source.ValueKind != JsonValueKind.Object
-            || !source.TryGetProperty("configOptions", out var arr) || arr.ValueKind != JsonValueKind.Array)
-            return [];
-
-        var result = new List<AcpConfigOption>();
-        foreach (var el in arr.EnumerateArray())
-        {
-            if (el.ValueKind != JsonValueKind.Object) continue;
-            if (!el.TryGetProperty("id", out var idEl) || idEl.ValueKind != JsonValueKind.String || idEl.GetString() is not { } id) continue;
-
-            var choices = new List<AcpConfigOptionChoice>();
-            if (el.TryGetProperty("options", out var optArr) && optArr.ValueKind == JsonValueKind.Array)
-            {
-                foreach (var opt in optArr.EnumerateArray())
-                {
-                    if (opt.ValueKind != JsonValueKind.Object) continue;
-                    if (!opt.TryGetProperty("value", out var vEl) || vEl.ValueKind != JsonValueKind.String || vEl.GetString() is not { } v) continue;
-                    choices.Add(new AcpConfigOptionChoice
-                    {
-                        Value = v,
-                        Name = GetString(opt, "name")
-                    });
-                }
-            }
-
-            result.Add(new AcpConfigOption
-            {
-                Id = id,
-                Name = GetString(el, "name"),
-                Category = GetString(el, "category"),
-                Type = GetString(el, "type"),
-                // A non-string current value (a number, a bool) is still a value; render it as text.
-                CurrentValue = el.TryGetProperty("currentValue", out var curEl)
-                    ? curEl.ValueKind switch
-                    {
-                        JsonValueKind.String => curEl.GetString(),
-                        JsonValueKind.Null or JsonValueKind.Undefined => null,
-                        _ => curEl.GetRawText(),
-                    }
-                    : null,
-                Options = choices
-            });
-        }
-
-        return result;
-    }
-
     private void HandleNotification(AcpSession session, string method, JsonElement? prm)
     {
         if (method != "session/update" || prm is not { } p || p.ValueKind != JsonValueKind.Object)
@@ -840,8 +826,19 @@ public sealed class AcpService : IAsyncDisposable
             {
                 // The agent reports the change it actually applied — it stays authoritative,
                 // so re-read rather than assuming our requested value took effect.
-                var options = ParseConfigOptions(update);
-                if (options.Count > 0)
+                if (AcpSessionSettings.AfterConfigUpdate(session.ConfigOptions, update) is { } options)
+                {
+                    session.ConfigOptions = options;
+                    ConfigOptionsReceived?.Invoke(session.Id, options);
+                }
+                break;
+            }
+            case "current_mode_update":
+            {
+                // The older way an agent says its mode changed (its own /plan, an approval it
+                // escalated). Shown only where the mode came from the `modes` block; otherwise
+                // the agent's config_option_update carries it.
+                if (AcpSessionSettings.AfterModeUpdate(session.ConfigOptions, update) is { } options)
                 {
                     session.ConfigOptions = options;
                     ConfigOptionsReceived?.Invoke(session.Id, options);
@@ -879,6 +876,9 @@ public sealed class AcpService : IAsyncDisposable
         {
             case "session/request_permission":
                 return await HandlePermissionRequestAsync(session, prm).ConfigureAwait(false);
+
+            case "elicitation/create":
+                return await HandleQuestionAsync(session, prm).ConfigureAwait(false);
 
             case "fs/read_text_file":
                 return await ReadTextFileAsync(session, prm).ConfigureAwait(false);
@@ -959,6 +959,27 @@ public sealed class AcpService : IAsyncDisposable
         var payload = $"{{\"requestId\":{JsonSerializer.Serialize(requestId)},\"options\":{optionsJson},\"toolCall\":{toolCallJson}}}";
         PermissionRequested?.Invoke(session.Id, payload);
 
+        return tcs.Task;
+    }
+
+    /// <summary>
+    /// An agent's question in the middle of a turn. Held among the pending permissions so it is
+    /// journaled, restated on attach, released by Stop and owned like one (see <see cref="AcpQuestions"/>).
+    /// </summary>
+    private Task<object?> HandleQuestionAsync(AcpSession session, JsonElement? prm)
+    {
+        var requestId = Guid.NewGuid().ToString();
+        var (payload, immediate) = AcpQuestions.Prepare(requestId, prm);
+        if (payload is null)
+        {
+            _logger?.Invoke($"[ACP] declined a question the chat cannot show for {session.Id}");
+            return Task.FromResult(immediate);
+        }
+
+        var tcs = new TaskCompletionSource<object?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        session.Questions[requestId] = 0;
+        session.PendingPermissions[requestId] = tcs;
+        PermissionRequested?.Invoke(session.Id, payload);
         return tcs.Task;
     }
 
@@ -1060,6 +1081,8 @@ public sealed class AcpService : IAsyncDisposable
         /// <summary>What the agent said at initialize about how to authenticate.</summary>
         public IReadOnlyList<AcpAuthMethod> AuthMethods { get; set; } = [];
         public ConcurrentDictionary<string, TaskCompletionSource<object?>> PendingPermissions { get; } = new();
+        /// <summary>Which of <see cref="PendingPermissions"/> are questions (elicitation/create), not permission prompts.</summary>
+        public ConcurrentDictionary<string, byte> Questions { get; } = new();
 
         public AcpSession(string id, AcpConnection connection, string cwd)
         {

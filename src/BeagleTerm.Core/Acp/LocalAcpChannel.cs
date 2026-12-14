@@ -282,13 +282,13 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
 
     public Task RespondPermissionAsync(
         string sessionId, string requestId, string? optionId, bool cancelled,
-        CancellationToken ct = default)
+        CancellationToken ct = default, AcpQuestionAnswer? answer = null)
     {
         // The service says whether the click answered anything. Ignoring that reported success for
         // an answer that changed nothing: the chat had dismissed its dialog, and the agent stayed
         // blocked (or the question was long gone) with no sign of it. The daemon's acp.permission
         // handler refuses the same way, so both channels fail alike.
-        if (!_service.RespondPermission(sessionId, requestId, optionId, cancelled))
+        if (!_service.RespondPermission(sessionId, requestId, optionId, cancelled, answer))
             throw new AcpUserFacingException(PermissionNotWaitingError);
         _turns.NoteUserAnswered(sessionId);
         return Task.CompletedTask;

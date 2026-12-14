@@ -2,15 +2,18 @@
   import { onMount } from 'svelte';
   import { centerFocus } from '$lib/stores/center-focus.svelte';
   import { placeQuestion, type QuestionPlacement } from '$lib/utils/question-placement';
-  import type { ClaudePermissionRequest } from '$lib/utils/claude-messages';
+  import { describeGrants, type ClaudePermissionRequest } from '$lib/utils/claude-messages';
 
   interface Props {
     request: ClaudePermissionRequest;
     onApprove: () => void;
+    /** Allow, and the same again for the rest of this session (shown only when the CLI suggests a rule). */
+    onAlwaysAllow?: () => void;
     onDeny: () => void;
   }
 
-  let { request, onApprove, onDeny }: Props = $props();
+  let { request, onApprove, onAlwaysAllow, onDeny }: Props = $props();
+  const grants = $derived(request.sessionGrants ? describeGrants(request.sessionGrants) : '');
 
   let approveRef: HTMLButtonElement;
   let rootRef: HTMLDivElement;
@@ -58,6 +61,11 @@
     {/if}
     <div class="actions">
       <button type="button" class="deny-btn" onclick={onDeny}>Deny</button>
+      {#if onAlwaysAllow && grants}
+        <button type="button" class="always-btn" data-testid="permission-always"
+          title={`Allow ${grants} without asking again until this Claude session ends`}
+          onclick={onAlwaysAllow}>Always allow</button>
+      {/if}
       <button type="button" class="approve-btn" bind:this={approveRef} onclick={onApprove}>Approve</button>
     </div>
   </div>
@@ -144,7 +152,7 @@
     margin-top: 20px;
   }
 
-  .deny-btn, .approve-btn {
+  .deny-btn, .approve-btn, .always-btn {
     padding: 6px 16px;
     border-radius: 4px;
     font-size: 0.9em;
@@ -155,6 +163,16 @@
   .deny-btn {
     background-color: transparent;
     color: var(--text-primary);
+  }
+
+  .always-btn {
+    background-color: transparent;
+    color: var(--intent-success);
+    border-color: var(--intent-success);
+  }
+
+  .always-btn:hover {
+    background-color: var(--surface-hover);
   }
 
   .deny-btn:hover {

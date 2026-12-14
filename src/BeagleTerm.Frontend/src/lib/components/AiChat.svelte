@@ -1,5 +1,6 @@
 <script lang="ts">
   import { getChatPaneControls } from './chat-pane-context';
+  import { hasCompactCommand } from '$lib/utils/chat-compaction';
   import { expandOneShot, oneShotCommands } from '$lib/utils/chat-one-shots';
   import { onMount, tick, untrack, flushSync } from 'svelte';
   import { handleMarkdownClick } from '$lib/utils/markdown-actions';
@@ -23,6 +24,8 @@
   import { composerSendAction } from '$lib/stores/chat-queue';
   import TurnFold from './ai/TurnFold.svelte';
   import { layoutTranscript } from '$lib/stores/chat-turn-fold';
+  import ChatPlaceChip from './ChatPlaceChip.svelte';
+  import { chatPlaces } from '$lib/stores/chat-places.svelte';
 
   /** Provider display configuration. */
   export interface AiChatProviderConfig {
@@ -143,6 +146,9 @@
 
   // Set when the chat is a desktop process's pane (ChatPaneSlot); absent in any other host.
   const pane = getChatPaneControls();
+
+  // Where the agent works (§6.3), as its daemon says — keyed by the chat's daemon id, so no provider passes it.
+  const place = $derived(chatPlaces.get(session.sessionId));
 
   let inputRef: HTMLTextAreaElement;
   let messagesRef: HTMLDivElement;
@@ -388,6 +394,17 @@
       return true;
     }
     return false;
+  }
+
+  // Compaction is the agent's own: offered only when it advertises `/compact` (Claude, codex-acp,
+  // Copilot CLI and Antigravity do; opencode does not), and performed by sending that command as
+  // the user would. Its progress comes back as a transcript line (chat-compaction.ts).
+  const canCompact = $derived(hasCompactCommand(slashCommands));
+
+  function compact() {
+    if (session.isProcessing || !session.isConnected) return;
+    session.inputValue = '/compact';
+    void sendMessage();
   }
 
   /** @param modifier Ctrl/Cmd held: Interrupt & send, for a provider with a queue. */
@@ -671,6 +688,17 @@
     <div class="header-left">
       <span class="provider-icon">{provider.icon}</span>
       <span class="title">{provider.title}</span>
+      {#if place}
+        <ChatPlaceChip
+          {place}
+          onTerminalHere={pane ? (cwd) => pane.openTerminalBeside(cwd) : undefined}
+          onGitPanel={pane ? (root) => pane.openGitPanel(root) : undefined}
+          onOpenFolder={pane ? (path) => pane.openPath(path) : undefined}
+          onRefresh={() => {
+            if (session.sessionId) void chatPlaces.refresh(session.sessionId, session.init?.sessionManagerId as string | undefined);
+          }}
+        />
+      {/if}
       {#if headerExtra}
         {@render headerExtra()}
       {/if}
@@ -679,6 +707,16 @@
     <div class="header-right">
       {#if headerRightExtra}
         {@render headerRightExtra()}
+      {/if}
+      {#if canCompact && session.isConnected}
+        <button
+          type="button"
+          class="background-btn"
+          data-testid="chat-compact"
+          disabled={session.isProcessing}
+          onclick={compact}
+          title="Have the agent summarize the conversation so far to free context (its own /compact)"
+        >Compact</button>
       {/if}
       {#if session.isProcessing}
         <button
@@ -958,6 +996,8 @@
     display: flex;
     align-items: center;
     gap: var(--spacing-sm);
+    /* The place chip shrinks (ellipsis) before the header's controls do. */
+    min-width: 0;
   }
 
   .provider-icon {
