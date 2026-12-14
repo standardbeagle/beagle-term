@@ -8,7 +8,7 @@
   import { processStore } from '$lib/stores/process.svelte';
   import { agentTurns, readTurnState } from '$lib/stores/agent-turns.svelte';
   import { summarizeToolArgs } from '$lib/utils/tools';
-  import { shouldAutoResume } from '$lib/utils/auto-resume';
+  import { freshConversationNotice, shouldAutoResume } from '$lib/utils/auto-resume';
   import {
     shouldAutoApprove,
     detectPermissionMode,
@@ -56,6 +56,7 @@
   import {
     applyAttachedQueue, applyQueueNotification, chatQueueStateOf, runQueueOp
   } from '$lib/stores/chat-queue-state.svelte';
+  import { noteCompaction, readClaudeCompactMetadata } from '$lib/utils/chat-compaction';
 
   interface Props {
     session: AiChatSession;
@@ -354,6 +355,9 @@
   const controlsEnabled = $derived(controls !== null && !recovered);
 
   let processId: string | null = null;
+  /** Compactions seen in this chat's stream, and whether the last one is still running. Plain: handlers only. */
+  let claudeCompactions = 0;
+  let claudeCompactionRunning = false;
   /**
    * The same id, reactive, for what the claude in this chat posts (an interview round, a plan to
    * approve: surfaces are owned by its BEAGLE_PROCESS_ID). A plain mirror rather than making
@@ -469,6 +473,12 @@
   let nextResume: string[] | undefined;
   /** The spawn carried `--resume`, and the CLI has not yet announced itself. */
   let resumeUnconfirmed = false;
+  /**
+   * The continuation the daemon handed this spawn (`process:spawned {continue}`), held until the CLI's init proves it
+   * took the conversation. A CLI that refuses `--resume` exits before its init, and the chat starts fresh — telling a
+   * fresh conversation to "continue what you were doing" would make it invent something to do.
+   */
+  let heldContinuation: string | null = null;
 
   /**
    * Spawn / attach / bind / close — the machine all three agent chats share
@@ -695,15 +705,15 @@
 
   // The dialog goes whether or not the answer could be sent. It used to stay up when there was no
   // process to send to — a modal over the chat that neither button could dismiss.
-  function answerPermission(request: ClaudePermissionRequest, allowed: boolean): boolean {
-    return sendResponse(buildPermissionResponse(request, allowed) + CLAUDE_INPUT_EOL) !== null;
+  function answerPermission(request: ClaudePermissionRequest, allowed: boolean, always = false): boolean {
+    return sendResponse(buildPermissionResponse(request, allowed, always) + CLAUDE_INPUT_EOL) !== null;
   }
 
-  function sendPermissionResponse(allowed: boolean) {
+  function sendPermissionResponse(allowed: boolean, always = false) {
     const request = session.pendingPermission;
     session.pendingPermission = null;
     if (!request) return;
-    if (!answerPermission(request, allowed)) noteUndelivered('permission answer');
+    if (!answerPermission(request, allowed, always)) noteUndelivered('permission answer');
   }
 
   function sendQuestionResponse(response: string) {
@@ -804,6 +814,19 @@
     switch (msg.type) {
       case 'system':
         if (msg.permissionMode) applyCliPermissionMode(msg.permissionMode);
+        // Compaction is reported as a status (`compacting`) and then a boundary. One line in the
+        // transcript, written at the start and rewritten at the end (chat-compaction.ts).
+        if (msg.subtype === 'status' && msg.status === 'compacting') {
+          if (!claudeCompactionRunning) claudeCompactions++;
+          claudeCompactionRunning = true;
+          noteCompaction(session, { id: `claude-${claudeCompactions}`, phase: 'running' });
+        } else if (msg.subtype === 'compact_boundary') {
+          if (!claudeCompactionRunning) claudeCompactions++;
+          claudeCompactionRunning = false;
+          noteCompaction(session, {
+            id: `claude-${claudeCompactions}`, phase: 'completed', ...readClaudeCompactMetadata(msg.compactMetadata)
+          });
+        }
         if (msg.subtype === 'init') {
           if (msg.sessionId) claudeSessionId = msg.sessionId;
           if (msg.model) runningModel = msg.model;
@@ -1076,6 +1099,11 @@
       // The CLI is up — resumed, or fresh after a refused resume. Only now is the recovered
       // transcript this chat replaced no longer the one copy of the conversation.
       resumeUnconfirmed = false;
+      // The CLI announced itself on the spawn that asked it to resume: it took the conversation, so what the daemon
+      // said to continue it with goes now.
+      const held = heldContinuation;
+      heldContinuation = null;
+      if (held) sendContinuation(held);
       awaitingReady = false;
       settleReady();
       // A CLI that announced itself after its ready budget ran out is ready after all.
@@ -1259,15 +1287,22 @@
       // Sent as the user's message (the stream-json envelope; the CLI reads stdin from the start), shown as one.
       const text = typeof payload.continue?.text === 'string' ? payload.continue.text : null;
       if (text) {
-        const id = crypto.randomUUID();
-        flushSync(() => {
-          sess.messages = [...sess.messages, { id, role: 'user', content: text, timestamp: new Date() }];
-          sess.isProcessing = true;
-          sess.updateStatus('Thinking...', sess.lastResponse);
-        });
-        sendPrompt(text, id);
+        // A resume, by construction (the daemon continues only a cut-off chat it restarts with --resume): sent once
+        // the CLI's init proves it took the conversation (onLiveInit), dropped if it exits first (refused).
+        if (resumeUnconfirmed) heldContinuation = text;
+        else sendContinuation(text);
       }
     });
+
+    function sendContinuation(text: string) {
+      const id = crypto.randomUUID();
+      flushSync(() => {
+        sess.messages = [...sess.messages, { id, role: 'user', content: text, timestamp: new Date() }];
+        sess.isProcessing = true;
+        sess.updateStatus('Thinking...', sess.lastResponse);
+      });
+      sendPrompt(text, id);
+    }
 
     const unsubExited = on<{ processId: string; exitCode: number }>('process:exited', (payload) => {
       if (payload.processId !== processId) return;
@@ -1279,6 +1314,8 @@
       // only the user's Close forgets it. Whether anything is left to reopen is the daemon's verdict.
 
       if (resumeUnconfirmed) {
+        // Never sent: there is no conversation left to continue (heldContinuation).
+        heldContinuation = null;
         // The CLI exited before it ever announced itself, on a spawn that asked it to resume:
         // it refused the conversation id (its own store no longer has it). Every resume falls
         // through to a fresh session — refusing the chat would leave nothing, and the recovered
@@ -1300,7 +1337,7 @@
           sess.messages = [...sess.messages, {
             id: crypto.randomUUID(),
             role: 'system',
-            content: 'Claude could not resume the previous conversation, so this is a new session.',
+            content: freshConversationNotice('Claude'),
             timestamp: new Date()
           }];
         });
@@ -1585,6 +1622,7 @@
       <PermissionDialog
         request={session.pendingPermission}
         onApprove={() => sendPermissionResponse(true)}
+        onAlwaysAllow={() => sendPermissionResponse(true, true)}
         onDeny={() => sendPermissionResponse(false)}
       />
     {/if}

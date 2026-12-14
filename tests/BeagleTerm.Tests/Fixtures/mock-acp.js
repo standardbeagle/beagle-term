@@ -9,6 +9,17 @@
 //   - session/cancel (notif) -> ends a `/slow` turn early with stopReason "cancelled"; else ignored
 //   - prompt "/slow <ms>"    -> streams "Slow: start", holds the turn for <ms> (opt-in; the prompt
 //                               queue tests need a turn that is still running), then "Slow: done"
+//   - "/stream <n> <ms>"     -> streams n chunks <ms> apart (a long, scrolling reply)
+//
+// Signed-out mode (D9), for the sign-in card:
+//   --auth-required             initialize lists authMethods; session/new answers ACP's
+//                               auth-required error (-32000 "Authentication required").
+//   --signed-in-file <path>     ...unless this file exists: the "user ran the login" switch a
+//                               test flips before pressing Retry.
+//   --auth-error-code <n>       answer session/new with this code instead (e.g. -32603), with a
+//                               message that says nothing about auth: the "authMethods, then
+//                               session/new refused" case.
+//   `authenticate` is refused while signed out (-32000).
 //
 // Exits on stdin end. No network, no real agent, no API key required.
 // Used by both AcpServiceLifecycleTests (C#) and the /acp E2E test
@@ -19,13 +30,135 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
+function argValue(flag) {
+  const i = process.argv.indexOf(flag);
+  return i >= 0 && i + 1 < process.argv.length ? process.argv[i + 1] : null;
+}
+const authRequired = process.argv.includes('--auth-required');
+const signedInFile = argValue('--signed-in-file');
+const authErrorCode = Number(argValue('--auth-error-code') ?? -32000);
+function signedOut() {
+  if (!authRequired) return false;
+  return !(signedInFile && fs.existsSync(signedInFile));
+}
+const AUTH_METHODS = [
+  { id: 'mock-login', name: 'Mock login', description: 'Run `mock-acp login` in the terminal' },
+];
+function refuseAuth(id) {
+  send({
+    jsonrpc: '2.0', id,
+    error: authErrorCode === -32000
+      ? { code: -32000, message: 'Authentication required' }
+      : { code: authErrorCode, message: 'Internal error' },
+  });
+}
+
 let sessionCounter = 0;
 // The `/slow` turn in flight, if any: { cancel() }.
 let slowTurn = null;
+// What the client said it can do at initialize; `/question` asks only a client that can answer.
+let clientCaps = null;
+let fastMode = false;
+let mockModel = 'mock/model-a';
+
+// The settings the mock reports: a model picker (opencode's shape, trimmed) and, for a client that
+// said it renders booleans, codex-acp's "fast mode" toggle — an agent must not send a boolean
+// option to a client that did not advertise session.configOptions.boolean.
+function mockConfigOptions() {
+  const options = [
+    {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      currentValue: mockModel,
+      options: [
+        { value: 'mock/model-a', name: 'Mock Model A' },
+        { value: 'mock/model-b', name: 'Mock Model B' },
+      ],
+    },
+  ];
+  const session = clientCaps && clientCaps.session;
+  if (session && session.configOptions && session.configOptions.boolean) {
+    options.push({ id: 'fast-mode', name: 'Fast mode', category: 'model_config', type: 'boolean', currentValue: fastMode });
+  }
+  return options;
+}
 // cwd as the client declared it in session/new. Echoed back on prompt so a test can assert the
 // agent was started where the user actually is — an agent's cwd selects which project config it
 // loads, and a wrong one fails silently (the agent just answers about the wrong directory).
 let sessionCwd = null;
+
+// The MCP servers the client offered at session/new or session/load (ACP `mcpServers`). MOCK_ACP_MCP_CAPS
+// ("http", "http,sse") is what the mock advertises as mcpCapabilities; MOCK_ACP_RECORD_MCP names a file the
+// offered list is written to (a unit test reads what the agent was given). `/mcp`, `/mcp-tools` and
+// `/mcp-notice <title>` are test probes: list the servers, or start the client's stdio `beagleterm` server
+// and speak MCP to it, as a real agent does.
+let mcpServers = [];
+// Also as arguments (--mcp-caps=http, --record-mcp=<file>), so a test sets them without touching the
+// environment its whole process shares.
+function option(name, envName) {
+  const arg = process.argv.find((a) => a.startsWith('--' + name + '='));
+  return arg ? arg.slice(name.length + 3) : (process.env[envName] || '');
+}
+function mcpCaps() {
+  const caps = option('mcp-caps', 'MOCK_ACP_MCP_CAPS').split(',').map((c) => c.trim()).filter(Boolean);
+  return { http: caps.includes('http'), sse: caps.includes('sse') };
+}
+function recordMcp(params) {
+  mcpServers = (params && Array.isArray(params.mcpServers)) ? params.mcpServers : [];
+  const file = option('record-mcp', 'MOCK_ACP_RECORD_MCP');
+  if (file) {
+    try { fs.writeFileSync(file, JSON.stringify({ mcpServers, cwd: params && params.cwd })); } catch (_) { /* asserted by the test */ }
+  }
+}
+// One MCP exchange with the offered stdio server `name`: initialize, initialized, then `calls` in order.
+function mcpSession(name, calls) {
+  return new Promise((resolve) => {
+    const server = mcpServers.find((s) => s.name === name && !s.type);
+    if (!server) { resolve({ error: 'no stdio server ' + name }); return; }
+    const env = Object.assign({}, process.env);
+    for (const e of server.env || []) env[e.name] = e.value;
+    let child;
+    try {
+      child = require('child_process').spawn(server.command, server.args || [], { env, stdio: ['pipe', 'pipe', 'pipe'] });
+    } catch (e) { resolve({ error: 'spawn failed: ' + e.message }); return; }
+    let out = '';
+    const waiting = new Map();
+    let next = 1;
+    const timer = setTimeout(() => { try { child.kill(); } catch (_) {} resolve({ error: 'timeout' }); }, 30000);
+    child.on('error', (e) => { clearTimeout(timer); resolve({ error: 'spawn failed: ' + e.message }); });
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (d) => {
+      out += d;
+      const lines = out.split('\n');
+      out = lines.pop();
+      for (const l of lines) {
+        let m; try { m = JSON.parse(l); } catch (_) { continue; }
+        if (m.id !== undefined && waiting.has(m.id)) { const w = waiting.get(m.id); waiting.delete(m.id); w(m); }
+      }
+    });
+    const call = (method, params) => new Promise((res) => {
+      const id = next++;
+      waiting.set(id, res);
+      child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+    });
+    (async () => {
+      const init = await call('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'mock-acp', version: '1' } });
+      if (init.error) return { error: 'initialize: ' + JSON.stringify(init.error) };
+      child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
+      const results = [];
+      for (const [method, params] of calls) results.push(await call(method, params));
+      return { results };
+    })().then((r) => { clearTimeout(timer); try { child.stdin.end(); child.kill(); } catch (_) {} resolve(r); });
+  });
+}
+function toolText(r) {
+  if (!r || r.error) return 'ERROR ' + JSON.stringify(r && r.error);
+  const res = r.result || {};
+  const text = (res.content || []).map((c) => c.text || '').join(' ');
+  return (res.isError ? 'ERROR ' : 'OK ') + text;
+}
 
 // session/load is what a real agent offers to continue a conversation after its process is gone
 // (here: after the session daemon that spawned it restarted). The mock keeps each session's
@@ -110,14 +243,22 @@ function handle(msg) {
       fs.closeSync(1);
       break;
     case 'initialize':
+      clientCaps = (params && params.clientCapabilities) || null;
       reply(id, {
         protocolVersion: 1,
-        agentCapabilities: { loadSession: true },
+        agentCapabilities: { loadSession: true, mcpCapabilities: mcpCaps() },
+        ...(authRequired ? { authMethods: AUTH_METHODS } : {}),
       });
       break;
+    case 'authenticate':
+      if (signedOut()) { refuseAuth(id); break; }
+      reply(id, {});
+      break;
     case 'session/load': {
+      if (signedOut()) { refuseAuth(id); break; }
       // Unknown to this mock's store: refuse, the way an agent that aged the session out would.
       // The client is expected to fall back to session/new rather than fail the chat.
+      recordMcp(params);
       const wanted = params && params.sessionId;
       const entries = wanted ? readHistory(wanted) : null;
       if (!entries) {
@@ -139,6 +280,8 @@ function handle(msg) {
       break;
     }
     case 'session/new':
+      if (signedOut()) { refuseAuth(id); break; }
+      recordMcp(params);
       sessionCounter += 1;
       sessionCwd = (params && params.cwd) || null;
       // configOptions in the session/new result is where a real agent reports its model/mode
@@ -152,24 +295,40 @@ function handle(msg) {
         // alone let a new session load a stale conversation from an earlier run.
         sessionId: 'acp-mock-' + process.pid + '-' + sessionCounter + '-'
           + require('crypto').randomBytes(4).toString('hex'),
-        configOptions: [
-          {
-            id: 'model',
-            name: 'Model',
-            category: 'model',
-            type: 'select',
-            currentValue: 'mock/model-a',
-            options: [
-              { value: 'mock/model-a', name: 'Mock Model A' },
-              { value: 'mock/model-b', name: 'Mock Model B' },
-            ],
-          },
-        ],
+        configOptions: mockConfigOptions(),
       });
+      break;
+    // A setting changed from the chat header: answered with the full list, as the spec says.
+    case 'session/set_config_option':
+      if (params && params.configId === 'fast-mode') fastMode = params.value === true;
+      if (params && params.configId === 'model' && typeof params.value === 'string') mockModel = params.value;
+      reply(id, { configOptions: mockConfigOptions() });
       break;
     case 'session/prompt': {
       const sessionId = params && params.sessionId;
       const text = promptText(params);
+      const trimmed = text.trim();
+      if (trimmed === '/mcp' || trimmed === '/mcp-tools' || trimmed.startsWith('/mcp-notice')) {
+        const say = (body) => {
+          notify('session/update', { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { text: body } } });
+          reply(id, { stopReason: 'end_turn' });
+        };
+        if (trimmed === '/mcp') {
+          say('MCP: ' + (mcpServers.map((s) => s.name + '(' + (s.type || 'stdio') + ')').join(',') || 'none'));
+        } else if (trimmed === '/mcp-tools') {
+          mcpSession('beagleterm', [['tools/list', {}]]).then((r) => {
+            if (r.error) { say('MCP-TOOLS: ERROR ' + r.error); return; }
+            const tools = ((r.results[0].result || {}).tools || []).map((t) => t.name);
+            say('MCP-TOOLS: ' + tools.length + ' ' + tools.filter((n) => /^(notice_post|message_send|terminal_list)$/.test(n)).join(','));
+          });
+        } else {
+          const title = trimmed.slice('/mcp-notice'.length).trim() || 'Mock agent notice';
+          mcpSession('beagleterm', [['tools/call', { name: 'notice_post', arguments: { title, kind: 'update' } }]]).then((r) => {
+            say('MCP-NOTICE: ' + (r.error ? 'ERROR ' + r.error : toolText(r.results[0])));
+          });
+        }
+        break;
+      }
       // `/cwd` is a test probe, not part of ACP: it reports the cwd the client declared in
       // session/new alongside the process's real working directory. A separate keyword rather
       // than appending to every echo, so existing "Echo: ..." assertions keep working.
@@ -234,6 +393,97 @@ function handle(msg) {
         break;
       }
 
+      // `/stream <lines> <ms>` is a test probe: stream a long reply as one agent_message_chunk per
+      // line, <ms> apart, then end the turn — a reply long enough to scroll, arriving while the
+      // reader watches (the chat's stick-to-bottom spec).
+      const stream = /^\/stream\s+(\d+)(?:\s+(\d+))?$/.exec(text.trim());
+      if (stream) {
+        const lines = Math.min(Number(stream[1]), 2000);
+        const gap = Math.min(Number(stream[2] || 20), 2000);
+        let n = 0;
+        const next = () => {
+          n++;
+          notify('session/update', {
+            sessionId,
+            update: { sessionUpdate: 'agent_message_chunk', content: { text: 'stream-line-' + n + '\n\n' } },
+          });
+          if (n < lines) setTimeout(next, gap);
+          else reply(id, { stopReason: 'end_turn' });
+        };
+        next();
+        break;
+      }
+
+      // `/question` is a test probe: ask the user a question mid-turn (elicitation/create, form
+      // mode) the way codex-acp asks its plan-mode questions, and echo the answer. Asked only of a
+      // client that advertised elicitation.form at initialize, as the real agents do.
+      if (text.trim() === '/question') {
+        if (!(clientCaps && clientCaps.elicitation && clientCaps.elicitation.form)) {
+          notify('session/update', {
+            sessionId,
+            update: { sessionUpdate: 'agent_message_chunk', content: { text: 'QUESTION: not asked' } },
+          });
+          reply(id, { stopReason: 'end_turn' });
+          break;
+        }
+        request('elicitation/create', {
+          sessionId,
+          mode: 'form',
+          message: 'Mock needs your input to continue.',
+          requestedSchema: {
+            type: 'object',
+            properties: {
+              color: { type: 'string', title: 'Which color?', oneOf: [{ const: 'Red', title: 'Red' }, { const: 'Blue', title: 'Blue' }] },
+            },
+            required: ['color'],
+          },
+        }).then((answer) => {
+          // Echo the client's reply exactly as it came over the wire — the JSON-RPC result,
+          // `{action, content?}` per ACP's CreateElicitationResponse — not request()'s own
+          // `{outcome, result}` wrapper (which the permission probe's "PERMISSION: ok" reads).
+          // An error reply is echoed as the error.
+          const echoed = answer.outcome === 'ok' ? answer.result : { error: answer.error };
+          notify('session/update', {
+            sessionId,
+            update: { sessionUpdate: 'agent_message_chunk', content: { text: 'QUESTION: ' + JSON.stringify(echoed) } },
+          });
+          reply(id, { stopReason: 'end_turn' });
+        });
+        break;
+      }
+
+      // `/commands` is a test probe: advertise slash commands, as agents do after session/new
+      // (available_commands_update). A probe rather than always, so no other test sees them.
+      if (text.trim() === '/commands') {
+        notify('session/update', {
+          sessionId,
+          update: {
+            sessionUpdate: 'available_commands_update',
+            availableCommands: [{ name: 'compact', description: 'Summarize the conversation to free context' }],
+          },
+        });
+        notify('session/update', {
+          sessionId,
+          update: { sessionUpdate: 'agent_message_chunk', content: { text: 'COMMANDS: sent' } },
+        });
+        reply(id, { stopReason: 'end_turn' });
+        break;
+      }
+
+      // `/compact` is the agent's own command: report the compaction (compaction_update), only to a
+      // client that advertised session.compaction, and end the turn with its token counts.
+      if (text.trim() === '/compact') {
+        const caps = clientCaps && clientCaps.session;
+        if (caps && caps.compaction) {
+          notify('session/update', { sessionId, update: { sessionUpdate: 'compaction_update', compactionId: 'cmp-1', status: 'in_progress' } });
+          notify('session/update', { sessionId, update: { sessionUpdate: 'compaction_summary_chunk', compactionId: 'cmp-1', content: { type: 'text', text: 'MOCK SUMMARY' } } });
+          notify('session/update', { sessionId, update: { sessionUpdate: 'compaction_update', compactionId: 'cmp-1', status: 'completed' } });
+        }
+        notify('session/update', { sessionId, update: { sessionUpdate: 'usage_update', used: 1200, size: 200000 } });
+        reply(id, { stopReason: 'end_turn', usage: { inputTokens: 1200, outputTokens: 80, totalTokens: 1280 } });
+        break;
+      }
+
       if (text.trim() === '/permission') {
         request('session/request_permission', {
           sessionId,
@@ -261,7 +511,8 @@ function handle(msg) {
           content: { text: body },
         },
       });
-      reply(id, { stopReason: 'end_turn' });
+      // A turn's token counts ride its result, as opencode / codex-acp / agy send them.
+      reply(id, { stopReason: 'end_turn', usage: { inputTokens: 3, outputTokens: 2, cachedReadTokens: 5, totalTokens: 10 } });
       break;
     }
     default:

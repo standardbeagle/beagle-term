@@ -481,6 +481,8 @@ public sealed class LayoutService
                 // A re-add (a move, a restore) that does not say where the name came from keeps
                 // what was recorded: a chosen name must not turn back into an automatic one.
                 NameSource = ProcessNameSources.Normalize(process.NameSource) ?? prior?.NameSource,
+                // A re-add that does not say where the process is keeps the last place reported.
+                Place = ProcessPlaces.Normalize(process.Place) ?? prior?.Place,
             };
             target.Processes.Add(stored);
             if (stored.DaemonProcessId is { Length: > 0 } dpid && dpid != prior?.DaemonProcessId)
@@ -911,7 +913,7 @@ public sealed class LayoutService
     public void UpdateProcess(
         string processId, string? state = null, int? pid = null, string? cwd = null,
         string? daemonProcessId = null, string? daemonInstanceId = null, string? sessionKey = null,
-        string? name = null, string? command = null, string? nameSource = null)
+        string? name = null, string? command = null, string? nameSource = null, string? place = null)
     {
         (string DaemonProcessId, IReadOnlyList<string>? Tags)? bound = null;
         lock (_lock)
@@ -947,6 +949,8 @@ public sealed class LayoutService
                     // What the process shows changes under it only for a view process: a browser
                     // tile's row command is the address it is on, and follows every navigation.
                     Command = string.IsNullOrEmpty(command) ? p.Command : command,
+                    // The last place the window saw it in; a call that says nothing keeps it.
+                    Place = ProcessPlaces.Normalize(place) ?? p.Place,
                 };
                 PersistLocked(d.Id);
                 break;
@@ -1175,7 +1179,7 @@ public sealed class LayoutService
                     p.SourceKind, p.SourceUri, p.Cwd, p.State,
                     p.Id == d.ForegroundProcessId, j,
                     p.DaemonProcessId, p.DaemonInstanceId, p.SessionKey, p.Args, p.Placement, p.Tags,
-                    p.NameSource));
+                    p.NameSource, p.Place));
             }
             // One list, ordered by creation. The kind rides along so restore can dispatch; this
             // is the only place the ordering is established, and the frontend relies on it (an

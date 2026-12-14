@@ -61,6 +61,8 @@ internal sealed class RemoteHostWatch : IMessageHandler, IDisposable
     public const string WhySignIn = "sign-in";
     public const string WhyTooOld = "too-old";
     public const string WhyUnreachable = "unreachable";
+    /// <summary>The host answers and lacks something the session server needs; <c>setup</c> says what.</summary>
+    public const string WhyNeedsSetup = "needs-setup";
 
     public const string StateConnecting = "connecting";
     public const string StateOnline = "online";
@@ -199,8 +201,18 @@ internal sealed class RemoteHostWatch : IMessageHandler, IDisposable
             if (e is RefusedHost refused) return refused.Why;
             if (e is ConnectionFailedException { Reason: ConnectionFailureReason.DaemonNotRunning }) return WhyNotRunning;
             if (e is ConnectionFailedException { Reason: ConnectionFailureReason.AuthFailed }) return WhySignIn;
+            if (e is ConnectionFailedException { Reason: ConnectionFailureReason.HostSetupNeeded }) return WhyNeedsSetup;
         }
         return WhyUnreachable;
+    }
+
+    /// <summary>What the host lacks, composed by <see cref="HostSetup"/>: safe to show, never host output.</summary>
+    internal static string? SetupOf(Exception ex)
+    {
+        for (var e = ex; e is not null; e = e.InnerException)
+            if (e is ConnectionFailedException { Setup: { } setup })
+                return setup.Command is null ? $"{setup.Reason}. {setup.Advice}" : $"{setup.Reason}. Run there: {setup.Command}";
+        return null;
     }
 
     public void Register(Action<string, Func<JsonElement, Task>> register) => register("hosts:list", HandleListAsync);
@@ -259,6 +271,7 @@ internal sealed class RemoteHostWatch : IMessageHandler, IDisposable
                 ["computerName"] = h.ComputerName,
                 ["state"] = h.State,
                 ["why"] = h.State == StateOffline ? h.Why : null,
+                ["setup"] = h.State == StateOffline ? h.Setup : null,
             }).ToList();
         }
     }
@@ -357,6 +370,7 @@ internal sealed class RemoteHostWatch : IMessageHandler, IDisposable
         {
             ISessionBridge? bridge = null;
             var why = WhyUnreachable;
+            string? setup = null;
             try
             {
                 bridge = await AttachAsync(host, ct).ConfigureAwait(false);
@@ -368,14 +382,17 @@ internal sealed class RemoteHostWatch : IMessageHandler, IDisposable
             catch (Exception ex)
             {
                 why = WhyOf(ex);
-                DiagnosticLog.Log($"[RemoteHostWatch] {host.RouteId}: offline ({why}): {ex.GetType().Name}");
+                setup = SetupOf(ex);
+                // Once per cause, not once per retry: the same line every five minutes for a day says nothing new.
+                if (host.State != StateOffline || host.Why != why || host.Setup != setup)
+                    DiagnosticLog.Log($"[RemoteHostWatch] {host.RouteId}: offline ({why}{(setup is null ? "" : ": " + setup)}): {ex.GetType().Name}");
             }
 
             if (bridge is null)
             {
                 // A daemon too old for a remote window will not change until someone replaces it at the computer.
                 failures = why == WhyTooOld ? int.MaxValue : Math.Min(failures, 64) + 1;
-                SetState(host, StateOffline, why);
+                SetState(host, StateOffline, why, setup);
                 if (!await DelayAsync(BackoffFor(failures), ct).ConfigureAwait(false)) break;
                 continue;
             }
@@ -466,13 +483,14 @@ internal sealed class RemoteHostWatch : IMessageHandler, IDisposable
         if (_registry.TryGet(host.RouteId, out _)) _registry.Unregister(host.RouteId);
     }
 
-    private void SetState(Host host, string state, string? why)
+    private void SetState(Host host, string state, string? why, string? setup = null)
     {
         lock (_gate)
         {
             if (!_watched.TryGetValue(host.RouteId, out var current) || !ReferenceEquals(current, host)) return;
-            if (host.State == state && host.Why == why) return;
+            if (host.State == state && host.Why == why && host.Setup == setup) return;
             host.State = state;
+            host.Setup = setup;
             host.Why = why;
         }
         Publish();
@@ -529,6 +547,7 @@ internal sealed class RemoteHostWatch : IMessageHandler, IDisposable
         public int Order { get; set; }
         public string State { get; set; } = StateConnecting;
         public string? Why { get; set; }
+        public string? Setup { get; set; }
         public string? ComputerName { get; set; }
     }
 }

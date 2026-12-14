@@ -99,6 +99,8 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             // A /claude chat's prompt queue changed (design §6.1): the queue as it stands, and the prompt the daemon
             // just handed to Claude (`sent`), which the window shows as the user's message.
             ["process.queue"] = "process:queue",
+            // Where a /claude chat works changed (a turn's end, a git state that moved): §6.3.
+            ["process.placeChanged"] = "process:placeChanged",
         }, registry: registry);
         _pipeline = new BridgeRequestPipeline(
             new SessionManagerBridgeResolver(localBridgeManager, transportResolver, registry),
@@ -132,6 +134,7 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         register("process:listActivity", HandleListActivityAsync);
         register("process:press-badge", HandlePressBadgeAsync);
         register("process:queue", HandleQueueAsync);
+        register("process:place", HandlePlaceAsync);
     }
 
     /// <summary>
@@ -299,6 +302,9 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         // A restart of a recovered /claude chat takes over that chat's prompt queue; the daemon decides whether it
         // drains (its --resume proven) or pauses. This hop only carries it.
         if (JsonPayload.String(payload, "adoptQueueOf") is { Length: > 0 and <= 64 } adoptQueueOf) rpcParams["adoptQueueOf"] = adoptQueueOf;
+        // The user's auto-continue setting, a fact: false keeps the daemon from continuing what it restarts.
+        if (payload.TryGetProperty("autoContinue", out var autoContinue) && autoContinue.ValueKind == JsonValueKind.False)
+            rpcParams["autoContinue"] = false;
 
         var placement = PlacementOf(payload);
         var continued = new DrainContinuation();
@@ -1106,6 +1112,32 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
     /// relayed as the window to that host's daemon (<c>process.look</c>), which times the dwell and decides
     /// what the look reads (<c>InboxRule</c>). The page decides nothing; an empty list ends the look.
     /// </summary>
+    /// <summary>
+    /// <c>process:place {processId}</c> → <c>process.place</c> on the named host: a pipes chat's place read now (cwd,
+    /// repository, branch, git summary). Answered <c>process:place:result {processId, place}</c>.
+    /// </summary>
+    private async Task HandlePlaceAsync(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var sessionManagerId = SessionManagerIdOf(ids);
+        var scope = ReplyScope.ForMethod(_sender, "process:place", ids);
+        if (ProcessIdOf(payload) is not { } processId)
+        {
+            scope.Error("Missing required 'processId' parameter");
+            return;
+        }
+        var reply = await _pipeline.SendAsync(sessionManagerId, "process.place",
+            new Dictionary<string, object?> { ["processId"] = processId }, scope);
+        if (reply.Answered) return;
+        if (reply.IsRefused || !reply.TryGetResult(out var result) || result.ValueKind != JsonValueKind.Object)
+        {
+            scope.Error(reply.Refusal?.Message ?? "process.place failed",
+                reply.Refusal?.Code == -32601 ? "unsupported" : null);
+            return;
+        }
+        scope.Result(MessageSenderReplyExtensions.Flatten(result));
+    }
+
     private async Task HandleLookAsync(JsonElement payload)
     {
         var ids = RequestIds.From(payload);

@@ -37,3 +37,22 @@ export function continuedPrompt(payload: unknown): string | null {
   const c = payload && typeof payload === 'object' ? (payload as { continued?: unknown }).continued : undefined;
   return typeof c === 'string' && c.trim() !== '' ? c : null;
 }
+
+/**
+ * Whether a resumed chat's agent took its conversation back (`acp:created {contextRestored}`, the daemon's verdict on
+ * `session/load`): true resumed, false a FRESH conversation in place of the one asked for, null when nothing was asked
+ * to resume (or a daemon too old to say).
+ */
+export function contextRestored(payload: unknown): boolean | null {
+  const c = payload && typeof payload === 'object' ? (payload as { contextRestored?: unknown }).contextRestored : undefined;
+  return typeof c === 'boolean' ? c : null;
+}
+
+/**
+ * The divider a chat shows when it restarted with a fresh conversation in place of the one it asked to resume. Said
+ * plainly because the transcript above it is still on screen and reads like shared context; the agent has none of it.
+ */
+export function freshConversationNotice(agent: string): string {
+  const subject = agent.charAt(0).toUpperCase() + agent.slice(1);
+  return `${subject} could not resume the previous conversation, so this is a new session. The messages above are kept here, but ${agent} does not remember them.`;
+}

@@ -280,7 +280,7 @@ export function hostLabelPattern(name: string): RegExp {
  * The status bar's ⋯ menu (App.svelte): the dock, the file tree, plugins, modules, environment and
  * New session live there since the bar was pared down. Opens the menu and picks the item.
  */
-export type StatusMenuItem = "new" | "filetree" | "dock" | "plugins" | "modules" | "env" | "background" | "settings";
+export type StatusMenuItem = "new" | "filetree" | "dock" | "plugins" | "modules" | "env" | "background";
 
 export async function statusMenu(page: Page, item: StatusMenuItem): Promise<void> {
   const menu = page.getByTestId("status-more-menu");
@@ -288,6 +288,29 @@ export async function statusMenu(page: Page, item: StatusMenuItem): Promise<void
   await expect(menu).toBeVisible({ timeout: 3_000 });
   await menu.getByTestId(`status-menu-${item}`).click();
   await expect(menu).toBeHidden({ timeout: 3_000 });
+}
+
+/**
+ * The app menu (≡, top left of the rail; AppMenu.svelte): Settings, shortcuts, help, the active
+ * desktop's Close and Shut down, the update row, Report a problem, Send feedback, and Reload / Exit /
+ * Close all. Opens it and picks the item by its test id (`app-menu-settings`, `app-reload`, ...).
+ */
+export type AppMenuItem =
+  | "settings" | "shortcuts" | "help" | "desktop-close" | "desktop-shutdown" | "build" | "update" | "report" | "feedback"
+  | "reload" | "exit" | "close-all";
+
+export async function appMenu(page: Page, item: AppMenuItem): Promise<void> {
+  const menu = page.getByTestId("app-menu-list");
+  if (!(await menu.isVisible().catch(() => false))) await page.getByTestId("app-menu").click();
+  await expect(menu).toBeVisible({ timeout: 3_000 });
+  const testId = ["reload", "exit", "close-all"].includes(item) ? `app-${item}` : `app-menu-${item}`;
+  await menu.getByTestId(testId).click();
+}
+
+/** Opens Settings the way a user does, from the app menu, and waits for the dialog. */
+export async function openSettings(page: Page): Promise<void> {
+  await appMenu(page, "settings");
+  await expect(page.getByRole("dialog", { name: /Settings/i })).toBeVisible({ timeout: 5_000 });
 }
 
 /** A ⋯ menu item as a button: `click()` opens the menu and picks it. */
@@ -382,6 +405,39 @@ export const autocompleteInput = (page: Page): Locator =>
   page.locator(".autocomplete-input");
 
 /**
+ * The placeholders of a command input that is disabled because what is in front of the desktop is not
+ * a session (`getPlaceholder` in src/lib/utils/placeholder.ts): a chat, a terminal tile, a web page,
+ * or nothing. None of them goes away by itself — only picking a session tab ends it.
+ */
+const FRONT_IS_NOT_A_SESSION = / is in front — pick a session tab|No session in front/;
+
+/**
+ * Waits for the active desktop's command input to take a command, and fails at once, saying why,
+ * when it cannot because something other than a session is in front. `fill` on a disabled input
+ * waits for the whole test timeout and reports only "element is not visible" (583 retries over
+ * 300s in mobile-held-consent, behind a chat an earlier spec left on the shared page). A session
+ * still connecting ("Connecting...", a remote stage) is waited for, as `fill` would have.
+ */
+async function expectInputTakesCommands(page: Page, command: string, timeoutMs = 30_000): Promise<void> {
+  const ta = textarea(page);
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    if (await ta.isEnabled({ timeout: 1_000 }).catch(() => false)) return;
+    const placeholder = (await ta.getAttribute("placeholder", { timeout: 1_000 }).catch(() => null)) ?? "";
+    if (FRONT_IS_NOT_A_SESSION.test(placeholder)) {
+      throw new Error(
+        `runCommand("${command}"): the command input is disabled — "${placeholder}". ` +
+        "Something an earlier test left is in front of the desktop; start the spec from resetAppState(page) " +
+        "(or select a session tab) before typing.");
+    }
+    if (Date.now() > deadline) {
+      throw new Error(`runCommand("${command}"): the command input stayed disabled for ${timeoutMs / 1000}s ("${placeholder}").`);
+    }
+    await page.waitForTimeout(250);
+  }
+}
+
+/**
  * Helper to run a command and wait for completion.
  * Fills the textarea, presses Enter, waits for a new execution to appear, waits for the daemon
  * to have STARTED it, then waits for the session to read idle again (command finished).
@@ -391,6 +447,7 @@ export async function runCommand(page: Page, command: string): Promise<void> {
   const pending = page.locator(`${active}.execution-block[data-execution-id^="pending-"]`);
   const execsBefore = await page.locator(`${active}.execution-block`).count();
   const pendingBefore = await pending.count();
+  await expectInputTakesCommands(page, command);
   await ta.fill(command);
   await ta.press("Enter");
   // Wait for the new execution to appear (command submitted)
@@ -554,6 +611,24 @@ export function e2eSessionDaemons(): { infoPath: string; pid: number }[] {
   return out;
 }
 
+/** This worker's PTY host(s), by the pipe on their command line (PtyHostProtocol.PipeName). Empty where there is none. */
+export function e2ePtyHosts(): number[] {
+  const { execFileSync } = require("node:child_process") as typeof import("node:child_process");
+  const suffix = `-${E2E_INSTANCE}-v`;
+  try {
+    const listed = isWindows
+      ? execFileSync("powershell", ["-NoLogo", "-NoProfile", "-Command",
+          "Get-CimInstance Win32_Process -Filter \"CommandLine LIKE '%beagle-ptyhost-%'\" | ForEach-Object { \"$($_.ProcessId) $($_.CommandLine)\" }"],
+          { encoding: "utf8", timeout: 30_000, windowsHide: true })
+      : execFileSync("pgrep", ["-af", "beagle-ptyhost-"], { encoding: "utf8", timeout: 10_000 });
+    return listed.split(/\r?\n/)
+      .filter((line) => /PtyHost(\.dll|\.exe)/i.test(line) && new RegExp(`--pipe\\s+"?beagle-ptyhost-\\S*${suffix}\\d`).test(line))
+      .map((line) => Number(line.trim().split(/\s+/)[0])).filter((pid) => pid > 0);
+  } catch {
+    return []; // pgrep exits 1 when nothing matches
+  }
+}
+
 /**
  * Kills the E2E instance's local session daemon(s) and waits for the GUI backend to bring a NEW
  * one up (LocalSessionBridgeManager's bounded reconnect re-spawns it, and the discovery file's
@@ -564,12 +639,21 @@ export function e2eSessionDaemons(): { infoPath: string; pid: number }[] {
  * of silently forgetting. It is NOT done through tman: tman reaps orphans on every invocation
  * and a Playwright run started by `tman e2e1` is one of the things it reaps. It is still
  * destructive to every sibling spec's sessions, so callers gate it behind an opt-in env var.
+ *
+ * Where terminals live in the PTY host (Windows), a killed daemon leaves them running and the next
+ * one takes them over (live-upgrade.md §10.7). `endTerminals` kills the PTY host too: what a
+ * restart of the computer, or a sign-out, does to both.
  */
-export async function restartSessionDaemon(timeoutMs = 90_000): Promise<number[]> {
+export async function restartSessionDaemon(
+  timeoutMs = 90_000,
+  opts: { endTerminals?: boolean } = {}
+): Promise<number[]> {
   const before = e2eSessionDaemons();
-  for (const d of before) {
+  // Found before anything is killed: the next daemon takes the terminals over about a second later.
+  const alsoEnd = opts.endTerminals ? e2ePtyHosts() : [];
+  for (const pid of [...before.map((d) => d.pid), ...alsoEnd]) {
     try {
-      process.kill(d.pid);
+      process.kill(pid, "SIGKILL");
     } catch {
       /* already gone */
     }
@@ -983,6 +1067,11 @@ export async function closeDockedProcesses(page: Page): Promise<void> {
     if (!(await rail.isVisible().catch(() => false))) {
       await statusMenu(page, "dock");
       await expect(rail).toBeVisible({ timeout: 5_000 });
+    }
+    // A collapsed strip's cards have no × to click: expand it first.
+    if (await rail.evaluate((el) => el.classList.contains("collapsed")).catch(() => false)) {
+      await rail.locator(".dock-collapse").click();
+      await expect.poll(() => rail.evaluate((el) => el.classList.contains("collapsed")), { timeout: 5_000 }).toBe(false);
     }
     // Ended from its own card (Shut down, or Clear for one that has exited). It used to be restored
     // and then the tab in front closed — but a docked terminal is restored INTO its shell's

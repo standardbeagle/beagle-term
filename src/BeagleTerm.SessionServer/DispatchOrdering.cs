@@ -197,6 +197,8 @@ internal static class DispatchOrdering
         Add(Unordered, "health", "auth", "server.shutdown", SessionServer.ClientSupersedeMethod, ServerCapabilities.Method);
         // An in-memory counter read-and-reset: no stream, nothing to order behind.
         Add(Unordered, TelemetryRpcHandler.DrainMethod);
+        // A read of this daemon's build and a small file beside it: no stream, nothing to order behind.
+        Add(Unordered, BuildStatus.BuildStatusRpcHandler.Method);
         // A pending shutdown is one state: starting, joining and ending it keep the order they were sent in.
         Add((_, _) => "server:shutdown", Shutdown.ShutdownRpcHandler.Announce, Shutdown.ShutdownRpcHandler.Cancel, SessionServer.UpgradeMethod);
         Add(Unordered, Shutdown.ShutdownRpcHandler.Status, Shutdown.ShutdownRpcHandler.PreviewMethod);
@@ -251,7 +253,7 @@ internal static class DispatchOrdering
         // The fleet's leases: one table under its own lock, no stream to order; a renew long-polls,
         // so it must never queue anything behind it.
         Add(Unordered, "fleet.lease", "fleet.renew", "fleet.release", "fleet.status", "fleet.resources",
-            "fleet.addResource", "fleet.removeResource", "fleet.forwardResult", "fleet.home",
+            "fleet.addResource", "fleet.removeResource", "fleet.forwardResult", "fleet.home", "fleet.leaseRows",
             // Fleet allocation: a snapshot read, a subscription, and holds under FleetHolds' own lock;
             // a reserve may wait for tman's admission, so it must queue nothing behind it.
             "fleet.allocation", "fleet.subscribe", "fleet.unsubscribe", "fleet.reserve", "fleet.unreserve", "fleet.cancel",
@@ -350,6 +352,9 @@ internal static class DispatchOrdering
         Add(Conversation("acp"),
             "acp.create", "acp.input", "acp.close", "acp.abort", "acp.permissionResponse",
             "acp.setConfigOption", "acp.queue", "acp.list", "acp.attach", "acp.detach");
+        // A chat's place (ChatPlaces): reads the journaled cwd or a process's directory and runs a bounded git status
+        // in that tree. No stream, no per-client state — and never queued behind a turn, a create or a replay.
+        Add(Unordered, "acp.place", "process.place");
         Add(Conversation("ai"), "ai.create", "ai.input", "ai.close", "ai.list", "ai.attach", "ai.detach");
         // The legacy Copilot SDK transcript reader: one read-only file load, no stream of its own.
         Add(Unordered, "copilot.transcript");

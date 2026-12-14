@@ -119,6 +119,14 @@ write_payload_hash() {
 VERSION_ARGS=()
 if [ -n "${BEAGLE_VERSION:-}" ]; then VERSION_ARGS=("-p:Version=$BEAGLE_VERSION"); fi
 
+# The date of the commit being built, stamped into every assembly (Directory.Build.props, BuildInfo.CommitDate)
+# for the window's build chip. The commit's date, not the clock's, so a rebuild stays byte-identical and the
+# payload hash redeploys no host; a variable, so the nested payload publishes inherit it.
+if [ -z "${BEAGLE_COMMIT_DATE:-}" ]; then
+    BEAGLE_COMMIT_DATE="$(git -C "$REPO_ROOT" log -1 --format=%cI 2>/dev/null || true)"
+fi
+export BEAGLE_COMMIT_DATE
+
 # BEAGLE_SELF_CONTAINED=1 publishes the app, its local session server and the web host add-on with the
 # .NET runtime (and, for beagle-web, ASP.NET Core) inside the package, so the machine needs no .NET at all.
 # scripts/release-unix.sh sets it for the Linux and macOS archives. Windows (publish-windows.ps1) stays

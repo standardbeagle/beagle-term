@@ -90,6 +90,8 @@ export interface RemoteHost {
   computerName: string | null;
   state: 'connecting' | 'online' | 'offline';
   why: string | null;
+  /** With `needs-setup`: what the host lacks and the command that fixes it, composed by the web host. */
+  setup?: string | null;
 }
 
 /** What the phone says about a host it cannot show, by the web host's word for why. */
@@ -97,6 +99,7 @@ export const OFFLINE_WORDS: Record<string, string> = {
   'not-running': 'is not running BeagleTerm right now. Open BeagleTerm on your computer to connect.',
   'sign-in': 'needs you to sign in. Open BeagleTerm on your computer to connect.',
   'too-old': 'runs an older BeagleTerm. Open BeagleTerm on your computer to update it.',
+  'needs-setup': 'needs setup before BeagleTerm can run there.',
   unreachable: 'cannot be reached right now. Open BeagleTerm on your computer to connect.'
 };
 
@@ -112,7 +115,7 @@ function parseRemoteHosts(raw: unknown): RemoteHost[] {
     const key = str(r.connectionKey);
     if (!id || !key || key === LOCAL_HOST) continue;
     const state = r.state === 'online' || r.state === 'offline' ? r.state : 'connecting';
-    out.push({ sessionManagerId: id, connectionKey: key, hostLabel: str(r.hostLabel), computerName: str(r.computerName), state, why: str(r.why) });
+    out.push({ sessionManagerId: id, connectionKey: key, hostLabel: str(r.hostLabel), computerName: str(r.computerName), state, why: str(r.why), ...(str(r.setup) ? { setup: str(r.setup) } : {}) });
   }
   return out;
 }
@@ -758,7 +761,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
         hostKey: h.connectionKey,
         label: h.hostLabel,
         reachable: false,
-        reason: OFFLINE_WORDS[h.why ?? 'unreachable'] ?? OFFLINE_WORDS.unreachable
+        reason: h.why === 'needs-setup' && h.setup ? `needs setup: ${h.setup}` : OFFLINE_WORDS[h.why ?? 'unreachable'] ?? OFFLINE_WORDS.unreachable
       });
     }
     for (const [routing, reason] of Object.entries(stopped)) {
@@ -1100,7 +1103,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     },
     /**
      * A quick reply ("continue", "yes", "stop" — the phone's settings) to an agent, as the user's own words at its
-     * prompt: `msg:send`, held until the agent is ready, exactly as the terminal view's compose box sends it.
+     * prompt: `msg:send`, typed now (a busy agent's TUI queues it itself), exactly as the terminal view's compose box sends it.
      */
     async quickReply(a: TerminalActivity, text: string, rowKey: string): Promise<string | null> {
       const line = text.trim();
@@ -1113,7 +1116,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
       );
       if (!outcome.ok) return settleInput(rowKey, refusalOf(outcome.error));
       const r = outcome.value;
-      return settleInput(rowKey, r.status === 'delivered' || r.status === 'queued' ? null : refusalText(r.reason, undefined));
+      return settleInput(rowKey, r.status === 'delivered' ? null : refusalText(r.reason, undefined));
     },
     /** "Clear all": clears these rows (the Done section, `clearAllRows`) on their hosts. Resolves to the first refusal, or null. */
     clearAll(rows: readonly InboxRow[]): Promise<string | null> {

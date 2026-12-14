@@ -32,8 +32,13 @@ export interface ChatPaneControls {
   readonly cwd: string | null;
   /** Open a file (absolute on the agent's host) in the viewer, whose Edit button switches to the editor. */
   openPath(path: string): void;
-  /** Open a shell on the agent's host, in {@link cwd}, split beside the chat. */
-  openTerminalBeside(): void;
+  /**
+   * Open a shell on the agent's host, split beside the chat: in `cwd` when given (a directory on that host the daemon
+   * named — the chat's place), else in {@link cwd}.
+   */
+  openTerminalBeside(cwd?: string): void;
+  /** Open the git status panel for a working tree on the agent's host (the chat's place's root). */
+  openGitPanel(root: string): void;
 }
 
 const KEY = Symbol('chat-pane-controls');

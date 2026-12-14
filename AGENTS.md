@@ -14,6 +14,7 @@ port-5280 collisions. Raw `dotnet test` / `pnpm dev` skip that sweep.
 ```bash
 tman gate                  # THE per-change gate: ~4000 tests, ~55-65s of test phase + build
 tman build                 # supervised solution build
+tman build-e2e             # only what E2E runs (backend + payloads; web host when a spec needs it)
 tman check                 # svelte-check          tman vitest   # frontend unit tests
 tman ls                    # what is running       tman clean    # reap orphans
 
@@ -120,7 +121,18 @@ separates **stopped** from **failed**: exit 2 means the infrastructure ended the
 verdict was reached; a failing batch that ends with a server down is recorded as void and run
 again, never counted. `tman e2e detach` starts the run under its own tman name so its lifetime
 is not its launcher's — from an agent, use that rather than a backgrounded shell.
-`BEAGLE_E2E_SPECS='wsl-*,stale-*'` runs a supervised subset.
+`BEAGLE_E2E_SPECS='wsl-*,stale-*'` runs a supervised subset; `BEAGLE_E2E_TIER=windows|linux` keeps only that tier of `tests/playwright/e2e-platforms.json`.
+
+**Every spec says where it runs: `tests/playwright/e2e-platforms.json`.** `linux` specs (platform-neutral UI
+and daemon behaviour, and the SSH/Docker specs, whose fixtures are Linux containers) run per change on the
+Linux fleet runners; `windows: <why>` specs (WSL, ConPTY, a `win32` branch, the local Windows shell) run on the
+Windows E2E boxes, which can run everything and do nightly. Off Windows, `tman e2e` hands over to
+`scripts/run-e2e-linux.ps1`, which runs only the linux tier, on its own ports and app directories, one stack
+per machine. Give a new spec an entry. One without an entry runs on Windows only, and Fast Checks
+(`node tests/playwright/scripts/check-e2e-platforms.mjs`) warns about it and about an entry whose spec is
+gone. It fails a malformed value or a `linux` spec that drives WSL. The first two used to fail, which turned
+main red after merges (#309, #320): a PR whose checks ran on an older base was green, then red beside the next.
+dev-setup's `bt-e2e --where auto` splits a run by this file.
 **A green run whose fixtures were not up is not a full verdict.** When Docker does not answer in WSL the SSH and
 Docker-PTY specs skip, and the run can still exit 0: that was 134 of 148 runs on the Windows E2E boxes in one week
 (2026-12-05..12). `run.json` records `fixtures`, and the run's last line says `FIXTURES <state>` unless they were
@@ -493,6 +505,21 @@ default never sees it; nothing suppresses it by variable (its count is `fullscre
 `~/.claude.json`, three launches or "Not now"), and we write no config, so `classic` may still see it. So a claude block has no xterm scrollbar by design: its
 history is Claude's own (wheel, PgUp/PgDn, Ctrl+O transcript; `[` there writes it to scrollback).
 
+## CI
+
+**The Windows jobs run on a pull request only when it is about to merge.** The self-hosted Windows
+runners are also the E2E boxes, and running `test` (dotnet-tests.yml) and `smoke (windows-latest)`
+(e2e.yml) on every push queued them for hours. On a pull request they run when it is labelled
+**`merge-ready`** (the merge loop adds it; a later push to a labelled PR runs them again) or when it
+changes Windows-specific code — `scripts/ci/windows-checks-needed.sh` holds the rule (paths such as
+`*Windows*`, `*ConPty*`, `*.ps1`, `LocalSessionBridge`, Photino/WebView2, the workflows; diff hunks
+naming `OperatingSystem.IsWindows` and the like), read from the BASE commit, erring toward running.
+Pushes to main, dispatches and fork PRs (GitHub-hosted Windows) always run them; Linux checks always
+run. Deferred, no check is named `test` (the skipped job shows its name expression), so the required
+`test` stays pending, and the smoke's Windows leg is absent. Read `windows-gate (dotnet)` / `windows-gate (e2e)`:
+success = ran on this head and passed (or nothing to test), skipped = deferred, failure = failed.
+Adding any other label to a `merge-ready` PR re-runs them.
+
 ## Architecture
 
 **Session server is the source of truth** (tmux model). It owns PTY sessions, AI chat,
@@ -670,6 +697,27 @@ interface, and ask it there.
 `ServerDeployment.IsDotNetCompatible` is the **sole** judge — never re-decide it elsewhere.
 `ServerDeployment.SelectEmbeddedServer`/`ResolveLocalVersionHash` are the single decision
 points for directory selection and the local hash.
+
+**A host is deployed to as it comes.** .NET ends every process on a host without ICU, and a stock
+Ubuntu 26.04 has none, so the daemon start and the staged server's check ask for one in `sh`
+(`HostIcu`) and, without it, start the server in invariant-globalization mode
+(`GlobalizationFallback`). The daemon takes those variables out of its own environment before any
+child exists, and gives them back only to itself started again (a live upgrade's successor, a runspace
+host): a new place that starts the session server must call `GlobalizationFallback.ApplyTo`. The
+relays (`--attach`, `--tcp-relay`, `--upgrade-daemon`, and `beaglectl`'s) always run without cultures.
+
+`HostPreflight` is the one place that asks what a host has: one script and one judge for SSH and WSL,
+run under the deploy lock before anything is uploaded, after a start that failed, by the doctor, and
+(read-only) by an attach-only connect that found no server. Its remarks hold the inventory of every
+library and tool and what happens without each; a script that starts to use a new tool adds it there or
+has a path without it. A host that cannot run the server fails with `HostSetupNeeded`, carrying a typed
+`HostSetupProblem`: `HostSetup` composes the words and owns the command for each distribution, and the
+host's own output goes to the log whole (`HostSetup.Diagnose` reads a crash the preflight did not
+foresee). The window says "needs setup", never "unreachable"; "Install it for me" opens a visible
+terminal after showing the command, and nothing else ever runs `sudo`. `HostSetupWatch` then asks the
+host again with an attach-only connect, which uploads nothing, and the window reconnects once it can.
+What a host merely goes without (ICU, CA certificates, time zones) is a row in the doctor. `scripts/test-installer-containers.sh` deploys the real payload to stock
+images.
 
 **Server-side terminal emulator.** Both PTY id-spaces — `ManagedSession` (`session.*`) and
 `ManagedProcess` (`process.*`) — hold a `PtyScreen` fed from the same chunks as their output ring,
@@ -1462,6 +1510,12 @@ reachable over SSH-forwarded sockets, so an authenticated client is the threat m
    process environment, so a same-uid reader of `/proc/<pid>/environ` can take it, and the window
    claim itself is unverified — the threat this closes is one terminal's agent naming another, not
    a hostile process of the same user.
+   **An `/acp` chat is a caller too.** It has no terminal, but BeagleTerm's MCP server acts for it
+   (docs/features/acp-mcp-servers.md), so `AgentChatCallers` mints a token for `acp-<sessionId>`. The
+   prefix is load-bearing: `ProcessTokens.Issue` is idempotent per id, so a client-chosen session id
+   equal to a terminal's would otherwise be handed that terminal's token. The token goes only into the
+   `beagleterm` server's entry in `session/new` and is revoked when the chat ends. Never log
+   `mcpServers` values; `AcpMcpServers.Describe` names servers only.
 
 Verify: `pwsh scripts/verify-current-source-security.ps1` (clean NuGet root, lockfile
 snapshots, runs the Git/process-runner security suites).

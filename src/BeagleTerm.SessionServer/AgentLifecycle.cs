@@ -93,3 +93,28 @@ internal static class AgentLifecycle
     internal static string? SourceOf(string? source) =>
         source is { Length: > 5 and <= 64 } s && s.StartsWith("hook:", StringComparison.Ordinal) && !s.Any(char.IsControl) ? s : null;
 }
+
+/// <summary>
+/// Whose word a Claude Code plugin hook is. The beagleterm plugin's hooks (<c>beaglectl activity hook</c>, <c>msg hook</c>)
+/// run in EVERY Claude that inherits a terminal's identity (<c>BEAGLE_PROCESS_ID</c>, its token,
+/// <c>CLAUDE_CODE_PLUGIN_DIRS</c>) — including a <c>claude -p</c> that another agent runs as a tool. Under an agy
+/// terminal such a Claude's SessionStart said "idle" in the middle of agy's turn and its Stop held "idle" until agy
+/// next spoke (agy states only changes over OSC 7501, so for the rest of the turn), and its mail hook read — and acked —
+/// the mail addressed to agy. A Claude hook therefore speaks for a terminal only when the terminal's own agent is
+/// Claude (or no agent is found, which proves nothing); for a terminal running another agent it is that agent's
+/// child talking, and is ignored (logged once per terminal).
+/// </summary>
+internal static class ClaudeHookScope
+{
+    internal const string Agent = "claude";
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> s_logged = new(StringComparer.Ordinal);
+
+    /// <summary>True when a Claude hook about <paramref name="process"/> is the terminal's own agent's word.</summary>
+    internal static bool SpeaksFor(ManagedProcess process, string what)
+    {
+        if (!process.RunsAnotherAgentThan(Agent, DateTime.UtcNow)) return true;
+        if (s_logged.Count < 4096 && s_logged.TryAdd(process.Id, 0))
+            ServerLog.Log($"activity: {process.Id} runs {process.DetectedAgent}: a Claude it started reported {what}; ignored (it is not this terminal's agent)");
+        return false;
+    }
+}

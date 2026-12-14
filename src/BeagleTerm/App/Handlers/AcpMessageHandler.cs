@@ -142,6 +142,7 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
         register("acp:queue", HandleQueueAsync);
         register("acp:list", HandleListAsync);
         register("acp:attach", HandleAttachAsync);
+        register("acp:place", HandlePlaceAsync);
     }
 
     /// <summary>
@@ -289,6 +290,10 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
             ResumeAgentSessionId = JsonPayload.String(payload, "resumeAgentSessionId"),
             // ...and takes over that chat's prompt queue (the daemon moves it to the new session).
             AdoptQueueOf = JsonPayload.String(payload, "adoptQueueOf"),
+            AutoContinue = payload.TryGetProperty("autoContinue", out var autoContinue)
+                && autoContinue.ValueKind is JsonValueKind.True or JsonValueKind.False ? autoContinue.GetBoolean() : null,
+            // Passed through as facts: the daemon validates them and decides what the agent is offered.
+            Mcp = payload.TryGetProperty("mcp", out var mcp) && mcp.ValueKind == JsonValueKind.Object ? mcp.Clone() : null,
         };
 
         var channel = await ResolveChannelAsync(sessionManagerId);
@@ -562,6 +567,8 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
         }
         var optionId = JsonPayload.String(payload, "optionId");
         var cancelled = payload.TryGetProperty("cancelled", out var c) && c.ValueKind == JsonValueKind.True;
+        // The answer to an agent's question (elicitation) rides the same message.
+        var answer = AcpQuestionAnswer.From(payload.TryGetProperty("answer", out var a) ? a : (JsonElement?)null);
 
         if (ChannelFor(sessionId) is not { } channel)
         {
@@ -571,7 +578,7 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
             return;
         }
 
-        try { await channel.RespondPermissionAsync(sessionId, requestId, optionId, cancelled); }
+        try { await channel.RespondPermissionAsync(sessionId, requestId, optionId, cancelled, answer: answer); }
         catch (Exception ex)
         {
             DiagnosticLog.Log($"acp:permissionResponse failed for {sessionId}: {ex.Message}");
@@ -672,6 +679,39 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
         if (result is { ValueKind: JsonValueKind.Object } r && r.TryGetProperty("queue", out var queue))
             fields["queue"] = queue.Clone();
         _sender.Reply("acp:queue", ids, fields);
+    }
+
+    /// <summary>Allowlisted <c>acp:place:error</c> text for a place the host could not read.</summary>
+    internal const string PlaceFailedError = "Could not read where the agent works.";
+
+    /// <summary>
+    /// <c>acp:place {sessionId}</c> → <c>acp:place:result {sessionId, place}</c>: the chat's place read now by the
+    /// host that runs its agent (cwd, repository, branch, git summary). Null where the host reads none.
+    /// </summary>
+    private async Task HandlePlaceAsync(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var sessionId = JsonPayload.String(payload, "sessionId");
+        if (string.IsNullOrEmpty(sessionId))
+        {
+            _sender.ReplyError("acp:place", ids, "acp:place needs a sessionId");
+            return;
+        }
+        if (ChannelFor(sessionId) is not { } channel)
+        {
+            _sender.ReplyError("acp:place", ids, UnboundSessionError);
+            return;
+        }
+        try
+        {
+            var place = await channel.PlaceAsync(sessionId, GuiRequestCancellation.Token);
+            _sender.Reply("acp:place", ids, new Dictionary<string, object?> { ["sessionId"] = sessionId, ["place"] = place });
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[AcpMessageHandler] acp:place failed for {sessionId}: {ex.GetType().Name}");
+            _sender.ReplyError("acp:place", ids, PlaceFailedError);
+        }
     }
 
     public void Dispose()

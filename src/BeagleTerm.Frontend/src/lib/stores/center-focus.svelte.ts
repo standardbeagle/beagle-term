@@ -166,6 +166,9 @@ export interface SpawnClaim {
   takeTypeahead(): string;
 }
 
+/** giveToAttach's claim: granted, with no submit and so no typed-ahead keys behind it. */
+const ATTACH_GRANT: SpawnClaim = Object.freeze({ granted: true, typeahead: '', takeTypeahead: () => '' });
+
 export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
   // Raw, never deep: `attempt` matches a request by identity (`current !== req`), and a deep
   // $state hands back a proxy, so every synchronous attempt (tryNow, a switch's first frame) was
@@ -198,6 +201,32 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
   let quiet: { desktopId: string; at: number } | null = null;
   /** Per desktop: a granted spawn claim whose block unmounted before its terminal settled. */
   const handOvers = new Map<string, { key: string | null; at: number; state: SpawnHandOver }>();
+
+  /**
+   * Records a hand-over for the next block of process `key` on `desktopId`. Two for the SAME process
+   * are one hand-over, never a replacement: undocking a terminal back into the main panel asks for
+   * the keyboard (giveToAttach) in the click, and the tile's own block — which still holds the
+   * claim it was started with — unmounts a moment later and hands THAT on (handOverSpawn) with
+   * `hadFocus: false`, since focus was on the card's button. Replacing the first with the second
+   * left the restored terminal without the keyboard it was asked for. So the focus is kept if
+   * either had it, the real claim (with its typed-ahead keys) over the bare grant, and held keys
+   * from both.
+   */
+  function handOver(desktopId: string, key: string | null, state: SpawnHandOver): void {
+    const prev = handOvers.get(desktopId);
+    const same = !!prev && key !== null && prev.key === key && deps.now() - prev.at <= SPAWN_HANDOVER_MS;
+    handOvers.set(desktopId, {
+      key,
+      at: deps.now(),
+      state: same
+        ? {
+            claim: state.claim === ATTACH_GRANT ? prev.state.claim : state.claim,
+            pending: prev.state.pending + state.pending,
+            hadFocus: prev.state.hadFocus || state.hadFocus
+          }
+        : state
+    });
+  }
 
   function lost(active: Element | null, doc: Document): boolean {
     return focusIsLost(active, doc);
@@ -541,7 +570,7 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
      */
     handOverSpawn(desktopId: string | null, key: string | null, state: SpawnHandOver): void {
       if (!desktopId) return;
-      handOvers.set(desktopId, { key, at: deps.now(), state });
+      handOver(desktopId, key, state);
     },
 
     /**
@@ -552,10 +581,7 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
      */
     giveToAttach(desktopId: string | null, key: string): void {
       if (!desktopId) return;
-      handOvers.set(desktopId, {
-        key, at: deps.now(),
-        state: { claim: { granted: true, typeahead: '', takeTypeahead: () => '' }, pending: '', hadFocus: true }
-      });
+      handOver(desktopId, key, { claim: ATTACH_GRANT, pending: '', hadFocus: true });
     },
 
     /** The hand-over for a block mounting on `desktopId` for process `key`, once. */

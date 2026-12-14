@@ -124,12 +124,17 @@ func relayScript(instance string) string {
 	// A framework-dependent server needs dotnet, and the script no longer runs under a login shell (see
 	// relayCommand), so a dotnet the profile would have put on PATH is looked for where installers put
 	// it. PATH is the host's own exported variable, not one of ours, so the wsl.exe rule above holds.
-	return `if [ -x ` + home + `/workspace-server ]; then exec env BEAGLETERM_INSTANCE=` + instance + ` ` + home + `/workspace-server --attach; ` +
+	return `if [ -x ` + home + `/workspace-server ]; then exec env BEAGLETERM_INSTANCE=` + instance + ` ` + relayGlobalization + ` ` + home + `/workspace-server --attach; ` +
 		`elif [ -f ` + home + `/BeagleTerm.SessionServer.dll ]; then ` +
 		`command -v dotnet >/dev/null 2>&1 || PATH=$PATH:$HOME/.dotnet:/usr/share/dotnet:/usr/lib/dotnet:/usr/local/share/dotnet:/opt/dotnet; ` +
-		`exec env BEAGLETERM_INSTANCE=` + instance + ` dotnet ` + home + `/BeagleTerm.SessionServer.dll --attach; ` +
+		`exec env BEAGLETERM_INSTANCE=` + instance + ` ` + relayGlobalization + ` dotnet ` + home + `/BeagleTerm.SessionServer.dll --attach; ` +
 		`else echo no session server deployed in ` + home + ` - connect once from the app first >&2; exit 3; fi`
 }
+
+// relayGlobalization starts the relay without cultures, as the app's own relay does
+// (GlobalizationFallback.RelayWord): it only moves bytes, and a host with no ICU ends a .NET
+// process that wants one.
+const relayGlobalization = `DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1`
 
 // shellQuote single-quotes s for a POSIX shell.
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }

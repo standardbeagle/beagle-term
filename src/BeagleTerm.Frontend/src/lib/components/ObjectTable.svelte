@@ -1046,9 +1046,15 @@
 {/if}
 
 <style>
+  /* A result is a card: the docs site's rounded, raised panel. `clip`, not `hidden`: it rounds the
+     corners without making a scroll container, so the sticky header still sticks to the output's scroller. */
   .object-table-wrapper {
     display: flex;
     flex-direction: column;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--surface-raised);
+    overflow: clip;
   }
 
   .live-controls {

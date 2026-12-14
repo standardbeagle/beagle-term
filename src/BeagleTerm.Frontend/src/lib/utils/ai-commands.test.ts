@@ -126,7 +126,7 @@ describe('classifyUnknownSlashCommand', () => {
 	it('the /acp row names the agents it can open', async () => {
 		const { getAllSlashCommands } = await import('./ai-commands');
 		const acp = getAllSlashCommands().find((c) => c.name === '/acp');
-		expect(acp?.usage).toBe('[agent]');
+		expect(acp?.usage).toBe('[--cwd <dir>] [agent]');
 		for (const agent of ['copilot', 'agy', 'opencode', 'codex', 'cursor']) expect(acp?.description).toContain(agent);
 		expect(acp?.description).not.toMatch(/gemini/i);
 	});
@@ -182,7 +182,7 @@ describe('/help text', () => {
 		const { slashHelpText, getAllSlashCommands } = await import('./ai-commands');
 		const help = slashHelpText();
 		for (const c of getAllSlashCommands()) expect(help).toContain(c.name);
-		expect(help).toMatch(/\/acp \[agent\]/);
+		expect(help).toMatch(/\/acp \[--cwd <dir>\] \[agent\]/);
 		expect(help).toMatch(/\/browser <url>/);
 		expect(help).not.toMatch(/\/pilot|\/summarize/);
 	});

@@ -85,10 +85,11 @@ public static class LiveUpgradePolicy
 
     /// <summary>
     /// The question recommends "Later" when what would be cut off is busy: an agent working, a question waiting for the
-    /// user, or a command still running. Otherwise "Upgrade now".
+    /// user, a command still running, or a chat mid-turn (<paramref name="busyChats"/>, the class that defers, for a
+    /// preview that sorts its chats instead of counting them as working). Otherwise "Upgrade now".
     /// </summary>
-    public static bool RecommendLater(int working, int needsInput, int commands)
-        => working > 0 || needsInput > 0 || commands > 0;
+    public static bool RecommendLater(int working, int needsInput, int commands, int busyChats = 0)
+        => working > 0 || needsInput > 0 || commands > 0 || busyChats > 0;
 }
 
 /// <summary>What a live upgrade does to one agent chat (<see cref="LiveUpgradePolicy.ClassifyChat"/>).</summary>
@@ -135,7 +136,7 @@ public sealed record UpgradeImpact(
     public bool NoImpact => StampedNoImpact ?? LiveUpgradePolicy.IsNoImpact(Live, Terminals, Working, NeedsInput, Commands, Chats);
 
     /// <summary>What the question should recommend: Later when something that would be cut is busy.</summary>
-    public bool RecommendLater => LiveUpgradePolicy.RecommendLater(Working, NeedsInput, Commands);
+    public bool RecommendLater => LiveUpgradePolicy.RecommendLater(Working, NeedsInput, Commands, ChatClasses?.Defers ?? 0);
 
     /// <summary>Reads a <c>server.shutdownPreview</c> answer (or the legacy shape built for an older daemon). Null when it is not one.</summary>
     public static UpgradeImpact? FromPreview(JsonElement? preview)

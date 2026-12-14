@@ -29,12 +29,18 @@ nothing is free.
 
 ## Hold one across several commands
 
-    beaglectl fleet lease e2e-windows --hold 45m     # prints the machine's name
-    beaglectl fleet renew                             # before the hold runs out
-    beaglectl fleet release                           # as soon as you are done
+    beaglectl fleet lease e2e-windows --hold 45m     # prints the machine, and the lease id on stderr
+    beaglectl fleet renew <lease-id>                  # before the hold runs out
+    beaglectl fleet release <lease-id>                # as soon as you are done
 
 Without `--`, the lease is printed and kept for `--hold` (default 30m). Renew it before then, and
 release it the moment you finish: others are waiting.
+
+Release BY ID. Your terminal is shared: every subagent of your session runs in it under the same
+token, so its leases may be other agents' too. A bare `beaglectl fleet release` ends the terminal's
+lease only when it holds exactly one; with several it is refused, releases nothing, and lists them
+(id, machine, reason) so you can name yours. `--all` ends every one of them - only when you know
+they are all yours.
 
 ## See who has what
 
@@ -54,7 +60,8 @@ Only add or remove machines when the user asks.
 `fleet_lease` (target, reason, wait_seconds up to 600, hold_minutes; returns the held lease, or the
 queued one with its `lease_id` - call `fleet_lease` again with it within 2 minutes to keep your
 place), `fleet_renew`, `fleet_release` and `fleet_status`. An MCP lease is held for hold_minutes;
-renew it or release it.
+renew it or release it. Pass `fleet_release` the `lease_id` you got: without one it ends the
+terminal's only lease and is refused when there are several; `all: true` ends every one.
 
 ## What every machine is running: allocation
 
