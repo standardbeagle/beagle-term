@@ -5,6 +5,7 @@ using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Posts;
 using BeagleTerm.SessionServer.Projects;
 using BeagleTerm.Terminal;
+using BeagleTerm.Tests.Helpers;
 using Microsoft.Extensions.Time.Testing;
 using Xunit;
 
@@ -318,7 +319,7 @@ public sealed class ProjectConfigFilesTests : IDisposable
     {
         var path = Path.Combine(_dir, "a.kdl");
         var onPool = true;
-        Assert.Equal([1], ProjectConfigFiles.ReadBounded(path, TimeSpan.FromSeconds(30), _ =>
+        Assert.Equal([1], ProjectConfigFiles.ReadBounded(path, TestTimeouts.Hang, _ =>
         {
             onPool = Thread.CurrentThread.IsThreadPoolThread;
             return [1];
@@ -330,7 +331,7 @@ public sealed class ProjectConfigFilesTests : IDisposable
         byte[] Blocked(string _)
         {
             Interlocked.Increment(ref reads);
-            release.Wait(TimeSpan.FromSeconds(60));
+            release.Wait(TestTimeouts.Hang);
             return [2];
         }
         Assert.Null(ProjectConfigFiles.ReadBounded(path, TimeSpan.FromMilliseconds(50), Blocked));
@@ -339,7 +340,7 @@ public sealed class ProjectConfigFilesTests : IDisposable
 
         release.Set();
         byte[]? again = null;
-        Assert.True(SpinWait.SpinUntil(() => (again = ProjectConfigFiles.ReadBounded(path, TimeSpan.FromSeconds(30), _ => [3])) is not null, TimeSpan.FromSeconds(30)));
+        Assert.True(SpinWait.SpinUntil(() => (again = ProjectConfigFiles.ReadBounded(path, TestTimeouts.Hang, _ => [3])) is not null, TestTimeouts.Hang));
         Assert.Equal([3], again);
     }
 
