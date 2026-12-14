@@ -276,6 +276,30 @@ internal sealed class FleetLeaseTable
         return ended;
     }
 
+    /// <summary>
+    /// A release that names no lease: ends the holder's lease only when it has exactly one, held or
+    /// waiting. With none, nothing (<c>Released</c> null, <c>Holding</c> empty); with more than one,
+    /// NOTHING is ended and <c>Holding</c> lists them, oldest first, for the caller to choose from. One
+    /// terminal can host several agents (a session's subagents share its terminal and its token), so
+    /// "this terminal's leases" is not "the caller's lease" once there are two of them.
+    /// </summary>
+    public (FleetLeaseView? Released, IReadOnlyList<FleetLeaseView> Holding) ReleaseOnly(FleetHolder holder, string why)
+    {
+        List<FleetChange> changes = [];
+        FleetLeaseView? released = null;
+        lock (_lock)
+        {
+            var mine = _leases.Values.Where(l => l.Holder.SameAs(holder)).OrderBy(l => l.Seq).ToList();
+            if (mine.Count > 1) return (null, mine.Select(ViewLocked).ToList());
+            if (mine.Count == 0) return (null, []);
+            released = ViewLocked(mine[0]);
+            EndLocked(mine[0], why, changes);
+            changes.AddRange(GrantLocked());
+        }
+        Raise(changes);
+        return (released, []);
+    }
+
     /// <summary>Ends every lease, held or waiting, whose holder has not renewed it within its TTL.</summary>
     public IReadOnlyList<FleetLeaseView> ExpireStale()
     {

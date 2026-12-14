@@ -338,6 +338,51 @@ public class ConnectionProfileServiceTests : IDisposable
         Assert.Equal("Bravo", all[1].Name);
     }
 
+    // -- Always show (pinned hosts) --------------------------------------------
+
+    [Fact]
+    public void AlwaysShow_IsOffForAnExistingOrNewProfile_AndRoundTripsThroughTheStore()
+    {
+        var created = _service.Create(MakeSshProfile("Plain"));
+        Assert.False(_service.Get(created.Id)!.AlwaysShow);
+
+        var pinned = _service.Create(MakeSshProfile("Pinned") with { AlwaysShow = true });
+        Assert.True(_service.Get(pinned.Id)!.AlwaysShow);
+    }
+
+    [Fact]
+    public void SetAlwaysShow_PinsAnImportedProfile_WhichTheSyncKeeps_AndAnEditNeverUnpins()
+    {
+        var configPath = WriteSshConfig("""
+            Host devbox
+                HostName dev.example.com
+                User alice
+            """);
+        _service.SyncSshConfigProfiles(configPath);
+        var imported = _service.GetAll().Single();
+
+        var pinned = _service.SetAlwaysShow(imported.Id, true);
+        Assert.True(pinned.AlwaysShow);
+
+        File.WriteAllText(configPath, """
+            Host devbox
+                HostName new-dev.example.com
+                User bob
+            """);
+        _service.SyncSshConfigProfiles(configPath);
+        var synced = _service.GetAll().Single();
+        Assert.Equal("new-dev.example.com", synced.Hostname);
+        Assert.True(synced.AlwaysShow);
+
+        var manual = _service.SetAlwaysShow(_service.Create(MakeSshProfile("Manual")).Id, true);
+        var edited = _service.Update(manual with { Name = "Renamed", AlwaysShow = false });
+        Assert.Equal("Renamed", edited.Name);
+        Assert.True(_service.Get(manual.Id)!.AlwaysShow);
+
+        Assert.False(_service.SetAlwaysShow(manual.Id, false).AlwaysShow);
+        Assert.Throws<KeyNotFoundException>(() => _service.SetAlwaysShow("missing", true));
+    }
+
     // -- SSH Config Sync ------------------------------------------------------
 
     [Fact]

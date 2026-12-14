@@ -45,6 +45,29 @@ public sealed class WindowsTargetTests
     public void ATerminal_IsNeverAnOption() =>
         Assert.Null(HostSetup.Windows(new WorkspaceTransportConfig { Hostname = "-oProxyCommand=x", PortIsDefaulted = true }).Terminal);
 
+    /// <summary>Adding the login key is the one step that logs in and runs a script by itself: it says what to do instead.</summary>
+    [Fact]
+    public void AddingTheLoginKey_ToAWindowsHost_SaysNothingWasChanged_AndWhereTheKeyGoes()
+    {
+        var message = ConnectionDoctor.WindowsKeyMessage("winbox", "/home/dev/.ssh/id_ed25519");
+        Assert.Contains("nothing was changed", message);
+        Assert.Contains(@"C:\ProgramData\ssh\administrators_authorized_keys", message);
+    }
+
+    /// <summary>Diagnose, against the same real server: it stops at what the host is, before any script.</summary>
+    [SkippableFact]
+    [Trait("Category", "Integration")]
+    public async Task Diagnose_OfAWindowsSshServer_StopsAtWhatItIs()
+    {
+        var uri = Environment.GetEnvironmentVariable("BEAGLE_TEST_WINDOWS_SSH");
+        Skip.If(string.IsNullOrEmpty(uri), "BEAGLE_TEST_WINDOWS_SSH names no Windows SSH server");
+        var results = await new ConnectionDoctor(_ => null)
+            .DiagnoseAsync(TransportConfig.Parse(uri), new Progress<DiagnosticResult>()).WaitAsync(TestTimeouts.Hang);
+        Assert.Equal("host", results[^1].Stage);
+        Assert.Contains("it is a Windows computer", results[^1].Message);
+        Assert.DoesNotContain(results, r => r.Stage == "arch");
+    }
+
     /// <summary>
     /// The real thing, opt-in: <c>BEAGLE_TEST_WINDOWS_SSH=workspace://winbox</c> names a Windows SSH server this
     /// account can log in to without a prompt.

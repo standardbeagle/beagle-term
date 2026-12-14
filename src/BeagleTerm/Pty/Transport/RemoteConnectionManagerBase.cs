@@ -299,7 +299,15 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
             },
             Confirmer: EffectiveReplacementConfirmer,
             Status: (phase, detail) => RaiseLiveUpgradeStatus(key, phase, notice, detail),
-            Log: Log);
+            Log: Log)
+        {
+            WaitForChats = (askAfter, ct) => WaitForChatsAsync(key, askAfter, ct),
+            CancelPlan = async ct =>
+            {
+                if (Connections.TryGetValue(key, out var current))
+                    await current.SendRequestAsync("server.cancelShutdown", new { reason = "the upgrade asks instead" }, ct).ConfigureAwait(false);
+            },
+        };
         _ = Task.Run(async () =>
         {
             try { await AutoLiveUpgrade.RunAsync(steps, _disposeCts.Token).ConfigureAwait(false); }
@@ -307,6 +315,33 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
             catch (Exception ex) { Log($"{key}: the automatic upgrade failed: {ex.Message}"); }
             finally { _autoUpgrades.TryRemove(key, out _); }
         });
+    }
+
+    /// <summary>
+    /// An automatic upgrade waiting for working chats (<see cref="AutoLiveUpgradeSteps.WaitForChats"/>): the daemon's
+    /// until-idle live plan, registered as this key's idle wait so "Upgrade now" (<see cref="ReplaceOlderServer"/>) tells
+    /// the daemon to proceed and the window's Cancel ends it — the same controls as a when-idle replace the user chose.
+    /// It replaces nothing itself: the automatic upgrade does, after checking again what it would cut.
+    /// </summary>
+    private async Task<ShutdownNegotiation.IdleWaitOutcome> WaitForChatsAsync(string key, TimeSpan askAfter, CancellationToken ct)
+    {
+        if (!Connections.TryGetValue(key, out var attached)) return ShutdownNegotiation.IdleWaitOutcome.Abandoned;
+        var cts = CancellationTokenSource.CreateLinkedTokenSource(ct, _disposeCts.Token);
+        // A replace the user already chose is waiting on this host: it decides, not this.
+        if (!_idleWaits.TryAdd(key, cts)) { cts.Dispose(); return ShutdownNegotiation.IdleWaitOutcome.Abandoned; }
+        try
+        {
+            return await ShutdownNegotiation.WaitUntilIdleAsync((m, a, t) => attached.SendRequestAsync(m, a, t),
+                "upgrading to a newer build when its agent chats finish their turns", null,
+                m => Console.Error.WriteLine($"[{LogPrefix}] {key}: {m}"), cts.Token,
+                liveUpgrade: RemoteConnectionBase.LiveUpgradeEnabled, askAfter: askAfter).ConfigureAwait(false);
+        }
+        finally
+        {
+            _idleWaits.TryRemove(new KeyValuePair<string, CancellationTokenSource>(key, cts));
+            // A Cancel that took it out of the map first cancels a disposed source, which it tolerates.
+            cts.Dispose();
+        }
     }
 
     private sealed class ApprovedVersionReplacement(Utilities.IServerReplacementConfirmer inner)

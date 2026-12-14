@@ -116,6 +116,7 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
         register("workspace:doctor", HandleWorkspaceDoctorAsync);
         register("workspace:doctor:fix", HandleWorkspaceDoctorFixAsync);
         register("connections:list", HandleConnectionsListAsync);
+        register("connections:resolve", HandleConnectionsResolveAsync);
 
         // Named methods (not lambdas) so the tracker's `-=` can actually remove them: an anonymous
         // lambda keeps no reference and is unremovable even manually.
@@ -637,7 +638,10 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
 
         try
         {
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+            // Adding a login key waits on the person for the password (the prompt's own budget).
+            using var cts = new CancellationTokenSource(fixAction.StartsWith(ConnectionDoctor.InstallLoginKeyAction, StringComparison.Ordinal)
+                ? TimeSpan.FromMilliseconds(CredentialPrompter.DefaultPromptTimeoutMs) + TimeSpan.FromSeconds(60)
+                : TimeSpan.FromSeconds(60));
             var result = await doctor.FixAsync(transport!, fixAction, cts.Token);
 
             _sender.Send("workspace:doctor:fix:result", new
@@ -696,7 +700,31 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
         }
         catch { /* SSH config unavailable */ }
 
+        // Hosts reached before with ssh, for someone with no ~/.ssh/config: a suggestion each,
+        // resolved the way the Host box resolves it, after every Host block (which wins).
+        try
+        {
+            var sshHosts = TransportConfig.ListSshHosts();
+            var listed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var (alias, cfg) in sshHosts)
+            {
+                listed.Add(alias);
+                if (cfg.HostName is { } hn) listed.Add(hn);
+            }
+            foreach (var (host, port) in KnownHostsReader.ListHosts(KnownHostsReader.DefaultPath()))
+            {
+                if (listed.Contains(host)) continue;
+                var typed = port is null ? host : host.Contains(':') ? $"[{host}]:{port}" : $"{host}:{port}";
+                var resolved = HostInputResolver.Resolve(typed, sshHosts, Environment.UserName);
+                if (resolved.Error is not null || resolved.Uri is null) continue;
+                connections.Add(new { kind = "workspace", name = typed, uri = resolved.Uri, source = "known_hosts" });
+            }
+        }
+        catch (Exception ex) { DiagnosticLog.Log($"[WorkspaceMessageHandler] known_hosts listing skipped: {ex.Message}"); }
+
         var reply = new Dictionary<string, object?>();
+        // Who a host typed with no user@ connects as: shown in the Host box, as ssh would use it.
+        reply["localUser"] = Environment.UserName;
         if (wslTask is not null)
         {
             BeagleTerm.Utilities.WslHealthReport? wsl = null;
@@ -714,6 +742,46 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
         // Echo the request's ids: the picker matches its answer on them, so an id-less broadcast
         // could hand one picker's reply to another (and rpc.ts never matches an id-less reply).
         _sender.Reply("connections:list", ids, reply);
+    }
+
+    /// <summary>
+    /// What a line typed into the "Connect to a host" box means (<see cref="HostInputResolver"/>):
+    /// answered as the person types, so the box can show "beagle@10.0.0.7:22, through Host build4"
+    /// before anything connects. Reads ~/.ssh/config; contacts nothing.
+    /// </summary>
+    private async Task HandleConnectionsResolveAsync(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        await Task.Yield();
+        var input = payload.TryGetProperty("input", out var inputEl) && inputEl.ValueKind == JsonValueKind.String
+            ? inputEl.GetString()
+            : null;
+        if (input is { Length: > 1024 }) input = input[..1024];
+
+        IReadOnlyList<(string Alias, SshHostConfig Config)> sshHosts;
+        try { sshHosts = TransportConfig.ListSshHosts(); }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[WorkspaceMessageHandler] connections:resolve could not read the SSH config: {ex.Message}");
+            sshHosts = [];
+        }
+
+        var r = HostInputResolver.Resolve(input, sshHosts, Environment.UserName);
+        _sender.Reply("connections:resolve", ids, new Dictionary<string, object?>
+        {
+            ["input"] = input,
+            ["error"] = r.Error,
+            ["kind"] = r.Kind,
+            ["uri"] = r.Uri,
+            ["host"] = r.Host,
+            ["user"] = r.User,
+            ["userIsDefault"] = r.UserIsDefault,
+            ["port"] = r.Port,
+            ["portIsDefault"] = r.PortIsDefault,
+            ["alias"] = r.Alias,
+            ["match"] = r.Match,
+            ["suggestedName"] = r.SuggestedName,
+        });
     }
 
     /// <summary>

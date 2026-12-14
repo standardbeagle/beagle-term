@@ -192,7 +192,8 @@
       "host": "desk",
       "os": "linux",
       "surface": "wsl",
-      "queues": []
+      "queues": [],
+      "ssh": "desk-wsl"
     },
     {
       "name": "buildhost3",
@@ -205,7 +206,8 @@
       "os": "linux",
       "surface": "native",
       "fit": "cpu",
-      "queues": []
+      "queues": [],
+      "ssh": "buildhost3"
     },
     {
       "name": "basebox-win",
@@ -255,7 +257,8 @@
           ],
           "queued": []
         }
-      ]
+      ],
+      "ssh": "basebox-win"
     }
   ],
   "allocations": [
