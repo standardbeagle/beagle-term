@@ -56,6 +56,9 @@ internal sealed class RemoteAcpChannel : IAcpChannel, IDisposable
             ["acp.displaced"] = "acp:displaced",
             // One of the agent's terminals started or ended (ACP client terminals: AcpTerminalHost).
             ["acp.terminal"] = "acp:terminal",
+            // Another window (the paired phone) sent a prompt, or answered the question this chat shows (AcpRpcHandler.Watch).
+            ["acp.prompted"] = "acp:prompted",
+            ["acp.permissionResolved"] = "acp:permissionResolved",
         };
 
     private readonly BridgeSessionContext _context;
@@ -116,7 +119,7 @@ internal sealed class RemoteAcpChannel : IAcpChannel, IDisposable
 
         await _context.Agents.CreateAcpSessionAsync(
             request.SessionId, request.CorrelationId, request.Command, cwd, request.InitialPrompt, ct,
-            request.ResumeAgentSessionId, request.AutoContinue)
+            request.ResumeAgentSessionId, request.AutoContinue, request.Mcp)
             .ConfigureAwait(false);
     }
 

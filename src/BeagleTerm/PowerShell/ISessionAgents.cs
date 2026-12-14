@@ -16,7 +16,8 @@ public interface ISessionAgents
 
     Task CreateAcpSessionAsync(
         string sessionId, string? correlationId, string? command, string? cwd, string? initialPrompt,
-        CancellationToken ct = default, string? resumeAgentSessionId = null, bool? autoContinue = null);
+        CancellationToken ct = default, string? resumeAgentSessionId = null, bool? autoContinue = null,
+        JsonElement? mcp = null);
 
     /// <summary>The ACP sessions the host holds, attached or detached (the raw <c>acp.list</c> result).</summary>
     Task<JsonElement?> ListAcpSessionsAsync(CancellationToken ct = default);

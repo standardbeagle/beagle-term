@@ -43,6 +43,7 @@ public static class DaemonLaunchEnvironment
     /// <returns>Whether it was removed.</returns>
     public static bool RemoveFromProcess()
     {
+        GlobalizationFallback.TakeFromProcess();
         if (!string.Equals(Environment.GetEnvironmentVariable(DebuggerVariable), "0", StringComparison.Ordinal))
             return false;
         Environment.SetEnvironmentVariable(DebuggerVariable, null);

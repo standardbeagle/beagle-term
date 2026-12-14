@@ -22,6 +22,7 @@ import { tryRequest } from './rpc';
 import { desktopStore } from './desktop.svelte';
 import { sessionManagerStore } from './session-manager.svelte';
 import { connectionStore } from './connection.svelte';
+import { pinnedHosts } from './pinned-hosts.svelte';
 import { connectionKeyFromUri, managerConnectionKey } from '$lib/utils/connection';
 
 export type HostStatus = 'loading' | 'ok' | 'unreachable' | 'unsupported';
@@ -127,12 +128,22 @@ export function toHostDesktop(record: any): HostDesktop {
   };
 }
 
-/** The hosts this window is connected to now, by its managers AND by each host's own state. */
+/**
+ * The hosts this window is connected to now, by its managers AND by each host's own state — plus a
+ * pinned host (configured to always show) whose connection is up with no session manager on it yet:
+ * Connect lists one without opening anything, and its listing must not go stale for want of a tab.
+ */
 function liveHosts(): ConnectedHost[] {
-  return connectedHosts(
+  const hosts = connectedHosts(
     sessionManagerStore.sessionManagers.values(),
     (key) => connectionStore.getConnectionState(key)?.state
   );
+  const have = new Set(hosts.map((h) => h.key));
+  for (const p of pinnedHosts.list()) {
+    if (have.has(p.key) || connectionStore.getConnectionState(p.key)?.state !== 'connected') continue;
+    hosts.push({ key: p.key, uri: p.uri, label: p.label });
+  }
+  return hosts.sort((a, b) => a.key.localeCompare(b.key));
 }
 
 function createHostDesktopsStore() {

@@ -22,9 +22,11 @@
 
 import { test, expect, type Page } from '@playwright/test';
 import {
+  addDesktop,
   closeAllSessions,
   resetAppState,
   restartSessionDaemon,
+  tabs,
   textarea,
   claudeChat,
   chatMessages,
@@ -165,6 +167,56 @@ test.describe('agent chats across a session daemon restart', () => {
       await acpChatInput(page).fill(followUp);
       await acpChatInput(page).press('Enter');
       await expect(acpChatMessages(page)).toContainText(`Echo: ${followUp}`, { timeout: 30_000 });
+    } finally {
+      await context.close();
+    }
+  });
+
+  test('an open window learns what went with the daemon: no reload, no "Ready" over nothing, no eternal "Running..."', async ({ browser }) => {
+    test.skip(!process.env.BEAGLE_ACP_COMMAND || !process.env.BEAGLE_CLAUDE_PATH, 'the /acp and /claude mocks are not wired');
+    // The page's own link never drops here: only the daemon behind the backend goes. Reloading always told the truth;
+    // a window left open kept a chat on "Ready" with its agent gone, and a command on "Running..." for good.
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    await installBackendSocketSeam(page);
+    const marker = `open-window-${Date.now()}`;
+    try {
+      await setupSession(page);
+      await textarea(page).fill(`Write-Output "${marker}"; Start-Sleep -Seconds 600`);
+      await textarea(page).press('Enter');
+      const block = page.locator(`${active}.execution-block`).filter({ hasText: marker }).last();
+      await expect(block).toContainText(marker, { timeout: 20_000 });
+      await expect(textarea(page)).toHaveAttribute('placeholder', /Running/, { timeout: 10_000 });
+
+      await addDesktop(page);
+      await textarea(page).fill(`/claude ${marker}`);
+      await textarea(page).press('Enter');
+      await expect(chatMessages(page)).toContainText(`Echo: ${marker}`, { timeout: 30_000 });
+
+      await addDesktop(page);
+      await textarea(page).fill('/acp');
+      await textarea(page).press('Enter');
+      await expect(acpChatInput(page)).toBeEnabled({ timeout: 30_000 });
+      await acpChatInput(page).fill(marker);
+      await acpChatInput(page).press('Enter');
+      await expect(acpChatMessages(page)).toContainText(`Echo: ${marker}`, { timeout: 30_000 });
+
+      const killed = await restartSessionDaemon();
+      expect(killed.length, 'no E2E session daemon was recorded: nothing to restart').toBeGreaterThan(0);
+
+      // The /acp chat is in front, and says so by itself.
+      await expect(recoveredNotice(page, 'acp-layer'), 'the open /acp chat still claims a live agent').toBeVisible({ timeout: 60_000 });
+      await expect(acpChatInput(page)).toBeDisabled();
+      await expect(acpChatMessages(page), 'the conversation went with the agent').toContainText(`Echo: ${marker}`);
+
+      await tabs(page).nth(1).click();
+      await expect(recoveredNotice(page, 'claude-layer'), 'the open /claude chat still claims a live process').toBeVisible({ timeout: 30_000 });
+      await expect(chatMessages(page)).toContainText(`Echo: ${marker}`);
+
+      await tabs(page).nth(0).click();
+      await expect(textarea(page), 'the command that went with the daemon still reads as running')
+        .toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
+      await expect(page.locator(`${active}.execution-block`).filter({ hasText: marker }).last()).toContainText(marker);
     } finally {
       await context.close();
     }

@@ -3,6 +3,7 @@ using System.Formats.Tar;
 using System.IO.Compression;
 using System.Text;
 using BeagleTerm.Pty.Transport;
+using BeagleTerm.Utilities;
 using Xunit;
 using BeagleTerm.Tests.Helpers;
 
@@ -137,6 +138,50 @@ public sealed class StagedDeployShellTests : IDisposable
         Assert.Contains("CoreCLR", report.FailedDetail);
         await AssertOldFdInstallIntactAsync();
         AssertNoLeftovers();
+    }
+
+    /// <summary>
+    /// A host whose ICU .NET will not load (the report that started this: a stock Ubuntu 26.04 has none): the
+    /// server is checked again in the fallback mode, installs, and the install remembers it. The fake server
+    /// behaves as the runtime does, whatever this machine has: it aborts unless it is started in that mode.
+    /// </summary>
+    [SkippableFact]
+    public async Task AServerThatFindsNoUsableIcu_InstallsInTheFallbackMode()
+    {
+        var sh = RequireShell();
+        Skip.IfNot(HasTimeout(sh), "no `timeout` on this host, so the run check is skipped by design");
+        WritePayload(Upload, ("BeagleTerm.SessionServer", NeedsFallbackServer));
+
+        var output = Run(sh, Prepare(useFd: false, "sc-hash") + "; " + Swap(useFd: false, removeUpload: true) +
+            "; echo \"HAS_ICU=$(_icu && echo yes || echo no)\"; " +
+            HostIcu.LaunchWordsScript("$HOME/.beagle-term") + "echo \"GENV=$_GENV\"");
+
+        var report = StagedDeploy.Parse(output);
+        Assert.True(report.Installed, output);
+        Assert.Contains(report.Warnings, w => w.Contains("no usable ICU"));
+        // The daemon start that follows asks the same question and gets the same answer.
+        Assert.Contains("GENV=" + GlobalizationFallback.LaunchWords, output);
+        // Only a host that HAS an ICU the server refused needs the note in the install.
+        Assert.Equal(output.Contains("HAS_ICU=yes"), File.Exists(Path.Combine(Install, HostIcu.UnusableMarkerFile)));
+        AssertNoLeftovers();
+        await Task.CompletedTask;
+    }
+
+    private const string NeedsFallbackServer =
+        "#!/bin/sh\nif [ \"$DOTNET_SYSTEM_GLOBALIZATION_INVARIANT\" != 1 ]; then " +
+        "echo \"Process terminated. Couldn't find a valid ICU package installed on the system.\" >&2; exit 134; fi\n" +
+        "echo beagle-session-server 1.0\n";
+
+    /// <summary>The probe, by where the loader looks: LD_LIBRARY_PATH holds a library it must find.</summary>
+    [SkippableFact]
+    public void TheIcuProbe_FindsALibraryOnTheLoadersPath()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux(), "a deploy's host is Linux");
+        var sh = RequireShell();
+        Directory.CreateDirectory(Path.Combine(_home, "lib"));
+        File.WriteAllText(Path.Combine(_home, "lib", "libicuuc.so.78"), "");
+        var output = Run(sh, "LD_LIBRARY_PATH=\"/nowhere:$HOME/lib\"; " + HostIcu.DefineProbe + "_icu && echo FOUND");
+        Assert.Contains("FOUND", output);
     }
 
     [SkippableFact]

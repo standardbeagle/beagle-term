@@ -67,6 +67,39 @@ describe('hostPhrases', () => {
   });
 });
 
+describe('a host that answers and cannot run the server', () => {
+  const setup = {
+    kind: 'missinglibrary',
+    reason: 'libstdc++ is not installed',
+    command: 'sudo apt-get update && sudo apt-get install -y libstdc++6'
+  };
+  const down = { state: 'failed' as const, failureReason: 'hostsetupneeded', setup };
+
+  it('says what is missing, never that the host is unreachable', () => {
+    expect(hostPhrases('devbox', down)).toEqual(['devbox needs setup', 'libstdc++ is not installed', 'sessions kept']);
+    expect(stripSummary([{ key: 'k', label: 'devbox', ...down }]).phrases).toEqual(['devbox', 'needs setup']);
+  });
+
+  it('gives the exact command, a way to copy it, and Try again first', () => {
+    const n = hostNote('devbox', down)!;
+    expect(n.message).toContain(setup.command);
+    expect(n.acts.map((a) => [a.act, a.label])).toEqual([
+      ['reconnect', 'Try again'],
+      ['copy-command', 'Copy command'],
+      ['diagnose', 'Diagnose…']
+    ]);
+  });
+
+  it('gives the advice and no Copy when no package fixes it', () => {
+    const n = hostNote('devbox', {
+      ...down,
+      setup: { kind: 'musl', reason: 'it uses musl instead of glibc', command: null, advice: 'Use a glibc distribution.' }
+    })!;
+    expect(n.message).toBe('Use a glibc distribution.');
+    expect(n.acts.map((a) => a.act)).toEqual(['reconnect', 'diagnose']);
+  });
+});
+
 describe('hostNote', () => {
   it('is null for a connected host with nothing pending', () => {
     expect(hostNote('devbox', { state: 'connected' })).toBeNull();

@@ -349,7 +349,9 @@ internal static class DispatchOrdering
         // Agent conversations.
         Add(Conversation("acp"),
             "acp.create", "acp.input", "acp.close", "acp.abort", "acp.permissionResponse",
-            "acp.setConfigOption", "acp.list", "acp.attach", "acp.detach", "acp.terminalKill");
+            "acp.setConfigOption", "acp.list", "acp.attach", "acp.detach", "acp.watch", "acp.terminalKill");
+        // Ending a watch (AgentSurface.Watch) touches only the surface's thread-safe watch table, and names no session.
+        Add(Unordered, "acp.unwatch");
         // A chat's place (ChatPlaces): reads the journaled cwd or a process's directory and runs a bounded git status
         // in that tree. No stream, no per-client state — and never queued behind a turn, a create or a replay.
         Add(Unordered, "acp.place", "process.place");
@@ -376,7 +378,7 @@ internal static class DispatchOrdering
         // Reads own no stream. None is cancellable — every write is a mutation.
         Add((_, _) => "secret-vault", "secret.put", "secret.update", "secret.delete", "secret.leasesFor");
         Add((_, _) => "secret-lease", "secret.lease", "secret.revoke");
-        Add(Unordered, "secret.list", "secret.status", "secret.resolve", "secret.usage");
+        Add(Unordered, "secret.list", "secret.status", "secret.resolve", "secret.usage", "secret.credential");
         // secret.store on a host without a vault waits minutes for the user's answer in the window;
         // the window's take/answer must never queue behind it.
         Add(Unordered, "secret.store", "secret.takeStore", "secret.answerStore");

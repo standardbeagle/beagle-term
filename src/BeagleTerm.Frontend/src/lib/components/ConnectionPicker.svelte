@@ -1,4 +1,17 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
+  import { tryRequest } from '$lib/stores/rpc';
+  import { connectionKindFromString } from '$lib/utils/connection';
+  import { filterConnections, type ConnectionEntry } from '$lib/utils/connection-autocomplete';
+  import {
+    defaultUserNote,
+    draftFromResolution,
+    isConnectable,
+    resolutionSource,
+    resolutionTarget,
+    tabName,
+    type HostResolution
+  } from '$lib/utils/host-box';
   import { sessionStore } from '$lib/stores/session.svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import {
@@ -13,12 +26,157 @@
     anchorRect: DOMRect;
     collapsed: boolean;
     onClose: () => void;
-    onManageConnections?: () => void;
+    /** Opens Manage Connections, with a new profile filled in from `draft` when given (Save…). */
+    onManageConnections?: (draft?: Partial<ConnectionProfile>) => void;
+    /**
+     * Opens the connection test (Connection Doctor) on a URI: the Host box's Test, and what a
+     * typed host's failed connect opens by itself, so it says which step broke and what to do.
+     */
+    onDiagnose?: (uri: string) => void;
   }
 
-  let { anchorRect, collapsed, onClose, onManageConnections }: Props = $props();
+  let { anchorRect, collapsed, onClose, onManageConnections, onDiagnose }: Props = $props();
 
+  /**
+   * The Host box. One field for everything someone may know a host by — a name, an address,
+   * `user@host`, `host:port`, a pasted `ssh …` line or a URI — that also filters the saved
+   * profiles below it. The backend reads it (`connections:resolve`) as it is typed and the box
+   * shows the answer: who it logs in as, on which port, through which ~/.ssh/config Host.
+   */
   let filter = $state('');
+  let hostEl = $state<HTMLInputElement>();
+  /** The latest answer; shown only while it answers the text now in the box. */
+  let resolution = $state<HostResolution | null>(null);
+  /** Hosts to suggest: ~/.ssh/config, known_hosts and WSL, from `connections:list`. */
+  let hosts = $state<(ConnectionEntry & { source?: string })[]>([]);
+  let resolveAbort: AbortController | null = null;
+  let resolveTimer: ReturnType<typeof setTimeout> | null = null;
+  let listAbort: AbortController | null = null;
+  const RESOLVE_DEBOUNCE_MS = 120;
+
+  const typed = $derived(filter.trim());
+  const current = $derived(resolution && resolution.input === typed ? resolution : null);
+  const currentDraft = $derived(current ? draftFromResolution(current) : null);
+
+  async function resolveNow(text: string): Promise<HostResolution | null> {
+    resolveAbort?.abort();
+    const abort = (resolveAbort = new AbortController());
+    const outcome = await tryRequest<HostResolution>('connections:resolve', { input: text }, {
+      signal: abort.signal,
+      // `error` is the answer here (why the text cannot be connected to), not a failed request.
+      errorField: false
+    });
+    if (abort.signal.aborted) return null;
+    resolveAbort = null;
+    if (!outcome.ok) return null;
+    const answer = { ...outcome.value, input: text };
+    resolution = answer;
+    return answer;
+  }
+
+  $effect(() => {
+    const text = typed;
+    if (resolveTimer !== null) clearTimeout(resolveTimer);
+    resolveTimer = null;
+    if (!text) {
+      resolveAbort?.abort();
+      resolution = null;
+      return;
+    }
+    resolveTimer = setTimeout(() => { resolveTimer = null; void resolveNow(text); }, RESOLVE_DEBOUNCE_MS);
+  });
+
+  async function loadHosts() {
+    listAbort?.abort();
+    const abort = (listAbort = new AbortController());
+    const outcome = await tryRequest<{ connections: (ConnectionEntry & { source?: string })[] }>(
+      'connections:list', {}, { signal: abort.signal });
+    if (abort.signal.aborted || !outcome.ok) return;
+    listAbort = null;
+    const seen = new Set<string>();
+    hosts = (outcome.value.connections ?? []).filter((c) => {
+      if (c.kind !== 'workspace' && c.kind !== 'wsl') return false;
+      const key = c.uri ?? `${c.kind}:${c.name}`;
+      return seen.size !== seen.add(key).size;
+    });
+  }
+
+  onMount(() => {
+    hostEl?.focus();
+    void loadHosts();
+    return () => {
+      resolveAbort?.abort();
+      listAbort?.abort();
+      if (resolveTimer !== null) clearTimeout(resolveTimer);
+    };
+  });
+
+  /** Saved profiles already name these, so they are not suggested twice. */
+  const profileHostnames = $derived(new Set(
+    sessionStore.profiles.flatMap((p) => [p.hostname, p.distro].filter((v): v is string => !!v).map((v) => v.toLowerCase()))
+  ));
+
+  const suggestions = $derived(
+    filterConnections(hosts, typed)
+      .filter((h) => !profileHostnames.has(h.name.toLowerCase()))
+      .slice(0, typed ? 8 : 6)
+  );
+
+  function sourceLabel(h: ConnectionEntry & { source?: string }): string {
+    if (h.kind === 'wsl') return 'WSL';
+    return h.source === 'known_hosts' ? 'known host' : 'ssh config';
+  }
+
+  /** Opens a new desktop on a URI that is not a saved profile, recording it once it connected. */
+  function connectUri(kind: string, uri: string, name: string) {
+    const desktopId = desktopStore.createDesktop();
+    desktopStore.createAndConnectProcess(desktopId, connectionKindFromString(kind), uri, name, {
+      onConnected: () => { void sessionStore.recordTypedHost(uri); },
+      onFailed: kind === 'workspace' && onDiagnose ? () => onDiagnose(uri) : undefined
+    });
+    onClose();
+  }
+
+  function connectResolution(r: HostResolution) {
+    if (!isConnectable(r)) return;
+    connectUri(r.kind ?? 'workspace', r.uri, tabName(r));
+  }
+
+  function saveResolution(r: HostResolution) {
+    const draft = draftFromResolution(r);
+    if (!draft || !onManageConnections) return;
+    onClose();
+    onManageConnections(draft);
+  }
+
+  async function saveRecent(entry: ConnectionHistoryEntry, e: MouseEvent) {
+    e.stopPropagation();
+    if (!entry.sourceUri) return;
+    const r = await resolveNow(entry.sourceUri);
+    if (r) saveResolution(r);
+  }
+
+  /**
+   * Enter in the Host box: nothing typed opens a local terminal (so "+ New, Enter" is the quick
+   * path it always was); a saved profile's exact name opens that profile; anything else opens the
+   * host the box resolved, asking once more if the answer for this text has not arrived yet.
+   */
+  async function handleHostKeydown(e: KeyboardEvent) {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    const text = typed;
+    if (!text) {
+      createLocalDesktop();
+      return;
+    }
+    const profile = sessionStore.profiles.find((p) => p.name.toLowerCase() === text.toLowerCase());
+    if (profile) {
+      connectAndCreate(profile.id);
+      return;
+    }
+    const r = current ?? (await resolveNow(text));
+    if (r && r.input === typed && isConnectable(r)) connectResolution(r);
+  }
 
   const kindLabels: Record<string, string> = {
     ssh: 'SSH',
@@ -91,9 +249,16 @@
     if (key) connectionStore.cancelConnect(key);
   }
 
+  /**
+   * A recent entry with no profile is a host typed into the Host box: it connects by its URI. It
+   * used to be listed disabled, so a host someone had reached once could not be reached again
+   * from here without typing it out.
+   */
   function connectRecent(entry: ConnectionHistoryEntry) {
     if (entry.connectionProfileId) {
       connectAndCreate(entry.connectionProfileId);
+    } else if (entry.sourceUri) {
+      connectUri(entry.sourceKind, entry.sourceUri, entry.sourceUri.replace(/^[a-z]+:\/\//i, ''));
     }
   }
 
@@ -131,17 +296,47 @@
     onclick={(e) => e.stopPropagation()}
     onkeydown={handleKeydown}
   >
-    {#if sessionStore.profiles.length > 3}
-      <div class="picker-search">
-        <input
-          type="text"
-          class="picker-filter"
-          placeholder="Filter..."
-          bind:value={filter}
-          spellcheck="false"
-        />
-      </div>
-    {/if}
+    <div class="picker-search">
+      <input
+        bind:this={hostEl}
+        type="text"
+        class="picker-filter host-input"
+        data-testid="host-box"
+        aria-label="Connect to a host"
+        placeholder="Host, IP or user@host"
+        bind:value={filter}
+        onkeydown={handleHostKeydown}
+        spellcheck="false"
+        autocomplete="off"
+      />
+      {#if typed && current}
+        {#if isConnectable(current)}
+          {@const note = defaultUserNote(current)}
+          <div class="host-resolved" data-testid="host-resolved" data-uri={current.uri}>
+            <div class="host-target">&rarr; {resolutionTarget(current)}</div>
+            <div class="host-source">{resolutionSource(current)}</div>
+            {#if note}<div class="host-note" data-testid="host-default-user">{note}</div>{/if}
+            <div class="host-actions">
+              <button type="button" class="host-btn primary" data-testid="host-connect"
+                onclick={() => connectResolution(current)}>Connect</button>
+              {#if onDiagnose && current.kind === 'workspace'}
+                <button type="button" class="host-btn" data-testid="host-test"
+                  title="Check each step (reachable, host key, log in) without connecting"
+                  onclick={() => { const uri = current.uri ?? ''; onClose(); if (uri) onDiagnose(uri); }}>Test</button>
+              {/if}
+              {#if onManageConnections && currentDraft}
+                <button type="button" class="host-btn" data-testid="host-save"
+                  onclick={() => saveResolution(current)}>Save as profile…</button>
+              {/if}
+            </div>
+          </div>
+        {:else if current.error}
+          <div class="host-error" role="status" data-testid="host-error">{current.error}</div>
+        {/if}
+      {:else if !typed}
+        <div class="host-hint">Enter alone opens a local terminal</div>
+      {/if}
+    </div>
 
     <button class="picker-item" onclick={createLocalDesktop}>
       <span class="picker-item-name">Local Terminal</span>
@@ -224,18 +419,43 @@
       {/each}
     {/each}
 
+    {#if suggestions.length > 0}
+      <div class="picker-section-header">Hosts</div>
+      {#each suggestions as h (h.uri ?? h.kind + ':' + h.name)}
+        <button
+          class="picker-item"
+          data-testid="host-suggestion"
+          title={h.uri}
+          onclick={() => h.uri && connectUri(h.kind, h.uri, h.name)}
+        >
+          <span class="picker-item-name">{h.name}</span>
+          <span class="picker-item-detail">{sourceLabel(h)}</span>
+        </button>
+      {/each}
+    {/if}
+
     {#if filteredRecent().length > 0}
       <div class="picker-section-header">Recent</div>
       {#each filteredRecent() as entry}
-        <button
+        {@const usable = !!entry.connectionProfileId || !!entry.sourceUri}
+        <!-- role=button so a nested Save button is valid HTML (see the profile rows above). -->
+        <div
           class="picker-item"
-          class:disabled={!entry.connectionProfileId}
-          disabled={!entry.connectionProfileId}
-          onclick={() => connectRecent(entry)}
+          class:disabled={!usable}
+          role="button"
+          tabindex={usable ? 0 : -1}
+          aria-disabled={!usable}
+          data-testid="recent-item"
+          onclick={() => usable && connectRecent(entry)}
+          onkeydown={(e) => { if (usable && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); connectRecent(entry); } }}
         >
-          <span class="picker-item-name">{entry.sourceUri ?? entry.sourceKind}</span>
+          <span class="picker-item-name">{entry.label ?? entry.sourceKind}</span>
+          {#if !entry.connectionProfileId && entry.sourceUri && onManageConnections}
+            <button type="button" class="host-btn small" data-testid="recent-save" title="Save as a named profile"
+              onclick={(e) => void saveRecent(entry, e)}>Save…</button>
+          {/if}
           <span class="picker-item-time">{entry.relativeTime}</span>
-        </button>
+        </div>
       {/each}
     {/if}
 
@@ -243,7 +463,7 @@
       <div class="picker-divider"></div>
       <button
         class="picker-item manage-item"
-        onclick={() => { onClose(); onManageConnections(); }}
+        onclick={() => { onClose(); onManageConnections?.(); }}
       >
         <span class="picker-item-name">Manage Connections...</span>
       </button>
@@ -260,9 +480,9 @@
 
   .picker-popover {
     position: fixed;
-    min-width: 180px;
-    max-width: 280px;
-    max-height: 320px;
+    min-width: 260px;
+    max-width: 340px;
+    max-height: 420px;
     overflow-y: auto;
     background: var(--bg-secondary);
     border: 1px solid var(--border-color);
@@ -273,7 +493,66 @@
   }
 
   .picker-search {
-    padding: 4px 8px;
+    padding: 4px 8px 6px;
+  }
+
+  .host-resolved,
+  .host-error,
+  .host-hint {
+    padding: 4px 2px 0;
+    font-family: var(--font-mono);
+    font-size: calc(var(--font-size) * 0.72);
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .host-target {
+    color: var(--fg-primary);
+  }
+
+  .host-source,
+  .host-hint {
+    color: var(--fg-muted);
+  }
+
+  .host-note {
+    color: var(--intent-warning, var(--fg-muted));
+  }
+
+  .host-error {
+    color: var(--intent-error);
+  }
+
+  .host-actions {
+    display: flex;
+    gap: 6px;
+    padding-top: 4px;
+  }
+
+  .host-btn {
+    padding: 2px 8px;
+    border: 1px solid var(--border-color);
+    border-radius: 3px;
+    background: transparent;
+    color: var(--fg-primary);
+    font-family: var(--font-mono);
+    font-size: calc(var(--font-size) * 0.72);
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .host-btn.primary {
+    background: var(--accent-blue);
+    border-color: var(--accent-blue);
+    color: var(--bg-primary);
+  }
+
+  .host-btn.small {
+    padding: 0 6px;
+  }
+
+  .host-btn:hover {
+    filter: brightness(1.1);
   }
 
   .picker-filter {

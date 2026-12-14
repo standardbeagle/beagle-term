@@ -290,6 +290,8 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
             ResumeAgentSessionId = JsonPayload.String(payload, "resumeAgentSessionId"),
             AutoContinue = payload.TryGetProperty("autoContinue", out var autoContinue)
                 && autoContinue.ValueKind is JsonValueKind.True or JsonValueKind.False ? autoContinue.GetBoolean() : null,
+            // Passed through as facts: the daemon validates them and decides what the agent is offered.
+            Mcp = payload.TryGetProperty("mcp", out var mcp) && mcp.ValueKind == JsonValueKind.Object ? mcp.Clone() : null,
         };
 
         var channel = await ResolveChannelAsync(sessionManagerId);

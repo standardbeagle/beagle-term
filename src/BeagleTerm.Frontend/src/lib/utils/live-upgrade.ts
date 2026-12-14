@@ -7,10 +7,17 @@
  * failure's words travel its own error path (the older-server notice, the question), so here it only ends the status.
  */
 
-export type LiveUpgradePhase = 'upgrading' | 'upgraded';
+/**
+ * `pending`: the upgrade waits for agent chats to finish their turns (the daemon's verdict, `LiveUpgradePolicy.Defers`);
+ * the badge says so and offers "Upgrade now". `upgrading` / `upgraded`: it is running / done.
+ */
+export type LiveUpgradePhase = 'pending' | 'upgrading' | 'upgraded';
 
 export interface LiveUpgradeStatus {
   phase: LiveUpgradePhase;
+  /** Pending only: the host it is for (what "Upgrade now" names) and what it waits for ("waiting for 1 chat"). */
+  connectionKey?: string;
+  detail?: string;
   /** The build the server ran before, when known (a version or a payload hash). */
   fromVersion?: string;
   /** The build it runs now / is being upgraded to. */
@@ -27,6 +34,12 @@ export const UPGRADED_SETTLE_MS = 6_000;
  * a cold deploy to a slow host takes minutes.
  */
 export const UPGRADING_CAP_MS = 5 * 60_000;
+
+/**
+ * A "pending" that never hears back is dropped after this long. The daemon asks after 30 minutes
+ * (`LiveUpgradePolicy.DeferAskAfter`), which ends the pending status with an answer either way.
+ */
+export const PENDING_CAP_MS = 35 * 60_000;
 
 function str(v: unknown): string | undefined {
   return typeof v === 'string' && v !== '' ? v : undefined;
@@ -46,6 +59,20 @@ export function applyLiveUpgrade(
   if (!key) return undefined;
   const fromVersion = str(p.fromVersion);
   const toVersion = str(p.toVersion);
+  if (p.phase === 'pending') {
+    const detail = str(p.detail);
+    return {
+      key,
+      status: {
+        phase: 'pending',
+        connectionKey: key,
+        ...(detail ? { detail } : {}),
+        ...(fromVersion ? { fromVersion } : {}),
+        ...(toVersion ? { toVersion } : {}),
+        since: now
+      }
+    };
+  }
   if (p.phase === 'upgrading' || p.phase === 'upgraded') {
     return {
       key,
@@ -66,6 +93,7 @@ export function visibleUpgrade(status: LiveUpgradeStatus | null | undefined, now
   if (!status) return null;
   const age = now - status.since;
   if (status.phase === 'upgraded') return age < UPGRADED_SETTLE_MS ? status : null;
+  if (status.phase === 'pending') return age < PENDING_CAP_MS ? status : null;
   return age < UPGRADING_CAP_MS ? status : null;
 }
 
@@ -78,14 +106,23 @@ export function shortBuild(v: string | undefined): string {
   return v;
 }
 
-/** The badge's word: "upgrading" / "upgraded". */
+/** The badge's word: "upgrade pending" / "upgrading" / "upgraded". */
 export function upgradeLabel(status: LiveUpgradeStatus): string {
-  return status.phase === 'upgrading' ? 'upgrading' : 'upgraded';
+  return status.phase === 'pending' ? 'upgrade pending' : status.phase === 'upgrading' ? 'upgrading' : 'upgraded';
+}
+
+/** How long a settle timer for this status should wait before re-reading the clock. */
+export function settleAfterMs(status: LiveUpgradeStatus): number {
+  return status.phase === 'upgraded' ? UPGRADED_SETTLE_MS : status.phase === 'pending' ? PENDING_CAP_MS : UPGRADING_CAP_MS;
 }
 
 /** The badge's tooltip line: what is happening and the version change. */
 export function upgradeTooltip(status: LiveUpgradeStatus): string {
   const change = `${shortBuild(status.fromVersion)} → ${shortBuild(status.toVersion)}`;
+  if (status.phase === 'pending') {
+    return `Upgrade pending (${change}): ${status.detail ?? 'waiting for agent chats'} to finish their turn. ` +
+      'It runs when they do; Upgrade now cuts them off and they resume.';
+  }
   return status.phase === 'upgrading'
     ? `Upgrading the session server live (${change}); everything keeps running`
     : `Session server upgraded live (${change}); nothing was interrupted`;

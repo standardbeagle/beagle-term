@@ -360,9 +360,11 @@ public sealed partial class SessionServer : IAsyncDisposable
             disk: new DiskSpaceGuard(postsPath, DiskSpaceGuard.FloorFromEnvironment(), "post store writes"));
         var notices = new Posts.PostRpcHandler(posts, handler)
         {
+            // A terminal, or an /acp chat acting through BeagleTerm's MCP server (AgentChatCallers): the window
+            // shows the chat as the sender.
             DescribeProcess = pid => processes.TryGetLiveProcess(pid, out var p)
                 ? (processes.NameOf(pid) ?? p.Model.Name, p.DetectedAgent, p.LaunchCwd)
-                : null,
+                : AgentChatCallers.Of(pid) is { } chat ? (chat.Name, chat.Agent, chat.Cwd) : null,
         };
         // A listed terminal names the project it was started in; "New terminal here" opens one in a project's checkout.
         processes.ProjectOfCwd = cwd => notices.ProjectFor(cwd, null) is var (key, name) && key != Posts.AnswerDelivery.UnfiledKey
@@ -543,6 +545,8 @@ public sealed partial class SessionServer : IAsyncDisposable
             _inboxFollow?.ProcessGone(pid);
             _fleetHandler?.OnProcessGone(pid);
         };
+        // An /acp chat's identity ends with the chat (AgentChatCallers): what it asked goes as a terminal's does.
+        _acpHandler.ChatCallerEnded = id => _processHandler.ProcessGone?.Invoke(id);
         _processHandler.CreateWindowDesktop = _desktopHandler.CreateForWindow;
         // `beaglectl term create --readonly --desktop D`: the windows place the new terminal (desktop.placeRequested).
         _processHandler.NotifyWindows = _desktopHandler.Feed.NotifyWindows;
@@ -656,6 +660,8 @@ public sealed partial class SessionServer : IAsyncDisposable
             _inboxFollow?.ProcessGone(pid);
             _fleetHandler?.OnProcessGone(pid);
         };
+        // An /acp chat's identity ends with the chat (AgentChatCallers): what it asked goes as a terminal's does.
+        _acpHandler.ChatCallerEnded = id => _processHandler.ProcessGone?.Invoke(id);
         _processHandler.CreateWindowDesktop = _desktopHandler.CreateForWindow;
         // `beaglectl term create --readonly --desktop D`: the windows place the new terminal (desktop.placeRequested).
         _processHandler.NotifyWindows = _desktopHandler.Feed.NotifyWindows;
@@ -748,8 +754,10 @@ public sealed partial class SessionServer : IAsyncDisposable
             WritePidFile();
             WriteAuthKeyFile();
 
+            if (TakesCrashLeftovers) await RecoverFromCrashAsync().ConfigureAwait(false);
             StartAccepting();
             StartAbandonedSweep();
+            StartCrashNotes();
             // No runspace prewarm here. The daemon's Program warms a COMPLETE PowerShellHost in
             // the background (WarmPowerShellInBackground, gated by PowerShellWarmup); a bare
             // runspace open warmed 32ms of a ~6.5s cold session and measured as no improvement.
@@ -796,8 +804,10 @@ public sealed partial class SessionServer : IAsyncDisposable
         if (_isolatedStateRoot is null) PtyEnvironment.DaemonSocketPath = _socketPath;
         await StartProgramQuestionAsync(cancellationToken);
 
+        if (TakesCrashLeftovers) await RecoverFromCrashAsync().ConfigureAwait(false);
         StartAccepting();
         StartAbandonedSweep();
+        StartCrashNotes();
         // The operations a replace cut off that no desktop shows: this daemon runs them again itself.
         _ = RelaunchCutOperationsAsync(_acceptCts!.Token);
         // What the daemon before this one recorded and nothing has brought back by now is said, with why.
@@ -1049,6 +1059,8 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// </summary>
     private void WireBacklog()
     {
+        // A chat started in a project (acp.create {project}) starts where the project's terminals do.
+        _acpHandler.ProjectRoot = key => Projects.ProjectRegistry.RootOf(_projectHandler.Registry.Get(key));
         var dir = _isolatedStateRoot ?? BeagleTermPaths.DataDirectory;
         var service = new Backlog.BacklogService(new Backlog.BacklogStore(Path.Combine(dir, "backlog.db")))
         {
@@ -2326,6 +2338,7 @@ public sealed partial class SessionServer : IAsyncDisposable
 
         _acceptCts?.Cancel();
         _abandonedSweepTimer?.Dispose();
+        _crashNoteTimer?.Dispose();
         _backlogHandler?.Sources?.Dispose();
         _backlogHandler?.Service.Dispose();
         _pqService?.Dispose();

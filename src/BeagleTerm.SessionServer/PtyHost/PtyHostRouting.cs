@@ -133,26 +133,21 @@ internal static class PtyHostRouting
     }
 
     /// <summary>
-    /// A fresh daemon's start (not an adoption): sessions in the host that no session server holds
-    /// belonged to a daemon that is gone without handing them on (a crash). Nothing can show them,
-    /// and nothing can stop them from a window, so they are ended — what a crash did before the host.
+    /// The host a predecessor left running, connected as this daemon's own, or null when none runs (or it speaks a
+    /// protocol this build cannot). Never starts one: a fresh daemon asks this to find what a crash left
+    /// (<see cref="SessionServer.RecoverFromCrashAsync"/>).
     /// </summary>
-    public static async Task SweepOrphansAsync(CancellationToken ct)
+    public static async Task<PtyHostClient?> ExistingAsync(CancellationToken ct)
     {
-        if (Current is null) return;
-        PtyHostClient? client;
-        try { client = await PtyHostClient.ConnectAsync(Current.PipeName, TimeSpan.FromMilliseconds(500), ct).ConfigureAwait(false); }
-        catch (PtyHostIncompatibleException) { return; }
-        if (client is null) return;
-        await using (client.ConfigureAwait(false))
+        if (Current is not { } options) return null;
+        await Gate.WaitAsync(ct).ConfigureAwait(false);
+        try
         {
-            foreach (var orphan in (await client.ListAsync(ct).ConfigureAwait(false)).Where(s => !s.Attached))
-            {
-                ServerLog.Log($"ptyhost: ending orphaned session {orphan.Session} (pid {orphan.Pid}): no session server holds it");
-                client.SendControl(new System.Text.Json.Nodes.JsonObject { ["op"] = "close", ["session"] = orphan.Session });
-            }
-            await Task.Delay(100, ct).ConfigureAwait(false);
+            if (_client is { IsClosed: false } live) return live;
+            try { return _client = await PtyHostClient.ConnectAsync(options.PipeName, TimeSpan.FromMilliseconds(500), ct).ConfigureAwait(false); }
+            catch (PtyHostIncompatibleException) { return null; }
         }
+        finally { Gate.Release(); }
     }
 
     private static async Task<PtyHostClient?> ConnectWithRetryAsync(string pipe, TimeSpan budget, CancellationToken ct)
@@ -297,6 +292,14 @@ internal static class PtyHostRouting
             if (File.Exists(candidate)) return candidate;
         }
         return "dotnet";
+    }
+
+    /// <summary>Test seam: the connection goes as a killed daemon's does; the configuration stays for the next one.</summary>
+    internal static async Task DropConnectionForTestsAsync()
+    {
+        var c = _client;
+        _client = null;
+        if (c is not null) await c.DisposeAsync().ConfigureAwait(false);
     }
 
     /// <summary>Test seam: forget the connection and the configuration.</summary>
