@@ -150,8 +150,8 @@ public sealed partial class LocalSessionBridgeManager : ISessionBridgeManager, I
     private readonly ConcurrentDictionary<string, CancellationTokenSource> _reconnectCts = new();
 
     // Loops that are ending (about to publish, or raising their success events) and whose task has not
-    // completed yet. A drop from there on — inside those handlers — the new bridge dies while BridgeReconnected
-    // subscribers are re-attaching — would otherwise find that finishing task, conclude a loop was
+    // completed yet. A drop from there on (the new bridge dies while BridgeReconnected subscribers are
+    // re-attaching, or sooner) would otherwise find that finishing task, conclude a loop was
     // already running, and start none: a lost wakeup, and that key never reconnects again.
     private readonly ConcurrentDictionary<Task, byte> _finishingReconnects = new();
     private readonly CancellationTokenSource _disposeCts = new();
