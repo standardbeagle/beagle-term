@@ -670,6 +670,7 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
             SessionKey = JsonString(el, "sessionKey", MaxFieldChars),
             Args = JsonArgs(el),
             NameSource = ProcessNameSources.Normalize(JsonString(el, "nameSource", 16)),
+            Place = ProcessPlaces.Normalize(JsonString(el, "place", ProcessPlaces.MaxChars)),
         });
         return new Outcome(Ok, new Change(from is null || from == desktopId ? [desktopId] : [desktopId, from], null,
             ProcessField(processId)), from is null || from == desktopId ? null : [from]);
@@ -703,7 +704,8 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
             sessionKey: Text(r, "sessionKey", MaxFieldChars),
             name: Text(r, "name", MaxNameChars),
             command: Text(r, "command", MaxFieldChars),
-            nameSource: ProcessNameSources.Normalize(Text(r, "nameSource", 16)));
+            nameSource: ProcessNameSources.Normalize(Text(r, "nameSource", 16)),
+            place: ProcessPlaces.Normalize(Text(r, "place", ProcessPlaces.MaxChars)));
         return Done(ForDesktop(DesktopOfProcess(processId), ProcessField(processId)));
     }
 

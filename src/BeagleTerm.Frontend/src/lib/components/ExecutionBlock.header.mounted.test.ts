@@ -138,7 +138,7 @@ describe('terminal block header', () => {
     expect(q('[data-testid="pane-controls"]')).toBeNull();
   });
 
-  it('names the host by its computer, not the address the connection was made with', async () => {
+  it('names a host reached at an address nothing names by the address, its computer in the tooltip', async () => {
     sm.current = {
       id: 'sm-1', connectionKind: 'ssh', connectionUri: 'workspace://beagle@100.64.0.12:22',
       connectionKey: 'beagle@100.64.0.12:22', hostLabel: '100.64.0.12', cwd: '', env: {}, shellPath: '', state: 'connected'
@@ -149,8 +149,8 @@ describe('terminal block header', () => {
     render({});
     await tick();
     const chip = q('[data-testid="pty-host"]');
-    expect(chip?.textContent).toBe('basehub');
-    expect(chip?.getAttribute('title')).toBe('Running on basehub · beagle@100.64.0.12:22');
+    expect(chip?.textContent).toBe('100.64.0.12');
+    expect(chip?.getAttribute('title')).toBe('Running on 100.64.0.12 (basehub) · beagle@100.64.0.12:22');
   });
 
   it('names no host when it is the only host the window holds, or this computer', async () => {
