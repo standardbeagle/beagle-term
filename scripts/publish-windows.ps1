@@ -148,6 +148,13 @@ if ($LASTEXITCODE -ne 0) { throw "dotnet restore failed ($LASTEXITCODE)" }
 
 Write-Host "==> Publishing $rid ($Configuration)" -ForegroundColor Cyan
 [string[]]$versionArgs = if ($Version) { @("-p:Version=$Version") } else { @() }
+# The date of the commit being built, stamped into every assembly (Directory.Build.props, BuildInfo.CommitDate)
+# for the window's build chip. The commit's date, not the clock's, so a rebuild stays byte-identical; a
+# variable, so the payload publishes the app runs through Exec inherit it.
+if (-not $env:BEAGLE_COMMIT_DATE) {
+    $commitDate = git -C $repo log -1 --format=%cI 2>$null
+    if ($LASTEXITCODE -eq 0 -and $commitDate) { $env:BEAGLE_COMMIT_DATE = "$commitDate".Trim() }
+}
 dotnet publish $project -c $Configuration -r $rid -o $publishDir @versionArgs
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed ($LASTEXITCODE)" }
 

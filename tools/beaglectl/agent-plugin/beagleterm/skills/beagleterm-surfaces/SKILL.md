@@ -24,6 +24,7 @@ cannot answer your question for the user, or post, update or close your surfaces
 | timings or sizes over several runs | `surface_post {id: "timings", kind: "chart", data: {type: "line", series: [...]}}` |
 | "Here's the plan - OK to go ahead?" | `surface_ask {title: "Ship the migration?", markdown: plan}` (Approve / Request changes) |
 | a long HTML-worthy report or dashboard | `surface_post {id: "report", kind: "frame", data: {html}}`, or `notice_post` with `html` (beagleterm-notices) |
+| a written report or findings (sections, tables, lists) | `surface_post {id: "report", kind: "markdown", data: {markdown}}`; see "Write a report" below |
 
 A one-off "done" or a single decision is a notice (beagleterm-notices); several decisions are an
 interview (beagleterm-interview).
@@ -87,6 +88,24 @@ the answer reaches you the same way. The `data` shape depends on the kind:
 
 `surface_update {id, data?, title?, state?: fresh or stale, actions?}` changes only what you pass. Mark
 results `stale` while you recompute rather than deleting them.
+
+## Write a report
+
+A `markdown` surface is set as a document: a proportional font at a readable line length, real
+tables with borders and wrapping cells, lists as lists, code in mono. It only looks that way if the
+markdown says what it is. Write it for that:
+
+- **Tables are markdown tables** (`| a | b |` with a `|---|---|` row), one fact per cell. Never
+  space-align columns, and never put a table in a fenced code block: both render as monospace text
+  that runs off the side of the pane.
+- **Short sections under `##` headings**, two to four sentences a paragraph.
+- **A list is a bulleted list.** "Merged: #251 (x), #252 (y), #253 (z)" is a list of three; write it
+  as three bullets.
+- **Keep table cells short.** A cell that needs a paragraph belongs in a bullet under the table.
+- Code spans and fenced blocks are for commands, paths and output only.
+
+Update a report in place with `surface_update {id, data: {markdown}}`; posting a new id makes a
+second copy.
 
 ## Publish a live widget (a tool's table, kept up to date)
 
