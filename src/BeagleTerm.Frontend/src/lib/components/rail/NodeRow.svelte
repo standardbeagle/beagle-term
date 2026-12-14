@@ -36,6 +36,8 @@
   import { inBackgroundOf, lastOutputOf } from '$lib/stores/rail.svelte';
   import StateOrb from './StateOrb.svelte';
   import MetaLine, { type MetaPhrase } from './MetaLine.svelte';
+  import ActivityBadges from '../ActivityBadges.svelte';
+  import { badgeText, type OwnedBadge } from '$lib/terminal/activity-badges';
   import HostTag from './HostTag.svelte';
   import RailIcon, { type RailIconName } from './rail-icons.svelte';
   import type { DesktopProcess } from '$lib/types/desktop';
@@ -104,6 +106,8 @@
     executing?: boolean;
     /** The desktop the row is under, for the details card. */
     desktopName?: string;
+    /** Status badges this terminal's program set (activity-badges.ts). Never attention. */
+    badges?: OwnedBadge[];
     /** Buttons at the row's end — an ended process's Resume and Dismiss (EndedTileActions). */
     actions?: Snippet;
   }
@@ -111,7 +115,7 @@
   let {
     node, now, tabStop, posinset, setsize, onActivate, level = 2, crumb,
     processId, processType, foreground = false, onContextMenu, onClose, renaming = false, onRename, onRenameDone,
-    onPressDrag, dragOffset = null, settling = false, process, chat, executing = false, desktopName, actions
+    onPressDrag, dragOffset = null, settling = false, process, chat, executing = false, desktopName, badges = [], actions
   }: Props = $props();
 
   // ── Who it is (the dock card's derivation, process-identity.ts) ────────────────────────────
@@ -253,6 +257,7 @@
     if (crumb) out.push({ key: 'crumb', text: crumb, title: crumb });
     return out;
   });
+  const badgeWords = $derived(badges.map((b) => `, ${badgeText(b)}`).join(''));
   // A quiet row with nothing to add is one line; a host tag or a failure earns the second.
   // An ended row always says so: "ended" is the whole difference from a quiet one.
   const isEnded = $derived(node.status === 'exited' || node.status === 'lost');
@@ -270,8 +275,8 @@
   aria-posinset={posinset}
   aria-setsize={setsize}
   aria-label={who
-    ? `${who.who}: ${who.lead}${whoLine ? `, ${whoLine}` : ''} — ${nodeAccessibleName(node, age)}`
-    : nodeAccessibleName(node, age)}
+    ? `${who.who}: ${who.lead}${whoLine ? `, ${whoLine}` : ''} — ${nodeAccessibleName(node, age)}${badgeWords}`
+    : `${nodeAccessibleName(node, age)}${badgeWords}`}
   aria-describedby={hover.open ? hover.id : undefined}
   bind:this={rowEl}
   data-agent={who?.agent}
@@ -340,6 +345,9 @@
     </span>
     {#if twoLines}
       <MetaLine phrases={orb === null && !isEnded ? phrases.filter((p) => p.key !== 'state') : phrases} lead={node.hostLabel ? hostLead : undefined} />
+    {/if}
+    {#if badges.length > 0}
+      <ActivityBadges {badges} inert />
     {/if}
     </span>
   </span>

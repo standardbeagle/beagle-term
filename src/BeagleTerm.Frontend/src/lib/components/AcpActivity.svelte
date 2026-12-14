@@ -10,6 +10,8 @@
    */
   import { KIND_ICON, type AcpActivity, type ToolCall } from '$lib/stores/acp-activity.svelte';
   import { settingsStore } from '$lib/stores/settings.svelte';
+  import { terminalIdsOf, type AcpTerminals, type AcpTerminalState } from '$lib/stores/acp-terminals.svelte';
+  import AcpTerminalBlock from './AcpTerminalBlock.svelte';
 
   interface Props {
     activity: AcpActivity;
@@ -22,8 +24,30 @@
      * Without this the component renders the session-level view: plan and the silence warning.
      */
     batchId?: string;
+    /**
+     * The agent terminals BeagleTerm runs for this chat (ACP client terminals). A call naming one in
+     * its content shows it as a live terminal block; a terminal id this does not know is the agent's
+     * own and is not one.
+     */
+    terminals?: AcpTerminals;
+    /** The chat's session id and session manager: where a terminal block's Stop and attach go. */
+    chatSessionId?: string | null;
+    sessionManagerId?: string;
   }
-  let { activity, processing = false, batchId }: Props = $props();
+  let { activity, processing = false, batchId, terminals, chatSessionId = null, sessionManagerId }: Props = $props();
+
+  /** The terminals of ours a call names, in the order it named them. */
+  function terminalsOf(call: ToolCall): AcpTerminalState[] {
+    if (!terminals) return [];
+    return terminalIdsOf(call.content)
+      .map((id) => terminals.get(id))
+      .filter((t): t is AcpTerminalState => !!t);
+  }
+
+  /** A call whose terminal still runs is live whatever the agent reports: the user may want to watch or stop it. */
+  function hasRunningTerminal(call: ToolCall): boolean {
+    return terminalsOf(call).some((t) => t.state === 'running');
+  }
 
   /**
    * Ticks only while something is running, so an idle chat costs nothing — and not at all while
@@ -75,6 +99,7 @@
 
   function textOf(call: ToolCall): string {
     return call.content
+      .filter((c) => c.type !== 'terminal')
       .map((c) => c.text ?? c.content?.text ?? (c.type === 'diff' ? c.path : '') ?? '')
       .filter(Boolean)
       .join('\n');
@@ -85,12 +110,10 @@
    * flight is the part with an uncertain outcome, and the reason this component exists.
    */
   const batchCalls = $derived(batchId ? activity.callsInBatch(batchId) : []);
-  const doneCalls = $derived(
-    batchCalls.filter((c) => c.status === 'completed' || c.status === 'failed' || c.status === 'interrupted')
-  );
-  const liveCalls = $derived(
-    batchCalls.filter((c) => c.status === 'in_progress' || c.status === 'pending')
-  );
+  const isDone = (c: ToolCall) =>
+    (c.status === 'completed' || c.status === 'failed' || c.status === 'interrupted') && !hasRunningTerminal(c);
+  const doneCalls = $derived(batchCalls.filter(isDone));
+  const liveCalls = $derived(batchCalls.filter((c) => !isDone(c)));
 
   const failedCount = $derived(doneCalls.filter((c) => c.status === 'failed').length);
 
@@ -119,7 +142,7 @@
   /** Expanded while running so detail is visible exactly when the outcome is uncertain. */
   let collapsed = $state<Record<string, boolean>>({});
   function isOpen(call: ToolCall): boolean {
-    return collapsed[call.id] ?? call.status === 'in_progress';
+    return collapsed[call.id] ?? (call.status === 'in_progress' || hasRunningTerminal(call));
   }
 </script>
 
@@ -162,6 +185,7 @@
 {#snippet callRow(call: ToolCall)}
   {@const body = textOf(call)}
   {@const quiet = silence(call)}
+  {@const calledTerminals = terminalsOf(call)}
   <article class={'call call-' + call.status}>
     <button
       type="button"
@@ -189,10 +213,13 @@
       </span>
     </button>
 
-    {#if isOpen(call) && (body || call.locations.length > 0)}
+    {#if isOpen(call) && (body || call.locations.length > 0 || calledTerminals.length > 0)}
       <div class="call-body">
         {#each call.locations as loc (loc.path)}
           <div class="call-loc">{loc.path}{#if loc.line}:{loc.line}{/if}</div>
+        {/each}
+        {#each calledTerminals as terminal (terminal.terminalId)}
+          <AcpTerminalBlock {terminal} {chatSessionId} {sessionManagerId} />
         {/each}
         {#if body}<pre class="call-out">{body}</pre>{/if}
       </div>

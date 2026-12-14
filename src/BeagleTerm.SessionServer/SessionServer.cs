@@ -532,6 +532,8 @@ public sealed partial class SessionServer : IAsyncDisposable
         _copilotTranscripts = new LegacyCopilotTranscripts(_transcripts);
         _acpHandler = new AcpRpcHandler(_clients, _transcripts);
         _processHandler = new ProcessRpcHandler(_sessionManagers, _clients, _transcripts, _operations);
+        // An /acp agent's commands run as terminals of this daemon (ACP client terminals: AcpTerminalHost).
+        _acpHandler.UseProcesses(_processHandler);
         _operationHandler = new OperationRpcHandler(_operations, _processHandler, _clients);
         _desktopStore = new SessionStore(Path.Combine(isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "desktops.db"));
         _desktopHandler = new DesktopRpcHandler(new LayoutService(_desktopStore, msg => ServerLog.Log(msg), keepsAWindowTab: false));
@@ -645,6 +647,8 @@ public sealed partial class SessionServer : IAsyncDisposable
         _copilotTranscripts = new LegacyCopilotTranscripts(_transcripts);
         _acpHandler = new AcpRpcHandler(_clients, _transcripts);
         _processHandler = new ProcessRpcHandler(_sessionManagers, _clients, _transcripts, _operations);
+        // An /acp agent's commands run as terminals of this daemon (ACP client terminals: AcpTerminalHost).
+        _acpHandler.UseProcesses(_processHandler);
         _operationHandler = new OperationRpcHandler(_operations, _processHandler, _clients);
         _desktopStore = new SessionStore(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "desktops.db"));
         _desktopHandler = new DesktopRpcHandler(new LayoutService(_desktopStore, msg => ServerLog.Log(msg), keepsAWindowTab: false));
