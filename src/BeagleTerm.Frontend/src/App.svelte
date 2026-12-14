@@ -135,6 +135,8 @@
   import { startWindowCalls } from '$lib/stores/window-call-wiring';
   import { startDesktopSync } from '$lib/stores/desktop-sync';
   import { connectionKindFromString } from '$lib/utils/connection';
+  import type { ConnectionEntry } from '$lib/utils/connection-autocomplete';
+  import { connectedShellHosts, openWindowsShell } from '$lib/stores/windows-shells';
 
   // --- Panel toggles (the right rail's visibility is dockStore's) ---
   let showEnvVars = $state(false);
@@ -297,10 +299,14 @@
   let terminalRef = $derived(overlayManager.activeOverlay?.terminalRef);
 
   // --- Connection handling ---
-  function handleSelectConnection(connection: { kind: string; name: string; uri?: string }) {
+  function handleSelectConnection(connection: ConnectionEntry) {
     const desktopId = desktopStore.activeDesktopId;
     if (!desktopId) return;
     showConnectionPopup = false;
+    if (connection.shell) {
+      openWindowsShell(desktopId, connection.shell);
+      return;
+    }
 
     const kind = connectionKindFromString(connection.kind);
     if (kind === 'local') {
@@ -1239,6 +1245,7 @@
       onSelectConnection={handleSelectConnection}
       onRunCommand={handleRunCommand}
       onClose={() => { showConnectionPopup = false; }}
+      shellHosts={connectedShellHosts()}
     />
   {/if}
   {#if showGoto}

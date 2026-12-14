@@ -19,7 +19,10 @@
 <script lang="ts">
   /**
    * One desktop in the rail (spec v11 §4.1, §7.4): a monogram tile with its corner badge, the
-   * name, and a meta line of host tag · branch · path. Replaces `DesktopCard.svelte` and keeps
+   * name, and a meta line that describes the DESKTOP: its host tag, then what its terminals are doing
+   * (`1 needs you · 3 working · 8 terminals`). Only a desktop of one terminal shows that terminal's
+   * branch, path and status badges: with several, they would be one terminal's facts worn by all of
+   * them (each is on its own row). Replaces `DesktopCard.svelte` and keeps
    * every contract the E2E suite reads from it (§9.1): the root is `card tab` with `active` /
    * `needs-input` / `collapsed`; `.tab-name` (absent when collapsed); `.tab-rename-input`;
    * `.tab-close`; `.card-initials`; `.state-indicator`; `.connection-badge`; `.unread-badge`.
@@ -74,8 +77,8 @@
     /** The desktop's children, counted (rail graph). */
     aggregate?: NodeAggregate;
     /**
-     * Status badges its terminals' programs set (`key=value`, activity-badges.ts): shown under the
-     * name, pressable on mousedown like the row's other buttons. Never attention — no class, no badge.
+     * Status badges its one terminal's program set (`key=value`, activity-badges.ts), while that
+     * terminal has no row of its own below to carry them: shown under the name, pressable on mousedown like the row's other buttons. Never attention — no class, no badge.
      */
     badges?: OwnedBadge[];
     expanded?: boolean;
@@ -163,8 +166,17 @@
     badge === null ? undefined : badge === 'unseen' && unreadText ? unreadText : DESKTOP_BADGE_LABEL[badge]
   );
 
+  /** Several terminals: the line is about all of them, never one of them's branch and path. */
+  const several = $derived(processCount > 1);
   const phrases = $derived.by<MetaPhrase[]>(() => {
     const out: MetaPhrase[] = [];
+    if (several) {
+      for (const text of counts) {
+        out.push({ key: text, text, tone: / needs? you$/.test(text) ? 'needs' : / failed$/.test(text) ? 'err' : undefined });
+      }
+      out.push({ key: 'total', text: `${processCount} terminals` });
+      return out;
+    }
     if (gitBranch) out.push({ key: 'branch', text: gitBranch, title: gitBranch, elide: true });
     if (cwd) out.push({ key: 'path', text: cwd, title: cwd, elide: true });
     return out;
@@ -185,7 +197,7 @@
       host ? host.label : null,
       ...phrases.map((p) => p.text),
       badgeLabel && !((badge === 'needs' && aggregate.needs > 0) || (badge === 'working' && aggregate.working > 0)) ? badgeLabel : null,
-      ...counts,
+      ...(several ? [] : counts),
       ...badges.map(badgeText),
       'Enter to open',
       canClose ? 'Delete to close' : null

@@ -140,6 +140,7 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
         register("acp:input", HandleInputAsync);
         register("acp:close", HandleCloseAsync);
         register("acp:abort", HandleAbortAsync);
+        register("acp:terminalKill", HandleTerminalKillAsync);
         register("acp:permissionResponse", HandlePermissionResponseAsync);
         register("acp:setConfigOption", HandleSetConfigOptionAsync);
         register("acp:list", HandleListAsync);
@@ -558,6 +559,39 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
         {
             DiagnosticLog.Log($"acp:abort failed for {sessionId}: {ex.Message}");
             _sender.ReplyErrorAs("acp:error", RequestIds.From(payload), $"Could not stop the agent: {ErrorSanitizer.ForClient(ex)}");
+        }
+    }
+
+    /// <summary>
+    /// <c>acp:terminalKill {sessionId, terminalId}</c> — Stop on an agent terminal's block. Answered with
+    /// <c>acp:terminalKill:result</c> or <c>acp:terminalKill:error</c> naming why, never silence.
+    /// </summary>
+    private async Task HandleTerminalKillAsync(JsonElement payload)
+    {
+        const string method = "acp:terminalKill";
+        var ids = RequestIds.From(payload);
+        var sessionId = JsonPayload.String(payload, "sessionId");
+        var terminalId = JsonPayload.String(payload, "terminalId");
+        if (string.IsNullOrEmpty(sessionId) || string.IsNullOrEmpty(terminalId))
+        {
+            _sender.ReplyError(method, ids, "Which terminal to stop was not named");
+            return;
+        }
+        if (ChannelFor(sessionId) is not { } channel)
+        {
+            _sender.ReplyError(method, ids, "This chat is not connected here");
+            return;
+        }
+
+        try
+        {
+            await channel.KillTerminalAsync(sessionId, terminalId);
+            _sender.Reply(method, ids, new Dictionary<string, object?> { ["sessionId"] = sessionId, ["terminalId"] = terminalId });
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"acp:terminalKill failed for {sessionId}/{terminalId}: {ex.Message}");
+            _sender.ReplyError(method, ids, $"Could not stop the terminal: {ErrorSanitizer.ForClient(ex)}");
         }
     }
 

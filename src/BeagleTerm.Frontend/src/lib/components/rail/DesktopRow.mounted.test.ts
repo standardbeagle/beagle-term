@@ -56,6 +56,7 @@ async function rowFor(props: Record<string, unknown>): Promise<HTMLElement> {
 
 /** What the tile's corner draws: the orb's shape, or null when quiet. */
 const orb = (row: HTMLElement) => row.querySelector('.state-indicator .orb')?.getAttribute('data-s') ?? null;
+const agg = (over: Record<string, number>) => ({ total: 0, needs: 0, working: 0, failed: 0, disconnected: 0, unverified: 0, ...over });
 const classes = (row: HTMLElement) => [...row.querySelector('.state-indicator')!.classList];
 
 describe('a desktop row carries one badge on its monogram (spec §2.4, §7.5)', () => {
@@ -169,8 +170,6 @@ describe('a desktop row keeps the card contracts (§9.1)', () => {
 });
 
 describe('a desktop row is a tree item (spec §5.3)', () => {
-  const agg = (over: Record<string, number>) => ({ total: 0, needs: 0, working: 0, failed: 0, disconnected: 0, unverified: 0, ...over });
-
   it('is level 1, selected when it is the open desktop, and holds the tab stop only when told', async () => {
     const row = await rowFor({ isActive: true, tabStop: true });
     expect(row.getAttribute('role')).toBe('treeitem');
@@ -216,7 +215,23 @@ describe('a desktop row is a tree item (spec §5.3)', () => {
   });
 });
 
-describe('a desktop row shows its terminals\' status badges', () => {
+describe('a desktop of several terminals describes the desktop, not one of them', () => {
+  const desktop = { id: 'd1', name: 'build', processes: [{ id: 'p1' }, { id: 'p2' }, { id: 'p3' }] };
+  const line = (row: HTMLElement) => [...row.querySelectorAll('.m .sg')].map((p) => p.textContent);
+
+  it('says what its terminals are doing, what needs the user first, and no branch or path', async () => {
+    const row = await rowFor({ desktop, gitBranch: 'main', cwd: '~/src', aggregate: agg({ total: 3, needs: 1, working: 2 }) });
+    expect(line(row)).toEqual(['1 needs you', '2 working', '3 terminals']);
+    expect(row.querySelector('.m .sg')!.classList).toContain('needs');
+    expect(row.getAttribute('aria-label')).toBe('build, 1 needs you, 2 working, 3 terminals, Enter to open, Delete to close');
+  });
+
+  it('a quiet one only counts them', async () => {
+    expect(line(await rowFor({ desktop, cwd: '~/src', aggregate: agg({ total: 3 }) }))).toEqual(['3 terminals']);
+  });
+});
+
+describe('a desktop row shows its one terminal\'s status badges', () => {
   const badges = [{ key: 'proxy', value: ':3000', action: 'open', processId: 'dp-1' }, { key: 'errors', value: '2', processId: 'dp-1' }];
 
   it('renders them under the name, inert inside the treeitem, named in its label, and raises no attention', async () => {

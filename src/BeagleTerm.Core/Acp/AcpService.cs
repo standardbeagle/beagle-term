@@ -33,6 +33,16 @@ public sealed class AcpService : IAsyncDisposable
 
     private readonly ConcurrentDictionary<string, AcpSession> _sessions = new();
     private readonly Action<string>? _logger;
+
+    /// <summary>
+    /// Where agents' <c>terminal/*</c> requests run, or null where nothing can host them (the GUI's
+    /// in-process fallback). Advertised at <c>initialize</c> as <c>clientCapabilities.terminal</c> only
+    /// when set, so set it before the first session is created. See <see cref="IAcpTerminalHost"/>.
+    /// </summary>
+    public IAcpTerminalHost? Terminals { get; set; }
+
+    /// <summary>The clock grants are aged by (<see cref="AcpTerminalGrants"/>); a test may fix it.</summary>
+    internal Func<DateTime> UtcNow { get; set; } = () => DateTime.UtcNow;
     private int _disposed;
 
     public AcpService(Action<string>? logger = null)
@@ -383,6 +393,9 @@ public sealed class AcpService : IAsyncDisposable
                     // Questions mid-turn (codex-acp's plan-mode questions, agy's ask_question). An
                     // agent asks only a client that says it can answer (AcpQuestions).
                     elicitation = AcpQuestions.ClientCapability,
+                    // Commands the agent runs become terminals the user can watch, scroll and stop
+                    // (IAcpTerminalHost) — offered only where a host can run them beside the agent.
+                    terminal = Terminals is not null,
                 }
             }, handshake.Token).ConfigureAwait(false);
 
@@ -532,6 +545,8 @@ public sealed class AcpService : IAsyncDisposable
         // answer either. Released so the awaiting handlers unwind instead of being held by a
         // session that no longer exists.
         ReleasePendingPermissions(exited, "the agent exited");
+        // Nothing is left to release its terminals; they end with it (what the chat shows of them stays).
+        ReleaseTerminals(exited.Id);
         SessionExited?.Invoke(exited.Id);
     }
 
@@ -620,6 +635,8 @@ public sealed class AcpService : IAsyncDisposable
         // Both on failure: the error is what happened, idle is that the turn is over. A client
         // that got only the error kept its spinner up for a turn that would never end. The two
         // are raised outside the lock, error first.
+        // A turn's unused approvals end with it (AcpTerminalGrants): a later turn's terminal is asked about anew.
+        s.TerminalGrants.EndTurn();
         s.Turns.End(failure is null ? AgentTurnOutcomes.Done : AgentTurnOutcomes.Failed,
             () => Volatile.Write(ref s.TurnInFlight, 0),
             a =>
@@ -800,7 +817,36 @@ public sealed class AcpService : IAsyncDisposable
         await s.Connection.StopAsync(ct).ConfigureAwait(false);
         _sessions.TryRemove(new KeyValuePair<string, AcpSession>(s.Id, s));
         ReleasePendingPermissions(s, "the session was closed");
+        ReleaseTerminals(s.Id);
         s.Connection.Dispose();
+    }
+
+    /// <summary>Whether the session has a terminal whose command still runs (the chat counts as working).</summary>
+    public bool HasRunningTerminals(string sessionId) => Terminals?.HasRunning(sessionId) == true;
+
+    /// <summary>
+    /// The user's Stop on a terminal block: the spec's <c>terminal/kill</c>, so the agent still reads
+    /// the output and the exit status, and still releases it. False when the chat has no such terminal.
+    /// </summary>
+    public async Task<bool> KillTerminalAsync(string sessionId, string terminalId, CancellationToken ct = default)
+    {
+        if (Terminals is not { } host) return false;
+        try
+        {
+            await host.KillAsync(sessionId, terminalId, ct).ConfigureAwait(false);
+            return true;
+        }
+        catch (KeyNotFoundException) { return false; }
+    }
+
+    private void ReleaseTerminals(string sessionId)
+    {
+        if (Terminals is not { } host) return;
+        _ = Task.Run(async () =>
+        {
+            try { await host.ReleaseAllAsync(sessionId).ConfigureAwait(false); }
+            catch (Exception ex) { _logger?.Invoke($"[ACP] releasing the terminals of {sessionId} failed: {ex.GetType().Name}"); }
+        });
     }
 
     /// <summary>
@@ -993,7 +1039,39 @@ public sealed class AcpService : IAsyncDisposable
         switch (method)
         {
             case "session/request_permission":
-                return await HandlePermissionRequestAsync(session, prm).ConfigureAwait(false);
+            {
+                var answer = await HandlePermissionRequestAsync(session, prm).ConfigureAwait(false);
+                // An approved execute tool call covers the terminal that runs it (AcpTerminalGrants).
+                session.TerminalGrants.Observe(prm, answer, UtcNow());
+                return answer;
+            }
+
+            case "terminal/create" when Terminals is not null:
+                return await CreateTerminalAsync(session, prm).ConfigureAwait(false);
+
+            case "terminal/output" when Terminals is { } host:
+            {
+                var output = host.Output(session.Id, RequireTerminalId(prm));
+                var reply = new Dictionary<string, object?> { ["output"] = output.Output, ["truncated"] = output.Truncated };
+                // Present only once the command has exited, as the spec has it.
+                if (output.ExitStatus is { } exit)
+                    reply["exitStatus"] = new { exitCode = exit.ExitCode, signal = exit.Signal };
+                return reply;
+            }
+
+            case "terminal/wait_for_exit" when Terminals is { } host:
+            {
+                var exit = await host.WaitForExitAsync(session.Id, RequireTerminalId(prm), CancellationToken.None).ConfigureAwait(false);
+                return new { exitCode = exit.ExitCode, signal = exit.Signal };
+            }
+
+            case "terminal/kill" when Terminals is { } host:
+                await host.KillAsync(session.Id, RequireTerminalId(prm), CancellationToken.None).ConfigureAwait(false);
+                return new { };
+
+            case "terminal/release" when Terminals is { } host:
+                await host.ReleaseAsync(session.Id, RequireTerminalId(prm), CancellationToken.None).ConfigureAwait(false);
+                return new { };
 
             case "elicitation/create":
                 return await HandleQuestionAsync(session, prm).ConfigureAwait(false);
@@ -1063,6 +1141,125 @@ public sealed class AcpService : IAsyncDisposable
         }
         return new { content = sb.ToString() };
     }
+
+    /// <summary>Bounds on a <c>terminal/create</c>, checked before anything is started.</summary>
+    internal const int MaxTerminalArgs = 1024;
+    internal const int MaxTerminalEnv = 256;
+    internal const int MaxTerminalTextChars = 32 * 1024;
+
+    /// <summary>
+    /// <c>terminal/create</c>: validated, then passed through the permission flow unless the user
+    /// already approved this command as the agent's own tool call (<see cref="AcpTerminalGrants"/>),
+    /// then started by the host. Answers with the terminal id at once; the command runs on.
+    /// </summary>
+    private async Task<object?> CreateTerminalAsync(AcpSession session, JsonElement? prm)
+    {
+        var spec = ReadTerminalSpec(session, prm);
+        var line = AcpTerminalCommandLine.Display(spec.Command, spec.Args);
+
+        // The plain join is how agents spell a command line in their own tool call; the display line quotes it.
+        var plain = spec.Args.Count == 0 ? spec.Command : spec.Command + " " + string.Join(' ', spec.Args);
+        if (!session.TerminalGrants.TryConsume(UtcNow(), plain, line))
+        {
+            // The same flow as the agent's own requests: the chat's prompt, its level, its release on
+            // Stop and close. A terminal is never a way to run a command nobody approved.
+            var answer = await HandlePermissionRequestAsync(session, TerminalPermissionRequest(session, spec, line)).ConfigureAwait(false);
+            if (AcpTerminalCommandLine.SelectedOption(answer) != TerminalAllowOption)
+                throw new AcpUserFacingException($"The user did not allow running '{line}'.");
+        }
+
+        var terminalId = await Terminals!.CreateAsync(session.Id, spec, CancellationToken.None).ConfigureAwait(false);
+        // The chat ended while the command was starting: its terminals were released before this one
+        // existed, and nothing else would ever end it.
+        if (!_sessions.TryGetValue(session.Id, out var live) || !ReferenceEquals(live, session))
+        {
+            await Terminals.ReleaseAllAsync(session.Id).ConfigureAwait(false);
+            throw new AcpUserFacingException("The session has ended.");
+        }
+        return new { terminalId };
+    }
+
+    internal const string TerminalAllowOption = "allow";
+    internal const string TerminalRejectOption = "reject";
+
+    /// <summary>The permission request a <c>terminal/create</c> nobody approved is asked as: run this command, here.</summary>
+    private static JsonElement TerminalPermissionRequest(AcpSession session, AcpTerminalSpec spec, string line)
+        => JsonSerializer.SerializeToElement(new
+        {
+            sessionId = session.AcpSessionId,
+            toolCall = new
+            {
+                toolCallId = "terminal-" + Guid.NewGuid().ToString("N"),
+                title = "Run " + line,
+                kind = "execute",
+                status = "pending",
+                // The whole request — environment included — is what is approved, so it is what is shown.
+                rawInput = new { command = spec.Command, args = spec.Args, cwd = spec.Cwd, env = spec.Env },
+                locations = new[] { new { path = spec.Cwd } },
+            },
+            options = new object[]
+            {
+                new { optionId = TerminalAllowOption, name = "Run it", kind = "allow_once" },
+                new { optionId = TerminalRejectOption, name = "Don't run", kind = "reject_once" },
+            },
+        });
+
+    /// <summary>Reads and bounds a <c>terminal/create</c>'s parameters; a request out of bounds is refused, not trimmed.</summary>
+    internal static AcpTerminalSpec ReadTerminalSpec(string sessionCwd, JsonElement? prm)
+    {
+        if (prm is not { ValueKind: JsonValueKind.Object } p)
+            throw new AcpUserFacingException("terminal/create needs parameters.");
+
+        var command = GetString(p, "command");
+        if (string.IsNullOrWhiteSpace(command) || command.Length > MaxTerminalTextChars || command.Contains('\0'))
+            throw new AcpUserFacingException("terminal/create needs a command.");
+
+        var args = new List<string>();
+        if (p.TryGetProperty("args", out var argsEl) && argsEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var a in argsEl.EnumerateArray())
+            {
+                if (args.Count >= MaxTerminalArgs)
+                    throw new AcpUserFacingException($"terminal/create accepts at most {MaxTerminalArgs} arguments.");
+                if (a.ValueKind != JsonValueKind.String || a.GetString() is not { } s || s.Length > MaxTerminalTextChars || s.Contains('\0'))
+                    throw new AcpUserFacingException("terminal/create arguments must be strings.");
+                args.Add(s);
+            }
+        }
+
+        var env = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (p.TryGetProperty("env", out var envEl) && envEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var e in envEl.EnumerateArray())
+            {
+                if (env.Count >= MaxTerminalEnv)
+                    throw new AcpUserFacingException($"terminal/create accepts at most {MaxTerminalEnv} environment variables.");
+                var name = GetString(e, "name");
+                var value = GetString(e, "value");
+                if (string.IsNullOrEmpty(name) || name.Length > 256 || name.Contains('=') || name.Contains('\0')
+                    || value is null || value.Length > MaxTerminalTextChars || value.Contains('\0'))
+                    throw new AcpUserFacingException("terminal/create environment variables need a name and a value.");
+                env[name] = value;
+            }
+        }
+
+        var cwd = GetString(p, "cwd");
+        if (string.IsNullOrEmpty(cwd)) cwd = sessionCwd;
+        else if (!Path.IsPathRooted(cwd))
+            throw new AcpUserFacingException("terminal/create needs an absolute cwd.");
+        if (!Directory.Exists(cwd))
+            throw new AcpUserFacingException($"The directory '{cwd}' does not exist on this host.");
+
+        long? limit = p.TryGetProperty("outputByteLimit", out var limitEl) && limitEl.ValueKind == JsonValueKind.Number
+            && limitEl.TryGetInt64(out var l) ? l : null;
+
+        return new AcpTerminalSpec(command, args, env, cwd, AcpTerminalOutputBuffer.ResolveLimit(limit));
+    }
+
+    private static AcpTerminalSpec ReadTerminalSpec(AcpSession session, JsonElement? prm) => ReadTerminalSpec(session.Cwd, prm);
+
+    private static string RequireTerminalId(JsonElement? prm)
+        => GetString(prm, "terminalId") is { Length: > 0 } id ? id : throw new AcpUserFacingException("Missing terminalId.");
 
     private Task<object?> HandlePermissionRequestAsync(AcpSession session, JsonElement? prm)
     {
@@ -1184,6 +1381,7 @@ public sealed class AcpService : IAsyncDisposable
         foreach (var (_, session) in _sessions)
         {
             ReleasePendingPermissions(session, "the service shut down");
+            ReleaseTerminals(session.Id);
             session.Connection.Dispose();
         }
         _sessions.Clear();
@@ -1227,6 +1425,8 @@ public sealed class AcpService : IAsyncDisposable
             set => Volatile.Write(ref _permission, (int)value);
         }
         private int _permission;
+        /// <summary>The agent's approved execute tool calls, covering the terminals that run them.</summary>
+        public AcpTerminalGrants TerminalGrants { get; } = new();
 
         public AcpSession(string id, AcpConnection connection, string cwd)
         {
