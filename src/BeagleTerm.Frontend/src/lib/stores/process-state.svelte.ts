@@ -163,8 +163,11 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
      * `profileId`: the saved profile this tab opens. It is recorded on the process (so the
      * restore and the retry connect through it too) and sent with the connect, which the
      * backend then serves from the profile rather than from `uri`.
+     *
+     * `onConnected`: called once the connect succeeded and the tab holds its session (the Host
+     * box records a typed host in the history then, so a typo that never connected is not kept).
      */
-    opts: { removeOnFailure?: boolean; failureTitle?: string; profileId?: string } = {}
+    opts: { removeOnFailure?: boolean; failureTitle?: string; profileId?: string; onConnected?: () => void } = {}
   ): string {
     const processId = crypto.randomUUID();
     const hostname = uriHost(uri);
@@ -198,6 +201,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
       }
       ctx.updateProcess(desktopId, processId, (p) => ({ ...p, sessionManagerId: result.sessionManagerId, connectionStatus: undefined }));
       deps.openSession(processId, { sessionManagerId: result.sessionManagerId, host: uri });
+      opts.onConnected?.();
     }).catch((err: Error) => {
       // The user closed the tab while it was connecting: they cancelled it. Its connect then
       // failing (or timing out) is not news, and a "Connection failed" toast for a tab they

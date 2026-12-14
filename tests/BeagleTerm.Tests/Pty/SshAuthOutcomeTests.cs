@@ -36,4 +36,43 @@ public class SshAuthOutcomeTests
         var e = new ConnectionFailedException(ConnectionFailureReason.AuthFailed, stage: "ssh:auth", host: "h", hint: "tried: password");
         Assert.Contains("authentication failed (tried: password)", e.Message);
     }
+    [Fact]
+    public void ARefusedPasswordSaysToCheckTheUserNameAndPassword()
+    {
+        // What a manual workspace://beagle@<ip> reported with nothing more to go on.
+        var ex = new Exception("Authentication failed. These methods failed: password, none.");
+        Assert.Equal("tried: password, none; the server refused the password: check the user name and the password",
+            SshAuthOutcome.DescribeWithAdvice(ex));
+    }
+
+    [Fact]
+    public void AKeyOnlyServerWithNoKeyOfferedSaysToSetUpKeyLogin()
+    {
+        var ex = new Exception("These methods failed: none. These methods were rejected: password, keyboard-interactive.");
+        Assert.Contains("accepts only key login, and no key was offered", SshAuthOutcome.DescribeWithAdvice(ex));
+    }
+
+    [Fact]
+    public void AKeyOnlyServerThatRefusedEveryKeySaysToAddTheKey()
+    {
+        var ex = new Exception("These methods failed: publickey. These methods were rejected: password, keyboard-interactive.");
+        Assert.Contains("none of your keys was accepted: add your public key", SshAuthOutcome.DescribeWithAdvice(ex));
+    }
+
+    [Fact]
+    public void RefusedKeysOnAServerThatTakesPasswordsSuggestAPassword()
+    {
+        var ex = new Exception("These methods failed: publickey.");
+        Assert.Contains("connect with a password", SshAuthOutcome.DescribeWithAdvice(ex));
+    }
+
+    [Fact]
+    public void APasswordOnlyServerSaysToUseAPassword()
+    {
+        var ex = new Exception("These methods failed: none. These methods were rejected: publickey.");
+        Assert.Contains("does not take key login: connect with a password", SshAuthOutcome.DescribeWithAdvice(ex));
+    }
+
+    [Fact]
+    public void NoListsMeansNoAdvice() => Assert.Null(SshAuthOutcome.DescribeWithAdvice(new Exception("timed out")));
 }

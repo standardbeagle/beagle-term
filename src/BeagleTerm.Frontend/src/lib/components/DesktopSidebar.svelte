@@ -4,7 +4,6 @@
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { restoreStatus } from '$lib/stores/restore-status.svelte';
-  import { sessionStore } from '$lib/stores/session.svelte';
   import { railStore, railGraph } from '$lib/stores/rail.svelte';
   import { send } from '$lib/stores/messages';
   import { loadUiPrefs } from '$lib/stores/ui-prefs';
@@ -35,6 +34,7 @@
   import ConnectionPicker from './ConnectionPicker.svelte';
   import ConnectionEditor from './ConnectionEditor.svelte';
   import type { ContextMenuItem } from './ContextMenu.svelte';
+  import type { ConnectionProfile } from '$lib/types';
   import { confirmShutdownDesktop } from '$lib/utils/desktop-shutdown';
   import { buildDesktopMenu } from '$lib/utils/desktop-menu';
   import { connectionStore } from '$lib/stores/connection.svelte';
@@ -212,10 +212,11 @@
   let renamingDesktopId = $state<string | null>(null);
   let pickerOpen = $state(false);
   let editorOpen = $state(false);
+  /** A new profile to start Manage Connections on: the host the picker's "Save as profile…" named. */
+  let editorDraft = $state<Partial<ConnectionProfile> | null>(null);
   let newBtnEl: HTMLButtonElement | undefined = $state();
   let lens = $state('sessions');
 
-  const hasProfiles = $derived(sessionStore.profiles.length > 0);
 
   // --- Hosts (§4.2): the footer strip, its popover, and the doctor a Diagnose… opens -------------
   const hostActs = hostReconnect();
@@ -251,12 +252,14 @@
     });
   }
 
+  /**
+   * "+ New" always opens the picker: its Host box is where someone with no saved profile — and no
+   * ~/.ssh/config — connects to a host by name or address. It used to create a local desktop at
+   * once whenever no profile was saved, so exactly those people never saw a way to connect.
+   * Enter on the empty box still opens a local terminal.
+   */
   function handleNewClick() {
-    if (hasProfiles) {
-      pickerOpen = !pickerOpen;
-    } else {
-      desktopStore.createDesktop();
-    }
+    pickerOpen = !pickerOpen;
   }
 
   // Any connected session manager — local included, despite the name (today's behaviour). A plain
@@ -436,8 +439,8 @@
         class="sidebar-btn new-btn tab-new"
         bind:this={newBtnEl}
         onclick={handleNewClick}
-        aria-label={hasProfiles ? 'New desktop or connection' : 'New desktop'}
-        title={hasProfiles ? 'New desktop or connection' : 'New desktop (Ctrl+T)'}
+        aria-label="New desktop or connection"
+        title="New desktop or connection"
       ><RailIcon name="plus" size={14} /></button>
     </div>
     {#if railStore.filterOpen && !collapsed}
@@ -659,12 +662,12 @@
     anchorRect={newBtnEl.getBoundingClientRect()}
     {collapsed}
     onClose={() => { pickerOpen = false; }}
-    onManageConnections={() => { editorOpen = true; }}
+    onManageConnections={(draft) => { editorDraft = draft ?? null; editorOpen = true; }}
   />
 {/if}
 
 {#if editorOpen}
-  <ConnectionEditor onClose={() => { editorOpen = false; }} />
+  <ConnectionEditor draft={editorDraft} onClose={() => { editorOpen = false; editorDraft = null; }} />
 {/if}
 
 <style>
