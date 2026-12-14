@@ -165,6 +165,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         // Its token goes with it: a leftover tool still holding it acts as nobody.
         ProcessTokens.Revoke(processId);
         _lastScreenSinks.TryRemove(processId, out _);
+        // An agent terminal disposed without an exit of its own still ends for its chat (a no-op after OnProcessExited).
+        ReportAgentTerminalExit(processId, null, null);
         // Its end-with-parent children go with it — every way out of the index passes here.
         EndChildrenOf(processId);
         _provenParent.TryRemove(processId, out _);
@@ -2037,6 +2039,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         Bus?.Emit(Events.EventTypes.ProcessExited, subject,
             endedWithParent is null ? (object)new { exitCode } : new { exitCode, endedWithParent });
         DeliverLastScreen(processId, exiting);
+        // An agent terminal's chat learns how it ended while its screen can still be read (AcpTerminalHost).
+        ReportAgentTerminalExit(processId, exitCodeKnown ? exitCode : null, exiting);
 
         // Prune the index so the exited (soon-disposed) process is no longer resolvable.
         if (_processIndex.TryRemove(processId, out _)) RaiseProcessGone(processId);
