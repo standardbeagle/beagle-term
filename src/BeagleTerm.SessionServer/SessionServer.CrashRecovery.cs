@@ -15,8 +15,16 @@ namespace BeagleTerm.SessionServer;
 /// </summary>
 public sealed partial class SessionServer
 {
-    /// <summary>The whole recovery, at start, before a client is served. What has not answered by then is retried while serving.</summary>
+    /// <summary>One try at the terminals a crash left.</summary>
     internal static readonly TimeSpan CrashRecoveryBudget = TimeSpan.FromSeconds(15);
+
+    /// <summary>
+    /// The whole recovery, at start, before a client is served, while the host runs and gives nothing up. Serving without
+    /// the terminals is worse than serving late: a window that connects finds a server that knows none of its sessions,
+    /// opens new ones, and shows an empty terminal where a program is running. It shows a late server as one that is
+    /// starting. What has not answered by then is retried while serving.
+    /// </summary>
+    internal TimeSpan CrashRecoveryWait { get; set; } = TimeSpan.FromSeconds(60);
 
     /// <summary>One terminal: attach it and read what its last server had already been sent.</summary>
     internal static readonly TimeSpan CrashReplayBudget = TimeSpan.FromSeconds(10);
@@ -120,47 +128,63 @@ public sealed partial class SessionServer
     /// <summary>
     /// Called once this server owns the socket and before it accepts a client: the terminals the last server left
     /// behind without a word are taken over, and what cannot be is ended as it always was. The socket first, so of two
-    /// servers started at once only the one that serves takes them. Never throws, and never longer than
-    /// <see cref="CrashRecoveryBudget"/>: a terminal that does not answer in time is left running, unheld, for the next start.
+    /// servers started at once only the one that serves takes them. Never throws. Bounded by <see cref="CrashRecoveryWait"/> and
+    /// one try: a terminal that has not answered by then is left running and asked again while this server serves.
     /// </summary>
     internal async Task RecoverFromCrashAsync()
+    {
+        var until = Environment.TickCount64 + (long)CrashRecoveryWait.TotalMilliseconds;
+        var taken = new List<Recovered>();
+        for (var attempt = 1; ; attempt++)
+        {
+            // Some answered: the host is well, and the rest get one more try. None did: it is the host that is slow.
+            var left = await TryRecoverAsync(taken).ConfigureAwait(false);
+            if (!left || Environment.TickCount64 >= until || (taken.Count > 0 && attempt > 1)) break;
+            await Task.Delay(200).ConfigureAwait(false);
+        }
+        _recoveredAtStart = true;
+        NoteLeft([], []);
+        if (taken.Count == 0) return;
+        try
+        {
+            taken = [.. taken.OrderBy(r => r.Note.Process!.StartedAt)];
+            foreach (var r in taken) _adoptedAttempts[r.Note.Process!.Id] = r.Note.Attempts;
+            using var package = PackageOf(taken);
+            AdoptHandover(package);
+            ServerLog.Log($"crash-recovery: session server {Short(package.Manifest.DonorInstanceId)} ended without a word; took over {taken.Count} terminal(s) it had running");
+        }
+        catch (Exception ex) { ServerLog.Log($"crash-recovery: failed: {ex.GetType().Name}: {ex.Message}"); }
+    }
+
+    /// <summary>One try: adds what it takes over to <paramref name="taken"/>. True when something runs that did not answer. Never throws.</summary>
+    private async Task<bool> TryRecoverAsync(List<Recovered> taken)
     {
         using var budget = new CancellationTokenSource(CrashRecoveryBudget);
         try
         {
-            var client = await PtyHostRouting.ExistingAsync(budget.Token).ConfigureAwait(false);
-            while (client is null && PtyHostRouting.HostRuns())
-            {
-                await Task.Delay(200, budget.Token).ConfigureAwait(false);
-                client = await PtyHostRouting.ExistingAsync(budget.Token).ConfigureAwait(false);
-            }
-            if (client is null) return;
+            if (await PtyHostRouting.ExistingAsync(budget.Token).ConfigureAwait(false) is not { } client)
+                return _hostUnread = PtyHostRouting.HostRuns();
             var unheld = (await client.ListAsync(budget.Token).ConfigureAwait(false)).Where(s => !s.Attached).ToList();
-            if (unheld.Count == 0) return;
-
+            _hostUnread = false;
             var recovered = CrashNotes.Enabled
                 ? await Task.WhenAll(unheld.Where(s => s.Noted).Select(s => TakeOverAsync(client, s, budget.Token))).ConfigureAwait(false)
                 : [];
-            var taken = recovered.OfType<Recovered>().OrderBy(r => r.Note.Process!.StartedAt).ToList();
+            taken.AddRange(recovered.OfType<Recovered>());
             var keep = recovered.Where(r => r is not Ended).Select(r => r.Session).ToHashSet();
             foreach (var orphan in unheld.Where(s => !keep.Contains(s.Session)))
             {
                 ServerLog.Log($"crash-recovery: ending terminal pid {orphan.Pid} (host session {orphan.Session}): no session server holds it and it cannot be taken over");
                 client.SendControl(new System.Text.Json.Nodes.JsonObject { ["op"] = "close", ["session"] = orphan.Session });
             }
-            NoteLeft(recovered.OfType<Left>(), []);
-            if (taken.Count == 0) return;
-
-            foreach (var r in taken) _adoptedAttempts[r.Note.Process!.Id] = r.Note.Attempts;
-            using var package = PackageOf(taken);
-            AdoptHandover(package);
-            ServerLog.Log($"crash-recovery: session server {Short(package.Manifest.DonorInstanceId)} ended without a word; took over {taken.Count} terminal(s) it had running");
+            NoteLeft(recovered.OfType<Left>(), _left.Keys.Except(recovered.OfType<Left>().Select(l => l.Session)).ToList());
+            return !NothingLeft;
         }
         catch (Exception ex)
         {
-            ServerLog.Log($"crash-recovery: failed: {ex.GetType().Name}: {ex.Message}");
+            ServerLog.Log($"crash-recovery: a try failed: {ex.GetType().Name}: {ex.Message}");
             // A host that runs holds terminals this server knows nothing of: they are asked for again, never called lost.
-            if (PtyHostRouting.HostRuns()) { _hostUnread = true; NoteLeft([], []); }
+            _hostUnread = PtyHostRouting.HostRuns();
+            return !NothingLeft;
         }
     }
 
@@ -178,6 +202,7 @@ public sealed partial class SessionServer
     private readonly object _leftLock = new();
     /// <summary>The host runs and what it holds could not be read at start: anything may still be running.</summary>
     private volatile bool _hostUnread;
+    private volatile bool _recoveredAtStart;
     private bool NothingLeft => _left.IsEmpty && !_hostUnread;
     private Task? _leftPass;
     private Timer? _leftTimer;
@@ -199,6 +224,7 @@ public sealed partial class SessionServer
         lock (_leftLock)
         {
             if (NothingLeft) { _leftTimer?.Dispose(); _leftTimer = null; }
+            else if (!_recoveredAtStart) return; // the start's own tries are not over
             else _leftTimer ??= new Timer(_ => _ = TakeOverLeftAsync(), null, LeftRetryEvery, LeftRetryEvery);
         }
     }
@@ -317,7 +343,10 @@ public sealed partial class SessionServer
         }
         catch (Exception ex) when (ex is IOException or TimeoutException or OperationCanceledException or PtyHostRequestException or InvalidDataException)
         {
-            connection?.ReleaseToHost();
+            // An attach nobody waits for any more may still be carried out: undone either way, or the host goes on saying the
+            // terminal is held and no later try takes it.
+            if (connection is not null) connection.ReleaseToHost();
+            else client.LetGo(session.Session);
             ServerLog.Log($"crash-recovery: host session {session.Session} (pid {session.Pid}) did not answer in time ({ex.GetType().Name}); left running");
             return new Left(session.Session, processId);
         }

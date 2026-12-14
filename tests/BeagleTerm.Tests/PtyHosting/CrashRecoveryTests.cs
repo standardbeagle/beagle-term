@@ -189,6 +189,7 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
 
             var silent = true;
             next = Daemon.CreateSuccessorForTests(first);
+            next.CrashRecoveryWait = TimeSpan.Zero;
             next.UnansweredForTests = id => id == processId && Volatile.Read(ref silent);
             await StartAsync(next);
             await using var client = await DaemonWireClient.ConnectAsync(next);
@@ -232,7 +233,9 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
 
             var silent = true;
             PtyHostRouting.SilentForTests = () => Volatile.Read(ref silent);
-            next = await StartAsync(Daemon.CreateSuccessorForTests(first));
+            next = Daemon.CreateSuccessorForTests(first);
+            next.CrashRecoveryWait = TimeSpan.Zero; // it never answers while the server starts
+            await StartAsync(next);
             await using var client = await DaemonWireClient.ConnectAsync(next);
             var reconcile = LiveUpgradeTests.Result(await client.RequestAsync("sm.reconcile", new { sessionManagerId = managerId }), "sm.reconcile");
             Assert.True(reconcile.GetProperty("stillRunning").GetProperty("unnamed").GetBoolean());
@@ -244,6 +247,43 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
             LiveUpgradeTests.Result(await client.RequestAsync("process.attach", new { processId }), "process.attach");
             Assert.True(LiveUpgradeTests.IsAlive(pid));
             Assert.False(next.LeftRunning.Unnamed);
+        }
+        finally
+        {
+            PtyHostRouting.SilentForTests = null;
+            await first.DisposeAsync();
+            if (next is not null) await next.DisposeAsync();
+        }
+    }
+
+    /// <summary>
+    /// A host that is only slow: the server waits for it rather than serve without its terminals, which is what left a
+    /// window with empty terminals for programs that were running.
+    /// </summary>
+    [SkippableFact]
+    public async Task AHostThatIsSlowAtStart_IsWaitedFor_AndEveryTerminalIsHeldBeforeAWindowConnects()
+    {
+        SkipUnlessShell();
+        UseHost();
+        var first = await StartAsync(Daemon.CreateIsolatedForTests());
+        Daemon? next = null;
+        try
+        {
+            var (processId, _, _) = await LiveUpgradeTests.StartTickingTerminalAsync(first);
+            await first.WriteCrashNotesAsync();
+            await CrashAsync(first);
+
+            var hostAsked = 0;
+            PtyHostRouting.SilentForTests = () => Interlocked.Increment(ref hostAsked) <= 1;
+            var terminalAsked = 0;
+            next = Daemon.CreateSuccessorForTests(first);
+            next.UnansweredForTests = _ => Interlocked.Increment(ref terminalAsked) <= 1;
+            await StartAsync(next).WaitAsync(TestTimeouts.Hang);
+            Assert.True(hostAsked > 1 && terminalAsked > 1);
+            Assert.Empty(next.LeftRunning.StillRunning);
+            Assert.False(next.LeftRunning.Unnamed);
+            await using var client = await DaemonWireClient.ConnectAsync(next);
+            Assert.Contains(processId, LiveUpgradeTests.Result(await client.RequestAsync("process.listActivity", new { }), "process.listActivity").GetRawText());
         }
         finally
         {
