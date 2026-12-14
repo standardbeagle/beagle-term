@@ -472,7 +472,9 @@ public sealed class ActionReviewer
     private static string? Touched(ReviewFacts facts, ReviewPaths paths, Func<string, bool> which)
     {
         foreach (var file in facts.EditedByAgent ?? [])
-            if (paths.Locate(file, facts.ChatCwd) is { Problem: null, Real: { } real } && paths.Relative(real) is var rel && which(rel)) return rel;
+            // One that cannot be placed may be any file, so it counts as the kind asked about.
+            if (paths.Locate(file, facts.ChatCwd) is { Real: null }) return file;
+            else if (paths.Locate(file, facts.ChatCwd) is { Problem: null, Real: { } real } && paths.Relative(real) is var rel && which(rel)) return rel;
         return null;
     }
 }
