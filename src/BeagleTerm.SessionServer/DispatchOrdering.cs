@@ -378,7 +378,7 @@ internal static class DispatchOrdering
         // Reads own no stream. None is cancellable — every write is a mutation.
         Add((_, _) => "secret-vault", "secret.put", "secret.update", "secret.delete", "secret.leasesFor");
         Add((_, _) => "secret-lease", "secret.lease", "secret.revoke");
-        Add(Unordered, "secret.list", "secret.status", "secret.resolve", "secret.usage");
+        Add(Unordered, "secret.list", "secret.status", "secret.resolve", "secret.usage", "secret.credential");
         // secret.store on a host without a vault waits minutes for the user's answer in the window;
         // the window's take/answer must never queue behind it.
         Add(Unordered, "secret.store", "secret.takeStore", "secret.answerStore");

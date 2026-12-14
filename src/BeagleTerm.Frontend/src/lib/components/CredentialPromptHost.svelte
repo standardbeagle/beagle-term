@@ -16,7 +16,8 @@
       prompt={authPromptStore.credential.prompt}
       requestId={authPromptStore.credential.requestId}
       host={authPromptStore.credential.hostLabel ?? authPromptStore.credential.connectionKey ?? null}
-      onSubmit={(rid, credential) => authPromptStore.respond(rid, credential)}
+      offerRemember={authPromptStore.credential.offerRemember === true}
+      onSubmit={(rid, credential, remember) => authPromptStore.respond(rid, credential, remember)}
       onCancel={(rid) => authPromptStore.cancel(rid)}
     />
   {/key}

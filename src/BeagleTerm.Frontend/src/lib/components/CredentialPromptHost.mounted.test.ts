@@ -235,3 +235,47 @@ describe('authPromptStore answers', () => {
     expect(sent('auth:response')).toEqual([]);
   });
 });
+
+describe('Remember this password', () => {
+  const remember = () => host!.querySelector<HTMLInputElement>('[data-testid="auth-remember"]');
+
+  async function askLogin(requestId: string, hostLabel: string) {
+    emit('auth:required', {
+      requestId, prompt: `Password for testuser@${hostLabel}:`, connectionKey: `testuser@${hostLabel}:22`,
+      hostLabel, offerRemember: true
+    });
+    await settle();
+  }
+
+  it('is offered unticked, and is sent only when ticked', async () => {
+    await askLogin('req-a', 'alpha');
+    expect(remember()).not.toBeNull();
+    expect(remember()!.checked).toBe(false);
+    type('secret-a');
+    await clickConnect();
+    expect(sent('auth:response')).toEqual([{ requestId: 'req-a', credential: 'secret-a' }]);
+
+    await askLogin('req-b', 'bravo');
+    remember()!.click();
+    await settle();
+    type('secret-b');
+    await clickConnect();
+    expect(sent('auth:response')[1]).toEqual({ requestId: 'req-b', credential: 'secret-b', remember: true });
+  });
+
+  it('starts unticked on every question, even after the last one was ticked', async () => {
+    await askLogin('req-a', 'alpha');
+    remember()!.click();
+    await settle();
+    await clickCancel();
+    await askLogin('req-b', 'alpha');
+    expect(remember()!.checked).toBe(false);
+  });
+
+  it('is not offered for a question that cannot be kept (a passphrase, a raw ssh:// login)', async () => {
+    await ask('req-c', 'charlie');
+    expect(remember()).toBeNull();
+    authPromptStore.respond('req-c', 'x', true);
+    expect(sent('auth:response')).toEqual([{ requestId: 'req-c', credential: 'x' }]);
+  });
+});
