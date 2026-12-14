@@ -81,6 +81,8 @@ public class WindowAuthorityInvariantTests
         // ---- any window, remote included --------------------------------------------------------
         [Ss + "AcpRpcHandler.cs::&& AcpPermissionPolicy.IsSkippingMode(options, optionId, value, bypassOnly: client.IsWindow))"] =
             (Needs.Any, "acp.setConfigOption: an agent's own accept-edits mode does what that level does, so it is any window's to choose"),
+        [Ss + "AcpRpcHandler.cs::client.IsWindow ? AcpPermissionAuthority.ModeFromAPhoneMessage : AcpPermissionAuthority.UserOnlyMessage, new { reason = \"user-only\" }, ct);"] =
+            (Needs.Any, "acp.setConfigOption: only the refusal's words, a phone being told where to choose Allow all instead"),
         [Ss + "AcpRpcHandler.cs::var isWindow = client.IsWindow;"] =
             (Needs.Any, "acp.setPermission: an /acp chat's Allow all is the user's to set, from the desktop or a paired phone " +
                         "(whose web host gate requires the Full terminal scope for it first); any other client is refused"),
