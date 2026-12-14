@@ -369,6 +369,39 @@ public sealed class ResumeRestTests : IDisposable
             ShellAgentResume.Find(100, [P(100, 1, "bash"), P(300, 100, "vim")], Projects, _ => "/x", DateTime.UtcNow));
     }
 
+    /// <summary>
+    /// agy typed at a bash prompt (the 2026-12-13 terminal: <c>agy --dangerously-skip-permissions -c</c>) used to come back
+    /// as a bare shell after a restart — the shell resume knew only Claude. agy continues the newest conversation of its
+    /// directory, so its flags plus <c>--continue</c> bring it back where it was.
+    /// </summary>
+    [Fact]
+    public void AnAgyInABash_IsResumedWithContinue_KeepingItsFlags()
+    {
+        var table = new[] { P(100, 1, "bash"), P(200, 100, "agy", "--dangerously-skip-permissions", "-c"), P(300, 200, "slop-mcp", "serve") };
+        var (argv, why) = ShellAgentResume.FindAgy(100, table);
+        Assert.Null(why);
+        Assert.Equal(["agy", "--dangerously-skip-permissions", "--continue"], argv);
+        Assert.Equal("agy --dangerously-skip-permissions --continue", ShellAgentResume.CommandLine(argv!, "/bin/bash"));
+    }
+
+    [Theory]
+    [InlineData(new[] { "--conversation", "abc", "--model", "m" }, new[] { "agy", "--model", "m", "--continue" })]
+    [InlineData(new[] { "--conversation=abc" }, new[] { "agy", "--continue" })]
+    [InlineData(new[] { "-r", "abc", "--sandbox" }, new[] { "agy", "--sandbox", "--continue" })]
+    [InlineData(new[] { "-i", "fix the build", "--mode", "plan" }, new[] { "agy", "--mode", "plan", "--continue" })]
+    [InlineData(new[] { "--continue" }, new[] { "agy", "--continue" })]
+    public void AgysResumeArgv_DropsWhatNamedAConversationOrAPrompt(string[] args, string[] expected) =>
+        Assert.Equal(expected, ShellAgentResume.AgyResumeArgv(args));
+
+    [Fact]
+    public void AnAgyOneShot_OrNoAgy_IsNotResumed()
+    {
+        Assert.Null(ShellAgentResume.AgyResumeArgv(["-p", "hi"]));
+        Assert.Null(ShellAgentResume.AgyResumeArgv(["--print=hi"]));
+        Assert.Equal((null, "not-resumable"), ShellAgentResume.FindAgy(100, [P(100, 1, "bash"), P(200, 100, "agy", "--prompt", "x")]));
+        Assert.Equal((null, "no-agy-process"), ShellAgentResume.FindAgy(100, [P(100, 1, "bash"), P(200, 100, "claude")]));
+    }
+
     /// <summary>The record carries the resume, and the next daemon's decision hands it to the restart that takes it.</summary>
     [Fact]
     public void TheShellResume_RidesTheLedgerToTheRestart()

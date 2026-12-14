@@ -59,6 +59,35 @@
   </Target>
 
   <!--
+    What a REMOTE payload (any linux-* publish: the SC and FD payloads pushed to WSL/SSH hosts, and
+    the local daemon of a self-contained Linux archive) leaves out. Both are tooling for a debugger
+    attached on the host, which the daemon never needs to run:
+      - .pdb files (1.6 MB): ours and every package's. Stack traces in a remote server.log lose
+        their file:line suffixes; method names stay. The Windows local server already drops them
+        (publish-windows.ps1).
+      - in the self-contained payload only, the runtime pack's debugger and dump components
+        (4.2 MB): libmscordaccore.so (the DAC), libmscordbi.so (the debugger interface) and
+        createdump, which loads the DAC. Nothing in BeagleTerm writes a dump: a daemon crash is
+        recorded as text, by ServerLog and by the runtime's own unhandled-exception print to
+        stderr, which the launch sends to the daemon log (RemoteHostLayout.DaemonLogPath). DOTNET_HOST_TRACE lives in
+        libhostfxr/libhostpolicy, untouched. Gone with them: DOTNET_DbgEnableMiniDump and
+        `dotnet-dump collect` against a self-contained remote daemon (EventPipe tools —
+        dotnet-trace, dotnet-counters, dotnet-stack — still work). An FD daemon uses the host's
+        own runtime, which keeps all three.
+    scripts/verify-package.ps1 fails a package whose payloads carry any of them again.
+  -->
+  <PropertyGroup Condition="$(RuntimeIdentifier.StartsWith('linux'))">
+    <CopyOutputSymbolsToPublishDirectory>false</CopyOutputSymbolsToPublishDirectory>
+  </PropertyGroup>
+  <Target Name="TrimRemotePayload" AfterTargets="ComputeResolvedFilesToPublishList" Condition="$(RuntimeIdentifier.StartsWith('linux'))">
+    <ItemGroup>
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)" Condition="'%(Extension)' == '.pdb'" />
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)"
+                             Condition="'$(SelfContained)' == 'true' and ('%(Filename)%(Extension)' == 'libmscordaccore.so' or '%(Filename)%(Extension)' == 'libmscordbi.so' or '%(Filename)%(Extension)' == 'createdump')" />
+    </ItemGroup>
+  </Target>
+
+  <!--
     The dev daemon's tmux shim. In a package the shim is beaglectl copied to tmux-shim/tmux[.exe]
     (scripts/publish-windows.ps1, scripts/build.sh); the local daemon of a dev tree runs from this
     project's bin directory, which had no copy, so its terminals were never tmux panes

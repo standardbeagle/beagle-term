@@ -46,6 +46,8 @@ internal sealed class RemoteAcpChannel : IAcpChannel, IDisposable
             ["acp.toolComplete"] = "acp:toolComplete",
             ["acp.permissionRequest"] = "acp:permissionRequest",
             ["acp.configOptions"] = "acp:configOptions",
+            // D9: the agent is signed out, and what to run (AcpSignIn).
+            ["acp.signedOut"] = "acp:signedOut",
             ["acp.update"] = "acp:update",
             ["acp.attached"] = "acp:attached",
             // Where the agent works changed (a turn's end, a git state that moved): §6.3.
