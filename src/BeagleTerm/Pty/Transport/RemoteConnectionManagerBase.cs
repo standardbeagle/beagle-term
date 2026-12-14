@@ -156,9 +156,52 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
     /// <summary>A new connection for <paramref name="key"/>, carrying this manager's <see cref="ConnectPolicy"/>.</summary>
     private TConn NewConnection(string key, TConfig config)
     {
+        SetupWatch.Stop(key); // this connect asks the same question, and answers it
+        _configs[key] = config;
         var connection = CreateConnection(key, config);
         connection.ConnectPolicy = ConnectPolicy;
         return connection;
+    }
+
+    // ---- hosts waiting for something to be installed ------------------------------------------------
+
+    private readonly ConcurrentDictionary<string, TConfig> _configs = new(StringComparer.Ordinal);
+    private HostSetupWatch? _setupWatch;
+
+    private HostSetupWatch SetupWatch => LazyInitializer.EnsureInitialized(ref _setupWatch, () => new HostSetupWatch(
+        AskHostSetupAsync, key => HostSetupResolved?.Invoke(this, key), () => BackoffTime,
+        m => App.DiagnosticLog.Log($"[{LogPrefix}] {m}")));
+
+    /// <inheritdoc cref="ISessionBridgeManager.HostSetupResolved"/>
+    public event EventHandler<string>? HostSetupResolved;
+
+    /// <summary>Test seam: whether <paramref name="key"/> is being asked about.</summary>
+    internal bool IsWatchingSetup(string key) => _setupWatch?.IsWatching(key) == true;
+
+    /// <summary>Starts the watch when <paramref name="ex"/> says the host lacks something. An attach-only manager has its own caller's retries.</summary>
+    private void WatchSetup(string key, Exception? ex)
+    {
+        if (ex is ConnectionFailedException { Reason: ConnectionFailureReason.HostSetupNeeded }
+            && ConnectPolicy == RemoteConnectPolicy.Full && !IsDisposed && !IsDetachedByUser(key))
+            SetupWatch.Start(key);
+    }
+
+    private async Task<Exception?> AskHostSetupAsync(string key, CancellationToken ct)
+    {
+        if (IsDetachedByUser(key) || IsDisposed) { _setupWatch?.Stop(key); throw new OperationCanceledException(); }
+        if (!_configs.TryGetValue(key, out var config)) throw new OperationCanceledException();
+        var connection = CreateConnection(key, config);
+        connection.ConnectPolicy = RemoteConnectPolicy.AttachOnly;
+        connection.Disconnected -= OnConnectionDisconnected; // never published: its end is nobody's reconnect
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        budget.CancelAfter(ConnectTimeout);
+        try
+        {
+            await BootstrapAsync(connection, budget.Token, null).ConfigureAwait(false);
+            return null;
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested) { return ex; }
+        finally { connection.Dispose(); }
     }
 
     /// <summary>The confirmer a new connection is given: the assigned one, else refuse.</summary>
@@ -1228,6 +1271,7 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
             catch (Exception ex) when (!ct.IsCancellationRequested && !inProgressCts.IsCancellationRequested)
             {
                 // Skip when the caller cancelled — no point diagnosing an intentional abort.
+                WatchSetup(key, ex);
                 OnBootstrapFailed(key, config, ex);
                 throw;
             }
@@ -1724,6 +1768,12 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
                     SettleAttempt(recorded ?? ex);
                     if (recorded is null) break;
                     lastException = recorded;
+                    // The host answered and cannot run the server: trying again in seconds changes nothing.
+                    if (recorded is ConnectionFailedException { Reason: ConnectionFailureReason.HostSetupNeeded })
+                    {
+                        WatchSetup(key, recorded);
+                        break;
+                    }
                     continue;
                 }
 
@@ -1847,6 +1897,7 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
         if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
 
         _disposeCts.Cancel();
+        _setupWatch?.Dispose();
         OnDisposing();
 
         // Linked to the dispose token, so every loop has already been cancelled; each disposes its

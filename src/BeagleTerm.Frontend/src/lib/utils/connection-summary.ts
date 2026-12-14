@@ -11,6 +11,7 @@
 import { SvelteMap } from 'svelte/reactivity';
 import type { SessionManagerState } from '$lib/types/session-models';
 import { request, tryRequest } from '$lib/stores/rpc';
+import { on } from '$lib/stores/messages';
 import { desktopStore } from '$lib/stores/desktop.svelte';
 import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 import { hostDesktopsStore } from '$lib/stores/host-desktops.svelte';
@@ -28,6 +29,7 @@ import {
 
 import { hostLabelOf } from './host-name';
 export { hostLabelOf };
+import { installOnHost } from './host-install';
 
 // --- Sentences -----------------------------------------------------------------------------------
 
@@ -87,7 +89,7 @@ function lowerFirst(s: string): string {
 
 // --- Acts ----------------------------------------------------------------------------------------
 
-export type HostActName = 'reconnect' | 'reconnect-now' | 'cancel' | 'diagnose' | 'new-desktop' | 'disconnect' | 'copy-command';
+export type HostActName = 'reconnect' | 'reconnect-now' | 'cancel' | 'diagnose' | 'new-desktop' | 'disconnect' | 'copy-command' | 'install';
 
 export interface HostActButton {
   act: HostActName;
@@ -153,6 +155,7 @@ export function hostNote(label: string, f: HostFacts | undefined, view?: HostAct
           acts: [
             { act: 'reconnect', label: 'Try again' },
             ...(command ? [{ act: 'copy-command' as const, label: 'Copy command' }] : []),
+            ...(command && f.setup.terminal?.length ? [{ act: 'install' as const, label: 'Install it for me…' }] : []),
             { act: 'diagnose', label: 'Diagnose…' }
           ]
         };
@@ -171,7 +174,8 @@ const ENTER_VERB: Record<HostActName, string> = {
   diagnose: 'diagnose',
   'new-desktop': 'open a new desktop there',
   disconnect: 'disconnect',
-  'copy-command': 'copy the command'
+  'copy-command': 'copy the command',
+  install: 'install it'
 };
 
 /** "Reconnecting to prod-db, try 3 of 5. Enter to reconnect now; menu for more." (§5.3) */
@@ -580,6 +584,11 @@ export function performHostAct(act: HostActName, key: string, ctx: HostActContex
       if (command) void navigator.clipboard?.writeText(command);
       return;
     }
+    case 'install': {
+      const setup = connectionStore.getConnectionState(key)?.setup;
+      if (setup) installOnHost(ctx.label ?? hostLabelOf(key), setup.command, setup.terminal, ctx.confirm);
+      return;
+    }
     case 'disconnect': {
       if (ctx.confirm && !ctx.confirm(disconnectQuestion(ctx.label ?? hostLabelOf(key)))) return;
       void acts.disconnectHost(key);
@@ -629,6 +638,12 @@ export function hostReconnect(): HostReconnect {
       else connectionStore.cancelReconnect(key);
     },
     disconnectBackend: (key) => connectionStore.disconnect(key)
+  });
+  // What a host lacked is installed (the backend keeps asking it): connect, as Try again would.
+  const acts = app;
+  on<{ connectionKey?: string }>('connection:setupResolved', (p) => {
+    const key = p?.connectionKey;
+    if (key && connectionStore.getConnectionState(key)?.failureReason === 'hostsetupneeded') void acts.reconnectHost(key);
   });
   return app;
 }
