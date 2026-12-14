@@ -515,12 +515,14 @@ async function runTerminalProbe(id, sessionId, specText) {
   const toolCallId = 'tc-term-' + (++terminalProbeCount);
   const commandLine = [spec.command].concat(spec.args || []).join(' ');
   const update = (u) => notify('session/update', { sessionId, update: Object.assign({ toolCallId }, u) });
-  update({ sessionUpdate: 'tool_call', title: commandLine, kind: 'execute', status: 'pending', rawInput: { command: commandLine } });
+  // `ask: {title?, rawInput?}`: what the permission request says, when a test has it differ from what the terminal runs.
+  const asked = Object.assign({ title: commandLine, rawInput: { command: commandLine } }, spec.ask);
+  update(Object.assign({ sessionUpdate: 'tool_call', kind: 'execute', status: 'pending' }, asked));
 
   if (!spec.skipPermission) {
     const answer = await request('session/request_permission', {
       sessionId,
-      toolCall: { toolCallId, title: commandLine, kind: 'execute', rawInput: { command: commandLine } },
+      toolCall: Object.assign({ toolCallId, kind: 'execute' }, asked),
       options: [
         { optionId: 'allow-once', name: 'Allow', kind: 'allow_once' },
         { optionId: 'reject-once', name: 'Reject', kind: 'reject_once' },
@@ -535,6 +537,9 @@ async function runTerminalProbe(id, sessionId, specText) {
     }
   }
 
+  // `askOnly`: approved, and the turn ends without the terminal (a later turn's must not use the approval).
+  if (spec.askOnly) { say('TERMINAL: asked only'); end(); return; }
+
   const createParams = { sessionId, command: spec.command };
   if (spec.args) createParams.args = spec.args;
   if (spec.cwd) createParams.cwd = spec.cwd;
@@ -546,6 +551,12 @@ async function runTerminalProbe(id, sessionId, specText) {
     say('TERMINAL: create failed ' + JSON.stringify(created.error && created.error.message));
     end();
     return;
+  }
+  // `twice`: a second terminal of the same command, on the one approval.
+  if (spec.twice) {
+    const second = await request('terminal/create', createParams);
+    say('TERMINAL: second ' + second.outcome + '\n');
+    if (second.outcome === 'ok') await request('terminal/release', { sessionId, terminalId: second.result.terminalId });
   }
   const terminalId = created.result.terminalId;
   update({ sessionUpdate: 'tool_call_update', status: 'in_progress', content: [{ type: 'terminal', terminalId }] });

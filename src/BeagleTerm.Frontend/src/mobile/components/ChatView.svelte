@@ -512,6 +512,9 @@
   }
 
   .q-title {
+    /* A terminal's question names its folder and variables on lines of their own. */
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
     margin: 0 0 10px;
     font-weight: 600;
     overflow-wrap: anywhere;

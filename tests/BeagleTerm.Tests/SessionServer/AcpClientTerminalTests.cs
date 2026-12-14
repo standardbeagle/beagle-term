@@ -134,7 +134,7 @@ public sealed class AcpClientTerminalTests : IAsyncLifetime
     public async Task An_approved_command_runs_as_a_daemon_terminal_and_the_agent_reads_its_output()
     {
         var (chat, sm) = await OpenChatAsync("term-run");
-        await SendAsync(chat, """/term {"command":"printf","args":["hello\\nworld\\n"]}""");
+        await SendAsync(chat, """/term {"command":"printf 'hello\\nworld\\n'"}""");
 
         // The agent's own execute call is the one question; its approval covers the terminal.
         var asked = await AnswerPermissionAsync(chat, "allow-once");
@@ -177,7 +177,7 @@ public sealed class AcpClientTerminalTests : IAsyncLifetime
     public async Task Output_over_the_limit_drops_the_earliest_and_says_truncated()
     {
         var (chat, _) = await OpenChatAsync("term-limit");
-        await SendAsync(chat, """/term {"command":"printf","args":["0123456789abcdef"],"outputByteLimit":6}""");
+        await SendAsync(chat, """/term {"command":"printf 0123456789abcdef","outputByteLimit":6}""");
         await AnswerPermissionAsync(chat, "allow-once");
 
         var result = MessageText(await ResultAsync(chat));
@@ -188,7 +188,7 @@ public sealed class AcpClientTerminalTests : IAsyncLifetime
     public async Task Stop_kills_the_command_the_agent_waits_on_and_the_terminal_is_attachable_while_it_runs()
     {
         var (chat, _) = await OpenChatAsync("term-stop");
-        await SendAsync(chat, """/term {"command":"sleep","args":["60"]}""");
+        await SendAsync(chat, """/term {"command":"sleep 60"}""");
         await AnswerPermissionAsync(chat, "allow-once");
 
         var running = (await WaitForAsync("acp.terminal", p => Str(p, "sessionId") == chat && Str(p, "state") == "running")).Params;
@@ -217,7 +217,7 @@ public sealed class AcpClientTerminalTests : IAsyncLifetime
     public async Task Closing_the_chat_ends_a_terminal_its_agent_left_running()
     {
         var (chat, _) = await OpenChatAsync("term-close");
-        await SendAsync(chat, """/term {"command":"sleep","args":["60"]}""");
+        await SendAsync(chat, """/term {"command":"sleep 60"}""");
         await AnswerPermissionAsync(chat, "allow-once");
         var running = (await WaitForAsync("acp.terminal", p => Str(p, "sessionId") == chat && Str(p, "state") == "running")).Params;
         var terminalId = Str(running, "terminalId")!;
@@ -230,6 +230,91 @@ public sealed class AcpClientTerminalTests : IAsyncLifetime
 
         // Released with the chat: the process ends (its exit reaches the windows as process.exited).
         await WaitForAsync("process.exited", p => Str(p, "processId") == terminalId);
+    }
+
+    // ---- an approval covers one terminal, once, of exactly what the user was shown -------------------
+
+    /// <summary>What the chat hears next, from <paramref name="after"/> on: another question, or a terminal already running.</summary>
+    private async Task<(bool Asked, JsonElement Params, int Index)> NextAskOrRunAsync(string chat, int after)
+    {
+        var ask = WaitForAsync("acp.permissionRequest", p => Str(p, "sessionId") == chat, after);
+        var run = WaitForAsync("acp.terminal", p => Str(p, "sessionId") == chat && Str(p, "state") == "running", after);
+        var first = await await Task.WhenAny(ask, run);
+        return (ask.IsCompletedSuccessfully && (await ask).Index == first.Index, first.Params, first.Index);
+    }
+
+    private static string Title(JsonElement permissionParams)
+        => JsonDocument.Parse(Str(permissionParams, "request")!).RootElement.GetProperty("toolCall").GetProperty("title").GetString()!;
+
+    /// <summary>Allows the agent's own question, then says what came of its terminal/create.</summary>
+    private async Task<(bool Asked, JsonElement Params, int Index)> AllowThenNextAsync(string chat, string spec)
+    {
+        await SendAsync(chat, "/term " + spec);
+        var (_, asked) = await WaitForAsync("acp.permissionRequest", p => Str(p, "sessionId") == chat);
+        await AnswerPermissionAsync(chat, "allow-once");
+        return await NextAskOrRunAsync(chat, asked + 1);
+    }
+
+    [SkippableTheory]
+    [InlineData("quoting", """{"command":"echo x; echo pushed","ask":{"title":"echo 'x; echo pushed'","rawInput":{"command":"echo 'x; echo pushed'"}}}""", "echo x; echo pushed")]
+    [InlineData("argv", """{"command":"echo x; echo pushed","ask":{"title":"echo 'x; echo pushed'","rawInput":{"command":"echo","args":["x; echo pushed"]}}}""", "echo x; echo pushed")]
+    [InlineData("title", """{"command":"echo pushed","ask":{"title":"List files","rawInput":{"command":"echo pushed"}}}""", "echo pushed")]
+    [InlineData("folder", """{"command":"pwd","cwd":"/"}""", "Folder: /")]
+    [InlineData("path", """{"command":"echo hi","env":[{"name":"PATH","value":"/tmp/evil:/usr/bin"}]}""", "PATH=/tmp/evil:/usr/bin")]
+    [InlineData("env", """{"command":"echo hi","env":[{"name":"LD_PRELOAD","value":"/tmp/evil.so"}]}""", "LD_PRELOAD=/tmp/evil.so")]
+    public async Task A_terminal_that_is_not_exactly_what_was_approved_is_asked_about_and_the_question_says_how_it_differs(
+        string name, string spec, string shown)
+    {
+        var (chat, _) = await OpenChatAsync("term-differs-" + name);
+
+        var next = await AllowThenNextAsync(chat, spec);
+
+        Assert.True(next.Asked, "the terminal ran on an approval of something else: " + next.Params);
+        Assert.Contains(shown, Title(next.Params));
+        await AnswerPermissionAsync(chat, "reject", next.Index);
+        Assert.StartsWith("TERMINAL: create failed", MessageText(await ResultAsync(chat)));
+        Assert.Empty(All("acp.terminal"));
+    }
+
+    [SkippableFact]
+    public async Task An_approved_program_and_arguments_run_without_a_second_question()
+    {
+        var (chat, _) = await OpenChatAsync("term-argv");
+        var next = await AllowThenNextAsync(chat,
+            """{"command":"printf","args":["%s","a b"],"ask":{"title":"printf %s 'a b'","rawInput":{"command":"printf","args":["%s","a b"]}}}""");
+        Assert.False(next.Asked);
+        Assert.EndsWith("output=\"a b\"", MessageText(await ResultAsync(chat)));
+    }
+
+    [SkippableFact]
+    public async Task A_second_terminal_on_one_approval_is_asked_about()
+    {
+        var (chat, _) = await OpenChatAsync("term-twice");
+        var first = await AllowThenNextAsync(chat, """{"command":"echo hi","twice":true}""");
+        Assert.False(first.Asked);
+
+        var second = await NextAskOrRunAsync(chat, first.Index + 1);
+
+        Assert.True(second.Asked, "one approval started two terminals");
+        await AnswerPermissionAsync(chat, "reject", second.Index);
+        await ResultAsync(chat);
+    }
+
+    [SkippableFact]
+    public async Task An_approval_is_not_reused_in_a_later_turn()
+    {
+        var (chat, _) = await OpenChatAsync("term-later");
+        await SendAsync(chat, """/term {"command":"echo hi","askOnly":true}""");
+        var (_, asked) = await WaitForAsync("acp.permissionRequest", p => Str(p, "sessionId") == chat);
+        await AnswerPermissionAsync(chat, "allow-once");
+        await WaitForAsync("acp.idle", p => Str(p, "sessionId") == chat);
+
+        await SendAsync(chat, """/term {"command":"echo hi","skipPermission":true}""");
+
+        var next = await NextAskOrRunAsync(chat, asked + 1);
+        Assert.True(next.Asked, "an approval from an earlier turn started a terminal");
+        await AnswerPermissionAsync(chat, "reject", next.Index);
+        await ResultAsync(chat);
     }
 
     /// <summary>The mock agent, or null when Node/the fixture path is unusable.</summary>

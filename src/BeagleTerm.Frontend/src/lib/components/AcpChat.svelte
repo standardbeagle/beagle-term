@@ -1195,7 +1195,8 @@
     border-top: 1px solid var(--intent-warning);
   }
   .acp-permission-card { display: flex; flex-direction: column; gap: var(--spacing-sm); width: 100%; }
-  .acp-permission-title { font-size: 0.85em; color: var(--fg-secondary); }
+  /* A terminal's question names its folder and variables on lines of their own, and all of it is readable. */
+  .acp-permission-title { font-size: 0.85em; color: var(--fg-secondary); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 40vh; overflow-y: auto; }
   .acp-permission-options { display: flex; flex-wrap: wrap; gap: var(--spacing-sm); }
   .acp-option-btn {
     padding: 6px 14px;
