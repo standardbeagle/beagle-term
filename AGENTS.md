@@ -706,6 +706,19 @@ interface, and ask it there.
 `ServerDeployment.SelectEmbeddedServer`/`ResolveLocalVersionHash` are the single decision
 points for directory selection and the local hash.
 
+**A host is deployed to as it comes.** .NET ends every process on a host without ICU, and a stock
+Ubuntu 26.04 has none, so the daemon start and the staged server's check ask for one in `sh`
+(`HostIcu`) and, without it, start the server in invariant-globalization mode
+(`GlobalizationFallback`). The daemon takes those variables out of its own environment before any
+child exists, and gives them back only to itself started again (a live upgrade's successor, a runspace
+host): a new place that starts the session server must call `GlobalizationFallback.ApplyTo`. The
+relays (`--attach`, `--tcp-relay`, `--upgrade-daemon`, and `beaglectl`'s) always run without cultures.
+The doctor's Language Support row says when a host is in that mode and how to leave it. A host that
+cannot run the server at all fails with `HostSetupNeeded`: `HostSetup.Diagnose` classifies what the
+server printed into a typed problem and `HostSetup` owns the command for each distribution; the output
+itself goes to the log whole. `scripts/test-installer-containers.sh` deploys the real payload to stock
+images.
+
 **Server-side terminal emulator.** Both PTY id-spaces — `ManagedSession` (`session.*`) and
 `ManagedProcess` (`process.*`) — hold a `PtyScreen` fed from the same chunks as their output ring,
 under the same `_bufferLock`. Attach and foreground both paint the **current screen**

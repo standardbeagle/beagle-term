@@ -38,6 +38,7 @@
     'ssh': 'SSH Connectivity',
     'arch': 'Architecture',
     'dotnet': '.NET Runtime',
+    'icu': 'Language Support',
     'deploy': 'Server Deployed',
     'daemon': 'Daemon Status',
     'bridge': 'Bridge Health',

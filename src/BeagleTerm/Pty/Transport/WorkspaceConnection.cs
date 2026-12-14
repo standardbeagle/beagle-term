@@ -1235,10 +1235,9 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader, I
     private async Task KeepPreviousServerAsync(DeployStep step, StagedDeploy.Report failure, CancellationToken ct)
     {
         if (!await TryKeepPreviousServerAsync(step, failure, ct).ConfigureAwait(false))
-            throw new ConnectionFailedException(ConnectionFailureReason.DeployFailed,
-                detail: $"Staged upgrade on {Host} failed at {failure.FailedStage}: {failure.FailedDetail}; " +
-                        "no previous session server of this flavor to keep",
-                stage: "bootstrap:deploy", host: Host, hint: failure.UserPhrase());
+            throw DeployFailure(failure,
+                $"Staged upgrade on {Host} failed at {failure.FailedStage}: {failure.FailedDetail}; " +
+                "no previous session server of this flavor to keep");
     }
 
     private async Task<bool> TryKeepPreviousServerAsync(DeployStep step, StagedDeploy.Report failure, CancellationToken ct)

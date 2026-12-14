@@ -59,7 +59,19 @@ export type ConnectionFailureReason =
   /** SSH: the port refused, the name did not resolve, the host key is not trusted. */
   | 'connectionrefused'
   | 'hostnotfound'
-  | 'hostkeynottrusted';
+  | 'hostkeynottrusted'
+  /** The host answers and lacks something the session server needs; `setup` says what. */
+  | 'hostsetupneeded';
+
+/** What a host lacks and the way out (HostSetupProblem, composed by the backend; never host output). */
+export interface HostSetup {
+  kind: string;
+  /** A phrase with no host in it: "libstdc++ is not installed". */
+  reason: string;
+  /** The exact command for that distribution, when a package fixes it. */
+  command?: string | null;
+  advice?: string | null;
+}
 
 export interface ConnectionState {
   state: ConnectionStateName;
@@ -67,6 +79,8 @@ export interface ConnectionState {
   maxAttempts?: number | null;
   error?: string;
   failureReason?: ConnectionFailureReason;
+  /** With `hostsetupneeded`: what the host lacks. */
+  setup?: HostSetup | null;
   /** Wall-clock ms when the state entered its current value; set for Connecting. */
   since?: number;
   /** Current bootstrap stage identifier (e.g. "bootstrap:upload"). */
@@ -145,6 +159,7 @@ interface ConnectionStateChangedPayload {
   maxAttempts?: number | null;
   error?: string;
   failureReason?: ConnectionFailureReason;
+  setup?: HostSetup | null;
   stage?: string;
   stageMessage?: string;
 }
@@ -563,6 +578,7 @@ function createConnectionStore() {
             maxAttempts: payload.maxAttempts,
             error: payload.error,
             failureReason: payload.failureReason,
+            ...(payload.setup ? { setup: payload.setup } : {}),
             since,
             stage: payload.stage,
             stageMessage: payload.stageMessage,
@@ -783,6 +799,8 @@ export function formatFailureReason(state: ConnectionState): string {
       return err || 'The host name could not be resolved — check the name, DNS or VPN';
     case 'hostkeynottrusted':
       return err || "The host's key is not trusted — verify it, then update known_hosts";
+    case 'hostsetupneeded':
+      return err || 'The host needs setup before the session server can run there';
     case 'unknown':
     default:
       return err || 'Connection failed';
