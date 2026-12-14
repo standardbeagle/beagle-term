@@ -181,6 +181,9 @@ func browserArgs(v *browserVerb, a map[string]any) (map[string]any, string, erro
 	if v.name == "click" && strArg(args, "ref") == "" && strArg(args, "selector") == "" {
 		return nil, "", fmt.Errorf("browser click needs ref or selector")
 	}
+	if err := checkTargetIDs(a, []string{"panel", "panelId"}); err != nil { // blank would drive the newest panel
+		return nil, "", err
+	}
 	panel := strArg(a, "panel")
 	if panel == "" {
 		panel = strArg(a, "panelId")

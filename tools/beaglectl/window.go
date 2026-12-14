@@ -145,6 +145,10 @@ func windowArgs(v *windowVerb, in map[string]any, cwd string) (map[string]any, e
 	if len(unknown) > 0 {
 		return nil, unknownArgsError(v.domain+" "+v.name, unknown, v.fields)
 	}
+	// Dropped as "not given", a blank one of these would act on the active desktop or the caller's repository.
+	if err := checkTargetIDs(in, []string{"id", "path", "process", "desktop", "repo"}); err != nil {
+		return nil, err
+	}
 	for k, val := range in {
 		if s, ok := val.(string); ok && s == "" && k != "text" { // empty text clears a buffer
 			continue
