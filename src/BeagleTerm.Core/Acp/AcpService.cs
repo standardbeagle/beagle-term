@@ -706,7 +706,7 @@ public sealed class AcpService : IAsyncDisposable
     private async Task<(AcpPermissionOptionChoice? Choice, ReviewVerdict? Verdict)> DecideAsync(
         AcpSession s, AcpPermissionLevel level, string requestId, JsonElement? prm)
     {
-        if (level != AcpPermissionLevel.Review) return (AcpPermissionPolicy.AutoAnswer(level, prm), null);
+        if (level != AcpPermissionLevel.Review) return (AcpPermissionPolicy.AutoAnswer(level, prm, s.Cwd), null);
         var verdict = await ReviewAsync(s, AcpReviewAdapter.From(prm, s.Cwd)).ConfigureAwait(false);
         s.KeepReview(requestId, verdict);
         // Allowed, but the agent offers no allow option that can be told apart: the user's after all.

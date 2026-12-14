@@ -49,7 +49,7 @@
 
 <SettingRow
   label="Remembered review answers"
-  description="What you told BeagleTerm reviews to always allow, or always ask about. Each covers exactly one request in one project. Reviews only see what an agent asks permission for. Agents read files, and often edit them or fetch web pages, without asking."
+  description="What you told BeagleTerm reviews to always allow, or always ask about. Each covers exactly one request in one project. Reviews only see what an agent asks permission for. Agents do some things without asking, like reading project files."
   stacked
 >
   {#snippet control()}

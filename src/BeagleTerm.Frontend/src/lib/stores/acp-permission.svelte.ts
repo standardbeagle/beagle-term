@@ -4,7 +4,8 @@
  * decisions"); this is the vocabulary, the words, and the user's default from Settings > Shell > Agent chats.
  *
  *  - `ask`: every permission request is shown (the agent's own default mode);
- *  - `accept-edits`: file edits go ahead (the agent's accept-edits mode where it has one); commands still ask;
+ *  - `accept-edits`: edits to the project's files go ahead (in the agent's accept-edits mode where it has one); the rest
+ *    still asks. What the agent does without asking is its own: agy 1.5.30 writes anywhere in /tmp;
  *  - `review`: BeagleTerm allows what is clearly safe and asks about the rest, giving its reason either way;
  *  - `allow-all`: BeagleTerm approves every request with the agent's allow option and records each in the chat.
  *
@@ -19,7 +20,7 @@ export const ACP_PERMISSION_LEVELS: readonly AcpPermissionLevel[] = ['ask', 'acc
 /** The control's words: a short label, and a sentence for a title or a hint. */
 export const ACP_PERMISSION_WORDS: Record<AcpPermissionLevel, { label: string; hint: string }> = {
   ask: { label: 'Ask', hint: 'Ask before edits and commands' },
-  'accept-edits': { label: 'Accept edits', hint: 'File edits go ahead; commands still ask' },
+  'accept-edits': { label: 'Accept edits', hint: 'BeagleTerm accepts edits to this project’s files and asks about the rest. The agent may make some changes without asking: agy also writes in the temp folder' },
   review: { label: 'BeagleTerm reviews', hint: 'BeagleTerm allows what is clearly safe and asks you about the rest' },
   'allow-all': { label: 'Allow all', hint: 'Approve every request without asking (each is recorded in the chat)' }
 };
@@ -36,8 +37,8 @@ export function confirmsLevel(level: AcpPermissionLevel): level is 'review' | 'a
 export function confirmText(level: 'review' | 'allow-all', agent = 'the agent'): string {
   if (level === 'allow-all') return 'Approve every request without asking?';
   return `BeagleTerm will allow ${agent}’s clearly safe requests, like reading project files and running the project’s `
-    + 'tests, and ask you about the rest. It only sees what the agent asks for. Agents read files, and often edit them or '
-    + 'fetch web pages, without asking. Tests also run code the agent just wrote. This cuts down on questions; it does not '
+    + 'tests, and ask you about the rest. It only sees what the agent asks for. Agents do some things without '
+    + 'asking, like reading project files, and agy also writes in the temp folder. Tests also run code the agent just wrote. This cuts down on questions; it does not '
     + 'fence the agent in.';
 }
 

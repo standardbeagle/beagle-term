@@ -89,6 +89,19 @@ async function openPhone(browser: Browser, baseURL: string | undefined): Promise
   return phone;
 }
 
+/** A git project to work in: outside one, no file is "the project's", and edits are asked about. */
+function makeProject(): { dir: string; remove: () => void } {
+  const dir = mkdtempSync(join(e2eTmpdir(), 'bt-project-'));
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, stdio: 'pipe' });
+  writeFileSync(join(dir, 'notes.txt'), 'hello');
+  writeFileSync(join(dir, 'package.json'), JSON.stringify({ scripts: { test: 'jest' } }));
+  git('init', '-q');
+  git('add', '.');
+  git('-c', 'user.name=e2e', '-c', 'user.email=e2e@example.com', 'commit', '-qm', 'init');
+  // The agent may still be letting go of its folder.
+  return { dir, remove: () => { try { rmSync(dir, { recursive: true, force: true }); } catch { /* left for the run's own cleanup */ } } };
+}
+
 async function closeChat(page: Page) {
   await acpChatCloseBtn(page).click();
   await expect(acpChat(page)).not.toBeVisible({ timeout: 5_000 });
@@ -115,26 +128,33 @@ test.describe('/acp permission level', () => {
     await closeChat(page);
   });
 
-  test('Accept edits selects the agent’s mode, approves edits, and still asks for commands', async ({ localPage: page }) => {
+  test('Accept edits selects the agent’s mode, approves edits in the project, and asks for commands and other files', async ({ localPage: page }) => {
     test.setTimeout(150_000);
-    await openAgy(page, `/acp ${AGY}`);
-    await setLevel(page, 'accept-edits');
+    const project = makeProject();
+    try {
+      await openAgy(page, `/acp --cwd "${project.dir}" ${AGY}`);
+      await setLevel(page, 'accept-edits');
 
-    await say(page, '/mode');
-    await expect(acpChatMessages(page), 'agy was not put in its accept-edits mode').toContainText('MODE: accept-edits', { timeout: 15_000 });
+      await say(page, '/mode');
+      await expect(acpChatMessages(page), 'agy was not put in its accept-edits mode').toContainText('MODE: accept-edits', { timeout: 15_000 });
 
-    await say(page, '/edit');
-    await expect(acpChatMessages(page)).toContainText('PERMISSION edit: selected:allow-once', { timeout: 15_000 });
-    await expect(acpChatMessages(page)).toContainText('Approved automatically (Accept edits): Edit notes.txt');
+      await say(page, '/edit');
+      await expect(acpChatMessages(page)).toContainText('PERMISSION edit: selected:allow-once', { timeout: 15_000 });
+      await expect(acpChatMessages(page)).toContainText('Approved automatically (Accept edits): Edit notes.txt');
 
-    await say(page, '/run');
-    await expect(promptAllow(page), 'Accept edits approved a command').toBeVisible({ timeout: 15_000 });
-    await promptAllow(page).click();
-    await expect(acpChatMessages(page)).toContainText('PERMISSION execute: selected:allow-once', { timeout: 15_000 });
+      // A file outside the project: agy asks before it writes one, and the question must reach the user.
+      await say(page, `/edit ${join(e2eTmpdir(), 'bt-outside.txt')}`);
+      await expect(promptAllow(page), 'Accept edits approved a file outside the project').toBeVisible({ timeout: 15_000 });
+      await promptAllow(page).click();
 
-    // Leave agy in this project at Ask for the next run (the level is remembered).
-    await setLevel(page, 'ask');
-    await closeChat(page);
+      await say(page, '/run');
+      await expect(promptAllow(page), 'Accept edits approved a command').toBeVisible({ timeout: 15_000 });
+      await promptAllow(page).click();
+      await expect(acpChatMessages(page)).toContainText('PERMISSION execute: selected:allow-once', { timeout: 15_000 });
+      await closeChat(page);
+    } finally {
+      project.remove();
+    }
   });
 
   test('a typed --dangerously-skip-permissions is Allow all: approved, recorded, badged', async ({ localPage: page }) => {
@@ -198,13 +218,7 @@ test.describe('/acp permission level', () => {
    */
   test('BeagleTerm reviews: allows what is safe, asks about the rest with its reason, and remembers the user’s answers', async ({ localPage: page }, testInfo) => {
     test.setTimeout(240_000);
-    const dir = mkdtempSync(join(e2eTmpdir(), 'bt-review-'));
-    const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, stdio: 'pipe' });
-    writeFileSync(join(dir, 'notes.txt'), 'hello');
-    writeFileSync(join(dir, 'package.json'), JSON.stringify({ scripts: { test: 'jest' } }));
-    git('init', '-q');
-    git('add', '.');
-    git('-c', 'user.name=e2e', '-c', 'user.email=e2e@example.com', 'commit', '-qm', 'init');
+    const { dir, remove } = makeProject();
     try {
       await openAgy(page, `/acp --cwd "${dir}" ${AGY}`);
       await levelSelect(page).selectOption('review');
@@ -243,7 +257,7 @@ test.describe('/acp permission level', () => {
       await promptAllow(page).click();
       await closeChat(page);
     } finally {
-      try { rmSync(dir, { recursive: true, force: true }); } catch { /* the agent may still be letting go of its folder */ }
+      remove();
     }
   });
 });
