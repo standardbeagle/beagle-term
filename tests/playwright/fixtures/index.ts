@@ -296,7 +296,7 @@ export async function statusMenu(page: Page, item: StatusMenuItem): Promise<void
  * Close all. Opens it and picks the item by its test id (`app-menu-settings`, `app-reload`, ...).
  */
 export type AppMenuItem =
-  | "settings" | "shortcuts" | "help" | "desktop-close" | "desktop-shutdown" | "update" | "report" | "feedback"
+  | "settings" | "shortcuts" | "help" | "desktop-close" | "desktop-shutdown" | "build" | "update" | "report" | "feedback"
   | "reload" | "exit" | "close-all";
 
 export async function appMenu(page: Page, item: AppMenuItem): Promise<void> {

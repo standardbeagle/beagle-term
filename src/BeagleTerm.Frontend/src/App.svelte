@@ -16,7 +16,8 @@
   import { request, tryRequest } from '$lib/stores/rpc';
   import OverlayStack from '$lib/components/OverlayStack.svelte';
   import StatusBar from '$lib/components/StatusBar.svelte';
-  import UpdateButton from '$lib/components/UpdateButton.svelte';
+  import BuildChip from '$lib/components/BuildChip.svelte';
+  import { buildStatusStore } from '$lib/stores/build-status.svelte';
   import TransfersTray from '$lib/components/TransfersTray.svelte';
   import EnvVarsPanel from '$lib/components/EnvVarsPanel.svelte';
   import ModulesPanel from '$lib/components/ModulesPanel.svelte';
@@ -224,6 +225,7 @@
       case 'shortcuts': keybindingsHelpQuery = ''; showKeybindingsHelp = true; break;
       case 'help': void tryRequest('browser:openExternal', { url: DOCS_URL }); break;
       case 'report': reportDialog.show(); break;
+      case 'build': buildStatusStore.openPanel(); break;
       case 'feedback': feedbackDialog.show(); break;
       // The rail row's own Close and Shut down, for the desktop on screen.
       case 'desktop-close': if (desktop) desktopStore.closeDesktop(desktop.id); break;
@@ -1100,7 +1102,8 @@
   >
     {#snippet rightSlot()}
       <AgentSummary desktops={desktopStore.desktops} activeDesktopId={desktopStore.activeDesktopId} onOpen={openGoto} />
-      <UpdateButton />
+      <!-- The running build and what is coming: the app's update state, and a deploy pipeline's when one is set up. -->
+      <BuildChip />
       <button
         type="button"
         class="status-btn ports-btn"
@@ -1546,7 +1549,7 @@
     margin: 0 var(--spacing-xs);
   }
 
-  /* Shared with the components the bar holds (UpdateButton). */
+  /* Shared with the components the bar holds (BuildChip). */
   :global(.status-btn) {
     padding: 2px 8px;
     background: transparent;
