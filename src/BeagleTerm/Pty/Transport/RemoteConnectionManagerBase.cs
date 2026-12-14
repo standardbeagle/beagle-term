@@ -1814,7 +1814,9 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
             // Forwarded to the frontend by EventBridge: same allowlist as a reply, so the raw
             // transport text (attach command lines, paths) stays in the log.
             RaiseConnectionStateChanged(new ConnectionStateChangedEventArgs(
-                key, ConnectionStateKind.Failed, error: App.ErrorSanitizer.ForClient(lastException)));
+                key, ConnectionStateKind.Failed, error: App.ErrorSanitizer.ForClient(lastException),
+                failureReason: (lastException as ConnectionFailedException)?.Reason,
+                setup: (lastException as ConnectionFailedException)?.Setup));
             OnReconnectFailed(key, lastException);
             if (Flows.PhaseOf(key) == ReplaceFlowPhase.Replace) Flows.Fail(key, "The host could not be reconnected after the update.");
             BridgeReconnectFailed?.Invoke(this,

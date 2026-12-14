@@ -230,6 +230,7 @@ internal sealed class ConnectionDoctor
             }
 
             // 4-6. Deploy, daemon, bridge
+            Report(await CheckLanguageSupportAsync(shell, ct));
             Report(await CheckDeployAsync(shell, remoteRid, dotnetVersion, "on remote host", ct));
             Report(await CheckDaemonAsync(shell, ct));
             Report(await CheckBridgeAsync(config, ct));
@@ -293,6 +294,7 @@ internal sealed class ConnectionDoctor
         catch (Exception ex) when (ex is not OperationCanceledException) { }
 
         // 3-5. Deploy, daemon, bridge
+        Report(await CheckLanguageSupportAsync(shell, ct));
         Report(await CheckDeployAsync(shell, targetRid, dotnetVersion, "in WSL", ct));
         Report(await CheckDaemonAsync(shell, ct));
         Report(await CheckBridgeAsync(config, ct));
@@ -315,6 +317,43 @@ internal sealed class ConnectionDoctor
                 return trimmed[key.Length..] is { Length: > 0 } version ? version : "MISSING";
         }
         return "MISSING";
+    }
+
+    /// <summary>The degraded-mode question as shell: the start's own ICU probe, then the distribution.</summary>
+    internal static string LanguageSupportScript =>
+        HostIcu.LaunchWordsScript($"$HOME/{RemoteServerDir}") +
+        "if [ -z \"$_GENV\" ]; then echo ICU=ok; else echo ICU=missing; fi; " + StagedDeploy.HostOsScript + "; true";
+
+    /// <summary>
+    /// Whether the session server has the host's ICU, or runs in the fallback
+    /// (<see cref="Utilities.GlobalizationFallback"/>): works either way, so never an error.
+    /// </summary>
+    private static async Task<DiagnosticResult> CheckLanguageSupportAsync(HostShell shell, CancellationToken ct)
+    {
+        try { return InterpretLanguageSupport(await shell(LanguageSupportScript, ct)); }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return new DiagnosticResult("icu", DiagnosticStatus.Warning, "Could not check language support (ICU)");
+        }
+    }
+
+    internal static DiagnosticResult InterpretLanguageSupport(string output)
+    {
+        var lines = output.Split('\n').Select(l => l.Trim()).ToList();
+        if (lines.Contains("ICU=ok"))
+            return new DiagnosticResult("icu", DiagnosticStatus.Ok, "ICU found: full language support");
+        if (!lines.Contains("ICU=missing"))
+            return new DiagnosticResult("icu", DiagnosticStatus.Warning, "Could not check language support (ICU)");
+
+        var os = HostOs.Parse(lines.Where(l => l.StartsWith(StagedDeploy.OsMarker, StringComparison.Ordinal))
+            .Select(l => l[StagedDeploy.OsMarker.Length..]));
+        var command = HostSetup.PackageFor("libicu", os) is { } package ? HostSetup.InstallCommand(os.Packages, package) : null;
+        return new DiagnosticResult("icu", DiagnosticStatus.Warning,
+            "ICU is not installed, so BeagleTerm's session server runs in basic mode: PowerShell sorts and formats text " +
+            "the same for every language. Everything else works, and your own programs are not affected.",
+            command is null
+                ? "For full language support, install ICU with the host's package manager, then restart the session server"
+                : $"For full language support, run on the host, then restart the session server: {command}");
     }
 
     /// <summary>

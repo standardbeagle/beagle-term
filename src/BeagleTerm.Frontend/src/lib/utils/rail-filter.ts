@@ -174,6 +174,7 @@ const NOTE_VERB: Record<HostActName, string> = {
   'reconnect-now': 'reconnect now',
   cancel: 'cancel',
   diagnose: 'diagnose',
+  'copy-command': 'copy the command',
   'new-desktop': 'open a new desktop there',
   disconnect: 'disconnect'
 };

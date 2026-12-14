@@ -10,6 +10,7 @@
  * deletes cells.
  */
 import { processDisplayName } from '$lib/utils/process-name';
+import type { HostSetup } from '$lib/stores/connection.svelte';
 import type { ProcessState, ProcessType } from '$lib/types/desktop';
 
 // --- Cell shapes -------------------------------------------------------------------------------
@@ -94,6 +95,8 @@ export interface HostCell {
   failureReason: string | null;
   error: string | null;
   stageMessage: string | null;
+  /** What the host lacks (failureReason `hostsetupneeded`), and the command that fixes it. */
+  setup?: HostSetup | null;
 }
 
 // --- Projections -------------------------------------------------------------------------------
@@ -253,6 +256,7 @@ export interface ConnectionStateLike {
   failureReason?: string;
   error?: string;
   stageMessage?: string;
+  setup?: HostSetup | null;
 }
 
 export function projectHosts(
@@ -268,7 +272,8 @@ export function projectHosts(
       olderServer: olderServer(key),
       failureReason: s.failureReason ?? null,
       error: s.error ?? null,
-      stageMessage: s.stageMessage ?? null
+      stageMessage: s.stageMessage ?? null,
+      ...(s.setup ? { setup: { ...s.setup } } : {})
     });
   }
   return out;
