@@ -18,6 +18,7 @@
  */
 
 import { test, expect, type Browser, type Page } from '@playwright/test';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -81,6 +82,30 @@ test.describe('the session server crashes', () => {
   test.setTimeout(600_000);
 
   test.afterEach(() => rmSync(slowFile, { force: true }));
+
+  // BEAGLE_E2E_BUSY_CORES=n: a machine with no time to spare. The backend and all it started (so each later server too)
+  // share n cores with twice as many loops that never wait. Nothing outside this run is slowed, and it uses n cores at most.
+  const busyCores = Number(process.env.BEAGLE_E2E_BUSY_CORES ?? 0);
+  let burners: ChildProcess[] = [];
+  test.beforeAll(() => {
+    if (!isWindows || !(busyCores > 0)) return;
+    const mask = 2 ** busyCores - 1;
+    const pin = `$ErrorActionPreference = 'Stop'
+      $all = @(Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId)
+      $todo = [Collections.Generic.Queue[int]]::new(); $seen = @{}; $n = 0
+      Get-NetTCPConnection -LocalPort ${process.env.BACKEND_PORT ?? 5280} -State Listen | ForEach-Object { $todo.Enqueue([int]$_.OwningProcess) }
+      while ($todo.Count) { $id = $todo.Dequeue(); if ($seen[$id]) { continue }; $seen[$id] = $true
+        foreach ($c in $all) { if ($c.ParentProcessId -eq $id) { $todo.Enqueue([int]$c.ProcessId) } }
+        $p = Get-Process -Id $id -ErrorAction SilentlyContinue; if ($p) { $p.ProcessorAffinity = [IntPtr]${mask}; $n++ } }
+      "pinned $n processes"`;
+    const pinned = execFileSync('pwsh', ['-NoProfile', '-EncodedCommand', encode(pin)], { encoding: 'utf8' }).trim();
+    console.log(`[busy] ${busyCores} cores: ${pinned}`);
+    expect(pinned, 'the backend was not slowed down').toMatch(/pinned [1-9]/);
+    const burn = `$me = [Diagnostics.Process]::GetCurrentProcess(); $me.ProcessorAffinity = [IntPtr]${mask}
+      while (Get-Process -Id ${process.pid} -ErrorAction SilentlyContinue) { for ($i = 0; $i -lt 5000000; $i++) { } }`;
+    burners = Array.from({ length: busyCores * 2 }, () => spawn('pwsh', ['-NoProfile', '-EncodedCommand', encode(burn)], { stdio: 'ignore', windowsHide: true }));
+  });
+  test.afterAll(() => burners.forEach((b) => b.kill()));
 
   test('terminals keep running, stay on screen and take input, with nothing said to be lost', ({ browser }) =>
     crashAndCarryOn(browser, [{}, {}]));
