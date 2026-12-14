@@ -15,7 +15,6 @@
   import { agentTurns, readTurnState } from '$lib/stores/agent-turns.svelte';
   import { DISPLACED_MESSAGE } from '$lib/stores/agent-attempt';
   import { createAgentChatLifecycle, watchCreateOn } from '$lib/stores/agent-chat-lifecycle';
-  import { summarizeToolArgs } from '$lib/utils/tools';
   import { recordAcpUsage, recordAcpTurnUsage } from '$lib/utils/acp-usage';
   import { noteCompaction, readAcpCompaction } from '$lib/utils/chat-compaction';
   import { userChunkText, withUserChunk } from '$lib/utils/acp-user-chunk';
@@ -28,6 +27,9 @@
   import { chatRestart } from '$lib/stores/resume-records';
   import type { AiChatInit } from '$lib/stores/ai-chat.svelte';
   import ChatQueue from '$lib/components/ai/ChatQueue.svelte';
+  import { parseTurnFold, type ChatTurnFoldRow } from '$lib/stores/chat-turn-fold';
+  import type { AcpTerminalState } from '$lib/stores/acp-terminals.svelte';
+  import AcpTerminalBlock from './AcpTerminalBlock.svelte';
   import { EMPTY_QUEUE, parseChatQueue, parseSentItem, sendQueueOp, type ChatQueueOp } from '$lib/stores/chat-queue';
 
   interface Props {
@@ -144,6 +146,13 @@
   // Live view of the agent's work, built from the raw acp:update stream.
   const activity = kept.activity;
 
+  /** The running turn's fold, as the daemon last sent it: what the silence diagnostic names. */
+  const latestCall = $derived.by(() => {
+    const folds = Object.values(session.turnFolds);
+    const running = folds.filter((f) => f.state === 'running').sort((x, y) => y.ordinal - x.ordinal)[0];
+    return running?.latest ?? null;
+  });
+
   /**
    * The commands the agent runs as BeagleTerm terminals (ACP client terminals), shown as live
    * terminal blocks in their tool calls. A running one is the chat working, turn or no turn.
@@ -153,37 +162,13 @@
     session.backgroundWork = terminals.runningCount;
   });
 
-  /**
-   * Puts a marker in the transcript the first time a batch produces a tool call, so the run
-   * renders where it happened — between the text before it and the text after.
-   *
-   * The position is approximate on purpose. Agents run tools concurrently, a backgrounded
-   * command lands whenever it lands, and a file read early in a turn can shape prose written
-   * much later; the protocol reports none of that. What it does report is order of arrival, and
-   * "the tools that ran between these two passages" is a general timeline rather than a claim
-   * about causality.
-   */
-  // Batches already marked, so a long turn does not scan the whole transcript per update.
-  const placedBatches = kept.placedBatches;
+  /** The terminals of ours a call names. Any other id is the agent's own, with no process here to show. */
+  function terminalsOf(row: ChatTurnFoldRow): AcpTerminalState[] {
+    return (row.terminals ?? []).map((id) => terminals.get(id)).filter((t): t is AcpTerminalState => !!t);
+  }
 
   /** The last `acp:update` was a `user_message_chunk`: the next one continues that message. */
   let lastUpdateWasUserChunk = false;
-
-  function placeBatchMarker(sess: AiChatSession) {
-    const batchId = activity.currentBatchId;
-    if (!batchId) return;
-    if (placedBatches.has(batchId)) return;
-    if (sess.messages.some((m) => m.toolBatchId === batchId)) { placedBatches.add(batchId); return; }
-    placedBatches.add(batchId);
-
-    sess.messages = [...sess.messages, {
-      id: crypto.randomUUID(),
-      role: 'tools',
-      content: '',
-      timestamp: new Date(),
-      toolBatchId: batchId
-    }];
-  }
 
   function setConfigOption(optionId: string, value: string) {
     if (!session.sessionId) return;
@@ -241,8 +226,6 @@
     kept.answeredPermission = null;
     kept.reasoningContent = '';
     activity.noteUserResponded();
-    // Settled without the agent: what it left running will not report again.
-    activity.noteTurnEnded();
   }
 
   /**
@@ -501,7 +484,7 @@
       });
     }
 
-    const unsubDelta = lifecycle.on<{ sessionId: string; content: string }>('acp:delta', (payload) => {
+    const unsubDelta = lifecycle.on<{ sessionId: string; content: string; segKey?: string | null }>('acp:delta', (payload) => {
       if (payload.sessionId !== sess.sessionId) return;
       lastUpdateWasUserChunk = false;
       // The user stopped this turn and was told so: its late output must not revive it.
@@ -514,17 +497,24 @@
         sess.isProcessing = true;
         helpers.setActiveTool(null);
         sess.updateStatus('Responding...', sess.lastResponse);
+        // The daemon names the turn's text segment the prose belongs to (`segKey`): a new segment —
+        // prose after a tool call — is a new message, which the turn's fold can fold or leave in front.
+        const segKey = typeof payload.segKey === 'string' ? payload.segKey : undefined;
         const existingIdx = sess.messages.findIndex(m => m.role === 'assistant' && m.isStreaming);
-        if (existingIdx >= 0) {
+        if (existingIdx >= 0 && sess.messages[existingIdx].segKey === segKey) {
           sess.messages[existingIdx].content += payload.content;
         } else {
-          sess.messages.push({
-            id: crypto.randomUUID(),
-            role: 'assistant',
-            content: payload.content,
-            timestamp: new Date(),
-            isStreaming: true
-          });
+          sess.messages = [
+            ...sess.messages.map((m) => (m.isStreaming ? { ...m, isStreaming: false } : m)),
+            {
+              id: crypto.randomUUID(),
+              role: 'assistant',
+              content: payload.content,
+              timestamp: new Date(),
+              isStreaming: true,
+              ...(segKey ? { segKey } : {})
+            }
+          ];
         }
       });
     });
@@ -563,8 +553,6 @@
         // The turn is over, so any outstanding block is over with it. A stale flag would
         // otherwise suppress the silence warning for the whole of the NEXT turn.
         activity.noteUserResponded();
-        // Tool calls the finished turn left open stop their clocks (and the 1s tick) here.
-        activity.noteTurnEnded();
         kept.reasoningContent = '';
         sess.updateStatus(sess.isConnected ? 'Ready' : 'Disconnected', sess.lastResponse);
         sess.messages = sess.messages.map(m => m.isStreaming ? { ...m, isStreaming: false } : m);
@@ -595,8 +583,6 @@
       // Nothing can answer it now; leaving it up invited a click into a dead session.
       kept.pendingPermission = null;
       kept.answeredPermission = null;
-      // No agent left to finish what it was running.
-      activity.noteTurnEnded();
       sess.updateStatus('Exited', sess.lastResponse);
       if (duringStart) {
         reattachFailure = null;
@@ -623,10 +609,14 @@
       turnState?: unknown;
       continuable?: unknown;
       queue?: unknown;
+      turnFold?: unknown;
       terminals?: unknown;
     }>('acp:attached', (payload) => {
       if (payload.sessionId !== sess.sessionId) return;
       lifecycle.endReplay();
+      // The running turn's fold as it stands now; the ended turns' folds were in the replay.
+      const runningFold = parseTurnFold(payload.turnFold);
+      if (runningFold) sess.applyTurnFold(runningFold);
       // The prompt queue as the daemon holds it now. A host that sends none has none (an older daemon).
       const attachedQueue = parseChatQueue(payload.queue);
       kept.queueSupported = attachedQueue !== null;
@@ -674,8 +664,6 @@
         }
         sess.isProcessing = !!payload.busy;
         sess.messages = sess.messages.map(m => m.isStreaming && !payload.busy ? { ...m, isStreaming: false } : m);
-        // No turn running NOW: a replayed call left open is history that will never close.
-        if (!payload.busy) activity.noteTurnEnded();
         if (live && payload.pendingPermissionIds?.includes(live.requestId)) {
           kept.pendingPermission = live;
           sess.updateStatus('Permission requested...', sess.lastResponse);
@@ -708,6 +696,17 @@
       flushSync();
     });
 
+    // A turn's work fold, reduced by the daemon (design §4.6): while it runs, on every call that starts or
+    // changes; once more when it ends. A running one replayed is stale — acp:attached states the current one.
+    const unsubTurnFold = lifecycle.on<{ sessionId: string; fold?: unknown }>('acp:turnFold', (payload) => {
+      if (payload.sessionId !== sess.sessionId) return;
+      const fold = parseTurnFold(payload.fold);
+      if (!fold || (fold.state === 'running' && (lifecycle.replaying || sess.turnAbandoned))) return;
+      sess.applyTurnFold(fold);
+      // Mutated from a WS handler: paint now (rule flush-sync — mutate first, then an empty flushSync).
+      flushSync();
+    });
+
     // One of the agent's terminals started or ended (live, or replayed by an attach: its history is
     // what lets a block whose command ended while nobody watched say how it ended).
     const unsubTerminal = lifecycle.on<{ sessionId: string; terminalId?: string }>('acp:terminal', (payload) => {
@@ -727,7 +726,6 @@
         kept.signedOut = signIn;
         sess.isProcessing = false;
         helpers.setActiveTool(null);
-        activity.noteTurnEnded();
         sess.updateStatus('Signed out', sess.lastResponse);
       });
     });
@@ -802,7 +800,6 @@
           // good. The mock sends nothing at startup, which is why only real agents showed it.
           if (TURN_UPDATE_KINDS.has(payload.kind)) sess.isProcessing = true;
           activity.apply(payload.kind, payload.update ?? {});
-          placeBatchMarker(sess);
         });
       }
     );
@@ -913,8 +910,8 @@
       sess.stats.recordToolStart(payload.toolName, payload.toolCallId);
       if (sess.turnAbandoned) { flushSync(); return; }
       // flushSync: tool-activity status mutated from a WS handler — paint now.
+      // The running call is shown by the turn's fold (the daemon's latest call), not a line of its own.
       flushSync(() => {
-        helpers.setActiveTool({ name: payload.toolName, args: summarizeToolArgs(payload.args) });
         sess.updateStatus(`Running ${payload.toolName}...`, sess.lastResponse);
       });
     });
@@ -1041,6 +1038,7 @@
       unsubCreated();
       unsubConfigOptions();
       unsubQueue();
+      unsubTurnFold();
       unsubTerminal();
       unsubSignedOut();
       unsubDelta();
@@ -1094,7 +1092,18 @@
   }
 </script>
 
+{#snippet foldRowTerminals(row: ChatTurnFoldRow)}
+  {#each terminalsOf(row) as terminal (terminal.terminalId)}
+    <AcpTerminalBlock {terminal} chatSessionId={session.sessionId} {sessionManagerId} />
+  {/each}
+{/snippet}
+
 <AiChat
+  foldRowDetail={{
+    has: (row) => terminalsOf(row).length > 0,
+    live: (row) => terminalsOf(row).some((t) => t.state === 'running'),
+    view: foldRowTerminals
+  }}
   slashCommands={activity.commands}
   {reattachFailure}
   {recoveredNotice}
@@ -1129,15 +1138,10 @@
     <!-- Stop is the shell's (AiChat), with its confirmation deadline — see onAbortRequest. -->
   {/snippet}
 
-  {#snippet toolBatch(batchId: string)}
-    <AcpActivity {activity} {batchId} processing={session.isProcessing}
-      {terminals} chatSessionId={session.sessionId} {sessionManagerId} />
-  {/snippet}
-
   {#snippet belowMessages()}
-    <!-- Session-level only: the plan and the silence warning. The tool calls themselves are
-         inline in the transcript above, beside the text they produced. -->
-    <AcpActivity {activity} processing={session.isProcessing} />
+    <!-- Session-level only: the plan and the silence warning. The tool calls are the turn's work
+         fold, in the transcript above. -->
+    <AcpActivity {activity} processing={session.isProcessing} {latestCall} />
 
     <ChatQueue queue={kept.queue} error={kept.queueError} onOp={(op) => { void queueOp(op); }} />
 
