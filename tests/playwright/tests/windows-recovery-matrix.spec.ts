@@ -147,7 +147,7 @@ async function observe(page: Page, w: Work) {
   const all = procs();
   const body = await page.evaluate(() => document.body.innerText).catch(() => '');
   return {
-    daemon: daemonPid(), hosts: hosts(all).map((p) => p.pid), psHosts: psHosts(all).length,
+    daemon: daemonPid(), hosts: hosts(all).map((p) => p.pid), psHosts: psHosts(all).length, psHostMb: psHosts(all).map((p) => p.mb), daemonMb: all.find((p) => p.pid === daemonPid())?.mb, hostMb: hosts(all).map((p) => p.mb),
     alive: Object.fromEntries(Object.entries(w.pids).map(([k, p]) => [k, alive(p)])),
     buildWindowTick: maxOf(text, new RegExp(`tick-${w.token}-(\\d+)`, 'g')), buildFileTick: lastTick(w, 'build'),
     tuiShown: text.includes(`tui-menu-${w.token}`), shellShown: text.includes(`shell-ready-${w.token}`),
@@ -267,11 +267,15 @@ const EVENT: Record<string, (c: Ctx) => Promise<Page | void>> = {
     await sleep(40_000); r.held = existsSync(join(tmpdir(), 'bt-held.txt')) ? readFileSync(join(tmpdir(), 'bt-held.txt'), 'utf8').trim() : '?';
     holder.kill();
   },
-  'db-corrupt': async ({ r, reopen }) => {
-    const d = daemonPid(); const b = backendPids(); kill([...b, d]); await sleep(1_500);
-    const f = join(dataDir(), 'desktops.db'); r.backend = b; r.file = existsSync(f) ? statSync(f).size : 'missing';
-    const fd = openSync(f, 'r+'); writeSync(fd, Buffer.alloc(8192, 0x5a), 0, 8192, 0); closeSync(fd);
-    r.backendUpMs = await startBackend(); return reopen();
+  'db-corrupt': async ({ page, r, t0 }) => {
+    const d = daemonPid(); const f = join(dataDir(), 'desktops.db'); r.file = existsSync(f) ? statSync(f).size : 'missing';
+    kill([d]);
+    for (let i = 0; i < 40; i++) {
+      try { const fd = openSync(f, 'r+'); writeSync(fd, Buffer.alloc(8192, 0x5a), 0, 8192, 0); closeSync(fd); r.corruptedMs = Date.now() - t0; break; }
+      catch { await sleep(50); }
+    }
+    r.newDaemonMs = await untilNewDaemon(d, 40_000);
+    r.said = await timeline(page, t0, 20_000);
   },
   'data-unwritable': async ({ r }) => {
     // A full disk or a folder the policy made read-only, as a writer sees it: every create and write refused. SIMULATED.
@@ -289,10 +293,19 @@ const EVENT: Record<string, (c: Ctx) => Promise<Page | void>> = {
     r.stop = pwsh(`$env:BEAGLETERM_INSTANCE='e2e'; $env:UID='beagle-e2e'; dotnet ${q(dll)} --stop-local --grace 5 2>&1 | Select-Object -Last 3`, 90_000);
     r.newDaemonMs = await untilNewDaemon(d);
   },
-  'pshost-on': async ({ r, reopen }) => {
-    // Runspace hosts on: restart the stack with them, set the work up again (the caller does), then kill one.
-    kill([...backendPids(), daemonPid()]); await sleep(2_000); r.backendUpMs = await startBackend({ BEAGLE_PS_HOST: 'on' });
-    return reopen();
+  // Replaces the daemon with one that keeps PowerShell sessions in runspace hosts; the backend attaches to it.
+  'pshost-on': async ({ r }) => {
+    const dll = resolve(repo, 'src/BeagleTerm.SessionServer/bin/Debug/net10.0/BeagleTerm.SessionServer.dll');
+    const start = () => { const c = spawn('dotnet', ['exec', dll, '--local'], { detached: true, stdio: 'ignore', windowsHide: true, env: {
+      ...process.env, BEAGLETERM_INSTANCE: 'e2e', UID: 'beagle-e2e', PSHOME: resolve(dll, '..'), BEAGLE_PS_HOST: 'on', BEAGLE_E2E_MINIMAL_SHELLS: '1',
+      BEAGLE_CLAUDE_PATH: `node ${join(repo, 'tests/playwright/fixtures/mock-claude.js')}`,
+      BEAGLE_ACP_COMMAND: `node ${join(repo, 'tests/BeagleTerm.Tests/Fixtures/mock-acp.js')}` } }); c.unref(); return c.pid; };
+    for (let i = 0; i < 4; i++) {
+      const d = daemonPid(); kill([d]); const mine = start();
+      await untilNewDaemon(d, 20_000); r.ours = mine; r.serving = daemonPid();
+      if (daemonPid() === mine) break;
+    }
+    await sleep(8_000);
   },
 };
 
@@ -322,7 +335,7 @@ test.describe('recovery matrix', () => {
         const t0 = Date.now();
         if (psHost) {
           if (name === 'pshost-kill') { const h = psHosts(procs()).map((p) => p.pid); r.killed = h; kill(h); }
-          else { const d = daemonPid(); kill([d]); r.newDaemonMs = await untilNewDaemon(d); }
+          else { const d = daemonPid(); r.killedHosts = psHosts(procs()).map((p) => p.pid); kill([d]); r.newDaemonMs = await untilNewDaemon(d); await sleep(5_000); r.hostsStillAlive = (r.killedHosts as number[]).filter(alive); }
         } else {
           await EVENT[name]({ page, w, t0, r, reopen });
         }
