@@ -135,7 +135,7 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
             // No daemon here to decide or remember a level: this channel serves the window itself, so it takes what
             // the window asked for — an explicit level, then a typed allow-all flag, then the user's default.
             var permission = AcpPermissionPolicy.Parse(request.Permission)
-                ?? (AcpService.ResolveAgent(request.Command).AllowAll ? AcpPermissionLevel.AllowAll : null)
+                ?? (AcpService.ResolveAgent(request.Command).AllowAll ? AcpPermissionLevel.AllowAll : (AcpPermissionLevel?)null)
                 ?? AcpPermissionPolicy.Parse(request.DefaultPermission) ?? AcpPermissionLevel.Ask;
             // No host keeps a record here, so neither a resume nor a chat a caller opened is taken as the user's Allow all.
             if (permission == AcpPermissionLevel.AllowAll && (request.OpenedByCaller || !string.IsNullOrEmpty(request.ResumeAgentSessionId)))
