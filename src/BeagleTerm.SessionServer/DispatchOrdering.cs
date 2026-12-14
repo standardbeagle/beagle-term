@@ -242,6 +242,8 @@ internal static class DispatchOrdering
         Add(Unordered, "process.spawnInProject");
         // Agent templates: reads files on this host; no stream, no per-client state.
         Add(Unordered, "template.list");
+        // The host's Windows shells: a probe of the host, no stream, no per-client state.
+        Add(Unordered, "shell.list");
         Add((r, _) => Scoped("pane", r.GetStringParam("target")), "pane.respawn", "pane.kill", "pane.setTitle",
             "pane.break", "pane.join", "pane.layout", "pane.renameWindow");
         // Operation records (OperationRpcHandler). A wait owns no stream and can last an hour, so none of

@@ -172,7 +172,7 @@ internal static class SpawnCommandResolver
 /// plus the command name the client itself sent (length-capped), so it is safe to return over
 /// the wire (security rule 3) — and it says what to do, which "Internal error" never did.
 /// </summary>
-internal sealed class ExecutableNotFoundException : Exception
+internal class ExecutableNotFoundException : Exception
 {
     public ExecutableNotFoundException(string command, Exception? inner = null)
         : base(BuildMessage(command), inner)
@@ -180,7 +180,17 @@ internal sealed class ExecutableNotFoundException : Exception
         Command = command;
     }
 
+    /// <summary>A program that cannot be started for another reason: the word for it and its own fixed text.</summary>
+    protected ExecutableNotFoundException(string command, string reason, string message) : base(message)
+    {
+        Command = command;
+        Reason = reason;
+    }
+
     public string Command { get; }
+
+    /// <summary>The refusal's <c>data.reason</c>.</summary>
+    public string Reason { get; } = "not-found";
 
     private static string BuildMessage(string command)
     {

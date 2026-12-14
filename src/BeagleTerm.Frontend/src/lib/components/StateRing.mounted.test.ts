@@ -48,3 +48,28 @@ describe('StateRing seen', () => {
     expect(el.hasAttribute('data-seen')).toBe(false);
   });
 });
+
+describe('StateRing motion: a running light is work, a throb is an alarm', () => {
+  it('carries no alert of its own, and says when its host wants a still ring', async () => {
+    const el = await ring({ state: 'working' });
+    expect(el.hasAttribute('data-alert')).toBe(false);
+    expect(el.hasAttribute('data-still')).toBe(false);
+    unmount(mounted!);
+    mounted = null;
+    host?.remove();
+    expect((await ring({ state: 'working', still: true })).hasAttribute('data-still')).toBe(true);
+  });
+
+  it('throbs over any state when its host raises an alert', async () => {
+    expect((await ring({ state: 'working', alert: 'hold' })).dataset.alert).toBe('hold');
+  });
+
+  it('only the alarm animates the ring itself: no state but needs-input throbs', async () => {
+    const { readFileSync } = await import('node:fs');
+    const css = readFileSync('src/lib/components/StateRing.svelte', 'utf8').split('<style>')[1].replace(/\/\*[\s\S]*?\*\//g, '');
+    const throbbing = [...css.matchAll(/([^{}]+)\{[^{}]*animation: ring-attention/g)].map((m) => m[1].trim());
+    expect(throbbing).toEqual([".state-ring[data-state='needs-input']", '.state-ring[data-alert]']);
+    const spinning = [...css.matchAll(/([^{}]+)\{[^{}]*animation: ring-spin/g)].map((m) => m[1].trim());
+    expect(spinning).toEqual([".state-ring[data-state='working']:not([data-still])::before"]);
+  });
+});

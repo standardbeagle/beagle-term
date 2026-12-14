@@ -12,6 +12,10 @@
    * Colour carries the same meaning everywhere it appears: orange is "you need to do something"
    * and is deliberately the same accent the desktop tab flashes with, so the tab and the panel
    * are visibly the same alarm rather than two unrelated ones.
+   *
+   * Motion has one meaning each, too: a light running around the border is "working" (business as
+   * usual), and a THROB is only ever "look at me". Work used to throb as well, so a dock of busy
+   * agents all pulsed and the one that needed the user could not be told from the rest.
    */
   import type { ActivityState } from '$lib/utils/activity-state';
   import { ACTIVITY_STATE_LABEL } from '$lib/utils/activity-state';
@@ -37,14 +41,24 @@
      * only the alarm around the place they are typing goes quiet.
      */
     seen?: boolean;
+    /**
+     * Working is a steady ring with no running light: for a host the size of a pane, where the light
+     * repaints a large area every frame next to the very output that already shows it is working.
+     */
+    still?: boolean;
+    /**
+     * Something here wants the user's eyes whatever the state: `hold` throbs until it is dealt with
+     * (an unanswered question), `brief` three times and then rests (it failed, or was lost).
+     */
+    alert?: 'hold' | 'brief';
   }
 
-  let { state, announce = true, label, tooltip = true, seen = false }: Props = $props();
+  let { state, announce = true, label, tooltip = true, seen = false, still = false, alert }: Props = $props();
 
   const text = $derived(label ?? ACTIVITY_STATE_LABEL[state]);
 </script>
 
-<div class="state-ring" data-state={state} data-seen={seen && state === 'needs-input' ? '' : undefined} title={tooltip ? text : undefined} aria-hidden="true"></div>
+<div class="state-ring" data-state={state} data-still={still || undefined} data-alert={alert} data-seen={seen && state === 'needs-input' ? '' : undefined} title={tooltip ? text : undefined} aria-hidden="true"></div>
 {#if announce}
   <span class="sr-only" role="status">{text}</span>
 {/if}
@@ -68,8 +82,25 @@
   }
 
   .state-ring[data-state='working'] {
+    --ring-color: color-mix(in srgb, var(--accent-blue) 30%, transparent);
+  }
+
+  .state-ring[data-state='working'][data-still] {
     --ring-color: color-mix(in srgb, var(--accent-blue) 55%, transparent);
-    animation: ring-working 2s ease-in-out infinite;
+  }
+
+  /* The running light: a conic arc, cut to the border by the mask. Turning the gradient's angle
+     rather than the box keeps it on the edge of any shape, a wide card as well as a square icon.
+     Where @property is not supported the angle does not turn, and the arc is a still highlight. */
+  .state-ring[data-state='working']:not([data-still])::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    padding: 2px;
+    background: conic-gradient(from var(--state-ring-angle), transparent 0 55%, var(--accent-blue) 92%, transparent);
+    mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+    animation: ring-spin 1.6s linear infinite;
   }
 
   /* Amber, not red: silence is a symptom, not a diagnosis. The thing may be thinking hard. */
@@ -89,13 +120,33 @@
     animation: none;
   }
 
-  .state-ring[data-state='disconnected'] {
+  .state-ring[data-alert] {
+    --ring-color: var(--accent-orange);
+    animation: ring-attention 1.4s ease-in-out infinite;
+  }
+
+  .state-ring[data-alert='brief'] {
+    --ring-color: color-mix(in srgb, var(--accent-orange) 45%, transparent);
+    animation-iteration-count: 3;
+  }
+
+  /* One message at a time: an alert is not also spinning. */
+  .state-ring[data-alert]::before {
+    display: none;
+  }
+
+  .state-ring[data-state='disconnected']:not([data-alert]) {
     --ring-color: color-mix(in srgb, var(--fg-muted) 45%, transparent);
   }
 
-  @keyframes ring-working {
-    0%, 100% { box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--accent-blue) 30%, transparent); }
-    50%      { box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--accent-blue) 75%, transparent); }
+  @property --state-ring-angle {
+    syntax: '<angle>';
+    inherits: false;
+    initial-value: 0deg;
+  }
+
+  @keyframes ring-spin {
+    to { --state-ring-angle: 360deg; }
   }
 
   @keyframes ring-attention {
@@ -106,10 +157,12 @@
   /* Reduced motion keeps the signal and drops the movement — holding the loud end of each
      animation, never removing the ring, which would leave these users with no indicator. */
   @media (prefers-reduced-motion: reduce) {
-    .state-ring[data-state='working'],
+    .state-ring[data-state='working']::before,
+    .state-ring[data-alert],
     .state-ring[data-state='needs-input'] {
       animation: none;
     }
+    .state-ring[data-alert='hold'],
     .state-ring[data-state='needs-input']:not([data-seen]) {
       box-shadow: inset 0 0 0 3px var(--accent-orange);
     }
