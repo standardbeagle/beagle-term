@@ -113,6 +113,7 @@
     "perf-output-sweep.spec.ts": "linux",
     "perf-pty-throughput.spec.ts": "windows: drives WSL",
     "persistence-reload.spec.ts": "linux",
+    "pinned-hosts.spec.ts": "linux",
     "ports-drawer.spec.ts": "windows: an SSH session never binds its foreground process on a Linux backend (Linux tier run 2026-12-13); investigate",
     "process-messaging.spec.ts": "windows: needs beaglectl or the tmux shim beside the dev daemon, which only a Windows Debug build makes",
     "project-shared-read.spec.ts": "linux",

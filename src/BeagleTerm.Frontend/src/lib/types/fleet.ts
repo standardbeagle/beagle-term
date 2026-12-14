@@ -87,6 +87,8 @@ export interface FleetMachine {
   queues?: FleetQueue[];
   leases?: FleetMachineLease[];
   worktrees?: FleetWorktree[];
+  /** The inventory's ssh destination for it, when it names one: what the rail connects to. */
+  ssh?: string | null;
 }
 
 /** One set of hardware and the tman surfaces on it (a WSL distro and the Windows beside it). */

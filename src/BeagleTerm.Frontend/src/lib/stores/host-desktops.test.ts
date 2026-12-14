@@ -14,6 +14,8 @@ vi.mock('./desktop.svelte', () => ({
 }));
 vi.mock('./session-manager.svelte', () => ({ sessionManagerStore: { sessionManagers } }));
 const hostStates = vi.hoisted(() => new Map<string, { state: string }>());
+const pinned = vi.hoisted(() => ({ list: [] as { key: string; uri: string; label: string | null; order: number; source: string }[] }));
+vi.mock('./pinned-hosts.svelte', () => ({ pinnedHosts: { list: () => pinned.list } }));
 vi.mock('./connection.svelte', () => ({ connectionStore: { getConnectionState: (k: string) => hostStates.get(k) } }));
 
 import { hostDesktopsStore, connectedHosts, connectedHostUris, toHostDesktop, lastSeenText } from './host-desktops.svelte';
@@ -28,6 +30,7 @@ beforeEach(() => {
   attachOwnedDesktop.mockReset();
   sessionManagers.clear();
   hostStates.clear();
+  pinned.list = [];
   hostDesktopsStore.reset();
 });
 
@@ -233,5 +236,23 @@ describe('hostDesktopsStore', () => {
       vi.clearAllTimers();
       vi.useRealTimers();
     }
+  });
+});
+
+describe('a configured host (always show)', () => {
+  it('is live once its connection is up, with no session manager on it, so Connect\'s listing does not go stale', async () => {
+    pinned.list = [{ key: KEY, uri: HOST, label: 'box', order: 0, source: 'profiles' }];
+    expect(hostDesktopsStore.liveHosts()).toEqual([]);
+    hostStates.set(KEY, { state: 'connected' });
+    expect(hostDesktopsStore.liveHosts()).toEqual([{ key: KEY, uri: HOST, label: 'box' }]);
+    tryRequest.mockResolvedValue({ ok: true, value: { status: 'ok', desktops: [rec('d1')] } });
+    await hostDesktopsStore.refreshConnected();
+    expect(hostDesktopsStore.listingFor(KEY)).toMatchObject({ status: 'ok', stale: false });
+  });
+
+  it('is never asked while it is not connected: nothing connects it but the user', async () => {
+    pinned.list = [{ key: KEY, uri: HOST, label: 'box', order: 0, source: 'profiles' }];
+    await hostDesktopsStore.refreshConnected();
+    expect(tryRequest).not.toHaveBeenCalled();
   });
 });

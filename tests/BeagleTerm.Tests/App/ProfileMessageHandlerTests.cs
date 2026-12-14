@@ -58,7 +58,7 @@ public class ProfileMessageHandlerTests : IDisposable
         var expectedTypes = new[]
         {
             "profile:list", "profile:get", "profile:create", "profile:update",
-            "profile:delete", "profile:import-ssh", "profile:detect-wsl",
+            "profile:delete", "profile:pin", "profile:import-ssh", "profile:detect-wsl",
             "profile:detect-docker", "profile:connect",
             "history:recent", "history:clear", "history:add"
         };
@@ -68,6 +68,32 @@ public class ProfileMessageHandlerTests : IDisposable
     }
 
     // -- Profile CRUD ---------------------------------------------------------
+
+    /// <summary>
+    /// <c>profile:pin</c> lists a profile's host in the rail always; the reply is the profile with
+    /// <c>alwaysShow</c> and the <c>uri</c> a desktop there is opened by.
+    /// </summary>
+    [Fact]
+    public async Task ProfilePin_SetsAlwaysShow_AndTheReplyCarriesTheUri()
+    {
+        await InvokeHandler("profile:create", """
+        { "profile": { "name": "box", "transportKind": "ssh", "hostname": "box.lan", "port": 2222, "username": "beagle" } }
+        """);
+        var created = GetLastMessage().Payload.GetProperty("profile");
+        Assert.False(created.GetProperty("alwaysShow").GetBoolean());
+        Assert.Equal("workspace://beagle@box.lan:2222", created.GetProperty("uri").GetString());
+        var id = created.GetProperty("id").GetString();
+
+        await InvokeHandler("profile:pin", $$"""{ "id": "{{id}}", "alwaysShow": true, "correlationId": "p1" }""");
+        var (type, payload) = GetLastMessage();
+        Assert.Equal("profile:updated", type);
+        Assert.Equal("p1", payload.GetProperty("correlationId").GetString());
+        Assert.True(payload.GetProperty("profile").GetProperty("alwaysShow").GetBoolean());
+        Assert.True(_profileService.Get(id!)!.AlwaysShow);
+
+        await InvokeHandler("profile:pin", """{ "id": "x", "correlationId": "p2" }""");
+        Assert.Equal("profile:error", GetLastMessage().Type);
+    }
 
     /// <summary>
     /// Every profile reply carries the key its connection is reported under, computed by the
