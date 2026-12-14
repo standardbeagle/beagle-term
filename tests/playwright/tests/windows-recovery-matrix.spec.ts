@@ -85,7 +85,7 @@ const lastTick = (w: Work, n: string) => { try { return maxOf(readFileSync(join(
 async function setup(page: Page): Promise<Work> {
   const w: Work = { token: randomUUID().slice(0, 8), dir: mkdtempSync(join(tmpdir(), 'bt-matrix-')), setup: {}, pids: {} };
   const step = async (name: string, f: () => Promise<void>) => {
-    try { await f(); w.setup[name] = 'ok'; } catch (e) { w.setup[name] = (e as Error).message.split('\n')[0].slice(0, 200); }
+    try { await f(); w.setup[name] = 'ok'; console.log(`setup ${name} ok`); } catch (e) { w.setup[name] = (e as Error).message.split('\n')[0].slice(0, 200); console.log(`setup ${name}: ${w.setup[name]}`); }
   };
   await closeAllSessions();
   await page.goto('/?auto-session');
@@ -99,7 +99,7 @@ async function setup(page: Page): Promise<Work> {
   });
   // A desktop with the three kinds of terminal as tiles.
   const tile = async (name: string, script: string) => step(name, async () => {
-    await page.locator('.children[data-active] [data-testid="process-row"]').first().click().catch(() => {});
+    await page.locator('.children[data-active] [data-testid="process-row"]').first().click({ timeout: 2_000 }).catch(() => {});
     await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 20_000 });
     await run(`/tile pwsh -NoLogo -NoProfile -NoExit -EncodedCommand ${b64(script)}`);
     await expect.poll(() => pidFile(w, name), { timeout: 45_000 }).toBeGreaterThan(0);
@@ -185,7 +185,7 @@ async function walk(page: Page, w: Work) {
     out[`desktop${i + 1}`] = d;
   }
   // The PowerShell tab's variable.
-  await tabs(page).first().click().catch(() => {});
+  await tabs(page).first().click({ timeout: 5_000 }).catch(() => {});
   await page.locator('.children[data-active] [data-testid="process-row"]').first().click({ timeout: 5_000 }).catch(() => {});
   try {
     await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 15_000 });
@@ -290,17 +290,18 @@ const EVENT: Record<string, (c: Ctx) => Promise<Page | void>> = {
 
 test.describe('recovery matrix', () => {
   test.skip(EVENTS.length === 0 || process.platform !== 'win32', 'a measurement, opt-in: set BEAGLE_E2E_RECOVERY to the events');
-  test.describe.configure({ mode: 'serial', retries: 0 });
+  test.describe.configure({ mode: 'default', retries: 0 });
   for (const name of EVENTS) {
     test(`event ${name}`, async ({ browser }, info) => {
       test.setTimeout(420_000);
       let context = await browser.newContext();
       let page = await context.newPage();
+      page.setDefaultTimeout(10_000);
       await installBackendSocketSeam(page);
       const r: Record<string, unknown> = { event: name };
       const reopen = async () => {
         await context.close().catch(() => {});
-        context = await browser.newContext(); page = await context.newPage(); await installBackendSocketSeam(page);
+        context = await browser.newContext(); page = await context.newPage(); page.setDefaultTimeout(10_000); await installBackendSocketSeam(page);
         await page.goto('/', { timeout: 60_000 }); return page;
       };
       try {
