@@ -49,6 +49,13 @@ public sealed class SessionStoreSchemaV8Tests : IDisposable
                     kind TEXT NOT NULL DEFAULT 'pty',
                     daemon_instance_id TEXT
                 );
+                -- Every real v7 database has this (migration 1); migration 21 extends it.
+                CREATE TABLE connection_profiles (
+                    id TEXT PRIMARY KEY, name TEXT NOT NULL, transport_kind TEXT NOT NULL,
+                    hostname TEXT, port INTEGER DEFAULT 22, username TEXT, distro TEXT, container TEXT,
+                    auth_method TEXT, identity_files TEXT, ssh_config_host TEXT, color TEXT, icon TEXT,
+                    sort_order INTEGER DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+                );
                 -- Every real v7 database has this (migration 1); migration 10 extends it.
                 CREATE TABLE desktop_processes (
                     id TEXT PRIMARY KEY,

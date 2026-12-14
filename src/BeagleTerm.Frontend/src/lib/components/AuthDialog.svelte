@@ -8,11 +8,18 @@
     requestId: string;
     /** The host asking, as the backend names it (`hostLabel`, else its connection key). */
     host?: string | null;
-    onSubmit: (requestId: string, credential: string) => void;
+    /**
+     * The backend can keep this answer (an SSH login password): show "Remember this password",
+     * unticked. It is this dialog's own state, so every question starts unticked.
+     */
+    offerRemember?: boolean;
+    onSubmit: (requestId: string, credential: string, remember: boolean) => void;
     onCancel: (requestId: string) => void;
   }
 
-  let { prompt, requestId, host = null, onSubmit, onCancel }: Props = $props();
+  let { prompt, requestId, host = null, offerRemember = false, onSubmit, onCancel }: Props = $props();
+
+  let remember = $state(false);
 
   // One dialog answers ONE request. The id is fixed when the dialog opens, so an answer can only
   // go to the question it was typed for; the parent keys this component on the request id, so the
@@ -37,7 +44,7 @@
     if (answered) return;
     answered = true;
     const secret = takeSecret();
-    onSubmit(answeringId, secret);
+    onSubmit(answeringId, secret, offerRemember && remember);
   }
 
   function cancel() {
@@ -100,6 +107,13 @@
       data-bwignore
       data-form-type="other"
     />
+    {#if offerRemember}
+      <label class="remember">
+        <input type="checkbox" class="remember-check" bind:checked={remember} data-testid="auth-remember" />
+        Remember this password
+      </label>
+      <p class="remember-note">Kept in BeagleTerm's secrets for this login only, and saved only if it works. Settings &gt; Secrets forgets it.</p>
+    {/if}
     <div class="actions">
       <button type="button" class="cancel-btn" onclick={cancel}>Cancel</button>
       <button type="button" class="submit-btn" onclick={submit}>Connect</button>
@@ -108,10 +122,27 @@
 </div>
 
 <style>
+  .remember {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 10px;
+    font-size: 0.9em;
+    cursor: pointer;
+  }
+
+  .remember-note {
+    margin: 4px 0 0;
+    font-size: 0.8em;
+    color: var(--text-muted);
+  }
+
   .overlay {
     position: fixed;
     inset: 0;
-    z-index: 2000;
+    /* Above every panel that can ask a question: the Connection Doctor (9000) asks for the
+       password when it adds a login key, and a dialog under it could not be answered. */
+    z-index: 10100;
     display: flex;
     align-items: center;
     justify-content: center;
