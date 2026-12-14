@@ -27,6 +27,7 @@
   import ChatPaneSlot from './ChatPaneSlot.svelte';
   import type { ChatPaneControls } from './chat-pane-context';
   import { desktopStore } from '$lib/stores/desktop.svelte';
+  import { connectedShellHosts } from '$lib/stores/windows-shells';
   import { dockStore } from '$lib/stores/dock.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { provideDesktopLifecycle } from '$lib/utils/desktop-lifecycle';
@@ -475,6 +476,7 @@
     onSelectConnection={onSelectConnection}
     onRunCommand={onRunCommand}
     onClose={() => {}}
+    shellHosts={connectedShellHosts()}
   />
 {:else}
   <div class="overlay-layer terminal-layer" class:hidden={hasOverlay} bind:this={terminalLayerEl}>

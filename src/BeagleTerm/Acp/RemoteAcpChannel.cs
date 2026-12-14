@@ -57,6 +57,8 @@ internal sealed class RemoteAcpChannel : IAcpChannel, IDisposable
             ["acp.placeChanged"] = "acp:placeChanged",
             // Another client named this bridge in a takeover and the host handed it the chat.
             ["acp.displaced"] = "acp:displaced",
+            // One of the agent's terminals started or ended (ACP client terminals: AcpTerminalHost).
+            ["acp.terminal"] = "acp:terminal",
             // Another window (the paired phone) sent a prompt, or answered the question this chat shows (AcpRpcHandler.Watch).
             ["acp.prompted"] = "acp:prompted",
             ["acp.permissionResolved"] = "acp:permissionResolved",
@@ -183,6 +185,9 @@ internal sealed class RemoteAcpChannel : IAcpChannel, IDisposable
 
     public Task AbortAsync(string sessionId, CancellationToken ct = default)
         => _context.Agents.AbortAcpSessionAsync(sessionId, ct);
+
+    public Task KillTerminalAsync(string sessionId, string terminalId, CancellationToken ct = default)
+        => _context.Agents.KillAcpTerminalAsync(sessionId, terminalId, ct);
 
     public Task RespondPermissionAsync(
         string sessionId, string requestId, string? optionId, bool cancelled,

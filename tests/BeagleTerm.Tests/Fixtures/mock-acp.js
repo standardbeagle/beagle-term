@@ -532,6 +532,18 @@ function handle(msg) {
         break;
       }
 
+      // `/term <json>` is a test probe for ACP client terminals: run a command through the CLIENT's
+      // terminal (terminal/create), the way an agent that uses the capability does — a tool call,
+      // the permission request a real agent asks first (unless `skipPermission`), the terminal named
+      // in the call's content, then wait_for_exit, output, and release. Reports what it read as
+      // `TERMINAL: exit=<code> signal=<sig> truncated=<bool> output=<json>`. Spec fields:
+      // {command, args?, cwd?, env?: [{name,value}], outputByteLimit?, skipPermission?, kill?: ms}
+      // (`kill` calls terminal/kill after that many ms, as an agent's own timeout would).
+      if (text.trim().startsWith('/term')) {
+        runTerminalProbe(id, sessionId, text.trim().slice(5).trim());
+        break;
+      }
+
       if (text.trim() === '/permission') {
         request('session/request_permission', {
           sessionId,
@@ -567,6 +579,72 @@ function handle(msg) {
       // Unknown method: reply empty so the handshake never stalls.
       reply(id, {});
   }
+}
+
+let terminalProbeCount = 0;
+
+async function runTerminalProbe(id, sessionId, specText) {
+  const say = (t) => notify('session/update', {
+    sessionId,
+    update: { sessionUpdate: 'agent_message_chunk', content: { text: t } },
+  });
+  const end = () => reply(id, { stopReason: 'end_turn' });
+  if (!(clientCaps && clientCaps.terminal === true)) { say('TERMINAL: no capability'); end(); return; }
+  let spec;
+  try { spec = JSON.parse(specText || '{}'); } catch (e) { say('TERMINAL: bad spec'); end(); return; }
+
+  const toolCallId = 'tc-term-' + (++terminalProbeCount);
+  // `say`: the command line the permission request names, when a test has it differ from what the terminal runs.
+  const commandLine = spec.say || [spec.command].concat(spec.args || []).join(' ');
+  const update = (u) => notify('session/update', { sessionId, update: Object.assign({ toolCallId }, u) });
+  update({ sessionUpdate: 'tool_call', title: commandLine, kind: 'execute', status: 'pending', rawInput: { command: commandLine } });
+
+  if (!spec.skipPermission) {
+    const answer = await request('session/request_permission', {
+      sessionId,
+      toolCall: { toolCallId, title: commandLine, kind: 'execute', rawInput: { command: commandLine } },
+      options: [
+        { optionId: 'allow-once', name: 'Allow', kind: 'allow_once' },
+        { optionId: 'reject-once', name: 'Reject', kind: 'reject_once' },
+      ],
+    });
+    const chosen = answer.outcome === 'ok' && answer.result && answer.result.outcome;
+    if (!chosen || chosen.outcome !== 'selected' || chosen.optionId !== 'allow-once') {
+      update({ sessionUpdate: 'tool_call_update', status: 'failed' });
+      say('TERMINAL: not allowed');
+      end();
+      return;
+    }
+  }
+
+  const createParams = { sessionId, command: spec.command };
+  if (spec.args) createParams.args = spec.args;
+  if (spec.cwd) createParams.cwd = spec.cwd;
+  if (spec.env) createParams.env = spec.env;
+  if (spec.outputByteLimit !== undefined) createParams.outputByteLimit = spec.outputByteLimit;
+  const created = await request('terminal/create', createParams);
+  if (created.outcome !== 'ok') {
+    update({ sessionUpdate: 'tool_call_update', status: 'failed' });
+    say('TERMINAL: create failed ' + JSON.stringify(created.error && created.error.message));
+    end();
+    return;
+  }
+  const terminalId = created.result.terminalId;
+  update({ sessionUpdate: 'tool_call_update', status: 'in_progress', content: [{ type: 'terminal', terminalId }] });
+  say('TERMINAL: created ' + terminalId + '\n');
+
+  if (typeof spec.kill === 'number') {
+    setTimeout(() => { request('terminal/kill', { sessionId, terminalId }); }, spec.kill);
+  }
+  const waited = await request('terminal/wait_for_exit', { sessionId, terminalId });
+  const output = await request('terminal/output', { sessionId, terminalId });
+  const exit = waited.outcome === 'ok' ? waited.result : {};
+  const out = output.outcome === 'ok' ? output.result : {};
+  update({ sessionUpdate: 'tool_call_update', status: exit.exitCode === 0 ? 'completed' : 'failed' });
+  if (!spec.keep) await request('terminal/release', { sessionId, terminalId });
+  say('TERMINAL: exit=' + exit.exitCode + ' signal=' + exit.signal + ' truncated=' + out.truncated
+    + ' status=' + (out.exitStatus ? 'yes' : 'no') + ' output=' + JSON.stringify(out.output));
+  end();
 }
 
 let buf = '';

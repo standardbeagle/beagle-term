@@ -35,7 +35,7 @@
   import { desktopConnectionIndicator } from '$lib/utils/desktop-aggregate';
   import { nodeProcessId, visibleChildren, type RailNode } from '$lib/utils/rail-nodes';
   import { RAIL_KEYS_ATTR, isTextEntry, recoverFocus } from '$lib/utils/rail-keys';
-  import type { Desktop } from '$lib/types/desktop';
+  import type { Desktop, DesktopProcess } from '$lib/types/desktop';
   import DesktopRow, { type DesktopRowHost } from './DesktopRow.svelte';
   import { liveUpgradeStore } from '$lib/stores/live-upgrade.svelte';
   import { connectionStore, formatFailureReason } from '$lib/stores/connection.svelte';
@@ -466,6 +466,9 @@
 
   // --- Desktop row facts (unchanged from the card list) -------------------------------------------
 
+  const badgesOf = (processes: readonly DesktopProcess[]) =>
+    desktopBadges(processes, (id) => processActivity.telemetryCell(id)?.badges);
+
   /** The badge's tooltip, with what is wrong when its host failed ("WSL isn't responding — …"). */
   function withFailure(title: string, key: string | undefined): string {
     const cs = key ? connectionStore.getConnectionState(key) : undefined;
@@ -738,7 +741,7 @@
       renameRequested={renamingDesktopId === desktop.id}
       tabStop={tabStop === desktopRowKey(desktop.id)}
       aggregate={graph.aggregateOf(desktop.id)}
-      badges={desktopBadges(desktop.processes, (id) => processActivity.telemetryCell(id)?.badges)}
+      badges={desktop.processes.length === 1 && !kids ? badgesOf(desktop.processes) : []}
       expanded={!!kids}
       {groupId}
       posinset={idx + 1}
@@ -781,6 +784,7 @@
             processId={pid}
             processType={proc?.type}
             process={proc}
+            badges={proc ? badgesOf([proc]) : []}
             chat={proc?.type === 'agent' ? overlayManager?.overlayStates.get(desktop.id)?.chatForProcess(proc.id) : undefined}
             executing={!!proc && desktopStore.isProcessExecuting(proc.id)}
             desktopName={desktop.name}
