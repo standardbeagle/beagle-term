@@ -698,6 +698,27 @@ interface, and ask it there.
 `ServerDeployment.SelectEmbeddedServer`/`ResolveLocalVersionHash` are the single decision
 points for directory selection and the local hash.
 
+**A host is deployed to as it comes.** .NET ends every process on a host without ICU, and a stock
+Ubuntu 26.04 has none, so the daemon start and the staged server's check ask for one in `sh`
+(`HostIcu`) and, without it, start the server in invariant-globalization mode
+(`GlobalizationFallback`). The daemon takes those variables out of its own environment before any
+child exists, and gives them back only to itself started again (a live upgrade's successor, a runspace
+host): a new place that starts the session server must call `GlobalizationFallback.ApplyTo`. The
+relays (`--attach`, `--tcp-relay`, `--upgrade-daemon`, and `beaglectl`'s) always run without cultures.
+
+`HostPreflight` is the one place that asks what a host has: one script and one judge for SSH and WSL,
+run under the deploy lock before anything is uploaded, after a start that failed, by the doctor, and
+(read-only) by an attach-only connect that found no server. Its remarks hold the inventory of every
+library and tool and what happens without each; a script that starts to use a new tool adds it there or
+has a path without it. A host that cannot run the server fails with `HostSetupNeeded`, carrying a typed
+`HostSetupProblem`: `HostSetup` composes the words and owns the command for each distribution, and the
+host's own output goes to the log whole (`HostSetup.Diagnose` reads a crash the preflight did not
+foresee). The window says "needs setup", never "unreachable"; "Install it for me" opens a visible
+terminal after showing the command, and nothing else ever runs `sudo`. `HostSetupWatch` then asks the
+host again with an attach-only connect, which uploads nothing, and the window reconnects once it can.
+What a host merely goes without (ICU, CA certificates, time zones) is a row in the doctor. `scripts/test-installer-containers.sh` deploys the real payload to stock
+images.
+
 **Server-side terminal emulator.** Both PTY id-spaces — `ManagedSession` (`session.*`) and
 `ManagedProcess` (`process.*`) — hold a `PtyScreen` fed from the same chunks as their output ring,
 under the same `_bufferLock`. Attach and foreground both paint the **current screen**
@@ -1489,6 +1510,12 @@ reachable over SSH-forwarded sockets, so an authenticated client is the threat m
    process environment, so a same-uid reader of `/proc/<pid>/environ` can take it, and the window
    claim itself is unverified — the threat this closes is one terminal's agent naming another, not
    a hostile process of the same user.
+   **An `/acp` chat is a caller too.** It has no terminal, but BeagleTerm's MCP server acts for it
+   (docs/features/acp-mcp-servers.md), so `AgentChatCallers` mints a token for `acp-<sessionId>`. The
+   prefix is load-bearing: `ProcessTokens.Issue` is idempotent per id, so a client-chosen session id
+   equal to a terminal's would otherwise be handed that terminal's token. The token goes only into the
+   `beagleterm` server's entry in `session/new` and is revoked when the chat ends. Never log
+   `mcpServers` values; `AcpMcpServers.Describe` names servers only.
 
 Verify: `pwsh scripts/verify-current-source-security.ps1` (clean NuGet root, lockfile
 snapshots, runs the Git/process-runner security suites).

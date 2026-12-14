@@ -207,6 +207,7 @@ internal sealed class RunspaceHostLauncher
         env[RunspaceHostMain.ShellEnvVar] = RunspaceHostMain.WriteShellSnapshot(shell);
         if (spec.Environment is { } extra)
             foreach (var (k, v) in extra) env[k] = v;
+        GlobalizationFallback.ApplyTo(env);
 
         var process = System.Diagnostics.Process.Start(psi) ?? throw new InvalidOperationException("the runspace host did not start");
         try { process.StandardInput.Close(); process.StandardOutput.Close(); process.StandardError.Close(); } catch { }

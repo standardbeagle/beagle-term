@@ -172,6 +172,9 @@ func (s *mcpServer) callTool(params json.RawMessage) map[string]any {
 	if p.Arguments == nil {
 		p.Arguments = map[string]any{}
 	}
+	if err := checkTargetArguments(p.Name, p.Arguments); err != nil {
+		return toolError(err.Error())
+	}
 	if t.content != nil {
 		blocks, err := t.content(s, p.Arguments)
 		if err != nil {
