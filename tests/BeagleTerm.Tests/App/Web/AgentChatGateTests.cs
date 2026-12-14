@@ -73,6 +73,7 @@ public sealed class AgentChatGateTests
     [InlineData("""{"project":"repo:/w/web","agent":"codex","cwd":"/tmp"}""")]
     [InlineData("""{"project":"repo:/w/web","agent":"codex","command":"bash"}""")]
     [InlineData("""{"project":"repo:/w/web","agent":"codex","desktop":"Desktop 1"}""")]
+    [InlineData("""{"project":"repo:/w/web","agent":"codex","mcp":{"servers":[{"name":"x","command":"bash"}]}}""")]
     public void AStartThatNamesMoreThanAProjectKeyAndAnAgent_IsRefused(string json)
     {
         Assert.Equal("chats", DeviceGate.Refuse(ChatterStarter, "chat:start", JsonDocument.Parse(json).RootElement));

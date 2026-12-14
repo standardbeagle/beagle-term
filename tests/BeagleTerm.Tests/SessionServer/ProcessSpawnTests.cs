@@ -524,6 +524,31 @@ public class ProcessSpawnTests : IAsyncLifetime
         Assert.Equal(JsonRpcProtocol.InvalidParams, response.Error!.Code);
     }
 
+    /// <summary>
+    /// <c>/ssh box cmd</c> on a host with no ssh client: the spawn fails and nothing is started. Falling back to
+    /// the host's own shell here would run the far host's command on this one.
+    /// </summary>
+    [Fact]
+    public async Task ProcessSpawn_AProgramThatIsNotInstalled_Fails_AndStartsNothing()
+    {
+        var smId = await CreateSessionManagerAsync();
+        var marker = Path.Combine(Path.GetTempPath(), "bt-ssh-missing-" + Guid.NewGuid().ToString("N"));
+
+        var response = await _bridge.SendRequestAsync("process.spawn", new
+        {
+            sessionManagerId = smId,
+            command = "ssh-client-that-is-not-installed",
+            args = new[] { "-t", "--", "box", $"echo ran > '{marker}'" },
+            cols = 80,
+            rows = 24,
+        });
+
+        Assert.True(response.IsError, response.Result?.GetRawText());
+        var list = await _bridge.SendRequestAsync("process.list", new { sessionManagerId = smId });
+        Assert.DoesNotContain("ssh-client-that-is-not-installed", list.Result?.GetRawText() ?? "");
+        Assert.False(File.Exists(marker));
+    }
+
     [Fact]
     public async Task ProcessSpawn_InvalidSessionManagerId_ReturnsError()
     {

@@ -134,10 +134,10 @@ public class MinimalShellsTests
     public void RemoteLaunch_CarriesTheVariable_OnANamedInstanceOnly()
     {
         Assert.Equal(
-            "env BEAGLETERM_INSTANCE=e2e MALLOC_ARENA_MAX=2 DOTNET_EnableDiagnostics_Debugger=0 BEAGLE_E2E_MINIMAL_SHELLS=1 ~/.beagle-term-e2e/workspace-server",
+            "env BEAGLETERM_INSTANCE=e2e MALLOC_ARENA_MAX=2 DOTNET_EnableDiagnostics_Debugger=0 DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 BEAGLE_E2E_MINIMAL_SHELLS=1 ~/.beagle-term-e2e/workspace-server",
             RemoteHostLayout.For("e2e").WithInstance("~/.beagle-term-e2e/workspace-server", "1"));
         Assert.Equal(
-            "env BEAGLETERM_INSTANCE=e2e MALLOC_ARENA_MAX=2 DOTNET_EnableDiagnostics_Debugger=0 ~/.beagle-term-e2e/workspace-server",
+            "env BEAGLETERM_INSTANCE=e2e MALLOC_ARENA_MAX=2 DOTNET_EnableDiagnostics_Debugger=0 DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 ~/.beagle-term-e2e/workspace-server",
             RemoteHostLayout.For("e2e").WithInstance("~/.beagle-term-e2e/workspace-server", null));
         // A real user's remote daemon never gets it, whatever the GUI's environment says.
         Assert.DoesNotContain(MinimalShells.Variable,

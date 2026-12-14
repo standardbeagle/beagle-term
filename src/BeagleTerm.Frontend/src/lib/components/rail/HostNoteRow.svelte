@@ -122,6 +122,11 @@
     white-space: nowrap;
   }
 
+  /* Why a host is down can be a whole clause ("its C library (glibc) is too old…"). */
+  .note.err .ph {
+    white-space: normal;
+  }
+
   .ph + .ph::before {
     content: '·';
     margin: 0 5px;

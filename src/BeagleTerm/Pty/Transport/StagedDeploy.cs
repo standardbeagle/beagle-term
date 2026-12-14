@@ -59,6 +59,20 @@ internal static class StagedDeploy
     /// <summary>Something that did not fail the deploy but must be logged (a cleanup that failed).</summary>
     internal const string WarnMarker = "BEAGLE_DEPLOY_WARN=";
 
+    /// <summary>A line the staged server (or the loader) printed when it would not run. For the log; classified by <see cref="HostSetup.Diagnose"/>.</summary>
+    internal const string OutputMarker = "BEAGLE_DEPLOY_OUT=";
+
+    /// <summary>A line of the host's <c>/etc/os-release</c>, sent with a server that would not run.</summary>
+    internal const string OsMarker = "BEAGLE_HOST_OS=";
+
+    /// <summary>Prints the lines of <c>/etc/os-release</c> that choose a package manager, each behind <see cref="OsMarker"/>.</summary>
+    internal const string HostOsScript =
+        "sed -n -e 's/^ID=/" + OsMarker + "&/p' -e 's/^ID_LIKE=/" + OsMarker + "&/p' -e 's/^VERSION_ID=/" + OsMarker + "&/p' " +
+        "/etc/os-release 2>/dev/null";
+
+    /// <summary>The bound on <see cref="OutputMarker"/> text: far above any crash report of the runtime's.</summary>
+    internal const int MaxOutputBytes = 64 * 1024;
+
     /// <summary>Age after which another deploy's staging, previous install or upload is abandoned.</summary>
     internal const int StaleMinutes = 10;
 
@@ -238,10 +252,19 @@ internal static class StagedDeploy
             : $"\"$_ST/{ServerBinaryName}\"";
         return
             "if [ -z \"$_F\" ] && command -v timeout >/dev/null 2>&1; then " +
-            $"_V=$(timeout {VersionCheckSeconds} env {DaemonLaunchEnvironment.DisableDebugger} {command} --version </dev/null 2>&1); _RC=$?; " +
+            // The mode the daemon will start in on this host, so what is proven here is what runs.
+            HostIcu.LaunchWordsScript("$_ST") +
+            $"_rv() {{ _V=$(timeout {VersionCheckSeconds} env {DaemonLaunchEnvironment.DisableDebugger} $_GENV {command} --version </dev/null 2>&1); _RC=$?; }}; _rv; " +
+            // An ICU the probe saw and the runtime refused (too old, half installed): the fallback, remembered in the install.
+            $"if [ -z \"$_GENV\" ] && [ $_RC -ne 0 ] && printf '%s' \"$_V\" | grep -q '{HostIcu.MissingMessage}'; then " +
+            $"_GENV='{GlobalizationFallback.LaunchWords}'; _rv; [ $_RC -eq 0 ] && : > \"$_ST/{HostIcu.UnusableMarkerFile}\"; fi; " +
+            $"[ -n \"$_GENV\" ] && echo '{WarnMarker}no usable ICU on this host: the server runs without language-specific sorting and formatting'; " +
             $"if [ $_RC -eq 124 ]; then echo '{WarnMarker}the staged server did not answer --version in time; not checked'; " +
             "elif [ $_RC -ne 0 ] || ! printf '%s' \"$_V\" | grep -q 'beagle-session-server'; then " +
-            "_F=\"verify the staged server did not run (exit $_RC): $(printf '%s' \"$_V\" | tr '\\n' ' ' | cut -c1-200)\"; fi; " +
+            "_F=\"verify the staged server did not run (exit $_RC)\"; " +
+            // All of it, a line each: the last lines of a crash are as likely to name the cause as the first.
+            $"printf '%s\\n' \"$_V\" | head -c {MaxOutputBytes} | sed 's/^/{OutputMarker}/'; " +
+            HostOsScript + "; fi; " +
             "fi; ";
     }
 
@@ -386,7 +409,8 @@ internal static class StagedDeploy
     /// <summary>What a staged-deploy script reported.</summary>
     internal sealed record Report(
         string? Progress, string? FailedStage, string? FailedDetail, string? Rollback,
-        long? NeedKb, long? FreeKb, string? Path, IReadOnlyList<string> Warnings)
+        long? NeedKb, long? FreeKb, string? Path, IReadOnlyList<string> Warnings,
+        HostSetupProblem? Setup = null)
     {
         public bool Failed => FailedStage is not null;
         public bool Staged => Progress == "STAGED";
@@ -417,6 +441,10 @@ internal static class StagedDeploy
                            $"{free} MB free (short by {Math.Max(1, need - free)} MB)";
                 case "upload": return "the session server payload did not arrive intact on the host";
                 case "extract": return "the session server payload could not be unpacked on the host";
+                case not null when Setup is { } setup:
+                    return setup.Kind == HostSetupKind.DiskFull
+                        ? setup.Reason
+                        : $"the host needs setup: {setup.Reason}" + (setup.Command is { } c ? $"; run there: {c}" : "");
                 case "verify": return "the unpacked session server failed its check on the host";
                 case "swap": return "the new session server could not be moved into place on the host";
                 case "upgrade": return "the session server could not be upgraded live, so it was kept running";
@@ -431,6 +459,8 @@ internal static class StagedDeploy
         string? progress = null, stage = null, detail = null, rollback = null, path = null;
         long? need = null, free = null;
         var warnings = new List<string>();
+        var printed = new List<string>();
+        var os = new List<string>();
 
         foreach (var raw in (output ?? string.Empty).Split('\n'))
         {
@@ -450,11 +480,23 @@ internal static class StagedDeploy
                 }
             }
             else if (line.StartsWith(RollbackMarker, StringComparison.Ordinal)) rollback = line[RollbackMarker.Length..];
+            else if (line.StartsWith(OutputMarker, StringComparison.Ordinal)) printed.Add(line[OutputMarker.Length..]);
+            else if (line.StartsWith(OsMarker, StringComparison.Ordinal)) os.Add(line[OsMarker.Length..]);
             else if (line.StartsWith(WarnMarker, StringComparison.Ordinal)) warnings.Add(line[WarnMarker.Length..]);
             else if (line.StartsWith(Marker, StringComparison.Ordinal)) progress = line[Marker.Length..];
         }
 
-        return new Report(progress, stage, detail, rollback, need, free, path, warnings);
+        HostSetupProblem? setup = null;
+        if (stage == "space")
+            setup = HostSetup.DiskFull(new Report(progress, stage, detail, rollback, need, free, path, warnings).UserPhrase());
+        if (stage == "verify" && printed.Count > 0)
+        {
+            var text = string.Join('\n', printed);
+            detail = $"{detail}: {text}";
+            setup = HostSetup.Diagnose(text, HostOs.Parse(os));
+        }
+
+        return new Report(progress, stage, detail, rollback, need, free, path, warnings, setup);
 
         static long? ReadLong(string text, string key)
         {

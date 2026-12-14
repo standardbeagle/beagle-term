@@ -364,6 +364,8 @@ internal sealed class AgentChatHandler : IMessageHandler, IDisposable
             ["correlationId"] = scope.Ids.CorrelationId,
         });
         if (prompt.Length > 0) args["initialPrompt"] = prompt;
+        // No `mcp`: the user's own servers and the BeagleTerm-tools switch are preferences of the desktop page, and a
+        // server is a command line, which a device never names. The daemon then offers BeagleTerm's own tools only.
         await RelayAsync(scope, sessionManagerId, "acp.create", args, chatId, started: true);
     }
 

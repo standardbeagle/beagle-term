@@ -248,14 +248,14 @@ internal static partial class DeviceGate
 
     /// <summary>
     /// A device's <c>chat:start</c> needs Start agents as well as Agent chats, names a project KEY and one of the
-    /// registered agents, and carries no folder, command or desktop; <c>chat:resume</c> needs Start agents and names
+    /// registered agents, and carries no folder, command, desktop or MCP server; <c>chat:resume</c> needs Start agents and names
     /// only the chat it resumes.
     /// </summary>
     private static string? RefuseChatStart(IReadOnlyCollection<string> scopes, string type, JsonElement payload)
     {
         if (!scopes.Contains(Agents)) return "agents";
         if (payload.ValueKind != JsonValueKind.Object) return "chats";
-        foreach (var name in new[] { "cwd", "command", "desktop", "resumeAgentSessionId" })
+        foreach (var name in new[] { "cwd", "command", "desktop", "resumeAgentSessionId", "mcp" })
             if (payload.TryGetProperty(name, out var v) && v.ValueKind != JsonValueKind.Null) return "chats";
         if (type == "chat:resume") return null;
         var project = payload.TryGetProperty("project", out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() : null;
