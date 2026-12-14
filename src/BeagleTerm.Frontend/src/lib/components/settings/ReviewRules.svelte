@@ -10,19 +10,19 @@
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 
   interface Rule { id: string; project: string; subject: string; answer: 'allow' | 'ask' }
-  interface Host { via: string | null; label: string; rules: Rule[]; error: string | null }
+  interface Host { via: string | null; key: string | null; hostLabel?: string; rules: Rule[]; error: string | null }
 
   let hosts = $state<Host[]>([]);
   let loaded = $state(false);
   let removing = $state<string | null>(null);
 
-  function targets(): { via: string | null; label: string }[] {
-    const out: { via: string | null; label: string }[] = [{ via: null, label: hostLabelOf(null) }];
+  function targets(): Pick<Host, 'via' | 'key' | 'hostLabel'>[] {
+    const out: Pick<Host, 'via' | 'key' | 'hostLabel'>[] = [{ via: null, key: null }];
     const seen = new Set<string>();
     for (const sm of sessionManagerStore.sessionManagers.values()) {
       if (!sm.connectionKey || sm.connectionKey === 'local' || sm.state !== 'connected' || seen.has(sm.connectionKey)) continue;
       seen.add(sm.connectionKey);
-      out.push({ via: sm.id, label: hostLabelOf(sm.connectionKey, sm.hostLabel) });
+      out.push({ via: sm.id, key: sm.connectionKey, hostLabel: sm.hostLabel });
     }
     return out;
   }
@@ -57,7 +57,7 @@
       {#if none}<p class="empty">Nothing remembered yet.</p>{/if}
       {#each hosts as host (host.via ?? '')}
         {#if host.rules.length || host.error}
-          {#if hosts.length > 1}<h4>{host.label}</h4>{/if}
+          {#if hosts.length > 1}<h4>{hostLabelOf(host.key, host.hostLabel)}</h4>{/if}
           {#if host.error}<p class="error" role="alert">{host.error}</p>{/if}
           {#each host.rules as rule (rule.id)}
             <div class="rule" data-testid="review-rule" data-answer={rule.answer}>
