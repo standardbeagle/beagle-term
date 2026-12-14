@@ -181,6 +181,9 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
             {
                 Kind = Shutdown.LedgerKinds.Acp,
                 ConversationKey = conversation is null ? null : Shutdown.LedgerKinds.Conversation(Shutdown.LedgerKinds.Acp, conversation),
+                Chat = true,
+                // Only an agent that can load its session by id resumes it; any other starts over (session/new).
+                Resumable = conversation is not null && _acp.CanLoadSessionOf(s.SessionId),
             });
         }
         return rows;

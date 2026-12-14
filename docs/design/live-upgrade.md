@@ -274,6 +274,23 @@ The sequence is written once (`AutoLiveUpgrade.RunAsync`) and filled per transpo
   `beagleterm.server.upgraded` (`HostNotices.UpgradedWithCuts`, an outcome naming each kind — no decision
   is left at the host: each pane that held one offers Restart). The successor posts nothing. A failure
   keeps its own error path (the older-server notice, the question).
+- **Chats are sorted, not counted** (docs/design/agent-chat-improvements.md §6.2, D3). In a live preview the
+  daemon classes every chat it would cut — ACP chats and `/claude` pipes processes that do not move — with
+  one rule, `LiveUpgradePolicy.ClassifyChat`: *moves* (not cut), *defers* (working or waiting on the user),
+  *resumes* (idle, with a resume identity: a `/claude` whose `session_id` is recorded, an ACP agent that
+  advertised `loadSession`), *asks* (idle, would start a fresh conversation). It stamps `chatClasses`, and a
+  `/claude` chat leaves `total` (a terminal that restarts) for `chats`. *Resumes* is no impact. When working
+  chats are ALL that stands in the way the preview also stamps `defer`, and the upgrade waits instead of
+  asking: `AutoLiveUpgrade` starts the daemon's until-idle live plan with `askAfterSeconds`
+  (`LiveUpgradePolicy.DeferAskAfter`, 30 min), the tag reads "upgrade pending" with "Upgrade now"
+  (`connection:replaceServer {when: now}`, which tells the waiting plan to proceed), and when it may go the
+  preview is read again — something new that would be a question (a chat that would start over, a terminal
+  that cannot move) makes it one. An until-idle plan waits out working ACP chats as well as terminals (a
+  replace "when idle" used to cut them mid-turn), and says `overdue` once it has waited as long as its
+  requester asked; the deferred upgrade then takes the plan back and asks. At the cut the ledger restates
+  each chat as it is then (`ShutdownLedger.Restate`) — chats are never told to park, so a turn that ended
+  during the wait is not "continued" — and an idle resumable chat's decision says `ready`: the window
+  resumes it by itself with no continuation prompt (`shouldAutoResume`).
 - **Escape hatch.** `BEAGLE_UPGRADE_ASK=always` restores the question for every upgrade (remote: the
   connect-time question as before; local: the impact question even when nothing is cut). A headless
   auto-approve (`BEAGLE_AUTO_REPLACE_SERVER`) keeps its historical replace-in-the-connect.

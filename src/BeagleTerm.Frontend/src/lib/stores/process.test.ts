@@ -984,6 +984,20 @@ describe('processStore', () => {
       expect(sm2!.processIds).toEqual(['proc-c']);
     });
 
+    it.each(['connection:daemonRestarted', 'connection:daemonUpgraded'])(
+      'asks on %s for this computer too: the page\'s own link never dropped', (event) => {
+        spawnLive('sm-1', 'chat-1');
+        mockSend.mockClear();
+
+        emit(event, { connectionKey: 'me@host:22', previousDaemonInstanceId: 'd-x' });
+        expect(mockSend).not.toHaveBeenCalled();
+
+        emit(event, { connectionKey: 'local', daemonInstanceId: 'd-2', previousDaemonInstanceId: 'd-1' });
+        expect(mockSend).toHaveBeenCalledWith('session:reconcile', {
+          sessions: [{ sessionManagerId: 'sm-1', processIds: ['chat-1'], daemonInstanceId: 'd-1' }]
+        });
+      });
+
     it('excludes remote session managers (reconciled via the workspace path)', () => {
       remoteManagerIds.add('sm-remote');
       spawnLive('sm-1', 'proc-local');
