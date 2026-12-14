@@ -55,6 +55,9 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
     private readonly AgentSurface _surface;
     private readonly ConcurrentDictionary<string, byte> _creating = new();
 
+    /// <summary>The sender's id for the prompt being handed to the agent on this flow of control; null for any other prompt.</summary>
+    private readonly AsyncLocal<string?> _sendingPromptId = new();
+
     /// <summary>
     /// chat id -> the session manager it was opened from (<c>acp.create {sessionManagerId}</c>): where its
     /// agent's terminals run while that manager is live (<see cref="AcpTerminalHost"/>).
@@ -139,17 +142,18 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
         Action<string, string, System.Text.Json.JsonElement> onSessionUpdate = (sid, kind, update) =>
             _surface.SendGated(sid, "acp.update", new { sessionId = sid, kind, update });
 
-        // The user's own prompt, in the transcript where it was asked, so a reattach or a recovered
-        // chat shows both sides of the conversation. Recorded, not sent: the window that sent it
-        // already shows it. The shape is the one a session/load replay uses (user_message_chunk),
-        // so the chat renders both the same way.
+        // The user's own prompt: in the transcript where it was asked, so a reattach or a recovered chat shows both
+        // sides of the conversation (the shape is the one a session/load replay uses, so the chat renders both the
+        // same way), and told to every window showing the chat, so a phone's prompt appears on the desktop and the
+        // other way round. One delivery, raised before the agent is handed the prompt: a window hears it exactly once,
+        // ahead of anything the agent says in answer.
         Action<string, string> onPromptSent = (sid, text) =>
-            _surface.RecordGated(sid, "acp.update", new
+            _surface.SendGated(sid, "acp.update", new
             {
                 sessionId = sid,
                 kind = "user_message_chunk",
                 update = new { sessionUpdate = "user_message_chunk", content = new { type = "text", text } },
-            });
+            }, "acp.prompted", new { sessionId = sid, content = text, promptId = _sendingPromptId.Value });
 
         _tracker.Track(() => _acp.PromptSent += onPromptSent, () => _acp.PromptSent -= onPromptSent);
         _tracker.Track(() => _acp.DeltaReceived += onDelta, () => _acp.DeltaReceived -= onDelta);
@@ -514,10 +518,10 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
 
         try
         {
-            _ = _acp.StartTurn(sessionId, content);
-            // The prompt, to everyone showing the chat but its sender's own composer: a phone's prompt appears in the
-            // desktop chat and the other way round. Announced, not recorded (it is about this moment).
-            _surface.Announce(sessionId, "acp.prompted", new { sessionId, content, promptId = PromptIdOf(request) });
+            // Read by onPromptSent, which StartTurn raises on this thread before it returns.
+            _sendingPromptId.Value = PromptIdOf(request);
+            try { _ = _acp.StartTurn(sessionId, content); }
+            finally { _sendingPromptId.Value = null; }
             await client.ReplyAsync(request, new { ok = true }, ct);
         }
         catch (KeyNotFoundException)

@@ -250,6 +250,49 @@ public class AcpWatchTests : IAsyncLifetime
         Assert.Equal(0, after.GetProperty("waiting").GetInt32());
     }
 
+    private static bool TellsPrompt(JsonElement e, string text) =>
+        WatchedIs(e, "acp.prompted", text) || WatchedIs(e, "acp.update", text) && Text(e).Contains("user_message_chunk", StringComparison.Ordinal);
+
+    /// <summary>
+    /// A phone that starts watching at the moment a prompt goes out hears it once: from its replay or live, never both
+    /// (a prompt shown twice) and never neither. Forced: the watch is registered from inside the sending of the prompt,
+    /// after the transcript took it and before the agent is handed it. A phone already watching hears it once too, and
+    /// ahead of the answer.
+    /// </summary>
+    [SkippableFact]
+    public async Task APhoneThatStartsWatchingAsAPromptGoesOut_HearsItOnce_AndBeforeTheAnswer()
+    {
+        Skip.If(MockAcpCommand() is null, "Node or a space-free mock-acp.js path is unavailable");
+        var (owner, chatId) = await StartChatAsync("watch-at-prompt");
+        await using var holder = owner;
+        await using var early = await ConnectAsync();
+        await RequestAsync(early, "acp.watch", new { sessionId = chatId, window = true, remote = true });
+        await using var late = await ConnectAsync();
+
+        // Subscribed after the daemon's own handler, so it runs once the prompt is recorded.
+        var acp = GetPrivate<BeagleTerm.Acp.AcpService>(GetPrivate<AcpRpcHandler>(_server, "_acpHandler"), "_acp");
+        Task? watching = null;
+        void WatchNow(string sid, string text)
+        {
+            watching = Task.Run(() => RequestAsync(late, "acp.watch", new { sessionId = chatId, window = true, remote = true }));
+            watching.Wait(TestTimeouts.Hang);
+        }
+        acp.PromptSent += WatchNow;
+        try { await RequestAsync(owner, "acp.input", new { sessionId = chatId, content = "asked once" }); }
+        finally { acp.PromptSent -= WatchNow; }
+        Assert.NotNull(watching);
+        await watching;
+
+        foreach (var phone in new[] { early, late })
+        {
+            await ReadUntilAfterAsync(phone, e => WatchedIs(e, "acp.delta", "Echo: asked once"), e => WatchedIs(e, "acp.idle"));
+            Assert.Single(phone.Notifications, e => TellsPrompt(e, "asked once"));
+            var told = phone.Notifications.FindIndex(e => TellsPrompt(e, "asked once"));
+            var answered = phone.Notifications.FindIndex(e => WatchedIs(e, "acp.delta", "Echo: asked once"));
+            Assert.True(told < answered, "the answer came before the prompt it answers");
+        }
+    }
+
     [SkippableFact]
     public async Task AWatchingWindowPromptsAndAnswers_AsTheUser_AndTheHolderIsTold()
     {
