@@ -999,7 +999,9 @@ public sealed class AcpService : IAsyncDisposable
         var spec = ReadTerminalSpec(session, prm);
         var line = AcpTerminalCommandLine.Display(spec.Command, spec.Args);
 
-        if (!session.TerminalGrants.TryConsume(line, UtcNow()))
+        // The plain join is how agents spell a command line in their own tool call; the display line quotes it.
+        var plain = spec.Args.Count == 0 ? spec.Command : spec.Command + " " + string.Join(' ', spec.Args);
+        if (!session.TerminalGrants.TryConsume(UtcNow(), plain, line))
         {
             // The same flow as the agent's own requests: the chat's prompt, its level, its release on
             // Stop and close. A terminal is never a way to run a command nobody approved.

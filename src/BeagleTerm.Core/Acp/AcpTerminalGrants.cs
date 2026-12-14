@@ -73,12 +73,14 @@ public sealed class AcpTerminalGrants
     }
 
     /// <summary>
-    /// Whether a terminal running <paramref name="commandLine"/> is already approved; a once-grant it
-    /// matches is used up. A grant naming a command matches a command line that contains it.
+    /// Whether a terminal running one of <paramref name="commandLines"/> (the same command, spelled the
+    /// ways it may have been approved) is already approved; a once-grant it matches is used up. A grant
+    /// matches only the command it named, exactly (after <see cref="Normalize"/>): a grant for <c>ls</c>
+    /// must never cover <c>curl … | sh; ls</c>, and a grant that named no command covers nothing.
     /// </summary>
-    public bool TryConsume(string commandLine, DateTime now)
+    public bool TryConsume(DateTime now, params string[] commandLines)
     {
-        var line = Normalize(commandLine);
+        var lines = commandLines.Select(Normalize).Where(l => l.Length > 0).ToHashSet(StringComparer.Ordinal);
         lock (_lock)
         {
             _grants.RemoveAll(g => !g.Always && now - g.At > OnceLifetime);
@@ -86,8 +88,7 @@ public sealed class AcpTerminalGrants
             for (var i = _grants.Count - 1; i >= 0; i--)
             {
                 var g = _grants[i];
-                if (g.Command is { } c && !line.Contains(c, StringComparison.Ordinal)) continue;
-                if (g.Command is null && g.Always) continue;
+                if (g.Command is not { } c || !lines.Contains(c)) continue;
                 if (!g.Always) _grants.RemoveAt(i);
                 return true;
             }
@@ -121,14 +122,15 @@ public sealed class AcpTerminalGrants
         return Str(toolCall, "title") is { Length: > 0 } title ? title : null;
     }
 
-    /// <summary>Whitespace collapsed and quotes removed, so <c>sh -c 'npm test'</c> contains <c>npm test</c>.</summary>
+    /// <summary>Whitespace collapsed, quotes and backslashes removed: one spelling for one command line.</summary>
     internal static string Normalize(string text)
     {
         var sb = new StringBuilder(text.Length);
         var space = false;
         foreach (var c in text)
         {
-            if (c is '"' or '\'') continue;
+            // Quoting and escapes are spelling, not the command: `'a b'`, "a b" and a\ b are one argument.
+            if (c is '"' or '\'' or '\\') continue;
             if (char.IsWhiteSpace(c)) { space = sb.Length > 0; continue; }
             if (space) { sb.Append(' '); space = false; }
             sb.Append(c);

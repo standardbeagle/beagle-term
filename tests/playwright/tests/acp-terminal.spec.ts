@@ -31,6 +31,10 @@ const TICKER = {
   args: ['-e', "let i=0;setInterval(()=>console.log('tick-'+(i++)),250)"],
 };
 
+// Each step also saves a screenshot under test-results/pr-shots/ for the PR.
+const shot = (p: Page, name: string) =>
+  acpChat(p).screenshot({ path: `test-results/pr-shots/${name}.png` }).catch(() => undefined);
+
 function terminalBlock(page: Page) {
   return acpChat(page).getByTestId('acp-terminal');
 }
@@ -79,7 +83,9 @@ test.describe('/acp client terminals', () => {
       const allow = page.locator('.acp-layer .acp-option-btn', { hasText: 'Allow' });
       await expect(allow, 'no permission was asked before the command ran').toBeVisible({ timeout: 30_000 });
       await expect(terminalBlock(page), 'a terminal appeared before the user allowed it').toHaveCount(0);
+      await shot(page, 'acp-terminal-permission');
       await allow.click();
+      // The agent's approved call was the approval: the terminal is not asked about a second time.
 
       // A live block, running, with the command's output streaming into a real terminal.
       await expect(terminalBlock(page), 'the tool call shows no terminal block').toBeVisible({ timeout: 30_000 });
@@ -87,6 +93,8 @@ test.describe('/acp client terminals', () => {
       await expect(terminalBlock(page)).toContainText('node');
       await expect.poll(() => lastTick(page), { message: 'no live output reached the block', timeout: 20_000 })
         .toBeGreaterThan(2);
+      await expect(allow, 'the approved command was asked about again').toHaveCount(0);
+      await shot(page, 'acp-terminal-live');
       const before = await lastTick(page);
 
       // Reload: the daemon's terminal outlives the page; the chat comes back with its block reattached.
@@ -97,6 +105,7 @@ test.describe('/acp client terminals', () => {
       // Still running after the reload: newer ticks than any seen before it.
       await expect.poll(() => lastTick(page), { message: 'the reattached block is not live', timeout: 20_000 })
         .toBeGreaterThan(before);
+      await shot(page, 'acp-terminal-after-reload');
 
       // Stop is terminal/kill: the command ends, the agent reads that it ended and finishes its call.
       await terminalBlock(page).getByTestId('acp-terminal-stop').click();
@@ -106,6 +115,7 @@ test.describe('/acp client terminals', () => {
         .toContainText(/TERMINAL: exit=/, { timeout: 15_000 });
       // The turn the agent held open on the command is over.
       await expect(acpChatInput(page)).toBeEnabled({ timeout: 15_000 });
+      await shot(page, 'acp-terminal-stopped');
     } finally {
       await ctx.close();
     }
