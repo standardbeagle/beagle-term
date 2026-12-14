@@ -706,7 +706,7 @@
   onfocusin={() => (userInChat = true)}
   onfocusout={(e) => { if (!(e.relatedTarget instanceof Node && rootRef?.contains(e.relatedTarget))) userInChat = false; }}
   data-asking={highlightsQuestion(panelState, userInChat) ? '' : undefined}>
-  <StateRing state={panelState} seen={!highlightsQuestion(panelState, userInChat)} />
+  <StateRing state={panelState} still seen={!highlightsQuestion(panelState, userInChat)} />
   <div class="chat-header">
     <div class="header-left">
       <span class="provider-icon">{provider.icon}</span>

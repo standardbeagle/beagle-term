@@ -133,6 +133,7 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         register("process:resolve-path", HandleResolvePathAsync);
         register("process:settle-outcome", HandleSettleOutcomeAsync);
         register("process:spawnInProject", HandleSpawnInProjectAsync);
+        register("shell:list", HandleShellListAsync);
         register("process:look", HandleLookAsync);
         register("process:listActivity", HandleListActivityAsync);
         register("process:press-badge", HandlePressBadgeAsync);
@@ -1071,7 +1072,8 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
     /// <summary>
     /// "New terminal here": <c>process:spawnInProject {project, sessionManagerId?}</c> → <c>process.spawnInProject</c> on
     /// the host the request is routed to. Only a project KEY is relayed — the daemon decides the folder (its own record
-    /// of the project) and the program (the user's shell), so no client names a path or a command here. The web host
+    /// of the project) and the program (the user's shell, or one of the host's Windows shells by name), so no client names
+    /// a path or a command here. The web host
     /// allows it only for a device with the Full terminal scope (DeviceGate; W3-contract.md §3.6).
     /// </summary>
     private async Task HandleSpawnInProjectAsync(JsonElement payload)
@@ -1087,7 +1089,9 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             return;
         }
         var reply = await _pipeline.SendAsync(sessionManagerId, "process.spawnInProject",
-            new Dictionary<string, object?> { ["project"] = project }, scope);
+            JsonPayload.String(payload, "shell") is { Length: > 0 and <= 32 } shell
+                ? new Dictionary<string, object?> { ["project"] = project, ["shell"] = shell }
+                : new Dictionary<string, object?> { ["project"] = project }, scope);
         if (reply.Answered) return;
         if (reply.IsRefused || !reply.TryGetResult(out var result) || result.ValueKind != JsonValueKind.Object)
         {
@@ -1104,6 +1108,25 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             ["sessionManagerId"] = Str("sessionManagerId"),
             ["name"] = Str("name"),
         });
+    }
+
+    /// <summary>
+    /// <c>shell:list {sessionManagerId}</c> → <c>shell.list</c> on that host: the Windows shells it can open, or why not
+    /// (docs/features/windows-shells.md). Answered <c>shell:list:result</c> with the daemon's reply as it stands.
+    /// </summary>
+    private async Task HandleShellListAsync(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var scope = ReplyScope.ForMethod(_sender, "shell:list", ids);
+        var reply = await _pipeline.SendAsync(SessionManagerIdOf(ids), "shell.list", new Dictionary<string, object?>(), scope);
+        if (reply.Answered) return;
+        if (reply.IsRefused || !reply.TryGetResult(out var result) || result.ValueKind != JsonValueKind.Object)
+        {
+            // -32601: a session server from before it had Windows shells.
+            scope.Error(reply.Refusal?.Message ?? "shell.list failed", reply.Refusal?.Code == -32601 ? "unsupported" : null);
+            return;
+        }
+        scope.Result(MessageSenderReplyExtensions.Flatten(result));
     }
 
     private const int MaxProjectKeyChars = 2048;

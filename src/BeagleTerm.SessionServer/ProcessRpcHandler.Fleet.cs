@@ -108,7 +108,8 @@ internal sealed partial class ProcessRpcHandler
             };
         }
 
-        if (launch is not null && Launchers.Contains(launch))
+        // A Windows shell is a name only the spawn resolves; tman could not run it, and it is nobody's build.
+        if (launch is not null && Launchers.Contains(launch) && !WindowsShells.WindowsShellCommand.Is(command))
         {
             var token = Guid.NewGuid().ToString("N")[..12];
             if (fleet.WrapForQueue(command, args, request.GetStringParam("kind"), request.GetStringParam("name"), token) is { } w)

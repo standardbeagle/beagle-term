@@ -2131,7 +2131,7 @@ import type { Execution } from '$lib/types';
             onfocusin={() => (paneWithFocus = processId)}
             onfocusout={(e) => { if (paneWithFocus === processId && !(e.relatedTarget instanceof Node && (e.currentTarget as HTMLElement).contains(e.relatedTarget))) paneWithFocus = null; }}
             data-asking={highlightsQuestion(paneState, paneWithFocus === processId) ? '' : undefined}>
-            {#if paneState}<StateRing state={paneState} announce={false} seen={!highlightsQuestion(paneState, paneWithFocus === processId)} />{/if}
+            {#if paneState}<StateRing state={paneState} still announce={false} seen={!highlightsQuestion(paneState, paneWithFocus === processId)} />{/if}
             {@render paneHeader(processId, processId === foregroundId, false)}
             {#if mode === 'live'}
               {#if agentBlocks.has(processId)}
