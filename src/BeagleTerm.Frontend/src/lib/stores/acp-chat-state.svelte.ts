@@ -92,6 +92,7 @@ export class RecentSet<T> extends Set<T> {
 export function createAcpChatState() {
   let pendingPermission = $state<AcpPermissionPrompt | null>(null);
   let permission = $state<AcpPermissionLevel | null>(null);
+  let skipsQuestions = $state<string | null>(null);
   let configOptions = $state<AcpConfigOption[]>([]);
   let reasoningContent = $state('');
   let signedOut = $state<AcpSignIn | null>(null);
@@ -109,6 +110,9 @@ export function createAcpChatState() {
      * null until bound, or for a host that reports none.
      */
     get permission() { return permission; },
+    /** The agent's own mode, by name, when the host says it skips questions the level promises. */
+    get skipsQuestions() { return skipsQuestions; },
+    set skipsQuestions(v) { skipsQuestions = v; },
     set permission(v) { permission = v; },
     /** Settings the agent reports about itself (opencode: model / mode / effort). */
     get configOptions() { return configOptions; },

@@ -202,4 +202,14 @@ describe('AcpChat permission level', () => {
     await settle();
     expect(onRestart).toHaveBeenCalledWith(expect.objectContaining({ command: 'agy --dangerously-skip-permissions', permission: 'ask' }));
   });
+
+  it('says when the agent’s own mode skips the questions the level promises', async () => {
+    const { el } = await liveChat('acp-1');
+    deliver('acp:configOptions', { sessionId: 'acp-1', options: [], skipsQuestions: 'Full access' });
+    await settle();
+    expect(el.querySelector('[data-testid="acp-mode-warning"]')!.textContent).toContain('Full access');
+    deliver('acp:configOptions', { sessionId: 'acp-1', options: [], skipsQuestions: null });
+    await settle();
+    expect(el.querySelector('[data-testid="acp-mode-warning"]')).toBeNull();
+  });
 });

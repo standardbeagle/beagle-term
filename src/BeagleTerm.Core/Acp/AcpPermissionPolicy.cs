@@ -146,37 +146,58 @@ public static class AcpPermissionPolicy
 
     /// <summary>
     /// The mode change <paramref name="level"/> asks of the agent, or null for none: its accept-edits mode for Accept
-    /// edits; its bypass mode, where it has one, for Allow all; and back to its default mode for Ask — but only out of
-    /// a mode a level put it in, so a user's own <c>plan</c> is never undone by choosing Ask.
+    /// edits, and otherwise the mode in which it ASKS — but only out of a mode that skips questions, so a user's own
+    /// <c>plan</c> is never undone.
+    ///
+    /// <para>
+    /// Never a bypass mode, not even for Allow all: an agent in one sends no requests, so BeagleTerm could record
+    /// nothing, and lowering the level would depend on the agent agreeing to leave it.
+    /// </para>
     /// </summary>
     public static (string OptionId, string Value)? ModeFor(AcpPermissionLevel level, IReadOnlyList<AcpConfigOption> options)
     {
-        var mode = options.FirstOrDefault(o => o.Category == "mode" && o.Options.Count > 0);
-        if (mode is null) return null;
-        var acceptEdits = mode.Options.FirstOrDefault(c => IsAcceptEditsMode(c));
-        var bypass = mode.Options.FirstOrDefault(c => IsBypassMode(c));
-        var target = level switch
-        {
-            AcpPermissionLevel.AcceptEdits => acceptEdits,
-            AcpPermissionLevel.AllowAll => bypass,
-            _ => (mode.CurrentValue == acceptEdits?.Value || mode.CurrentValue == bypass?.Value)
-                ? mode.Options.FirstOrDefault(IsDefaultMode)
-                : null,
-        };
-        if (target is null || target.Value == mode.CurrentValue) return null;
-        return (mode.Id, target.Value);
+        if (ModeOf(options) is not { } mode) return null;
+        var current = mode.Options.FirstOrDefault(c => c.Value == mode.CurrentValue);
+        var acceptEdits = mode.Options.FirstOrDefault(IsAcceptEditsMode);
+        AcpConfigOptionChoice? target;
+        if (level == AcpPermissionLevel.AcceptEdits && acceptEdits is not null && (current is null || IsBypassMode(current) || IsAcceptEditsMode(current) || IsAskingMode(current)))
+            target = acceptEdits;
+        else if (current is not null && Skips(level, current)) target = AskingModes.Select(n => mode.Options.FirstOrDefault(c => Is(c, n))).FirstOrDefault(c => c is not null);
+        else return null;
+        return target is null || target.Value == mode.CurrentValue ? null : (mode.Id, target.Value);
     }
 
+    /// <summary>
+    /// The agent's mode, by the name it shows, when it is one in which the agent acts without asking what
+    /// <paramref name="level"/> promises to ask: the chat says so, because the level alone would mislead.
+    /// </summary>
+    public static string? SkipsQuestions(AcpPermissionLevel level, IReadOnlyList<AcpConfigOption> options) =>
+        ModeOf(options) is { } mode && mode.Options.FirstOrDefault(c => c.Value == mode.CurrentValue) is { } current && Skips(level, current)
+            ? current.Name ?? current.Value : null;
+
+    /// <summary>Whether setting <paramref name="value"/> puts the agent in a mode that skips questions: the user's to choose, as the levels are.</summary>
+    public static bool IsSkippingMode(IReadOnlyList<AcpConfigOption> options, string optionId, string value) =>
+        ModeOf(options) is { } mode && mode.Id == optionId
+        && mode.Options.FirstOrDefault(c => c.Value == value) is var choice && Skips(AcpPermissionLevel.Ask, choice ?? new AcpConfigOptionChoice { Value = value });
+
+    private static AcpConfigOption? ModeOf(IReadOnlyList<AcpConfigOption> options) => options.FirstOrDefault(o => o.Category == "mode" && o.Options.Count > 0);
+
+    private static bool Skips(AcpPermissionLevel level, AcpConfigOptionChoice mode) =>
+        IsBypassMode(mode) || (level is not (AcpPermissionLevel.AcceptEdits or AcpPermissionLevel.AllowAll) && IsAcceptEditsMode(mode));
+
+    /// <summary>Modes in which an agent asks, best first. <c>read-only</c> is codex's; <c>agent</c> is Cursor's and Copilot's.</summary>
+    private static readonly string[] AskingModes = ["default", "normal", "agent", "build", "readonly"];
+
+    private static bool IsAskingMode(AcpConfigOptionChoice c) => AskingModes.Any(n => Is(c, n));
+
+    private static bool Is(AcpConfigOptionChoice c, string name) => Normal(c.Value) == name || Normal(c.Name) == name;
+
     private static bool IsAcceptEditsMode(AcpConfigOptionChoice c) =>
-        Normal(c.Value) is "acceptedits" or "autoedit" or "autoedits" or "acceptedit"
-        || Normal(c.Name) is "acceptedits" or "autoedit" or "autoedits" or "acceptedit";
+        new[] { "acceptedits", "autoedit", "autoedits", "acceptedit" }.Any(n => Is(c, n));
 
+    /// <summary>Runs commands unasked: an outright bypass, or an "auto" mode that decides for itself.</summary>
     private static bool IsBypassMode(AcpConfigOptionChoice c) =>
-        Normal(c.Value) is "bypasspermissions" or "yolo" or "fullaccess" or "dangerfullaccess"
-        || Normal(c.Name) is "bypasspermissions" or "yolo" or "fullaccess";
-
-    private static bool IsDefaultMode(AcpConfigOptionChoice c) =>
-        Normal(c.Value) is "default" or "ask" or "normal" || Normal(c.Name) is "default" or "ask";
+        new[] { "bypasspermissions", "bypass", "yolo", "fullaccess", "agentfullaccess", "dangerfullaccess", "autopilot", "auto", "fullauto", "autoapprove", "allowall", "turbo", "alwaysproceed" }.Any(n => Is(c, n));
 
     private static string Normal(string? s) =>
         s is null ? "" : new string(s.Where(char.IsAsciiLetterOrDigit).Select(char.ToLowerInvariant).ToArray());

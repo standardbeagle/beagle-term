@@ -111,8 +111,7 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
         // remote session gets the same model picker a local one does — but never BEFORE
         // acp.created, which is what silently cost remote sessions their picker. See
         // _pendingNotifications.
-        Action<string, IReadOnlyList<AcpConfigOption>> onConfigOptions = (sid, options) =>
-            _surface.SendGated(sid, "acp.configOptions", new { sessionId = sid, options });
+        Action<string, IReadOnlyList<AcpConfigOption>> onConfigOptions = SendConfigOptions;
 
         // Every session/update, forwarded raw so a protocol variant with no case on either side
         // still reaches the renderer.
@@ -215,6 +214,14 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
         if (await OwnershipGuard.RefuseIfForeignAsync(client, request, _journal.OwnerOf(sessionId), ct))
             return;
 
+        // An agent's own "bypass", "auto" or "accept edits" mode does what Allow all does, with no record: only the user
+        // (or BeagleTerm, carrying out a level the user chose) puts an agent in one.
+        if (!client.IsWindow && _acp.ConfigOptionsOf(sessionId) is { } options && AcpPermissionPolicy.IsSkippingMode(options, optionId, value))
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, AcpPermissionAuthority.UserOnlyMessage, new { reason = "user-only" }, ct);
+            return;
+        }
+
         try
         {
             await _acp.SetConfigOptionAsync(sessionId, optionId, value, ct);
@@ -234,6 +241,13 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
             await RpcErrorScrub.WriteInternalErrorAsync(client, request.Id, "acp.setConfigOption", ex, ct);
         }
     }
+
+    private void SendConfigOptions(string sid, IReadOnlyList<AcpConfigOption> options) => _surface.SendGated(sid, "acp.configOptions", new
+    {
+        sessionId = sid, options,
+        // Set when the agent's own mode skips questions the chat's level promises.
+        skipsQuestions = AcpPermissionPolicy.SkipsQuestions(_acp.PermissionOf(sid) ?? AcpPermissionLevel.Ask, options),
+    });
 
     /// <summary>The remembered levels (<see cref="AcpPermissionMemory"/>); null in a test handler, which remembers nothing.</summary>
     internal AcpPermissionMemory? PermissionMemory { get; set; }
@@ -289,6 +303,8 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
             return;
         }
 
+        // The same options can mean something else at the new level.
+        if (_acp.ConfigOptionsOf(sessionId) is { Count: > 0 } now) SendConfigOptions(sessionId, now);
         var wire = AcpPermissionPolicy.Wire(level.Value);
         var by = !isWindow ? "client" : client.WindowOrigin == WindowOrigin.Remote ? "remote" : "window";
         _surface.SendGated(sessionId, "acp.permissionLevel", new { sessionId, level = wire, by });

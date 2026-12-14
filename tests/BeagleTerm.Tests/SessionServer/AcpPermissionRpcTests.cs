@@ -188,6 +188,31 @@ public class AcpPermissionRpcTests : IAsyncLifetime
         Assert.Equal(("ask", "resumed"), (again.GetProperty("permission").GetString(), again.GetProperty("permissionSource").GetString()));
     }
 
+    /// <summary>
+    /// An agent's own mode can do what Allow all does, with no record: only the user puts it there. And a chat whose
+    /// agent starts in such a mode says so, and is brought back to one that asks.
+    /// </summary>
+    [SkippableFact]
+    public async Task AnAgentsOwnSkippingMode_IsTheUsersToChoose()
+    {
+        var command = MockAcpCommand();
+        Skip.If(command is null, "Node or mock-acp.js unavailable");
+        command += " --modes=agy";
+        await using var agent = await ConnectAsync();
+        Ok(await RequestAsync(agent, "acp.create", new { sessionId = "mode-agent", command, cwd = Cwd }));
+        await ReadUntilAsync(agent, "acp.configOptions");
+        var refused = await RequestAsync(agent, "acp.setConfigOption", new { sessionId = "mode-agent", optionId = "mode", value = "accept-edits" });
+        Assert.Equal("user-only", refused.GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
+        Ok(await RequestAsync(agent, "acp.setConfigOption", new { sessionId = "mode-agent", optionId = "mode", value = "plan" }));
+
+        await using var window = await ConnectAsync();
+        Ok(await RequestAsync(window, "acp.create", new { sessionId = "mode-window", command, cwd = Cwd, window = true }));
+        await ReadUntilAsync(window, "acp.configOptions");
+        window.Notifications.Clear();
+        Ok(await RequestAsync(window, "acp.setConfigOption", new { sessionId = "mode-window", optionId = "mode", value = "accept-edits" }));
+        Assert.Equal("Accept edits", Last(await ReadUntilAsync(window, "acp.configOptions"), "acp.configOptions").GetProperty("skipsQuestions").GetString());
+    }
+
     /// <summary>A reply that must have succeeded; its error, if it has one, is the failure message.</summary>
     private static void Ok(JsonElement reply)
     {
