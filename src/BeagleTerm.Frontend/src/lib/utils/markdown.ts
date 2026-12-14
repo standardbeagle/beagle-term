@@ -350,7 +350,16 @@ export function renderSurfaceMarkdown(content: string): string {
   const html = surfaceMarked.parse(content, { async: false }) as string;
   const clean = sanitizeDocument(html);
   if (clean === null) return `<pre class="markdown-refused">${escapeHtml(content)}</pre>`;
-  return resolveImages(clean, undefined).html;
+  return wrapTables(resolveImages(clean, undefined).html);
+}
+
+/**
+ * Puts each table in its own horizontal scroller (`.md-table`), so a table wider than the pane
+ * scrolls by itself while the text around it keeps its measure. Runs on sanitized output, where a
+ * `<table` can only be one markdown drew: raw HTML was escaped to text before it got here.
+ */
+export function wrapTables(html: string): string {
+  return html.replace(/<table(?=[\s>])/g, '<div class="md-table"><table').replace(/<\/table>/g, '</table></div>');
 }
 
 // --- Rich bodies: notices and questions (components/rich/RichBody.svelte) ---

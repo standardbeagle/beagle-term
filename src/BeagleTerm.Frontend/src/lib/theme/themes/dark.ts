@@ -17,12 +17,14 @@ export const darkTheme: Theme = {
     // hints, keybinding help). #9a9a9a clears 4.5:1 on both surface-base and
     // surface-overlay while staying visibly subordinate to text-primary.
     'text-subtle': '#9a9a9a',
-    'text-on-accent': '#ffffff',
+    // Ink on the green accent: white on #4dff2e is 1.3:1; this is 15:1. The brand's own button ink.
+    'text-on-accent': '#05140a',
     'border': '#3e3e42',
     'border-strong': '#4e4e52',
-    'focus-ring': '#569cd6',
-    'accent': '#569cd6',
-    'accent-hover': '#6cb0e6',
+    'focus-ring': '#4dff2e',
+    // Standard Beagle green (site/src/brand/brand.css --brand-accent), the docs site's and the icon's.
+    'accent': '#4dff2e',
+    'accent-hover': '#c9ffbd',
     'category-accent': '#a855f7',
     'accent-cyan': '#06b6d4',
     'intent-error': '#ef4444',
@@ -47,7 +49,7 @@ export const darkTheme: Theme = {
     'obj-process': '#ce9178',
     'obj-generic': '#d4d4d4',
     'scrim-overlay': 'rgba(0, 0, 0, 0.6)',
-    'focus-glow': 'rgba(86, 156, 214, 0.4)',
+    'focus-glow': 'rgba(77, 255, 46, 0.35)',
     'surface-hover-scrim': 'rgba(255, 255, 255, 0.06)',
     'on-attention': '#1e1e1e',
     'term-bg': '#1e1e1e',

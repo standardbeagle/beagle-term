@@ -34,6 +34,15 @@ one kind of allocation in the snapshot, not a parallel system.
 - **The local daemon** (the lease-table owner) also reads the inventory, polls every machine in it,
   and builds the snapshot. A WSL/SSH daemon forwards `fleet.allocation`, `fleet.cancel` and a reserve
   on another machine through the window, exactly as it forwards a lease.
+- **The inventory is read again when the file changes**, without a daemon restart: the local daemon
+  looks at its size and time every 30s (a stat on the push timer; the read and its `ssh -G` locality
+  check run on the thread pool). A new machine gets a poller; a changed entry takes effect at once
+  (bookings, host cores, share and role are read from the inventory, never from the poller), and one
+  reached another way (`ssh`/`wsl` changed) gets a new poller — its holds' tman processes run on. A
+  machine taken out of the file goes, unless holds this daemon supervises still run on it: then it is
+  kept, polled and shown until they end. A malformed, unreadable or missing file keeps the machines
+  last read and shows the problem. Which daemon owns the lease table (`FleetHome`) is still decided
+  once, at start.
 - The GUI and beaglectl pass facts; the daemon decides (who may cancel, when force is needed, whether
   a spawn is gated or wrapped).
 

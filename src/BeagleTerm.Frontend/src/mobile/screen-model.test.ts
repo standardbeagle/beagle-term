@@ -102,6 +102,17 @@ describe('quickAnswers', () => {
     expect(quickAnswers(s).map((a) => a.label)).toEqual(['1. Ship', '2. Wait']);
   });
 
+  it('finds a menu drawn at the top of a tall, otherwise blank screen', () => {
+    const menu = ['agent-x', '', '│ Do you want to proceed? │', '│ ❯ 1. Yes │', '│   2. Yes, and don’t ask again │', '│   3. No │'];
+    const s = screenOf([...menu, ...Array<string>(40).fill('')], menu.length - 1);
+    expect(quickAnswers(s).map((a) => a.keys)).toEqual(['1', '2', '3']);
+  });
+
+  it('a menu with more than a screenful of output drawn below it is history, not the question', () => {
+    const s = screenOf(['❯ 1. Yes', '  2. No', ...Array.from({ length: 30 }, (_, i) => `line ${i}`)]);
+    expect(quickAnswers(s)).toEqual([]);
+  });
+
   it('a single numbered row, or one that skips a number, is not a menu', () => {
     expect(quickAnswers(screenOf(['1. only one']))).toEqual([]);
     expect(quickAnswers(screenOf(['1. a', '3. c']))).toEqual([]);

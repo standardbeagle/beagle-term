@@ -164,7 +164,12 @@ const MENU_ROW = /^[\s│|]*(?:[❯>›●▶]\s*)?(\d{1,2})[.)]\s+(\S.*?)[\s│
 /** A line-oriented yes/no prompt at the end of a row (`[Y/n]`, `(y/N)`, `yes/no`). */
 const YES_NO = /(?:\[(?:y\/n|yes\/no)\]|\((?:y\/n|yes\/no)\))\s*[:?]?\s*$/i;
 
-/** How far up from the bottom a visible menu is looked for. */
+/**
+ * How far up from the bottom of what is DRAWN a visible menu is looked for. The drawn bottom, not the grid's: a
+ * program that clears and draws its question at the top (Claude Code after a clear, the E2E mock) leaves the rest
+ * of a tall terminal blank, and on a desktop tile 35+ rows high the menu then sat above a reach counted from the
+ * grid's last row — the phone offered no answer for a question it was showing (mobile-held-consent hung on it).
+ */
 const MENU_REACH = 24;
 
 /**
@@ -175,11 +180,13 @@ const MENU_REACH = 24;
  */
 export function quickAnswers(screen: ScreenState | null): QuickAnswer[] {
   if (!screen || screen.exited) return [];
-  const from = Math.max(0, screen.rows - MENU_REACH);
+  let bottom = screen.rows;
+  while (bottom > 0 && !(screen.lines[bottom - 1] ?? '').trim()) bottom--;
+  const from = Math.max(0, bottom - MENU_REACH);
   // The LAST run of consecutive numbered rows from 1 is the live menu.
   let best: QuickAnswer[] = [];
   let current: QuickAnswer[] = [];
-  for (let i = from; i < screen.rows; i++) {
+  for (let i = from; i < bottom; i++) {
     const m = MENU_ROW.exec(screen.lines[i] ?? '');
     if (m) {
       const n = Number(m[1]);

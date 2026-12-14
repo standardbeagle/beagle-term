@@ -685,15 +685,15 @@
 
   // The dialog goes whether or not the answer could be sent. It used to stay up when there was no
   // process to send to — a modal over the chat that neither button could dismiss.
-  function answerPermission(request: ClaudePermissionRequest, allowed: boolean): boolean {
-    return sendResponse(buildPermissionResponse(request, allowed) + CLAUDE_INPUT_EOL) !== null;
+  function answerPermission(request: ClaudePermissionRequest, allowed: boolean, always = false): boolean {
+    return sendResponse(buildPermissionResponse(request, allowed, always) + CLAUDE_INPUT_EOL) !== null;
   }
 
-  function sendPermissionResponse(allowed: boolean) {
+  function sendPermissionResponse(allowed: boolean, always = false) {
     const request = session.pendingPermission;
     session.pendingPermission = null;
     if (!request) return;
-    if (!answerPermission(request, allowed)) noteUndelivered('permission answer');
+    if (!answerPermission(request, allowed, always)) noteUndelivered('permission answer');
   }
 
   function sendQuestionResponse(response: string) {
@@ -1556,6 +1556,7 @@
       <PermissionDialog
         request={session.pendingPermission}
         onApprove={() => sendPermissionResponse(true)}
+        onAlwaysAllow={() => sendPermissionResponse(true, true)}
         onDeny={() => sendPermissionResponse(false)}
       />
     {/if}
