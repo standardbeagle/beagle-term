@@ -67,6 +67,11 @@ test.describe('/acp client terminals', () => {
     await closeAllSessions();
     const ctx = await browser.newContext();
     const page = await ctx.newPage();
+    // What the page itself reported, named in any failure below: a handler that throws leaves the
+    // block on its last state with nothing else to show for it.
+    const pageErrors: string[] = [];
+    page.on('pageerror', (e) => pageErrors.push(String(e.stack ?? e)));
+    page.on('console', (m) => { if (m.type() === 'error') pageErrors.push(m.text()); });
 
     try {
       await waitForSession(page, '/?auto-session');
@@ -109,10 +114,14 @@ test.describe('/acp client terminals', () => {
 
       // Stop is terminal/kill: the command ends, the agent reads that it ended and finishes its call.
       await terminalBlock(page).getByTestId('acp-terminal-stop').click();
-      await expect(terminalBlock(page), 'Stop did not end the command').toHaveAttribute('data-state', 'exited', { timeout: 15_000 });
-      await expect(terminalBlock(page).getByTestId('acp-terminal-stop')).toHaveCount(0);
+      // The agent's own report first: it separates a kill that never landed from a block that missed it.
       await expect(acpChatMessages(page), 'the agent never learned the command ended')
         .toContainText(/TERMINAL: exit=/, { timeout: 15_000 });
+      // Ended: the block loses its Stop (and, its call finished, folds into the turn's done bar).
+      await expect(acpChat(page).getByTestId('acp-terminal-stop'),
+        'Stop did not end the command; page errors: ' + JSON.stringify(pageErrors.slice(-5)))
+        .toHaveCount(0, { timeout: 15_000 });
+      await expect(acpChat(page).locator('[data-testid="acp-terminal"][data-state="running"]')).toHaveCount(0);
       // The turn the agent held open on the command is over.
       await expect(acpChatInput(page)).toBeEnabled({ timeout: 15_000 });
       await shot(page, 'acp-terminal-stopped');

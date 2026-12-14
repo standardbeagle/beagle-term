@@ -12,6 +12,7 @@
    * A terminal that had already ended when the block mounted has no process to attach to: it shows the
    * last screen the daemon sent with the exit. One that ends while shown keeps its terminal on screen.
    */
+  import { untrack } from 'svelte';
   import InlinePtyTerminal from './InlinePtyTerminal.svelte';
   import { tryRequest } from '$lib/stores/rpc';
   import { describeExit, type AcpTerminalState } from '$lib/stores/acp-terminals.svelte';
@@ -27,7 +28,7 @@
 
   // Decided once: a terminal that was running when the block mounted is attached and stays on screen
   // after it ends; one already over shows its recorded screen.
-  const attachedLive = terminal.state === 'running';
+  const attachedLive = untrack(() => terminal.state === 'running');
   const running = $derived(terminal.state === 'running');
   const route = $derived(terminal.sessionManagerId ?? sessionManagerId);
 
