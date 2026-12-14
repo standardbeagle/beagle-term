@@ -78,7 +78,8 @@
     display: inline-flex;
     align-items: center;
     gap: 0.35rem;
-    flex-wrap: wrap;
+    flex-shrink: 0;
+    position: relative;
   }
 
   .acp-level {
@@ -120,12 +121,29 @@
     background: var(--intent-warning);
   }
 
+  /* Under the control, over the chat: a paragraph in the header's own row would stretch the header around it. */
   .acp-level-confirm {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.3rem;
-    font-size: 0.75rem;
-    color: var(--fg-secondary);
+    position: absolute;
+    top: calc(100% + 6px);
+    right: 0;
+    z-index: 20;
+    width: min(360px, 80vw);
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 0.5rem;
+    padding: 0.75rem;
+    font-size: 0.8rem;
+    line-height: 1.45;
+    color: var(--text-primary);
+    background: var(--bg-primary);
+    border: 1px solid var(--intent-warning);
+    border-radius: 6px;
+    box-shadow: 0 6px 20px rgb(0 0 0 / 0.25);
+  }
+
+  .acp-level-confirm span {
+    flex: 1 1 100%;
   }
 
   .acp-level-confirm button {
