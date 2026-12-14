@@ -153,6 +153,15 @@ export interface AiChatSession {
    */
   takeFocusRequest(): { origin: Element | null } | null;
   /**
+   * Bumped by {@link requestRecheck}: the chat's daemon may no longer hold the agent this chat is bound to (a reconnect's
+   * re-verify found it only as a recovered transcript — the daemon was restarted or replaced under it). A chat that
+   * still shows itself live re-attaches, so the daemon's own answer (`*:attached {recovered}`) puts it right.
+   */
+  readonly recheckRequest: number;
+  requestRecheck(): void;
+  /** The request {@link requestRecheck} made, once — so a remount does not re-run an old one. */
+  takeRecheck(): boolean;
+  /**
    * When the agent last produced ANYTHING, of any kind. Shared across /acp and /claude
    * so "has this gone quiet?" is one question with one answer, rather than three
    * providers each inventing their own clock. Advanced by updateStatus (which every provider
@@ -400,6 +409,9 @@ export function createAiChatSession(
   let _pendingInputRequest: { question: string } | null = $state(null);
   let _providerNeedsInput = $state(false);
   let _focusRequest = $state(0);
+  let _recheckRequest = $state(0);
+  // Plain: consumed once by the chat (takeRecheck).
+  let _recheckPending = false;
   // Plain: where focus was at the request, consumed once by AiChat.
   let _pendingFocus: { origin: Element | null } | null = null;
   let _lastActivityAt = $state(Date.now());
@@ -505,6 +517,16 @@ export function createAiChatSession(
     takeFocusRequest() {
       const pending = _pendingFocus;
       _pendingFocus = null;
+      return pending;
+    },
+    get recheckRequest() { return _recheckRequest; },
+    requestRecheck() {
+      _recheckPending = true;
+      _recheckRequest++;
+    },
+    takeRecheck() {
+      const pending = _recheckPending;
+      _recheckPending = false;
       return pending;
     },
 

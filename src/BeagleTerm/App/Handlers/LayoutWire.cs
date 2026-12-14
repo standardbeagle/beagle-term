@@ -90,6 +90,9 @@ internal static class LayoutWire
             // Where the name came from ("user" | "auto"; null for an older row): the rail and the
             // dock lead with a chosen name, and with the project for an automatic one.
             nameSource = p.NameSource,
+            // Where it was last seen working (JSON the window recorded): the Projects lens keeps a
+            // terminal under its project while its host cannot be reached. Null = never reported.
+            place = p.Place,
             // Pane or drawer, a pinned size, and the dock column: the daemon's, applied by restore
             // exactly as desktop.changed rows are. Null = never placed = a pane.
             placement = p.Placement is { } pl

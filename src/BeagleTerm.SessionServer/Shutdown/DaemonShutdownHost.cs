@@ -73,11 +73,17 @@ internal sealed class DaemonShutdownHost(
             Attempt = managed.RelaunchAttempt,
             PriorOperationIds = managed.PriorOperationIds,
         };
-        if (agent != "claude" || !managed.HasScreen || ClaudeResumeArgv.IsClaude(managed.Model.Command)) return record;
+        if (agent is not ("claude" or "agy") || !managed.HasScreen) return record;
+        // A terminal spawned AS the agent is restarted as itself (its resume record or the window's rule); only a shell
+        // the user typed the agent into needs the agent typed back in.
+        if (ActivityClassifier.ProgramName(managed.Model.Command)?.ToLowerInvariant() == agent || ClaudeResumeArgv.IsClaude(managed.Model.Command))
+            return record;
         try
         {
-            var (argv, why) = ShellAgentResume.Find(managed.Model.Pid ?? 0, managed.ProcessTable(), processes.ClaudeProjectsRoot(),
-                pid => LiveCwd(pid), now);
+            var (argv, why) = agent == "agy"
+                ? ShellAgentResume.FindAgy(managed.Model.Pid ?? 0, managed.ProcessTable())
+                : ShellAgentResume.Find(managed.Model.Pid ?? 0, managed.ProcessTable(), processes.ClaudeProjectsRoot(),
+                    pid => LiveCwd(pid), now);
             return record with { ShellResume = argv, ShellResumeWhy = why };
         }
         catch (Exception ex)

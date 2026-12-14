@@ -2,6 +2,14 @@
   <PropertyGroup>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
     <NuGetAuditMode>direct</NuGetAuditMode>
+    <!--
+      English-only satellite assemblies. The PowerShell SDK, Roslyn and System.ServiceModel ship
+      resources.dll for 13 cultures each (ru/, ja/, zh-Hans/, ...): 9.8 MB in EVERY output — the
+      app, its local daemon and both remote payloads. Nothing here is localized; a non-English
+      UI culture falls back to the neutral (English) resources inside each main assembly.
+      PowerShell help content (*-help.xml) and module files are content, not satellites, and stay.
+    -->
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
   </PropertyGroup>
 
   <!--

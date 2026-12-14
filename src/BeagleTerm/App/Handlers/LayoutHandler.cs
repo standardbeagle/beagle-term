@@ -536,7 +536,8 @@ internal sealed class LayoutHandler : IMessageHandler
         if (processId is null) return Task.CompletedTask;
         return _layout.UpdateProcessAsync(processId, Str(p, "state"), Int(p, "pid"), Str(p, "cwd"),
             Str(p, "daemonProcessId"), Str(p, "daemonInstanceId"), Str(p, "sessionKey"), Str(p, "name"),
-            Str(p, "command"), ProcessNameSources.Normalize(Str(p, "nameSource")));
+            Str(p, "command"), ProcessNameSources.Normalize(Str(p, "nameSource")),
+            ProcessPlaces.Normalize(Str(p, "place")));
     }
 
     /// <summary>
@@ -645,6 +646,7 @@ internal sealed class LayoutHandler : IMessageHandler
         SessionKey = Str(el, "sessionKey"),
         Args = StrArray(el, "args"),
         NameSource = ProcessNameSources.Normalize(Str(el, "nameSource")),
+        Place = ProcessPlaces.Normalize(Str(el, "place")),
     };
 
     /// <summary>

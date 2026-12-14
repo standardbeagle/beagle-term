@@ -42,6 +42,10 @@ export const DEFAULT_RESUME_RULES: readonly ResumeRule[] = [
   // `-p`/`--print` is a one-shot: it answers and exits, there is no session to continue.
   { id: 'claude', match: 'claude', resume: '{command} --continue {args}', unlessArgs: ['--continue', '-c', '--resume', '-r', '--print', '-p'] },
   { id: 'opencode', match: 'opencode', resume: '{command} --continue {args}', unlessArgs: ['--continue', '-c', '--session', '-s', '--prompt'] },
+  // Google Antigravity's CLI: `--continue` resumes the newest conversation OF THE DIRECTORY (checked against agy
+  // 1.5.30), the one the restart spawns in. `--conversation`/`--resume`/`-r` name one already; `-p`/`--print`/
+  // `--prompt` is a one-shot; `-i`/`--prompt-interactive` would ask its prompt again, so it is left as it was.
+  { id: 'agy', match: 'agy', resume: '{command} --continue {args}', unlessArgs: ['--continue', '-c', '--conversation', '--resume', '-r', '--print', '-p', '--prompt', '--prompt-interactive', '-i'] },
 ];
 
 export interface RestartInvocation {

@@ -346,7 +346,7 @@
     background-color: var(--accent);
     border: none;
     border-radius: 4px;
-    color: white;
+    color: var(--text-on-accent);
     font-size: 0.85em;
     font-family: var(--font-mono);
     cursor: pointer;
