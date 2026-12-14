@@ -13,6 +13,7 @@
  */
 import { createAcpActivity } from './acp-activity.svelte';
 import { EMPTY_QUEUE, type ChatQueueState } from './chat-queue';
+import { createAcpTerminals } from './acp-terminals.svelte';
 import type { AiChatSession } from './ai-chat.svelte';
 import type { AcpSignIn } from '$lib/utils/acp-sign-in';
 import type { AcpElicitation } from '$lib/utils/acp-elicitation';
@@ -101,6 +102,8 @@ export function createAcpChatState() {
   return {
     /** Live view of the agent's work, built from the raw acp:update stream. */
     activity: createAcpActivity(),
+    /** The agent's terminals (ACP client terminals), by id, as the daemon reports them. */
+    terminals: createAcpTerminals(),
     /** Tool batches already given a marker in the transcript. */
     placedBatches: new RecentSet<string>(MAX_PLACED_BATCHES) as Set<string>,
     /** The prompt on screen, or null. */

@@ -30,7 +30,10 @@ internal sealed partial class ProcessRpcHandler
     /// </summary>
     internal Func<IReadOnlySet<string>?>? RecordedOnDesktops { get; set; }
 
-    /// <summary>A command's own terminal (<see cref="AdoptCommandTerminal"/>): shown inside its command, never placed alone.</summary>
+    /// <summary>
+    /// A terminal shown inside something else, never placed alone: a command's own terminal
+    /// (<see cref="AdoptCommandTerminal"/>), or an agent's (<see cref="SpawnAgentTerminalAsync"/>), shown in its chat.
+    /// </summary>
     private readonly ConcurrentDictionary<string, byte> _commandTerminals = new(StringComparer.Ordinal);
 
     /// <summary>
