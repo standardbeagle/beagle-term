@@ -472,7 +472,6 @@
           <InlinePtyTerminal
             command={group.command}
             args={group.args}
-            host={group.host}
             psSessionId={group.psSessionId}
             attachSessionId={group.attachSessionId ?? liveSessionId}
             sessionManagerId={group.sessionManagerId}
