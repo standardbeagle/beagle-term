@@ -405,6 +405,39 @@ export const autocompleteInput = (page: Page): Locator =>
   page.locator(".autocomplete-input");
 
 /**
+ * The placeholders of a command input that is disabled because what is in front of the desktop is not
+ * a session (`getPlaceholder` in src/lib/utils/placeholder.ts): a chat, a terminal tile, a web page,
+ * or nothing. None of them goes away by itself — only picking a session tab ends it.
+ */
+const FRONT_IS_NOT_A_SESSION = / is in front — pick a session tab|No session in front/;
+
+/**
+ * Waits for the active desktop's command input to take a command, and fails at once, saying why,
+ * when it cannot because something other than a session is in front. `fill` on a disabled input
+ * waits for the whole test timeout and reports only "element is not visible" (583 retries over
+ * 300s in mobile-held-consent, behind a chat an earlier spec left on the shared page). A session
+ * still connecting ("Connecting...", a remote stage) is waited for, as `fill` would have.
+ */
+async function expectInputTakesCommands(page: Page, command: string, timeoutMs = 30_000): Promise<void> {
+  const ta = textarea(page);
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    if (await ta.isEnabled({ timeout: 1_000 }).catch(() => false)) return;
+    const placeholder = (await ta.getAttribute("placeholder", { timeout: 1_000 }).catch(() => null)) ?? "";
+    if (FRONT_IS_NOT_A_SESSION.test(placeholder)) {
+      throw new Error(
+        `runCommand("${command}"): the command input is disabled — "${placeholder}". ` +
+        "Something an earlier test left is in front of the desktop; start the spec from resetAppState(page) " +
+        "(or select a session tab) before typing.");
+    }
+    if (Date.now() > deadline) {
+      throw new Error(`runCommand("${command}"): the command input stayed disabled for ${timeoutMs / 1000}s ("${placeholder}").`);
+    }
+    await page.waitForTimeout(250);
+  }
+}
+
+/**
  * Helper to run a command and wait for completion.
  * Fills the textarea, presses Enter, waits for a new execution to appear, waits for the daemon
  * to have STARTED it, then waits for the session to read idle again (command finished).
@@ -414,6 +447,7 @@ export async function runCommand(page: Page, command: string): Promise<void> {
   const pending = page.locator(`${active}.execution-block[data-execution-id^="pending-"]`);
   const execsBefore = await page.locator(`${active}.execution-block`).count();
   const pendingBefore = await pending.count();
+  await expectInputTakesCommands(page, command);
   await ta.fill(command);
   await ta.press("Enter");
   // Wait for the new execution to appear (command submitted)
