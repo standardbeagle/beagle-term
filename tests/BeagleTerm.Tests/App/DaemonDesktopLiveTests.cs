@@ -252,6 +252,37 @@ public sealed class DaemonDesktopLiveTests
         Assert.Contains(Environment.MachineName, answer.GetProperty("owner").GetString());
     }
 
+    /// <summary>
+    /// A host's daemon may have only its own desktop shut down through this window, and gets the records
+    /// that are still running back when it could not be finished.
+    /// </summary>
+    [Fact]
+    public async Task AForwardedShutdown_RunsTheWindowsOwn_OnlyForADesktopOfTheHostThatAsked()
+    {
+        var (backend, local, remote, _) = Make();
+        local.DesktopsJson = $"[{Desktop("mine")}]";
+        remote.DesktopsJson = $"[{Desktop("theirs")}]";
+        await backend.GetLayoutAsync(null);
+        await backend.GetLayoutAsync("workspace://me@buildhost2:22");
+        var asked = new List<(string Id, string? Host)>();
+        backend.ShutdownForwarded = (id, host) =>
+        {
+            asked.Add((id, host));
+            return Task.FromResult<(bool, string?, object?)>((false, "work-running", new { failures = new[] { new { id = "p" } } }));
+        };
+
+        remote.Raise("desktop.forwardRequested", """{"forwardId":"f1","method":"desktop.shutdown","desktop":"theirs"}""");
+        remote.Raise("desktop.forwardRequested", """{"forwardId":"f2","method":"desktop.shutdown","desktop":"mine"}""");
+        await Until(() => remote.Calls.Count(c => c.Method == "desktop.forwardResult") == 2);
+
+        Assert.Equal([("theirs", "workspace://me@buildhost2:22")], asked);
+        var answers = remote.Calls.Where(c => c.Method == "desktop.forwardResult")
+            .ToDictionary(c => c.Args.GetProperty("forwardId").GetString()!, c => c.Args);
+        Assert.Equal("work-running", answers["f1"].GetProperty("reason").GetString());
+        Assert.Equal("p", answers["f1"].GetProperty("result").GetProperty("failures")[0].GetProperty("id").GetString());
+        Assert.Equal("not-found", answers["f2"].GetProperty("reason").GetString());
+    }
+
     [Fact]
     public async Task AForwardNamingNothingKnown_IsAnsweredNotFound_AndAnAmbiguousNameAmbiguous()
     {

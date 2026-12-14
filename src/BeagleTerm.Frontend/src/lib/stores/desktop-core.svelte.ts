@@ -8,6 +8,7 @@ import { centerFocus } from './center-focus.svelte';
 import { flushSync } from 'svelte';
 import { send } from '$lib/stores/messages';
 import { tryRequest } from '$lib/stores/rpc';
+import { noteDesktopEdit } from './desktop-edits';
 import { sendLayoutCommand } from './layout-commands';
 import { notificationStore } from '$lib/stores/notifications.svelte';
 import { environmentStore } from '$lib/stores/environment.svelte';
@@ -134,6 +135,7 @@ export function createDesktopCore(ctx: DesktopContext) {
       ]);
     });
 
+    noteDesktopEdit({ kind: 'closed', id, at: new Date().toISOString() });
     sendLayoutCommand('desktop:close', {
       id,
       ...(replacement ? { replacementId: replacement.id, replacementName: replacement.name } : {}),
@@ -301,6 +303,7 @@ export function createDesktopCore(ctx: DesktopContext) {
 
   function renameDesktop(id: string, name: string) {
     ctx.updateDesktop(id, (d) => ({ ...d, name }));
+    noteDesktopEdit({ kind: 'renamed', id, name });
     sendLayoutCommand('desktop:rename', { id, name });
   }
 

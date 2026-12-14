@@ -39,6 +39,8 @@ import { widgetPanelStore } from './widget-panels.svelte';
 import { browserPanelStore, panelLabel } from './browser-panels.svelte';
 import { restoreStatus } from './restore-status.svelte';
 import { tryRequest, silenceDeadline } from './rpc';
+import { noteDesktopEdit } from './desktop-edits';
+import type { ShutdownFailure, ShutdownOptions, ShutdownResult } from '$lib/utils/desktop-shutdown';
 import { processStore, type SpawnPlacement } from './process.svelte';
 import { CONTINUED_NOTE } from '$lib/utils/replace-flow';
 import { createProcessSessions } from './process-session';
@@ -925,21 +927,19 @@ function createDesktopStore() {
    * The backend resolves persisted owners even after a reload. Keep both lists unchanged until
    * it confirms the stops and the layout deletion; a timeout is not proof that work has ended.
    *
-   * `force` is the user-confirmed escape from that safety: an unreachable host or a legacy
-   * record whose daemon is gone fails every retry after the full connect deadline, so the caller
-   * asks the user and then tells the backend to forget the rows it could not verify. Returns
-   * whether the desktop was actually removed.
+   * `forget` is the user-confirmed escape from that safety, for exactly the records it names: an
+   * unreachable host fails every retry after the full connect deadline. Asking, and saying why a
+   * desktop was kept, are the caller's (`desktop-shutdowns.svelte.ts`).
    */
-  async function shutdownDesktop(id: string, force = false): Promise<boolean> {
+  async function shutdownDesktop(id: string, options: ShutdownOptions = {}): Promise<ShutdownResult> {
     const desktop = desktops.find((d) => d.id === id);
     const bindings = desktop
       ? desktop.processes.map((p) => ({ id: p.id, sessionId: p.sessionId, sessionManagerId: p.sessionManagerId }))
       : restore.shutdownBindings(id);
-    const outcome = await tryRequest('desktop:shutdown', force ? { id, bindings, force: true } : { id, bindings });
+    const outcome = await tryRequest('desktop:shutdown', { id, bindings, ...options });
     if (!outcome.ok) {
-      notificationStore.showToast('Could not shut down desktop', outcome.error.message, 'error',
-        { origin: { desktopId: id } });
-      return false;
+      const said = (outcome.error.payload ?? {}) as { code?: string; failures?: ShutdownFailure[] };
+      return { ok: false, code: said.code ?? 'failed', message: outcome.error.message, failures: said.failures ?? [] };
     }
     widgetPanelStore.closeDesktop(id);
     browserPanelStore.closeDesktop(
@@ -963,7 +963,8 @@ function createDesktopStore() {
     taskStore.forgetDesktop(id);
     membership.forgetDetached(id);
     core.forgetDesktop(id);
-    return true;
+    noteDesktopEdit({ kind: 'gone', id });
+    return { ok: true };
   }
 
   /** Drops an agent chat's desktop linkage — it exited, was closed, or failed to reattach. */

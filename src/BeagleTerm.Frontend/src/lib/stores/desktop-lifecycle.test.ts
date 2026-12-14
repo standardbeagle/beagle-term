@@ -341,7 +341,7 @@ describe('shutting a desktop down ends its work', () => {
     restore([attachedDesktop()]);
     mockSend.mockClear();
 
-    const shutdown = desktopStore.shutdownDesktop('d-live', true);
+    const shutdown = desktopStore.shutdownDesktop('d-live', { force: true });
 
     expect(sent('desktop:shutdown')).toEqual([
       expect.objectContaining({ id: 'd-live', force: true })
@@ -488,15 +488,13 @@ describe('notification sources', () => {
     })).toEqual({ kind: 'none' });
   });
 
-  it('gives a failed shutdown toast a way back to the desktop it is about', async () => {
+  it('answers a failed shutdown with what could not be ended, and raises nothing itself', async () => {
     twoTabs();
     notificationStore.dismissAll();
     const shutdown = desktopStore.shutdownDesktop('d-two');
-    emit('desktop:shutdown:error', { ...sent('desktop:shutdown')[0], error: 'Host unavailable' });
-    await shutdown;
-
-    const toast = notificationStore.toasts.find((t) => t.notification.title === 'Could not shut down desktop');
-    expect(toast?.notification.origin).toEqual({ desktopId: 'd-two' });
-    expect(desktopStore.resolveNotificationTarget(toast!.notification)).toMatchObject({ kind: 'focus', desktopId: 'd-two' });
+    const failures = [{ id: 'p', kind: 'terminal', host: { key: 'k', label: 'h' }, unreachable: true }];
+    emit('desktop:shutdown:error', { ...sent('desktop:shutdown')[0], error: 'Kept', code: 'work-running', failures });
+    expect(await shutdown).toEqual({ ok: false, code: 'work-running', message: 'Kept', failures });
+    expect(notificationStore.toasts).toHaveLength(0);
   });
 });

@@ -1073,6 +1073,30 @@ never created through `sm.connect`, and a stopped manager remains indexed if tra
 rejected, so the caller can retry. Bridge acquisition can still start a missing daemon under the
 transport's existing bootstrap policy.
 
+**A shutdown's question is made of fresh facts, and forgetting names its records.** The window asks
+`desktop:shutdownPreview` first (`DesktopWorkFacts`, read from the desktop's owner), never its own
+listing, and sends back what it showed (`seen`), so a desktop that gained work is kept. A host that
+cannot be reached is named in the question that offers "Forget it anyway": at once when the connection
+state already says it is down, else after the connect failed. That answer is `forget: [recordId]` →
+`abandoned` on `desktop.shutdown`: only those records may be left, and everything else is still ended.
+`force` stops nothing, which is why the window no longer sends it: one dead host used to leave the
+desktop's reachable terminals running with nothing pointing at them. The words and the sequence are
+`utils/desktop-shutdown.ts` for every place that offers it; a group is cleared out with one question
+and never forgets anything.
+
+**A record is this host's only when `OwnHostProof` proves it**: an instance id of this data directory's
+daemons (`daemon-instances.json`), a transcript kept here under the record's key, or this host's own
+interface address with this user on ssh's port. A host NAME never proves it, and a wrong yes forgets
+another host's work. A desktop closed before a daemon replacement used to be refused forever. What is
+left unproven, or is on another host, the daemon hands to an open window when a CLI or agent asked
+(`ShutdownThroughWindowAsync`): the window stops it there and asks the daemon for the same shutdown. A
+window's own request is never handed back, and nothing is forgotten on a CLI's behalf.
+
+**A host's listing follows its daemon** (`hostDesktopsStore.applyChange`, from `desktop-sync`), and this
+window's own shutdown, close and rename apply to it at once (`stores/desktop-edits.ts`). A desktop that
+was shut down stays gone for the life of the page (`isGone`): a listing asked for before the shutdown can
+answer after it. A new copy of a host's desktops subscribes there.
+
 **A manager stop ends what its caller names, never what it does not** (`SessionManagerStopRule`, the
 one owner — `sm.stop` and `sm.disconnect` both ask it). One manager can hold terminals several
 desktops and windows show (a tmux pane runs in its leader's session, a docked or moved terminal in
