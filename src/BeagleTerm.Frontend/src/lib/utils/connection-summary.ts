@@ -11,6 +11,7 @@
 import { SvelteMap } from 'svelte/reactivity';
 import type { SessionManagerState } from '$lib/types/session-models';
 import { request, tryRequest } from '$lib/stores/rpc';
+import { on } from '$lib/stores/messages';
 import { desktopStore } from '$lib/stores/desktop.svelte';
 import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 import { hostDesktopsStore } from '$lib/stores/host-desktops.svelte';
@@ -21,6 +22,7 @@ import {
   formatFailureReason,
   processConnectionKey,
   type ConnectionFailureReason,
+  type HostSetup,
   type ConnectionStateName
 } from '$lib/stores/connection.svelte';
 
@@ -28,6 +30,7 @@ import {
 
 import { hostLabelOf } from './host-name';
 export { hostLabelOf };
+import { installOnHost } from './host-install';
 
 // --- Sentences -----------------------------------------------------------------------------------
 
@@ -40,6 +43,8 @@ export interface HostFacts {
   failureReason?: ConnectionFailureReason | string | null;
   error?: string | null;
   stageMessage?: string | null;
+  /** With failureReason `hostsetupneeded`: what the host lacks and the way out. */
+  setup?: HostSetup | null;
 }
 
 export const isHostDown = (s: ConnectionStateName | undefined): boolean => s === 'disconnected' || s === 'failed';
@@ -65,6 +70,8 @@ export function hostPhrases(label: string, f: HostFacts): string[] {
     case 'disconnected':
       return [`${label} unreachable`, 'sessions kept'];
     case 'failed': {
+      if (f.failureReason === 'hostsetupneeded')
+        return [`${label} needs setup`, ...(f.setup?.reason ? [f.setup.reason] : []), 'sessions kept'];
       if (f.failureReason === 'cancelled') return [`Connecting to ${label} was cancelled`, 'sessions kept'];
       const reason = formatFailureReason({
         state: 'failed',
@@ -83,7 +90,7 @@ function lowerFirst(s: string): string {
 
 // --- Acts ----------------------------------------------------------------------------------------
 
-export type HostActName = 'reconnect' | 'reconnect-now' | 'cancel' | 'diagnose' | 'new-desktop' | 'disconnect' | 'connect';
+export type HostActName = 'reconnect' | 'reconnect-now' | 'cancel' | 'diagnose' | 'new-desktop' | 'disconnect' | 'connect' | 'copy-command' | 'install';
 
 export interface HostActButton {
   act: HostActName;
@@ -140,6 +147,20 @@ export function hostNote(label: string, f: HostFacts | undefined, view?: HostAct
         acts: [{ act: 'reconnect-now', label: 'Reconnect now' }, { act: 'cancel', label: 'Cancel' }]
       };
     default:
+      if (f.failureReason === 'hostsetupneeded' && f.setup) {
+        const { command, advice } = f.setup;
+        return {
+          phrases,
+          message: message ?? (command ? `Run there, then try again: ${command}` : advice ?? undefined),
+          tone: 'err',
+          acts: [
+            { act: 'reconnect', label: 'Try again' },
+            ...(command ? [{ act: 'copy-command' as const, label: 'Copy command' }] : []),
+            ...(command && f.setup.terminal?.length ? [{ act: 'install' as const, label: 'Install it for me…' }] : []),
+            { act: 'diagnose', label: 'Diagnose…' }
+          ]
+        };
+      }
       return {
         phrases, message, tone: 'err',
         acts: [{ act: 'reconnect', label: 'Reconnect' }, { act: 'diagnose', label: 'Diagnose…' }]
@@ -154,7 +175,9 @@ const ENTER_VERB: Record<HostActName, string> = {
   diagnose: 'diagnose',
   'new-desktop': 'open a new desktop there',
   disconnect: 'disconnect',
-  connect: 'connect'
+  connect: 'connect',
+  'copy-command': 'copy the command',
+  install: 'install it'
 };
 
 /** "Reconnecting to prod-db, try 3 of 5. Enter to reconnect now; menu for more." (§5.3) */
@@ -173,6 +196,7 @@ export interface StripHost {
   label: string;
   /** Undefined for a host nothing has reported on (local, before any event): counted as up. */
   state: ConnectionStateName | undefined;
+  failureReason?: string | null;
   /** Sessions on this host still being brought back after a loss (host-recovery.svelte.ts). */
   recovering?: number;
   /** A configured host that is simply not connected: listed, never reported as a problem. */
@@ -215,7 +239,7 @@ export function stripSummary(hosts: readonly StripHost[]): {
     // 6 sessions waiting" says what comes back when it does.
     const waiting = worst.recovering ?? 0;
     return {
-      phrases: [worst.label, STATE_WORD[worst.state!], ...(waiting > 0 ? [`${sessions(waiting)} waiting`] : [])],
+      phrases: [worst.label, worst.failureReason === 'hostsetupneeded' ? 'needs setup' : STATE_WORD[worst.state!], ...(waiting > 0 ? [`${sessions(waiting)} waiting`] : [])],
       worst,
       restoring: null
     };
@@ -569,6 +593,16 @@ export function performHostAct(act: HostActName, key: string, ctx: HostActContex
       void hostDesktopsStore.refresh(key, { uri, label: ctx.label ?? pinnedHosts.get(key)?.label ?? null });
       return;
     }
+    case 'copy-command': {
+      const command = connectionStore.getConnectionState(key)?.setup?.command;
+      if (command) void navigator.clipboard?.writeText(command);
+      return;
+    }
+    case 'install': {
+      const setup = connectionStore.getConnectionState(key)?.setup;
+      if (setup) installOnHost(ctx.label ?? hostLabelOf(key), setup.command, setup.terminal, ctx.confirm);
+      return;
+    }
     case 'disconnect': {
       if (ctx.confirm && !ctx.confirm(disconnectQuestion(ctx.label ?? hostLabelOf(key)))) return;
       void acts.disconnectHost(key);
@@ -618,6 +652,12 @@ export function hostReconnect(): HostReconnect {
       else connectionStore.cancelReconnect(key);
     },
     disconnectBackend: (key) => connectionStore.disconnect(key)
+  });
+  // What a host lacked is installed (the backend keeps asking it): connect, as Try again would.
+  const acts = app;
+  on<{ connectionKey?: string }>('connection:setupResolved', (p) => {
+    const key = p?.connectionKey;
+    if (key && connectionStore.getConnectionState(key)?.failureReason === 'hostsetupneeded') void acts.reconnectHost(key);
   });
   return app;
 }

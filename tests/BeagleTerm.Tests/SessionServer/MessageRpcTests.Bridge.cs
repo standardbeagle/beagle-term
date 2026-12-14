@@ -90,6 +90,24 @@ public partial class MessageRpcTests
 
     // ---- receipts -----------------------------------------------------------------------------
 
+    /// <summary>
+    /// The Claude plugin's mail hook (render "agent") run by a <c>claude -p</c> that an agy terminal started: it would
+    /// hand agy's mail to that Claude and ack it. A terminal whose agent is agy gets nothing through it, and the mail
+    /// stays for agy (its mailbox ping, or a plain read).
+    /// </summary>
+    [Fact]
+    public async Task AClaudeMailHook_InAnAgyTerminal_ReadsNothing_AndTheMailStays()
+    {
+        var rig = NewRig(mateCommand: "agy");
+        Result(await CallAsync(rig, "msg.send", new { from = rig.LeadPane, to = rig.MatePane, text = "run the tests" }));
+        var shown = Result(await CallAsync(rig, "msg.recv", new { @as = rig.MatePane, render = "agent" }));
+        Assert.Equal("nested-agent", shown.GetProperty("ignored").GetString());
+        Assert.Equal(0, shown.GetProperty("messages").GetArrayLength());
+        Assert.Equal(1, shown.GetProperty("remaining").GetInt32());
+        var plain = Result(await CallAsync(rig, "msg.recv", new { @as = rig.MatePane, peek = true }));
+        Assert.Contains("run the tests", plain.GetProperty("messages")[0].GetRawText());
+    }
+
     [Fact]
     public async Task Status_IsQueuedUntilTheAgentsHookAcksIt_ThenReadViaHook()
     {

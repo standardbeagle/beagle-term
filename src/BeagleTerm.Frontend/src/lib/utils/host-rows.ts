@@ -5,7 +5,7 @@
  * `buildHostRows` is pure over plain facts; `appHostRows` gathers those facts from the stores and
  * is meant to be read inside a `$derived`.
  */
-import type { ConnectionStateName } from '$lib/stores/connection.svelte';
+import type { ConnectionStateName, HostSetup } from '$lib/stores/connection.svelte';
 import { connectionStore, processConnectionKey, LOCAL_CONNECTION_KEY } from '$lib/stores/connection.svelte';
 import { desktopStore } from '$lib/stores/desktop.svelte';
 import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
@@ -26,6 +26,7 @@ export interface HostRowFacts {
   maxAttempts?: number | null;
   stageMessage?: string | null;
   failureReason?: string | null;
+  setup?: HostSetup | null;
   error?: string | null;
   /** Desktops open here with work on the host. */
   openDesktops: number;
@@ -61,6 +62,8 @@ export interface HostRow {
   phrases: string[];
   /** The listing's status when it is not simply ok: what `host-status` says. */
   status: string | null;
+  /** Why the host is down, for the strip's word (it answers and needs setup, or it is unreachable). */
+  failureReason?: string | null;
   /** "New desktop on <host>" can be pressed. */
   canCreate: boolean;
   acts: HostActButton[];
@@ -93,7 +96,9 @@ export function buildHostRow(f: HostRowFacts): HostRow {
   }
   const state = f.state ?? 'connected';
   let phrases: string[];
-  if (isHostDown(state)) {
+  if (state === 'failed' && f.failureReason === 'hostsetupneeded') {
+    phrases = ['needs setup', ...(f.setup?.reason ? [f.setup.reason] : [])];
+  } else if (isHostDown(state)) {
     phrases = f.sessions > 0 ? ['unreachable', `${plural(f.sessions, 'session')} kept`] : ['unreachable'];
   } else if (state === 'reconnecting') {
     phrases = f.attempt ? ['reconnecting', f.maxAttempts ? `try ${f.attempt} of ${f.maxAttempts}` : `try ${f.attempt}`] : ['reconnecting'];
@@ -120,7 +125,10 @@ export function buildHostRow(f: HostRowFacts): HostRow {
   if (!local && state === 'connected' && acts.length === 0) acts.push({ act: 'disconnect', label: 'Disconnect…' });
   const status = local ? null : listingStatusText(f.listing);
   const canCreate = local || (state === 'connected' && f.listing === 'ok');
-  return { key: f.key, label: f.label, state, pinned, idle: false, order: f.pinnedOrder, phrases, status, canCreate, acts };
+  return {
+    key: f.key, label: f.label, state, pinned, idle: false, order: f.pinnedOrder, phrases, status, canCreate, acts,
+    ...(f.failureReason ? { failureReason: f.failureReason } : {})
+  };
 }
 
 /**
@@ -189,6 +197,7 @@ export function appHostFacts(view: (key: string) => HostActView | undefined): Ho
       maxAttempts: cs?.maxAttempts ?? null,
       stageMessage: cs?.stageMessage ?? null,
       failureReason: cs?.failureReason ?? null,
+      setup: cs?.setup ?? null,
       error: cs?.error ?? null,
       openDesktops: openOn.get(key) ?? 0,
       notOpen: listing ? listing.desktops.filter((d) => !openIds.has(d.id)).length : null,

@@ -88,6 +88,13 @@ public sealed class AcpService : IAsyncDisposable
     public event Action<string, string, string, string>? ToolExecutionCompleted; // sessionId, toolCallId, title, status
     public event Action<string, string>? PermissionRequested;          // sessionId, requestJson
     public event Action<string>? SessionExited;                        // sessionId
+
+    /// <summary>
+    /// The agent is signed out (D9): raised once its <c>session/new</c> was refused for want of a
+    /// login (the session is then kept, alive and signed out, so the chat can show what to run and a
+    /// reattach shows it again), or when a turn or an <c>authenticate</c> is refused for that reason.
+    /// </summary>
+    public event Action<string, AcpSignInRequired>? SignInRequired;
     /// <summary>Agent settings reported at session/new, or changed later. (sessionId, options)</summary>
     public event Action<string, IReadOnlyList<AcpConfigOption>>? ConfigOptionsReceived;
 
@@ -252,6 +259,13 @@ public sealed class AcpService : IAsyncDisposable
     public bool? ContextRestoredOf(string sessionId)
         => _sessions.TryGetValue(sessionId, out var s) ? s.ContextRestored : null;
 
+    /// <summary>
+    /// The MCP servers a session's agent was given (names) and those withheld from it (name and reason), or null
+    /// for an unknown session. Never a value: what the agent was handed stays on its stdin.
+    /// </summary>
+    public (IReadOnlyList<string> Offered, IReadOnlyList<AcpMcpWithheld> Withheld)? McpServersOf(string sessionId)
+        => _sessions.TryGetValue(sessionId, out var s) ? (s.McpOffered, s.McpWithheld) : null;
+
     /// <param name="resumeAgentSessionId">
     /// An agent session id to resume via <c>session/load</c> instead of starting a new one. Used
     /// only when the agent advertises <c>loadSession</c> at initialize; otherwise a new session is
@@ -260,7 +274,8 @@ public sealed class AcpService : IAsyncDisposable
     public async Task<string> CreateSessionAsync(
         string? initialPrompt, string? cwd, string? command, string sessionId,
         bool sendInitialPrompt = true, CancellationToken ct = default,
-        string? resumeAgentSessionId = null)
+        string? resumeAgentSessionId = null,
+        IReadOnlyList<AcpMcpServer>? mcpServers = null)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) == 1, this);
 
@@ -307,7 +322,7 @@ public sealed class AcpService : IAsyncDisposable
             throw new AcpUserFacingException(AcpAgentRegistry.NotFoundMessage(cmd), ex);
         }
 
-        session = new AcpSession(sessionId, conn, workdir);
+        session = new AcpSession(sessionId, conn, workdir) { Agent = launch.Agent, Command = cmd };
         // Bounded on silence — see HandshakeSilenceTimeout. Anything the agent says restarts it.
         using var handshake = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var silence = HandshakeSilenceTimeout;
@@ -363,59 +378,76 @@ public sealed class AcpService : IAsyncDisposable
                 && loadEl.ValueKind == JsonValueKind.True;
             var resuming = canLoad && !string.IsNullOrEmpty(resumeAgentSessionId);
 
-            JsonElement newRes;
+            // The MCP servers this agent is given, filtered by what it said it can reach: stdio always (the
+            // spec makes it mandatory), http/sse only after mcpCapabilities said so. Values (a process token,
+            // a secret) go onto the agent's stdin and nowhere else — the log names servers only.
+            var (offered, withheld) = AcpMcpServers.ForAgent(mcpServers, AcpMcpCapabilities.From(initRes));
+            session.McpOffered = offered.Select(s => s.Name).ToArray();
+            session.McpWithheld = withheld;
+            var mcpWire = AcpMcpServers.Wire(offered);
+            if (mcpServers is { Count: > 0 })
+                _logger?.Invoke($"[ACP] MCP servers for {sessionId}: {AcpMcpServers.Describe(offered)}"
+                    + (withheld.Count > 0 ? $"; withheld {string.Join(", ", withheld.Select(w => $"{w.Name} ({w.Reason})"))}" : ""));
+
+            JsonElement newRes = default;
             try
             {
-                newRes = resuming
-                    ? await conn.RequestAsync("session/load", new
-                    {
-                        sessionId = resumeAgentSessionId,
-                        cwd = workdir,
-                        mcpServers = Array.Empty<object>()
-                    }, handshake.Token).ConfigureAwait(false)
-                    : await conn.RequestAsync("session/new", new
-                    {
-                        cwd = workdir,
-                        mcpServers = Array.Empty<object>()
-                    }, handshake.Token).ConfigureAwait(false);
-            }
-            catch (Exception ex) when (resuming && ex is not OperationCanceledException)
-            {
-                // The agent no longer has that session (its own store aged it out, or a different
-                // install). Start fresh instead of reporting the resume as the failure of the chat.
-                _logger?.Invoke($"ACP session/load of {resumeAgentSessionId} failed ({ex.GetType().Name}: {ex.Message}); starting a new session");
-                resuming = false;
-                newRes = await conn.RequestAsync("session/new", new
+                try
                 {
-                    cwd = workdir,
-                    mcpServers = Array.Empty<object>()
-                }, handshake.Token).ConfigureAwait(false);
+                    newRes = resuming
+                        ? await conn.RequestAsync("session/load", new
+                        {
+                            sessionId = resumeAgentSessionId,
+                            cwd = workdir,
+                            mcpServers = mcpWire
+                        }, handshake.Token).ConfigureAwait(false)
+                        : await conn.RequestAsync("session/new", new
+                        {
+                            cwd = workdir,
+                            mcpServers = mcpWire
+                        }, handshake.Token).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (resuming && ex is not OperationCanceledException)
+                {
+                    // The agent no longer has that session (its own store aged it out, or a different
+                    // install). Start fresh instead of reporting the resume as the failure of the chat.
+                    _logger?.Invoke($"ACP session/load of {resumeAgentSessionId} failed ({ex.GetType().Name}: {ex.Message}); starting a new session");
+                    resuming = false;
+                    newRes = await conn.RequestAsync("session/new", new
+                    {
+                        cwd = workdir,
+                        mcpServers = mcpWire
+                    }, handshake.Token).ConfigureAwait(false);
+                }
             }
-            catch (Exception ex) when (session.AuthMethods.Count > 0 && ex is not OperationCanceledException)
+            catch (Exception ex) when (AcpSignIn.ClassifySessionNewFailure(ex, session.AuthMethods) is { } reason)
             {
-                // User-facing on purpose: the agent addressed these instructions to its user.
-                throw new AcpUserFacingException(
-                    "The agent could not start a session and reports it needs authentication: " +
-                    string.Join("; ", session.AuthMethods.Select(m =>
-                        string.IsNullOrWhiteSpace(m.Description) ? m.Name : m.Description)), ex);
+                // D9: signed out is a STATE of the chat, not a failed create. The agent is alive and
+                // initialized; it only lacks a login. The session is kept — journaled, attachable —
+                // so the chat can say what to run, and a reload shows the same card. Retry re-creates.
+                _logger?.Invoke($"[ACP] {sessionId} is signed out ({reason}): {ex.GetType().Name}: {ex.Message}");
+                session.SignIn = AcpSignIn.For(reason, launch.Agent, cmd, session.AuthMethods);
             }
 
-            // session/load's result carries no sessionId — the one we asked for IS the session.
-            session.AcpSessionId = newRes.TryGetProperty("sessionId", out var sidEl)
-                ? sidEl.GetString()
-                : resuming ? resumeAgentSessionId : null;
+            if (session.SignIn is null)
+            {
+                // session/load's result carries no sessionId — the one we asked for IS the session.
+                session.AcpSessionId = newRes.ValueKind == JsonValueKind.Object && newRes.TryGetProperty("sessionId", out var sidEl)
+                    ? sidEl.GetString()
+                    : resuming ? resumeAgentSessionId : null;
 
-            if (session.AcpSessionId is null)
-                throw new InvalidOperationException("session/new returned no sessionId");
-            resumed = resuming;
-            if (!string.IsNullOrEmpty(resumeAgentSessionId)) session.ContextRestored = resumed;
+                if (session.AcpSessionId is null)
+                    throw new InvalidOperationException("session/new returned no sessionId");
+                resumed = resuming;
+                if (!string.IsNullOrEmpty(resumeAgentSessionId)) session.ContextRestored = resumed;
 
-            // The agent's configuration arrives HERE, in the session/new result — there is no
-            // config file for this app to read. opencode reports `model` (drawn from the
-            // user's own credentials), `mode` and `effort`, with the resolved value in
-            // currentValue; an agent that still reports its mode or model only the older way
-            // (`modes`, `models`) gets the same pickers (AcpSessionSettings).
-            session.ConfigOptions = AcpSessionSettings.FromSessionResult(newRes);
+                // The agent's configuration arrives HERE, in the session/new result — there is no
+                // config file for this app to read. opencode reports `model` (drawn from the
+                // user's own credentials), `mode` and `effort`, with the resolved value in
+                // currentValue; an agent that still reports its mode or model only the older way
+                // (`modes`, `models`) gets the same pickers (AcpSessionSettings).
+                session.ConfigOptions = AcpSessionSettings.FromSessionResult(newRes);
+            }
         }
         catch (Exception ex)
         {
@@ -435,6 +467,13 @@ public sealed class AcpService : IAsyncDisposable
         conn.OnNotification = (method, prm) => HandleNotification(session, method, prm);
 
         SessionCreated?.Invoke(sessionId);
+
+        // After created, like the options below: a chat binds the session before it hears it is signed out.
+        if (session.SignIn is { } signIn)
+        {
+            SignInRequired?.Invoke(sessionId, signIn);
+            return sessionId;
+        }
 
         // After created, so the GUI has bound its sessionId before the options land.
         if (session.ConfigOptions.Count > 0)
@@ -495,7 +534,12 @@ public sealed class AcpService : IAsyncDisposable
     /// </summary>
     public Task StartTurn(string sessionId, string content)
     {
-        if (!_sessions.TryGetValue(sessionId, out var s) || s.AcpSessionId is null)
+        if (!_sessions.TryGetValue(sessionId, out var s))
+            throw new KeyNotFoundException($"ACP session '{sessionId}' not found");
+        // Signed out: the prompt cannot run, and the answer is the same card's text, not "not found".
+        if (s.SignIn is { } signIn)
+            throw new AcpSignedOutException(signIn);
+        if (s.AcpSessionId is null)
             throw new KeyNotFoundException($"ACP session '{sessionId}' not found");
 
         // The claim and the Begin are one hold of the turn state's lock, so a StartTurn admitted the
@@ -552,6 +596,9 @@ public sealed class AcpService : IAsyncDisposable
             {
                 if (failure is not null) ReportFailure(s.Id, "session/prompt", failure);
                 SessionIdle?.Invoke(s.Id, a.State);
+                // A login that expired mid-session: the turn failed, and the chat is now signed out.
+                if (failure is not null && AcpSignIn.IsAuthRequired(failure))
+                    MarkSignedOut(s, AcpSignInReasons.AuthRequired);
             });
     }
 
@@ -746,7 +793,28 @@ public sealed class AcpService : IAsyncDisposable
         if (!_sessions.TryGetValue(sessionId, out var s))
             throw new KeyNotFoundException($"ACP session '{sessionId}' not found");
 
-        await s.Connection.RequestAsync("authenticate", new { methodId }, ct).ConfigureAwait(false);
+        try
+        {
+            await s.Connection.RequestAsync("authenticate", new { methodId }, ct).ConfigureAwait(false);
+        }
+        catch (AcpRpcErrorException ex)
+        {
+            // The agent refused the sign-in itself. Typed, so the caller renders the card, not the agent's error.
+            _logger?.Invoke($"[ACP] authenticate ({methodId}) refused for {sessionId}: {ex.Message}");
+            throw new AcpSignedOutException(MarkSignedOut(s, AcpSignInReasons.AuthenticateFailed), ex);
+        }
+    }
+
+    /// <summary>What the session is waiting on to sign in, or null when it is signed in (or unknown).</summary>
+    public AcpSignInRequired? SignInOf(string sessionId)
+        => _sessions.TryGetValue(sessionId, out var s) ? s.SignIn : null;
+
+    private AcpSignInRequired MarkSignedOut(AcpSession s, string reason)
+    {
+        var signIn = AcpSignIn.For(reason, s.Agent, s.Command, s.AuthMethods);
+        s.SignIn = signIn;
+        SignInRequired?.Invoke(s.Id, signIn);
+        return signIn;
     }
 
     /// <summary>Auth methods from the initialize result; empty when the agent needs none.</summary>
@@ -1045,6 +1113,13 @@ public sealed class AcpService : IAsyncDisposable
         public IReadOnlyList<AcpConfigOption> ConfigOptions { get; set; } = [];
         /// <summary>What the agent said at initialize about how to authenticate.</summary>
         public IReadOnlyList<AcpAuthMethod> AuthMethods { get; set; } = [];
+        public IReadOnlyList<string> McpOffered { get; set; } = [];
+        public IReadOnlyList<AcpMcpWithheld> McpWithheld { get; set; } = [];
+        /// <summary>The registry's agent this session runs, if any, and the program launched — for the sign-in card.</summary>
+        public AcpAgentDefinition? Agent { get; init; }
+        public string? Command { get; init; }
+        /// <summary>Set while the agent is signed out (D9). A signed-out session takes no prompts.</summary>
+        public AcpSignInRequired? SignIn { get; set; }
         public ConcurrentDictionary<string, TaskCompletionSource<object?>> PendingPermissions { get; } = new();
         /// <summary>Which of <see cref="PendingPermissions"/> are questions (elicitation/create), not permission prompts.</summary>
         public ConcurrentDictionary<string, byte> Questions { get; } = new();

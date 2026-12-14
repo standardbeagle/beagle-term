@@ -129,6 +129,9 @@ internal sealed record ShutdownPlanView(string Id, string Action, string Reason,
     int Working, bool Ready, IReadOnlyList<ShutdownTerminal> Terminals, bool UntilIdle = false, int NeedsInput = 0,
     int Refused = 0, bool Live = false, int Moving = 0)
 {
+    /// <summary>How many of <see cref="Terminals"/> (and of the counts) are busy agent chats rather than terminals.</summary>
+    public int BusyChats { get; init; }
+
     /// <summary>
     /// A pending until-idle plan drains: new work is refused until it proceeds or is cancelled (<see cref="DrainPolicy"/>).
     /// A live plan does not: a new terminal moves with the others, so there is nothing to hold it for.
@@ -385,6 +388,10 @@ internal sealed class ShutdownPlanner : IDisposable
     /// that started after the announcement is judged as it is now (a new PTY terminal moves too).
     /// </summary>
     private IReadOnlyList<ShutdownTerminal> Waited(Plan plan, IReadOnlyList<ShutdownTerminal> terminals)
+        => [.. CutTerminals(plan, terminals), .. BusyChats()];
+
+    /// <summary>The terminals a plan cuts off: every one, or for a live plan only those that will not move.</summary>
+    private IReadOnlyList<ShutdownTerminal> CutTerminals(Plan plan, IReadOnlyList<ShutdownTerminal> terminals)
     {
         bool live;
         lock (_gate) live = plan.Live;
@@ -394,6 +401,23 @@ internal sealed class ShutdownPlanner : IDisposable
         // the replacer falls back to a stop, so everything is waited for again.
         return readiness.Available ? terminals.Where(t => !readiness.Moves(t)).ToList() : terminals;
     }
+
+    /// <summary>
+    /// The agent chats (ACP) that are busy now — a turn in flight, or a permission prompt waiting on the user — as what
+    /// a plan waits for, beside the terminals. An ACP agent is a pipes child of this daemon and NEVER moves: a live
+    /// upgrade hands over terminals only (docs/design/live-upgrade.md §4), so the agent dies with this daemon and its
+    /// turn with it. Counting only terminals, a live plan whose terminals all moved proceeded at once
+    /// ("nothing-running") under a chat that was mid-turn, and the window was told "0 working". A busy chat now holds
+    /// the plan exactly as a working terminal that cannot move does: until its deadline, or until it is idle when the
+    /// user chose to wait for that. An IDLE chat is not waited for: cutting it loses nothing its resume
+    /// (<c>session/load</c> over the kept transcript) does not bring back.
+    /// </summary>
+    private IReadOnlyList<ShutdownTerminal> BusyChats()
+        => OtherWork()
+            .Where(w => w.Kind == LedgerKinds.Acp
+                && (w.State == ActivityClassifier.Working || w.State == ActivityClassifier.NeedsInput))
+            .Select(w => new ShutdownTerminal(w.ProcessId, null, "agent chat", w.State, Agent: w.Agent) { Record = w })
+            .ToList();
 
     private LiveUpgradeReadiness SafeReadiness()
     {
@@ -417,13 +441,17 @@ internal sealed class ShutdownPlanner : IDisposable
             live = readiness;
         }
         var terminals = live is { Available: true } r ? all.Where(t => !r.Moves(t)).ToList() : all;
+        // A busy chat is cut off by any replace, live or not, and is counted as the work it is (see BusyChats).
+        var busyChats = BusyChats();
+        var chatsWorking = busyChats.Count(t => t.IsWorking);
+        var chatsNeedsInput = busyChats.Count(t => t.NeedsInput);
         var ordered = terminals
             .OrderByDescending(t => t.IsWorking).ThenByDescending(t => t.NeedsInput).ThenBy(t => t.Name, StringComparer.Ordinal)
             .Take(MaxTerminalsListed).ToArray();
         Plan? plan;
         lock (_gate) plan = _plan;
-        var preview = new ShutdownPreview(ordered, terminals.Count,
-            terminals.Count(t => t.IsWorking), terminals.Count(t => t.NeedsInput),
+        var preview = new ShutdownPreview(ordered, terminals.Count + busyChats.Count,
+            terminals.Count(t => t.IsWorking) + chatsWorking, terminals.Count(t => t.NeedsInput) + chatsNeedsInput,
             terminals.Count(t => t.State == ActivityClassifier.Idle),
             (int)Math.Ceiling(DefaultGrace.TotalSeconds),
             plan is null ? null : View(plan, all, _time.GetUtcNow()));
@@ -439,7 +467,7 @@ internal sealed class ShutdownPlanner : IDisposable
             Commands = commands,
             Chats = chats,
             Shells = live.Shells,
-            Cuts = CutsOf(terminals, commands, chats),
+            Cuts = CutsOf(terminals, commands, chats, chatsWorking, chatsNeedsInput),
         };
     }
 
@@ -447,7 +475,8 @@ internal sealed class ShutdownPlanner : IDisposable
     /// What a live upgrade cuts off, by kind: the terminals that cannot move grouped by the agent they run (a terminal
     /// with none is a plain <c>terminal</c>), then running commands and agent chats. Counts only, never a command line.
     /// </summary>
-    internal static IReadOnlyList<BeagleTerm.Utilities.UpgradeCut> CutsOf(IReadOnlyList<ShutdownTerminal> cut, int commands, int chats)
+    internal static IReadOnlyList<BeagleTerm.Utilities.UpgradeCut> CutsOf(IReadOnlyList<ShutdownTerminal> cut, int commands, int chats,
+        int chatsWorking = 0, int chatsNeedsInput = 0)
     {
         var cuts = cut
             .GroupBy(t => string.IsNullOrEmpty(t.Agent) ? null : t.Agent)
@@ -456,7 +485,7 @@ internal sealed class ShutdownPlanner : IDisposable
                 g.Count(t => t.IsWorking), g.Count(t => t.NeedsInput)))
             .ToList();
         if (commands > 0) cuts.Add(new BeagleTerm.Utilities.UpgradeCut("command", null, commands, commands));
-        if (chats > 0) cuts.Add(new BeagleTerm.Utilities.UpgradeCut("chat", null, chats));
+        if (chats > 0) cuts.Add(new BeagleTerm.Utilities.UpgradeCut("chat", null, chats, chatsWorking, chatsNeedsInput));
         return cuts;
     }
 
@@ -556,7 +585,8 @@ internal sealed class ShutdownPlanner : IDisposable
         ServerLog.Log($"shutdown plan {plan.Id} ({plan.Action}, by {plan.RequestedBy}): {plan.Reason}; " +
             (plan.UntilIdle ? "until idle (no deadline)" : $"grace {plan.Grace.TotalSeconds:0}s whenIdle={plan.WhenIdle}") +
             (plan.Live ? $"; live upgrade ({view.Moving} terminal(s) keep running)" : "") +
-            $"; {terminals.Count} terminal(s), {view.Working} working, {view.NeedsInput} needs-input");
+            $"; {terminals.Count} terminal(s), {view.Working} working, {view.NeedsInput} needs-input" +
+            (view.BusyChats > 0 ? $" (of which {view.BusyChats} agent chat(s), which cannot move)" : ""));
         _host.Emit(PendingEvent, EventData(view));
         _host.NotifyClients(PendingEvent, view.Wire());
         Notice(plan, StatePending);
@@ -727,7 +757,7 @@ internal sealed class ShutdownPlanner : IDisposable
                 await RunAsync(Proceed(plan, "idle")).ConfigureAwait(false);
                 return;
             }
-            var signature = string.Join(',', terminals.OrderBy(t => t.ProcessId, StringComparer.Ordinal).Select(t => t.ProcessId + ":" + t.State));
+            var signature = string.Join(',', terminals.Concat(BusyChats()).OrderBy(t => t.ProcessId, StringComparer.Ordinal).Select(t => t.ProcessId + ":" + t.State));
             bool changed;
             lock (_gate) { changed = signature != plan.LastSignature; plan.LastSignature = signature; }
             if (changed) Update(plan, terminals);
@@ -836,7 +866,9 @@ internal sealed class ShutdownPlanner : IDisposable
     private ShutdownPlanView View(Plan plan, IReadOnlyList<ShutdownTerminal> terminals, DateTimeOffset now)
     {
         var all = terminals.Count;
-        terminals = Waited(plan, terminals);
+        var cut = CutTerminals(plan, terminals);
+        var chats = BusyChats();
+        terminals = [.. cut, .. chats];
         lock (_gate)
         {
             var working = terminals.Count(t => t.IsWorking);
@@ -849,7 +881,7 @@ internal sealed class ShutdownPlanner : IDisposable
                 untilIdle ? working + needsInput == 0 : working == 0,
                 terminals.OrderByDescending(t => t.IsWorking).ThenByDescending(t => t.NeedsInput).ThenBy(t => t.Name, StringComparer.Ordinal)
                     .Take(MaxTerminalsListed).ToArray(),
-                untilIdle, needsInput, plan.Refused, plan.Live, plan.Live ? all - terminals.Count : 0);
+                untilIdle, needsInput, plan.Refused, plan.Live, plan.Live ? all - cut.Count : 0) { BusyChats = chats.Count };
         }
     }
 

@@ -611,6 +611,24 @@ export function e2eSessionDaemons(): { infoPath: string; pid: number }[] {
   return out;
 }
 
+/** This worker's PTY host(s), by the pipe on their command line (PtyHostProtocol.PipeName). Empty where there is none. */
+export function e2ePtyHosts(): number[] {
+  const { execFileSync } = require("node:child_process") as typeof import("node:child_process");
+  const suffix = `-${E2E_INSTANCE}-v`;
+  try {
+    const listed = isWindows
+      ? execFileSync("powershell", ["-NoLogo", "-NoProfile", "-Command",
+          "Get-CimInstance Win32_Process -Filter \"CommandLine LIKE '%beagle-ptyhost-%'\" | ForEach-Object { \"$($_.ProcessId) $($_.CommandLine)\" }"],
+          { encoding: "utf8", timeout: 30_000, windowsHide: true })
+      : execFileSync("pgrep", ["-af", "beagle-ptyhost-"], { encoding: "utf8", timeout: 10_000 });
+    return listed.split(/\r?\n/)
+      .filter((line) => /PtyHost(\.dll|\.exe)/i.test(line) && new RegExp(`--pipe\\s+"?beagle-ptyhost-\\S*${suffix}\\d`).test(line))
+      .map((line) => Number(line.trim().split(/\s+/)[0])).filter((pid) => pid > 0);
+  } catch {
+    return []; // pgrep exits 1 when nothing matches
+  }
+}
+
 /**
  * Kills the E2E instance's local session daemon(s) and waits for the GUI backend to bring a NEW
  * one up (LocalSessionBridgeManager's bounded reconnect re-spawns it, and the discovery file's
@@ -621,12 +639,21 @@ export function e2eSessionDaemons(): { infoPath: string; pid: number }[] {
  * of silently forgetting. It is NOT done through tman: tman reaps orphans on every invocation
  * and a Playwright run started by `tman e2e1` is one of the things it reaps. It is still
  * destructive to every sibling spec's sessions, so callers gate it behind an opt-in env var.
+ *
+ * Where terminals live in the PTY host (Windows), a killed daemon leaves them running and the next
+ * one takes them over (live-upgrade.md §10.7). `endTerminals` kills the PTY host too: what a
+ * restart of the computer, or a sign-out, does to both.
  */
-export async function restartSessionDaemon(timeoutMs = 90_000): Promise<number[]> {
+export async function restartSessionDaemon(
+  timeoutMs = 90_000,
+  opts: { endTerminals?: boolean } = {}
+): Promise<number[]> {
   const before = e2eSessionDaemons();
-  for (const d of before) {
+  // Found before anything is killed: the next daemon takes the terminals over about a second later.
+  const alsoEnd = opts.endTerminals ? e2ePtyHosts() : [];
+  for (const pid of [...before.map((d) => d.pid), ...alsoEnd]) {
     try {
-      process.kill(d.pid);
+      process.kill(pid, "SIGKILL");
     } catch {
       /* already gone */
     }
@@ -1040,6 +1067,11 @@ export async function closeDockedProcesses(page: Page): Promise<void> {
     if (!(await rail.isVisible().catch(() => false))) {
       await statusMenu(page, "dock");
       await expect(rail).toBeVisible({ timeout: 5_000 });
+    }
+    // A collapsed strip's cards have no × to click: expand it first.
+    if (await rail.evaluate((el) => el.classList.contains("collapsed")).catch(() => false)) {
+      await rail.locator(".dock-collapse").click();
+      await expect.poll(() => rail.evaluate((el) => el.classList.contains("collapsed")), { timeout: 5_000 }).toBe(false);
     }
     // Ended from its own card (Shut down, or Clear for one that has exited). It used to be restored
     // and then the tab in front closed — but a docked terminal is restored INTO its shell's

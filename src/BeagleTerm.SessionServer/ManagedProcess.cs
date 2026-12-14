@@ -318,6 +318,20 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     }
 
     /// <summary>
+    /// Whether this terminal's agent — the one nearest its shell, looked up again now rather than from the last
+    /// poll — is an agent other than <paramref name="agent"/>. A hook of <paramref name="agent"/>'s then belongs to an
+    /// agent that terminal's agent started (a <c>claude -p</c> an agy runs as a tool), not to the terminal
+    /// (<see cref="ClaudeHookScope"/>). False when no agent is found: that is no evidence of nesting.
+    /// </summary>
+    internal bool RunsAnotherAgentThan(string agent, DateTime utcNow)
+    {
+        // A hook's report is a few a turn, not a poll: look again so an agent the user swapped in a moment ago counts.
+        lock (_activityLock) _agentLookedUpAt = DateTime.MinValue;
+        _ = EffectiveProgram(utcNow);
+        return DetectedAgent is { } found && !string.Equals(found, agent, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
     /// The program the classifier should treat this pane as: what it was spawned as when that is an agent,
     /// else an agent found under it, else the spawn command (so a plain shell stays unknown).
     /// </summary>
@@ -1688,7 +1702,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
 
                 // Every chunk goes through the ring (and the screen), then is drained to the
                 // attached client, if any — see PtyOutputPump.
-                var seq = _pump.Append(buffer, bytesRead);
+                var seq = _pump.Append(buffer, bytesRead, _connection is PtyHost.HostPtyConnection hosted ? hosted.Consumed : 0);
                 // OSC 7577 frames from the raw bytes (a report split across reads still frames), and
                 // never the ring's copy: it is not shown, kept or sent anywhere.
                 _resume?.Feed(buffer.AsSpan(0, bytesRead));
@@ -1804,6 +1818,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         (_connection as PtyHost.HostPtyConnection)?.Release();
         lock (_turnChainLock) _turnChainClosed = true;
     }
+
+    /// <summary>Output that follows the seeded screen, shown but not observed (<see cref="PtyOutputPump.SeedReplay"/>).</summary>
+    internal void SeedReplay(byte[] output) => _pump.SeedReplay(output);
 
     /// <summary>The adopter's half: the donor's screen, before the first live byte.</summary>
     internal void SeedScreen(string? snapshot)

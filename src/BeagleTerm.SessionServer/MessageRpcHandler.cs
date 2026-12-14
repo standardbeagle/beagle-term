@@ -98,7 +98,8 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
     /// The address the live process <paramref name="address"/> names goes by now, or null when it names
     /// none (exited). A detached or suspended process is live. See <see cref="ProcessMailboxes.Prune(Func{string, string?})"/>.
     /// </summary>
-    internal string? CurrentAddress(string address) => Resolve(address)?.Address;
+    internal string? CurrentAddress(string address) =>
+        Resolve(address)?.Address ?? (AgentChatCallers.IsLive(address) ? address : null);
 
     internal sealed record Refusal(string Message, object Data);
 
@@ -347,7 +348,15 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
         Peer? senderPeer = null;
         var caller = CallerIdentity.Of(client, request);
         var from = request.GetStringParam("from") is { Length: > 0 } f ? f : null;
-        if (from is not null || caller.ProcessId is not null)
+        // An /acp chat acting through BeagleTerm's MCP server (AgentChatCallers): it sends as itself, verified by its
+        // token like a terminal, and a `from` may only name it.
+        var chat = AgentChatCallers.Of(caller.ProcessId);
+        if (chat is not null && from is not null && from != chat.Id)
+        {
+            await RefuseAsync(client, request, new(CallerIdentity.NotYou.Message, new { reason = CallerIdentity.NotYou.Reason }), ct);
+            return;
+        }
+        if (chat is null && (from is not null || caller.ProcessId is not null))
         {
             if (from is not null && !IsCleanToken(from, MaxAddressChars)) from = "\u0000";
             var (self, refused) = CallerIdentity.Self(caller, from, Resolve, p => p.Id);
@@ -381,7 +390,9 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
         }
         var sender = senderPeer is { } sp
             ? new ProcessMailboxes.Sender(sp.Address, sp.Id, sp.PaneId, sp.Name, client.Id, Label: label, Verified: true)
-            : new ProcessMailboxes.Sender("client:" + client.Id, null, null, null, client.Id, Label: label, AsUser: device);
+            : chat is not null
+                ? new ProcessMailboxes.Sender(chat.Id, chat.Id, null, chat.Name, client.Id, Label: label, Verified: true)
+                : new ProcessMailboxes.Sender("client:" + client.Id, null, null, null, client.Id, Label: label, AsUser: device);
 
         // A retry of this client's own earlier message keeps its id and thread.
         string? id = null, thread = null;
@@ -415,6 +426,29 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
         {
             await RefuseAsync(client, request, new("Too many recipients",
                 new { reason = "too-many-recipients", max = MaxRecipientsNamed }), ct);
+            return;
+        }
+        // An /acp chat (AgentChatCallers) has a mailbox and no terminal: a reply to what it sent, or a message
+        // naming it, is queued for its message_read. Nothing is typed into a chat.
+        if (targets.Count == 1 && AgentChatCallers.Of(targets[0]) is { } toChat)
+        {
+            if (mode == "typed")
+            {
+                await RefuseAsync(client, request, new("An agent chat takes mailbox messages only", new { reason = "bad-mode" }), ct);
+                return;
+            }
+            id ??= Mailboxes.NextId();
+            thread ??= id;
+            Mailboxes.Remember(id, thread, sender);
+            var toChatMessage = new ProcessMailboxes.Message(id, thread, replyTo, sender, toChat.Id, toChat.Id, text, mode, DateTime.UtcNow, false);
+            var chatDelivery = (Mailboxes.Enqueue(toChatMessage) switch
+            {
+                ProcessMailboxes.EnqueueResult.Ok => new Delivery(toChat.Id, toChat.Id, true, "mailbox"),
+                ProcessMailboxes.EnqueueResult.MailboxFull => new Delivery(toChat.Id, toChat.Id, false, "mailbox", "mailbox-full"),
+                _ => new Delivery(toChat.Id, toChat.Id, false, "mailbox", "store-full"),
+            }).WithStatus();
+            ServerLog.Log($"msg.send: {id} {mode} from={sender.Address} to={toChat.Id} delivered={chatDelivery.Delivered}");
+            await client.ReplyAsync(request, new { messageId = id, thread, from = SenderWire(sender), results = new[] { chatDelivery } }, ct);
             return;
         }
         var (peers, error) = ResolveRecipients(targets, senderPeer);
@@ -876,15 +910,29 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
     /// Whose mailbox a request reads: the terminal its token proves (an <c>as</c> naming another is
     /// refused, <c>not-you</c>), or for a window the one it names. No token: no mailbox.
     /// </summary>
-    private async Task<Peer?> MailboxOwnerAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    private async Task<MailboxOwner?> MailboxOwnerAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         var who = request.GetStringParam("as");
         if (who is { Length: > 0 } && !IsCleanToken(who, MaxAddressChars)) who = "\u0000";
-        var (self, refused) = CallerIdentity.Self(CallerIdentity.Of(client, request), who, Resolve, p => p.Id);
-        if (self is not null) return self;
+        var caller = CallerIdentity.Of(client, request);
+        // An /acp chat reads its own mailbox (the answers and replies sent to it), and only its own.
+        if (AgentChatCallers.Of(caller.ProcessId) is { } chat)
+        {
+            if (string.IsNullOrEmpty(who) || who == chat.Id) return new MailboxOwner(chat.Id, chat.Id, null);
+            await RefuseAsync(client, request, new(CallerIdentity.NotYou.Message, new { reason = CallerIdentity.NotYou.Reason }), ct);
+            return null;
+        }
+        var (self, refused) = CallerIdentity.Self(caller, who, Resolve, p => p.Id);
+        if (self is not null) return new MailboxOwner(self.Address, self.Id, self.PaneId, self.Process);
         await RefuseAsync(client, request, new(refused!.Message, new { reason = refused.Reason }), ct);
         return null;
     }
+
+    /// <summary>
+    /// Whose mailbox a read names: a terminal's (its pane or process address) or an /acp chat's, which has no
+    /// <paramref name="Process"/>.
+    /// </summary>
+    private sealed record MailboxOwner(string Address, string Id, string? PaneId, ManagedProcess? Process = null);
 
     private async Task HandleRecv(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
@@ -897,6 +945,17 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
         // render "agent": the messages framed for an agent (AgentMessageFraming) — what the plugin's hooks hand
         // it — with only those that fit, so the reader acks exactly what it was shown. Always a peek then.
         var render = request.GetStringParam("render") == "agent";
+        // render "agent" is the Claude plugin's mail hook. Run by a Claude that the terminal's agent started (agy running
+        // `claude -p`), it would hand that Claude — and ack — the mail addressed to the terminal (ClaudeHookScope).
+        if (render && peer.Process is { } owner && !ClaudeHookScope.SpeaksFor(owner, "a mail read"))
+        {
+            await client.WriteResponseAsync(request.Id, new
+            {
+                address = peer.Address, messages = Array.Empty<object>(), remaining = Mailboxes.Count(peer.Address),
+                context = (string?)null, ignored = "nested-agent",
+            }, ct);
+            return;
+        }
         var messages = await Mailboxes.ReceiveAsync(peer.Address, max, peek || render, wait, ct);
         string? context = null;
         if (render)

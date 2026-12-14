@@ -2,10 +2,14 @@
   import { flushSync, untrack } from 'svelte';
   import AcpSettingControls from './AcpSettingControls.svelte';
   import AcpActivity from './AcpActivity.svelte';
+  import AcpSignInCard from './AcpSignInCard.svelte';
+  import { readSignIn } from '$lib/utils/acp-sign-in';
   import AcpQuestionCard from './AcpQuestionCard.svelte';
   import { readElicitation } from '$lib/utils/acp-elicitation';
   import { acpChatStateOf, type AcpConfigOption, type AcpPermissionOption } from '$lib/stores/acp-chat-state.svelte';
   import { contextRestored, continuedPrompt, freshConversationNotice, shouldAutoResume } from '$lib/utils/auto-resume';
+  import { acpMcpFacts } from '$lib/stores/acp-mcp-preferences.svelte';
+  import { mcpWithheldNotice } from '$lib/utils/acp-mcp-notice';
   import { autoContinueFields } from '$lib/stores/auto-continue.svelte';
   import { send, onConnectionChange } from '$lib/stores/messages';
   import { agentTurns, readTurnState } from '$lib/stores/agent-turns.svelte';
@@ -79,6 +83,34 @@
 
   // The shared shell resolves the agent's relative paths, and opens "Terminal here", against this.
   $effect(() => { if (cwd && !session.agentCwd) session.agentCwd = cwd; });
+
+  /*
+   * A reconnect's re-verify found this chat's agent only as a recovered transcript (overlay-manager
+   * applyAgentRestore): the daemon that ran it was replaced or restarted while this chat was open, and
+   * nothing else tells an open chat so. A chat that still claims a live agent re-attaches; the daemon
+   * answers `acp:attached {recovered}`, which marks it exited, takes down any permission prompt (an
+   * answer to it reaches no agent) and offers Resume. The replay rebuilds the transcript, so what the
+   * chat held is cleared first rather than doubled.
+   */
+  $effect(() => {
+    void session.recheckRequest;
+    if (!session.takeRecheck()) return;
+    untrack(() => {
+      const id = session.sessionId;
+      // Exited, recovered already, or never bound: it claims no live agent, so there is nothing to put right.
+      if (!id || !session.isConnected) return;
+      lifecycle.unbind();
+      session.renewCorrelationId();
+      flushSync(() => {
+        kept.pendingPermission = null;
+        kept.answeredPermission = null;
+        session.isProcessing = false;
+        session.messages = [];
+        session.updateStatus('Reattaching...', session.lastResponse);
+      });
+      lifecycle.attach(id);
+    });
+  });
 
   // Name the agent in the header. Which CLI is on the other end of the pipe is the one thing
   // a user cannot otherwise tell — every ACP agent renders through this same panel.
@@ -159,9 +191,27 @@
   // belongs on the shared session, where the chat's own ring and the overlay's switcher tab
   // both read it (`session.blockedOnUser`). One write, here, so every path that sets or clears
   // the prompt is covered.
+  //
+  // A signed-out agent (D9) is blocked on the user just the same: nothing happens until they sign
+  // in and press Retry, so the ring reads needs-input rather than ready.
   $effect(() => {
-    session.providerNeedsInput = kept.pendingPermission !== null;
+    session.providerNeedsInput = kept.pendingPermission !== null || kept.signedOut !== null;
   });
+
+  /**
+   * The signed-out card's Retry (D9): re-creates the session — a fresh agent process that reads the
+   * login the user just made — through the overlay's restart, the same close-and-reopen a recovered
+   * chat's Restart uses. The signed-out session is retired only once the new one exists. The prompt the
+   * chat was opened with goes again: a signed-out agent never received it.
+   */
+  const retrySignIn = $derived(onRestart ? () => {
+    lifecycle.requestRestart();
+    onRestart({
+      ...(command ? { command } : {}),
+      ...(cwd ? { cwd } : {}),
+      ...(initialPrompt ? { initialPrompt } : {})
+    });
+  } : undefined);
 
   /**
    * Asks the agent to cancel its turn. Returns the request's correlation id, on whose silence the
@@ -282,6 +332,12 @@
   function showContinued(sess: AiChatSession, payload: unknown) {
     // A resume the agent could not honour: say so before anything else, since the transcript above reads like
     // context the agent shares and it does not. The daemon never sends a continuation in this case.
+    const toolsNotice = mcpWithheldNotice(payload);
+    if (toolsNotice) {
+      flushSync(() => {
+        sess.messages = [...sess.messages, { id: crypto.randomUUID(), role: 'system', content: toolsNotice, timestamp: new Date() }];
+      });
+    }
     if (contextRestored(payload) === false) {
       flushSync(() => {
         sess.messages = [...sess.messages, {
@@ -314,7 +370,9 @@
       reattachFailure = null;
       send('acp:create', {
         command, initialPrompt, cwd, correlationId: session.correlationId, sessionManagerId,
-        resumeAgentSessionId, ...(resumeAgentSessionId ? autoContinueFields() : {})
+        resumeAgentSessionId, ...(resumeAgentSessionId ? autoContinueFields() : {}),
+        // Settings → Agent tools, as facts: the daemon on the agent's host decides what is offered.
+        mcp: acpMcpFacts()
       });
       return session.correlationId;
     },
@@ -599,8 +657,24 @@
         } else {
           kept.pendingPermission = null;
           activity.noteUserResponded();
-          sess.updateStatus(payload.busy ? 'Responding...' : 'Ready', sess.lastResponse);
+          sess.updateStatus(kept.signedOut ? 'Signed out' : payload.busy ? 'Responding...' : 'Ready', sess.lastResponse);
         }
+      });
+    });
+
+    // D9: the daemon decided the agent is signed out (AcpSignIn) and named what to run. Replayed or
+    // live alike — a signed-out session stays signed out, so the card is as true after a reload.
+    const unsubSignedOut = lifecycle.on<{ sessionId: string }>('acp:signedOut', (payload) => {
+      if (payload.sessionId !== sess.sessionId) return;
+      const signIn = readSignIn(payload);
+      if (!signIn) return;
+      // flushSync: the card and status are $state mutated from a WS handler — paint now.
+      flushSync(() => {
+        kept.signedOut = signIn;
+        sess.isProcessing = false;
+        helpers.setActiveTool(null);
+        activity.noteTurnEnded();
+        sess.updateStatus('Signed out', sess.lastResponse);
       });
     });
 
@@ -884,6 +958,7 @@
       unsubAttached();
       unsubCreated();
       unsubConfigOptions();
+      unsubSignedOut();
       unsubDelta();
       unsubReasoning();
       unsubIdle();
@@ -968,6 +1043,9 @@
   {/snippet}
 
   {#snippet overlays()}
+    {#if kept.signedOut}
+      <AcpSignInCard signIn={kept.signedOut} onRetry={retrySignIn} />
+    {/if}
     {#if kept.pendingPermission?.elicitation}
       <div class="acp-permission">
         {#key kept.pendingPermission.requestId}
