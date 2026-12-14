@@ -156,10 +156,21 @@ func browserCallControl(verb string, panelID string, args map[string]any) (json.
 // The MCP `ui` tool validates browser verbs through it.
 func browserArgs(v *browserVerb, a map[string]any) (map[string]any, string, error) {
 	args := map[string]any{}
+	accepted := map[string]bool{"panel": true, "panelId": true}
 	for _, f := range v.fields {
+		accepted[f] = true
 		if val, ok := a[f]; ok {
 			args[f] = val
 		}
+	}
+	var unknown []string
+	for k := range a {
+		if !accepted[k] {
+			unknown = append(unknown, k)
+		}
+	}
+	if len(unknown) > 0 {
+		return nil, "", unknownArgsError("browser "+v.name, unknown, append(append([]string{}, v.fields...), "panel"))
 	}
 	for _, r := range v.require {
 		if _, ok := args[r]; !ok {

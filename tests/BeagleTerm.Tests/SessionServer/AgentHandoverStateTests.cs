@@ -33,6 +33,8 @@ public class AgentHandoverStateTests
         public Stream WriterStream => Written;
         public int Pid => 1;
         public int ExitCode => 0;
+        /// <summary>The reader honours its token, so <see cref="ManagedProcess.FreezeAsync"/> can stop it.</summary>
+        public bool SupportsCancellableRead => true;
 #pragma warning disable CS0067
         public event EventHandler<PtyExitedEventArgs>? ProcessExited;
 #pragma warning restore CS0067
@@ -150,6 +152,10 @@ public class AgentHandoverStateTests
         var turnsBefore = donor.Turns!.Snapshot();
         Assert.Equal((1L, 0L), (turnsBefore.TurnOrdinal, turnsBefore.CompletedOrdinal));
 
+        // Frozen first, as the donor does (SessionServer.LiveUpgrade): the read loop appends a chunk to the ring and
+        // only then gives it to the turn reader, so a full ring does not mean the half line is held yet. Described in
+        // that gap, the state had no tail, and the adopter waited two minutes for a result it could never read.
+        Assert.True(await donor.FreezeAsync(TestTimeouts.Hang), "the donor's read did not stop");
         var state = OverTheWire(donor.DescribePipeState());
         var adopterPipe = new FeedablePipe();
         var adopter = NewProcess(adopterPipe, hasScreen: false);
