@@ -100,6 +100,21 @@ public class AcpWatchTests : IAsyncLifetime
         }
     }
 
+    /// <summary>Reads until something matching <paramref name="then"/> came AFTER the first match of <paramref name="first"/>.</summary>
+    private static Task ReadUntilAfterAsync(Conn conn, Func<JsonElement, bool> first, Func<JsonElement, bool> then) =>
+        ReadUntilAsync(conn, _ => conn.Notifications.SkipWhile(n => !first(n)).Any(then));
+
+    private string? HolderOf(string chatId)
+    {
+        var journal = GetPrivate<AgentSessionJournal>(GetPrivate<AcpRpcHandler>(_server, "_acpHandler"), "_journal");
+        Assert.True(journal.TryGet(chatId, out var entry));
+        return entry.OwnerClientId;
+    }
+
+    private async Task<JsonElement> ListedAsync(Conn conn, string chatId) =>
+        (await RequestAsync(conn, "acp.list")).GetProperty("result").GetProperty("sessions").EnumerateArray()
+            .Single(s => s.GetProperty("sessionId").GetString() == chatId);
+
     private static bool WatchedIs(JsonElement e, string method, string? contains = null) =>
         Inner(e) is { ValueKind: JsonValueKind.Object } inner && Is(inner, method)
         && (contains is null || inner.GetRawText().Contains(contains, StringComparison.Ordinal));
@@ -143,6 +158,8 @@ public class AcpWatchTests : IAsyncLifetime
         Skip.If(MockAcpCommand() is null, "Node or a space-free mock-acp.js path is unavailable");
         var (owner, chatId) = await StartChatAsync("watch-live");
         await using var holder = owner;
+        var held = HolderOf(chatId);
+        Assert.NotNull(held);
         await using var phone = await ConnectAsync();
 
         var watched = await RequestAsync(phone, "acp.watch", new { sessionId = chatId, window = true, remote = true });
@@ -164,15 +181,15 @@ public class AcpWatchTests : IAsyncLifetime
         await ReadUntilAsync(phone, e => WatchedIs(e, "acp.delta", "Echo: second"));
         await ReadUntilAsync(phone, e => WatchedIs(e, "acp.prompted", "second"));
 
+        // The SAME holder, not merely some holder: the phone's own id there would be the chat taken.
         var handler = GetPrivate<AcpRpcHandler>(_server, "_acpHandler");
-        var journal = GetPrivate<AgentSessionJournal>(handler, "_journal");
-        Assert.True(journal.TryGet(chatId, out var entry));
-        Assert.NotNull(entry.OwnerClientId);
+        Assert.Equal(held, HolderOf(chatId));
         Assert.Equal(1, handler.WatchCountForTest);
 
-        // The phone's own listing says what it needs without opening one.
-        var list = await RequestAsync(phone, "acp.list");
-        var row = list.GetProperty("result").GetProperty("sessions").EnumerateArray().Single(s => s.GetProperty("sessionId").GetString() == chatId);
+        // The phone's own listing says what it needs without opening one. Read once the turn is over: the agent's last
+        // text is not its end (the prompt's result is), and between the two the chat is, truly, still busy.
+        await ReadUntilAfterAsync(phone, e => WatchedIs(e, "acp.delta", "Echo: second"), e => WatchedIs(e, "acp.idle"));
+        var row = await ListedAsync(phone, chatId);
         Assert.False(row.GetProperty("busy").GetBoolean());
         Assert.Equal(0, row.GetProperty("waiting").GetInt32());
 
@@ -180,6 +197,57 @@ public class AcpWatchTests : IAsyncLifetime
         var unwatched = await RequestAsync(phone, "acp.unwatch", new { watchId });
         Assert.True(unwatched.GetProperty("result").GetProperty("unwatched").GetBoolean());
         Assert.Equal(0, handler.WatchCountForTest);
+    }
+
+    /// <summary>
+    /// The turn is held open on a question, so every step below happens at a known point of it, however the machine is
+    /// loaded: a phone that looks, acts and leaves in the middle of the holder's turn never becomes its holder, and
+    /// the listing says busy until the turn ends and not after.
+    /// </summary>
+    [SkippableFact]
+    public async Task APhoneLookingInMidTurn_NeverTakesTheChat_AndTheListingFollowsTheTurn()
+    {
+        Skip.If(MockAcpCommand() is null, "Node or a space-free mock-acp.js path is unavailable");
+        var (owner, chatId) = await StartChatAsync("watch-mid-turn");
+        await using var holder = owner;
+        var held = HolderOf(chatId);
+        Assert.NotNull(held);
+
+        // The holder's turn, open until its question is answered.
+        await RequestAsync(owner, "acp.input", new { sessionId = chatId, content = "/permission" });
+        var asked = await ReadUntilAsync(owner, e => Is(e, "acp.permissionRequest"));
+        using var question = JsonDocument.Parse(asked.GetProperty("params").GetProperty("request").GetString()!);
+        var requestId = question.RootElement.GetProperty("requestId").GetString();
+
+        // One phone looks and goes; another looks and stays.
+        await using (var passing = await ConnectAsync())
+        {
+            await RequestAsync(passing, "acp.watch", new { sessionId = chatId, window = true, remote = true });
+            Assert.Equal(held, HolderOf(chatId));
+            await ReadUntilAsync(passing, e => WatchedIs(e, "acp.attached"));
+        }
+        await using var phone = await ConnectAsync();
+        await RequestAsync(phone, "acp.watch", new { sessionId = chatId, window = true, remote = true });
+        Assert.Equal(held, HolderOf(chatId));
+        var statement = await ReadUntilAsync(phone, e => WatchedIs(e, "acp.attached"));
+        Assert.True(Inner(statement).GetProperty("params").GetProperty("busy").GetBoolean());
+        Assert.Equal(held, HolderOf(chatId));
+
+        var during = await ListedAsync(phone, chatId);
+        Assert.True(during.GetProperty("busy").GetBoolean());
+        Assert.Equal(1, during.GetProperty("waiting").GetInt32());
+        Assert.True(during.GetProperty("attached").GetBoolean());
+
+        // Acting in it does not take it either, and the holder hears the turn through to its end.
+        var answer = await RequestAsync(phone, "acp.permissionResponse",
+            new { sessionId = chatId, requestId, optionId = "allow", window = true, remote = true });
+        Assert.False(answer.TryGetProperty("error", out _), answer.GetRawText());
+        await ReadUntilAfterAsync(owner, e => Is(e, "acp.delta") && Text(e).Contains("PERMISSION: "), e => Is(e, "acp.idle"));
+        Assert.Equal(held, HolderOf(chatId));
+
+        var after = await ListedAsync(phone, chatId);
+        Assert.False(after.GetProperty("busy").GetBoolean());
+        Assert.Equal(0, after.GetProperty("waiting").GetInt32());
     }
 
     [SkippableFact]
