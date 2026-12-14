@@ -173,6 +173,33 @@ describe('terminal block header', () => {
   });
 });
 
+describe('a terminal whose program is on another host', () => {
+  const ssh = (over: Record<string, unknown> = {}) => ({
+    command: '/ssh dev@prod', renderState: { cwd: '/home/dev/work' },
+    outputs: [{ type: 'pty', command: 'ssh', args: ['-t', '--', 'dev@prod'], attachSessionId: 'p-1', sessionManagerId: 'sm-1', ...over }]
+  });
+  const local = {
+    id: 'sm-1', connectionKind: 'local', connectionUri: null, connectionKey: 'local', cwd: '/home/dev',
+    env: { home: '/home/dev', platform: 'Unix' }, shellPath: '', state: 'connected'
+  };
+
+  it('names that host, even from a tab on this computer, and not a directory here', async () => {
+    sm.current = local;
+    render({}, ssh());
+    await tick();
+    expect(q('[data-testid="pty-host"]')?.textContent).toBe('prod');
+    expect(q('[data-testid="pty-host"]')?.getAttribute('title')).toContain('dev@prod, from ');
+    expect(q('[data-testid="pty-cwd"]')).toBeNull();
+  });
+
+  it('never names it for a shell that only has the heading: the argv is what ran', async () => {
+    sm.current = local;
+    render({}, ssh({ command: '', args: [] }));
+    await tick();
+    expect(q('[data-testid="pty-host"]')).toBeNull();
+  });
+});
+
 describe('a tombstone\'s header', () => {
   const tombstone = {
     id: 'lost-1', command: 'cdsp -c', endTime: new Date(), lostSessionId: 'p-gone', sessionManagerId: 'sm-1',

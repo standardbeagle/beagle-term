@@ -1518,6 +1518,12 @@ reachable over SSH-forwarded sockets, so an authenticated client is the threat m
    process environment, so a same-uid reader of `/proc/<pid>/environ` can take it, and the window
    claim itself is unverified — the threat this closes is one terminal's agent naming another, not
    a hostile process of the same user.
+   **An `/acp` chat is a caller too.** It has no terminal, but BeagleTerm's MCP server acts for it
+   (docs/features/acp-mcp-servers.md), so `AgentChatCallers` mints a token for `acp-<sessionId>`. The
+   prefix is load-bearing: `ProcessTokens.Issue` is idempotent per id, so a client-chosen session id
+   equal to a terminal's would otherwise be handed that terminal's token. The token goes only into the
+   `beagleterm` server's entry in `session/new` and is revoked when the chat ends. Never log
+   `mcpServers` values; `AcpMcpServers.Describe` names servers only.
 
 Verify: `pwsh scripts/verify-current-source-security.ps1` (clean NuGet root, lockfile
 snapshots, runs the Git/process-runner security suites).

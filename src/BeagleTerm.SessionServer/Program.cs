@@ -183,24 +183,10 @@ static Task<int> RunPsHostAsync(string[] args)
     return BeagleTerm.SessionServer.RunspaceHost.RunspaceHostMain.RunAsync(args);
 }
 
-// The PTY host (docs/design/live-upgrade.md §10): where this daemon's terminals live, so they outlive
-// it. A fresh daemon (not an adopter) first ends what a crashed predecessor left there unheld.
-static async Task ConfigurePtyHostAsync(string[] args, bool production)
-{
-    if (!production) return;
-    var options = BeagleTerm.SessionServer.PtyHost.PtyHostRouting.FromEnvironment();
-    BeagleTerm.SessionServer.PtyHost.PtyHostRouting.Configure(options);
-    if (options is null || BeagleTerm.SessionServer.LiveUpgrade.LiveUpgradeLaunch.IsAdopting(args)) return;
-    try
-    {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        await BeagleTerm.SessionServer.PtyHost.PtyHostRouting.SweepOrphansAsync(cts.Token);
-    }
-    catch (Exception ex)
-    {
-        ServerLog.Log($"ptyhost: orphan sweep skipped: {ex.GetType().Name}: {ex.Message}");
-    }
-}
+// The PTY host (docs/design/live-upgrade.md §10): where this daemon's terminals live, so they outlive it. What a
+// crashed predecessor left there is taken over once this daemon has its socket (SessionServer.RecoverFromCrashAsync).
+static void ConfigurePtyHost() =>
+    BeagleTerm.SessionServer.PtyHost.PtyHostRouting.Configure(BeagleTerm.SessionServer.PtyHost.PtyHostRouting.FromEnvironment());
 
 static async Task<int> RunDaemonAsync(string[] args)
 {
@@ -240,7 +226,7 @@ static async Task<int> RunDaemonAsync(string[] args)
     // first terminal puts them on its PATH.
     PtyEnvironment.MakeToolsExecutable(AppContext.BaseDirectory);
 
-    await ConfigurePtyHostAsync(args, production: true);
+    ConfigurePtyHost();
 
     // A live upgrade's successor (docs/design/live-upgrade.md): take the terminals BEFORE binding —
     // the donor releases the socket only once we hold them.
@@ -253,7 +239,7 @@ static async Task<int> RunDaemonAsync(string[] args)
         return 4;
     }
 
-    var server = new SessionServer();
+    var server = new SessionServer { CrashRecovery = true, TakesCrashLeftovers = handover is null };
     var runspaceHosts = ConfigureRunspaceHosts();
     if (!runspaceHosts && SpareHostPool.CreateForDaemon() is { } spareHosts) server.EnableSpareHosts(spareHosts);
     server.EnableIdleMemoryTrim();
@@ -457,7 +443,7 @@ static async Task<int> RunLocalAsync(string[] args)
     MinimalShellPolicy.Announce(); // E2E only: see RunDaemonAsync
 
     // A nonzero port is an isolated test daemon: its terminals are its own, never a shared host's.
-    await ConfigurePtyHostAsync(args, production: port == 0);
+    if (port == 0) ConfigurePtyHost();
 
     BeagleTerm.SessionServer.LiveUpgrade.LiveUpgradeLaunch? handover;
     try { handover = await BeagleTerm.SessionServer.LiveUpgrade.LiveUpgradeLaunch.ReceiveIfAskedAsync(args); }
@@ -468,7 +454,7 @@ static async Task<int> RunLocalAsync(string[] args)
         return 4;
     }
 
-    var server = new SessionServer(port);
+    var server = new SessionServer(port) { CrashRecovery = port == 0, TakesCrashLeftovers = port == 0 && handover is null };
     // Production only: a nonzero seed is an isolated test daemon (see SessionServer(int)), which
     // should not hold a runspace nobody asked for.
     var runspaceHosts = port == 0 && ConfigureRunspaceHosts();
