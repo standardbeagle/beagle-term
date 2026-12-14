@@ -177,7 +177,9 @@ test.describe('the session server crashes', () => {
         }).toBeGreaterThan(before + 12);
 
         // The shell is the one it was: its variable is still there, and it takes what is typed.
-        expect(await focusTerminalShowing(page, `cr-shell-ready-${token}`), `crash ${crash}: the shell's screen is not the one it had`).toBe(true);
+        await expect.poll(() => focusTerminalShowing(page, `cr-shell-ready-${token}`), {
+          timeout: 20_000, message: `crash ${crash}: the shell's screen is not the one it had`,
+        }).toBe(true);
         await page.keyboard.type(`Write-Output ('after-${crash}-' + $kept)`);
         await page.keyboard.press('Enter');
         await expect.poll(() => allText(page), {

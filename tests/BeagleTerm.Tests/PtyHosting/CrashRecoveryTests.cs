@@ -51,6 +51,16 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
         try { Directory.Delete(_root, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
     }
 
+    private static async Task<int?> AttemptsOfAsync(string processId)
+    {
+        using var cts = new CancellationTokenSource(TestTimeouts.Hang);
+        var host = await PtyHostRouting.ExistingAsync(cts.Token);
+        foreach (var s in await host!.ListAsync(cts.Token))
+            if (await host.ReadNoteAsync(s.Session, cts.Token) is { } kept && CrashNote.Read(kept.Note) is { } note && note.Process!.Id == processId)
+                return note.Attempts;
+        return null;
+    }
+
     private static void SkipUnlessShell() =>
         Skip.IfNot(OperatingSystem.IsWindows() || File.Exists("/bin/bash"), "needs bash (Linux) or Windows PowerShell");
 
@@ -145,6 +155,12 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
                 Assert.True(await HeldAsync(), $"taken over after crash {crash}");
                 await server.WriteCrashNotesAsync(); // its own note keeps the count: it has not been up long enough
             }
+
+            // One started on this server has been through nothing: the old one's count is not its own.
+            var (newer, _, _) = await LiveUpgradeTests.StartTickingTerminalAsync(server);
+            await server.WriteCrashNotesAsync();
+            Assert.Equal(0, await AttemptsOfAsync(newer));
+            Assert.Equal(CrashNote.MaxAttempts, await AttemptsOfAsync(processId));
 
             await NextAsync();
             Assert.True(await HeldAsync(), "the fourth holds it too: never left out, and never ended for the count");

@@ -34,7 +34,11 @@ public sealed partial class SessionServer
     private readonly SemaphoreSlim _crashNoteGate = new(1, 1);
     private Timer? _crashNoteTimer;
     private long _servingSince;
-    private int _adoptedAttempts;
+    /// <summary>
+    /// What each taken-over terminal's note counts (<see cref="CrashNote.Attempts"/>), by process id. Per terminal: one
+    /// number for all of them put an old one's count on terminals that had never been through a crash.
+    /// </summary>
+    private readonly ConcurrentDictionary<string, int> _adoptedAttempts = new(StringComparer.Ordinal);
 
     /// <summary>The last note written for a terminal: its description without the screen (compared), and that screen with its offset.</summary>
     private sealed record WrittenNote(uint Session, string Facts, string? Screen, long Offset);
@@ -92,7 +96,7 @@ public sealed partial class SessionServer
         {
             DaemonInstanceId = InstanceId,
             Lineage = PredecessorInstanceIds.Count > 0 ? [.. PredecessorInstanceIds] : null,
-            Attempts = stable ? 0 : _adoptedAttempts,
+            Attempts = stable ? 0 : _adoptedAttempts.GetValueOrDefault(p.Id),
             Manager = manager,
             Process = _processHandler.DescribeForHandover(p, -1, -1, screen: null, new HostTerminal(host.PipeName, host.Session, 0)),
         };
@@ -141,7 +145,7 @@ public sealed partial class SessionServer
             NoteLeft(recovered.OfType<Left>(), []);
             if (taken.Count == 0) return;
 
-            _adoptedAttempts = taken.Max(r => r.Note.Attempts);
+            foreach (var r in taken) _adoptedAttempts[r.Note.Process!.Id] = r.Note.Attempts;
             using var package = PackageOf(taken);
             AdoptHandover(package);
             ServerLog.Log($"crash-recovery: session server {Short(package.Manifest.DonorInstanceId)} ended without a word; took over {taken.Count} terminal(s) it had running");
@@ -222,6 +226,7 @@ public sealed partial class SessionServer
                 }
                 if (taken.Count > 0)
                 {
+                    foreach (var r in taken) _adoptedAttempts[r.Note.Process!.Id] = r.Note.Attempts;
                     var lineage = PredecessorInstanceIds;
                     using var package = PackageOf(taken);
                     AdoptHandover(package);
@@ -260,6 +265,9 @@ public sealed partial class SessionServer
             }
             processId = note.Process!.Id;
             if (UnansweredForTests?.Invoke(processId) == true) throw new TimeoutException();
+            // One whose program has ended is taken over for its exit code and last screen. It gets no new notes, so nothing
+            // would ever reset its count: it has none.
+            if (session.Exited) note = note with { Attempts = 0 };
             if (note.Attempts >= CrashNote.MaxAttempts)
             {
                 // Its saved screen or the output after it may be what takes servers down. The program is neither: it is
@@ -271,7 +279,7 @@ public sealed partial class SessionServer
             var from = note.Process!.Host!.Offset;
             connection = await client.AttachAsync(session.Session, from, session.Pid, step.Token).ConfigureAwait(false);
             // Counted before its state is used: should that be what takes this server down, the next one sees it.
-            note = note with { Attempts = note.Attempts + 1 };
+            if (!session.Exited) note = note with { Attempts = note.Attempts + 1 };
             await client.NoteAsync(session.Session, note.Write(), step.Token).ConfigureAwait(false);
 
             // What the last server had been sent is replayed onto the screen here, silently, before anything observes the
