@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, tick, flushSync, untrack } from 'svelte';
   import { startProcessLook } from '$lib/stores/process-look.svelte';
+  import { startProcessPlaces } from '$lib/stores/process-places.svelte';
   import type { ExecutionTarget } from '$lib/stores/execution-actions.svelte';
   import { setFocusTrapFallback } from '$lib/utils/focus-trap';
   import { centerFocus } from '$lib/stores/center-focus.svelte';
@@ -771,6 +772,8 @@
     terminalAttention.start();
     // What the user is looking at goes to each host as a fact; the daemon decides what a look reads (InboxRule).
     const stopProcessLook = startProcessLook();
+    // Where each terminal was last seen working goes on its layout row, so it keeps its project while its host is down.
+    const stopProcessPlaces = startProcessPlaces();
     // Reading an ended turn settles it where it is kept, the daemon, so it does not return on the next reload.
     turnOutcomes.setSettler((o) => {
       void tryRequest('process:settle-outcome', { processId: o.daemonProcessId, sessionManagerId: o.sessionManagerId });
@@ -954,6 +957,7 @@
       stopLocalHolder();
       stopLiveUpgrades();
       stopProcessLook();
+      stopProcessPlaces();
       sessionStore.cleanup();
       sessionManagerStore.cleanup();
       smProcessStore.cleanup();

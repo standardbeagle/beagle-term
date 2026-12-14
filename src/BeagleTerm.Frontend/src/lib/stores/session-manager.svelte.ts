@@ -254,6 +254,7 @@ function createSessionManagerStore() {
 
       clearConnecting(payload.correlationId, payload.sessionManagerId);
       hostIdentity.learn(payload.connectionKey, payload.computerName);
+      hostIdentity.learnLabel(payload.connectionKey, payload.hostLabel);
       const next = new Map(managers);
       next.set(payload.sessionManagerId, model);
       managers = next;
@@ -371,12 +372,14 @@ function createSessionManagerStore() {
     // an unrouted `sm:error` no longer needs a special case here because the RPC layer already
     // refuses to match a reply that carries no correlation id.
     unsubscribes.push(
-      on<{ correlationId?: string; sessionManagerId?: string; stage: string; message: string; connectionKey?: string; connectionUri?: string }>(
+      on<{ correlationId?: string; sessionManagerId?: string; stage: string; message: string; connectionKey?: string; connectionUri?: string; hostLabel?: string }>(
         'sm:connecting',
         (payload) => {
           // The backend's key for the URI being connected: a tile that has no session manager yet
           // is keyed by that URI, and only the backend can say what it resolves to.
           learnConnectionKey(payload.connectionUri, payload.connectionKey);
+          // And its label: a host whose connect never succeeds is named by nothing else.
+          hostIdentity.learnLabel(payload.connectionKey, payload.hostLabel);
           flushSync(() => {
             if (payload.sessionManagerId) {
               const next = new Map(connectingByManager);
@@ -396,8 +399,9 @@ function createSessionManagerStore() {
     // A connect that FAILED names its key too — the failed tile is the one that most needs to be
     // found by the connection state reported under it.
     unsubscribes.push(
-      on<{ connectionKey?: string; connectionUri?: string }>('sm:error', (payload) => {
+      on<{ connectionKey?: string; connectionUri?: string; hostLabel?: string }>('sm:error', (payload) => {
         learnConnectionKey(payload?.connectionUri, payload?.connectionKey);
+        hostIdentity.learnLabel(payload?.connectionKey, payload?.hostLabel);
       })
     );
 
@@ -477,6 +481,7 @@ function createSessionManagerStore() {
    */
   function adoptSessionManager(model: SessionManagerModel): void {
     hostIdentity.learn(model.connectionKey, model.computerName);
+    hostIdentity.learnLabel(model.connectionKey, model.hostLabel);
     flushSync(() => {
       const next = new Map(managers);
       next.set(model.id, model);

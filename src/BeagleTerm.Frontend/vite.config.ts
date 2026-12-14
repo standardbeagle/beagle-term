@@ -189,5 +189,11 @@ export default defineConfig({
     pool: 'vmThreads',
     vmMemoryLimit: '300MB',
     maxWorkers: 4,
+    // A test's console output goes straight to the worker's stdout, not over its RPC to the main
+    // process. A worker recycled past vmMemoryLimit while a log was still in flight failed the
+    // whole run with `EnvironmentTeardownError: Closing rpc while "onUserConsoleLog" was pending`
+    // and every test green (four PRs on 2026-12-13; "originated in" named whichever file ran next).
+    // The cost: a line is no longer labelled with the test that printed it.
+    disableConsoleIntercept: true,
   }
 });
