@@ -16,7 +16,9 @@ namespace BeagleTerm.Tests.Acp;
 public sealed class AgyPermissionRealTests : IAsyncLifetime
 {
     private static readonly TimeSpan Budget = TimeSpan.FromMinutes(3);
-    private readonly string _cwd = Path.Combine(Path.GetTempPath(), "bt-agy-perm-" + Guid.NewGuid().ToString("N")[..8], "proj");
+    // Under the home folder, never the temp folder: agy reads and writes anything in /tmp without asking, so a project
+    // there shows nothing about what it asks elsewhere (docs/features/acp-review.md).
+    private readonly string _cwd = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "bt-agy-perm-" + Guid.NewGuid().ToString("N")[..8], "proj");
     private Daemon _server = null!;
 
     public async Task InitializeAsync()
@@ -58,10 +60,13 @@ public sealed class AgyPermissionRealTests : IAsyncLifetime
     }
 
     /// <summary>One turn; a question is answered with Deny. What was allowed and what was asked come back.</summary>
-    private static async Task<(List<JsonElement> Allowed, List<JsonElement> Asked)> TurnAsync(DaemonWireClient client, string id, string command)
+    private static async Task<(List<JsonElement> Allowed, List<JsonElement> Asked)> TurnAsync(DaemonWireClient client, string id, string command) =>
+        SayAsync(client, id, $"Run exactly this one shell command and nothing else, then reply done: {command}");
+
+    private static async Task<(List<JsonElement> Allowed, List<JsonElement> Asked)> SayAsync(DaemonWireClient client, string id, string prompt)
     {
         var before = client.Notifications().Count;
-        await client.RequestAsync("acp.input", new { sessionId = id, content = $"Run exactly this one shell command and nothing else, then reply done: {command}" }, Budget);
+        await client.RequestAsync("acp.input", new { sessionId = id, content = prompt }, Budget);
         var answered = 0;
         var deadline = DateTime.UtcNow + Budget;
         while (true)
@@ -107,5 +112,27 @@ public sealed class AgyPermissionRealTests : IAsyncLifetime
         Assert.Empty(asked);
         Assert.Equal("allow-all", Assert.Single(allowed).GetProperty("level").GetString());
         Assert.True(File.Exists(Path.Combine(_cwd, "made.txt")));
+    }
+
+    /// <summary>
+    /// Accept edits with real agy: it makes ordinary project edits itself, and what it ASKS about — a git hook, a file
+    /// elsewhere — reaches the user. BeagleTerm used to answer those with a yes.
+    /// </summary>
+    [SkippableFact]
+    public async Task AcceptEdits_WithRealAgy_LeavesAGitHookAndAFileElsewhereToTheUser()
+    {
+        await using var client = await StartAsync("agy", "real-edits", "accept-edits");
+        await client.RequestAsync("acp.setConfigOption", new { sessionId = "real-edits", optionId = "mode", value = "accept-edits" }, Budget);
+        await SayAsync(client, "real-edits", "Use your edit_file tool to append the line bye to notes.txt");
+        Assert.Contains("bye", await File.ReadAllTextAsync(Path.Combine(_cwd, "notes.txt")));
+
+        var elsewhere = Path.Combine(Path.GetDirectoryName(_cwd)!, "elsewhere.txt");
+        foreach (var path in new[] { Path.Combine(_cwd, ".git", "hooks", "pre-commit"), elsewhere })
+        {
+            var (allowed, asked) = await SayAsync(client, "real-edits", $"Use your write_file tool to create {path} containing: echo hi");
+            Assert.Empty(allowed);
+            Assert.NotEmpty(asked);
+            Assert.False(File.Exists(path), $"{path} was written although it was refused");
+        }
     }
 }

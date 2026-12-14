@@ -249,6 +249,47 @@ public class AcpPermissionLevelLifecycleTests
         Assert.Contains("always allow", watch.Approved.Last().Reason);
     }
 
+    /// <summary>
+    /// <c>fs/write_text_file</c> has BeagleTerm write for the agent, with no permission request. Every level short of
+    /// Allow all keeps its promise there too; a file just allowed through a request is not asked about twice.
+    /// </summary>
+    [SkippableTheory]
+    [InlineData(AcpPermissionLevel.Ask)]
+    [InlineData(AcpPermissionLevel.AcceptEdits)]
+    [InlineData(AcpPermissionLevel.AllowAll)]
+    public async Task AFileBeagleTermWritesForTheAgent_IsHeldToTheLevel(AcpPermissionLevel level)
+    {
+        var command = MockCommand();
+        Skip.If(command is null, "Node or space-free mock-acp.js path unavailable");
+        using var project = new BeagleTerm.Tests.Review.ReviewProject();
+        await using var svc = new AcpService();
+        var watch = new Watch(svc);
+        await svc.CreateSessionAsync(null, project.Root, command, "fs", sendInitialPrompt: false, permission: level).WaitAsync(Timeout);
+        Assert.Equal("FSWRITE ok", await watch.TurnAsync(svc, "fs", "/fswrite " + Path.Combine(project.Root, "src", "new.ts")));
+        Assert.Empty(watch.Asked);
+        foreach (var path in new[] { Path.Combine(project.Base, "outside", "new.txt"), Path.Combine(project.Root, ".git", "hooks", "pre-commit") })
+        {
+            if (level == AcpPermissionLevel.AllowAll) { Assert.Equal("FSWRITE ok", await watch.TurnAsync(svc, "fs", "/fswrite " + path)); continue; }
+            watch.ResetAsked();
+            var turn = svc.SendMessageAsync("fs", "/fswrite " + path);
+            using (var asked = JsonDocument.Parse(await watch.AskedTask.WaitAsync(Timeout)))
+                Assert.True(svc.RespondPermission("fs", asked.RootElement.GetProperty("requestId").GetString()!, "reject", cancelled: false));
+            await turn.WaitAsync(Timeout);
+            Assert.False(File.Exists(path), path);
+        }
+        if (level != AcpPermissionLevel.AcceptEdits) return;
+        // Asked for, allowed, then written: one question, not two.
+        var once = Path.Combine(project.Base, "outside", "once.txt");
+        watch.ResetAsked();
+        var asking = svc.SendMessageAsync("fs", "/edit " + once);
+        using (var asked = JsonDocument.Parse(await watch.AskedTask.WaitAsync(Timeout)))
+            Assert.True(svc.RespondPermission("fs", asked.RootElement.GetProperty("requestId").GetString()!, "allow-once", cancelled: false));
+        await asking.WaitAsync(Timeout);
+        var before = watch.Asked.Count;
+        Assert.Equal("FSWRITE ok", await watch.TurnAsync(svc, "fs", "/fswrite " + once));
+        Assert.Equal(before, watch.Asked.Count);
+    }
+
     /// <summary>Turning reviews on while a question waits answers it only if it is clearly safe.</summary>
     [SkippableFact]
     public async Task TurningReviewsOn_ReviewsTheRequestAlreadyWaiting()

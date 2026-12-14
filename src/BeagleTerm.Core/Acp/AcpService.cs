@@ -1121,18 +1121,28 @@ public sealed class AcpService : IAsyncDisposable
     }
 
     /// <summary>
-    /// A file the agent has BeagleTerm read or write for it (<c>fs/*</c>), at Review. No permission request announces
-    /// one, and BeagleTerm itself would carry it out, so it is reviewed here like one — unless the user or the reviewer
-    /// has just allowed that file, which is how an agent that does ask goes about the same edit.
+    /// A file the agent has BeagleTerm read or write for it (<c>fs/*</c>). No permission request announces one, and
+    /// BeagleTerm itself would carry it out, so a level's promise has to hold here too — unless the user or the level has
+    /// just allowed that file, which is how an agent that does ask goes about the same edit. At Review it is reviewed; at
+    /// Ask and Accept edits an ordinary file of the project passes (the agent asks about those itself, or is in a mode
+    /// that need not) and anything else is put to the user.
     /// </summary>
     private async Task GateFileAsync(AcpSession session, string path, bool write)
     {
-        if (session.Permission != AcpPermissionLevel.Review || session.TakeGranted(path)) return;
-        var verdict = await ReviewAsync(session, new ReviewRequest
+        if (session.Permission == AcpPermissionLevel.AllowAll || session.TakeGranted(path)) return;
+        if (session.Permission == AcpPermissionLevel.Review)
         {
-            Action = write ? ReviewAction.Edit : ReviewAction.Read, Cwd = session.Cwd, Paths = [path],
-        }).ConfigureAwait(false);
-        if (verdict.Allow) return;
+            var verdict = await ReviewAsync(session, new ReviewRequest
+            {
+                Action = write ? ReviewAction.Edit : ReviewAction.Read, Cwd = session.Cwd, Paths = [path],
+            }).ConfigureAwait(false);
+            if (verdict.Allow) return;
+        }
+        else
+        {
+            var paths = new ReviewPaths(session.Cwd, OperatingSystem.IsWindows() ? ReviewShell.Windows : ReviewShell.Posix);
+            if ((write ? paths.WriteProblem(path, session.Cwd) : paths.ReadProblem(path, session.Cwd)) is null) return;
+        }
         var request = JsonSerializer.SerializeToElement(new
         {
             options = new[] { new { optionId = "allow", name = "Allow", kind = "allow_once" }, new { optionId = "reject", name = "Reject", kind = "reject_once" } },
@@ -1301,7 +1311,7 @@ public sealed class AcpService : IAsyncDisposable
         private readonly ConcurrentDictionary<string, byte> _granted = new();
         public void NoteGranted(JsonElement? prm)
         {
-            if (Permission != AcpPermissionLevel.Review) return;
+            if (Permission == AcpPermissionLevel.AllowAll) return;
             if (_granted.Count > MaxEdited) _granted.Clear();
             var request = AcpReviewAdapter.From(prm, Cwd);
             foreach (var p in request.Paths)
