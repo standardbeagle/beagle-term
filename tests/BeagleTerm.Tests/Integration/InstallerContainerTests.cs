@@ -95,7 +95,9 @@ public sealed class InstallerContainerTests(ITestOutputHelper output) : IDisposa
         })!;
         try
         {
+            relay.StandardInput.AutoFlush = true;
             using var bridge = new SessionBridge(relay.StandardOutput, relay.StandardInput, image);
+            bridge.StartReading();
             var shell = await Shell.ConnectAsync(bridge, output);
 
             Assert.Contains("hello 42", await shell.RunAsync("\"hello $(40 + 2)\""));
