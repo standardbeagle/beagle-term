@@ -7,9 +7,8 @@ namespace BeagleTerm.App.Handlers;
 
 /// <summary>
 /// An <c>/acp</c> chat's permission level, from the desktop window's chat header and from a paired phone:
-/// <c>acp:setPermission {sessionId, level, sessionManagerId?}</c> → the host's <c>acp.setPermission</c>, and
-/// <c>acp:permissions {sessionManagerId?}</c> → its <c>acp.permissions</c> (every running chat and its level, for the
-/// phone's list). Routed like every host request (<see cref="BridgeRequestPipeline"/>): the named session manager's or
+/// <c>acp:setPermission {sessionId, level, sessionManagerId?}</c> → the host's <c>acp.setPermission</c>,
+/// routed like every host request (<see cref="BridgeRequestPipeline"/>): the named session manager's or
 /// route's host, else this computer's daemon — so the phone names a host by its route id, and the desktop by the chat's
 /// own session manager.
 ///
@@ -40,7 +39,6 @@ internal sealed class AcpPermissionMessageHandler : IMessageHandler
     public void Register(Action<string, Func<JsonElement, Task>> register)
     {
         register("acp:setPermission", p => RelayAsync("acp:setPermission", "acp.setPermission", p, SetArgs));
-        register("acp:permissions", p => RelayAsync("acp:permissions", "acp.permissions", p, _ => Window.Params()));
     }
 
     private Dictionary<string, object?>? SetArgs(JsonElement p)
@@ -56,7 +54,8 @@ internal sealed class AcpPermissionMessageHandler : IMessageHandler
         Func<JsonElement, Dictionary<string, object?>?> argsOf)
     {
         var ids = RequestIds.From(payload);
-        var sessionManagerId = ids.RoutingSessionId ?? _defaultSessionManagerId();
+        // Not RequestIds' routing id: that falls back to `sessionId`, which here names a CHAT.
+        var sessionManagerId = JsonPayload.String(payload, "sessionManagerId") ?? _defaultSessionManagerId();
         var scope = ReplyScope.ForMethod(_sender, method, ids).WithErrorContext("sessionManagerId", sessionManagerId);
         if (argsOf(payload) is not { } args)
         {

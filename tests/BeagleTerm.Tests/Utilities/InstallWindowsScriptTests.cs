@@ -208,7 +208,8 @@ public class InstallWindowsScriptTests : IDisposable
 
         var (code, output) = RunInstaller(home, source);
 
-        Assert.True(code == 3, output);
+        // Says which it was when it fails: the stand-in died by itself, or the install did not see a live one.
+        Assert.True(code == 3, $"exit {code}, stand-in {(AnyGuiAlive() ? "alive" : "gone")}\n{output}");
         Assert.True(AnyGuiAlive(), "the install closed a GUI it was not asked to close");
         Assert.True(File.Exists(Path.Combine(app, "old-sentinel.txt")));
         Assert.False(Directory.Exists(app + ".new"));

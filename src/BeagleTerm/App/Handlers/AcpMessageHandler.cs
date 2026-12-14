@@ -297,6 +297,8 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
             DefaultPermission = JsonPayload.String(payload, "defaultPermission"),
             RemoteWindow = Window.IsRemote,
             OpenedByCaller = payload.TryGetProperty("openedByCaller", out var byCaller) && byCaller.ValueKind == JsonValueKind.True,
+            // Passed through as facts: the daemon validates them and decides what the agent is offered.
+            Mcp = payload.TryGetProperty("mcp", out var mcp) && mcp.ValueKind == JsonValueKind.Object ? mcp.Clone() : null,
         };
 
         var channel = await ResolveChannelAsync(sessionManagerId);

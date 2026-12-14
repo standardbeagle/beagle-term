@@ -70,16 +70,23 @@ public class WindowAuthorityInvariantTests
             (Needs.Local, "msg.status: the relaying desktop window may ask after any message it relayed; a terminal only after its own"),
         [Ss + "MessageRpcHandler.Bridge.cs::var mine = ids.Where(id => Mailboxes.Recall(id) is { } s && (client.IsLocalWindow || s.From.ProcessId is null || s.From.ProcessId == caller.ProcessId))"] =
             (Needs.Local, "msg.status for another host's ids: the same sender rule, before it is relayed"),
+        [Ss + "AcpRpcHandler.cs::if (!client.IsLocalWindow && _acp.ConfigOptionsOf(sessionId) is { } options"] =
+            (Needs.Local, "acp.setConfigOption: an agent's own bypass or auto mode is Allow all with no record; a phone chooses Allow all instead, " +
+                          "which its web host gate holds to the Full terminal scope"),
+        [Ss + "AcpRpcHandler.cs::var callerIsUser = client.IsLocalWindow && request.GetParam(\"openedByCaller\") is not { ValueKind: JsonValueKind.True };"] =
+            (Needs.Local, "acp.create: a chat starts at Allow all (typed, requested or remembered) only when the user opens it at the computer: " +
+                          "a phone needs no Full terminal scope to start a chat, and needs it for Allow all"),
         // ---- any window, remote included --------------------------------------------------------
-        [Ss + "AcpRpcHandler.cs::if (!client.IsWindow && _acp.ConfigOptionsOf(sessionId) is { } options && AcpPermissionPolicy.IsSkippingMode(options, optionId, value))"] =
-            (Needs.Any, "acp.setConfigOption: an agent's own bypass, auto or accept-edits mode does what a level does, so it is the user's to choose"),
+        [Ss + "AcpRpcHandler.cs::&& AcpPermissionPolicy.IsSkippingMode(options, optionId, value, bypassOnly: client.IsWindow))"] =
+            (Needs.Any, "acp.setConfigOption: an agent's own accept-edits mode does what that level does, so it is any window's to choose"),
         [Ss + "AcpRpcHandler.cs::var isWindow = client.IsWindow;"] =
             (Needs.Any, "acp.setPermission: an /acp chat's Allow all is the user's to set, from the desktop or a paired phone " +
                         "(whose web host gate requires the Full terminal scope for it first); any other client is refused"),
-        [Ss + "AcpRpcHandler.cs::var callerIsUser = client.IsWindow && request.GetParam(\"openedByCaller\") is not { ValueKind: JsonValueKind.True };"] =
-            (Needs.Any, "acp.create: a chat may start at Allow all (typed, requested or remembered) only when the user opens it"),
         [Ss + "WindowCallRpcHandler.cs::var (prepared, refused) = await ChatOpenPermission.PrepareAsync(args, client.IsWindow, callerProcessId,"] =
             (Needs.Any, "chat open at Allow all: a window's own request is the user's; any other caller's asks the user first (UserConsent)"),
+        [Ss + "AcpRpcHandler.Watch.cs::if (client.IsWindow && _surface.IsWatching(client.Id, sessionId)) return Task.FromResult(false);"] =
+            (Needs.Any, "a window watching an /acp chat prompts, stops, answers and sets it as the user, whichever window holds it: " +
+                        "the same standing as the phone typing into an agent's terminal; the web host gates it on the device's chats scope"),
         [Ss + "Surfaces/SurfaceRpcHandler.cs::if (!client.IsWindow) { await WindowOnlyAsync(client, request, ct); return; }"] =
             (Needs.Any, "surface.action and close by:\"user\": answering an agent's question is what a phone is for; " +
                         "a consent card's extra proof (WebAuthn) is the web host's, before it relays, and the daemon " +

@@ -12,6 +12,8 @@ namespace BeagleTerm.SessionServer;
 /// server, an agent — is refused Allow all here, whatever it names: the one road for a non-window caller is
 /// <c>chat open --permission allow-all</c>, where the daemon puts the question to the user in the window
 /// (<see cref="WindowCallRpcHandler"/>, <see cref="UserConsent"/>) before the window opens the chat at that level.
+/// A phone chooses it with the chat's level and no other way: a chat it starts or resumes is created as a non-user
+/// caller's is, since starting one needs no Full terminal scope and Allow all does.
 /// Lowering a level is always allowed to whoever may change the chat at all: asking more often is never the unsafe side.
 /// </para>
 /// <para>
@@ -33,6 +35,10 @@ internal static class AcpPermissionAuthority
     public const string UserOnlyMessage =
         "Allow all is set only by the user, in the BeagleTerm window or on a paired phone";
 
+    /// <summary>Fixed public text for a phone choosing an agent's own mode that skips every question.</summary>
+    public const string ModeFromAPhoneMessage =
+        "That mode lets the agent act without asking and keeps no record. Choose Allow all under Permissions instead, or set the mode on your computer";
+
     /// <summary>Where a create's level came from, as <c>acp.created</c> reports it.</summary>
     public static class Sources
     {
@@ -47,7 +53,7 @@ internal static class AcpPermissionAuthority
 
     internal sealed record Decision(AcpPermissionLevel Level, string Source, string? Refusal);
 
-    /// <summary><paramref name="callerIsUser"/>: a window, opening the chat for the user rather than for a caller of
+    /// <summary><paramref name="callerIsUser"/>: the window at the computer, opening the chat for the user rather than for a caller of
     /// <c>chat open</c> the user was not asked about.</summary>
     public static Decision ForCreate(bool callerIsUser, bool typedAllowAll, AcpPermissionLevel? requested,
         AcpPermissionLevel? remembered, AcpPermissionLevel? userDefault, bool resuming = false, AcpPermissionLevel? resumed = null)

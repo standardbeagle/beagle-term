@@ -23,6 +23,11 @@ export interface CredentialPrompt {
    */
   connectionKey?: string | null;
   hostLabel?: string | null;
+  /**
+   * The backend can keep this answer: an SSH login password, saved in BeagleTerm's secrets only
+   * if the person ticks "Remember this password" (off for every question) and the login works.
+   */
+  offerRemember?: boolean;
 }
 
 function createAuthPromptStore() {
@@ -49,7 +54,8 @@ function createAuthPromptStore() {
           requestId: payload.requestId,
           prompt: payload.prompt,
           ...(payload.connectionKey != null ? { connectionKey: payload.connectionKey } : {}),
-          ...(payload.hostLabel != null ? { hostLabel: payload.hostLabel } : {})
+          ...(payload.hostLabel != null ? { hostLabel: payload.hostLabel } : {}),
+          ...(payload.offerRemember === true ? { offerRemember: true } : {})
         };
         // The same request asked again (a resync) replaces its entry in place.
         queue = queue.some((c) => c.requestId === next.requestId)
@@ -106,9 +112,11 @@ function createAuthPromptStore() {
      * Answers ONE request, by the id its dialog was opened for. The secret goes straight onto the
      * wire and is never kept here: this store holds questions, not answers.
      */
-    respond(requestId: string, value: string) {
-      if (!queue.some((c) => c.requestId === requestId)) return;
-      send('auth:response', { requestId, credential: value });
+    respond(requestId: string, value: string, remember = false) {
+      const asked = queue.find((c) => c.requestId === requestId);
+      if (!asked) return;
+      // "Remember" is only ever sent for a question that offered it.
+      send('auth:response', { requestId, credential: value, ...(remember && asked.offerRemember ? { remember: true } : {}) });
       remove(requestId);
     },
     cancel(requestId: string) {

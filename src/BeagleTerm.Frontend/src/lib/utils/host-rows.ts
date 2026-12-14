@@ -10,6 +10,7 @@ import { connectionStore, processConnectionKey, LOCAL_CONNECTION_KEY } from '$li
 import { desktopStore } from '$lib/stores/desktop.svelte';
 import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 import { hostDesktopsStore, type HostStatus } from '$lib/stores/host-desktops.svelte';
+import { pinnedHosts } from '$lib/stores/pinned-hosts.svelte';
 import { shutdownAlerts } from '$lib/stores/shutdown-alerts.svelte';
 import { replaceFlows } from '$lib/stores/replace-flows.svelte';
 import { hostFlowPhrase, type ReplaceFlow } from './replace-flow';
@@ -41,12 +42,23 @@ export interface HostRowFacts {
   replacesWhenIdle?: boolean;
   /** The Drain → Replace → Continue flow on the host, when one is under way: its phase and counts. */
   replaceFlow?: Pick<ReplaceFlow, 'phase' | 'held' | 'working' | 'needsInput'>;
+  /** Its place in the configured list, when the host is configured to always show (pinned-hosts). */
+  pinnedOrder?: number;
 }
 
 export interface HostRow {
   key: string;
   label: string;
   state: ConnectionStateName;
+  /** Configured to always show: listed whether or not anything is open or connected there. */
+  pinned: boolean;
+  /**
+   * A configured host nothing has connected to and nothing waits on: "not connected", offered
+   * Connect and New desktop. Never a problem — the strip does not report it as one.
+   */
+  idle: boolean;
+  /** Its place in the configured order (pinned only). */
+  order?: number;
   phrases: string[];
   /** The listing's status when it is not simply ok: what `host-status` says. */
   status: string | null;
@@ -69,8 +81,20 @@ export function listingStatusText(status: HostStatus | undefined): string | null
 }
 
 export function buildHostRow(f: HostRowFacts): HostRow {
-  const state = f.state ?? 'connected';
   const local = f.key === LOCAL_CONNECTION_KEY;
+  const pinned = !local && f.pinnedOrder !== undefined;
+  // A configured host with nothing open on it that is not connected — never connected, or disconnected —
+  // is simply not connected, which is not a fault. One that FAILED says so; one with sessions open
+  // here is down with work waiting, and keeps the unreachable row and its Reconnect.
+  const idle = pinned && f.openDesktops === 0 && f.sessions === 0 && (f.state === undefined || f.state === 'disconnected');
+  if (idle) {
+    return {
+      key: f.key, label: f.label, state: 'disconnected', pinned, idle, order: f.pinnedOrder,
+      phrases: ['not connected'], status: null, canCreate: true,
+      acts: [{ act: 'connect', label: 'Connect' }]
+    };
+  }
+  const state = f.state ?? 'connected';
   let phrases: string[];
   if (state === 'failed' && f.failureReason === 'hostsetupneeded') {
     phrases = ['needs setup', ...(f.setup?.reason ? [f.setup.reason] : [])];
@@ -101,14 +125,24 @@ export function buildHostRow(f: HostRowFacts): HostRow {
   if (!local && state === 'connected' && acts.length === 0) acts.push({ act: 'disconnect', label: 'Disconnect…' });
   const status = local ? null : listingStatusText(f.listing);
   const canCreate = local || (state === 'connected' && f.listing === 'ok');
-  return { key: f.key, label: f.label, state, phrases, status, canCreate, acts, ...(f.failureReason ? { failureReason: f.failureReason } : {}) };
+  return {
+    key: f.key, label: f.label, state, pinned, idle: false, order: f.pinnedOrder, phrases, status, canCreate, acts,
+    ...(f.failureReason ? { failureReason: f.failureReason } : {})
+  };
 }
 
-/** Local first, then by label. */
+/**
+ * Local first; then the configured hosts in their configured order (never the order they happened to
+ * connect in); then every other host by label.
+ */
 export function buildHostRows(facts: readonly HostRowFacts[]): HostRow[] {
-  return facts
-    .map(buildHostRow)
-    .sort((a, b) => (a.key === LOCAL_CONNECTION_KEY ? -1 : b.key === LOCAL_CONNECTION_KEY ? 1 : a.label.localeCompare(b.label)));
+  return facts.map(buildHostRow).sort((a, b) => {
+    if (a.key === LOCAL_CONNECTION_KEY) return -1;
+    if (b.key === LOCAL_CONNECTION_KEY) return 1;
+    if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+    if (a.pinned && b.pinned) return (a.order ?? 0) - (b.order ?? 0);
+    return a.label.localeCompare(b.label);
+  });
 }
 
 /** Every host this window knows, from the stores. Read inside a `$derived`. */
@@ -126,6 +160,13 @@ export function appHostFacts(view: (key: string) => HostActView | undefined): Ho
   for (const l of Object.values(hostDesktopsStore.listings)) {
     keys.add(l.key);
     if (l.label && !labels.has(l.key)) labels.set(l.key, l.label);
+  }
+  // Configured hosts are listed whatever is open or connected; their configured name is the label.
+  const pinnedOrder = new Map<string, number>();
+  for (const p of pinnedHosts.list()) {
+    keys.add(p.key);
+    pinnedOrder.set(p.key, p.order);
+    if (p.label) labels.set(p.key, p.label);
   }
 
   const openIds = new Set<string>();
@@ -164,7 +205,8 @@ export function appHostFacts(view: (key: string) => HostActView | undefined): Ho
       listing: listing?.status,
       view: view(key),
       replacesWhenIdle: replacesWhenIdle(key),
-      replaceFlow: replaceFlows.flowFor(key)
+      replaceFlow: replaceFlows.flowFor(key),
+      pinnedOrder: pinnedOrder.get(key)
     });
   }
   return out;

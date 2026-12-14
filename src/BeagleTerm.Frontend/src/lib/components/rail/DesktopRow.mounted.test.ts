@@ -10,8 +10,18 @@ vi.mock('svelte', async () => {
   return vi.importActual<typeof import('svelte')>(resolve(dirname(packagePath), pkg.module));
 });
 
+const rpcCalls = vi.hoisted(() => [] as { method: string; payload: unknown }[]);
+vi.mock('$lib/stores/rpc', () => ({
+  tryRequest: (method: string, payload: unknown) => {
+    rpcCalls.push({ method, payload });
+    return Promise.resolve({ ok: true, value: { started: true } });
+  },
+  request: () => Promise.resolve({})
+}));
+
 import { mount, unmount, tick } from 'svelte';
 import DesktopRow from './DesktopRow.svelte';
+import { liveUpgradeStore } from '$lib/stores/live-upgrade.svelte';
 
 let host: HTMLElement | null = null;
 let mounted: Record<string, unknown> | null = null;
@@ -246,6 +256,27 @@ describe('a host whose session server is upgraded live shows it on its tag, and 
     await rowFor({ host: { ...remote, state: 'connected' } });
     expect(host!.querySelector('[data-testid="host-upgrade"]')).toBeNull();
     expect(host!.querySelector('.connection-badge')!.getAttribute('data-upgrade')).toBeNull();
+  });
+
+  it('says "upgrade pending" while it waits for agent chats, and Upgrade now tells the waiting upgrade to go', async () => {
+    liveUpgradeStore.reset();
+    liveUpgradeStore.apply({ connectionKey: 'me@devbox:22', phase: 'pending', detail: 'waiting for 1 chat' });
+    const upgrade = liveUpgradeStore.statusOf('me@devbox:22');
+    await rowFor({ host: { ...remote, state: 'connected', upgrade } });
+    const tag = host!.querySelector<HTMLElement>('.connection-badge')!;
+    expect(tag.getAttribute('data-upgrade')).toBe('pending');
+    expect(tag.querySelector('[data-testid="host-upgrade"]')?.textContent).toBe('upgrade pending');
+    expect(tag.title).toContain('waiting for 1 chat');
+
+    rpcCalls.length = 0;
+    tag.querySelector<HTMLElement>('[data-testid="upgrade-now"]')!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    expect(rpcCalls).toEqual([{ method: 'connection:replaceServer', payload: { connectionKey: 'me@devbox:22', when: 'now' } }]);
+    liveUpgradeStore.reset();
+  });
+
+  it('offers no Upgrade now on an upgrade that is already running', async () => {
+    await rowFor({ host: { ...remote, upgrade: { phase: 'upgrading', since: Date.now() } } });
+    expect(host!.querySelector('[data-testid="upgrade-now"]')).toBeNull();
   });
 
   it("a local desktop shows this computer's own upgrade as a chip", async () => {

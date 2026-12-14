@@ -19,6 +19,7 @@ import { on } from './messages';
 import { fleetLeaseStore } from './fleet-leases.svelte';
 import { FLEET_OVERUSE_OWNER, type FleetAllocation, type FleetAllocationChanged, type FleetReserveParams, type FleetSnapshot } from '$lib/types/fleet';
 import { registerReviewHome } from '$lib/utils/review-homes';
+import { pinnedHosts, type PinnedHostSpec } from './pinned-hosts.svelte';
 
 /** A safety net under the pushes, while the window is visible. */
 export const FLEET_ALLOCATION_POLL_MS = 30_000;
@@ -188,3 +189,20 @@ export const fleetPanel = {
 
 // The over-use question for a run no terminal here started is owned by the Fleet panel: the Inbox opens it there.
 registerReviewHome(FLEET_OVERUSE_OWNER, () => fleetPanel.open());
+
+/**
+ * The inventory's machines, as hosts the rail always lists (the generic pinned-hosts seam): each one
+ * the inventory gives an ssh destination, in inventory order, by the machine's own name. A Windows
+ * surface is left out (a window reaches a session server on Linux and macOS hosts), and so is one
+ * with no ssh destination (a WSL distro, a machine marked unreachable). This computer is the rail's
+ * own local row; the seam drops a host that resolves to it.
+ */
+export function inventoryHosts(snapshot: FleetSnapshot | null): PinnedHostSpec[] {
+  return (snapshot?.machines ?? [])
+    .filter((m) => typeof m.ssh === 'string' && m.ssh.length > 0 && m.os !== 'windows')
+    .map((m) => ({ uri: `workspace://${m.ssh}`, label: m.name }));
+}
+
+pinnedHosts.register('inventory', () => inventoryHosts(fleetAllocationStore.snapshot), {
+  start: () => fleetAllocationStore.start()
+});

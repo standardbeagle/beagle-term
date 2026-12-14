@@ -441,8 +441,10 @@ internal static class StagedDeploy
                            $"{free} MB free (short by {Math.Max(1, need - free)} MB)";
                 case "upload": return "the session server payload did not arrive intact on the host";
                 case "extract": return "the session server payload could not be unpacked on the host";
-                case "verify" when Setup is { } setup:
-                    return $"the host needs setup: {setup.Reason}" + (setup.Command is { } c ? $"; run there: {c}" : "");
+                case not null when Setup is { } setup:
+                    return setup.Kind == HostSetupKind.DiskFull
+                        ? setup.Reason
+                        : $"the host needs setup: {setup.Reason}" + (setup.Command is { } c ? $"; run there: {c}" : "");
                 case "verify": return "the unpacked session server failed its check on the host";
                 case "swap": return "the new session server could not be moved into place on the host";
                 case "upgrade": return "the session server could not be upgraded live, so it was kept running";
@@ -485,6 +487,8 @@ internal static class StagedDeploy
         }
 
         HostSetupProblem? setup = null;
+        if (stage == "space")
+            setup = HostSetup.DiskFull(new Report(progress, stage, detail, rollback, need, free, path, warnings).UserPhrase());
         if (stage == "verify" && printed.Count > 0)
         {
             var text = string.Join('\n', printed);

@@ -80,10 +80,10 @@ async function shoot(target: Page | ReturnType<Page['locator']>, name: string, t
 }
 
 async function openPhone(browser: Browser, baseURL: string | undefined): Promise<Page> {
-  // `?scopes=terminal`: the dev transport grants what a device paired with Full terminal has (Allow all needs it).
+  // `?scopes=`: what a device granted Agent chats (the Chats tab) and Full terminal (Allow all needs it) has.
   const context = await browser.newContext({ ...iphone, baseURL, colorScheme: 'dark' });
   const phone = await context.newPage();
-  await phone.goto('/m/?scopes=terminal');
+  await phone.goto('/m/?scopes=terminal,chats');
   await expect(phone.getByTestId('mobile-app')).toBeVisible({ timeout: 30_000 });
   await expect(phone.getByTestId('mobile-link')).toHaveAttribute('data-link', 'connected', { timeout: 30_000 });
   return phone;
@@ -189,20 +189,29 @@ test.describe('/acp permission level', () => {
 
     const phone = await openPhone(browser, baseURL);
     try {
-      await phone.getByTestId('mobile-tab-terminals').click();
-      const row = phone.getByTestId('mobile-agent-chat').filter({ has: phone.getByTestId('mobile-permission-allow-all') });
+      await phone.getByTestId('mobile-tab-chats').click();
+      const row = phone.getByTestId('mobile-chat-row').filter({ has: phone.getByTestId('mobile-chat-allow-all') });
       await expect(row.first(), 'the phone does not list the Allow all chat').toBeVisible({ timeout: 20_000 });
+      await shoot(phone, 'phone-chats', testInfo);
+      await row.first().click();
+
+      const chat = phone.getByTestId('chat-view');
+      await expect(chat.getByTestId('chat-allow-all'), 'the open chat does not badge Allow all').toBeVisible({ timeout: 15_000 });
+      await expect(chat, 'the approval made before the phone looked is not in its history')
+        .toContainText('Approved automatically (Allow all): Run npm test', { timeout: 15_000 });
+      await chat.getByTestId('chat-settings-toggle').click();
+      const level = (l: string) => chat.locator(`[data-testid="mobile-permission-level"][data-level="${l}"]`);
       await shoot(phone, 'phone-allow-all', testInfo);
 
-      await row.first().locator('[data-testid="mobile-permission-level"][data-level="ask"]').click();
+      await level('ask').click();
       await expect(levelSelect(page), 'the window did not follow the phone’s change').toHaveValue('ask', { timeout: 15_000 });
       await expect(allowAllBadge(page)).toHaveCount(0);
-      await expect(phone.locator('[data-testid="mobile-agent-chat"][data-level="ask"]').first()).toBeVisible({ timeout: 15_000 });
+      await expect(level('ask')).toHaveAttribute('aria-checked', 'true', { timeout: 15_000 });
+      await expect(chat.getByTestId('chat-allow-all')).toHaveCount(0);
       await shoot(phone, 'phone-ask', testInfo);
 
       // Allow all from the phone asks first.
-      await phone.locator('[data-testid="mobile-agent-chat"][data-level="ask"]').first()
-        .locator('[data-testid="mobile-permission-level"][data-level="allow-all"]').click();
+      await level('allow-all').click();
       await expect(phone.getByTestId('mobile-permission-confirm')).toBeVisible();
       await shoot(phone, 'phone-allow-all-confirm', testInfo);
       await phone.getByTestId('mobile-permission-confirm-no').click();

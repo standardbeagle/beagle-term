@@ -23,6 +23,8 @@ const isolatedSshEnvironment = {
     process.platform === 'win32' ? 'config.windows' : 'config.posix'
   ),
   BEAGLETERM_SSH_KNOWN_HOSTS: path.join(sshStateDir, 'known_hosts'),
+  // "Set up key login" makes its key here, never in the user's ~/.ssh (SshLoginKey).
+  BEAGLETERM_SSH_LOGIN_KEY: path.join(sshStateDir, 'login-key', 'id_ed25519'),
 };
 // Substitute a deterministic mock for the real Claude CLI. The session server reads this at
 // spawn time (SessionServer/AiCliOverride.cs); the specs read it to confirm the substitution
