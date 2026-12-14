@@ -35,7 +35,7 @@ function emit(type: string, payload: unknown) {
   handlers.get(type)?.forEach((h) => h(payload));
 }
 
-import { interruptions, describeInterruption, QUIET_RETRY_DELAYS_MS } from './interruptions.svelte';
+import { interruptions, describeInterruption, describeLostSession, QUIET_RETRY_DELAYS_MS } from './interruptions.svelte';
 import { notificationStore } from '$lib/stores/notifications.svelte';
 import { hostRecovery } from './host-recovery.svelte';
 import { projectInterruptions } from './rail-cells';
@@ -729,5 +729,15 @@ describe('what the daemon says comes back by itself (its shutdown ledger)', () =
     await settle();
     expect(interruptions.reasonFor('p-1')).toBe('daemon-restarted');
     expect(interruptions.entryFor('p-1')?.detail).toContain('an automatic restart was tried: no directory recorded');
+  });
+});
+
+describe('a terminal that is still running and not reconnected yet', () => {
+  it('is said to run, never to be lost or unverified', () => {
+    const detail = "Still running. BeagleTerm hasn't reconnected to it yet, and keeps trying.";
+    expect(describeLostSession('unverified', detail)).toBe(detail);
+    const said = describeInterruption({ id: 'i', sessionManagerId: 's', sessionIds: ['p'], reason: 'unverified', what: 'terminal', detail, at: new Date() });
+    expect(said).toContain('1 terminal is still running');
+    expect(said).not.toMatch(/lost|could not/);
   });
 });
