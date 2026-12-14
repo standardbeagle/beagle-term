@@ -123,6 +123,8 @@ describe('ActionBar', () => {
   it('says a background process is not answering, what a restart costs, and restarts only when pressed', async () => {
     const stop = localServer.initialize();
     const bar = render();
+    await vi.waitFor(() => expect(h.request).toHaveBeenCalledWith('connection:getLocalServer', {}));
+    await new Promise((r) => setTimeout(r, 0)); // its answer is in
     h.request.mockClear();
     h.handlers.get('connection:localServer')!({ notAnswering: true, keepsTerminals: true });
     flushSync();
