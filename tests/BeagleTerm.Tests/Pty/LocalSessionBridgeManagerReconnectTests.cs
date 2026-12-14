@@ -30,7 +30,11 @@ public sealed class LocalSessionBridgeManagerReconnectTests
         public event EventHandler<TransportDisconnectedEventArgs>? Disconnected;
 
         public Task<JsonRpcResponse> SendRequestAsync(string method, object? @params = null,
-            CancellationToken ct = default) => throw new NotSupportedException();
+            CancellationToken ct = default)
+            => Hung ? new TaskCompletionSource<JsonRpcResponse>().Task : Task.FromResult(new JsonRpcResponse(1L, null, null));
+
+        /// <summary>The server is there and answers nothing.</summary>
+        public volatile bool Hung;
 
         public Task SendNotificationAsync(string method, object? @params = null,
             CancellationToken ct = default) => Task.CompletedTask;
@@ -356,6 +360,69 @@ public sealed class LocalSessionBridgeManagerReconnectTests
         var current = manager.CurrentBridge;
         Assert.True(manager.TriggerReconnect(LocalSessionBridgeManager.LocalKey));
         Assert.Same(current, manager.CurrentBridge);
+    }
+
+    /// <summary>Runs the clock until <paramref name="done"/>, a second at a time; returns how far it ran.</summary>
+    private static async Task<TimeSpan> RunClock(Microsoft.Extensions.Time.Testing.FakeTimeProvider clock, Func<bool> done, TimeSpan limit)
+    {
+        var ran = TimeSpan.Zero;
+        while (!done() && ran < limit)
+        {
+            clock.Advance(TimeSpan.FromSeconds(1));
+            ran += TimeSpan.FromSeconds(1);
+            await Task.Delay(5); // the watch runs on the pool
+        }
+        return ran;
+    }
+
+    [Fact]
+    public async Task AServerThatStopsAnswering_IsSaidAfterHalfAMinute_NeverRestartedByItself_AndTakenBackWhenItAnswers()
+    {
+        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider();
+        var bridge = new FakeBridge();
+        var ended = 0;
+        using var manager = NewManager(_ => Task.FromResult<ISessionBridge?>(bridge));
+        manager.Clock = clock;
+        manager.EndServer = _ => { Interlocked.Increment(ref ended); return null; };
+        Assert.True(await manager.TryInitializeAsync());
+        await RunClock(clock, () => manager.NotAnswering is not null, TimeSpan.FromSeconds(60));
+        Assert.Null(manager.NotAnswering); // it answers
+
+        bridge.Hung = true;
+        var ran = await RunClock(clock, () => manager.NotAnswering is not null, TimeSpan.FromMinutes(5));
+        Assert.NotNull(manager.NotAnswering);
+        Assert.True(ran >= TimeSpan.FromSeconds(20), $"said after {ran.TotalSeconds:0} s: a busy moment is not a hang");
+        await RunClock(clock, () => false, TimeSpan.FromMinutes(2));
+        Assert.Equal(0, Volatile.Read(ref ended));
+        Assert.Same(bridge, manager.CurrentBridge);
+
+        bridge.Hung = false;
+        await RunClock(clock, () => manager.NotAnswering is null, TimeSpan.FromMinutes(1));
+        Assert.Null(manager.NotAnswering);
+        Assert.False((await manager.RestartNotAnsweringAsync(CancellationToken.None)).Restarted);
+        Assert.Equal(0, Volatile.Read(ref ended));
+    }
+
+    [Fact]
+    public async Task RestartIt_EndsTheServer_AndTheNextOneIsConnected_WithoutCountingAsACrash()
+    {
+        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider();
+        var hung = new FakeBridge();
+        var built = 0;
+        using var manager = NewManager(_ => Task.FromResult<ISessionBridge?>(Interlocked.Increment(ref built) == 1 ? hung : new FakeBridge()));
+        manager.BackoffMs = [0, 0, 0];
+        manager.Clock = clock;
+        manager.EndServer = _ => { hung.RaiseDisconnected(); return null; };
+        Assert.True(await manager.TryInitializeAsync());
+        hung.Hung = true;
+        await RunClock(clock, () => manager.NotAnswering is not null, TimeSpan.FromMinutes(5));
+
+        var restart = manager.RestartNotAnsweringAsync(CancellationToken.None);
+        await RunClock(clock, () => restart.IsCompleted, TimeSpan.FromMinutes(1)); // it is asked once more first
+        Assert.True((await restart).Restarted);
+        Assert.True(await WaitFor(() => manager.IsAvailable && !ReferenceEquals(manager.CurrentBridge, hung)));
+        Assert.Null(manager.NotAnswering);
+        Assert.False(manager.KeepsStopping);
     }
 
     [Fact]

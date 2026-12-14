@@ -8,7 +8,7 @@ namespace BeagleTerm.Pty.Transport;
 /// so local sessions can be routed through the bridge using the same BridgeSessionContext
 /// pattern as workspace and WSL sessions.
 /// </summary>
-public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposable
+public sealed partial class LocalSessionBridgeManager : ISessionBridgeManager, IDisposable
 {
     /// <summary>The one connection key this manager owns: a local config's own key.</summary>
     internal const string LocalKey = TransportConfig.LocalConnectionKey;
@@ -259,6 +259,7 @@ public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposab
         catch (Exception ex)
         {
             DiagnosticLog.Log($"[LocalSessionBridgeManager] Initialization failed: {ex}");
+            if (ex is LocalDaemonNotAnsweringException silent) SetNotAnswering(new Silent(silent.Pid));
             Volatile.Write(ref _lastStartFailure, LocalServerUnavailableException.From(ex));
             return false;
         }
@@ -376,6 +377,7 @@ public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposab
 
         if (Volatile.Read(ref _disposed) == 1) return;
 
+        SetNotAnswering(null); // gone, which is not the same as silent: the reconnect says the rest
         // A live bridge is gone and recovery is starting: mark the key lost BEFORE any successful
         // reconnect, so a listener can tell that reconnect from a first connect.
         RaiseState(ConnectionStateKind.Reconnecting, e.Exception);
@@ -432,6 +434,8 @@ public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposab
 
     private void NoteConnected(ISessionBridge bridge)
     {
+        SetNotAnswering(null);
+        _ = WatchAnsweringAsync(bridge, _disposeCts.Token);
         CheckForOlderDaemon(bridge);
         Volatile.Write(ref _loggedHolderKey, null);
         if (Interlocked.Exchange(ref _refusedHolder, null) is not null)
@@ -837,6 +841,7 @@ public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposab
             catch (Exception ex)
             {
                 lastException = ex;
+                if (ex is LocalDaemonNotAnsweringException silent) SetNotAnswering(new Silent(silent.Pid));
                 DiagnosticLog.Log(
                     $"[LocalSessionBridgeManager] Reconnect attempt {attempt} failed: {ex.Message}");
                 continue;

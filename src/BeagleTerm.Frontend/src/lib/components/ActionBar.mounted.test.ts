@@ -17,7 +17,9 @@ const h = vi.hoisted(() => ({
   replacements: new Map<string, Record<string, unknown>>(),
   bootstrapFailed: false,
   local: undefined as { state: string; error?: string } | undefined,
-  request: vi.fn(async () => ({ ok: true, value: { triggered: true } }))
+  request: vi.fn(async (type: string): Promise<unknown> => ({ ok: true, value: type === 'connection:restartLocalServer' ? h.restart : { triggered: true } })),
+  restart: { restarted: true } as { restarted: boolean; message?: string },
+  handlers: new Map<string, (p: unknown) => void>()
 }));
 
 vi.mock('$lib/stores/local-holder.svelte', () => ({
@@ -50,11 +52,16 @@ vi.mock('$lib/stores/restore-status.svelte', () => ({
   }
 }));
 vi.mock('$lib/stores/rpc', () => ({ tryRequest: h.request }));
+vi.mock('$lib/stores/messages', () => ({
+  on: (type: string, fn: (p: unknown) => void) => { h.handlers.set(type, fn); return () => h.handlers.delete(type); },
+  onConnectionChange: () => () => {}, send: vi.fn(), discardQueued: vi.fn(), getConnectionStatus: () => 'connected'
+}));
 vi.mock('$lib/utils/host-name', () => ({ hostLabelOf: (k: string) => k }));
 vi.mock('$lib/utils/client-diagnostics', () => ({ recordDiagnostic: vi.fn() }));
 
 import { mount, unmount, flushSync } from 'svelte';
 import ActionBar from './ActionBar.svelte';
+import { localServer } from '$lib/stores/local-server.svelte';
 
 let host: HTMLElement | null = null;
 let mounted: Record<string, unknown> | null = null;
@@ -111,6 +118,30 @@ describe('ActionBar', () => {
     expect(row.textContent).toContain('stopped 5 times');
     (row.querySelector('[data-testid="local-server-start"]') as HTMLButtonElement).click();
     expect(h.request).toHaveBeenCalledWith('connection:reconnect', { connectionKey: 'local' });
+  });
+
+  it('says a background process is not answering, what a restart costs, and restarts only when pressed', async () => {
+    const stop = localServer.initialize();
+    const bar = render();
+    h.request.mockClear();
+    h.handlers.get('connection:localServer')!({ notAnswering: true, keepsTerminals: true });
+    flushSync();
+    const row = () => bar.querySelector('[data-testid="local-server-bar"]');
+    expect(row()!.getAttribute('role')).toBe('alert');
+    expect(row()!.textContent).toContain("isn't answering");
+    expect(row()!.textContent).toContain('keep running if you restart it');
+    expect(row()!.textContent).toContain('PowerShell tabs lose their variables');
+    expect(h.request).not.toHaveBeenCalled();
+
+    h.restart = { restarted: false, message: 'BeagleTerm could not end it.' };
+    (row()!.querySelector('[data-testid="local-server-restart"]') as HTMLButtonElement).click();
+    await vi.waitFor(() => expect(row()!.querySelector('[data-testid="local-server-error"]')?.textContent).toContain('could not end it'));
+    expect(h.request).toHaveBeenCalledWith('connection:restartLocalServer', {});
+
+    h.handlers.get('connection:localServer')!({ notAnswering: false });
+    flushSync();
+    expect(row()).toBeNull();
+    stop();
   });
 
   it('is one region with every row in it, most urgent first', () => {
