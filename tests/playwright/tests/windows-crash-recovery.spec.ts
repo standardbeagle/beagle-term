@@ -121,7 +121,7 @@ test.describe('the session server crashes', () => {
       const slowest = Math.max(0, ...crashes.map((c) => (c.pressRestart ? 90_000 : c.start ?? 0) + (c.session ?? 0)));
       writeFileSync(join(dir, 'long.proj'),
         `<Project><Target Name="Build"><Exec Command="ping -n ${Math.round(45 + slowest / 1000)} 127.0.0.1" /></Target></Project>`);
-      const compile = `${note('compile')}dotnet build --no-restore ${psQuote(join(dir, 'long.proj'))}; $LASTEXITCODE | Set-Content -LiteralPath ${psQuote(join(dir, 'compile.exit.pid'))}; Start-Sleep 600`;
+      const compile = `${note('compile')}dotnet build --no-restore -tl:off -v:normal ${psQuote(join(dir, 'long.proj'))}; $LASTEXITCODE | Set-Content -LiteralPath ${psQuote(join(dir, 'compile.exit.pid'))}; Start-Sleep 600`;
       await processTabs(page).first().click();
       await textarea(page).fill(`/tile pwsh -NoLogo -NoProfile -EncodedCommand ${encode(compile)}`);
       await textarea(page).press('Enter');
