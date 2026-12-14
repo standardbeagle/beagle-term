@@ -191,6 +191,10 @@ func browserArgs(v *browserVerb, a map[string]any) (map[string]any, string, erro
 	return args, panel, nil
 }
 
+func init() {
+	declareTargets("browser", map[string]int{"open": 1, "navigate": 1, "click": 1}, "--panel") // left out: the newest panel
+}
+
 // cmdBrowser implements `beaglectl browser <verb> [value] [--field value …] [--panel id] [--pretty]`.
 //
 //	beaglectl browser open http://localhost:5173

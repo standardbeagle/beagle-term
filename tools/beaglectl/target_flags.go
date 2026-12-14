@@ -21,8 +21,8 @@ var targetArguments = []string{"host", "desktop", "process", "processId", "proce
 	"session", "machine", "beside", "to", "target", "pid"}
 
 // targetIDs are the arguments that, left out, mean "every one", "the newest" or "the default one". They
-// must be strings too: anything else would be read as left out (fleet_release {lease_id: 7} released all).
-var targetIDs = []string{"id", "lease_id", "allocation_id", "run_id", "surface_id", "owner", "project",
+// must be strings too: anything else would be read as left out.
+var targetIDs = []string{"id", "run_id", "surface_id", "owner", "project",
 	"report_to", "panel", "panelId"}
 
 // checkTargetIDs refuses a blank or non-string value among names; null is the same as leaving it out.
@@ -44,45 +44,22 @@ func checkTargetIDs(args map[string]any, names []string) error {
 }
 
 // verbTargetFlags are flags that choose a target for some verbs only; elsewhere the same word is a switch
-// (`hooks install --project`) or text.
-var verbTargetFlags = map[string][]string{
-	"shutdown":  {"--id"}, // `cancel --id ""` cancelled whichever plan was in force
-	"notice":    {"--id", "--project"},
-	"interview": {"--id"},
-	"surface":   {"--id", "--owner"},
-	"check":     {"--id"},
-	"backlog":   {"--project"}, // left out, pause, resume and clear mean every project
-	"browser":   {"--panel"},   // left out: the newest panel
-	"op":        {"--report-to"},
-	"term":      {"--report-to"},
-}
+// (`hooks install --project`) or text. Each verb's file declares its own (declareTargets).
+var verbTargetFlags = map[string][]string{}
 
 // targetWords is how many of a subcommand's leading words name what it acts on. A blank one is an unset
-// variable, and is refused here: some of these read it as "the current one" or "all of them", the rest
-// were refused only by the daemon. "" is a verb with no subcommand.
-var targetWords = map[string]map[string]int{
-	"term": {"read": 1, "send": 1, "key": 1, "wait": 1, "watch": 1, "kill": 1, "rename": 1, "split": 1},
-	"desktop": {"rename": 1, "close": 1, "attach": 1, "shutdown": 1, "move": 2, "dock": 1, "undock": 1,
-		"pin": 1, "focus": 1, "split": 1},
-	"op":  {"get": 1, "wait": 1, "cancel": 1},
-	"msg": {"send": 1, "reply": 1, "ack": 1, "status": 1, "channel": 2},
-	"fleet": {"lease": 1, "renew": 1, "release": 1, "unreserve": 1, "cancel": 1,
-		"overuse": 2}, // overuse reply <incident>
-	"backlog":   {"remove": 1, "rm": 1, "move": 1, "retry": 1, "source": 2},
-	"surface":   {"post": 1, "ask": 1, "wait": 1, "close": 1, "archived": 1},
-	"interview": {"ask": 1, "wait": 1, "summary": 1, "close": 1},
-	"notice":    {"wait": 1},
-	"widget":    {"publish": 1, "remove": 1, "rm": 1},
-	"check":     {"get": 1},
-	"tag":       {"": 1},
-	"browser":   {"open": 1, "navigate": 1, "click": 1},
-	"editor":    {"open": 1, "read": 1, "write": 1, "save": 1, "close": 1},
-	"viewer":    {"open": 1, "close": 1},
-	"panel":     {"open": 1, "read": 1, "refresh": 1, "close": 1},
-	"chat":      {"open": 1, "close": 1},
-	"overlay":   {"focus": 1},
-	"dock":      {"move": 1},
+// variable, and is refused here: some verbs read it as "the current one" or "all of them", the rest were
+// refused only by the daemon. "" is a verb with no subcommand. Declared like verbTargetFlags.
+var targetWords = map[string]map[string]int{}
+
+// declareTargets is called from init beside a verb's definition: what in its arguments names a target.
+func declareTargets(verb string, words map[string]int, flags ...string) {
+	targetWords[verb] = words
+	verbTargetFlags[verb] = append(verbTargetFlags[verb], flags...)
 }
+
+// declareTargetIDs adds MCP arguments that are targets for a feature's own tools.
+func declareTargetIDs(names ...string) { targetIDs = append(targetIDs, names...) }
 
 // targetSwitches are the flags of those subcommands that take no value, so a word after one is a word.
 var targetSwitches = map[string]bool{

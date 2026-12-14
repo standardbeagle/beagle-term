@@ -377,6 +377,19 @@ func windowUsage(domain string) string {
 		domain, strings.Join(windowVerbNames(domain), "|"))
 }
 
+func init() {
+	for domain, words := range map[string]map[string]int{
+		"editor":  {"open": 1, "read": 1, "write": 1, "save": 1, "close": 1},
+		"viewer":  {"open": 1, "close": 1},
+		"panel":   {"open": 1, "read": 1, "refresh": 1, "close": 1},
+		"chat":    {"open": 1, "close": 1},
+		"overlay": {"focus": 1},
+		"dock":    {"move": 1},
+	} {
+		declareTargets(domain, words)
+	}
+}
+
 // cmdWindow implements `beaglectl <editor|viewer|panel|chat|overlay|dock> <verb> …`.
 //
 //	beaglectl editor open src/main.go --line 40
