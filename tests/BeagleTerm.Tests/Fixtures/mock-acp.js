@@ -85,6 +85,77 @@ function mockConfigOptions() {
 // loads, and a wrong one fails silently (the agent just answers about the wrong directory).
 let sessionCwd = null;
 
+// The MCP servers the client offered at session/new or session/load (ACP `mcpServers`). MOCK_ACP_MCP_CAPS
+// ("http", "http,sse") is what the mock advertises as mcpCapabilities; MOCK_ACP_RECORD_MCP names a file the
+// offered list is written to (a unit test reads what the agent was given). `/mcp`, `/mcp-tools` and
+// `/mcp-notice <title>` are test probes: list the servers, or start the client's stdio `beagleterm` server
+// and speak MCP to it, as a real agent does.
+let mcpServers = [];
+// Also as arguments (--mcp-caps=http, --record-mcp=<file>), so a test sets them without touching the
+// environment its whole process shares.
+function option(name, envName) {
+  const arg = process.argv.find((a) => a.startsWith('--' + name + '='));
+  return arg ? arg.slice(name.length + 3) : (process.env[envName] || '');
+}
+function mcpCaps() {
+  const caps = option('mcp-caps', 'MOCK_ACP_MCP_CAPS').split(',').map((c) => c.trim()).filter(Boolean);
+  return { http: caps.includes('http'), sse: caps.includes('sse') };
+}
+function recordMcp(params) {
+  mcpServers = (params && Array.isArray(params.mcpServers)) ? params.mcpServers : [];
+  const file = option('record-mcp', 'MOCK_ACP_RECORD_MCP');
+  if (file) {
+    try { fs.writeFileSync(file, JSON.stringify({ mcpServers, cwd: params && params.cwd })); } catch (_) { /* asserted by the test */ }
+  }
+}
+// One MCP exchange with the offered stdio server `name`: initialize, initialized, then `calls` in order.
+function mcpSession(name, calls) {
+  return new Promise((resolve) => {
+    const server = mcpServers.find((s) => s.name === name && !s.type);
+    if (!server) { resolve({ error: 'no stdio server ' + name }); return; }
+    const env = Object.assign({}, process.env);
+    for (const e of server.env || []) env[e.name] = e.value;
+    let child;
+    try {
+      child = require('child_process').spawn(server.command, server.args || [], { env, stdio: ['pipe', 'pipe', 'pipe'] });
+    } catch (e) { resolve({ error: 'spawn failed: ' + e.message }); return; }
+    let out = '';
+    const waiting = new Map();
+    let next = 1;
+    const timer = setTimeout(() => { try { child.kill(); } catch (_) {} resolve({ error: 'timeout' }); }, 30000);
+    child.on('error', (e) => { clearTimeout(timer); resolve({ error: 'spawn failed: ' + e.message }); });
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (d) => {
+      out += d;
+      const lines = out.split('\n');
+      out = lines.pop();
+      for (const l of lines) {
+        let m; try { m = JSON.parse(l); } catch (_) { continue; }
+        if (m.id !== undefined && waiting.has(m.id)) { const w = waiting.get(m.id); waiting.delete(m.id); w(m); }
+      }
+    });
+    const call = (method, params) => new Promise((res) => {
+      const id = next++;
+      waiting.set(id, res);
+      child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+    });
+    (async () => {
+      const init = await call('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'mock-acp', version: '1' } });
+      if (init.error) return { error: 'initialize: ' + JSON.stringify(init.error) };
+      child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
+      const results = [];
+      for (const [method, params] of calls) results.push(await call(method, params));
+      return { results };
+    })().then((r) => { clearTimeout(timer); try { child.stdin.end(); child.kill(); } catch (_) {} resolve(r); });
+  });
+}
+function toolText(r) {
+  if (!r || r.error) return 'ERROR ' + JSON.stringify(r && r.error);
+  const res = r.result || {};
+  const text = (res.content || []).map((c) => c.text || '').join(' ');
+  return (res.isError ? 'ERROR ' : 'OK ') + text;
+}
+
 // session/load is what a real agent offers to continue a conversation after its process is gone
 // (here: after the session daemon that spawned it restarted). The mock keeps each session's
 // exchanges in a file under the temp dir — memory would die with the process, which is the whole
@@ -167,7 +238,7 @@ function handle(msg) {
       clientCaps = (params && params.clientCapabilities) || null;
       reply(id, {
         protocolVersion: 1,
-        agentCapabilities: { loadSession: true },
+        agentCapabilities: { loadSession: true, mcpCapabilities: mcpCaps() },
         ...(authRequired ? { authMethods: AUTH_METHODS } : {}),
       });
       break;
@@ -179,6 +250,7 @@ function handle(msg) {
       if (signedOut()) { refuseAuth(id); break; }
       // Unknown to this mock's store: refuse, the way an agent that aged the session out would.
       // The client is expected to fall back to session/new rather than fail the chat.
+      recordMcp(params);
       const wanted = params && params.sessionId;
       const entries = wanted ? readHistory(wanted) : null;
       if (!entries) {
@@ -201,6 +273,7 @@ function handle(msg) {
     }
     case 'session/new':
       if (signedOut()) { refuseAuth(id); break; }
+      recordMcp(params);
       sessionCounter += 1;
       sessionCwd = (params && params.cwd) || null;
       // configOptions in the session/new result is where a real agent reports its model/mode
@@ -226,6 +299,28 @@ function handle(msg) {
     case 'session/prompt': {
       const sessionId = params && params.sessionId;
       const text = promptText(params);
+      const trimmed = text.trim();
+      if (trimmed === '/mcp' || trimmed === '/mcp-tools' || trimmed.startsWith('/mcp-notice')) {
+        const say = (body) => {
+          notify('session/update', { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { text: body } } });
+          reply(id, { stopReason: 'end_turn' });
+        };
+        if (trimmed === '/mcp') {
+          say('MCP: ' + (mcpServers.map((s) => s.name + '(' + (s.type || 'stdio') + ')').join(',') || 'none'));
+        } else if (trimmed === '/mcp-tools') {
+          mcpSession('beagleterm', [['tools/list', {}]]).then((r) => {
+            if (r.error) { say('MCP-TOOLS: ERROR ' + r.error); return; }
+            const tools = ((r.results[0].result || {}).tools || []).map((t) => t.name);
+            say('MCP-TOOLS: ' + tools.length + ' ' + tools.filter((n) => /^(notice_post|message_send|terminal_list)$/.test(n)).join(','));
+          });
+        } else {
+          const title = trimmed.slice('/mcp-notice'.length).trim() || 'Mock agent notice';
+          mcpSession('beagleterm', [['tools/call', { name: 'notice_post', arguments: { title, kind: 'update' } }]]).then((r) => {
+            say('MCP-NOTICE: ' + (r.error ? 'ERROR ' + r.error : toolText(r.results[0])));
+          });
+        }
+        break;
+      }
       // `/cwd` is a test probe, not part of ACP: it reports the cwd the client declared in
       // session/new alongside the process's real working directory. A separate keyword rather
       // than appending to every echo, so existing "Echo: ..." assertions keep working.

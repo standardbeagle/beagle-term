@@ -84,7 +84,6 @@
   interface Props {
     command?: string;
     args?: string[];
-    host?: string;
     psSessionId?: string;
     attachSessionId?: string;
     sessionManagerId?: string;
@@ -108,7 +107,7 @@
   }
 
   let {
-    command, args = [], host: _host, psSessionId: _psSessionId, attachSessionId, sessionManagerId, cwd, respawnOf, continueOf,
+    command, args = [], psSessionId: _psSessionId, attachSessionId, sessionManagerId, cwd, respawnOf, continueOf,
     fromCommand = false, executionId: _executionId, isFullscreen = false, completed = false,
     refreshToken = 0,
     onSessionCreated, onSessionExited, onFocus, onBlur

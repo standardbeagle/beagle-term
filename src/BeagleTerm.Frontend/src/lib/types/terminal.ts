@@ -321,7 +321,7 @@ export type TerminalOutput =
        * daemon kept the spawn's request under, which "Start again" hands back (`respawnOf`).
        */
       startAgain?: { respawnId: string } }
-  | { type: 'pty'; command?: string; args: string[]; host?: string; psSessionId?: string; attachSessionId?: string; cwd?: string; sessionManagerId?: string;
+  | { type: 'pty'; command?: string; args: string[]; psSessionId?: string; attachSessionId?: string; cwd?: string; sessionManagerId?: string;
       /**
        * A program the user's own running command started (`sm:terminal`: the htop of `clear && htop`),
        * attached rather than spawned. Like a spawn, it may take the keyboard (center-focus claimSpawn);
