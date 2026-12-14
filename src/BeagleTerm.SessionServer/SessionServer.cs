@@ -894,6 +894,8 @@ public sealed partial class SessionServer : IAsyncDisposable
         var ledger = Shutdown.ShutdownLedger.In(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory);
         _processHandler.Ledger = ledger;
         _smHandler.Ledger = ledger;
+        _processHandler.LeftRunning = _smHandler.LeftRunning = () => LeftRunning;
+        _processHandler.RetryLeft = _smHandler.RetryLeft = RetryLeftAsync;
         _acpHandler.Ledger = ledger;
         // A command's terminal the user was at (typed into, or it waits on them) makes the command interactive: never re-run.
         _smHandler.TerminalIsInteractive = pid => _processHandler.TryGetLiveProcess(pid, out var terminal)

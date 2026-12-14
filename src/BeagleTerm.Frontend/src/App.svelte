@@ -60,6 +60,7 @@
   import ReplaceServerChoiceDialog from '$lib/components/ReplaceServerChoiceDialog.svelte';
   import { replaceChoice } from '$lib/stores/replace-choice.svelte';
   import { localHolder } from '$lib/stores/local-holder.svelte';
+  import { localServer } from '$lib/stores/local-server.svelte';
   import { liveUpgradeStore } from '$lib/stores/live-upgrade.svelte';
   import SecretConsentDialog from '$lib/components/SecretConsentDialog.svelte';
   import WebDeviceApprovalDialog from '$lib/components/WebDeviceApprovalDialog.svelte';
@@ -758,6 +759,7 @@
     const stopReplaceFlows = replaceFlows.initialize();
     // This computer's session socket held by a daemon the window will not use (elevated / another session): say so.
     const stopLocalHolder = localHolder.initialize();
+    const stopLocalServer = localServer.initialize();
     // A host's session server upgraded live with nothing cut off: a status on its badge, never a message.
     const stopLiveUpgrades = liveUpgradeStore.initialize();
     // Terminals raise attention like the agent chats do: `claude` typed at the command bar asks
@@ -955,6 +957,7 @@
       stopSlotWaits();
       stopReplaceFlows();
       stopLocalHolder();
+      stopLocalServer();
       stopLiveUpgrades();
       stopProcessLook();
       stopProcessPlaces();

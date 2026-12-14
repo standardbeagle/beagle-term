@@ -1,3 +1,6 @@
+using BeagleTerm.App;
+using BeagleTerm.Utilities;
+
 namespace BeagleTerm.Pty.Transport;
 
 /// <summary>
@@ -12,7 +15,14 @@ namespace BeagleTerm.Pty.Transport;
 internal sealed class LocalServerStart(Func<DetachedProcess> start)
 {
     /// <param name="FirstLine">Its first line: the socket it serves. Null when it ended without one. Read once, by nobody's deadline.</param>
-    internal sealed record Starting(DetachedProcess Process, Task<string?> FirstLine);
+    internal sealed record Starting(DetachedProcess Process, Task<string?> FirstLine)
+    {
+        private readonly long _since = Environment.TickCount64;
+        public TimeSpan For => TimeSpan.FromMilliseconds(Environment.TickCount64 - _since);
+    }
+
+    /// <summary>Raised when <see cref="Pending"/> begins and ends. Never under the lock.</summary>
+    public event EventHandler? Changed;
 
     private readonly object _lock = new();
     private Starting? _pending;
@@ -23,15 +33,44 @@ internal sealed class LocalServerStart(Func<DetachedProcess> start)
     /// <summary>The server being waited for, started now when there is none.</summary>
     public Starting GetOrStart()
     {
+        Starting starting;
         lock (_lock)
         {
-            if (_pending is null)
-            {
-                var process = start();
-                _pending = new Starting(process, Task.Run(async () => await process.StandardOutput.ReadLineAsync().ConfigureAwait(false)));
-            }
-            return _pending;
+            if (_pending is { } already) return already;
+            var process = start();
+            _pending = starting = new Starting(process, Task.Run(async () => await process.StandardOutput.ReadLineAsync().ConfigureAwait(false)));
         }
+        Changed?.Invoke(this, EventArgs.Empty);
+        return starting;
+    }
+
+    /// <summary>
+    /// The user's "Restart it" for one that is stuck: ends that process and nothing else, so the next attempt starts
+    /// another. Never called by a timer. Null when it was done, or why not.
+    /// </summary>
+    public string? EndAtTheUsersRequest()
+    {
+        Starting starting;
+        lock (_lock)
+        {
+            if (_pending is not { } pending) return "It has started.";
+            starting = pending;
+            _pending = null;
+        }
+        Changed?.Invoke(this, EventArgs.Empty);
+        try
+        {
+            // This process only: what it has taken over runs in the PTY host, which outlives it.
+            if (!starting.Process.HasExited) starting.Process.Kill();
+            return null;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            DiagnosticLog.Log($"[LocalServerStart] Ending pid {starting.Process.Id} failed: {ex.GetType().Name}: {ex.Message}");
+            return "BeagleTerm could not end it. Sign out of Windows and in again to restart it.";
+        }
+        // Its pipe is still being read: released once that read has seen the end.
+        finally { _ = starting.FirstLine.ContinueWith(_ => starting.Process.Dispose(), TaskScheduler.Default); }
     }
 
     /// <summary>
@@ -46,9 +85,12 @@ internal sealed class LocalServerStart(Func<DetachedProcess> start)
         catch (TimeoutException) { throw LocalServerUnavailableException.StillStarting(); }
         lock (_lock)
         {
-            if (!ReferenceEquals(_pending, starting)) return (line, false);
+            if (!ReferenceEquals(_pending, starting))
+                // Nobody has it: the user ended it. Or another caller does, and it serves.
+                return line is null ? throw LocalServerUnavailableException.StillStarting() : (line, false);
             _pending = null;
-            return (line, true);
         }
+        Changed?.Invoke(this, EventArgs.Empty);
+        return (line, true);
     }
 }

@@ -15,11 +15,11 @@ namespace BeagleTerm.SessionServer;
 /// </summary>
 public sealed partial class SessionServer
 {
-    /// <summary>The whole recovery, at start, before a client is served. The window waits 10 s for a new server's socket.</summary>
-    internal static readonly TimeSpan CrashRecoveryBudget = TimeSpan.FromSeconds(6);
+    /// <summary>The whole recovery, at start, before a client is served. What has not answered by then is retried while serving.</summary>
+    internal static readonly TimeSpan CrashRecoveryBudget = TimeSpan.FromSeconds(15);
 
     /// <summary>One terminal: attach it and read what its last server had already been sent.</summary>
-    internal static readonly TimeSpan CrashReplayBudget = TimeSpan.FromSeconds(4);
+    internal static readonly TimeSpan CrashReplayBudget = TimeSpan.FromSeconds(10);
 
     /// <summary>Set by the real daemon (<c>Program</c>): it leaves notes beside its terminals, so they survive its crash.</summary>
     internal bool CrashRecovery { get; set; }
@@ -138,6 +138,7 @@ public sealed partial class SessionServer
                 ServerLog.Log($"crash-recovery: ending terminal pid {orphan.Pid} (host session {orphan.Session}): no session server holds it and it cannot be taken over");
                 client.SendControl(new System.Text.Json.Nodes.JsonObject { ["op"] = "close", ["session"] = orphan.Session });
             }
+            NoteLeft(recovered.OfType<Left>(), []);
             if (taken.Count == 0) return;
 
             _adoptedAttempts = taken.Max(r => r.Note.Attempts);
@@ -148,16 +149,106 @@ public sealed partial class SessionServer
         catch (Exception ex) { ServerLog.Log($"crash-recovery: failed: {ex.GetType().Name}: {ex.Message}"); }
     }
 
+    // ---- Terminals that did not answer at start: still running, and taken over as soon as they do ----------------
+
+    /// <summary>How long between the tries this server makes by itself, and how long a request that asks for one waits.</summary>
+    internal static readonly TimeSpan LeftRetryEvery = TimeSpan.FromSeconds(5);
+    internal static readonly TimeSpan LeftRequestWait = TimeSpan.FromSeconds(4);
+
+    /// <summary>What a client is told about one. Shown as it is (ErrorSanitizer allowlists it as a daemon refusal).</summary>
+    internal const string StillRunningMessage = "Still running. BeagleTerm hasn't reconnected to it yet, and keeps trying.";
+
+    /// <summary>By host session: the process id, null when its note could not be read either.</summary>
+    private readonly ConcurrentDictionary<uint, string?> _left = new();
+    private readonly object _leftLock = new();
+    private Task? _leftPass;
+    private Timer? _leftTimer;
+
+    /// <summary>The terminals known to be running that this server does not hold yet, and whether there are more it cannot name.</summary>
+    internal (IReadOnlyList<string> StillRunning, bool Unnamed) LeftRunning
+    {
+        get
+        {
+            var ids = _left.Values.ToList();
+            return ([.. ids.OfType<string>()], ids.Any(i => i is null));
+        }
+    }
+
+    private void NoteLeft(IEnumerable<Left> left, IEnumerable<uint> done)
+    {
+        foreach (var session in done) _left.TryRemove(session, out _);
+        foreach (var l in left) _left[l.Session] = l.ProcessId ?? _left.GetValueOrDefault(l.Session);
+        lock (_leftLock)
+        {
+            if (_left.IsEmpty) { _leftTimer?.Dispose(); _leftTimer = null; }
+            else _leftTimer ??= new Timer(_ => _ = TakeOverLeftAsync(), null, LeftRetryEvery, LeftRetryEvery);
+        }
+    }
+
+    /// <summary>
+    /// For a request that concerns terminals (a list, a reconcile, an attach: the window's Retry): another try now, waited
+    /// for briefly. At once when nothing was left.
+    /// </summary>
+    internal async Task RetryLeftAsync(CancellationToken ct)
+    {
+        if (_left.IsEmpty) return;
+        try { await TakeOverLeftAsync().WaitAsync(LeftRequestWait, ct).ConfigureAwait(false); }
+        catch (TimeoutException) { }
+    }
+
+    /// <summary>One try at everything left, shared by all who ask meanwhile. Never throws, and never ends a terminal.</summary>
+    private Task TakeOverLeftAsync()
+    {
+        lock (_leftLock) return _leftPass is { IsCompleted: false } running ? running : _leftPass = Task.Run(PassAsync);
+
+        async Task PassAsync()
+        {
+            try
+            {
+                if (_left.IsEmpty || Volatile.Read(ref _disposed) == 1 || Volatile.Read(ref _upgrading) == 1 || HandedOver) return;
+                // AdoptHandover starts a rebuild of its own: never two at once.
+                await _handoverRebuild.ConfigureAwait(false);
+                using var budget = new CancellationTokenSource(CrashRecoveryBudget);
+                if (await PtyHostRouting.ExistingAsync(budget.Token).ConfigureAwait(false) is not { } client) return;
+                var listed = await client.ListAsync(budget.Token).ConfigureAwait(false);
+                var waiting = listed.Where(s => !s.Attached && _left.ContainsKey(s.Session)).ToList();
+                var gone = _left.Keys.Except(waiting.Select(s => s.Session)).ToList();
+                var tried = await Task.WhenAll(waiting.Select(s => TakeOverAsync(client, s, budget.Token))).ConfigureAwait(false);
+                var taken = tried.OfType<Recovered>().ToList();
+                if (Volatile.Read(ref _disposed) == 1 || Volatile.Read(ref _upgrading) == 1 || HandedOver)
+                {
+                    foreach (var t in taken) t.Connection.ReleaseToHost();
+                    return;
+                }
+                if (taken.Count > 0)
+                {
+                    var lineage = PredecessorInstanceIds;
+                    using var package = PackageOf(taken);
+                    AdoptHandover(package);
+                    PredecessorInstanceIds = [.. lineage.Concat(PredecessorInstanceIds).Distinct(StringComparer.Ordinal)];
+                    ServerLog.Log($"crash-recovery: took over {taken.Count} terminal(s) that had not answered at start");
+                    await _handoverRebuild.ConfigureAwait(false);
+                }
+                NoteLeft([], gone.Concat(tried.Where(t => t is not Left).Select(t => t.Session)));
+            }
+            catch (Exception ex) { ServerLog.Log($"crash-recovery: another try failed: {ex.GetType().Name}: {ex.Message}"); }
+        }
+    }
+
     private abstract record TakeOver(uint Session);
     private sealed record Recovered(uint Session, CrashNote Note, HostPtyConnection Connection, byte[] Replay) : TakeOver(Session);
     /// <summary>Cannot be taken over, now or later: its terminal is ended.</summary>
     private sealed record Ended(uint Session) : TakeOver(Session);
-    /// <summary>Did not answer in time, or three servers in a row went down with it: left running, for the next start.</summary>
-    private sealed record Left(uint Session) : TakeOver(Session);
+    /// <summary>Did not answer in time: left running, and tried again (<see cref="TakeOverLeftAsync"/>).</summary>
+    private sealed record Left(uint Session, string? ProcessId) : TakeOver(Session);
 
-    private static async Task<TakeOver> TakeOverAsync(PtyHostClient client, HostSessionInfo session, CancellationToken ct)
+    /// <summary>Test seam: a terminal whose host does not answer for it.</summary>
+    internal Func<string, bool>? UnansweredForTests { get; set; }
+
+    private async Task<TakeOver> TakeOverAsync(PtyHostClient client, HostSessionInfo session, CancellationToken ct)
     {
         HostPtyConnection? connection = null;
+        string? processId = null;
         try
         {
             using var step = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -167,16 +258,18 @@ public sealed partial class SessionServer
                 ServerLog.Log($"crash-recovery: host session {session.Session} carries no note this build can read");
                 return new Ended(session.Session);
             }
-            var from = note.Process!.Host!.Offset;
-            connection = await client.AttachAsync(session.Session, from, session.Pid, step.Token).ConfigureAwait(false);
+            processId = note.Process!.Id;
+            if (UnansweredForTests?.Invoke(processId) == true) throw new TimeoutException();
             if (note.Attempts >= CrashNote.MaxAttempts)
             {
-                await client.NoteAsync(session.Session, (note with { Attempts = 0 }).Write(), step.Token).ConfigureAwait(false);
-                connection.ReleaseToHost();
-                ServerLog.Log($"crash-recovery: {note.Attempts} session servers in a row went down soon after taking over {Short(note.Process.Id)} " +
-                    $"(pid {session.Pid}); left running without one this time, and offered to the next that starts");
-                return new Left(session.Session);
+                // Its saved screen or the output after it may be what takes servers down. The program is neither: it is
+                // taken over from here on, with an empty screen until it draws again.
+                note = note with { Process = note.Process with { Screen = null, Host = note.Process.Host! with { Offset = kept.SentTo } } };
+                ServerLog.Log($"crash-recovery: {note.Attempts} session servers in a row went down soon after taking over {Short(processId)} " +
+                    $"(pid {session.Pid}); taking it over without its saved screen");
             }
+            var from = note.Process!.Host!.Offset;
+            connection = await client.AttachAsync(session.Session, from, session.Pid, step.Token).ConfigureAwait(false);
             // Counted before its state is used: should that be what takes this server down, the next one sees it.
             note = note with { Attempts = note.Attempts + 1 };
             await client.NoteAsync(session.Session, note.Write(), step.Token).ConfigureAwait(false);
@@ -198,7 +291,7 @@ public sealed partial class SessionServer
         {
             connection?.ReleaseToHost();
             ServerLog.Log($"crash-recovery: host session {session.Session} (pid {session.Pid}) did not answer in time ({ex.GetType().Name}); left running");
-            return new Left(session.Session);
+            return new Left(session.Session, processId);
         }
     }
 
@@ -227,6 +320,7 @@ public sealed partial class SessionServer
     internal async Task CrashForTestsAsync()
     {
         _crashNoteTimer?.Dispose();
+        lock (_leftLock) _leftTimer?.Dispose();
         await ReleaseEndpointAsync().ConfigureAwait(false);
         await PtyHostRouting.DropConnectionForTestsAsync().ConfigureAwait(false);
     }

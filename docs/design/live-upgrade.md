@@ -630,11 +630,15 @@ nothing is wrong (`SessionServer.CrashRecovery.cs`).
 - **What is still ended:** a session with no note this build can read (a host from before notes, a
   later note format).
 - **A terminal that takes its daemon with it** cannot do so every second: after three daemons in a row
-  went down inside a minute of taking it over (`CrashNote.Attempts`) the fourth leaves it running,
-  unheld, and the one after is offered it again. It is never ended for the count, which cannot tell it
-  from a terminal whose daemons were killed for starting slowly.
+  went down inside a minute of taking it over (`CrashNote.Attempts`) it is taken over without its saved
+  screen, which may be the cause. It is never ended for the count, which cannot tell it from a terminal
+  whose daemons were killed for starting slowly.
+- **A terminal whose host does not answer in time** runs on. The daemon serves without it, says
+  `stillRunning` on every list and reconcile, tries again every five seconds and whenever a window asks
+  (its Retry now), and the window says "Still running", never "lost".
 - **The window never kills a starting daemon** (`LocalServerStart`). An attempt that stops waiting leaves
-  it, and the next one waits for the same process.
+  it, and the next one waits for the same process. `LocalServerBar` shows how long it has been starting
+  and after a minute offers the user another.
 - **No PowerShell session is built on the way.** The managers are rebuilt in the background, as after an
   upgrade: a daemon that built one first answered so late on a busy machine that the window killed it.
 - **What a crash still loses:** runspaces in the daemon, ACP agents and pipes chats (`/claude`).

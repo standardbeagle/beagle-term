@@ -39,7 +39,7 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader, ITreeD
     // How long one attempt listens for a new server's first word. Not a limit on the server: LocalServerStart leaves it
     // starting and the next attempt goes on listening to the same one.
     private static readonly TimeSpan StartSilence = TimeSpan.FromSeconds(45);
-    private static readonly LocalServerStart Starts = new(() => StartServerProcess(
+    internal static readonly LocalServerStart Starts = new(() => StartServerProcess(
         FindServerBinary() ?? throw LocalServerUnavailableException.BinaryMissing()));
 
     // 15s (not 5s) to survive a cold PowerShell runspace open on a freshly-spawned or just-woken

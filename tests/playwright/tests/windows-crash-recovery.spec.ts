@@ -69,7 +69,7 @@ const isAlive = (pid: number) => { try { process.kill(pid, 0); return true; } ca
 
 
 /** What the next session server is slowed down by, and how long the terminal may then stand still. */
-interface Crash { start?: number; session?: number; silentMs?: number }
+interface Crash { start?: number; session?: number; silentMs?: number; pressRestart?: boolean }
 const slowFile = join(tmpdir(), 'beagle-e2e-slow-start');
 
 test.describe('the session server crashes', () => {
@@ -88,7 +88,8 @@ test.describe('the session server crashes', () => {
   for (const [name, crash] of [
     ['its PowerShell session takes 12 s to build', { session: 12_000 }],
     ['its PowerShell session takes 70 s to build', { session: 70_000 }],
-    ['it takes 70 s before it serves at all', { start: 70_000, silentMs: 150_000 }],
+    ['it takes 90 s before it serves at all', { start: 90_000, silentMs: 150_000 }],
+    ['it is stuck, and the user restarts it', { start: 900_000, silentMs: 120_000, pressRestart: true }],
   ] as [string, Crash][]) {
     test(`the same when the next server is slow: ${name}`, ({ browser }) => {
       test.skip(process.env.BEAGLE_E2E_SLOW_START !== '1', 'needs BEAGLE_E2E_SLOW_START=1 for the backend and the spec');
@@ -117,7 +118,7 @@ test.describe('the session server crashes', () => {
       await expect.poll(async () => maxTick(await allText(page), token), { timeout: 45_000 }).toBeGreaterThanOrEqual(3);
 
       // A real build that is still going when the server dies, and has to finish.
-      const slowest = Math.max(0, ...crashes.map((c) => (c.start ?? 0) + (c.session ?? 0)));
+      const slowest = Math.max(0, ...crashes.map((c) => (c.pressRestart ? 90_000 : c.start ?? 0) + (c.session ?? 0)));
       writeFileSync(join(dir, 'long.proj'),
         `<Project><Target Name="Build"><Exec Command="ping -n ${Math.round(45 + slowest / 1000)} 127.0.0.1" /></Target></Project>`);
       const compile = `${note('compile')}dotnet build --no-restore ${psQuote(join(dir, 'long.proj'))}; $LASTEXITCODE | Set-Content -LiteralPath ${psQuote(join(dir, 'compile.exit.pid'))}; Start-Sleep 600`;
@@ -144,7 +145,22 @@ test.describe('the session server crashes', () => {
         crash++;
         if (slow.start || slow.session) writeFileSync(slowFile, `start=${slow.start ?? 0}\nsession=${slow.session ?? 0}\n`);
         const before = maxTick(await allText(page), token);
-        const killed = await restartSessionDaemon(180_000);
+        console.log(`[crash ${crash}] pids before: ${JSON.stringify(pids)}`);
+        const back = restartSessionDaemon(240_000);
+        if (slow.start) {
+          const bar = page.locator('[data-testid="local-server-bar"]');
+          await expect(bar.getByTestId('local-server-starting'), 'how long it has taken is not shown').toBeVisible({ timeout: 30_000 });
+          await expect(bar).toContainText('Programs in your terminals keep running');
+          expect(await bar.getByTestId('local-server-restart').count(), 'offered at once').toBe(0);
+          const restart = bar.getByTestId('local-server-restart');
+          await expect(restart, 'no way out of a server that does not start').toBeVisible({ timeout: 80_000 });
+          await expect(bar).toContainText('ends only the process that is starting');
+          if (slow.pressRestart) {
+            rmSync(slowFile, { force: true });
+            await restart.click();
+          }
+        }
+        const killed = await back;
         expect(killed.length, 'no E2E session daemon was recorded: nothing to kill').toBeGreaterThan(0);
 
         // The programs: the same processes, not started again.
@@ -152,6 +168,8 @@ test.describe('the session server crashes', () => {
         expect(isAlive(pids.shell), `crash ${crash}: the shell was ended`).toBe(true);
         expect(isAlive(pids.compile), `crash ${crash}: the running build was ended`).toBe(true);
         expect({ build: pidOf('build'), shell: pidOf('shell'), compile: pidOf('compile') }, `crash ${crash}: a program was started again`).toEqual(pids);
+
+        console.log(`[crash ${crash}] pids after:  ${JSON.stringify({ build: pidOf('build'), shell: pidOf('shell'), compile: pidOf('compile') })}, all running`);
 
         // The window: no reload and no click. The tile's output goes on arriving.
         await expect.poll(async () => maxTick(await allText(page), token), {

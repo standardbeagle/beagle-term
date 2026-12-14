@@ -195,7 +195,7 @@
           </button>
         {/if}
         <button type="button" class="marker-btn" data-testid="retry-interruption" onclick={retry}>
-          Retry
+          {entry?.detail?.startsWith('Still running.') ? 'Retry now' : 'Retry'}
         </button>
       {/if}
       <button type="button" class="marker-btn" data-testid="dismiss-interruption" onclick={dismiss}>

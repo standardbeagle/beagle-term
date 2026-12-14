@@ -119,7 +119,7 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
     }
 
     [SkippableFact]
-    public async Task ATerminalThreeServersInARowWentDownWith_IsLeftRunning_AndOfferedToTheNext()
+    public async Task ATerminalThreeServersInARowWentDownWith_IsStillTakenOver_WithoutItsSavedScreen()
     {
         SkipUnlessShell();
         UseHost();
@@ -147,14 +147,53 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
             }
 
             await NextAsync();
-            Assert.False(await HeldAsync(), "a fourth server in a row does not risk itself");
-            Assert.True(LiveUpgradeTests.IsAlive(pid), "and does not end the program for it: the servers may only have been slow");
-
-            await NextAsync();
-            Assert.True(await HeldAsync(), "the next start is offered it again");
+            Assert.True(await HeldAsync(), "the fourth holds it too: never left out, and never ended for the count");
             Assert.True(LiveUpgradeTests.IsAlive(pid));
+            Assert.Empty(server.LeftRunning.StillRunning);
         }
         finally { await server.DisposeAsync(); }
+    }
+
+    /// <summary>
+    /// A terminal whose host does not answer for it at start is running, not lost: the server says so on every question
+    /// about it, never "not found" (which a window reads as proof that it ended), and takes it over as soon as it answers.
+    /// </summary>
+    [SkippableFact]
+    public async Task ATerminalThatDoesNotAnswerAtStart_IsSaidToRun_AndARetryTakesItOver()
+    {
+        SkipUnlessShell();
+        UseHost();
+        var first = await StartAsync(Daemon.CreateIsolatedForTests());
+        Daemon? next = null;
+        try
+        {
+            var (processId, pid, managerId) = await LiveUpgradeTests.StartTickingTerminalAsync(first);
+            await first.WriteCrashNotesAsync();
+            await CrashAsync(first);
+
+            var silent = true;
+            next = Daemon.CreateSuccessorForTests(first);
+            next.UnansweredForTests = id => id == processId && Volatile.Read(ref silent);
+            await StartAsync(next);
+            await using var client = await DaemonWireClient.ConnectAsync(next);
+
+            var reconcile = LiveUpgradeTests.Result(await client.RequestAsync("sm.reconcile", new { sessionManagerId = managerId }), "sm.reconcile");
+            Assert.Equal(processId, Assert.Single(reconcile.GetProperty("stillRunning").GetProperty("ids").EnumerateArray()).GetString());
+            var refused = (await client.RequestAsync("process.attach", new { processId })).GetRawText();
+            Assert.Contains("Still running", refused);
+            Assert.DoesNotContain("not found", refused);
+            Assert.True(LiveUpgradeTests.IsAlive(pid));
+
+            Volatile.Write(ref silent, false);
+            LiveUpgradeTests.Result(await client.RequestAsync("process.attach", new { processId }), "process.attach");
+            Assert.True(LiveUpgradeTests.IsAlive(pid));
+            Assert.Empty(next.LeftRunning.StillRunning);
+        }
+        finally
+        {
+            await first.DisposeAsync();
+            if (next is not null) await next.DisposeAsync();
+        }
     }
 
     /// <summary>

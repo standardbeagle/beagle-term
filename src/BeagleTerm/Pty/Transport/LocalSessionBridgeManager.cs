@@ -318,6 +318,18 @@ public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposab
         throw Volatile.Read(ref _lastStartFailure) ?? LocalServerUnavailableException.From(null);
     }
 
+    /// <summary>The server this window is starting, for <c>LocalServerBar</c>. Settable for tests.</summary>
+    internal LocalServerStart ServerStart { get; set; } = LocalSessionBridge.Starts;
+
+    /// <summary>"Restart it" for a server that has been starting too long: ends that one and starts another. Null, or why not.</summary>
+    internal string? RestartStarting()
+    {
+        if (ServerStart.EndAtTheUsersRequest() is { } why) return why;
+        Log("[LocalSessionBridgeManager] Ended a session server that had not answered yet, at the user's request; starting another");
+        TriggerReconnect(LocalKey);
+        return null;
+    }
+
     /// <summary>Why the last attempt to start or reach the local session server failed, for the user.</summary>
     private LocalServerUnavailableException? _lastStartFailure;
 

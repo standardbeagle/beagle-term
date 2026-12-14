@@ -62,6 +62,30 @@ public sealed class LocalServerStartTests
     }
 
     [Fact]
+    public async Task TheUsersRestart_EndsThatOne_AndTheNextAttemptStartsAnother()
+    {
+        var never = Path.Combine(Path.GetTempPath(), $"bt-never-{Guid.NewGuid():N}");
+        var starts = new LocalServerStart(() => SlowServer(never));
+        var changes = 0;
+        starts.Changed += (_, _) => changes++;
+        var stuck = starts.GetOrStart();
+        using var stuckProcess = Process.GetProcessById(stuck.Process.Id);
+        var waiting = starts.WaitAsync(stuck, TestTimeouts.Hang, default);
+
+        Assert.Null(starts.EndAtTheUsersRequest());
+
+        await Assert.ThrowsAsync<LocalServerUnavailableException>(() => waiting);
+        await stuckProcess.WaitForExitAsync().WaitAsync(TestTimeouts.Hang);
+        Assert.Null(starts.Pending);
+        Assert.Equal(2, changes);
+        Assert.Equal("It has started.", starts.EndAtTheUsersRequest());
+
+        var another = starts.GetOrStart();
+        Assert.NotSame(stuck, another);
+        Assert.Null(starts.EndAtTheUsersRequest());
+    }
+
+    [Fact]
     public async Task OneThatEndsWithoutAWord_IsForgotten_SoTheNextAttemptStartsAnother()
     {
         var starts = new LocalServerStart(() =>
