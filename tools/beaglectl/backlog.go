@@ -373,6 +373,11 @@ func filterFinished(raw json.RawMessage) json.RawMessage {
 	return b
 }
 
+func init() {
+	// --project left out: pause, resume and clear mean every project.
+	declareTargets("backlog", map[string]int{"remove": 1, "rm": 1, "move": 1, "retry": 1, "source": 2}, "--project")
+}
+
 func cmdBacklog(args []string) {
 	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" || args[0] == "help" {
 		fmt.Fprintln(os.Stderr, backlogUsage)

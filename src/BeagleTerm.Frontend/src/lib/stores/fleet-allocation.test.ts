@@ -134,3 +134,21 @@ describe('fleetAllocationStore', () => {
     expect(fleetPanel.isOpen).toBe(false);
   });
 });
+
+describe('inventoryHosts (the inventory as hosts the rail always shows)', () => {
+  it('names each machine with an ssh destination, in inventory order, by its own name; never a Windows surface', async () => {
+    const { inventoryHosts } = await import('./fleet-allocation.svelte');
+    const snap = fixtureSnapshot({});
+    snap.machines = [
+      { name: 'buildhost3', role: 'runner', state: 'ok', os: 'linux', ssh: 'buildhost3' },
+      { name: 'buildhost3-win', role: 'e2e', state: 'ok', os: 'windows', ssh: 'buildhost3-win' },
+      { name: 'ubuntu', role: 'wsl', state: 'ok', os: 'linux' },
+      { name: 'basebox', role: 'runner', state: 'unreachable', os: 'linux', ssh: 'dev@basebox' }
+    ];
+    expect(inventoryHosts(snap)).toEqual([
+      { uri: 'workspace://buildhost3', label: 'buildhost3' },
+      { uri: 'workspace://dev@basebox', label: 'basebox' }
+    ]);
+    expect(inventoryHosts(null)).toEqual([]);
+  });
+});

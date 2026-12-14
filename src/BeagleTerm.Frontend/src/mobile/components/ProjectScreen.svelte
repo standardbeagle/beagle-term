@@ -20,6 +20,8 @@
   import { createProjectAgents, START_AGENTS_SCOPE } from '../project-agents.svelte';
   import type { MobileTransport } from '../transport';
   import { onDestroy, untrack } from 'svelte';
+  import ChatRow from './ChatRow.svelte';
+  import { CHATS_SCOPE, type MobileChats } from '../chats.svelte';
 
   interface Props {
     store: MobileInboxStore;
@@ -29,9 +31,16 @@
     transport?: Pick<MobileTransport, 'request' | 'on'>;
     /** The device's scopes (`agents` = Start agents). */
     scopes?: readonly string[];
+    /** The `/acp` chats: this project's are listed beside its terminals, and "Start agent" can start one. */
+    chats?: MobileChats;
   }
 
-  let { store, group, onclose, transport, scopes = [] }: Props = $props();
+  let { store, group, onclose, transport, scopes = [], chats }: Props = $props();
+
+  // Listed while the sheet is open.
+  const releaseChats = untrack(() => (chats && group.key ? chats.hold() : null));
+  onDestroy(() => releaseChats?.());
+  const projectChats = $derived(chats && group.key ? chats.forProject(group.key, group.via) : []);
 
   // The sheet is for one project on one host for as long as it is open (MobileApp mounts one per project, keyed).
   const agents = untrack(() => transport && group.key
@@ -86,8 +95,16 @@
           </button>
         {/if}
         {#if error}<p class="error" role="alert">{error}</p>{/if}
+        {#if projectChats.length}
+          <h3 class="chats-title">Agent chats</h3>
+          {#each projectChats as c (c.chatId)}
+            <ChatRow chat={c} onopen={() => chats?.open({ chatId: c.chatId, via: c.via, agent: c.agent })} />
+          {/each}
+        {/if}
         {#if agents}
-          <StartAgent {agents} canStart={scopes.includes(START_AGENTS_SCOPE)} onopen={jump} />
+          <StartAgent {agents} canStart={scopes.includes(START_AGENTS_SCOPE)} onopen={jump}
+            canChat={scopes.includes(CHATS_SCOPE)}
+            onstartchat={chats && group.key ? (agent, prompt) => chats.start({ key: group.key!, via: group.via }, agent, prompt) : undefined} />
         {/if}
       {:else if id === 'messages'}
         <ProjectMessages {store} rows={messages} {shown} />
@@ -116,6 +133,12 @@
     color: var(--text-primary);
     font: inherit;
     font-weight: 600;
+  }
+
+  .chats-title {
+    font-size: 15px;
+    font-weight: 650;
+    margin: 8px 4px 0;
   }
 
   .error {

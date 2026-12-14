@@ -449,7 +449,7 @@
           onclick={() => usable && connectRecent(entry)}
           onkeydown={(e) => { if (usable && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); connectRecent(entry); } }}
         >
-          <span class="picker-item-name">{entry.sourceUri ?? entry.sourceKind}</span>
+          <span class="picker-item-name">{entry.label ?? entry.sourceKind}</span>
           {#if !entry.connectionProfileId && entry.sourceUri && onManageConnections}
             <button type="button" class="host-btn small" data-testid="recent-save" title="Save as a named profile"
               onclick={(e) => void saveRecent(entry, e)}>Save…</button>
