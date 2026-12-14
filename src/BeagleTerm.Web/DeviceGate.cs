@@ -102,9 +102,10 @@ internal static partial class DeviceGate
     /// <summary>
     /// Full terminal: "New terminal here" — the user's shell started in a project's checkout (the daemon picks the
     /// folder and the shell from a project key). A new shell is as much power as typing into any shell, so it is the
-    /// Full terminal scope's and no other's (W3-contract.md §3.6).
+    /// Full terminal scope's and no other's (W3-contract.md §3.6). <c>shell:list</c> names the Windows shells that host
+    /// can open instead, for the same button.
     /// </summary>
-    private static readonly string[] NewTerminal = ["process:spawnInProject"];
+    private static readonly string[] NewTerminal = ["process:spawnInProject", "shell:list"];
 
     /// <summary>Pushed: a watched terminal's screen — to the socket that holds the watch only (DeviceSocketHub).</summary>
     private static readonly string[] TerminalViewPushes = ["screen:event"];

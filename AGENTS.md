@@ -995,6 +995,16 @@ stateless must return null so it is not queued behind an unrelated stream. Raisi
 deadline only moves the cliff either way. If you add a long-running RPC, the heartbeat already
 covers it; if you add a *new wire*, carry the heartbeat across it.
 
+**A Windows shell on a WSL host is a command name the daemon resolves** (`windows:pwsh`,
+`WindowsShellHost`; docs/features/windows-shells.md). The name is what a tile, an attachment and a restart
+keep, so every start finds the program, checks its rights and maps the folder again; never record the
+resolved path. Three rules, each measured: it starts through the distro init's `/run/WSL/1_interop`, never
+an inherited `WSL_INTEROP` (a program started through a `wsl.exe`'s own socket dies with that `wsl.exe`, so
+closing the window killed the shell); it is refused at High integrity (interop runs programs as whoever
+started the distro, and a distro started by a highest-privileges task makes every one an administrator's
+with no prompt); and `WSLENV` is cut to what the daemon itself was started with, because it is the only way
+a token or secret could cross.
+
 **The frontend↔GUI hop has one request/response layer: `lib/stores/rpc.ts`.** The bus underneath it
 (`messages.ts`) is fire-and-forget pub/sub, which is right for output streams and wrong for the
 majority of traffic, which is requests expecting exactly one answer. Every feature used to

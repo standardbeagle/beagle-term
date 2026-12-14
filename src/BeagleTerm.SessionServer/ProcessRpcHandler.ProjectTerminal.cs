@@ -5,13 +5,13 @@ using BeagleTerm.Utilities;
 namespace BeagleTerm.SessionServer;
 
 /// <summary>
-/// <c>process.spawnInProject {project}</c>: "New terminal here" — the user's shell, started in a project's checkout on
+/// <c>process.spawnInProject {project, shell?}</c>: "New terminal here" — the user's shell, started in a project's checkout on
 /// this host, for a client that holds no terminal of its own (the phone, through the web host: W3-contract.md §3.6).
 ///
 /// <para>
 /// The client names a project KEY, never a path or a command: the daemon decides where (<see cref="ProjectRoot"/>, the
 /// registry's own record of the project's checkouts) and what (<see cref="ShellResolver.GetDefaultShell"/>, the user's
-/// shell). It starts in one of this daemon's live session managers, unheld — like a tmux split — so no client's
+/// shell, or one of this host's Windows shells by its <c>shell.list</c> name). It starts in one of this daemon's live session managers, unheld — like a tmux split — so no client's
 /// disconnect ends it and the window's dock lists it as unplaced until a desktop shows it. A host with no live session
 /// manager has nothing to start it in and says so (<c>no-session</c>); nothing here connects a session.
 /// </para>
@@ -44,6 +44,14 @@ internal sealed partial class ProcessRpcHandler
                 new { reason = "no-folder" }, ct);
             return;
         }
+        // The one choice of program a client has: a Windows shell of this host, by name (shell.list).
+        var chosen = request.GetStringParam("shell");
+        if (!string.IsNullOrEmpty(chosen) && WindowsShells.WindowsShellCommand.NameOf(chosen) is null)
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "That shell is not one this host offers",
+                new { reason = "bad-request" }, ct);
+            return;
+        }
         // Any live session manager of this daemon: the shell runs as the daemon's user wherever it starts.
         var sm = _sessionManagers.Values.OrderBy(m => m.Id, StringComparer.Ordinal).FirstOrDefault();
         if (sm is null && SpawnInProjectOverride is null)
@@ -53,7 +61,7 @@ internal sealed partial class ProcessRpcHandler
             return;
         }
 
-        var shell = ShellResolver.GetDefaultShell();
+        var shell = string.IsNullOrEmpty(chosen) ? ShellResolver.GetDefaultShell() : chosen;
         ManagedProcess managed;
         try
         {
@@ -66,6 +74,11 @@ internal sealed partial class ProcessRpcHandler
                     tmuxPane: PaneRegistry.PaneId(pane));
                 _panes.Bind(managed.Id, pane, window: pane, title: null, cwd: root);
             }
+        }
+        catch (WindowsShells.WindowsShellUnavailableException no)
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InternalError, no.Message, new { reason = no.Reason }, ct);
+            return;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

@@ -250,6 +250,57 @@ public class AcpPermissionLevelLifecycleTests
     }
 
     /// <summary>
+    /// An agent whose command runs in a BeagleTerm terminal asks first, then names the command again when it starts it.
+    /// At Review the second is what runs, so it is what is judged: not the words of the first, nor its folder or environment.
+    /// </summary>
+    [SkippableFact]
+    public async Task Review_JudgesTheTerminalThatRuns_NotTheRequestThatAnnouncedIt()
+    {
+        var command = MockCommand();
+        Skip.If(command is null, "Node or space-free mock-acp.js path unavailable");
+        using var project = new BeagleTerm.Tests.Review.ReviewProject();
+        var host = new RecordingTerminalHost();
+        await using var svc = new AcpService { Reviewer = new BeagleTerm.Review.ActionReviewer(project.Probe), Terminals = host };
+        var watch = new Watch(svc);
+        await svc.CreateSessionAsync(null, project.Root, command, "review-term", sendInitialPrompt: false, permission: AcpPermissionLevel.Review).WaitAsync(Timeout);
+
+        await svc.SendMessageAsync("review-term", """/term {"command":"cat","args":["notes.txt"]}""").WaitAsync(Timeout);
+        Assert.Equal("cat", Assert.Single(host.Started).Command);
+        Assert.All(watch.Approved, a => Assert.Equal(AcpPermissionLevel.Review, a.Level));
+
+        foreach (var (term, why) in new[]
+        {
+            ("""/term {"say":"echo 'x; git push'","command":"echo x; git push"}""", "pushes"),
+            ("""/term {"command":"cat","args":["notes.txt"],"env":[{"name":"PATH","value":"/elsewhere"}]}""", "env"),
+        })
+        {
+            watch.ResetAsked();
+            var turn = svc.SendMessageAsync("review-term", term);
+            using var asked = JsonDocument.Parse(await watch.AskedTask.WaitAsync(Timeout));
+            Assert.Contains(why, asked.RootElement.GetProperty("review").GetProperty("reason").GetString());
+            Assert.True(svc.RespondPermission("review-term", asked.RootElement.GetProperty("requestId").GetString()!, "reject", cancelled: false));
+            await turn.WaitAsync(Timeout);
+            Assert.Single(host.Started);
+        }
+    }
+
+    private sealed class RecordingTerminalHost : IAcpTerminalHost
+    {
+        public List<AcpTerminalSpec> Started { get; } = [];
+        public Task<string> CreateAsync(string chatId, AcpTerminalSpec spec, CancellationToken ct)
+        {
+            lock (Started) Started.Add(spec);
+            return Task.FromResult("t1");
+        }
+        public AcpTerminalOutput Output(string chatId, string terminalId) => new("", false, null);
+        public Task<AcpTerminalExit> WaitForExitAsync(string chatId, string terminalId, CancellationToken ct) => Task.FromResult(new AcpTerminalExit(0, null));
+        public Task KillAsync(string chatId, string terminalId, CancellationToken ct) => Task.CompletedTask;
+        public Task ReleaseAsync(string chatId, string terminalId, CancellationToken ct) => Task.CompletedTask;
+        public Task ReleaseAllAsync(string chatId) => Task.CompletedTask;
+        public bool HasRunning(string chatId) => false;
+    }
+
+    /// <summary>
     /// <c>fs/write_text_file</c> has BeagleTerm write for the agent, with no permission request. Every level short of
     /// Allow all keeps its promise there too; a file just allowed through a request is not asked about twice.
     /// </summary>
