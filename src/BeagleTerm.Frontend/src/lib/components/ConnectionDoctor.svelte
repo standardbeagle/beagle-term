@@ -39,7 +39,9 @@
   let fixingAction = $state<string | null>(null);
 
   const stageLabels: Record<string, string> = {
-    'ssh': 'SSH Connectivity',
+    'reach': 'Reachable',
+    'hostkey': 'Host key',
+    'ssh': 'Log in',
     'arch': 'Architecture',
     'dotnet': '.NET Runtime',
     'host': 'Host Setup',
@@ -188,6 +190,11 @@
     send('workspace:doctor:fix', { host, fixAction, correlationId: waitCorrelationId });
   }
 
+  /** "Trust" for a host key the person has been shown; "Fix" for a repair. */
+  function fixLabel(fixAction: string): string {
+    return fixAction.startsWith('trust-host-key:') ? 'Trust' : 'Fix';
+  }
+
   function handleRerun() {
     startDiagnostics();
   }
@@ -220,7 +227,7 @@
                 disabled={fixingAction !== null}
                 onclick={() => handleFix(check.fixAction!)}
               >
-                {fixingAction === check.fixAction ? 'Fixing...' : 'Fix'}
+                {fixingAction === check.fixAction ? 'Fixing...' : fixLabel(check.fixAction!)}
               </button>
             </div>
           {:else if check.fix}
