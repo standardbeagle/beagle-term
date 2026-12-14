@@ -5,6 +5,7 @@
  * what folds, or reduces a raw agent event — a second copy of that rule is how the window and the
  * phone would come to disagree (rule single-source-of-truth).
  */
+import type { Snippet } from 'svelte';
 import type { ChatMessage } from './ai-chat.svelte';
 
 export type ChatTurnState = 'running' | 'completed' | 'stopped' | 'failed';
@@ -33,6 +34,8 @@ export interface ChatTurnFoldRow {
   folded: boolean;
   awaitingUser?: boolean;
   parent?: string;
+  /** Terminal ids the call's content names. The agent's word: which are BeagleTerm's is the terminal store's to say. */
+  terminals?: string[];
   ms: number;
 }
 
@@ -112,6 +115,7 @@ export function parseTurnFold(raw: unknown, receivedAt = Date.now()): ChatTurnFo
       folded: row.folded === true,
       ...(row.awaitingUser === true ? { awaitingUser: true } : {}),
       ...(str(row.parent) ? { parent: str(row.parent) } : {}),
+      ...(Array.isArray(row.terminals) ? { terminals: row.terminals.filter((t): t is string => typeof t === 'string') } : {}),
       ms: num(row.ms)
     });
   }
@@ -276,6 +280,24 @@ export function foldEntries(fold: ChatTurnFold, folded: ChatMessage[]): FoldEntr
   }
   while (t < texts.length) entries.push({ kind: 'text', message: texts[t++].message });
   return entries;
+}
+
+/** What a provider shows under a fold's rows: an ACP agent's terminals. */
+export interface FoldRowDetail {
+  /** The row has something to show. */
+  has: (row: ChatTurnFoldRow) => boolean;
+  /** It is still going (a command still running), whatever the call's own status says. */
+  live: (row: ChatTurnFoldRow) => boolean;
+  view: Snippet<[ChatTurnFoldRow]>;
+}
+
+/**
+ * The fold with the rows whose detail is live standing in front: a call the agent finished, or a turn that ended,
+ * can leave a command running, which the user may want to watch or stop. It folds away once the command ends.
+ */
+export function keepLiveRowsStanding(fold: ChatTurnFold, live: ((row: ChatTurnFoldRow) => boolean) | undefined): ChatTurnFold {
+  if (!live || !fold.rows.some((r) => r.folded && live(r))) return fold;
+  return { ...fold, rows: fold.rows.map((r) => (r.folded && live(r) ? { ...r, folded: false } : r)) };
 }
 
 /** The rows that are never folded: a failure, a call waiting on the user, an agent's question, the running call. */

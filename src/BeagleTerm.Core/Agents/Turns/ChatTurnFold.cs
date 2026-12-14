@@ -87,6 +87,9 @@ public sealed class ChatTurnFold
     public const int MaxTrackedCalls = 4096;
     public const int MaxTitleChars = 160;
     public const int MaxPathChars = 400;
+    /// <summary>Terminals kept per call (<see cref="ChatTurnFoldRow.Terminals"/>); an id longer than <see cref="MaxTerminalIdChars"/> is dropped.</summary>
+    public const int MaxTerminalsPerCall = 16;
+    public const int MaxTerminalIdChars = 128;
     /// <summary>Interim prose shorter than this (and not a question) is narration, folded with the work.</summary>
     public const int NarrationChars = 300;
 
@@ -111,6 +114,8 @@ public sealed class ChatTurnFold
         public string Status { get; set; } = ChatToolStatuses.Pending;
         public bool AwaitingUser { get; set; }
         public string? Parent { get; set; }
+        /// <summary>The terminals its content names, in the order named.</summary>
+        public List<string>? Terminals { get; set; }
         public DateTimeOffset StartedAt { get; set; }
         public DateTimeOffset? EndedAt { get; set; }
     }
@@ -175,11 +180,12 @@ public sealed class ChatTurnFold
     }
 
     /// <summary>A tool call began (or was first heard of). A known id is an update. Returns whether the fold changed.</summary>
-    public bool ToolStarted(string id, string? kind, string? title, string? path, string? status = null, string? parent = null)
+    public bool ToolStarted(string id, string? kind, string? title, string? path, string? status = null, string? parent = null,
+        IReadOnlyList<string>? terminals = null)
     {
         if (Ended || string.IsNullOrEmpty(id)) return false;
         _textOpen = false;
-        if (_rows.ContainsKey(id)) return ToolUpdated(id, status, title, kind, path);
+        if (_rows.ContainsKey(id)) return ToolUpdated(id, status, title, kind, path, terminals);
         if (_rows.Count >= MaxTrackedCalls)
         {
             _untracked++;
@@ -196,6 +202,7 @@ public sealed class ChatTurnFold
             StartedAt = _time.GetUtcNow(),
         };
         if (!ChatToolStatuses.IsOpen(row.Status)) row.EndedAt = row.StartedAt;
+        AddTerminals(row, terminals);
         _rows[id] = row;
         _order.Add(row);
         _latestId = id;
@@ -207,11 +214,12 @@ public sealed class ChatTurnFold
     /// start is materialised — a reconnect or an agent that reports only updates still has work to show.
     /// Returns whether anything the fold shows changed.
     /// </summary>
-    public bool ToolUpdated(string id, string? status, string? title = null, string? kind = null, string? path = null)
+    public bool ToolUpdated(string id, string? status, string? title = null, string? kind = null, string? path = null,
+        IReadOnlyList<string>? terminals = null)
     {
         if (Ended || string.IsNullOrEmpty(id)) return false;
         if (!_rows.TryGetValue(id, out var row))
-            return ToolStarted(id, kind, title, path, status ?? ChatToolStatuses.InProgress);
+            return ToolStarted(id, kind, title, path, status ?? ChatToolStatuses.InProgress, terminals: terminals);
 
         var changed = false;
         if (Clip(title, MaxTitleChars) is { } t && t != row.Title) { row.Title = t; changed = true; }
@@ -225,7 +233,24 @@ public sealed class ChatTurnFold
             row.EndedAt = ChatToolStatuses.IsOpen(s) ? null : _time.GetUtcNow();
             changed = true;
         }
-        return changed;
+        return AddTerminals(row, terminals) | changed;
+    }
+
+    /// <summary>
+    /// Adds the terminals a call's content names (an agent may repeat them on each update, or drop them from a later
+    /// one: what a call ran stays its own). Returns whether one was new.
+    /// </summary>
+    private static bool AddTerminals(Row row, IReadOnlyList<string>? terminals)
+    {
+        var added = false;
+        foreach (var id in terminals ?? [])
+        {
+            if (id.Length is 0 or > MaxTerminalIdChars || row.Terminals?.Contains(id) == true) continue;
+            if (row.Terminals?.Count >= MaxTerminalsPerCall) break;
+            (row.Terminals ??= []).Add(id);
+            added = true;
+        }
+        return added;
     }
 
     /// <summary>
@@ -336,7 +361,7 @@ public sealed class ChatTurnFold
             {
                 rows.Add(new ChatTurnFoldRow(row.Id, row.Kind, row.Title, row.Path, row.Status, row.AfterSeg,
                     RowFolded(row), row.AwaitingUser, row.Parent,
-                    (long)((row.EndedAt ?? now) - row.StartedAt).TotalMilliseconds));
+                    (long)((row.EndedAt ?? now) - row.StartedAt).TotalMilliseconds, row.Terminals?.ToArray()));
             }
         }
 
@@ -381,9 +406,13 @@ public sealed record ChatTurnFoldLatest(string Id, string Kind, string Title, st
 
 /// <param name="AfterSeg">How many text segments began before this call.</param>
 /// <param name="Ms">How long the call ran (so far, while it runs).</param>
+/// <param name="Terminals">
+/// The terminal ids its content names (ACP <c>{type: "terminal"}</c>), so a window can show them in the call. An id is
+/// the agent's word: only a terminal this daemon announced (<c>acp.terminal</c>) is one of ours.
+/// </param>
 public sealed record ChatTurnFoldRow(
     string Id, string Kind, string Title, string? Path, string Status, int AfterSeg, bool Folded,
-    bool AwaitingUser, string? Parent, long Ms);
+    bool AwaitingUser, string? Parent, long Ms, IReadOnlyList<string>? Terminals = null);
 
 /// <param name="Key">The segment's identity on the wire: what the window's message for it carries.</param>
 public sealed record ChatTurnFoldSegment(string Key, int Index, bool Folded);
@@ -438,6 +467,7 @@ public sealed record ChatTurnFoldSnapshot(
             if (r.Path is not null) row["path"] = r.Path;
             if (r.AwaitingUser) row["awaitingUser"] = true;
             if (r.Parent is not null) row["parent"] = r.Parent;
+            if (r.Terminals is { Count: > 0 }) row["terminals"] = r.Terminals;
             return row;
         }).ToList(),
         ["rowsOmitted"] = RowsOmitted,

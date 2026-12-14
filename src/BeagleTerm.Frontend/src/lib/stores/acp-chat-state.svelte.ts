@@ -11,6 +11,7 @@
  */
 import { createAcpActivity } from './acp-activity.svelte';
 import { EMPTY_QUEUE, type ChatQueueState } from './chat-queue';
+import { createAcpTerminals } from './acp-terminals.svelte';
 import type { AiChatSession } from './ai-chat.svelte';
 import type { AcpSignIn } from '$lib/utils/acp-sign-in';
 import type { AcpElicitation } from '$lib/utils/acp-elicitation';
@@ -73,6 +74,8 @@ export function createAcpChatState() {
   return {
     /** The agent's plan, commands and modes, from the raw acp:update stream (its tool calls are the daemon's fold). */
     activity: createAcpActivity(),
+    /** The agent's terminals (ACP client terminals), by id, as the daemon reports them. */
+    terminals: createAcpTerminals(),
     /** The prompt on screen, or null. */
     get pendingPermission() { return pendingPermission; },
     set pendingPermission(v) { pendingPermission = v; },

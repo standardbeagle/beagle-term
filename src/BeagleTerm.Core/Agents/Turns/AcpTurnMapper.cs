@@ -34,13 +34,15 @@ public static class AcpTurnMapper
             {
                 var id = Str(update, "toolCallId");
                 if (id is null) return false;
-                return fold.ToolStarted(id, Str(update, "kind"), Str(update, "title"), PathOf(update), Str(update, "status"));
+                return fold.ToolStarted(id, Str(update, "kind"), Str(update, "title"), PathOf(update), Str(update, "status"),
+                    terminals: TerminalsOf(update));
             }
             case "tool_call_update":
             {
                 var id = Str(update, "toolCallId");
                 if (id is null) return false;
-                return fold.ToolUpdated(id, Str(update, "status"), Str(update, "title"), Str(update, "kind"), PathOf(update));
+                return fold.ToolUpdated(id, Str(update, "status"), Str(update, "title"), Str(update, "kind"), PathOf(update),
+                    TerminalsOf(update));
             }
             default:
                 return false;
@@ -91,6 +93,17 @@ public static class AcpTurnMapper
         foreach (var loc in locs.EnumerateArray())
             if (loc.ValueKind == JsonValueKind.Object && Str(loc, "path") is { } path) return path;
         return null;
+    }
+
+    /// <summary>The terminals a call's content names (<c>{type: "terminal", terminalId}</c>), or null for none.</summary>
+    private static List<string>? TerminalsOf(JsonElement update)
+    {
+        if (!update.TryGetProperty("content", out var items) || items.ValueKind != JsonValueKind.Array) return null;
+        List<string>? ids = null;
+        foreach (var item in items.EnumerateArray())
+            if (item.ValueKind == JsonValueKind.Object && Str(item, "type") == "terminal" && Str(item, "terminalId") is { } id)
+                (ids ??= []).Add(id);
+        return ids;
     }
 
     private static string? Str(JsonElement el, string name)

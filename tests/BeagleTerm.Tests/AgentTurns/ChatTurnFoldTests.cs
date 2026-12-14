@@ -272,6 +272,25 @@ public sealed class ChatTurnFoldTests
     }
 
     [Fact]
+    public void Acp_ACallNamesItsTerminals_OnceEach_AndKeepsThem()
+    {
+        var f = NewFold();
+        AcpTurnMapper.Apply(f, "tool_call", Json("""{"toolCallId":"t1","title":"run","kind":"execute","status":"in_progress"}"""), out _);
+        Assert.DoesNotContain("terminals", (f.Snapshot().ToWire()["rows"] as IEnumerable<Dictionary<string, object?>>)!.Single().Keys);
+
+        // A terminal is a change the window shows, unlike streamed output.
+        Assert.True(AcpTurnMapper.Apply(f, "tool_call_update",
+            Json("""{"toolCallId":"t1","content":[{"type":"terminal","terminalId":"p1"},{"type":"content","text":"x"}]}"""), out _));
+        Assert.False(AcpTurnMapper.Apply(f, "tool_call_update",
+            Json("""{"toolCallId":"t1","content":[{"type":"terminal","terminalId":"p1"}]}"""), out _));
+        // A later update without it does not take it back: the call still ran it.
+        AcpTurnMapper.Apply(f, "tool_call_update", Json("""{"toolCallId":"t1","status":"completed","content":[]}"""), out _);
+
+        var row = (f.Snapshot().ToWire()["rows"] as IEnumerable<Dictionary<string, object?>>)!.Single();
+        Assert.Equal(["p1"], (IEnumerable<string>)row["terminals"]!);
+    }
+
+    [Fact]
     public void Acp_APermissionRequestBlocksItsCall_AndMaterialisesOneNeverAnnounced()
     {
         var f = NewFold();

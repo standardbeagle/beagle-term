@@ -9,8 +9,8 @@
    * question, the running call — stays under the line.
    */
   import {
-    KIND_ICON, editShare, foldCountsText, foldElapsedMs, foldEntries, formatTurnDuration, standingRows,
-    type ChatTurnFold, type ChatTurnFoldRow
+    KIND_ICON, editShare, foldCountsText, foldElapsedMs, foldEntries, formatTurnDuration, keepLiveRowsStanding,
+    standingRows, type ChatTurnFold, type ChatTurnFoldRow, type FoldRowDetail
   } from '$lib/stores/chat-turn-fold';
   import type { ChatMessage } from '$lib/stores/ai-chat.svelte';
 
@@ -25,8 +25,10 @@
      * that is no longer working (a Stop settled here without the agent), stops its clock.
      */
     live: boolean;
+    /** What the provider shows under a row (an ACP agent's terminals). */
+    rowDetail?: FoldRowDetail;
   }
-  let { fold, folded, open, onToggle, live }: Props = $props();
+  let { fold, folded, open, onToggle, live, rowDetail }: Props = $props();
 
   const running = $derived(fold.state === 'running' && live);
 
@@ -49,8 +51,15 @@
     return '';
   });
 
-  const standing = $derived(standingRows(fold));
-  const entries = $derived(open ? foldEntries(fold, folded) : []);
+  const shown = $derived(keepLiveRowsStanding(fold, rowDetail?.live));
+  const standing = $derived(standingRows(shown));
+  const entries = $derived(open ? foldEntries(shown, folded) : []);
+
+  /** A row's detail is open while its outcome is uncertain, and closed after, until the user says otherwise. */
+  let detailOpen = $state<Record<string, boolean>>({});
+  function isDetailOpen(row: ChatTurnFoldRow): boolean {
+    return detailOpen[row.id] ?? ((running && row.status === 'in_progress') || !!rowDetail?.live(row));
+  }
 
   function rowTime(row: ChatTurnFoldRow): string {
     if (row.status === 'failed') return 'failed after ' + formatTurnDuration(row.ms);
@@ -65,8 +74,16 @@
   <div class={'fold-row status-' + row.status} class:awaiting={row.awaitingUser} class:child={!!row.parent}
        data-testid="turn-fold-row">
     <span class="row-kind" title={row.kind} aria-hidden="true">{KIND_ICON[row.kind] ?? KIND_ICON.other}</span>
-    <span class="row-title" title={row.path ?? row.title}>{row.title}</span>
+    {#if rowDetail?.has(row)}
+      <button type="button" class="row-title row-toggle" title={row.path ?? row.title}
+        aria-expanded={isDetailOpen(row)} onclick={() => (detailOpen[row.id] = !isDetailOpen(row))}>{row.title}</button>
+    {:else}
+      <span class="row-title" title={row.path ?? row.title}>{row.title}</span>
+    {/if}
     <span class="row-time">{rowTime(row)}</span>
+    {#if rowDetail?.has(row) && isDetailOpen(row)}
+      <div class="row-detail">{@render rowDetail.view(row)}</div>
+    {/if}
   </div>
 {/snippet}
 
@@ -200,5 +217,8 @@
   .fold-row.awaiting { border-left-color: var(--intent-warning); }
 
   .row-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row-toggle { padding: 0; border: none; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+  .row-toggle:hover { text-decoration: underline; }
+  .row-detail { grid-column: 1 / -1; min-width: 0; }
   .row-time { font-variant-numeric: tabular-nums; opacity: 0.7; white-space: nowrap; }
 </style>

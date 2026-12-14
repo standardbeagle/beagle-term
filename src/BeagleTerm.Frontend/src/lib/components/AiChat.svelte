@@ -24,7 +24,7 @@
   import AgentCarousel from './surfaces/AgentCarousel.svelte';
   import { composerSendAction } from '$lib/stores/chat-queue';
   import TurnFold from './ai/TurnFold.svelte';
-  import { layoutTranscript } from '$lib/stores/chat-turn-fold';
+  import { layoutTranscript, type FoldRowDetail } from '$lib/stores/chat-turn-fold';
   import ChatPlaceChip from './ChatPlaceChip.svelte';
   import { chatPlaces } from '$lib/stores/chat-places.svelte';
 
@@ -97,6 +97,8 @@
     messagesExtra?: Snippet;
     /** Extra content between messages and input (reasoning toggle). */
     belowMessages?: Snippet;
+    /** What this provider shows under a work-fold row (an ACP agent's terminals). */
+    foldRowDetail?: FoldRowDetail;
     /** Extra overlays (permission/question dialogs). */
     overlays?: Snippet;
     /**
@@ -141,7 +143,7 @@
     inputEnabledDuringProcessing = false, onQueueMessage, processingPlaceholder,
     desktopId,
     onClose, onBackground, onInsertCommand,
-    headerExtra, headerRightExtra, messagesExtra, belowMessages, overlays,
+    headerExtra, headerRightExtra, messagesExtra, belowMessages, foldRowDetail, overlays,
     slashCommands = [], reattachFailure = null, recoveredNotice = null
   }: Props = $props();
 
@@ -802,6 +804,7 @@
             open={!!session.openFolds[item.key]}
             onToggle={() => session.toggleFold(item.key)}
             live={session.isProcessing}
+            rowDetail={foldRowDetail}
           />
         </div>
       {:else}

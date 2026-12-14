@@ -34,6 +34,9 @@ vi.mock('$lib/stores/notifications.svelte', () => ({
   notificationStore: { showToast: (...args: string[]) => toasts.push(args), record: () => ({}) }
 }));
 
+// No xterm in unit tests (AGENTS.md): an agent terminal's block attaches one.
+vi.mock('./InlinePtyTerminal.svelte', () => ({ default: () => {} }));
+
 import AcpChat from './AcpChat.svelte';
 import { agentTurns } from '$lib/stores/agent-turns.svelte';
 import { createAiChatSession, chatActivityState, type AiChatSession } from '$lib/stores/ai-chat.svelte';
@@ -380,6 +383,42 @@ describe('AcpChat turn work fold', () => {
       turnFold: fold('running', [row('now', 'current call', 'in_progress', false)]) });
     await settle();
     expect(el.querySelector('[data-testid="turn-fold-latest"]')?.textContent).toContain('current call');
+  });
+
+  // An agent's command runs as a real terminal in the chat (ACP client terminals), under the call that ran it.
+  const block = (el: HTMLElement) => el.querySelector<HTMLElement>('[data-testid="acp-terminal"]');
+  const runs = (id: string, status: string, folded: boolean, ...terminals: string[]) => ({ ...row(id, 'node ticker', status, folded), terminals });
+
+  it("shows the agent's terminal in its call, and not an id the agent made up", async () => {
+    const { el } = await liveChat('acp-1');
+    deliver('acp:terminal', { sessionId: 'acp-1', terminalId: 'p1', state: 'running', command: 'node ticker' });
+    deliver('acp:turnFold', { sessionId: 'acp-1', fold: fold('running', [runs('t1', 'in_progress', false, 'p1', 'exec-123')]) });
+    await settle();
+    expect(el.querySelectorAll('[data-testid="acp-terminal"]')).toHaveLength(1);
+    expect(block(el)!.dataset.state).toBe('running');
+  });
+
+  it('a command still running keeps its call in front after the turn ends, and folds away once it ends', async () => {
+    const { el, session } = await liveChat('acp-1');
+    deliver('acp:terminal', { sessionId: 'acp-1', terminalId: 'p1', state: 'running', command: 'node ticker' });
+    deliver('acp:turnFold', { sessionId: 'acp-1', fold: fold('completed', [runs('t1', 'completed', true, 'p1')]) });
+    deliver('acp:idle', { sessionId: 'acp-1' });
+    await settle();
+    expect(block(el)!.dataset.state).toBe('running');
+    expect(session.backgroundWork).toBe(1);
+
+    deliver('acp:terminal', { sessionId: 'acp-1', terminalId: 'p1', state: 'exited', exitCode: 0, screen: 'tick 9' });
+    await settle();
+    expect(block(el)).toBeNull();
+    expect(el.querySelector('[data-testid="turn-fold-row"]')).toBeNull();
+
+    // Its last screen is still there to read: open the work, then the call.
+    (el.querySelector('[data-testid="turn-fold-toggle"]') as HTMLButtonElement).click();
+    await settle();
+    (el.querySelector('.row-toggle') as HTMLButtonElement).click();
+    await settle();
+    expect(block(el)!.dataset.state).toBe('exited');
+    expect(block(el)!.textContent).toContain('exit 0');
   });
 
   it('a stopped turn says so, with what it had done', async () => {

@@ -27,7 +27,9 @@
   import { chatRestart } from '$lib/stores/resume-records';
   import type { AiChatInit } from '$lib/stores/ai-chat.svelte';
   import ChatQueue from '$lib/components/ai/ChatQueue.svelte';
-  import { parseTurnFold } from '$lib/stores/chat-turn-fold';
+  import { parseTurnFold, type ChatTurnFoldRow } from '$lib/stores/chat-turn-fold';
+  import type { AcpTerminalState } from '$lib/stores/acp-terminals.svelte';
+  import AcpTerminalBlock from './AcpTerminalBlock.svelte';
   import { EMPTY_QUEUE, parseChatQueue, parseSentItem, sendQueueOp, type ChatQueueOp } from '$lib/stores/chat-queue';
 
   interface Props {
@@ -150,6 +152,20 @@
     const running = folds.filter((f) => f.state === 'running').sort((x, y) => y.ordinal - x.ordinal)[0];
     return running?.latest ?? null;
   });
+
+  /**
+   * The commands the agent runs as BeagleTerm terminals (ACP client terminals), shown as live
+   * terminal blocks in their tool calls. A running one is the chat working, turn or no turn.
+   */
+  const terminals = kept.terminals;
+  $effect(() => {
+    session.backgroundWork = terminals.runningCount;
+  });
+
+  /** The terminals of ours a call names. Any other id is the agent's own, with no process here to show. */
+  function terminalsOf(row: ChatTurnFoldRow): AcpTerminalState[] {
+    return (row.terminals ?? []).map((id) => terminals.get(id)).filter((t): t is AcpTerminalState => !!t);
+  }
 
   /** The last `acp:update` was a `user_message_chunk`: the next one continues that message. */
   let lastUpdateWasUserChunk = false;
@@ -594,6 +610,7 @@
       continuable?: unknown;
       queue?: unknown;
       turnFold?: unknown;
+      terminals?: unknown;
     }>('acp:attached', (payload) => {
       if (payload.sessionId !== sess.sessionId) return;
       lifecycle.endReplay();
@@ -604,6 +621,10 @@
       const attachedQueue = parseChatQueue(payload.queue);
       kept.queueSupported = attachedQueue !== null;
       kept.queue = attachedQueue ?? EMPTY_QUEUE;
+      // Which of the agent's terminals are open now; one the replay left running that is not, ended unseen.
+      // An agent that is gone (exited, or ended with a previous daemon) holds none.
+      if (payload.terminals !== undefined || payload.exited || payload.recovered)
+        flushSync(() => terminals.applySnapshot(payload.exited || payload.recovered ? [] : payload.terminals));
       // The attach's snapshot (B11), after the replay. None (a recovered conversation, an older
       // daemon): the turn is unresolved.
       agentTurns.apply(payload.sessionId, 'snapshot', readTurnState(payload) ?? null);
@@ -684,6 +705,14 @@
       sess.applyTurnFold(fold);
       // Mutated from a WS handler: paint now (rule flush-sync — mutate first, then an empty flushSync).
       flushSync();
+    });
+
+    // One of the agent's terminals started or ended (live, or replayed by an attach: its history is
+    // what lets a block whose command ended while nobody watched say how it ended).
+    const unsubTerminal = lifecycle.on<{ sessionId: string; terminalId?: string }>('acp:terminal', (payload) => {
+      if (payload.sessionId !== sess.sessionId) return;
+      // flushSync: $state mutated in a WS handler — paint now.
+      flushSync(() => terminals.apply(payload));
     });
 
     // D9: the daemon decided the agent is signed out (AcpSignIn) and named what to run. Replayed or
@@ -1010,6 +1039,7 @@
       unsubConfigOptions();
       unsubQueue();
       unsubTurnFold();
+      unsubTerminal();
       unsubSignedOut();
       unsubDelta();
       unsubReasoning();
@@ -1062,7 +1092,18 @@
   }
 </script>
 
+{#snippet foldRowTerminals(row: ChatTurnFoldRow)}
+  {#each terminalsOf(row) as terminal (terminal.terminalId)}
+    <AcpTerminalBlock {terminal} chatSessionId={session.sessionId} {sessionManagerId} />
+  {/each}
+{/snippet}
+
 <AiChat
+  foldRowDetail={{
+    has: (row) => terminalsOf(row).length > 0,
+    live: (row) => terminalsOf(row).some((t) => t.state === 'running'),
+    view: foldRowTerminals
+  }}
   slashCommands={activity.commands}
   {reattachFailure}
   {recoveredNotice}
