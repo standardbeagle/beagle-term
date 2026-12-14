@@ -3,6 +3,7 @@
   import { tryRequest } from '$lib/stores/rpc';
   import { kindIcon, filterConnections, type ConnectionEntry } from '$lib/utils/connection-autocomplete';
   import { focusTrap } from '$lib/utils/focus-trap';
+  import { shellRows, withShells, type ShellHost, type ShellListing } from '$lib/utils/windows-shells';
 
   type Connection = ConnectionEntry;
 
@@ -11,9 +12,11 @@
     onSelectConnection: (connection: Connection) => void;
     onRunCommand: (command: string) => void;
     onClose: () => void;
+    /** Connected hosts to ask for Windows shells (windows-shells.ts); read once, when the picker opens. */
+    shellHosts?: ShellHost[];
   }
 
-  let { mode, onSelectConnection, onRunCommand, onClose }: Props = $props();
+  let { mode, onSelectConnection, onRunCommand, onClose, shellHosts = [] }: Props = $props();
 
   let connections = $state<Connection[]>([]);
   let filter = $state('');
@@ -24,6 +27,24 @@
   /** Why no WSL distro is listed when WSL is unusable ("WSL isn't responding — …"); null when it is fine. */
   let wslNotice = $state<string | null>(null);
   let listAbort: AbortController | null = null;
+  /** Each host's Windows shells, in the order the hosts were given; they arrive as each host answers. */
+  let shells = $state<Record<string, Connection[]>>({});
+  let shellNotices = $state<Record<string, string>>({});
+  const shellsAbort = new AbortController();
+
+  async function loadShells(host: ShellHost) {
+    const outcome = await tryRequest<ShellListing>('shell:list', { sessionManagerId: host.sessionManagerId },
+      { signal: shellsAbort.signal });
+    // A host that cannot say (an older session server, a dropped link) offers none; its own row says it is down.
+    if (shellsAbort.signal.aborted || !outcome.ok) return;
+    const { rows, notice } = shellRows(host, outcome.value);
+    if (rows.length > 0) shells[host.uri] = rows;
+    if (notice) shellNotices[host.uri] = notice;
+  }
+
+  function choose(item: Connection) {
+    if (!item.disabled) onSelectConnection(item);
+  }
   let wslRetry: ReturnType<typeof setTimeout> | null = null;
   /**
    * The backend answers without WSL when WSL is slow to answer (`wslPending`), so a hung WSL never holds up the
@@ -67,15 +88,17 @@
 
   onMount(() => {
     void loadConnections();
+    for (const host of shellHosts) void loadShells(host);
     // Destroyed with the request still out: stop waiting for it (and tell the backend).
     return () => {
       listAbort?.abort();
       listAbort = null;
+      shellsAbort.abort();
       if (wslRetry !== null) clearTimeout(wslRetry);
     };
   });
 
-  const filteredItems = $derived(filterConnections(connections, filter));
+  const filteredItems = $derived(filterConnections(withShells(connections, shells), filter));
 
   $effect(() => {
     filter;
@@ -97,7 +120,7 @@
       case 'Enter':
         event.preventDefault();
         if (filteredItems.length > 0 && selectedIndex < filteredItems.length) {
-          onSelectConnection(filteredItems[selectedIndex]);
+          choose(filteredItems[selectedIndex]);
         } else if (filter.trim()) {
           onRunCommand(filter.trim());
         }
@@ -127,15 +150,20 @@
     <div class="autocomplete-list">
       {#if filteredItems.length > 0}
         <div class="autocomplete-section">Connections</div>
-        {#each filteredItems as item, i (item.uri ?? item.kind + ':' + item.name)}
+        {#each filteredItems as item, i (item.uri ?? item.kind + ':' + (item.shell ? item.shell.host.uri + item.shell.command : item.name))}
           <button
             class="autocomplete-item"
             class:selected={i === selectedIndex}
-            onclick={() => onSelectConnection(item)}
+            aria-disabled={item.disabled || undefined}
+            class:unavailable={item.disabled}
+            data-shell={item.shell?.command}
+            onclick={() => choose(item)}
           >
             <span class="item-kind">{kindIcon(item.kind)}</span>
             <span class="item-name">{item.name}</span>
-            {#if item.uri}
+            {#if item.detail}
+              <span class="item-uri">{item.detail}</span>
+            {:else if item.uri}
               <span class="item-uri">{item.uri}</span>
             {/if}
           </button>
@@ -146,6 +174,9 @@
       {#if wslNotice}
         <div class="autocomplete-wsl-notice" data-testid="wsl-notice">{wslNotice}</div>
       {/if}
+      {#each Object.values(shellNotices) as notice (notice)}
+        <div class="autocomplete-wsl-notice" data-testid="windows-shells-notice">{notice}</div>
+      {/each}
       {#if listError}
         <div class="autocomplete-error" role="alert">
           {listError}
@@ -166,15 +197,20 @@
       placeholder="Type a command or filter..."
     />
     <div class="autocomplete-list">
-      {#each filteredItems as item, i (item.uri ?? item.kind + ':' + item.name)}
+      {#each filteredItems as item, i (item.uri ?? item.kind + ':' + (item.shell ? item.shell.host.uri + item.shell.command : item.name))}
         <button
           class="autocomplete-item"
           class:selected={i === selectedIndex}
-          onclick={() => onSelectConnection(item)}
+          aria-disabled={item.disabled || undefined}
+            class:unavailable={item.disabled}
+            data-shell={item.shell?.command}
+            onclick={() => choose(item)}
         >
           <span class="item-kind">{kindIcon(item.kind)}</span>
           <span class="item-name">{item.name}</span>
-          {#if item.uri}
+          {#if item.detail}
+            <span class="item-uri">{item.detail}</span>
+          {:else if item.uri}
             <span class="item-uri">{item.uri}</span>
           {/if}
         </button>
@@ -185,6 +221,9 @@
       {#if wslNotice}
         <div class="autocomplete-wsl-notice" data-testid="wsl-notice">{wslNotice}</div>
       {/if}
+      {#each Object.values(shellNotices) as notice (notice)}
+        <div class="autocomplete-wsl-notice" data-testid="windows-shells-notice">{notice}</div>
+      {/each}
       {#if listError}
         <div class="autocomplete-error" role="alert">
           {listError}
@@ -287,6 +326,25 @@
   .autocomplete-item.selected {
     background-color: var(--bg-tertiary);
     color: var(--text-primary);
+  }
+
+  /* A shell's name says everything; the host beside it, already the row above, gives way. */
+  .autocomplete-item[data-shell]:not(.unavailable) .item-name {
+    flex: 0 1 auto;
+  }
+
+  .autocomplete-item[data-shell]:not(.unavailable) .item-uri {
+    flex: 1 1 0;
+    min-width: 0;
+    text-align: right;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .autocomplete-item.unavailable {
+    opacity: 0.6;
+    cursor: default;
   }
 
   .item-kind {

@@ -26,6 +26,7 @@ import type { RpcOutcome } from '$lib/stores/rpc';
 import type { LinkStatus, MobileTransport } from './transport';
 import { hostIdentity } from '$lib/stores/host-identity.svelte';
 import type { Approvals } from './approvals';
+import type { ShellListing, WindowsShell } from '$lib/utils/windows-shells';
 import { parsePrompt, promptIdOf, promptRefusalWords, type ConsolePromptEnded, type ConsolePromptWire, type PromptAnswer } from './console-prompt';
 import { keysToBase64, refusalText } from './screen-model';
 import { hostLabelOf } from '$lib/utils/host-name';
@@ -1054,13 +1055,20 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
       if (!outcome.ok) return { view: null, error: outcome.error.message };
       return summaryOf(outcome.value, project.hostKey, project.key);
     },
+    /** The Windows shells a project's host can open now (`shell:list`); none on a host that is not WSL, or that cannot say. */
+    async windowsShells(project: Pick<HostProject, 'via'>): Promise<WindowsShell[]> {
+      const outcome = await transport.request<ShellListing>('shell:list', project.via ? { sessionManagerId: project.via } : {});
+      return outcome.ok ? (outcome.value.windows?.shells ?? []).filter((s) => s.available) : [];
+    },
     /**
      * "New terminal here": the user's shell in the project's folder on its host, started by that host's daemon
      * (`process:spawnInProject`; the Full terminal scope on the web host). Opens it. Resolves to a refusal, or null.
+     * `shell` names one of the host's Windows shells (`windowsShells`) in place of the user's own.
      */
-    async newTerminal(project: Pick<HostProject, 'key' | 'name' | 'hostKey' | 'via'>): Promise<string | null> {
+    async newTerminal(project: Pick<HostProject, 'key' | 'name' | 'hostKey' | 'via'>, shell?: string): Promise<string | null> {
       const outcome = await transport.request<{ processId?: string; sessionManagerId?: string | null }>('process:spawnInProject', {
         project: project.key,
+        ...(shell ? { shell } : {}),
         ...(project.via ? { sessionManagerId: project.via } : {})
       });
       if (stoppedStore) return null;

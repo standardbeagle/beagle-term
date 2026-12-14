@@ -1,5 +1,6 @@
 using System.Text;
 using BeagleTerm.Agents;
+using BeagleTerm.SessionServer.WindowsShells;
 using BeagleTerm.Sessions;
 using BeagleTerm.Terminal;
 using Porta.Pty;
@@ -1382,6 +1383,12 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <summary>The PTY's session leader is a <see cref="JobControlParent"/>, not the program itself.</summary>
     internal bool UnderJobParent { get; set; }
 
+    /// <summary>What a Windows shell's terminal is called, its computer included (<c>WindowsShellCommand.TitleOf</c>); null for any other.</summary>
+    internal string? ShellTitle { get; init; }
+
+    /// <summary>For a Windows shell: interop's opening question, which this daemon answers (<see cref="OpeningCursorQuery"/>).</summary>
+    internal OpeningCursorQuery? OpeningQuery { get; init; }
+
     private int _suspended;
 
     /// <summary>The program is stopped by job control (Ctrl+Z) and waiting to be resumed.</summary>
@@ -1699,6 +1706,13 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 catch (Exception ex) when (ex is IOException or ObjectDisposedException) { break; }
 
                 if (bytesRead == 0) break;
+
+                if (OpeningQuery is { } opening)
+                {
+                    bytesRead = opening.Filter(buffer, bytesRead, out var answer);
+                    if (answer) WriteBytes(OpeningCursorQuery.Answer);
+                    if (bytesRead == 0) continue;
+                }
 
                 // Every chunk goes through the ring (and the screen), then is drained to the
                 // attached client, if any — see PtyOutputPump.

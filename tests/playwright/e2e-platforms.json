@@ -188,6 +188,7 @@
     "wsl-hung-independence.spec.ts": "windows: drives WSL",
     "wsl-program-resume.spec.ts": "windows: drives WSL",
     "wsl-pty.spec.ts": "windows: drives WSL",
-    "wsl-reconnect-cancel.spec.ts": "windows: drives WSL"
+    "wsl-reconnect-cancel.spec.ts": "windows: drives WSL",
+    "wsl-windows-shell.spec.ts": "windows: opens a Windows shell through WSL interop"
   }
 }

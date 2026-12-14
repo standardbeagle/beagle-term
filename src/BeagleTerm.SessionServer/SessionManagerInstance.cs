@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using BeagleTerm.SessionServer.WindowsShells;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using BeagleTerm.PowerShell;
@@ -1567,6 +1568,9 @@ internal sealed class SessionManagerInstance : IDisposable
     /// </summary>
     internal Func<string?> JobControlBash { get; set; } = () => JobControlParent.FindBash();
 
+    /// <summary>This host's Windows side (a seam for tests, like <see cref="JobControlBash"/>).</summary>
+    internal WindowsShellHost WindowsHost { get; set; } = WindowsShellHost.Current;
+
     public async Task<ManagedProcess> SpawnProcessAsync(
         string command, string[]? args, int cols, int rows,
         Action<string, string, int>? onExited,
@@ -1678,6 +1682,15 @@ internal sealed class SessionManagerInstance : IDisposable
                     claudeResume = ProgramResumeTracker.SynthesisOnly(Save, stopping);
                 }
             }
+            // A Windows shell on a WSL host (docs/features/windows-shells.md): found, checked and given its
+            // folder now, on every start, a restart's included. Nothing of this terminal's crosses into Windows.
+            WindowsShellLaunch? windows = null;
+            if (WindowsShellCommand.Is(program))
+            {
+                windows = await WindowsHost.ResolveAsync(program, programArgs, cwd, cancellationToken);
+                WindowsShellHost.ApplyEnvironment(env, windows.InteropSocket);
+                (program, programArgs, cwd) = (windows.Executable, windows.Args, windows.Cwd);
+            }
             (var resolvedCommand, var resolvedArgs) = AiCliOverride.Resolve(program, programArgs);
             // A bare name is found the way the user's shell would find it (~/.bashrc PATH
             // entries the non-interactive daemon never inherited) — see SpawnCommandResolver.
@@ -1695,7 +1708,8 @@ internal sealed class SessionManagerInstance : IDisposable
             // stop of the job is honoured and the parent then stops ITSELF until process.resume — which
             // nobody sends to an operation, so the whole tree sits in state T (a fleet build did, for
             // fifty minutes). Launched directly, the program's group is orphaned and the stop is discarded.
-            var jobParent = usePty && jobControl ? JobControlBash() : null;
+            // Nor for a Windows shell: Ctrl+Z is that shell's own key, and nothing on this side can be suspended.
+            var jobParent = usePty && jobControl && windows is null ? JobControlBash() : null;
 
             try
             {
@@ -1745,7 +1759,9 @@ internal sealed class SessionManagerInstance : IDisposable
             };
             managed = new ManagedProcess(model, ptyConnection, onExited, hasScreen: usePty)
             {
-                UnderJobParent = jobParent is not null
+                UnderJobParent = jobParent is not null,
+                ShellTitle = windows?.Title,
+                OpeningQuery = windows is not null && usePty ? new OpeningCursorQuery() : null,
             };
             if (resume is not null) managed.BindResume(resume);
             if (claudeResume is not null) managed.BindClaudeResume(claudeResume, spawnArgv, cwd);

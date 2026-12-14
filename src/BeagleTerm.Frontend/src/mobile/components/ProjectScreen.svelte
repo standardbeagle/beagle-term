@@ -19,6 +19,7 @@
   import StartAgent from './StartAgent.svelte';
   import { createProjectAgents, START_AGENTS_SCOPE } from '../project-agents.svelte';
   import type { MobileTransport } from '../transport';
+  import type { WindowsShell } from '$lib/utils/windows-shells';
   import { onDestroy, untrack } from 'svelte';
 
   interface Props {
@@ -61,10 +62,17 @@
     return true;
   }
 
-  async function newTerminal(): Promise<void> {
+  // A WSL host's Windows shells, beside "New terminal here". Starting any terminal is the Full terminal scope's.
+  let windowsShells = $state<WindowsShell[]>([]);
+  $effect(() => {
+    if (!group.key || !scopes.includes('terminal')) return;
+    void store.windowsShells(group).then((found) => { windowsShells = found; });
+  });
+
+  async function newTerminal(shell?: string): Promise<void> {
     if (!group.key || starting) return;
     starting = true;
-    error = await store.newTerminal({ key: group.key, name: group.name, hostKey: group.hostKey, via: group.via });
+    error = await store.newTerminal({ key: group.key, name: group.name, hostKey: group.hostKey, via: group.via }, shell);
     starting = false;
     if (!error) onclose();
   }
@@ -84,6 +92,12 @@
           <button type="button" class="new" disabled={starting} onclick={() => void newTerminal()} data-testid="mobile-project-new-terminal">
             {starting ? 'Starting…' : 'New terminal here'}
           </button>
+          {#each windowsShells as shell (shell.command)}
+            <button type="button" class="new" disabled={starting} onclick={() => void newTerminal(shell.command)}
+              data-testid="mobile-project-windows-shell" data-shell={shell.command}>
+              {shell.title}
+            </button>
+          {/each}
         {/if}
         {#if error}<p class="error" role="alert">{error}</p>{/if}
         {#if agents}
