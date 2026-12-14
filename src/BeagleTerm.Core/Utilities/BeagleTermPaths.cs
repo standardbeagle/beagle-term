@@ -119,6 +119,27 @@ public static class BeagleTermPaths
     public static string TelemetryDirectory => Path.Combine(DataDirectory, "telemetry");
 
     /// <summary>
+    /// What a deploy pipeline says is coming to this computer (docs/features/build-status.md): the changes merged but
+    /// not yet deployed, and why each waits. Written by the pipeline (<c>scripts/deploy-status.sh</c>), only read here,
+    /// by the local daemon. Opt-in: absent, the window shows its build and its own update state and nothing else.
+    /// It describes the installed app, so the shared one is <c>~/.config/beagleterm/deploy-status.json</c>, read by
+    /// every instance; a named instance's own file in its data directory wins over it (a dev or E2E instance can be
+    /// told about its own build without touching the installed app's). <c>BEAGLE_DEPLOY_STATUS_FILE</c> overrides both.
+    /// </summary>
+    public static string DeployStatusPath
+    {
+        get
+        {
+            if (Environment.GetEnvironmentVariable("BEAGLE_DEPLOY_STATUS_FILE") is { Length: > 0 } file) return file;
+            var own = Path.Combine(DataDirectory, DeployStatusFileName);
+            return File.Exists(own) ? own : Path.Combine(ConfigRoot, DeployStatusFileName);
+        }
+    }
+
+    /// <summary>The deploy status file's name (<see cref="DeployStatusPath"/>).</summary>
+    public const string DeployStatusFileName = "deploy-status.json";
+
+    /// <summary>
     /// The fleet's machine inventory (docs/features/fleet-allocation.md): <c>~/.config/fleet/machines.kdl</c>,
     /// owned and deployed by dev-setup and shared with fleet-run, so it is NOT per instance and NOT under
     /// BeagleTerm's own config root. <c>FLEET_MACHINES_FILE</c> overrides it (tests), as it does for fleet-run.

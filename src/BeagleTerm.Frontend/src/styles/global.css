@@ -123,6 +123,9 @@
   /* Interface font. Defaults to the mono stack — see body below. Both are overwritten at runtime
      by typographyStore from the stored preference. */
   --font-ui: var(--font-mono);
+  /* Documents an agent writes for the user to read (markdown surfaces): always proportional,
+     whatever the interface font is. Code inside them stays --font-mono. */
+  --font-doc: system-ui, -apple-system, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif;
   --font-size: 14px;
   /* The rail's three sizes (§7.3), as multiples of the UI size typographyStore sets on :root. */
   --fs-title: calc(var(--font-size) * 0.9);

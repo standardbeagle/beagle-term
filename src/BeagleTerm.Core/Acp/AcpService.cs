@@ -110,6 +110,14 @@ public sealed class AcpService : IAsyncDisposable
     public event Action<string, string, JsonElement>? SessionUpdateReceived;
 
     /// <summary>
+    /// A prompt was accepted and is about to be sent (sessionId, text). Raised once per turn,
+    /// after <see cref="TurnBegan"/> and before anything the agent says in answer, so a transcript
+    /// that records it holds the user's turn in its place. ACP agents do not echo a live prompt
+    /// back; they send it as <c>user_message_chunk</c> only when a <c>session/load</c> replays it.
+    /// </summary>
+    public event Action<string, string>? PromptSent;
+
+    /// <summary>
     /// The <see cref="SessionUpdateReceived"/> kind that carries one turn's token counts (the
     /// <c>usage</c> of the <c>session/prompt</c> result). Underscored: an extension name, never a
     /// kind the protocol defines.
@@ -517,6 +525,7 @@ public sealed class AcpService : IAsyncDisposable
         if (!claimed)
             throw new AcpUserFacingException("The agent is still answering the previous prompt; wait for it to finish or stop it first.");
 
+        PromptSent?.Invoke(s.Id, content);
         return RunTurnAsync(s, content);
     }
 

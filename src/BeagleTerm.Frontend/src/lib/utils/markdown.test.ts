@@ -164,4 +164,23 @@ describe('renderSurfaceMarkdown (a program\'s surface)', () => {
     expect(html).toContain('data-action="copy"');
     expect(html).not.toContain('data-action="insert"');
   });
+
+  it('puts each table in its own scroller, so a wide table never widens the text around it', async () => {
+    const { renderSurfaceMarkdown } = await import('./markdown');
+    const html = renderSurfaceMarkdown('Intro.\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\nMiddle.\n\n| c |\n|---|\n| 3 |\n');
+    const doc = new DOMParser().parseFromString(`<div>${html}</div>`, 'text/html');
+    const tables = [...doc.querySelectorAll('table')];
+    expect(tables).toHaveLength(2);
+    for (const t of tables) expect(t.parentElement?.classList.contains('md-table')).toBe(true);
+    expect(doc.querySelectorAll('.md-table')).toHaveLength(2);
+    expect(doc.querySelector('.md-table p')).toBeNull();
+    expect(tables[0].querySelectorAll('thead th')).toHaveLength(2);
+  });
+
+  it('leaves a table written as raw HTML as text, unwrapped', async () => {
+    const { renderSurfaceMarkdown } = await import('./markdown');
+    const html = renderSurfaceMarkdown('<table><tr><td>x</td></tr></table>\n\n`<table>`');
+    expect(html).not.toContain('md-table');
+    expect(html).toContain('&lt;table&gt;');
+  });
 });

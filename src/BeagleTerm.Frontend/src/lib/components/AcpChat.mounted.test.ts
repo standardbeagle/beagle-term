@@ -660,3 +660,62 @@ describe('AcpChat turn state', () => {
     expect(agentTurns.stateOf('acp-t2')).toMatchObject({ turnOrdinal: 3, completedOrdinal: 3, running: false });
   });
 });
+
+describe('AcpChat resumed conversation', () => {
+  const userChunk = (text: string) => ({
+    sessionId: 'acp-1', kind: 'user_message_chunk',
+    update: { sessionUpdate: 'user_message_chunk', content: { type: 'text', text } }
+  });
+  const transcript = (session: AiChatSession) =>
+    session.messages.filter((m) => m.role === 'user' || m.role === 'assistant').map((m) => `${m.role}: ${m.content}`);
+
+  // What agy 1.5.30 sends for a two-turn conversation on session/load (and what the host's journal
+  // replays on a reattach): each prompt as user_message_chunk, each reply as agent_message_chunk.
+  it('shows both sides of a replayed conversation, each turn once and in order', async () => {
+    const session = openSession();
+    session.open({ resumeAgentSessionId: 'agent-conv-1' });
+    mountChat(session);
+    await settle();
+    deliver('acp:created', { sessionId: 'acp-1', correlationId: sent('acp:create')[0].correlationId, contextRestored: true });
+    deliver('acp:update', userChunk('Reply with exactly: alpha'));
+    deliver('acp:delta', { sessionId: 'acp-1', content: 'alpha' });
+    deliver('acp:update', userChunk('Reply with exactly: beta'));
+    deliver('acp:delta', { sessionId: 'acp-1', content: 'beta' });
+    deliver('acp:idle', { sessionId: 'acp-1' });
+    await settle();
+
+    expect(transcript(session)).toEqual([
+      'user: Reply with exactly: alpha',
+      'assistant: alpha',
+      'user: Reply with exactly: beta',
+      'assistant: beta'
+    ]);
+    expect(session.messages.some((m) => m.isStreaming)).toBe(false);
+    expect(session.isProcessing).toBe(false);
+
+    // The conversation carries on below its history, not inside the last reply.
+    deliver('acp:delta', { sessionId: 'acp-1', content: 'gamma' });
+    await settle();
+    expect(transcript(session).at(-1)).toBe('assistant: gamma');
+  });
+
+  it('joins a prompt sent in several chunks into one message', async () => {
+    const { session } = await liveChat('acp-1');
+    deliver('acp:update', userChunk('Reply with '));
+    deliver('acp:update', userChunk('exactly: alpha'));
+    deliver('acp:delta', { sessionId: 'acp-1', content: 'alpha' });
+    deliver('acp:update', userChunk('again'));
+    await settle();
+    expect(transcript(session)).toEqual(['user: Reply with exactly: alpha', 'assistant: alpha', 'user: again']);
+  });
+
+  it("shows the agent's title for the conversation", async () => {
+    const { el } = await liveChat('acp-1');
+    deliver('acp:update', {
+      sessionId: 'acp-1', kind: 'session_info_update',
+      update: { sessionUpdate: 'session_info_update', title: 'Alpha Request Response' }
+    });
+    await settle();
+    expect(el.querySelector('[data-testid="acp-session-title"]')?.textContent).toBe('Alpha Request Response');
+  });
+});

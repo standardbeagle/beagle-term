@@ -11,7 +11,7 @@ describe('buildAppMenu', () => {
     expect(ids).toEqual([
       'settings', 'shortcuts', 'help',
       'desktop-close', 'desktop-shutdown',
-      'update', 'report', 'feedback',
+      'build', 'update', 'report', 'feedback',
       'reload', 'exit', 'close-all'
     ]);
   });
