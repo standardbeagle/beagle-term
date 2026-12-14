@@ -4,7 +4,8 @@
  * decisions"); this is the vocabulary, the words, and the user's default from Settings > Shell > Agent chats.
  *
  *  - `ask`: every permission request is shown (the agent's own default mode);
- *  - `accept-edits`: file edits go ahead (the agent's accept-edits mode where it has one); commands still ask;
+ *  - `accept-edits`: edits to the project's files go ahead (in the agent's accept-edits mode where it has one); the rest
+ *    still asks. What the agent does without asking is its own: agy 1.5.30 writes anywhere in /tmp;
  *  - `allow-all`: BeagleTerm approves every request with the agent's allow option and records each in the chat.
  *
  * Held here, in a leaf with no imports, like `auto-continue.svelte.ts`: the chat and the phone read it without the
@@ -18,7 +19,7 @@ export const ACP_PERMISSION_LEVELS: readonly AcpPermissionLevel[] = ['ask', 'acc
 /** The control's words: a short label, and a sentence for a title or a hint. */
 export const ACP_PERMISSION_WORDS: Record<AcpPermissionLevel, { label: string; hint: string }> = {
   ask: { label: 'Ask', hint: 'Ask before edits and commands' },
-  'accept-edits': { label: 'Accept edits', hint: 'File edits go ahead; commands still ask' },
+  'accept-edits': { label: 'Accept edits', hint: 'BeagleTerm accepts edits to this project’s files and asks about the rest. The agent may make some changes without asking: agy also writes in the temp folder' },
   'allow-all': { label: 'Allow all', hint: 'Approve every request without asking (each is recorded in the chat)' }
 };
 

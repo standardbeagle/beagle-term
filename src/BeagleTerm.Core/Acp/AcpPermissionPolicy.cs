@@ -11,8 +11,9 @@ public enum AcpPermissionLevel
     /// <summary>Every permission request is shown to the user. The agent runs in its own default mode.</summary>
     Ask = 0,
     /// <summary>
-    /// File edits go ahead without asking: the agent's own accept-edits mode where it has one, and BeagleTerm answers
-    /// an edit's permission request with the agent's allow option either way. Commands still ask.
+    /// Edits to the project's own files go ahead: in the agent's own accept-edits mode where it has one, and BeagleTerm
+    /// answers an edit's request with the agent's allow option either way. A file outside the project, a secret, or one
+    /// that steers git, an editor or an agent is still asked, and so are deletes, moves and commands.
     /// </summary>
     AcceptEdits = 1,
     /// <summary>BeagleTerm answers every permission request with the agent's allow option, and records each answer.</summary>
@@ -34,8 +35,8 @@ public enum AcpPermissionLevel
 /// </para>
 /// <para>
 /// <b>Accept edits maps to the agent's own mode where it has one</b> (agy's <c>accept-edits</c>), found by name
-/// (<see cref="ModeFor"/>), and is backed by the same auto-answer for <c>edit</c> / <c>delete</c> / <c>move</c> tool
-/// calls, so an agent without such a mode gets the same behaviour.
+/// (<see cref="ModeFor"/>), and is backed by an auto-answer for edits to the project's own files, so an agent without such
+/// a mode gets the same behaviour.
 /// </para>
 /// </summary>
 public static class AcpPermissionPolicy
@@ -94,18 +95,29 @@ public static class AcpPermissionPolicy
         agent.AllowAllFlags.Contains(arg, StringComparer.Ordinal)
         || CommonAllowAllFlags.Contains(arg, StringComparer.Ordinal);
 
-    /// <summary>The tool-call kinds Accept edits approves (ACP's <c>ToolKind</c>).</summary>
-    public static bool IsEditKind(string? kind) => kind is "edit" or "delete" or "move";
+    /// <summary>
+    /// Whether Accept edits answers this request: an edit, every file of which is an ordinary one inside the project.
+    /// An agent in its own accept-edits mode has already made the edits it makes without asking; what it DOES ask about
+    /// is mostly the rest — agy asks before it writes outside the project — and answering that with a yes would undo it.
+    /// </summary>
+    private static bool IsProjectEdit(JsonElement request, string? cwd)
+    {
+        if (cwd is null) return false;
+        var edit = AcpReviewAdapter.From(request, cwd);
+        if (edit is not { Action: BeagleTerm.Review.ReviewAction.Edit, Unreadable: null, Paths.Count: > 0 }) return false;
+        var paths = new BeagleTerm.Review.ReviewPaths(cwd, OperatingSystem.IsWindows() ? BeagleTerm.Review.ReviewShell.Windows : BeagleTerm.Review.ReviewShell.Posix);
+        return edit.Paths.All(p => paths.WriteProblem(p, cwd) is null);
+    }
 
     /// <summary>
     /// The option BeagleTerm answers a <c>session/request_permission</c> with at <paramref name="level"/>, or null when
     /// the user is asked. Always the agent's own ALLOW-ONCE option (an <c>allow_always</c> would have the agent stop
     /// asking, so lowering the level later would not take effect); a request that offers no allow option is asked.
     /// </summary>
-    public static AcpPermissionOptionChoice? AutoAnswer(AcpPermissionLevel level, JsonElement? request)
+    public static AcpPermissionOptionChoice? AutoAnswer(AcpPermissionLevel level, JsonElement? request, string? cwd = null)
     {
         if (level == AcpPermissionLevel.Ask || request is not { ValueKind: JsonValueKind.Object } r) return null;
-        if (level == AcpPermissionLevel.AcceptEdits && !IsEditKind(ToolKindOf(r))) return null;
+        if (level == AcpPermissionLevel.AcceptEdits && !IsProjectEdit(r, cwd)) return null;
         return AllowOnceOption(r);
     }
 

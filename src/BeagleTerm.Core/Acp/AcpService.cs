@@ -697,7 +697,7 @@ public sealed class AcpService : IAsyncDisposable
         var answered = new List<string>();
         foreach (var (requestId, request) in s.PendingRequests.ToArray())
         {
-            if (AcpPermissionPolicy.AutoAnswer(level, request) is not { } choice) continue;
+            if (AcpPermissionPolicy.AutoAnswer(level, request, s.Cwd) is not { } choice) continue;
             if (!s.PendingPermissions.TryRemove(requestId, out var tcs)) continue;
             s.PendingRequests.TryRemove(requestId, out _);
             if (!tcs.TrySetResult(SelectedOutcome(choice.OptionId))) continue;
@@ -1039,7 +1039,7 @@ public sealed class AcpService : IAsyncDisposable
         // At Accept edits or Allow all, BeagleTerm answers for the user — with the agent's allow-once option, and a
         // record of it (PermissionAutoAnswered) in place of the prompt. Nothing is held: the agent goes straight on.
         var level = session.Permission;
-        if (AcpPermissionPolicy.AutoAnswer(level, prm) is { } choice)
+        if (AcpPermissionPolicy.AutoAnswer(level, prm, session.Cwd) is { } choice)
         {
             PermissionAutoAnswered?.Invoke(session.Id, AcpAutoApproval.For(requestId, prm, choice, level));
             return Task.FromResult<object?>(SelectedOutcome(choice.OptionId));

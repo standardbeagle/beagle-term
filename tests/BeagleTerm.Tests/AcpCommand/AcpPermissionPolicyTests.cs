@@ -43,19 +43,40 @@ public class AcpPermissionPolicyTests
     public void Ask_AnswersNothing(string? kind) =>
         Assert.Null(AcpPermissionPolicy.AutoAnswer(AcpPermissionLevel.Ask, Request(kind, KindedOptions)));
 
+    /// <summary>
+    /// Accept edits answers for the project's own files only. agy makes those edits itself and ASKS before one outside
+    /// the project (probed 2026-12-14); a yes to every edit request took that question away from the user.
+    /// </summary>
     [Theory]
-    [InlineData("edit", true)]
-    [InlineData("delete", true)]
-    [InlineData("move", true)]
-    [InlineData("execute", false)]
-    [InlineData("fetch", false)]
-    [InlineData("read", false)]
-    [InlineData(null, false)]       // an untyped tool call might be anything: it is asked
-    public void AcceptEdits_AnswersFileChangesOnly(string? kind, bool answered)
+    [InlineData("edit", "src/a.ts", true)]
+    [InlineData("edit", "../elsewhere/outside.txt", false)]
+    [InlineData("edit", "/etc/hosts", false)]
+    [InlineData("edit", ".env", false)]
+    [InlineData("edit", ".git/config", false)]
+    [InlineData("edit", "AGENTS.md", false)]
+    [InlineData("edit", null, false)]              // it does not say which file
+    [InlineData("delete", "src/a.ts", false)]
+    [InlineData("move", "src/a.ts", false)]
+    [InlineData("execute", "src/a.ts", false)]
+    [InlineData("read", "src/a.ts", false)]
+    [InlineData(null, "src/a.ts", false)]
+    public void AcceptEdits_AnswersEditsToTheProjectsOwnFilesOnly(string? kind, string? path, bool answered)
     {
-        var choice = AcpPermissionPolicy.AutoAnswer(AcpPermissionLevel.AcceptEdits, Request(kind, KindedOptions));
-        Assert.Equal(answered, choice is not null);
-        if (answered) Assert.Equal("once", choice!.OptionId);
+        var root = Path.Combine(Path.GetTempPath(), "bt-accept-" + Guid.NewGuid().ToString("N")[..8], "proj");
+        Directory.CreateDirectory(Path.Combine(root, ".git"));
+        try
+        {
+            var request = JsonSerializer.SerializeToElement(new
+            {
+                toolCall = new { toolCallId = "tc", kind, title = "Edit a project file", rawInput = path is null ? null : new { Path = path } },
+                options = JsonDocument.Parse(KindedOptions).RootElement,
+            });
+            var choice = AcpPermissionPolicy.AutoAnswer(AcpPermissionLevel.AcceptEdits, request, root);
+            Assert.Equal(answered, choice is not null);
+            if (answered) Assert.Equal("once", choice!.OptionId);
+            Assert.Null(AcpPermissionPolicy.AutoAnswer(AcpPermissionLevel.AcceptEdits, request));      // no folder to judge by
+        }
+        finally { Directory.Delete(Path.GetDirectoryName(root)!, recursive: true); }
     }
 
     /// <summary>Allow-ONCE, never allow-always: an always would make the agent stop asking, and lowering the level would then do nothing.</summary>

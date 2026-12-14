@@ -72,6 +72,7 @@ public class AcpPermissionLevelLifecycleTests
 
         public Task<string> AskedTask => _asked.Task;
         public Task IdleTask => _idle.Task;
+        public void ResetAsked() => _asked = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public void ResetIdle() => _idle = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
@@ -112,6 +113,16 @@ public class AcpPermissionLevelLifecycleTests
 
         Assert.Equal("PERMISSION edit: selected:allow-once", await watch.TurnAsync(svc, "perm-edits", "/edit"));
         Assert.Single(watch.Approved);
+
+        // So is a file outside the project: the agent asks, and the question reaches the user.
+        watch.ResetIdle();
+        var outside = svc.SendMessageAsync("perm-edits", "/edit " + Path.Combine(Path.GetTempPath(), "bt-outside.txt"));
+        using (var ask = JsonDocument.Parse(await watch.AskedTask.WaitAsync(Timeout)))
+            Assert.True(svc.RespondPermission("perm-edits", ask.RootElement.GetProperty("requestId").GetString()!, "reject-once", cancelled: false));
+        await outside.WaitAsync(Timeout);
+        await watch.IdleTask.WaitAsync(Timeout);
+        Assert.Single(watch.Approved);
+        watch.ResetAsked();
 
         // A command is still the user's: it is asked, and the turn waits for the answer.
         watch.ResetIdle();
