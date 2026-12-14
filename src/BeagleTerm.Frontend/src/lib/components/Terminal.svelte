@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { remoteTerminalCommand } from '$lib/utils/remote-terminal-command';
   import EmptyStateTip from './assist/EmptyStateTip.svelte';
   import { assistOn, assistTips } from '$lib/stores/assist-preferences.svelte';
   import { frontKindOf } from '$lib/utils/placeholder';
@@ -183,42 +184,6 @@ import type { Execution } from '$lib/types';
         command: undefined, // Backend will resolve editor
         args: parts, // File path(s) to edit
         label: `Edit: ${parts[0]}`
-      };
-    }
-
-    // /ssh user@host [command] - SSH remote session
-    if (trimmed === '/ssh' || trimmed.match(/^\/ssh\s/)) {
-      const afterCmd = trimmed.startsWith('/ssh ') ? trimmed.slice(5).trim() : '';
-      const parts = afterCmd ? parseCommandLine(afterCmd) : [];
-      if (parts.length === 0) {
-        return null; // Let it fall through — no target specified
-      }
-      const target = parts[0]; // user@host or host
-      const remoteCmd = parts.slice(1);
-      return {
-        type: 'shell',
-        command: remoteCmd[0],
-        args: remoteCmd.slice(1),
-        host: target.includes('://') ? target : `ssh://${target}`,
-        label: `SSH: ${target}`
-      };
-    }
-
-    // /docker container [command] - Docker exec session
-    if (trimmed === '/docker' || trimmed.match(/^\/docker\s/)) {
-      const afterCmd = trimmed.startsWith('/docker ') ? trimmed.slice(8).trim() : '';
-      const parts = afterCmd ? parseCommandLine(afterCmd) : [];
-      if (parts.length === 0) {
-        return null;
-      }
-      const container = parts[0];
-      const remoteCmd = parts.slice(1);
-      return {
-        type: 'shell',
-        command: remoteCmd[0],
-        args: remoteCmd.slice(1),
-        host: `docker://${container}`,
-        label: `Docker: ${container}`
       };
     }
 
@@ -670,7 +635,7 @@ import type { Execution } from '$lib/types';
    */
   function createInlinePtyExecution(
     command: string,
-    params: { command?: string; args: string[]; host?: string; psSessionId?: string; attachSessionId?: string; cwd?: string },
+    params: { command?: string; args: string[]; psSessionId?: string; attachSessionId?: string; cwd?: string },
     // Defaulted for the synchronous callers (slash commands run inside the keypress). A caller
     // that awaited anything must pass the target it captured before the await.
     target: ExecutionTarget | null = desktopStore.captureExecutionTarget(),
@@ -679,7 +644,6 @@ import type { Execution } from '$lib/types';
     const ctx = getContextFor(target);
     return desktopStore.createPtyExecutionOn(target, command, {
       ...params,
-      host: params.host ?? ctx.host,
       psSessionId: params.psSessionId ?? ctx.process?.sessionId ?? undefined,
       sessionManagerId: ctx.sessionManagerId
     });
@@ -793,19 +757,16 @@ import type { Execution } from '$lib/types';
       return true;
     }
 
+    // The ssh and docker clients, on this tab's host: the argv names the far end, so it cannot be lost.
+    const remote = remoteTerminalCommand(command);
+    if (remote) {
+      if ('error' in remote) desktopStore.addSystemError(command, remote.error);
+      else createInlinePtyExecution(command, { command: remote.command, args: remote.args });
+      return true;
+    }
+
     const parsed = parsePtyCommand(command);
     if (parsed === null) {
-      // /ssh and /docker require a target; parsePtyCommand returns null for the
-      // bare form. Report usage instead of letting "/ssh" reach PowerShell.
-      const first = command.trim().split(/\s+/)[0]?.toLowerCase();
-      if (first === '/ssh') {
-        desktopStore.addSystemError(command, 'Usage: /ssh <user@host> [command]');
-        return true;
-      }
-      if (first === '/docker') {
-        desktopStore.addSystemError(command, 'Usage: /docker <container> [command]');
-        return true;
-      }
       return false;
     }
 
@@ -828,14 +789,13 @@ import type { Execution } from '$lib/types';
       return true;
     }
 
-    // `/x <command>` runs on this tab's host, which expands it; /ssh and /docker name another
-    // host with no session server to ask, and a bare `/x` is the shell.
-    if (parsed.type === 'shell' && !parsed.host && parsed.command) {
+    // `/x <command>` runs on this tab's host, which expands it; a bare `/x` is the shell.
+    if (parsed.type === 'shell' && parsed.command) {
       void startShellCommand(command, parsed);
       return true;
     }
 
-    // Shell-type PTY commands (/x, /ssh, /docker) create inline executions
+    // A bare /x: the tab's default shell, inline.
     createInlinePtyExecution(command, parsed);
     return true;
   }

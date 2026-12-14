@@ -1,4 +1,5 @@
 import type { BrowserContext, Page } from '@playwright/test';
+import { resolve } from 'path';
 import { test, expect } from '@playwright/test';
 import {
   waitForSession,
@@ -246,6 +247,29 @@ test.describe('PTY via ED25519 key (beagle-test-ssh-ed25519)', () => {
     await p.keyboard.type('exit\n');
     await expect(activePty(p)).toBeHidden({ timeout: 20_000 });
   });
+});
+
+// ── `/ssh` from a local tab: the far host, never this one ────────────────────
+
+test('/ssh opens the host it names, and runs a command there, not here', async ({ browser }) => {
+  test.setTimeout(120_000);
+  test.skip(!(await checkSshFixture()), 'SSH fixture not running (cd tests/playwright/fixtures/ssh && ./setup.sh)');
+  // The header names the far host too. ssh's own -F: the fixture's aliases and keys, never the user's SSH files (security rule 4).
+  const config = resolve(__dirname, '../.ssh-test-state', process.platform === 'win32' ? 'config.windows' : 'config.posix');
+
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  try {
+    await waitForSession(page, '/?auto-session');
+    // The container's hostname is its alias, so this can only be printed by the far end.
+    await textarea(page).fill(`/ssh -F '${config}' beagle-test-ssh echo "on:$(hostname)"`);
+    await textarea(page).press('Enter');
+    await expect(xtermContainer(page).first()).toBeVisible({ timeout: 20_000 });
+    await expectXtermText(page, 'on:beagle-test-ssh', 30_000);
+    await expect(page.getByTestId('pty-host').first()).toHaveText('beagle-test-ssh');
+  } finally {
+    await context.close();
+  }
 });
 
 // ── Group 2: PTY via ECDSA key (port 2227) ───────────────────────────────────
