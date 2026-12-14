@@ -571,6 +571,39 @@ timeout).
 - The default stays the owning session's live cwd.
 - "New worktree task…" is P2 and reuses Tasks (`stores/tasks.svelte.ts`).
 
+**Shipped (feat/chat-place)**
+- The daemon's `ChatPlaces` (`SessionServer/ChatPlaces.cs`) is the one reader for both adapters. Wire:
+  `place: {cwd, root?, project?, projectKey?, folder?, branch?, isLinkedWorktree, detached, git?: {dirty,
+  untracked, ahead?, behind?}}`. Repository facts come from `RepoIdentityResolver` (file reads). The git summary
+  is `git --no-optional-locks status --porcelain=v2 --branch` in the working tree's root, parsed by
+  `GitWorktreeOps.ParseStatusCounts` (the worktree status uses the same parse). One run per root at a time,
+  reused for 2 s, a 1.5 s budget, no fetch. `git: null` is unknown; `ahead`/`behind` null means no upstream.
+  `BEAGLE_CHAT_GIT=off` turns the git half off on a host.
+- ACP: `acp.created` and `acp.attached` carry the place as it stands (no git run on the reply path). A background
+  read follows them and every `SessionIdle`, and pushes `acp.placeChanged` when the place changed. The push is
+  journaled like every gated notification; `acp.attached` restates the current place after a replay.
+  `acp.place {sessionId}` reads now.
+- `/claude`: the pipes process's live cwd (`CurrentCwdOf`, so it follows `/cd`). The `process.spawn` and
+  `process.attach` replies carry it, a turn's end (`ManagedProcess.TurnEnded`) re-reads, and the holder is
+  pushed `process.placeChanged`. `process.place {processId}` reads now. A PTY carries no place.
+- Reads happen only for a chat some client holds. Both requests are `Unordered` in `DispatchOrdering`.
+- Frontend: `stores/chat-places.svelte.ts` keeps the last place per chat daemon id. `ChatPlaceChip.svelte`
+  renders it on the shared `AiChat` header. Its menu offers Terminal here (at the place's cwd), Git panel
+  (`gitStatus` widget panel on the root), Open folder (viewer folder listing) and Refresh. Dock cards show the
+  compact chip. `processWhere` uses the daemon's place for agents, so rail rows and pane titles take its branch
+  instead of asking `project:identify`.
+- `/acp --cwd <path> [agent]`, `/claude --cwd <path> [prompt]` and `beaglectl chat open --cwd`. The typed path is
+  resolved by the host (`process:resolve-path`: `~`, relative to the session's directory) before the chat opens.
+
+**Deviations**
+- Providers do not pass `place`. `AiChat` reads it from the store by `session.sessionId`, so `AcpChat` and
+  `ClaudeChat` are unchanged.
+- No slow timer and no `sm.complete` refresh yet. Refreshes happen at turn end, on attach and on request.
+- `project:identify` is not deleted. The Projects lens (`projects.svelte.ts`) still identifies agent launch paths
+  through it. Agents with a daemon place no longer need it for the dock, rail rows or titles.
+- Not done: the Inbox and tile chip, the rail row chip (rows show the branch only), the editable start chip,
+  and the `process.activity` delivery for ACP before its process record exists.
+
 ## 7. Phased plan
 
 **Phase 1 (P0): stop blocking the user**
@@ -634,6 +667,33 @@ timeout).
 | D17 | Where a turn's answer sits | After the work fold, in the order it happened: message, work, answer, card |
 
 All decisions are answered.
+
+**Shipped (D9, P0): a signed-out agent says what to run**
+
+- *Detection is the daemon's* (`AcpSignIn`, `BeagleTerm.Core/Acp/AcpSignIn.cs`). Three cases: ACP's
+  auth-required error (JSON-RPC `-32000`, or an agent error whose text says so), a refused `authenticate`,
+  and an agent that listed `authMethods` at initialize and then refused `session/new`. `AcpConnection`
+  now raises the agent's errors as `AcpRpcErrorException` with the code. The message keeps its
+  `ACP error:` prefix.
+- *Signed out is a state, not a failed create.* The agent is alive and initialized; the session is
+  committed, `acp.created` goes out, then `acp.signedOut {sessionId, reason, agentId, agentName,
+  loginCommand, methods, message}`. It is gated and journaled like every notification, so a reattach
+  replays the card. A prompt is refused with the card's text (`AcpSignedOutException`, user-facing),
+  and the initial prompt is held for Retry. A turn that fails auth-required mid-session raises the same state.
+- *The registry names the login* (`AcpAgentDefinition.LoginCommand`, additive). Verified against vendor
+  docs: copilot `copilot login`, agy `agy` (first run signs in; there is no `agy login`), opencode
+  `opencode auth login`, cursor `agent login`. Codex is unverified and left null: codex-acp signs in through
+  `authenticate`, and nothing says it reads `codex login`. The card then lists the agent's own
+  `authMethods`. Every text comes from the registry and the agent's method names, never an exception.
+- *The chat renders it* (`AcpSignInCard`): "<Agent> is signed out. Run `<cmd>` in a terminal, then
+  Retry", with Copy and Retry. Retry re-creates the session through the overlay's restart, keeping the
+  agent, directory and prompt; the signed-out session is retired once the new one exists. The ring
+  reads needs-input.
+- *Seam for P1:* the login terminal runs `loginCommand` from the same payload, and Retry is the call it
+  makes when that terminal exits.
+- Tests: `BeagleTerm.Tests.AgentSignIn` (recognition, registry, wire, and an integration flow against
+  `mock-acp.js --auth-required [--signed-in-file f] [--auth-error-code n]`), vitest for the card and the
+  chat, and `tests/playwright/tests/acp-signin.spec.ts`.
 
 ## 9. Competitors as they ship today (dated sources)
 

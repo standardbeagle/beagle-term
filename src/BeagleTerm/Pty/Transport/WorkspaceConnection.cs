@@ -1034,6 +1034,8 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader, I
         MapArchToRid(probe.Arch), probe.DotnetVersion, probe.VersionSc, probe.VersionFd,
         probe.SocketRunning, probe.BinaryExists, probe.DaemonProcessAlive);
 
+    private protected override TransportConfig? HostConfig => _config;
+
     private protected override string DeployStage => "bootstrap:deploy";
 
     private protected override string HostNoun => "host";
@@ -1048,7 +1050,12 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader, I
         Log($"Phase: Probe complete — arch={probe.Arch}, dotnet={probe.DotnetVersion}, " +
             $"binary={probe.BinaryExists}, socket={probe.SocketRunning}");
 
-        var bootstrapProbe = ToBootstrapProbe(probe);
+        BootstrapProbe bootstrapProbe;
+        try { bootstrapProbe = ToBootstrapProbe(probe); }
+        catch (PlatformNotSupportedException ex)
+        {
+            throw SetupNeeded(HostSetup.Architecture(probe.Arch), ex.Message, "bootstrap:probe");
+        }
         _remoteRid = bootstrapProbe.Rid;
         _dotnetPath = probe.DotnetPath;
         _remoteHome = probe.Home;
@@ -1069,7 +1076,7 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader, I
         "Run scripts/build.sh && scripts/deploy.sh first.");
 
     // Budget: the script's own bounded wait plus room for the round trip.
-    private protected override async Task<string?> RunDeployLockScriptAsync(string script, CancellationToken ct)
+    private protected override async Task<string?> RunHostScriptAsync(string script, CancellationToken ct)
         => await RunWithStageTimeoutAsync(ct, (DeployLockWaitSeconds + 15) * 1000, "bootstrap:deploy",
             c => RunCommandAsync(script, c)).ConfigureAwait(false);
 
@@ -1270,13 +1277,12 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader, I
     /// it if it serves, start it if it does not — and say so; or, with no runnable previous install,
     /// fail the connect naming why.
     /// </summary>
-    private async Task KeepPreviousServerAsync(DeployStep step, StagedDeploy.Report failure, CancellationToken ct)
+    private protected override async Task KeepPreviousServerAsync(DeployStep step, StagedDeploy.Report failure, CancellationToken ct)
     {
         if (!await TryKeepPreviousServerAsync(step, failure, ct).ConfigureAwait(false))
-            throw new ConnectionFailedException(ConnectionFailureReason.DeployFailed,
-                detail: $"Staged upgrade on {Host} failed at {failure.FailedStage}: {failure.FailedDetail}; " +
-                        "no previous session server of this flavor to keep",
-                stage: "bootstrap:deploy", host: Host, hint: failure.UserPhrase());
+            throw DeployFailed(failure,
+                $"Staged upgrade on {Host} failed at {failure.FailedStage}: {failure.FailedDetail}; " +
+                "no previous session server of this flavor to keep");
     }
 
     private async Task<bool> TryKeepPreviousServerAsync(DeployStep step, StagedDeploy.Report failure, CancellationToken ct)

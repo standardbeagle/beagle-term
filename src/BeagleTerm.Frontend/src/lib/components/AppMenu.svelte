@@ -151,6 +151,8 @@
   onkeydown={onButtonKeydown}
   onfocusout={onFocusOut}
 >
+  <!-- The BeagleTerm mark (the app icon's 16 px drawing) beside the ≡, as on the docs site's header. -->
+  <img class="app-menu-mark" src="favicon.svg" alt="" width="16" height="16" />
   <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
     <path d="M2 3.5h10M2 7h10M2 10.5h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" fill="none" />
   </svg>
@@ -209,9 +211,9 @@
     align-items: center;
     justify-content: center;
     flex-shrink: 0;
-    width: 24px;
+    gap: 3px;
     height: 24px;
-    padding: 0;
+    padding: 0 4px;
     border: none;
     border-radius: var(--border-radius, 4px);
     background: transparent;
@@ -227,6 +229,7 @@
     outline: 2px solid var(--focus-ring);
     outline-offset: 1px;
   }
+  .app-menu-mark { display: block; border-radius: 3px; }
   .app-menu-dot {
     position: absolute;
     top: 3px;

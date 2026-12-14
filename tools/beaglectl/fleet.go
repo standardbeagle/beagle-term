@@ -30,7 +30,9 @@ when nobody renews it within its TTL. Nobody else can release it except the user
       "beaglectl fleet renew" before then, end it with "beaglectl fleet release".
       --wait 0 fails at once when nothing is free. Exit 124 when the wait ran out.
   beaglectl fleet renew [lease-id] [--hold 30m]   Extend this terminal's leases (or one)
-  beaglectl fleet release [lease-id]              End this terminal's leases (or one)
+  beaglectl fleet release [lease-id | --all]     End one lease. With no id: this terminal's lease when
+      it has exactly one; with several it is refused and lists them (other agents in this terminal may
+      be using them), so name yours. --all ends every lease this terminal holds or waits on.
   beaglectl fleet status [--json]                 Machines, who holds them, who is waiting
   beaglectl fleet resources [list] [--json]
   beaglectl fleet resources add <name> --kind <kind> [--capacity N]
@@ -561,11 +563,24 @@ func (f *fleetCLI) renew(args []string) int {
 }
 
 func (f *fleetCLI) release(args []string) int {
-	params := map[string]any{"all": true}
-	switch len(args) {
-	case 0:
-	case 1:
-		params = map[string]any{"leaseId": args[0]}
+	// The daemon decides what a release with no id may end (only a sole lease); this passes what was asked.
+	all := false
+	var ids []string
+	for _, a := range args {
+		if a == "--all" {
+			all = true
+		} else {
+			ids = append(ids, a)
+		}
+	}
+	var params map[string]any
+	switch {
+	case all && len(ids) == 0:
+		params = map[string]any{"all": true}
+	case len(ids) == 0:
+		params = map[string]any{"only": true}
+	case len(ids) == 1 && !all:
+		params = map[string]any{"leaseId": ids[0]}
 	default:
 		io.WriteString(f.errOut, fleetUsage+"\n")
 		return 1

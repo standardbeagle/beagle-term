@@ -98,6 +98,11 @@ public enum ConnectionFailureReason
     HostNotFound,
     /// <summary>The host's key is not one this computer trusts — it changed, or was never accepted.</summary>
     HostKeyNotTrusted,
+    /// <summary>
+    /// The host answers, and lacks something the session server needs to run
+    /// (<see cref="ConnectionFailedException.Setup"/> says what, and the command that fixes it).
+    /// </summary>
+    HostSetupNeeded,
 }
 
 /// <summary>
@@ -169,6 +174,15 @@ public sealed class ConnectionFailedException : Exception
         : this(UserMessage(reason, stage, host, hint), reason, detail, inner, stage)
     {
     }
+
+    /// <summary>What the host needs, for <see cref="ConnectionFailureReason.HostSetupNeeded"/>; null otherwise.</summary>
+    public HostSetupProblem? Setup { get; private init; }
+
+    /// <summary>The host answers and cannot run the session server: says what is missing and the exact way out.</summary>
+    public static ConnectionFailedException HostSetupNeeded(
+        HostSetupProblem setup, string? detail, string? stage = null, string? host = null) =>
+        new(setup.Sentence(string.IsNullOrEmpty(host) ? "The host" : host), ConnectionFailureReason.HostSetupNeeded,
+            detail, inner: null, stage) { Setup = setup };
 
     private ConnectionFailedException(string message, ConnectionFailureReason reason, string? detail,
         Exception? inner, string? stage)
@@ -296,6 +310,7 @@ public sealed class ConnectionFailedException : Exception
             ConnectionFailureReason.ConnectionRefused => "the host refused the connection (nothing is listening on that port — check the port, or that sshd is running)",
             ConnectionFailureReason.HostNotFound => "the host name could not be resolved (check the name, DNS, or the VPN that reaches it)",
             ConnectionFailureReason.HostKeyNotTrusted => "the host's key is not trusted — it changed or was never accepted; verify it, then update known_hosts",
+            ConnectionFailureReason.HostSetupNeeded => "the host lacks something the session server needs",
             _ => "the connection failed",
         };
 
@@ -481,7 +496,8 @@ public static class ConnectionTimeout
         onState(new ConnectionStateChangedEventArgs(
             connectionKey, ConnectionStateKind.Failed,
             error: App.ErrorSanitizer.ForClient(ex),
-            failureReason: reason));
+            failureReason: reason,
+            setup: (ex as ConnectionFailedException)?.Setup));
     }
 
     internal static ConnectionFailureReason ClassifyException(
@@ -529,6 +545,9 @@ public sealed class ConnectionStateChangedEventArgs : EventArgs
     /// </summary>
     public string? StageMessage { get; }
 
+    /// <summary>What the host needs, when <see cref="FailureReason"/> is <see cref="ConnectionFailureReason.HostSetupNeeded"/>.</summary>
+    public HostSetupProblem? Setup { get; }
+
     public ConnectionStateChangedEventArgs(
         string connectionKey,
         ConnectionStateKind state,
@@ -537,8 +556,10 @@ public sealed class ConnectionStateChangedEventArgs : EventArgs
         string? error = null,
         ConnectionFailureReason? failureReason = null,
         string? stage = null,
-        string? stageMessage = null)
+        string? stageMessage = null,
+        HostSetupProblem? setup = null)
     {
+        Setup = setup;
         ConnectionKey = connectionKey;
         State = state;
         Attempt = attempt;

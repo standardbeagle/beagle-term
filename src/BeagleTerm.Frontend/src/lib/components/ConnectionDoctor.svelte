@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
   import { send, on } from '$lib/stores/messages';
+  import { installOnHost } from '$lib/utils/host-install';
   import { startPendingAttempt } from '$lib/stores/agent-attempt';
 
   /**
@@ -20,6 +21,9 @@
     message: string;
     fix?: string;
     fixAction?: string;
+    /** A command to run on the host, with the terminal that can run it. */
+    command?: string | null;
+    terminal?: string[] | null;
   }
 
   interface Props {
@@ -42,6 +46,10 @@
     'ssh': 'Log in',
     'arch': 'Architecture',
     'dotnet': '.NET Runtime',
+    'host': 'Host Setup',
+    'icu': 'Language Support',
+    'ca': 'CA Certificates',
+    'tz': 'Time Zones',
     'deploy': 'Server Deployed',
     'daemon': 'Daemon Status',
     'bridge': 'Bridge Health',
@@ -106,6 +114,8 @@
         message: string;
         fix?: string;
         fixAction?: string;
+        command?: string | null;
+        terminal?: string[] | null;
       }>('workspace:doctor:check', (payload) => {
         if (payload.host !== host) return;
         // Progress: the run is alive, so its silence budget starts again.
@@ -116,7 +126,9 @@
           status: payload.status as DiagnosticCheck['status'],
           message: payload.message,
           fix: payload.fix ?? undefined,
-          fixAction: payload.fixAction ?? undefined
+          fixAction: payload.fixAction ?? undefined,
+          command: payload.command,
+          terminal: payload.terminal
         };
         if (existing >= 0) {
           checks[existing] = check;
@@ -241,6 +253,15 @@
               <span class="fix-suggestion">{check.fix}</span>
             </div>
           {/if}
+          {#if check.command}
+            <div class="check-fix" data-testid="doctor-command">
+              <code class="fix-command">{check.command}</code>
+              <button type="button" class="fix-btn" onclick={() => navigator.clipboard?.writeText(check.command!)}>Copy</button>
+              {#if check.terminal?.length}
+                <button type="button" class="fix-btn" onclick={() => { if (installOnHost(host, check.command, check.terminal)) onClose?.(); }}>Install it for me…</button>
+              {/if}
+            </div>
+          {/if}
         </div>
       </div>
     {/each}
@@ -273,6 +294,12 @@
     border-radius: 4px;
     font-size: 0.9em;
     background: var(--bg-secondary);
+  }
+
+  .fix-command {
+    font-family: var(--font-mono, monospace);
+    user-select: text;
+    overflow-wrap: anywhere;
   }
 
   .doctor-panel {

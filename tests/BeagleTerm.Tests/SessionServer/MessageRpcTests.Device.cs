@@ -10,7 +10,8 @@ namespace BeagleTerm.Tests.Messaging;
 /// <summary>
 /// A paired phone's input (W5, docs/design/web-client/DESIGN.md): what the session server lets a device type, and
 /// how. The decisions are the daemon's — a device is held to an agent's terminal unless Full terminal, never types
-/// into a secret prompt, and its compose box is the user's own words, typed only when the agent is ready.
+/// into a secret prompt, and its compose box is the user's own words, typed now — a terminal is never queued by
+/// BeagleTerm (a busy TUI queues a typed line itself) — and never beside an unsent line at the computer.
 /// </summary>
 public partial class MessageRpcTests
 {
@@ -86,6 +87,48 @@ public partial class MessageRpcTests
         await AdvanceUntil(time, () => send.IsCompleted, "the submit is confirmed");
         var d = Delivery(await send.WaitAsync(Bound), agent.Model.Id);
         Assert.True(d.GetProperty("delivered").GetBoolean());
+    }
+
+    [Fact]
+    public async Task DeviceMessage_IntoABusyAgent_IsTypedNow_NotHeldForItsPrompt()
+    {
+        var rig = NewRig(windowDeclared: true);
+        Assert.True(rig.Other.Client.TryDeclareWindow(WindowOrigin.Remote));
+        var time = WriterClock(rig);
+        var (agent, pty) = await ClaudeAtPromptAsync(rig, time);
+        agent.ReportActivity(ActivityClassifier.Working, null, DateTime.UtcNow);
+
+        // The phone's compose box, as the GUI relays it (ScreenHandler): typed, interrupt, never whenReady.
+        var send = CallAsync(rig, rig.Other, "msg.send",
+            new { to = agent.Model.Id, text = "and the docs", mode = "typed", interrupt = true });
+        await Until(() => pty.Writes.Length >= 1, "the line is written while the agent is working");
+        Assert.Equal("and the docs", pty.Writes[0].Text);
+        await ShowBoxAsync(agent, pty, "and the docs");
+        await AdvanceUntil(time, () => pty.Writes.Length == 2, "the Enter");
+        await ShowBoxAsync(agent, pty, ""); // the TUI took it into its own queue
+        await AdvanceUntil(time, () => send.IsCompleted, "the submit is confirmed");
+        var d = Delivery(await send.WaitAsync(Bound), agent.Model.Id);
+        Assert.True(d.GetProperty("delivered").GetBoolean());
+        Assert.False(d.TryGetProperty("queued", out var q) && q.ValueKind == System.Text.Json.JsonValueKind.True);
+    }
+
+    [Fact]
+    public async Task DeviceMessage_BesideAnUnsentLineAtTheComputer_IsRefusedAtOnce_AndNothingIsTyped()
+    {
+        var rig = NewRig(windowDeclared: true);
+        Assert.True(rig.Other.Client.TryDeclareWindow(WindowOrigin.Remote));
+        var time = WriterClock(rig);
+        var (agent, pty) = await ClaudeAtPromptAsync(rig, time);
+        agent.UseDraftForTest(new UserDraft(time));
+        agent.WriteInput(B64("half a thou"), fromUser: true);
+        var typedBefore = pty.Typed;
+
+        var reply = await CallAsync(rig, rig.Other, "msg.send",
+            new { to = agent.Model.Id, text = "from the phone", mode = "typed", interrupt = true }).WaitAsync(Bound);
+        var d = Delivery(reply, agent.Model.Id);
+        Assert.False(d.GetProperty("delivered").GetBoolean());
+        Assert.Equal(InputOutcome.DraftPresent, d.GetProperty("reason").GetString());
+        Assert.Equal(typedBefore, pty.Typed);
     }
 
     [Fact]

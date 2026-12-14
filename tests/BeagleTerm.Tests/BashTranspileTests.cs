@@ -51,6 +51,47 @@ public class BashTranspileStaticTests
         Assert.Equal(genuine, PowerShellHost.IsGenuineBashTranspilation(transpiled));
     }
 
+    /// <summary>
+    /// A tilde reaches the home directory by one of two routes, and PowerShell 7.6 is what makes
+    /// the second one hold on Windows. A line that uses a bash builtin is transpiled and its
+    /// unquoted <c>~</c> becomes <c>$HOME</c> there, as bash does it; a quoted one stays literal.
+    /// A line of native commands only is NOT a translation (<see cref="PowerShellHost.TranspileBashStatic"/>
+    /// returns null) and runs as written, so its <c>~</c> is PowerShell's to expand — which it did
+    /// on Unix and, before 7.6 (PSNativeWindowsTildeExpansion, now stable), never on Windows:
+    /// <c>git -C ~ status</c> handed git a directory literally named "~". See
+    /// <see cref="BashTranspileTests.ATildeArgument_ToANativeCommand_IsTheHomeDirectory"/>.
+    /// </summary>
+    [Theory]
+    [InlineData("ls ~")]
+    [InlineData("echo ~/src")]
+    [InlineData("cat ~/.bashrc | grep x")]
+    public void AnUnquotedTilde_InATranspiledLine_BecomesHome(string command)
+    {
+        var transpiled = PowerShellHost.TranspileBashStatic(command);
+        Assert.NotNull(transpiled);
+        Assert.Contains("$HOME", transpiled);
+        Assert.DoesNotMatch(@"(^|\s)~(\s|/|\\|$)", transpiled);
+    }
+
+    [Theory]
+    [InlineData("git -C ~ status")]
+    [InlineData("code ~/x.txt")]
+    public void ALineOfNativeCommandsOnly_RunsAsWritten_SoPowerShellExpandsItsTilde(string command)
+    {
+        Assert.Null(PowerShellHost.TranspileBashStatic(command));
+    }
+
+    [Theory]
+    [InlineData("echo '~'", "'~'")]
+    [InlineData("echo \"~\"", "\"~\"")]
+    public void AQuotedTilde_StaysLiteralAndQuoted(string command, string expected)
+    {
+        var transpiled = PowerShellHost.TranspileBashStatic(command);
+        Assert.NotNull(transpiled);
+        Assert.Contains(expected, transpiled);
+        Assert.DoesNotContain("$HOME", transpiled);
+    }
+
     [Theory]
     [InlineData("ls /tmp; echo hi")]
     [InlineData("echo hi | grep h")]
@@ -271,6 +312,34 @@ public class BashTranspileTests : IClassFixture<SharedPowerShellHostFixture>
 
         Assert.True(outputs.Count > 0 || objects.Count > 0,
             $"Expected output from transpiled bash command `{command}`; errors: [{string.Join(" | ", errors)}]");
+    }
+
+    /// <summary>
+    /// A native command handed a bare <c>~</c> gets the home directory, on every OS. On Windows this
+    /// is PowerShell 7.6's PSNativeWindowsTildeExpansion (stable since 7.6; 7.5 passed "~" through);
+    /// on Unix PowerShell always did it. The line is not transpiled (native commands only), so this
+    /// is the route <c>git -C ~ status</c> takes.
+    /// </summary>
+    [Fact]
+    public async Task ATildeArgument_ToANativeCommand_IsTheHomeDirectory()
+    {
+        var raw = OperatingSystem.IsWindows() ? "cmd.exe /d /c echo ~" : "/bin/echo ~";
+        Assert.Null(_host.TryTranspileBash(raw));
+
+        var outputs = new List<OutputBlock>();
+        var objects = new List<ObjectData>();
+        var errors = new List<string>();
+        await _host.ExecuteAsync(
+            raw,
+            output => outputs.Add(output),
+            obj => objects.Add(obj),
+            error => errors.Add(error));
+
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var text = string.Join("\n", outputs.Select(o => o.Content)
+            .Concat(objects.Select(o => o.DisplayName))).Trim();
+        Assert.True(string.Equals(text, home, StringComparison.OrdinalIgnoreCase),
+            $"`{raw}` printed `{text}`, expected `{home}`; errors: [{string.Join(" | ", errors)}]");
     }
 
     [Fact]

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { remoteTerminalCommand } from '$lib/utils/remote-terminal-command';
   import EmptyStateTip from './assist/EmptyStateTip.svelte';
   import { assistOn, assistTips } from '$lib/stores/assist-preferences.svelte';
   import { frontKindOf } from '$lib/utils/placeholder';
@@ -53,6 +54,8 @@
   import ConnectionDoctor from './ConnectionDoctor.svelte';
   import DropZone from './DropZone.svelte';
   import { parseTransferCommand } from '$lib/utils/transfer-commands';
+  import { takeCwdOption } from '$lib/utils/agent-cwd-option';
+  import { resolveAgentStartDir } from '$lib/stores/agent-start-dir';
   import { parsePathArguments, parseSinglePathArgument } from '$lib/utils/path-arguments';
   import { transferStore, formatBytes } from '$lib/stores/transfer.svelte';
   import { resolveHostPath } from '$lib/utils/host-path';
@@ -94,6 +97,8 @@ import type { Execution } from '$lib/types';
     label?: string; // Display label for the PTY header
     initialPrompt?: string; // For /claude (and Ctrl+H's /acp chat)
     host?: string; // Remote host URI for /ssh, /docker, /wsl
+    cwd?: string; // `--cwd <path>` for /claude and /acp, as typed (the host resolves it)
+    cwdError?: string; // Why a `--cwd` could not be read
   }
 
   /**
@@ -122,13 +127,16 @@ import type { Execution } from '$lib/types';
     // /claude command - Claude CLI interactive mode
     // Text after /claude becomes the initial prompt, not CLI args
     if (trimmed === '/claude' || trimmed.match(/^\/claude\s/)) {
-      const initialPrompt = trimmed.startsWith('/claude ') ? trimmed.slice(8).trim() : '';
+      // `/claude --cwd <path> [prompt]`: the agent starts there instead of the session's directory (§6.3).
+      const opt = takeCwdOption(trimmed.startsWith('/claude ') ? trimmed.slice(8) : '');
       return {
         type: 'claude',
         command: 'claude',
         args: [], // No extra CLI args - use standard JSON streaming mode
-        initialPrompt: initialPrompt || undefined,
-        label: 'Claude CLI'
+        initialPrompt: opt.rest || undefined,
+        label: 'Claude CLI',
+        ...(opt.cwd ? { cwd: opt.cwd } : {}),
+        ...(opt.error ? { cwdError: opt.error } : {})
       };
     }
 
@@ -138,13 +146,17 @@ import type { Execution } from '$lib/types';
     // (copilot -> `--acp --stdio`, agy -> `acp`, opencode -> `acp`, codex -> `codex-acp`, cursor -> `agent acp`) and honours any the user types
     // verbatim. Bare `/acp` falls back to BEAGLE_ACP_COMMAND, then the default agent (opencode).
     if (trimmed === '/acp' || trimmed.match(/^\/acp\s/)) {
-      const agentSpec = trimmed.startsWith('/acp ') ? trimmed.slice(5).trim() : '';
+      // `/acp --cwd <path> [agent]`: the agent starts there instead of the session's directory (§6.3).
+      const opt = takeCwdOption(trimmed.startsWith('/acp ') ? trimmed.slice(5) : '');
+      const agentSpec = opt.rest;
       const parts = agentSpec ? parseCommandLine(agentSpec) : [];
       return {
         type: 'acp',
         command: agentSpec || undefined,
         args: parts.slice(1),
-        label: parts[0] ? `ACP: ${parts[0]}` : 'ACP Agent'
+        label: parts[0] ? `ACP: ${parts[0]}` : 'ACP Agent',
+        ...(opt.cwd ? { cwd: opt.cwd } : {}),
+        ...(opt.error ? { cwdError: opt.error } : {})
       };
     }
 
@@ -172,42 +184,6 @@ import type { Execution } from '$lib/types';
         command: undefined, // Backend will resolve editor
         args: parts, // File path(s) to edit
         label: `Edit: ${parts[0]}`
-      };
-    }
-
-    // /ssh user@host [command] - SSH remote session
-    if (trimmed === '/ssh' || trimmed.match(/^\/ssh\s/)) {
-      const afterCmd = trimmed.startsWith('/ssh ') ? trimmed.slice(5).trim() : '';
-      const parts = afterCmd ? parseCommandLine(afterCmd) : [];
-      if (parts.length === 0) {
-        return null; // Let it fall through — no target specified
-      }
-      const target = parts[0]; // user@host or host
-      const remoteCmd = parts.slice(1);
-      return {
-        type: 'shell',
-        command: remoteCmd[0],
-        args: remoteCmd.slice(1),
-        host: target.includes('://') ? target : `ssh://${target}`,
-        label: `SSH: ${target}`
-      };
-    }
-
-    // /docker container [command] - Docker exec session
-    if (trimmed === '/docker' || trimmed.match(/^\/docker\s/)) {
-      const afterCmd = trimmed.startsWith('/docker ') ? trimmed.slice(8).trim() : '';
-      const parts = afterCmd ? parseCommandLine(afterCmd) : [];
-      if (parts.length === 0) {
-        return null;
-      }
-      const container = parts[0];
-      const remoteCmd = parts.slice(1);
-      return {
-        type: 'shell',
-        command: remoteCmd[0],
-        args: remoteCmd.slice(1),
-        host: `docker://${container}`,
-        label: `Docker: ${container}`
       };
     }
 
@@ -604,6 +580,30 @@ import type { Execution } from '$lib/types';
   }
 
   /**
+   * {@link launchPty} for `--cwd <path>`: the host of the tab the command was typed in resolves the path (captured at
+   * the keypress — the tab may change during the await), and the agent is started there.
+   */
+  async function launchPtyAt(params: ParsedPtyCommand, typedCwd: string): Promise<void> {
+    const ctx = getContextFor(desktopStore.captureExecutionTarget());
+    const dir = await resolveAgentStartDir(ctx.sessionManagerId, typedCwd);
+    if (!dir.ok) {
+      alert(dir.error);
+      return;
+    }
+    dispatchPtyRequest({
+      type: params.type,
+      command: params.command,
+      args: params.args,
+      label: params.label,
+      initialPrompt: params.initialPrompt,
+      host: params.host ?? ctx.host,
+      psSessionId: ctx.process?.sessionId ?? undefined,
+      sessionManagerId: ctx.sessionManagerId,
+      cwd: dir.cwd
+    });
+  }
+
+  /**
    * Get the active foreground process and its remote host URI (if any).
    * Centralizes the host-resolution logic used by both launchPty and createInlinePtyExecution.
    */
@@ -635,7 +635,7 @@ import type { Execution } from '$lib/types';
    */
   function createInlinePtyExecution(
     command: string,
-    params: { command?: string; args: string[]; host?: string; psSessionId?: string; attachSessionId?: string; cwd?: string },
+    params: { command?: string; args: string[]; psSessionId?: string; attachSessionId?: string; cwd?: string },
     // Defaulted for the synchronous callers (slash commands run inside the keypress). A caller
     // that awaited anything must pass the target it captured before the await.
     target: ExecutionTarget | null = desktopStore.captureExecutionTarget(),
@@ -644,7 +644,6 @@ import type { Execution } from '$lib/types';
     const ctx = getContextFor(target);
     return desktopStore.createPtyExecutionOn(target, command, {
       ...params,
-      host: params.host ?? ctx.host,
       psSessionId: params.psSessionId ?? ctx.process?.sessionId ?? undefined,
       sessionManagerId: ctx.sessionManagerId
     });
@@ -758,19 +757,16 @@ import type { Execution } from '$lib/types';
       return true;
     }
 
+    // The ssh and docker clients, on this tab's host: the argv names the far end, so it cannot be lost.
+    const remote = remoteTerminalCommand(command);
+    if (remote) {
+      if ('error' in remote) desktopStore.addSystemError(command, remote.error);
+      else createInlinePtyExecution(command, { command: remote.command, args: remote.args });
+      return true;
+    }
+
     const parsed = parsePtyCommand(command);
     if (parsed === null) {
-      // /ssh and /docker require a target; parsePtyCommand returns null for the
-      // bare form. Report usage instead of letting "/ssh" reach PowerShell.
-      const first = command.trim().split(/\s+/)[0]?.toLowerCase();
-      if (first === '/ssh') {
-        desktopStore.addSystemError(command, 'Usage: /ssh <user@host> [command]');
-        return true;
-      }
-      if (first === '/docker') {
-        desktopStore.addSystemError(command, 'Usage: /docker <container> [command]');
-        return true;
-      }
       return false;
     }
 
@@ -781,18 +777,25 @@ import type { Execution } from '$lib/types';
 
     // Claude, ACP, and editor use the overlay PTY dispatch
     if (parsed.type === 'claude' || parsed.type === 'acp' || parsed.type === 'edit') {
+      if (parsed.cwdError) {
+        alert(`${parsed.cwdError}\nUsage: /${parsed.type} --cwd <directory> ${parsed.type === 'acp' ? '[agent]' : '[prompt]'}`);
+        return true;
+      }
+      if (parsed.cwd) {
+        void launchPtyAt(parsed, parsed.cwd);
+        return true;
+      }
       launchPty(parsed);
       return true;
     }
 
-    // `/x <command>` runs on this tab's host, which expands it; /ssh and /docker name another
-    // host with no session server to ask, and a bare `/x` is the shell.
-    if (parsed.type === 'shell' && !parsed.host && parsed.command) {
+    // `/x <command>` runs on this tab's host, which expands it; a bare `/x` is the shell.
+    if (parsed.type === 'shell' && parsed.command) {
       void startShellCommand(command, parsed);
       return true;
     }
 
-    // Shell-type PTY commands (/x, /ssh, /docker) create inline executions
+    // A bare /x: the tab's default shell, inline.
     createInlinePtyExecution(command, parsed);
     return true;
   }
@@ -853,6 +856,8 @@ import type { Execution } from '$lib/types';
     host?: string;
     psSessionId?: string;
     sessionManagerId?: string;
+    /** A directory on the session's host the agent starts in (`--cwd`, resolved by the host). */
+    cwd?: string;
   }
 
   interface Props {

@@ -703,8 +703,8 @@ describe('answering from the inbox card', () => {
     store.stop();
   });
 
-  it('a quick reply goes as the user’s words at the agent’s prompt, and a refusal is said in words', async () => {
-    let reply: RpcOutcome<unknown> = ok({ status: 'queued' });
+  it('a quick reply goes into the agent’s terminal at once as the user’s words, and a refusal is said in words', async () => {
+    let reply: RpcOutcome<unknown> = ok({ status: 'delivered', submitted: true });
     const t = fakeTransport({
       'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [] }),
       'msg:send': () => reply

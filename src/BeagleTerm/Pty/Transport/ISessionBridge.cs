@@ -195,6 +195,12 @@ public interface ISessionBridgeManager
     /// connected (no loop was running, so nobody was waiting).</para>
     /// </summary>
     event EventHandler<SessionBridgeReconnectFailedEventArgs>? BridgeReconnectFailed;
+
+    /// <summary>
+    /// A host whose connect failed with <see cref="ConnectionFailureReason.HostSetupNeeded"/> can run the
+    /// session server now (its connection key): connecting again will work (<see cref="HostSetupWatch"/>).
+    /// </summary>
+    event EventHandler<string>? HostSetupResolved { add { } remove { } }
 }
 
 /// <summary>When a replace of an older session server happens (<see cref="ISessionBridgeManager.ReplaceOlderServer"/>).</summary>

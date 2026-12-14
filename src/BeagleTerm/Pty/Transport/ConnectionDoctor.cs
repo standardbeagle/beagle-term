@@ -19,7 +19,14 @@ public sealed record DiagnosticResult(
     DiagnosticStatus Status,
     string Message,
     string? Fix = null,
-    string? FixAction = null);
+    string? FixAction = null)
+{
+    /// <summary>A command for the user to run on the host, shown with Copy.</summary>
+    public string? Command { get; init; }
+
+    /// <summary>The terminal "Install it for me" opens (<see cref="HostSetupProblem.Terminal"/>).</summary>
+    public IReadOnlyList<string>? Terminal { get; init; }
+}
 
 /// <summary>
 /// Runs structured diagnostic checks against SSH/workspace and WSL connections.
@@ -258,6 +265,7 @@ internal sealed class ConnectionDoctor
             }
 
             // 4-6. Deploy, daemon, bridge
+            foreach (var r in await CheckHostAsync(shell, config, ct)) Report(r);
             Report(await CheckDeployAsync(shell, remoteRid, dotnetVersion, "on remote host", ct));
             Report(await CheckDaemonAsync(shell, ct));
             Report(await CheckBridgeAsync(config, ct));
@@ -321,6 +329,7 @@ internal sealed class ConnectionDoctor
         catch (Exception ex) when (ex is not OperationCanceledException) { }
 
         // 3-5. Deploy, daemon, bridge
+        foreach (var r in await CheckHostAsync(shell, config, ct)) Report(r);
         Report(await CheckDeployAsync(shell, targetRid, dotnetVersion, "in WSL", ct));
         Report(await CheckDaemonAsync(shell, ct));
         Report(await CheckBridgeAsync(config, ct));
@@ -343,6 +352,53 @@ internal sealed class ConnectionDoctor
                 return trimmed[key.Length..] is { Length: > 0 } version ? version : "MISSING";
         }
         return "MISSING";
+    }
+
+    /// <summary>
+    /// What the host has for the session server (<see cref="HostPreflight"/>, read-only): the reason it cannot
+    /// run, or a row for each thing it runs without. Works either way for the rows, so those are never errors.
+    /// </summary>
+    private static async Task<IReadOnlyList<DiagnosticResult>> CheckHostAsync(HostShell shell, TransportConfig config, CancellationToken ct)
+    {
+        try
+        {
+            return InterpretHost(await shell(HostPreflight.Script(RemoteHostLayout.Current, readOnly: true), ct), config);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return [new DiagnosticResult("host", DiagnosticStatus.Warning, "Could not check what the host has installed")];
+        }
+    }
+
+    internal static IReadOnlyList<DiagnosticResult> InterpretHost(string output, TransportConfig? config)
+    {
+        var verdict = HostPreflight.Judge(output, arm64: ServerDeployment.FindEmbeddedServerDir("linux-arm64") is not null);
+        if (ReferenceEquals(verdict, HostPreflight.Verdict.Unknown))
+            return [new DiagnosticResult("host", DiagnosticStatus.Warning, "Could not check what the host has installed")];
+
+        var results = new List<DiagnosticResult>
+        {
+            verdict.Problem is { } problem
+                ? new DiagnosticResult("host", DiagnosticStatus.Error, $"Setup needed: {problem.Reason}",
+                    problem.Command is null ? problem.Advice : "Run this on the host, then try again:")
+                    { Command = problem.Command, Terminal = HostTerminal.For(config, problem.Command) }
+                : new DiagnosticResult("host", DiagnosticStatus.Ok, "The host has what the session server needs"),
+        };
+        foreach (var limit in verdict.Limits)
+        {
+            var command = HostSetup.PackageFor(limit.Needs, verdict.Os) is { } package
+                ? HostSetup.InstallCommand(verdict.Os.Packages, package) : null;
+            results.Add(new DiagnosticResult(limit.Token, DiagnosticStatus.Warning,
+                $"{limit.Name} not found, so {limit.Effect}. Everything else works, and your own programs are not affected.",
+                command is null
+                    ? $"For full support, install {limit.Needs} with the host's package manager"
+                    : "For full support, run this on the host. It takes effect when the session server next starts:")
+                { Command = command, Terminal = HostTerminal.For(config, command) });
+        }
+        if (verdict.ServerStartedWithoutIcu && verdict.Limits.All(l => l.Token != "icu"))
+            results.Add(new DiagnosticResult("icu", DiagnosticStatus.Warning,
+                "ICU is installed now; the running session server started without it and uses it when it next starts"));
+        return results;
     }
 
     /// <summary>

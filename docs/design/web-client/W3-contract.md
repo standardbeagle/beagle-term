@@ -340,7 +340,7 @@ request that names no host still goes to this computer.
 
 | Ask | Returns |
 | --- | --- |
-| `hosts:list {}` (observe) | `{ hosts: [{ sessionManagerId, connectionKey, hostLabel, computerName, state, why }], scan: { state, candidates, unread } }` |
+| `hosts:list {}` (observe) | `{ hosts: [{ sessionManagerId, connectionKey, hostLabel, computerName, state, why, setup }], scan: { state, candidates, unread } }` |
 
 **Which hosts.** The ones the desktop window shows: first the hosts this computer's desktops run work on (the
 local daemon's `desktop.list` — each process's and attachment's recorded source URI, the record the window keys
@@ -353,7 +353,8 @@ it changes, including an empty one, and one per attach outcome.
 
 `state` is `connecting`, `online` or `offline`; `why` (offline only) is `not-running` (no daemon serving — open
 BeagleTerm on the computer and connect), `sign-in` (credentials need a prompt), `too-old` (the daemon predates
-remote windows) or `unreachable`. No address beyond the connection key and no credential is ever in it.
+remote windows), `needs-setup` (the host answers and lacks something the session server needs; `setup` is the
+sentence that says what, with the command that fixes it) or `unreachable`. No address beyond the connection key and no credential is ever in it.
 
 **As the user's remote window.** Before declaring anything, the watch asks `server.capabilities` and requires the
 `window.remote` feature: an older daemon would take the relay for the user's LOCAL window, so it stays offline as
@@ -447,14 +448,14 @@ it: an older one (a remote host not yet upgraded) would ignore the flag and appl
 allow plain shells and password prompts. Typing there is refused `{ code: "too-old" }`; watching still works.
 
 Every typing request goes to the session server with `device: true`, and the session server decides
-(`InputPolicy.RemoteUserKeys` / `RemoteFullTerminalKeys`, `DeviceMessageWhenReady`) — the web host only checks the
+(`InputPolicy.RemoteUserKeys` / `RemoteFullTerminalKeys`, `DeviceMessage`) — the web host only checks the
 type against the scope:
 
 | Request | Daemon call | Allowed into |
 | --- | --- | --- |
 | `screen:input { processId, data (base64), force? }` (respond) | `process.input { device: true }` | an agent's terminal (`DetectedAgent`) |
 | `screen:inputAny { … }` (terminal) | `process.input { device: true, fullTerminal: true }` | any terminal |
-| `msg:send { processId, text, force? }` (respond) | `msg.send { mode: "typed", whenReady: true, device: true }` | an agent's terminal; typed as the user's own words (no `[from …]` header), held until the agent is at its prompt, its Enter confirmed |
+| `msg:send { processId, text, force? }` (respond) | `msg.send { mode: "typed", interrupt: true, device: true }` | an agent's terminal; typed now as the user's own words (no `[from …]` header), whatever the agent is doing — a terminal is never queued by BeagleTerm, a busy TUI queues the line itself — its Enter confirmed; refused beside an unsent line at the computer |
 
 Refused, with `<type>:error { error, code, … }` (the session server's words; `code` is its reason):
 

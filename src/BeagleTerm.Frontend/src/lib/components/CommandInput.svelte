@@ -941,7 +941,7 @@
     {#if promptGitBranch}
       <span class="prompt-git" title="git branch">&#x2387; {promptGitBranch}</span>
     {/if}
-    <span class="prompt">$</span>
+    <span class="prompt" aria-hidden="true">❯</span>
   {/if}
   <div class="input-wrapper">
     <div class="input-overlay" aria-hidden="true" bind:this={overlayElement}>
@@ -1147,7 +1147,8 @@
   }
 
   .prompt {
-    color: var(--accent-green);
+    /* The brand's prompt (the docs site's illustrations): a ❯ in the accent. */
+    color: var(--accent);
     white-space: nowrap;
     font-size: 0.9em;
     /* Align prompt with first line of textarea */

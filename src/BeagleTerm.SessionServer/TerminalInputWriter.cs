@@ -461,8 +461,9 @@ internal sealed class TerminalInputWriter
         if (policy.RequireAgentPrompt)
         {
             if (target.DetectedAgent is not { } agent || verdict.Generic) return InputOutcome.Refused(InputOutcome.NotAnAgent, state);
-            // An agent known only by name reads idle when merely quiet, a question on its screen included.
-            if (!ActivityClassifier.HasPromptRules(agent))
+            // An agent known only by name reads idle when merely quiet, a question on its screen included — unless the
+            // agent said where it is itself (agy's OSC 7501, a lifecycle hook), which is no guess.
+            if (!ActivityClassifier.HasPromptRules(agent) && !ActivityClassifier.IsOwnWord(verdict))
                 return InputOutcome.Refused(InputOutcome.NoPromptRules, state) with { Detail = agent };
         }
         var allowed = policy.Activity switch
@@ -618,6 +619,20 @@ internal sealed record InputPolicy(
         TypedMessageWhenReady(timeout) with
         {
             LogName = "input.remote", HolderMustBeNamed = true, AgentOnly = !fullTerminal, RefuseSecretPrompt = true,
+        };
+
+    /// <summary>
+    /// A paired device's compose box typed NOW (<c>msg.send</c> typed, not when ready): into the terminal whatever it is
+    /// doing with <paramref name="interrupt"/> — a terminal is never queued by BeagleTerm; a TUI that is busy (Claude
+    /// Code mid-turn) queues typed input itself — its Enter confirmed, under the device rules of
+    /// <see cref="RemoteUserKeys"/>: the holder named, an agent (unless <paramref name="fullTerminal"/>), never a secret
+    /// prompt, and never beside an unsent line at the computer (<c>draft-present</c> at once, as the device's keys).
+    /// </summary>
+    public static InputPolicy DeviceMessage(bool interrupt, bool fullTerminal) =>
+        TypedMessage(interrupt) with
+        {
+            Draft = DraftRule.RefuseIfPresent, LogName = "input.remote", HolderMustBeNamed = true, AgentOnly = !fullTerminal,
+            RefuseSecretPrompt = true,
         };
 
     /// <summary>A typed <c>msg.send</c>: at its prompt (any state with <paramref name="interrupt"/>), its Enter sent on its own and confirmed.</summary>
