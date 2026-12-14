@@ -39,6 +39,9 @@ namespace BeagleTerm.App.Handlers;
 /// </summary>
 internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
 {
+    /// <summary>Which window this backend is (the desktop's, or the web host's): declared on the chats it creates.</summary>
+    public WindowDeclaration Window { get; init; } = WindowDeclaration.Local;
+
     private readonly MessageSender _sender;
     private readonly AcpService _acpService;
     private readonly SessionContextManager _contextManager;
@@ -292,6 +295,7 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
             // The level asked for (a chat opened with --permission) and the user's default; the host decides.
             Permission = JsonPayload.String(payload, "permission"),
             DefaultPermission = JsonPayload.String(payload, "defaultPermission"),
+            RemoteWindow = Window.IsRemote,
         };
 
         var channel = await ResolveChannelAsync(sessionManagerId);

@@ -97,6 +97,12 @@ public sealed record AcpCreateRequest
 
     /// <summary>The user's default level from Settings, for a chat with nothing more specific; null for none.</summary>
     public string? DefaultPermission { get; init; }
+
+    /// <summary>
+    /// The window asking is the web host — the user on another device — not the desktop window on this computer. Carried
+    /// to the host as the request's window declaration; the host treats either as the user.
+    /// </summary>
+    public bool RemoteWindow { get; init; }
 }
 
 /// <summary>

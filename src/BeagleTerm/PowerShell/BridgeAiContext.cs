@@ -1,5 +1,6 @@
 using System.Text.Json;
 using BeagleTerm.Pty.Transport;
+using BeagleTerm.App;
 
 namespace BeagleTerm.PowerShell;
 
@@ -22,24 +23,23 @@ internal sealed class BridgeAiContext : ISessionAgents
     public async Task CreateAcpSessionAsync(
         string sessionId, string? correlationId, string? command, string? cwd, string? initialPrompt,
         CancellationToken ct = default, string? resumeAgentSessionId = null, bool? autoContinue = null,
-        string? permission = null, string? defaultPermission = null)
+        string? permission = null, string? defaultPermission = null, bool remoteWindow = false)
     {
         var bridge = await _getBridge(ct);
-        var response = await bridge.SendRequestAsync("acp.create", new
+        // Only a window's backend builds this context, and it says which window it is: the daemon lets a window — the
+        // user, here or on a paired device — and never a terminal's client start a chat at Allow all (AcpPermissionAuthority).
+        var response = await bridge.SendRequestAsync("acp.create", WindowDeclaration.For(remoteWindow).Into(new Dictionary<string, object?>
         {
-            sessionId,
-            correlationId,
-            command,
-            cwd,
-            initialPrompt,
-            resumeAgentSessionId,
-            autoContinue,
-            permission,
-            defaultPermission,
-            // Only a window's process builds this context: the daemon lets a window, never a terminal's client,
-            // start a chat at Allow all (AcpPermissionAuthority). The web host's connection stays remote.
-            window = true,
-        }, ct);
+            ["sessionId"] = sessionId,
+            ["correlationId"] = correlationId,
+            ["command"] = command,
+            ["cwd"] = cwd,
+            ["initialPrompt"] = initialPrompt,
+            ["resumeAgentSessionId"] = resumeAgentSessionId,
+            ["autoContinue"] = autoContinue,
+            ["permission"] = permission,
+            ["defaultPermission"] = defaultPermission,
+        }), ct);
 
         // The daemon's error text is already allowlisted (RpcErrorScrub, or an
         // AcpUserFacingException composed there), so it is carried as user-facing rather than

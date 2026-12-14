@@ -392,7 +392,7 @@ public sealed class MessageRouter : IDisposable
 
             _acpHandler = new AcpMessageHandler(
                 _dispatcher.Sender, _services.AcpService,
-                _services.SessionContextManager),
+                _services.SessionContextManager) { Window = _window },
 
             new JobMessageHandler(_dispatcher.Sender, runtimeResolver),
 
