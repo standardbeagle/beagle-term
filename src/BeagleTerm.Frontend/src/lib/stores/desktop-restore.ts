@@ -58,6 +58,7 @@ import { readonlyTerminals } from './readonly-terminals.svelte';
 import { isReadonlyRow, READONLY_LOST_DETAIL, readonlyLostText } from '$lib/utils/readonly-terminal';
 import { mergeRules, parseContinuable, parseResumable, planTileRestart, recordArgv, type RestartChoice, type RestartInvocation, type RestartRecord, type RestartResult, type ResumeCommand, type ResumeRule } from '$lib/utils/process-resume';
 import { tileArgv } from '$lib/utils/desktop-pty-tile';
+import { parsePlace } from '$lib/utils/process-place';
 import { restartNeedsChoice, startCwdFor, type StartCwd, type StartCwdDeps } from './restart-cwd';
 import { followBackgroundRefusal, restartInlinePty, resumeInlinePty } from './inline-pty-restart';
 import { createDetachedRestart, type DetachedDesktopWire, type DetachedProcessWire } from './detached-restart';
@@ -631,7 +632,9 @@ export function createDesktopRestore(deps: RestoreDeps) {
                   }
                 : {}),
               // A read-only terminal, by the daemon's tag on the row: its loss offers no Restart.
-              ...(isPty && isReadonlyRow(p.tags) ? { readonly: true } : {})
+              ...(isPty && isReadonlyRow(p.tags) ? { readonly: true } : {}),
+              // Where it was last seen working: its project while its host cannot be reached.
+              ...(parsePlace(p.place) ? { lastPlace: parsePlace(p.place) } : {})
             };
           });
 

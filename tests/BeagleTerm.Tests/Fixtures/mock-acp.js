@@ -7,6 +7,17 @@
 //   - session/prompt         -> streams one agent_message_chunk ("Echo: <text>")
 //                               then replies to end the turn (this fires SessionIdle)
 //   - session/cancel (notif) -> ignored (from AcpService.Abort)
+//   - "/stream <n> <ms>"     -> streams n chunks <ms> apart (a long, scrolling reply)
+//
+// Signed-out mode (D9), for the sign-in card:
+//   --auth-required             initialize lists authMethods; session/new answers ACP's
+//                               auth-required error (-32000 "Authentication required").
+//   --signed-in-file <path>     ...unless this file exists: the "user ran the login" switch a
+//                               test flips before pressing Retry.
+//   --auth-error-code <n>       answer session/new with this code instead (e.g. -32603), with a
+//                               message that says nothing about auth: the "authMethods, then
+//                               session/new refused" case.
+//   `authenticate` is refused while signed out (-32000).
 //
 // Exits on stdin end. No network, no real agent, no API key required.
 // Used by both AcpServiceLifecycleTests (C#) and the /acp E2E test
@@ -16,6 +27,29 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+
+function argValue(flag) {
+  const i = process.argv.indexOf(flag);
+  return i >= 0 && i + 1 < process.argv.length ? process.argv[i + 1] : null;
+}
+const authRequired = process.argv.includes('--auth-required');
+const signedInFile = argValue('--signed-in-file');
+const authErrorCode = Number(argValue('--auth-error-code') ?? -32000);
+function signedOut() {
+  if (!authRequired) return false;
+  return !(signedInFile && fs.existsSync(signedInFile));
+}
+const AUTH_METHODS = [
+  { id: 'mock-login', name: 'Mock login', description: 'Run `mock-acp login` in the terminal' },
+];
+function refuseAuth(id) {
+  send({
+    jsonrpc: '2.0', id,
+    error: authErrorCode === -32000
+      ? { code: -32000, message: 'Authentication required' }
+      : { code: authErrorCode, message: 'Internal error' },
+  });
+}
 
 let sessionCounter = 0;
 // What the client said it can do at initialize; `/question` asks only a client that can answer.
@@ -134,9 +168,15 @@ function handle(msg) {
       reply(id, {
         protocolVersion: 1,
         agentCapabilities: { loadSession: true },
+        ...(authRequired ? { authMethods: AUTH_METHODS } : {}),
       });
       break;
+    case 'authenticate':
+      if (signedOut()) { refuseAuth(id); break; }
+      reply(id, {});
+      break;
     case 'session/load': {
+      if (signedOut()) { refuseAuth(id); break; }
       // Unknown to this mock's store: refuse, the way an agent that aged the session out would.
       // The client is expected to fall back to session/new rather than fail the chat.
       const wanted = params && params.sessionId;
@@ -160,6 +200,7 @@ function handle(msg) {
       break;
     }
     case 'session/new':
+      if (signedOut()) { refuseAuth(id); break; }
       sessionCounter += 1;
       sessionCwd = (params && params.cwd) || null;
       // configOptions in the session/new result is where a real agent reports its model/mode
@@ -221,6 +262,27 @@ function handle(msg) {
           update: { sessionUpdate: 'tool_call_update', toolCallId: 'tc-mock-1', status: 'completed' },
         });
         reply(id, { stopReason: 'end_turn' });
+        break;
+      }
+
+      // `/stream <lines> <ms>` is a test probe: stream a long reply as one agent_message_chunk per
+      // line, <ms> apart, then end the turn — a reply long enough to scroll, arriving while the
+      // reader watches (the chat's stick-to-bottom spec).
+      const stream = /^\/stream\s+(\d+)(?:\s+(\d+))?$/.exec(text.trim());
+      if (stream) {
+        const lines = Math.min(Number(stream[1]), 2000);
+        const gap = Math.min(Number(stream[2] || 20), 2000);
+        let n = 0;
+        const next = () => {
+          n++;
+          notify('session/update', {
+            sessionId,
+            update: { sessionUpdate: 'agent_message_chunk', content: { text: 'stream-line-' + n + '\n\n' } },
+          });
+          if (n < lines) setTimeout(next, gap);
+          else reply(id, { stopReason: 'end_turn' });
+        };
+        next();
         break;
       }
 

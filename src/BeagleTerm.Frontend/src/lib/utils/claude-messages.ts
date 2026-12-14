@@ -35,6 +35,55 @@ export interface ClaudePermissionRequest {
   input: Record<string, unknown>;
   /** The tool call this prompt is about — how a replayed prompt is known to be settled. */
   toolUseId?: string;
+  /**
+   * What "always allow" grants, from the CLI's own `permission_suggestions` (the rule its terminal
+   * UI offers as "don't ask again"), scoped to this session. Absent when the CLI suggested none.
+   */
+  sessionGrants?: ClaudePermissionUpdate[];
+}
+
+/** A permission rule change the CLI applies with an allow (`updatedPermissions`). */
+export interface ClaudePermissionUpdate {
+  type: 'addRules' | 'addDirectories';
+  destination: 'session';
+  behavior?: 'allow';
+  rules?: { toolName: string; ruleContent?: string }[];
+  directories?: string[];
+}
+
+/**
+ * The CLI's suggestions turned into grants for THIS session only. The CLI suggests writing allow
+ * rules to the project's `.claude/settings.local.json` (`localSettings`); a chat button must not
+ * change files the user did not open, so every grant is re-scoped to `session` and ends with the
+ * CLI. Only allow rules and directories are kept: a suggested mode change (`setMode`) is the
+ * permission-mode picker's job, and a deny or ask rule is not "allow".
+ */
+export function sessionGrantsOf(raw: unknown): ClaudePermissionUpdate[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const grants: ClaudePermissionUpdate[] = [];
+  for (const s of raw) {
+    if (!isRecord(s)) continue;
+    if (s.type === 'addRules' && s.behavior === 'allow' && Array.isArray(s.rules)) {
+      const rules = s.rules
+        .filter((r): r is Record<string, unknown> => isRecord(r) && typeof r.toolName === 'string' && r.toolName !== '')
+        .map((r) => ({ toolName: r.toolName as string, ...(typeof r.ruleContent === 'string' ? { ruleContent: r.ruleContent } : {}) }));
+      if (rules.length) grants.push({ type: 'addRules', behavior: 'allow', rules, destination: 'session' });
+    } else if (s.type === 'addDirectories' && Array.isArray(s.directories)) {
+      const directories = s.directories.filter((d): d is string => typeof d === 'string' && d !== '');
+      if (directories.length) grants.push({ type: 'addDirectories', directories, destination: 'session' });
+    }
+  }
+  return grants.length ? grants : undefined;
+}
+
+/** What an "always allow" covers, in words: `Bash(touch x)`, `Edit`, `files in /repo`. */
+export function describeGrants(grants: ClaudePermissionUpdate[]): string {
+  const parts: string[] = [];
+  for (const g of grants) {
+    for (const r of g.rules ?? []) parts.push(r.ruleContent ? `${r.toolName}(${r.ruleContent})` : r.toolName);
+    for (const d of g.directories ?? []) parts.push(`files in ${d}`);
+  }
+  return parts.join(', ');
 }
 
 /** A question from Claude asking the user for input (the `AskUserQuestion` tool). */
@@ -90,6 +139,7 @@ export function parsePermissionRequest(msg: Record<string, unknown>): ClaudePerm
     requestId: control.requestId,
     input,
     toolUseId: typeof control.request.tool_use_id === 'string' ? control.request.tool_use_id : undefined,
+    ...(sessionGrantsOf(control.request.permission_suggestions) ? { sessionGrants: sessionGrantsOf(control.request.permission_suggestions) } : {}),
   };
 }
 
@@ -470,11 +520,13 @@ function controlSuccess(requestId: string, response: Record<string, unknown>): s
  * (`updatedInput` is required); a deny carries the reason the model is shown.
  */
 export function buildPermissionResponse(
-  request: Pick<ClaudePermissionRequest, 'requestId' | 'input'>,
+  request: Pick<ClaudePermissionRequest, 'requestId' | 'input' | 'sessionGrants'>,
   allowed: boolean,
+  always = false,
 ): string {
+  const grants = allowed && always ? request.sessionGrants : undefined;
   return controlSuccess(request.requestId, allowed
-    ? { behavior: 'allow', updatedInput: request.input }
+    ? { behavior: 'allow', updatedInput: request.input, ...(grants ? { updatedPermissions: grants } : {}) }
     : { behavior: 'deny', message: 'The user denied this tool use.' });
 }
 

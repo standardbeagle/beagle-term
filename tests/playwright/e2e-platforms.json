@@ -8,6 +8,7 @@
   ],
   "specs": {
     "acp-agents.spec.ts": "linux",
+    "acp-autoscroll.spec.ts": "linux",
     "acp-builtin-agents.spec.ts": "linux",
     "acp-multi-chat.spec.ts": "linux",
     "acp-reconnect.spec.ts": "linux",
@@ -114,6 +115,7 @@
     "ports-drawer.spec.ts": "windows: an SSH session never binds its foreground process on a Linux backend (Linux tier run 2026-12-13); investigate",
     "process-messaging.spec.ts": "windows: needs beaglectl or the tmux shim beside the dev daemon, which only a Windows Debug build makes",
     "project-shared-read.spec.ts": "linux",
+    "projects-offline-place.spec.ts": "windows: drives an SSH session, which never binds its foreground process on a Linux backend (see ssh-output-routing)",
     "ps-assist.spec.ts": "windows: failed on the Linux tier (run 2026-12-13), cause not yet known; investigate before moving",
     "ps-xray-grids.spec.ts": "windows: failed on the Linux tier (run 2026-12-13), cause not yet known; investigate before moving",
     "psremote.spec.ts": "windows: local shell or ConPTY terminal",
