@@ -481,6 +481,15 @@ internal sealed class EventBridge : IDisposable
             catch (Exception ex) { DiagnosticLog.Log($"Failed to send connection:localHolder: {ex.Message}"); }
         };
         _tracker.Track(() => local.RefusedHolderChanged += onHolder, () => local.RefusedHolderChanged -= onHolder);
+
+        // This computer's server is being started, or has answered: LocalServerBar.svelte, with how long it has taken.
+        var start = local.ServerStart;
+        EventHandler onStart = (_, _) =>
+        {
+            try { _sender.Send("connection:localServer", Handlers.LocalHolderHandler.ServerPayload(start.Pending)); }
+            catch (Exception ex) { DiagnosticLog.Log($"Failed to send connection:localServer: {ex.Message}"); }
+        };
+        _tracker.Track(() => start.Changed += onStart, () => start.Changed -= onStart);
     }
 
     private void WireReplaceFlowEvents()

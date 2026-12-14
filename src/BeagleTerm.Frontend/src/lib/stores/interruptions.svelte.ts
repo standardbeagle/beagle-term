@@ -218,17 +218,28 @@ export function describeInterruption(i: Interruption): string {
   // reattached" would report a session that is probably still running on the daemon as dead,
   // which is the same mistake as routing it to pty:exited.
   if (i.reason === 'unverified') {
+    if (isStillRunning(i.detail)) {
+      return `${n} ${noun} ${n === 1 ? 'is' : 'are'} still running. BeagleTerm hasn't reconnected to ${n === 1 ? 'it' : 'them'} yet, and keeps trying.`;
+    }
     return `${n} ${noun} may still be running, but ${REASON_TEXT[i.reason]}.`;
   }
   if (i.lostWith) return `${n} ${noun} ended because ${LOST_WITH_TEXT[i.lostWith]}.`;
   return `${n} ${noun} could not be reattached because ${REASON_TEXT[i.reason]}.`;
 }
 
+/**
+ * The host said the program runs (`SessionServer.StillRunningMessage`, `LeftRunning.Reason`): a crash left it in its
+ * terminal host, which has not answered the new session server yet. Said in those words and nothing else. "Lost" or
+ * "unverified" is how somebody starts a second copy of a build that is still going.
+ */
+const isStillRunning = (detail?: string): boolean => detail?.startsWith('Still running.') === true;
+
 /** The marker written into an affected pane. */
 export function describeLostSession(reason: InterruptionReason, detail?: string, lostWith?: LostWith): string {
   const suffix = detail ? ` (${detail})` : '';
   if (lostWith) return `session lost: ${LOST_WITH_TEXT[lostWith]}${suffix}`;
   if (reason === 'held-elsewhere') return `session held elsewhere: ${REASON_TEXT[reason]}${suffix}`;
+  if (reason === 'unverified' && isStillRunning(detail)) return detail!;
   if (reason === 'unverified') return `session unverified: ${REASON_TEXT[reason]}${suffix}`;
   return `session lost: ${REASON_TEXT[reason]}${suffix}`;
 }

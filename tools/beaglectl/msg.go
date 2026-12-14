@@ -351,6 +351,10 @@ func draftNote(d msgDelivery) string {
 
 // ---- the command --------------------------------------------------------------------------------
 
+func init() {
+	declareTargets("msg", map[string]int{"send": 1, "reply": 1, "ack": 1, "status": 1, "channel": 2})
+}
+
 func cmdMsg(args []string) {
 	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" || args[0] == "help" {
 		fmt.Fprintln(os.Stderr, msgUsage)

@@ -13,6 +13,7 @@
     ageText, coresText, hostBar, memText, surfaceColor, type BarResource, type HostGroup
   } from '$lib/utils/fleet-view';
   import FleetBudgetBar from './FleetBudgetBar.svelte';
+  import FleetSurfaceConnection from './FleetSurfaceConnection.svelte';
   import HostRows from '../hosts/HostRows.svelte';
   import type { HostGroupView } from '../hosts/host-rows';
 
@@ -131,6 +132,7 @@
           {#if m.polledAt}
             <span class="polled" title="When the daemon last read this machine">{ageText(m.polledAt, now)} ago</span>
           {/if}
+          <FleetSurfaceConnection machine={m} />
         </div>
         {#if m.error}
           <p class="surface-error" data-testid="fleet-surface-error">{m.error}</p>

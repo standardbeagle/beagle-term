@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { badgeCount, dockBadges, dockStatusMark, formatMem, previewScale, MIN_PREVIEW_SCALE, type DockStatusFacts } from './dock-tile';
+import { badgeCount, dockBadges, dockRingAlert, dockStatusMark, formatMem, previewScale, MIN_PREVIEW_SCALE, type DockStatusFacts } from './dock-tile';
 
 const facts = (f: Partial<DockStatusFacts>): DockStatusFacts => ({ state: 'ready', exited: false, suspended: false, hasError: false, ...f });
 
@@ -51,5 +51,24 @@ describe('a preview\'s scale', () => {
     expect(previewScale(800, 600)).toBe(1);
     expect(previewScale(100, 2000)).toBe(MIN_PREVIEW_SCALE);
     expect(previewScale(0, 600)).toBe(1);
+  });
+});
+
+describe('when a compact icon throbs (a needs-input ring always does)', () => {
+  it('never for business as usual', () => {
+    for (const status of [undefined, 'stalled', 'suspended', 'disconnected', 'exited'] as const) {
+      expect(dockRingAlert({ asks: 0, status })).toBeUndefined();
+    }
+  });
+
+  it('holds while a question is open, and says a failure or a loss a few times', () => {
+    expect(dockRingAlert({ asks: 1 })).toBe('hold');
+    expect(dockRingAlert({ asks: 1, status: 'error' })).toBe('hold');
+    expect(dockRingAlert({ asks: 0, status: 'error' })).toBe('brief');
+    expect(dockRingAlert({ asks: 0, status: 'interrupted' })).toBe('brief');
+  });
+
+  it('not for a program that has exited, whatever it last asked', () => {
+    expect(dockRingAlert({ asks: 1, status: 'exited' })).toBeUndefined();
   });
 });

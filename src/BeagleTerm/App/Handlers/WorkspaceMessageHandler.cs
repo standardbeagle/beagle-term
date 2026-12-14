@@ -638,7 +638,10 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
 
         try
         {
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+            // Adding a login key waits on the person for the password (the prompt's own budget).
+            using var cts = new CancellationTokenSource(fixAction.StartsWith(ConnectionDoctor.InstallLoginKeyAction, StringComparison.Ordinal)
+                ? TimeSpan.FromMilliseconds(CredentialPrompter.DefaultPromptTimeoutMs) + TimeSpan.FromSeconds(60)
+                : TimeSpan.FromSeconds(60));
             var result = await doctor.FixAsync(transport!, fixAction, cts.Token);
 
             _sender.Send("workspace:doctor:fix:result", new
