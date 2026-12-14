@@ -145,6 +145,10 @@ func windowArgs(v *windowVerb, in map[string]any, cwd string) (map[string]any, e
 	if len(unknown) > 0 {
 		return nil, unknownArgsError(v.domain+" "+v.name, unknown, v.fields)
 	}
+	// Dropped as "not given", a blank one of these would act on the active desktop or the caller's repository.
+	if err := checkTargetIDs(in, []string{"id", "path", "process", "desktop", "repo"}); err != nil {
+		return nil, err
+	}
 	for k, val := range in {
 		if s, ok := val.(string); ok && s == "" && k != "text" { // empty text clears a buffer
 			continue
@@ -371,6 +375,19 @@ func parseWindowCLI(v *windowVerb, rest []string, cwd string, stdin func() (stri
 func windowUsage(domain string) string {
 	return fmt.Sprintf("Usage: beaglectl %s <%s> [value] [--field value] [--timeout s] [--host URI]",
 		domain, strings.Join(windowVerbNames(domain), "|"))
+}
+
+func init() {
+	for domain, words := range map[string]map[string]int{
+		"editor":  {"open": 1, "read": 1, "write": 1, "save": 1, "close": 1},
+		"viewer":  {"open": 1, "close": 1},
+		"panel":   {"open": 1, "read": 1, "refresh": 1, "close": 1},
+		"chat":    {"open": 1, "close": 1},
+		"overlay": {"focus": 1},
+		"dock":    {"move": 1},
+	} {
+		declareTargets(domain, words)
+	}
 }
 
 // cmdWindow implements `beaglectl <editor|viewer|panel|chat|overlay|dock> <verb> …`.

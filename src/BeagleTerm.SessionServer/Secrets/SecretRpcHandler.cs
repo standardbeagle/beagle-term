@@ -58,6 +58,7 @@ internal sealed partial class SecretRpcHandler : RpcHandlerBase
         Register("secret.update", RpcWork.Plumbing, HandleUpdate);
         Register("secret.delete", RpcWork.Plumbing, HandleDelete);
         Register("secret.leasesFor", RpcWork.Plumbing, HandleLeasesFor);
+        Register("secret.credential", RpcWork.Plumbing, HandleCredential);
         Register("secret.lease", RpcWork.Plumbing, HandleLease);
         Register("secret.revoke", RpcWork.Plumbing, HandleRevoke);
         Register("secret.status", RpcWork.Plumbing, HandleStatus);
@@ -223,6 +224,40 @@ internal sealed partial class SecretRpcHandler : RpcHandlerBase
         {
             leases = grants.Select(g => g.ByWildcardOnly ? WireGrant(g.Lease) : WireLease(g.Lease)),
         }, ct);
+    }
+
+    /// <summary>
+    /// A secret's value for a login the GUI backend makes itself — a remembered SSH password
+    /// (<c>SshLoginPasswords</c>) — under the rule <see cref="CredentialValue"/> already applies to a
+    /// <c>psremote://</c> credential: only an EXPLICIT <c>host:</c> scope naming one of <c>keys</c>
+    /// counts, never <c>hosts:*</c>. The keys a caller names are login identities
+    /// (<c>ssh-login:user@host:22</c>), which are never a session server's connection key, so such a
+    /// secret is never lent to a host by <c>secret.leasesFor</c> and never reaches a terminal.
+    /// <para>
+    /// A terminal never reads one: a request carrying a process token is refused (<c>not-you</c>).
+    /// The rest of the boundary is the socket's — an owner-only socket, as for <c>secret.leasesFor</c>.
+    /// </para>
+    /// </summary>
+    private async Task HandleCredential(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (CallerIdentity.Of(client, request).ProcessId is not null || client.IsProcessCaller)
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                "A terminal cannot read a login credential", new { reason = "not-you" }, ct);
+            return;
+        }
+        if (await NoVaultAsync(client, request, ct) is not { } vault) return;
+        var name = request.GetStringParam("name");
+        var keys = StringList(request, "keys");
+        if (!SecretRules.IsValidName(name) || keys is not { Count: > 0 and <= 8 } || keys.Any(k => k.Length is 0 or > 512))
+        {
+            await BadAsync(client, request, "name and keys are required", ct);
+            return;
+        }
+        var value = vault.CredentialValue(name!, keys);
+        ServerLog.Log($"[secrets] login credential {name}: {(value is null ? "none" : "given")}");
+        // A dictionary, so "none" is an explicit null rather than an omitted field.
+        await client.ReplyAsync(request, new Dictionary<string, string?> { ["value"] = value }, ct);
     }
 
     // --- The lease cache ------------------------------------------------------------------------

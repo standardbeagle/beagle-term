@@ -33,6 +33,10 @@ terminal you have none). Every command takes --host and --json.`
 
 const exitDismissed = 2
 
+func init() {
+	declareTargets("surface", map[string]int{"post": 1, "ask": 1, "wait": 1, "close": 1, "archived": 1}, "--id", "--owner")
+}
+
 func cmdSurface(args []string) {
 	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" || args[0] == "help" {
 		fmt.Fprintln(os.Stderr, surfaceUsage)

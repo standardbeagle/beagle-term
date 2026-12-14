@@ -23,7 +23,7 @@ internal readonly record struct AgentAttachView(string SessionId, string? Correl
 /// hand-written attach sequence that answered a retried attach differently.
 /// </para>
 /// </summary>
-internal sealed class AgentSurface
+internal sealed partial class AgentSurface
 {
     private readonly ConcurrentDictionary<string, ServerClient> _clients;
     private readonly string _exitedMethod;
@@ -89,7 +89,11 @@ internal sealed class AgentSurface
     private void Send(string sessionId, string method, object payload, bool recordOnly)
     {
         var notification = JsonRpcProtocol.SerializeNotification(method, payload);
-        var ownerId = Journal.RecordAndResolveOwner(sessionId, notification);
+        var ownerId = Journal.RecordAndResolveOwner(sessionId, notification, out var seq);
+        // A chat's watchers (acp.watch) hear what its holder hears, each on its own ordered chain. A record-only line
+        // (the user's own prompt) is not sent live to them either: every window is told of a prompt by acp.prompted,
+        // and the line reaches a watch that starts later through its snapshot.
+        if (!recordOnly) DeliverToWatchers(sessionId, notification, seq);
         if (recordOnly || ownerId is null || !_clients.TryGetValue(ownerId, out var client)) return;
         EnqueueWrite(sessionId, client, notification);
     }
@@ -120,6 +124,19 @@ internal sealed class AgentSurface
                     CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default).Unwrap()
                 : WriteQuietlyAsync(client, notification);
         }
+    }
+
+    /// <summary>
+    /// Delivers a notification that describes THIS moment — not history — to the session's holder and its watchers,
+    /// in order with everything else on its chain, without recording it in the transcript (a later attach would replay
+    /// it as if it were happening again): a prompt another client sent, a permission request answered elsewhere.
+    /// </summary>
+    public void Announce(string sessionId, string method, object payload)
+    {
+        var notification = JsonRpcProtocol.SerializeNotification(method, payload);
+        DeliverToWatchers(sessionId, notification, seq: null);
+        if (Journal.OwnerOf(sessionId) is not { } ownerId || !_clients.TryGetValue(ownerId, out var client)) return;
+        EnqueueWrite(sessionId, client, notification);
     }
 
     private async Task WriteQuietlyAsync(ServerClient client, string notification)
