@@ -628,8 +628,15 @@ nothing is wrong (`SessionServer.CrashRecovery.cs`).
   The whole step is bounded (6 s; the window waits 10 s for a new daemon). A terminal that does not
   answer in time is left running, unheld, for the next start.
 - **What is still ended:** a session with no note this build can read (a host from before notes, a
-  later note format), and one that three daemons in a row went down with inside a minute of taking
-  it over (`CrashNote.Attempts`), so a terminal that takes its daemon with it cannot do so for ever.
+  later note format).
+- **A terminal that takes its daemon with it** cannot do so every second: after three daemons in a row
+  went down inside a minute of taking it over (`CrashNote.Attempts`) the fourth leaves it running,
+  unheld, and the one after is offered it again. It is never ended for the count, which cannot tell it
+  from a terminal whose daemons were killed for starting slowly.
+- **The window never kills a starting daemon** (`LocalServerStart`). An attempt that stops waiting leaves
+  it, and the next one waits for the same process.
+- **No PowerShell session is built on the way.** The managers are rebuilt in the background, as after an
+  upgrade: a daemon that built one first answered so late on a busy machine that the window killed it.
 - **What a crash still loses:** runspaces in the daemon, ACP agents and pipes chats (`/claude`).
   Their transcripts come back as before (§4), read-only, with Resume.
 - `BEAGLE_CRASH_RECOVERY=off` ends a crashed daemon's terminals at the next start, as before.

@@ -55,7 +55,9 @@ public sealed partial class SessionServer
     private volatile Task _handoverRebuild = Task.CompletedTask;
 
     /// <summary>How long an <c>sm.*</c> request waits for the rebuild: the donor-exit wait (30s) plus building the runspaces.</summary>
-    internal static readonly TimeSpan HandoverRebuildWait = TimeSpan.FromSeconds(60);
+    // Giving up here builds a second manager beside the one being rebuilt, and the window retires the first with its
+    // terminals. So it is long: the client hears $/progress meanwhile, and a busy machine took over a minute.
+    internal static readonly TimeSpan HandoverRebuildWait = TimeSpan.FromMinutes(5);
 
     /// <summary>
     /// Holds an <c>sm.*</c> request until the managers a handover carried are rebuilt. The GUI's reconnect lands
@@ -768,7 +770,11 @@ public sealed partial class SessionServer
                 ServerLog.Log($"live-upgrade: the donor did not hand session manager {Short(m.Id)}, which adopted terminals run under; rebuilding it without a session key");
         }
         _handedManagerIds = new HashSet<string>(managers.Select(m => m.Id), StringComparer.Ordinal);
-        _handoverRebuild = managers.Count == 0 ? Task.CompletedTask : RebuildManagersAsync(manifest.DonorPid, managers, byManager);
+        // On the pool, not on this thread: with no donor to wait for (a crash recovery, which runs before a client is
+        // accepted) nothing in it yields before a PowerShell session is built. That is seconds on a cold server, and the
+        // window gave up on servers that were only doing this, killed them and started others.
+        _handoverRebuild = managers.Count == 0 ? Task.CompletedTask
+            : Task.Run(() => RebuildManagersAsync(manifest.DonorPid, managers, byManager));
     }
 
     private static string Short(string id) => id[..Math.Min(8, id.Length)];

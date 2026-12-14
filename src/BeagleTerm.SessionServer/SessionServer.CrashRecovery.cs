@@ -152,7 +152,7 @@ public sealed partial class SessionServer
     private sealed record Recovered(uint Session, CrashNote Note, HostPtyConnection Connection, byte[] Replay) : TakeOver(Session);
     /// <summary>Cannot be taken over, now or later: its terminal is ended.</summary>
     private sealed record Ended(uint Session) : TakeOver(Session);
-    /// <summary>Did not answer in time: left as it is.</summary>
+    /// <summary>Did not answer in time, or three servers in a row went down with it: left running, for the next start.</summary>
     private sealed record Left(uint Session) : TakeOver(Session);
 
     private static async Task<TakeOver> TakeOverAsync(PtyHostClient client, HostSessionInfo session, CancellationToken ct)
@@ -167,13 +167,16 @@ public sealed partial class SessionServer
                 ServerLog.Log($"crash-recovery: host session {session.Session} carries no note this build can read");
                 return new Ended(session.Session);
             }
-            if (note.Attempts >= CrashNote.MaxAttempts)
-            {
-                ServerLog.Log($"crash-recovery: {note.Attempts} session servers in a row went down soon after taking over {Short(note.Process!.Id)}; not again");
-                return new Ended(session.Session);
-            }
             var from = note.Process!.Host!.Offset;
             connection = await client.AttachAsync(session.Session, from, session.Pid, step.Token).ConfigureAwait(false);
+            if (note.Attempts >= CrashNote.MaxAttempts)
+            {
+                await client.NoteAsync(session.Session, (note with { Attempts = 0 }).Write(), step.Token).ConfigureAwait(false);
+                connection.ReleaseToHost();
+                ServerLog.Log($"crash-recovery: {note.Attempts} session servers in a row went down soon after taking over {Short(note.Process.Id)} " +
+                    $"(pid {session.Pid}); left running without one this time, and offered to the next that starts");
+                return new Left(session.Session);
+            }
             // Counted before its state is used: should that be what takes this server down, the next one sees it.
             note = note with { Attempts = note.Attempts + 1 };
             await client.NoteAsync(session.Session, note.Write(), step.Token).ConfigureAwait(false);

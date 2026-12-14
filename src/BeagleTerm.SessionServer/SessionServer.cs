@@ -2226,6 +2226,9 @@ public sealed partial class SessionServer : IAsyncDisposable
             return;
 
         var (status, reason) = ProbeReadiness();
+        // Serving, with the terminals it took over, while it still builds the PowerShell sessions they ran under. A
+        // field and not a status: every window that predates it reads any status but "ok" as a broken server.
+        var starting = !_handoverRebuild.IsCompleted;
 
         // Capacity, not just liveness: the probe proves a NEW runspace can open, but the
         // degradation mode that motivated these counts is _sessionManagers growing without
@@ -2259,14 +2262,14 @@ public sealed partial class SessionServer : IAsyncDisposable
         if (reason is not null)
         {
             await client.WriteResponseAsync(request.Id,
-                new { status, reason, pid = Environment.ProcessId, instanceId = InstanceId, predecessorInstanceId = PredecessorInstanceId, predecessorInstanceIds = PredecessorInstanceIds, hostName = ComputerName.Current, clientId = client.Id, shutdown = ShutdownFlag(),
+                new { status, reason, starting, pid = Environment.ProcessId, instanceId = InstanceId, predecessorInstanceId = PredecessorInstanceId, predecessorInstanceIds = PredecessorInstanceIds, hostName = ComputerName.Current, clientId = client.Id, shutdown = ShutdownFlag(),
                     sessionManagers, detachedSessionManagers, persistence, events, resources, memory },
                 cancellationToken);
         }
         else
         {
             await client.WriteResponseAsync(request.Id,
-                new { status, pid = Environment.ProcessId, instanceId = InstanceId, predecessorInstanceId = PredecessorInstanceId, predecessorInstanceIds = PredecessorInstanceIds, hostName = ComputerName.Current, clientId = client.Id, shutdown = ShutdownFlag(),
+                new { status, starting, pid = Environment.ProcessId, instanceId = InstanceId, predecessorInstanceId = PredecessorInstanceId, predecessorInstanceIds = PredecessorInstanceIds, hostName = ComputerName.Current, clientId = client.Id, shutdown = ShutdownFlag(),
                     sessionManagers, detachedSessionManagers, persistence, events, resources, memory },
                 cancellationToken);
         }

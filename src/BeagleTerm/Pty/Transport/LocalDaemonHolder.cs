@@ -226,6 +226,13 @@ internal sealed class LocalServerUnavailableException : InvalidOperationExceptio
         Prefix + "BeagleTerm.SessionServer is missing from the app's folder. Reinstall BeagleTerm.", null);
 
     /// <summary>
+    /// It has been started and has not said it serves yet. It is left running (<see cref="LocalServerStart"/>): the user is
+    /// not told to end it, because it may already hold their terminals.
+    /// </summary>
+    public static LocalServerUnavailableException StillStarting(Exception? inner = null) => new(
+        "BeagleTerm's background process is still starting. It is left running, and this window connects as soon as it answers.", inner);
+
+    /// <summary>
     /// It starts, and then stops, again and again: no other is started until the user asks. Terminals are not said to
     /// be lost, because on Windows they are not (they run in a process of their own, live-upgrade.md §10).
     /// </summary>
@@ -257,8 +264,7 @@ internal sealed class LocalServerUnavailableException : InvalidOperationExceptio
             return new(Prefix + "it started but failed its health check. Restart BeagleTerm; the diagnostic log has details.", ex);
 
         if (ex is OperationCanceledException or TimeoutException)
-            return new(Prefix + "it did not answer in time. Restart BeagleTerm; if this repeats, end " +
-                       "'BeagleTerm.SessionServer' in Task Manager first.", ex);
+            return StillStarting(ex);
 
         if (ex is System.ComponentModel.Win32Exception)
             return new(Prefix + "Windows refused to start it (blocked by security software, or a damaged install). " +

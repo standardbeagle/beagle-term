@@ -13,7 +13,7 @@ namespace BeagleTerm.Tests.PtyHosting;
 /// <summary>
 /// A session server that CRASHED leaves its terminals running in the PTY host, and the next one takes them over
 /// (docs/design/live-upgrade.md §10.7): same process, same ids, same screen, output continuing. What it cannot take over
-/// — no note, a note that has already cost servers their lives — it ends, as every crash used to end everything.
+/// — no note this build can read — it ends, as every crash used to end everything.
 /// The daemon's death is in-process here (<c>CrashForTestsAsync</c>: its socket and its host connection go, and it says
 /// nothing); windows-crash-recovery.spec.ts kills the real one.
 /// </summary>
@@ -119,27 +119,82 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
     }
 
     [SkippableFact]
-    public async Task ASecondCrash_IsRecoveredToo_AndTheThirdInARowWithoutAStableServer_EndsTheTerminal()
+    public async Task ATerminalThreeServersInARowWentDownWith_IsLeftRunning_AndOfferedToTheNext()
     {
         SkipUnlessShell();
         UseHost();
         var server = await StartAsync(Daemon.CreateIsolatedForTests());
         try
         {
-            var (_, pid, _) = await LiveUpgradeTests.StartTickingTerminalAsync(server);
+            var (processId, pid, _) = await LiveUpgradeTests.StartTickingTerminalAsync(server);
+            async Task<bool> HeldAsync()
+            {
+                await using var client = await DaemonWireClient.ConnectAsync(server);
+                return LiveUpgradeTests.Result(await client.RequestAsync("process.listActivity", new { }), "process.listActivity").GetRawText().Contains(processId);
+            }
+            async Task NextAsync()
+            {
+                await CrashAsync(server);
+                server = Daemon.CreateSuccessorForTests(server);
+                await StartAsync(server);
+            }
             await server.WriteCrashNotesAsync();
             for (var crash = 1; crash <= CrashNote.MaxAttempts; crash++)
             {
-                await CrashAsync(server);
-                server = await StartAsync(Daemon.CreateSuccessorForTests(server));
-                Assert.True(LiveUpgradeTests.IsAlive(pid), $"still running after crash {crash}");
+                await NextAsync();
+                Assert.True(await HeldAsync(), $"taken over after crash {crash}");
                 await server.WriteCrashNotesAsync(); // its own note keeps the count: it has not been up long enough
             }
-            await CrashAsync(server);
-            server = await StartAsync(Daemon.CreateSuccessorForTests(server));
-            await AssertEndsAsync(pid, "a terminal three servers in a row went down with is not taken over a fourth time");
+
+            await NextAsync();
+            Assert.False(await HeldAsync(), "a fourth server in a row does not risk itself");
+            Assert.True(LiveUpgradeTests.IsAlive(pid), "and does not end the program for it: the servers may only have been slow");
+
+            await NextAsync();
+            Assert.True(await HeldAsync(), "the next start is offered it again");
+            Assert.True(LiveUpgradeTests.IsAlive(pid));
         }
         finally { await server.DisposeAsync(); }
+    }
+
+    /// <summary>
+    /// The server takes terminals over before it accepts a client. Building their PowerShell sessions is not part of that:
+    /// it takes seconds on a cold server, the window killed servers that were doing it, and did so until the terminal was
+    /// given up on.
+    /// </summary>
+    [SkippableFact]
+    public async Task TakingOver_DoesNotWaitForAPowerShellSession()
+    {
+        SkipUnlessShell();
+        UseHost();
+        var first = await StartAsync(Daemon.CreateIsolatedForTests());
+        Daemon? next = null;
+        var never = new TaskCompletionSource();
+        // The one place that builds a PowerShell session is occupied for as long as the test says.
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Thread? builder = null;
+        try
+        {
+            var (processId, _, _) = await LiveUpgradeTests.StartTickingTerminalAsync(first);
+            await first.WriteCrashNotesAsync();
+            await CrashAsync(first);
+            builder = new Thread(() => PowerShellWarmup.Serialize("test", () => { entered.SetResult(); never.Task.Wait(); return 0; })) { IsBackground = true };
+            builder.Start();
+            await entered.Task.WaitAsync(TestTimeouts.Hang);
+
+            next = Daemon.CreateSuccessorForTests(first);
+            await StartAsync(next).WaitAsync(TestTimeouts.Hang);
+            await using var client = await DaemonWireClient.ConnectAsync(next);
+            var held = LiveUpgradeTests.Result(await client.RequestAsync("process.listActivity", new { }), "process.listActivity").GetRawText();
+            Assert.Contains(processId, held);
+        }
+        finally
+        {
+            never.TrySetResult();
+            builder?.Join(TestTimeouts.Hang);
+            await first.DisposeAsync();
+            if (next is not null) await next.DisposeAsync();
+        }
     }
 
     [SkippableFact]
