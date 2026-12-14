@@ -36,7 +36,7 @@ vi.mock('$lib/stores/notifications.svelte', () => ({
 
 import AcpChat from './AcpChat.svelte';
 import { agentTurns } from '$lib/stores/agent-turns.svelte';
-import { createAiChatSession, type AiChatSession } from '$lib/stores/ai-chat.svelte';
+import { createAiChatSession, chatActivityState, type AiChatSession } from '$lib/stores/ai-chat.svelte';
 
 let host: HTMLElement | null = null;
 let mounted: Record<string, unknown> | null = null;
@@ -689,6 +689,72 @@ describe('AcpChat turn state', () => {
     expect(agentTurns.stateOf('acp-t2')).toBeUndefined();
     deliver('acp:attached', { sessionId: 'acp-t2', busy: false, turnState: turn(5, 3, 3) });
     expect(agentTurns.stateOf('acp-t2')).toMatchObject({ turnOrdinal: 3, completedOrdinal: 3, running: false });
+  });
+});
+
+describe('AcpChat signed out (D9)', () => {
+  const signedOut = {
+    sessionId: 'acp-1',
+    reason: 'auth-required',
+    agentId: 'opencode',
+    agentName: 'opencode',
+    loginCommand: 'opencode auth login',
+    methods: [{ id: 'oauth', name: 'Sign in', description: 'Run `opencode auth login` in the terminal' }],
+    message: 'opencode is signed out. Run `opencode auth login` in a terminal, then Retry.'
+  };
+
+  it('shows the card naming what to run, and the ring reads needs-input', async () => {
+    const { el, session } = await liveChat('acp-1');
+    deliver('acp:signedOut', signedOut);
+    await settle();
+
+    const card = el.querySelector('[data-testid="acp-signin-card"]');
+    expect(card).not.toBeNull();
+    expect(card!.querySelector('[data-testid="acp-signin-title"]')?.textContent).toContain('opencode is signed out');
+    expect(card!.querySelector('[data-testid="acp-signin-command"]')?.textContent).toBe('opencode auth login');
+    expect(session.blockedOnUser).toBe(true);
+    expect(chatActivityState(session, Date.now())).toBe('needs-input');
+    expect(session.status).toBe('Signed out');
+  });
+
+  it('ignores a card for some other session', async () => {
+    const { el, session } = await liveChat('acp-1');
+    deliver('acp:signedOut', { ...signedOut, sessionId: 'acp-other' });
+    await settle();
+    expect(el.querySelector('[data-testid="acp-signin-card"]')).toBeNull();
+    expect(session.blockedOnUser).toBe(false);
+  });
+
+  it('a replayed card survives the attach that ends the replay', async () => {
+    const session = openSession();
+    const el = mountChat(session, { attachSessionId: 'acp-1' });
+    await settle();
+    const attach = sent('acp:attach')[0];
+    deliver('acp:created', { sessionId: 'acp-1', correlationId: attach.correlationId });
+    deliver('acp:signedOut', signedOut);
+    deliver('acp:attached', { sessionId: 'acp-1', busy: false });
+    await settle();
+    expect(el.querySelector('[data-testid="acp-signin-card"]')).not.toBeNull();
+    expect(session.status).toBe('Signed out');
+    expect(session.blockedOnUser).toBe(true);
+  });
+
+  it('Retry re-creates the chat with the same agent, directory and prompt', async () => {
+    const onRestart = vi.fn();
+    const { el } = await liveChat('acp-1', {
+      onRestart, command: 'opencode', cwd: '/work/p', initialPrompt: 'fix the bug'
+    });
+    deliver('acp:signedOut', signedOut);
+    await settle();
+    (el.querySelector('[data-testid="acp-signin-retry"]') as HTMLButtonElement).click();
+    expect(onRestart).toHaveBeenCalledWith({ command: 'opencode', cwd: '/work/p', initialPrompt: 'fix the bug' });
+  });
+
+  it('without a host that can reopen it, the card informs and offers no Retry', async () => {
+    const { el } = await liveChat('acp-1');
+    deliver('acp:signedOut', signedOut);
+    await settle();
+    expect(el.querySelector('[data-testid="acp-signin-retry"]')).toBeNull();
   });
 });
 
