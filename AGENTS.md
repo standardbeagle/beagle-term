@@ -597,7 +597,8 @@ one lived. `AcpMessageHandler.ResolveChannel` takes the bridge whenever the sess
 (`AcpPermissionPolicy`, `AcpPermissionAuthority`) are applied by the daemon answering `session/request_permission`
 with the agent's allow-ONCE option, each journaled as `acp.permissionAutoApproved` — never by launching the agent with
 its own skip flag, which would send no requests and leave no record. A typed flag (`AcpAgentDefinition.AllowAllFlags`)
-is taken off the launch line and becomes the level. Only a window sets Allow all; a chat that `chat open` opened
+is taken off the launch line and becomes the level. No level ever selects an agent's own
+bypass mode (it would stop asking), and only a window may put an agent in one (`acp.setConfigOption`). Only a window sets Allow all; a chat that `chat open` opened
 without the user's Allow says `openedByCaller` and never starts there, whether the level was asked for, typed in
 `agent`, remembered or the default. A resume continues at the conversation's own recorded level and never raises it.
 

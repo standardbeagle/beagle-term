@@ -55,6 +55,8 @@ Measured with agy 1.5.30 on Linux on 2026-12-14, in a git project under a home f
 |---|---|---|
 | Read a project file | does it | does it |
 | Edit or create a project file | asks | does it |
+| **Change a CI file (`.github/workflows`) or create a `.bashrc` in the project** | asks | **does it** |
+| Write `.git/hooks` or `.vscode` in the project | asks | asks |
 | Read or write elsewhere under your home folder | asks | asks |
 | **Read or write anything in `/tmp`** | **does it** | **does it** |
 | Run a command | asks | asks |
@@ -72,7 +74,32 @@ To repeat it:
 
 ## Accept edits
 
-At **Accept edits**, BeagleTerm answers yes only for ordinary files of the project. A file outside it, a file that may hold secrets, one that steers git, an editor or an agent, a delete and a move are all asked. In a home or system folder there is no project, so every edit the agent asks about is asked.
+At **Accept edits**, the agent is put in its own accept-edits mode, and BeagleTerm answers yes to what it still asks only when every file named is an ordinary file of the project. Everything else it asks about comes to you, deletes and moves included.
+
+What the agent changes in that mode *without* asking is its own choice. agy 1.5.30 changes CI files and creates a `.bashrc` in the project that way. BeagleTerm cannot stop that, so read the changes before you push or open a shell in that folder.
+
+## What counts as an ordinary file of the project
+
+**The project** is the git repository the chat works in, or the chat's own folder when there is no repository. A home folder, the file system's root, a system folder, `~/.config`, `~/.ssh` and `~/.local` are never a project, so there every request is asked.
+
+**Where a path leads** is found the way the system finds it: each link is followed before any `..` after it, and the place it ends up must be inside the project's real folder. A link that leads out, goes nowhere or goes round in circles is asked. So is a harmless name that is a link to a secret, and a secret-looking name that is a link to a harmless file. A hard link to a file elsewhere is not noticed.
+
+**Not ordinary, although inside the project:**
+
+- **Git:** `.git`, hooks (also where `core.hooksPath` puts them, `.husky`, pre-commit and lefthook settings), `.gitattributes`, `.gitmodules`, and the files of another repository inside the project
+- **CI:** `.github`, GitLab, CircleCI, Travis, Azure, Bitbucket, Jenkins and others
+- **Agents, editors and containers:** `.claude`, `.gemini`, `.agents`, `.codex`, `.cursor`, `AGENTS.md` and its kin, MCP settings, `.vscode`, `.idea`, workspace files, `.devcontainer`, `.vimrc`
+- **Files that run when a shell, tool or folder is opened:** `.bashrc`, `.zshrc`, `.profile`, PowerShell profiles, `.envrc`, mise settings, `.gdbinit`, `sitecustomize.py`, shortcuts and service files
+- **Secrets:** `.env`, keys, tokens, credentials
+- **Installed packages:** `node_modules`, virtual environments, `vendor`
+
+Build files such as `package.json` and `Makefile` **are** ordinary files: they run nothing until a command is run. Accept edits asks about every command, and BeagleTerm reviews asks about a build or test once one of them has changed.
+
+## The agent's own modes
+
+Some agents have a mode in which they act without asking (`bypassPermissions`, `full-access`, `autopilot`, `auto`). BeagleTerm never chooses one, not even for Allow all, because the agent would then ask nothing and nothing could be recorded. If an agent starts in one, BeagleTerm asks it to switch to one that asks. If it stays, the chat's header says so. Only you can choose such a mode, not another agent.
+
+This was tested with the names those modes have in Claude Code, Codex, Copilot, Cursor and opencode, but only agy was run for real.
 
 ## agy's own review marks
 
