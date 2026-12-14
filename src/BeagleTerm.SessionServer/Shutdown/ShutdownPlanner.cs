@@ -138,6 +138,9 @@ internal sealed record ShutdownPlanView(string Id, string Action, string Reason,
     int Working, bool Ready, IReadOnlyList<ShutdownTerminal> Terminals, bool UntilIdle = false, int NeedsInput = 0,
     int Refused = 0, bool Live = false, int Moving = 0, bool Overdue = false)
 {
+    /// <summary>How many of <see cref="Terminals"/> (and of the counts) are busy agent chats rather than terminals.</summary>
+    public int BusyChats { get; init; }
+
     /// <summary>
     /// A pending until-idle plan drains: new work is refused until it proceeds or is cancelled (<see cref="DrainPolicy"/>).
     /// A live plan does not: a new terminal moves with the others, so there is nothing to hold it for.
@@ -225,7 +228,7 @@ internal sealed record ShutdownPreview(IReadOnlyList<ShutdownTerminal> Terminals
     public BeagleTerm.Utilities.ChatClassCounts? ChatClasses { get; init; }
 
     /// <summary>Nothing would be cut short or lose a question: replacing at once needs no warning.</summary>
-    public bool Quiet => Working == 0 && NeedsInput == 0 && (!Live || Commands == 0);
+    public bool Quiet => Working == 0 && NeedsInput == 0 && (!Live || Commands == 0) && ChatClasses is not { Defers: > 0 };
 
     /// <summary>What would be cut off, by kind (<c>agent</c> per agent program, <c>terminal</c>, <c>command</c>, <c>chat</c>).</summary>
     public IReadOnlyList<BeagleTerm.Utilities.UpgradeCut> Cuts { get; init; } = [];
@@ -246,7 +249,7 @@ internal sealed record ShutdownPreview(IReadOnlyList<ShutdownTerminal> Terminals
         noImpact = NoImpact,
         defer = Defer,
         chatClasses = ChatClasses is { } cc ? new { defers = cc.Defers, resumes = cc.Resumes, asks = cc.Asks } : null,
-        recommendLater = BeagleTerm.Utilities.LiveUpgradePolicy.RecommendLater(Working, NeedsInput, Commands),
+        recommendLater = BeagleTerm.Utilities.LiveUpgradePolicy.RecommendLater(Working, NeedsInput, Commands, ChatClasses?.Defers ?? 0),
         cuts = Cuts.Select(c => new { kind = c.Kind, agent = c.Agent, count = c.Count, working = c.Working, needsInput = c.NeedsInput }).ToArray(),
         liveUpgrade = Live,
         liveUpgradeUnavailable = LiveUnavailable,
@@ -382,19 +385,8 @@ internal sealed class ShutdownPlanner : IDisposable
         }
         var terminals = _host.Terminals();
         var chats = BusyChats();
-        return new DrainState(plan.Id, plan.Action, terminals.Count(t => t.IsWorking) + chats.Working,
-            terminals.Count(t => t.NeedsInput) + chats.NeedsInput);
-    }
-
-    /// <summary>
-    /// The agent chats that are not terminals (ACP) in the middle of a turn: what an until-idle plan waits out besides its
-    /// terminals. A replace "when idle" used to cut them mid-turn, since only terminals were looked at.
-    /// </summary>
-    private (int Working, int NeedsInput, string Signature) BusyChats()
-    {
-        var chats = OtherWork().Where(w => w.Kind is LedgerKinds.Acp).ToList();
-        return (chats.Count(c => c.State == ActivityClassifier.Working), chats.Count(c => c.State == ActivityClassifier.NeedsInput),
-            string.Join(',', chats.OrderBy(c => c.ProcessId, StringComparer.Ordinal).Select(c => c.ProcessId + ":" + c.State)));
+        return new DrainState(plan.Id, plan.Action, terminals.Count(t => t.IsWorking) + chats.Count(t => t.IsWorking),
+            terminals.Count(t => t.NeedsInput) + chats.Count(t => t.NeedsInput));
     }
 
     /// <summary>Counts one new-work request refused while draining, for the plan's view (<c>refused</c>).</summary>
@@ -415,9 +407,8 @@ internal sealed class ShutdownPlanner : IDisposable
         bool untilIdle, whenIdle;
         lock (_gate) { untilIdle = plan.UntilIdle; whenIdle = plan.WhenIdle; }
         terminals = Waited(plan, terminals);
-        var chats = BusyChats();
-        if (untilIdle) return !terminals.Any(t => t.IsBusy) && chats.Working + chats.NeedsInput == 0;
-        return whenIdle && !terminals.Any(t => t.IsWorking) && chats.Working == 0;
+        if (untilIdle) return !terminals.Any(t => t.IsBusy);
+        return whenIdle && !terminals.Any(t => t.IsWorking);
     }
 
     /// <summary>
@@ -425,6 +416,10 @@ internal sealed class ShutdownPlanner : IDisposable
     /// that started after the announcement is judged as it is now (a new PTY terminal moves too).
     /// </summary>
     private IReadOnlyList<ShutdownTerminal> Waited(Plan plan, IReadOnlyList<ShutdownTerminal> terminals)
+        => [.. CutTerminals(plan, terminals), .. BusyChats()];
+
+    /// <summary>The terminals a plan cuts off: every one, or for a live plan only those that will not move.</summary>
+    private IReadOnlyList<ShutdownTerminal> CutTerminals(Plan plan, IReadOnlyList<ShutdownTerminal> terminals)
     {
         bool live;
         lock (_gate) live = plan.Live;
@@ -434,6 +429,23 @@ internal sealed class ShutdownPlanner : IDisposable
         // the replacer falls back to a stop, so everything is waited for again.
         return readiness.Available ? terminals.Where(t => !readiness.Moves(t)).ToList() : terminals;
     }
+
+    /// <summary>
+    /// The agent chats (ACP) that are busy now — a turn in flight, or a permission prompt waiting on the user — as what
+    /// a plan waits for, beside the terminals. An ACP agent is a pipes child of this daemon and NEVER moves: a live
+    /// upgrade hands over terminals only (docs/design/live-upgrade.md §4), so the agent dies with this daemon and its
+    /// turn with it. Counting only terminals, a live plan whose terminals all moved proceeded at once
+    /// ("nothing-running") under a chat that was mid-turn, and the window was told "0 working". A busy chat now holds
+    /// the plan exactly as a working terminal that cannot move does: until its deadline, or until it is idle when the
+    /// user chose to wait for that. An IDLE chat is not waited for: cutting it loses nothing its resume
+    /// (<c>session/load</c> over the kept transcript) does not bring back.
+    /// </summary>
+    private IReadOnlyList<ShutdownTerminal> BusyChats()
+        => OtherWork()
+            .Where(w => w.Kind == LedgerKinds.Acp
+                && (w.State == ActivityClassifier.Working || w.State == ActivityClassifier.NeedsInput))
+            .Select(w => new ShutdownTerminal(w.ProcessId, null, "agent chat", w.State, Agent: w.Agent) { Record = w })
+            .ToList();
 
     private LiveUpgradeReadiness SafeReadiness()
     {
@@ -457,15 +469,17 @@ internal sealed class ShutdownPlanner : IDisposable
             live = readiness;
         }
         var cut = live is { Available: true } r ? all.Where(t => !r.Moves(t)).ToList() : all;
-        // A live upgrade sorts the chats it cuts instead of counting them as terminals.
+        // A live upgrade sorts the chats it cuts instead of counting them as terminals (ChatClasses). Any other replace
+        // counts the busy ones as the work they are, beside the terminals (see BusyChats).
         var terminals = live is { Available: true } ? cut.Where(t => !t.Chat).ToList() : cut;
+        var busyChats = live is { Available: true } ? [] : BusyChats();
         var ordered = terminals
             .OrderByDescending(t => t.IsWorking).ThenByDescending(t => t.NeedsInput).ThenBy(t => t.Name, StringComparer.Ordinal)
             .Take(MaxTerminalsListed).ToArray();
         Plan? plan;
         lock (_gate) plan = _plan;
-        var preview = new ShutdownPreview(ordered, terminals.Count,
-            terminals.Count(t => t.IsWorking), terminals.Count(t => t.NeedsInput),
+        var preview = new ShutdownPreview(ordered, terminals.Count + busyChats.Count,
+            terminals.Count(t => t.IsWorking) + busyChats.Count(t => t.IsWorking), terminals.Count(t => t.NeedsInput) + busyChats.Count(t => t.NeedsInput),
             terminals.Count(t => t.State == ActivityClassifier.Idle),
             (int)Math.Ceiling(DefaultGrace.TotalSeconds),
             plan is null ? null : View(plan, all, _time.GetUtcNow()));
@@ -473,8 +487,9 @@ internal sealed class ShutdownPlanner : IDisposable
         if (!live.Available) return preview with { LiveUnavailable = live.Reason ?? "this session server cannot upgrade live" };
         var other = OtherWork();
         var commands = other.Count(w => w.Kind == LedgerKinds.Exec);
-        var classes = ClassesOf(cut.Where(t => t.Chat).Select(t => (t.State, t.Resumable))
-            .Concat(other.Where(w => w.Kind is LedgerKinds.Acp).Select(w => (w.State, w.Resumable))));
+        var chats = cut.Where(t => t.Chat).Select(t => (t.State, t.Resumable))
+            .Concat(other.Where(w => w.Kind is LedgerKinds.Acp).Select(w => (w.State, w.Resumable))).ToList();
+        var classes = ClassesOf(chats);
         return preview with
         {
             Live = true,
@@ -483,7 +498,8 @@ internal sealed class ShutdownPlanner : IDisposable
             Chats = classes.Total,
             ChatClasses = classes,
             Shells = live.Shells,
-            Cuts = CutsOf(terminals, commands, classes.Total),
+            Cuts = CutsOf(terminals, commands, classes.Total,
+                chats.Count(c => c.State == ActivityClassifier.Working), chats.Count(c => c.State == ActivityClassifier.NeedsInput)),
         };
     }
 
@@ -508,7 +524,8 @@ internal sealed class ShutdownPlanner : IDisposable
     /// What a live upgrade cuts off, by kind: the terminals that cannot move grouped by the agent they run (a terminal
     /// with none is a plain <c>terminal</c>), then running commands and agent chats. Counts only, never a command line.
     /// </summary>
-    internal static IReadOnlyList<BeagleTerm.Utilities.UpgradeCut> CutsOf(IReadOnlyList<ShutdownTerminal> cut, int commands, int chats)
+    internal static IReadOnlyList<BeagleTerm.Utilities.UpgradeCut> CutsOf(IReadOnlyList<ShutdownTerminal> cut, int commands, int chats,
+        int chatsWorking = 0, int chatsNeedsInput = 0)
     {
         var cuts = cut
             .GroupBy(t => string.IsNullOrEmpty(t.Agent) ? null : t.Agent)
@@ -517,7 +534,7 @@ internal sealed class ShutdownPlanner : IDisposable
                 g.Count(t => t.IsWorking), g.Count(t => t.NeedsInput)))
             .ToList();
         if (commands > 0) cuts.Add(new BeagleTerm.Utilities.UpgradeCut("command", null, commands, commands));
-        if (chats > 0) cuts.Add(new BeagleTerm.Utilities.UpgradeCut("chat", null, chats));
+        if (chats > 0) cuts.Add(new BeagleTerm.Utilities.UpgradeCut("chat", null, chats, chatsWorking, chatsNeedsInput));
         return cuts;
     }
 
@@ -584,7 +601,7 @@ internal sealed class ShutdownPlanner : IDisposable
             // An until-idle plan has no deadline, so a zero grace means nothing to it.
             var trigger = request.Immediately ? "immediately"
                 : !plan.UntilIdle && grace <= TimeSpan.Zero ? "deadline"
-                : Waited(plan, terminals).Count == 0 && BusyChats() is { Working: 0, NeedsInput: 0 } ? "nothing-running"
+                : Waited(plan, terminals).Count == 0 ? "nothing-running"
                 : IsIdle(plan, terminals) ? "idle"
                 : null;
             if (trigger is not null) finalStop = Proceed(plan, trigger);
@@ -618,7 +635,8 @@ internal sealed class ShutdownPlanner : IDisposable
         ServerLog.Log($"shutdown plan {plan.Id} ({plan.Action}, by {plan.RequestedBy}): {plan.Reason}; " +
             (plan.UntilIdle ? "until idle (no deadline)" : $"grace {plan.Grace.TotalSeconds:0}s whenIdle={plan.WhenIdle}") +
             (plan.Live ? $"; live upgrade ({view.Moving} terminal(s) keep running)" : "") +
-            $"; {terminals.Count} terminal(s), {view.Working} working, {view.NeedsInput} needs-input");
+            $"; {terminals.Count} terminal(s), {view.Working} working, {view.NeedsInput} needs-input" +
+            (view.BusyChats > 0 ? $" (of which {view.BusyChats} agent chat(s), which cannot move)" : ""));
         _host.Emit(PendingEvent, EventData(view));
         _host.NotifyClients(PendingEvent, view.Wire());
         Notice(plan, StatePending);
@@ -789,8 +807,7 @@ internal sealed class ShutdownPlanner : IDisposable
                 await RunAsync(Proceed(plan, "idle")).ConfigureAwait(false);
                 return;
             }
-            var signature = string.Join(',', terminals.OrderBy(t => t.ProcessId, StringComparer.Ordinal).Select(t => t.ProcessId + ":" + t.State))
-                + "|" + BusyChats().Signature;
+            var signature = string.Join(',', terminals.Concat(BusyChats()).OrderBy(t => t.ProcessId, StringComparer.Ordinal).Select(t => t.ProcessId + ":" + t.State));
             bool changed;
             lock (_gate) { changed = signature != plan.LastSignature; plan.LastSignature = signature; }
             if (changed) Update(plan, terminals);
@@ -906,12 +923,13 @@ internal sealed class ShutdownPlanner : IDisposable
     private ShutdownPlanView View(Plan plan, IReadOnlyList<ShutdownTerminal> terminals, DateTimeOffset now)
     {
         var all = terminals.Count;
-        terminals = Waited(plan, terminals);
+        var cut = CutTerminals(plan, terminals);
         var chats = BusyChats();
+        terminals = [.. cut, .. chats];
         lock (_gate)
         {
-            var working = terminals.Count(t => t.IsWorking) + chats.Working;
-            var needsInput = terminals.Count(t => t.NeedsInput) + chats.NeedsInput;
+            var working = terminals.Count(t => t.IsWorking);
+            var needsInput = terminals.Count(t => t.NeedsInput);
             var untilIdle = plan.UntilIdle;
             var overdue = untilIdle && plan.State == StatePending && plan.AskAfter is { } after && now - plan.StartedAt >= after;
             var remaining = untilIdle ? -1 : Math.Max(0, (long)(plan.Deadline - now).TotalMilliseconds);
@@ -921,7 +939,7 @@ internal sealed class ShutdownPlanner : IDisposable
                 untilIdle ? working + needsInput == 0 : working == 0,
                 terminals.OrderByDescending(t => t.IsWorking).ThenByDescending(t => t.NeedsInput).ThenBy(t => t.Name, StringComparer.Ordinal)
                     .Take(MaxTerminalsListed).ToArray(),
-                untilIdle, needsInput, plan.Refused, plan.Live, plan.Live ? all - terminals.Count : 0, overdue);
+                untilIdle, needsInput, plan.Refused, plan.Live, plan.Live ? all - cut.Count : 0, overdue) { BusyChats = chats.Count };
         }
     }
 

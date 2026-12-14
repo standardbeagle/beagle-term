@@ -189,50 +189,13 @@ internal sealed partial class FleetAllocations : IDisposable
 
         if (aggregates && inventoryPath is not null)
         {
+            _inventory = new InventorySource(inventoryPath, name, os, isMe);
             // Off the daemon's start: deciding which entry is this machine runs `ssh -G` and name lookups.
-            void Load() => LoadInventory(inventoryPath, name, os, isMe ?? FleetLocality.ForThisMachine(name));
-            InventoryLoaded = startPolling ? Task.Run(Load) : Task.CompletedTask;
-            if (!startPolling) Load();
+            InventoryLoaded = startPolling ? Task.Run(() => RefreshInventory(force: true)) : Task.CompletedTask;
+            if (!startPolling) RefreshInventory(force: true);
         }
         else InventoryLoaded = Task.CompletedTask;
-        if (aggregates) _push = _time.CreateTimer(_ => PushIfChanged(), null, PushEvery, PushEvery);
-    }
-
-    private void LoadInventory(string path, string localName, string os, Func<string, bool> isMe)
-    {
-        try
-        {
-            var (machines, problem) = FleetInventory.Load(path, localName, os, isMe);
-            _inventoryProblem = problem;
-            if (problem is not null) ServerLog.Log($"fleet: {problem}");
-            var self = machines.First(m => m.Reach == "local");
-            if (!string.Equals(self.Name, _localMachine, StringComparison.OrdinalIgnoreCase))
-            {
-                // The inventory names this host: its poller answers to that name too, and the old one stays an alias.
-                var existing = _pollers[_localMachine];
-                if (_transportOf(self) is { } transport)
-                {
-                    var renamed = NewPoller(transport, self);
-                    _pollers[self.Name] = renamed;
-                    _pollers[_localMachine] = renamed;
-                    existing.Dispose();
-                    if (_startPolling) renamed.Start();
-                }
-                _localMachine = self.Name;
-            }
-            foreach (var spec in machines)
-            {
-                if (_pollers.ContainsKey(spec.Name)) continue;
-                if (AddPoller(spec) is { } poller && _startPolling) poller.Start();
-            }
-            // Every inventory surface is shown: one this daemon cannot poll is kept, marked unreachable with why.
-            _specs = machines;
-            MarkDirty();
-        }
-        catch (Exception ex)
-        {
-            ServerLog.Log($"fleet: reading the machine inventory failed: {ex.GetType().Name}");
-        }
+        if (aggregates) _push = _time.CreateTimer(_ => { PushIfChanged(); CheckInventory(); }, null, PushEvery, PushEvery);
     }
 
     /// <summary>
@@ -245,6 +208,10 @@ internal sealed partial class FleetAllocations : IDisposable
 
     /// <summary>The machines the snapshot shows (this host alone until the inventory is read).</summary>
     internal IReadOnlyList<FleetMachineSpec> Machines => _specs;
+
+    /// <summary>A machine's spec as the inventory reads now.</summary>
+    private FleetMachineSpec? SpecOf(string machine) =>
+        _specs.FirstOrDefault(s => string.Equals(s.Name, machine, StringComparison.OrdinalIgnoreCase));
 
     private FleetMachinePoller? AddPoller(FleetMachineSpec spec)
     {
@@ -267,7 +234,7 @@ internal sealed partial class FleetAllocations : IDisposable
             {
                 if (!Aggregates) return;
                 if (Usage.Record(spec.Name, p)) MarkDirty();
-                if (_startPolling) Runs?.OnPolled(spec, transport, p);
+                if (_startPolling) Runs?.OnPolled(SpecOf(spec.Name) ?? spec, transport, p);
             },
             Changed = () =>
             {
@@ -566,5 +533,6 @@ internal sealed partial class FleetAllocations : IDisposable
         _push?.Dispose();
         Holds.Dispose();
         foreach (var p in _pollers.Values.Distinct()) p.Dispose();
+        // Not disposed: a background load may still hold it, and an undisposed SemaphoreSlim with no waiters holds nothing.
     }
 }

@@ -58,5 +58,5 @@
   .actions { display: flex; gap: 6px; justify-content: flex-end; }
   .actions button { background: none; border: 1px solid var(--border-color, #555); color: inherit; border-radius: 3px; padding: 2px 10px; cursor: pointer; }
   .actions .skip { margin-right: auto; border-color: transparent; opacity: 0.7; }
-  .actions .primary { background: var(--accent, #2a6ad0); border-color: transparent; color: #fff; }
+  .actions .primary { background: var(--accent, #2a6ad0); border-color: transparent; color: var(--text-on-accent); }
 </style>
