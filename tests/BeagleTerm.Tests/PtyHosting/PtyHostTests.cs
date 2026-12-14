@@ -294,7 +294,7 @@ public sealed class PtyHostTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Routing_PutsTheDaemonsTerminalsInTheHost_AndTheOrphanSweepEndsUnheldOnes()
+    public async Task Routing_PutsTheDaemonsTerminalsInTheHost_AndADroppedConnectionLeavesThemRunningUnheld()
     {
         var options = NewOptions(_root);
         _pipes.Add(options.PipeName);
@@ -304,16 +304,32 @@ public sealed class PtyHostTests : IAsyncLifetime
         var hosted = Assert.IsType<HostPtyConnection>(connection);
         await ReadUntilAsync(hosted, new StringBuilder(), s => MaxTick(s) >= 1, "ticks through routing");
 
-        // The daemon dies without a word (the routing connection goes, the terminal stays unheld) and a
-        // fresh daemon starts: what nobody holds is a crash's leftover, and the sweep ends it.
-        hosted.Release();
-        await PtyHostRouting.ResetForTestsAsync();
+        // The daemon dies without a word. What becomes of the terminal is the next daemon's decision (CrashRecoveryTests).
+        await PtyHostRouting.DropConnectionForTestsAsync();
         Assert.True(IsAlive(hosted.Pid), "the terminal outlived its daemon's connection");
-        PtyHostRouting.Configure(options);
-        await PtyHostRouting.SweepOrphansAsync(CancellationToken.None);
+        var client = await ConnectAsync(options.PipeName);
+        var session = Assert.Single(await client.ListAsync(CancellationToken.None));
+        Assert.False(session.Attached);
+        Assert.False(session.Noted);
+    }
 
-        var sw = Stopwatch.StartNew();
-        while (IsAlive(hosted.Pid) && sw.Elapsed < TestTimeouts.Hang) await Task.Delay(100);
-        Assert.False(IsAlive(hosted.Pid), "the sweep ended the orphaned terminal");
+    [Fact]
+    public async Task ANote_IsTheHolders_OutlivesIt_AndSaysHowFarOutputWasSent()
+    {
+        var (options, first) = await StartHostAsync();
+        var held = await first.SpawnAsync(Ticker(), CancellationToken.None);
+        await ReadUntilAsync(held, new StringBuilder(), s => MaxTick(s) >= 2, "ticks");
+        Assert.True(await first.NoteAsync(held.Session, "one", CancellationToken.None));
+        Assert.True(await first.NoteAsync(held.Session, "two", CancellationToken.None));
+        Assert.False(await first.NoteAsync(held.Session, new string('x', BeagleTerm.PtyHost.Protocol.PtyHostProtocol.MaxNoteChars + 1), CancellationToken.None));
+
+        var second = await ConnectAsync(options.PipeName);
+        Assert.False(await second.NoteAsync(held.Session, "not yours", CancellationToken.None));
+        var consumed = held.Consumed;
+        await first.DisposeAsync();
+
+        var note = await second.ReadNoteAsync(held.Session, CancellationToken.None);
+        Assert.Equal("two", note?.Note);
+        Assert.True(note!.SentTo >= consumed, $"sent to {note.SentTo}, consumed {consumed}");
     }
 }
