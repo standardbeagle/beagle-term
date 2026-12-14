@@ -139,6 +139,19 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
         Action<string, string, System.Text.Json.JsonElement> onSessionUpdate = (sid, kind, update) =>
             _surface.SendGated(sid, "acp.update", new { sessionId = sid, kind, update });
 
+        // The user's own prompt, in the transcript where it was asked, so a reattach or a recovered
+        // chat shows both sides of the conversation. Recorded, not sent: the window that sent it
+        // already shows it. The shape is the one a session/load replay uses (user_message_chunk),
+        // so the chat renders both the same way.
+        Action<string, string> onPromptSent = (sid, text) =>
+            _surface.RecordGated(sid, "acp.update", new
+            {
+                sessionId = sid,
+                kind = "user_message_chunk",
+                update = new { sessionUpdate = "user_message_chunk", content = new { type = "text", text } },
+            });
+
+        _tracker.Track(() => _acp.PromptSent += onPromptSent, () => _acp.PromptSent -= onPromptSent);
         _tracker.Track(() => _acp.DeltaReceived += onDelta, () => _acp.DeltaReceived -= onDelta);
         _tracker.Track(() => _acp.ReasoningDeltaReceived += onReasoning, () => _acp.ReasoningDeltaReceived -= onReasoning);
         _tracker.Track(() => _acp.SessionIdle += onIdle, () => _acp.SessionIdle -= onIdle);

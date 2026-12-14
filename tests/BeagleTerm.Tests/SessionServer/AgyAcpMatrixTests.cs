@@ -312,6 +312,9 @@ public sealed class AgyAcpMatrixTests : IAsyncLifetime
         var created = await back.WaitForNotificationAsync("acp.created", TurnBudget, e => For(e, id));
         Assert.True(created.GetProperty("params").TryGetProperty("contextRestored", out var restored) && restored.GetBoolean(),
             $"the agent loaded the conversation: {created}");
+        // The load ends with an idle of its own (no turn ended, the agent is ready). It is released behind the
+        // created and can land after the next prompt's count is taken, where it read as that turn's end.
+        await back.WaitForNotificationAsync("acp.idle", TurnBudget, e => For(e, id));
         var answer = await TurnAsync(back, id, "What was the word I asked you to reply with? Reply with just that word.");
         Assert.Contains("pelican", answer, StringComparison.OrdinalIgnoreCase);
     }
