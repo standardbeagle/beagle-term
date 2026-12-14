@@ -327,6 +327,9 @@ public sealed class MessageRouter : IDisposable
             // W5: a paired phone's terminal view and input (screen:*, msg:send); the web host's gate decides who may send them.
             _screenHandler = new ScreenHandler(_dispatcher.Sender, runtimeResolver, _sessionTransportRegistry,
                 () => _sessionTransportRegistry.DefaultSessionManagerId) { Window = _window },
+            // A paired phone's /acp chats (chat:*): watched, never attached, so the window keeps the chats it shows.
+            _agentChatHandler = new AgentChatHandler(_dispatcher.Sender, runtimeResolver, _sessionTransportRegistry,
+                () => _sessionTransportRegistry.DefaultSessionManagerId) { Window = _window },
             // Files to and from a terminal's host — a file dropped, pasted or attached into a terminal, and a phone's
             // download (files:*); the web host's gate gives them to a device only with the files scope.
             new FileTransferHandler(_dispatcher.Sender, runtimeResolver, () => _sessionTransportRegistry.DefaultSessionManagerId),
@@ -619,6 +622,7 @@ public sealed class MessageRouter : IDisposable
         _smHandler?.Dispose();
         _processHandler?.Dispose();
         _screenHandler?.Dispose();
+        _agentChatHandler?.Dispose();
         // Subscribes to the WorkspaceConnectionManager.Default singleton, which outlives this
         // router — without this every reconnect adds another reconcile/doctor listener.
         _workspaceHandler?.Dispose();
@@ -677,6 +681,7 @@ public sealed class MessageRouter : IDisposable
         _services.LocalBridgeManager.GetOrCreateBridgeAsync(new LocalTransportConfig(), ct);
     private ProcessHandler _processHandler = null!;
     private ScreenHandler? _screenHandler;
+    private AgentChatHandler? _agentChatHandler;
     private AcpMessageHandler _acpHandler = null!;
     private PortForwardMessageHandler _portForwardHandler = null!;
     private ProcessWatchHandler _processWatchHandler = null!;
