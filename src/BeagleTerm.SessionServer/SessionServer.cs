@@ -529,6 +529,8 @@ public sealed partial class SessionServer : IAsyncDisposable
         _copilotTranscripts = new LegacyCopilotTranscripts(_transcripts);
         _acpHandler = new AcpRpcHandler(_clients, _transcripts);
         _processHandler = new ProcessRpcHandler(_sessionManagers, _clients, _transcripts, _operations);
+        // An /acp agent's commands run as terminals of this daemon (ACP client terminals: AcpTerminalHost).
+        _acpHandler.UseProcesses(_processHandler);
         _operationHandler = new OperationRpcHandler(_operations, _processHandler, _clients);
         _desktopStore = new SessionStore(Path.Combine(isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "desktops.db"));
         _desktopHandler = new DesktopRpcHandler(new LayoutService(_desktopStore, msg => ServerLog.Log(msg), keepsAWindowTab: false));
@@ -564,6 +566,9 @@ public sealed partial class SessionServer : IAsyncDisposable
         _processHandler.UserNamedOnDesktops = _desktopHandler.UserNamedDaemonProcesses;
         _processHandler.RowsRenamed = _desktopHandler.NameRowsOf;
         _processHandler.NameMemory = new TerminalNameMemory(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "terminal-names.json"));
+        // The permission level the user last chose per agent and project (AcpPermissionMemory), beside it.
+        _acpHandler.PermissionMemory = new AcpPermissionMemory(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "acp-permissions.json"));
+        _acpHandler.ChatLevels = new AcpPermissionMemory(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "acp-chat-permissions.json"));
         _desktopHandler.Window.HolderOf = _processHandler.HolderClientIdOf;
         _browserWatchHandler = new BrowserWatchRpcHandler(_desktopHandler.Window);
         _smHandler = new SmRpcHandler(_managerRegistry, _transcripts, _clients)
@@ -642,6 +647,8 @@ public sealed partial class SessionServer : IAsyncDisposable
         _copilotTranscripts = new LegacyCopilotTranscripts(_transcripts);
         _acpHandler = new AcpRpcHandler(_clients, _transcripts);
         _processHandler = new ProcessRpcHandler(_sessionManagers, _clients, _transcripts, _operations);
+        // An /acp agent's commands run as terminals of this daemon (ACP client terminals: AcpTerminalHost).
+        _acpHandler.UseProcesses(_processHandler);
         _operationHandler = new OperationRpcHandler(_operations, _processHandler, _clients);
         _desktopStore = new SessionStore(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "desktops.db"));
         _desktopHandler = new DesktopRpcHandler(new LayoutService(_desktopStore, msg => ServerLog.Log(msg), keepsAWindowTab: false));
@@ -677,6 +684,9 @@ public sealed partial class SessionServer : IAsyncDisposable
         _processHandler.UserNamedOnDesktops = _desktopHandler.UserNamedDaemonProcesses;
         _processHandler.RowsRenamed = _desktopHandler.NameRowsOf;
         _processHandler.NameMemory = new TerminalNameMemory(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "terminal-names.json"));
+        // The permission level the user last chose per agent and project (AcpPermissionMemory), beside it.
+        _acpHandler.PermissionMemory = new AcpPermissionMemory(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "acp-permissions.json"));
+        _acpHandler.ChatLevels = new AcpPermissionMemory(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "acp-chat-permissions.json"));
         _desktopHandler.Window.HolderOf = _processHandler.HolderClientIdOf;
         _browserWatchHandler = new BrowserWatchRpcHandler(_desktopHandler.Window);
         _smHandler = new SmRpcHandler(_managerRegistry, _transcripts, _clients)
@@ -734,11 +744,13 @@ public sealed partial class SessionServer : IAsyncDisposable
             var dir = Path.GetDirectoryName(_socketPath)!;
             BeagleTerm.Utilities.PrivateDirectory.EnsureSocketDirectory(dir);
 
+            using var bindLock = await LocalSocketGuard.LockForBindAsync(_socketPath, LocalSocketGuard.BindLockTimeout, cancellationToken);
             await LocalSocketGuard.ClearStaleOrThrowAsync(_socketPath, m => ServerLog.Log(m), cancellationToken);
 
             _listener = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
             _listener.Bind(new UnixDomainSocketEndPoint(_socketPath));
-            _listener.Listen(10);
+            _listener.Listen(LocalSocketGuard.Backlog);
+            bindLock?.Dispose();
             _boundSocket = true;
 
             if (!OperatingSystem.IsWindows())
@@ -781,11 +793,13 @@ public sealed partial class SessionServer : IAsyncDisposable
         var dir = Path.GetDirectoryName(_socketPath)!;
         BeagleTerm.Utilities.PrivateDirectory.EnsureSocketDirectory(dir);
 
+        using var bindLock = await LocalSocketGuard.LockForBindAsync(_socketPath, LocalSocketGuard.BindLockTimeout, cancellationToken);
         await LocalSocketGuard.ClearStaleOrThrowAsync(_socketPath, m => ServerLog.Log(m), cancellationToken);
 
         _listener = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
         _listener.Bind(new UnixDomainSocketEndPoint(_socketPath));
-        _listener.Listen(10);
+        _listener.Listen(LocalSocketGuard.Backlog);
+        bindLock?.Dispose();
         _boundSocket = true;
 
         if (!OperatingSystem.IsWindows())
@@ -894,6 +908,8 @@ public sealed partial class SessionServer : IAsyncDisposable
         var ledger = Shutdown.ShutdownLedger.In(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory);
         _processHandler.Ledger = ledger;
         _smHandler.Ledger = ledger;
+        _processHandler.LeftRunning = _smHandler.LeftRunning = () => LeftRunning;
+        _processHandler.RetryLeft = _smHandler.RetryLeft = RetryLeftAsync;
         _acpHandler.Ledger = ledger;
         // A command's terminal the user was at (typed into, or it waits on them) makes the command interactive: never re-run.
         _smHandler.TerminalIsInteractive = pid => _processHandler.TryGetLiveProcess(pid, out var terminal)
@@ -914,6 +930,9 @@ public sealed partial class SessionServer : IAsyncDisposable
         // A plan lives only in its daemon's memory: a shutdown notice an earlier daemon left behind is about one that is over.
         _hostNotices.ClearStale();
         _shutdownHandler = new Shutdown.ShutdownRpcHandler(_shutdown);
+        // A pending upgrade (or any shutdown plan) holds every chat's prompt queue at turn end, so a busy queue
+        // never starves it; the queue drains when the plan is cancelled. Read through the field: tests swap it.
+        _acpHandler.UpgradeHolds = () => _shutdown?.HasPlan == true;
         _processHandler.Bus = _events;
         _operationHandler.Bus = _events;
         _messageHandler.Bus = _events;
@@ -2228,6 +2247,9 @@ public sealed partial class SessionServer : IAsyncDisposable
             return;
 
         var (status, reason) = ProbeReadiness();
+        // Serving, with the terminals it took over, while it still builds the PowerShell sessions they ran under. A
+        // field and not a status: every window that predates it reads any status but "ok" as a broken server.
+        var starting = !_handoverRebuild.IsCompleted;
 
         // Capacity, not just liveness: the probe proves a NEW runspace can open, but the
         // degradation mode that motivated these counts is _sessionManagers growing without
@@ -2261,14 +2283,14 @@ public sealed partial class SessionServer : IAsyncDisposable
         if (reason is not null)
         {
             await client.WriteResponseAsync(request.Id,
-                new { status, reason, pid = Environment.ProcessId, instanceId = InstanceId, predecessorInstanceId = PredecessorInstanceId, predecessorInstanceIds = PredecessorInstanceIds, hostName = ComputerName.Current, clientId = client.Id, shutdown = ShutdownFlag(),
+                new { status, reason, starting, pid = Environment.ProcessId, instanceId = InstanceId, predecessorInstanceId = PredecessorInstanceId, predecessorInstanceIds = PredecessorInstanceIds, hostName = ComputerName.Current, clientId = client.Id, shutdown = ShutdownFlag(),
                     sessionManagers, detachedSessionManagers, persistence, events, resources, memory },
                 cancellationToken);
         }
         else
         {
             await client.WriteResponseAsync(request.Id,
-                new { status, pid = Environment.ProcessId, instanceId = InstanceId, predecessorInstanceId = PredecessorInstanceId, predecessorInstanceIds = PredecessorInstanceIds, hostName = ComputerName.Current, clientId = client.Id, shutdown = ShutdownFlag(),
+                new { status, starting, pid = Environment.ProcessId, instanceId = InstanceId, predecessorInstanceId = PredecessorInstanceId, predecessorInstanceIds = PredecessorInstanceIds, hostName = ComputerName.Current, clientId = client.Id, shutdown = ShutdownFlag(),
                     sessionManagers, detachedSessionManagers, persistence, events, resources, memory },
                 cancellationToken);
         }

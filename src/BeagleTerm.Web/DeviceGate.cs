@@ -39,7 +39,7 @@ namespace BeagleTerm.Web;
 /// <item><b>chats</b> ("Agent chats"; off unless the user turns it on for the device in Settings): the <c>/acp</c> chats of
 /// the user's hosts — list them, watch one (its conversation so far, then live; never an attach, so the window keeps
 /// the chat), and take part as the user: a prompt, Stop, an answer to the agent's permission request or question, a
-/// model or mode. A chat's transcript carries what the agent read and ran, which is more than the inbox shows, so
+/// model or mode, its permission level (Allow all needs <see cref="Terminal"/> too). A chat's transcript carries what the agent read and ran, which is more than the inbox shows, so
 /// it is a grant of its own. STARTING a chat (<c>chat:start</c>, <c>chat:resume</c>) runs a program as the user, so it
 /// needs <see cref="Agents"/> as well (<see cref="Refuse"/>), and names a project key and a registered agent only.</item>
 /// <item><b>never</b>: secrets, SSH credentials, any other <c>file.*</c>, settings, plugins, any other spawning, desktop shutdown and
@@ -102,9 +102,10 @@ internal static partial class DeviceGate
     /// <summary>
     /// Full terminal: "New terminal here" — the user's shell started in a project's checkout (the daemon picks the
     /// folder and the shell from a project key). A new shell is as much power as typing into any shell, so it is the
-    /// Full terminal scope's and no other's (W3-contract.md §3.6).
+    /// Full terminal scope's and no other's (W3-contract.md §3.6). <c>shell:list</c> names the Windows shells that host
+    /// can open instead, for the same button.
     /// </summary>
-    private static readonly string[] NewTerminal = ["process:spawnInProject"];
+    private static readonly string[] NewTerminal = ["process:spawnInProject", "shell:list"];
 
     /// <summary>Pushed: a watched terminal's screen — to the socket that holds the watch only (DeviceSocketHub).</summary>
     private static readonly string[] TerminalViewPushes = ["screen:event"];
@@ -155,6 +156,9 @@ internal static partial class DeviceGate
         "chat:list", "chat:watch", "chat:unwatch",
         "chat:prompt", "chat:cancel", "chat:answer", "chat:setOption",
         "chat:start", "chat:resume",
+        // The chat's permission level. Allow all needs Terminal as well (Refuse): it lets the agent run any command
+        // without asking, which is what Full terminal grants a device.
+        "acp:setPermission",
     ];
 
     /// <summary>Pushed: a watched chat's conversation — to the socket that holds the watch only (DeviceSocketHub).</summary>
@@ -194,7 +198,8 @@ internal static partial class DeviceGate
             "notice:list", "notice:get", "post:list", "post:get", "project:list",
             // The project view's data (each host's project.summary), for the mobile project screen.
             "project:summary",
-        }.Concat(RemoteHostReads).Concat(TerminalViewReads).Concat(BacklogReads).Concat(PromptReads).ToFrozenSet(StringComparer.Ordinal),
+        }.Concat(RemoteHostReads).Concat(TerminalViewReads).Concat(BacklogReads).Concat(PromptReads)
+            .ToFrozenSet(StringComparer.Ordinal),
         [Respond] = new[]
         {
             "surface:action", "surface:dismiss",
@@ -228,9 +233,16 @@ internal static partial class DeviceGate
             if (id is null || id.StartsWith(DaemonQuestionNamespace, StringComparison.Ordinal)) return "approve";
         }
         if (type == "backlog:add") return RefuseAgentStart(payload);
+        if (type == "acp:setPermission" && IsAllowAll(payload) && !scopes.Contains(Terminal)) return "scope";
         if (type is "chat:start" or "chat:resume") return RefuseChatStart(scopes, type, payload);
         return null;
     }
+
+    /// <summary>Whether an <c>acp:setPermission</c> asks for Allow all (the spelling the host reads, case aside).</summary>
+    private static bool IsAllowAll(JsonElement payload) =>
+        payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("level", out var l)
+        && l.ValueKind == JsonValueKind.String
+        && BeagleTerm.Acp.AcpPermissionPolicy.Parse(l.GetString()) == BeagleTerm.Acp.AcpPermissionLevel.AllowAll;
 
     /// <summary>
     /// A device's <c>backlog:add</c> names a project by its KEY (as <c>project:list</c> gave it: <c>origin:…</c>,
@@ -248,14 +260,14 @@ internal static partial class DeviceGate
 
     /// <summary>
     /// A device's <c>chat:start</c> needs Start agents as well as Agent chats, names a project KEY and one of the
-    /// registered agents, and carries no folder, command, desktop or MCP server; <c>chat:resume</c> needs Start agents and names
+    /// registered agents, and carries no folder, command, desktop, MCP server or permission level; <c>chat:resume</c> needs Start agents and names
     /// only the chat it resumes.
     /// </summary>
     private static string? RefuseChatStart(IReadOnlyCollection<string> scopes, string type, JsonElement payload)
     {
         if (!scopes.Contains(Agents)) return "agents";
         if (payload.ValueKind != JsonValueKind.Object) return "chats";
-        foreach (var name in new[] { "cwd", "command", "desktop", "resumeAgentSessionId", "mcp" })
+        foreach (var name in new[] { "cwd", "command", "desktop", "resumeAgentSessionId", "mcp", "permission", "defaultPermission" })
             if (payload.TryGetProperty(name, out var v) && v.ValueKind != JsonValueKind.Null) return "chats";
         if (type == "chat:resume") return null;
         var project = payload.TryGetProperty("project", out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() : null;

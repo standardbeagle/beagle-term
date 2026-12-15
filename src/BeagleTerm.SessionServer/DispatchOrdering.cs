@@ -242,6 +242,8 @@ internal static class DispatchOrdering
         Add(Unordered, "process.spawnInProject");
         // Agent templates: reads files on this host; no stream, no per-client state.
         Add(Unordered, "template.list");
+        // The host's Windows shells: a probe of the host, no stream, no per-client state.
+        Add(Unordered, "shell.list");
         Add((r, _) => Scoped("pane", r.GetStringParam("target")), "pane.respawn", "pane.kill", "pane.setTitle",
             "pane.break", "pane.join", "pane.layout", "pane.renameWindow");
         // Operation records (OperationRpcHandler). A wait owns no stream and can last an hour, so none of
@@ -349,7 +351,7 @@ internal static class DispatchOrdering
         // Agent conversations.
         Add(Conversation("acp"),
             "acp.create", "acp.input", "acp.close", "acp.abort", "acp.permissionResponse",
-            "acp.setConfigOption", "acp.list", "acp.attach", "acp.detach", "acp.watch");
+            "acp.setConfigOption", "acp.setPermission", "acp.queue", "acp.list", "acp.attach", "acp.detach", "acp.watch", "acp.terminalKill");
         // Ending a watch (AgentSurface.Watch) touches only the surface's thread-safe watch table, and names no session.
         Add(Unordered, "acp.unwatch");
         // A chat's place (ChatPlaces): reads the journaled cwd or a process's directory and runs a bounded git status

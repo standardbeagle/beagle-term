@@ -1,7 +1,7 @@
 /**
  * A terminal's status badges — short `key=value` text its program put in BeagleTerm's chrome
  * (`beaglectl activity report --badge proxy=:3000`, or `process.reportActivity {badges}`), shown on its
- * dock card and its desktop's rail row. DISPLAY ONLY, except that a badge carrying an `action` can be
+ * dock card and its own rail row (its desktop's, when it is the only terminal there and has no row). DISPLAY ONLY, except that a badge carrying an `action` can be
  * pressed: the press goes to the daemon (`process:press-badge`, badge-press.ts), which tells the program
  * (`process.badgeClicked`). Nothing here runs, opens or links anything.
  *

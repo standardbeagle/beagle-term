@@ -60,6 +60,7 @@
   import ReplaceServerChoiceDialog from '$lib/components/ReplaceServerChoiceDialog.svelte';
   import { replaceChoice } from '$lib/stores/replace-choice.svelte';
   import { localHolder } from '$lib/stores/local-holder.svelte';
+  import { localServer } from '$lib/stores/local-server.svelte';
   import { liveUpgradeStore } from '$lib/stores/live-upgrade.svelte';
   import SecretConsentDialog from '$lib/components/SecretConsentDialog.svelte';
   import WebDeviceApprovalDialog from '$lib/components/WebDeviceApprovalDialog.svelte';
@@ -135,6 +136,8 @@
   import { startWindowCalls } from '$lib/stores/window-call-wiring';
   import { startDesktopSync } from '$lib/stores/desktop-sync';
   import { connectionKindFromString } from '$lib/utils/connection';
+  import type { ConnectionEntry } from '$lib/utils/connection-autocomplete';
+  import { connectedShellHosts, openWindowsShell } from '$lib/stores/windows-shells';
 
   // --- Panel toggles (the right rail's visibility is dockStore's) ---
   let showEnvVars = $state(false);
@@ -297,10 +300,14 @@
   let terminalRef = $derived(overlayManager.activeOverlay?.terminalRef);
 
   // --- Connection handling ---
-  function handleSelectConnection(connection: { kind: string; name: string; uri?: string }) {
+  function handleSelectConnection(connection: ConnectionEntry) {
     const desktopId = desktopStore.activeDesktopId;
     if (!desktopId) return;
     showConnectionPopup = false;
+    if (connection.shell) {
+      openWindowsShell(desktopId, connection.shell);
+      return;
+    }
 
     const kind = connectionKindFromString(connection.kind);
     if (kind === 'local') {
@@ -758,6 +765,7 @@
     const stopReplaceFlows = replaceFlows.initialize();
     // This computer's session socket held by a daemon the window will not use (elevated / another session): say so.
     const stopLocalHolder = localHolder.initialize();
+    const stopLocalServer = localServer.initialize();
     // A host's session server upgraded live with nothing cut off: a status on its badge, never a message.
     const stopLiveUpgrades = liveUpgradeStore.initialize();
     // Terminals raise attention like the agent chats do: `claude` typed at the command bar asks
@@ -955,6 +963,7 @@
       stopSlotWaits();
       stopReplaceFlows();
       stopLocalHolder();
+      stopLocalServer();
       stopLiveUpgrades();
       stopProcessLook();
       stopProcessPlaces();
@@ -1239,6 +1248,7 @@
       onSelectConnection={handleSelectConnection}
       onRunCommand={handleRunCommand}
       onClose={() => { showConnectionPopup = false; }}
+      shellHosts={connectedShellHosts()}
     />
   {/if}
   {#if showGoto}

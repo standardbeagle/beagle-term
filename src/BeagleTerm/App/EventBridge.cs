@@ -481,6 +481,18 @@ internal sealed class EventBridge : IDisposable
             catch (Exception ex) { DiagnosticLog.Log($"Failed to send connection:localHolder: {ex.Message}"); }
         };
         _tracker.Track(() => local.RefusedHolderChanged += onHolder, () => local.RefusedHolderChanged -= onHolder);
+
+        // This computer's server is being started, stopped answering, or is well again: LocalServerBar.svelte.
+        var start = local.ServerStart;
+        void SendServer()
+        {
+            try { _sender.Send("connection:localServer", Handlers.LocalHolderHandler.ServerPayload(local)); }
+            catch (Exception ex) { DiagnosticLog.Log($"Failed to send connection:localServer: {ex.Message}"); }
+        }
+        EventHandler onStart = (_, _) => SendServer();
+        EventHandler<Pty.Transport.LocalSessionBridgeManager.Silent?> onAnswering = (_, _) => SendServer();
+        _tracker.Track(() => start.Changed += onStart, () => start.Changed -= onStart);
+        _tracker.Track(() => local.NotAnsweringChanged += onAnswering, () => local.NotAnsweringChanged -= onAnswering);
     }
 
     private void WireReplaceFlowEvents()

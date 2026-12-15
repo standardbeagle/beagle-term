@@ -8,7 +8,7 @@ namespace BeagleTerm.Pty.Transport;
 /// so local sessions can be routed through the bridge using the same BridgeSessionContext
 /// pattern as workspace and WSL sessions.
 /// </summary>
-public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposable
+public sealed partial class LocalSessionBridgeManager : ISessionBridgeManager, IDisposable
 {
     /// <summary>The one connection key this manager owns: a local config's own key.</summary>
     internal const string LocalKey = TransportConfig.LocalConnectionKey;
@@ -149,11 +149,11 @@ public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposab
     private readonly ConcurrentDictionary<string, Task> _reconnectTasks = new();
     private readonly ConcurrentDictionary<string, CancellationTokenSource> _reconnectCts = new();
 
-    // Keys whose loop has SUCCEEDED and is raising its success events, but whose task has not
-    // completed yet. A drop inside those handlers — the new bridge dies while BridgeReconnected
-    // subscribers are re-attaching — would otherwise find that finishing task, conclude a loop was
+    // Loops that are ending (about to publish, or raising their success events) and whose task has not
+    // completed yet. A drop from there on (the new bridge dies while BridgeReconnected subscribers are
+    // re-attaching, or sooner) would otherwise find that finishing task, conclude a loop was
     // already running, and start none: a lost wakeup, and that key never reconnects again.
-    private readonly ConcurrentDictionary<string, byte> _finishingReconnects = new();
+    private readonly ConcurrentDictionary<Task, byte> _finishingReconnects = new();
     private readonly CancellationTokenSource _disposeCts = new();
 
     /// <summary>
@@ -265,6 +265,7 @@ public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposab
         catch (Exception ex)
         {
             DiagnosticLog.Log($"[LocalSessionBridgeManager] Initialization failed: {ex}");
+            if (ex is LocalDaemonNotAnsweringException silent) SetNotAnswering(new Silent(silent.Pid));
             Volatile.Write(ref _lastStartFailure, LocalServerUnavailableException.From(ex));
             return false;
         }
@@ -322,6 +323,18 @@ public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposab
             throw new LocalDaemonNotRunningException();
         // Which part failed and what to do, never the bare "not available" this used to say.
         throw Volatile.Read(ref _lastStartFailure) ?? LocalServerUnavailableException.From(null);
+    }
+
+    /// <summary>The server this window is starting, for <c>LocalServerBar</c>. Settable for tests.</summary>
+    internal LocalServerStart ServerStart { get; set; } = LocalSessionBridge.Starts;
+
+    /// <summary>"Restart it" for a server that has been starting too long: ends that one and starts another. Null, or why not.</summary>
+    internal string? RestartStarting()
+    {
+        if (ServerStart.EndAtTheUsersRequest() is { } why) return why;
+        Log("[LocalSessionBridgeManager] Ended a session server that had not answered yet, at the user's request; starting another");
+        TriggerReconnect(LocalKey);
+        return null;
     }
 
     /// <summary>Why the last attempt to start or reach the local session server failed, for the user.</summary>
@@ -382,6 +395,7 @@ public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposab
 
         if (Volatile.Read(ref _disposed) == 1) return;
 
+        SetNotAnswering(null); // gone, which is not the same as silent: the reconnect says the rest
         // A live bridge is gone and recovery is starting: mark the key lost BEFORE any successful
         // reconnect, so a listener can tell that reconnect from a first connect.
         RaiseState(ConnectionStateKind.Reconnecting, e.Exception);
@@ -438,6 +452,8 @@ public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposab
 
     private void NoteConnected(ISessionBridge bridge)
     {
+        SetNotAnswering(null);
+        _ = WatchAnsweringAsync(bridge, _disposeCts.Token);
         CheckForOlderDaemon(bridge);
         Volatile.Write(ref _loggedHolderKey, null);
         if (Interlocked.Exchange(ref _refusedHolder, null) is not null)
@@ -516,7 +532,7 @@ public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposab
 
             if (_reconnectTasks.TryGetValue(key, out var existing)
                 && !existing.IsCompleted
-                && !_finishingReconnects.ContainsKey(key))
+                && !_finishingReconnects.ContainsKey(existing))
             {
                 release.TrySetResult(false); // a live loop owns this key
                 return;
@@ -535,11 +551,11 @@ public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposab
             _reconnectCts[key] = cts;
             try
             {
-                await ReconnectLoopAsync(key, cause, immediately, cts.Token).ConfigureAwait(false);
+                await ReconnectLoopAsync(key, cause, immediately, self!, cts.Token).ConfigureAwait(false);
             }
             finally
             {
-                _finishingReconnects.TryRemove(key, out _);
+                _finishingReconnects.TryRemove(self!, out _);
                 // By VALUE on both registries — a successor loop already owns the key.
                 ((ICollection<KeyValuePair<string, CancellationTokenSource>>)_reconnectCts)
                     .Remove(new KeyValuePair<string, CancellationTokenSource>(key, cts));
@@ -799,7 +815,7 @@ public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposab
     /// success — the GUI's restore proves the restart from <c>daemonInstanceId</c> and keeps the
     /// casualties as interruptions; failing here instead would hand the user nothing at all.
     /// </summary>
-    private async Task ReconnectLoopAsync(string key, Exception cause, bool immediately, CancellationToken ct)
+    private async Task ReconnectLoopAsync(string key, Exception cause, bool immediately, Task self, CancellationToken ct)
     {
         var lastException = cause;
 
@@ -821,8 +837,15 @@ public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposab
             // the restart is announced by exactly one of us (see _dropPending).
             if (Volatile.Read(ref _bridge) is { } alreadyLive)
             {
-                StandDownFor(key, alreadyLive);
-                return;
+                // Said before it is relied on: losing it from here on starts a loop of its own. Lost just before that, the
+                // loss was left to this loop, which goes on.
+                _finishingReconnects[self] = 0;
+                if (ReferenceEquals(Volatile.Read(ref _bridge), alreadyLive))
+                {
+                    StandDownFor(alreadyLive);
+                    return;
+                }
+                _finishingReconnects.TryRemove(self, out _);
             }
 
             ISessionBridge? bridge;
@@ -843,6 +866,7 @@ public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposab
             catch (Exception ex)
             {
                 lastException = ex;
+                if (ex is LocalDaemonNotAnsweringException silent) SetNotAnswering(new Silent(silent.Pid));
                 DiagnosticLog.Log(
                     $"[LocalSessionBridgeManager] Reconnect attempt {attempt} failed: {ex.Message}");
                 continue;
@@ -856,32 +880,33 @@ public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposab
 
             bridge.Disconnected += OnBridgeDisconnected;
 
+            // This loop ends here whoever publishes. Before the bridge is published, not after: one lost in between found this
+            // loop still running, left the reconnect to it, and nobody reconnected.
+            _finishingReconnects[self] = 0;
             if (Interlocked.CompareExchange(ref _bridge, bridge, null) is { } winner)
             {
                 // Someone (a concurrent GetOrCreate) published first — theirs wins, ours goes.
                 // Theirs still REPLACES the dropped bridge, so it still has to be announced.
                 bridge.Disconnected -= OnBridgeDisconnected;
                 bridge.Dispose();
-                StandDownFor(key, winner);
+                StandDownFor(winner);
                 return;
             }
 
             NoteConnected(bridge);
 
-            // From here this loop only raises events. A drop inside those handlers must be able to
-            // start a NEW loop rather than finding this one and deferring to it.
-            _finishingReconnects[key] = 0;
-
-            if (Interlocked.Exchange(ref _dropPending, 0) == 1)
+            // Lost already: the announcement is for the one that replaces it.
+            if (ReferenceEquals(Volatile.Read(ref _bridge), bridge) && Interlocked.Exchange(ref _dropPending, 0) == 1)
                 AnnounceReconnected(bridge, $"reconnect attempt {attempt}");
             return;
         }
 
         // Exhausted — unless an on-demand connect published a bridge after our last check, in
         // which case the verdict is its success, not our failure.
+        _finishingReconnects[self] = 0;
         if (!ct.IsCancellationRequested && Volatile.Read(ref _bridge) is { } lateWinner)
         {
-            StandDownFor(key, lateWinner);
+            StandDownFor(lateWinner);
             return;
         }
 
@@ -899,11 +924,10 @@ public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposab
     /// claimed the announcement yet (it published before the drop flag was raised, or it is between
     /// its CAS and its claim), the loop claims it; either way exactly one raise happens.
     /// </summary>
-    private void StandDownFor(string key, ISessionBridge winner)
+    private void StandDownFor(ISessionBridge winner)
     {
-        if (Interlocked.Exchange(ref _dropPending, 0) != 1) return;
+        if (!ReferenceEquals(Volatile.Read(ref _bridge), winner) || Interlocked.Exchange(ref _dropPending, 0) != 1) return;
 
-        _finishingReconnects[key] = 0;
         AnnounceReconnected(winner, "a concurrent connect");
     }
 

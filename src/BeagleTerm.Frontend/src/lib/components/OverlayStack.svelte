@@ -27,6 +27,7 @@
   import ChatPaneSlot from './ChatPaneSlot.svelte';
   import type { ChatPaneControls } from './chat-pane-context';
   import { desktopStore } from '$lib/stores/desktop.svelte';
+  import { connectedShellHosts } from '$lib/stores/windows-shells';
   import { dockStore } from '$lib/stores/dock.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { provideDesktopLifecycle } from '$lib/utils/desktop-lifecycle';
@@ -475,6 +476,7 @@
     onSelectConnection={onSelectConnection}
     onRunCommand={onRunCommand}
     onClose={() => {}}
+    shellHosts={connectedShellHosts()}
   />
 {:else}
   <div class="overlay-layer terminal-layer" class:hidden={hasOverlay} bind:this={terminalLayerEl}>
@@ -799,6 +801,8 @@
             attachSessionId={slot.session.init?.attachSessionId as string | undefined}
             resumeAgentSessionId={slot.session.init?.resumeAgentSessionId as string | undefined}
             cwd={slot.session.init?.cwd as string | undefined}
+            permission={slot.session.init?.permission as string | undefined}
+            openedByCaller={slot.session.init?.openedByCaller as boolean | undefined}
             onRestart={(init) => void overlay.restartChat('acp', slot.id, {
               ...init,
               sessionManagerId: slot.session.init?.sessionManagerId

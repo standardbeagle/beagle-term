@@ -89,6 +89,7 @@ func init() {
 		{name: "op", run: cmdOp},
 		{name: "check", run: cmdCheck},
 		{name: "templates", aliases: []string{"template"}, run: cmdTemplates},
+		{name: "shells", aliases: []string{"shell"}, run: cmdShells},
 		{name: "term", run: cmdTerm},
 		{name: "desktop", run: cmdDesktop},
 		{name: "browser", run: cmdBrowser},
@@ -175,6 +176,8 @@ Usage:
   beaglectl op start --template <name> [--name <title>] [--cwd <dir>] [--host <uri>] "<task>"   Start an agent template:
                                 the host's daemon fills in its command and role, the task is one argument
   beaglectl templates [--json] [--host <uri>]   The agent templates on this host: name, description, command
+  beaglectl shells [--json] [--host <uri>]   The Windows shells a WSL host can open, and why one cannot be:
+                                start one with  op start -- windows:pwsh
   (every "op" command takes --host wsl://[Distro] | ssh://[user@]host[:port], or BEAGLE_HOST)
   beaglectl check list|get|report  Build/test/lint results the daemon recognised: counts, file:line diagnostics,
                                 failed tests (beaglectl check help)
@@ -203,7 +206,7 @@ Usage:
   beaglectl viewer open|list|close [<path|id>]   Viewer overlays (images, PDF, markdown …)
   beaglectl panel kinds|open|list|read|refresh|close [<kind|id>] [--repo dir] [--process id]
                                 Widget panels (git status, log, branches …) bound to a repository
-  beaglectl chat open|list|close [<acp|claude|id>] [--agent copilot|agy|opencode|codex|cursor|<cmd>]   Agent chat overlays
+  beaglectl chat open|list|close [<acp|claude|id>] [--agent copilot|agy|opencode|codex|cursor|<cmd>] [--permission ask|accept-edits|allow-all]   Agent chat overlays
   beaglectl overlay list|focus [<id>]       Everything shown over a desktop, and bring one forward
   beaglectl dock list|move|show|hide        The dock: its columns, and moving a terminal to one
   beaglectl screenshot [--out file.png] [--max-width N] [--desktop D]

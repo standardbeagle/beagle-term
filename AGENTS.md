@@ -593,6 +593,14 @@ it is a lifetime switch — it is what made a local `/acp` die on reload while t
 one lived. `AcpMessageHandler.ResolveChannel` takes the bridge whenever the session has a context;
 `LocalAcpChannel` in the GUI is the no-bridge fallback, not the local path.
 
+**An `/acp` chat's permission level is the daemon's, and Allow all is the user's.** Ask / Accept edits / Allow all
+(`AcpPermissionPolicy`, `AcpPermissionAuthority`) are applied by the daemon answering `session/request_permission`
+with the agent's allow-ONCE option, each journaled as `acp.permissionAutoApproved` — never by launching the agent with
+its own skip flag, which would send no requests and leave no record. A typed flag (`AcpAgentDefinition.AllowAllFlags`)
+is taken off the launch line and becomes the level. Only a window sets Allow all; a chat that `chat open` opened
+without the user's Allow says `openedByCaller` and never starts there, whether the level was asked for, typed in
+`agent`, remembered or the default. A resume continues at the conversation's own recorded level and never raises it.
+
 **`ai.*` has no production caller.** `AiSessionManager` / `AiRpcHandler` drive an agent over
 plain stdio pipes, and nothing in the app uses them: `/acp` goes through `AcpRpcHandler`, and
 `/claude` needs a terminal so it goes through `process.spawn` (`ClaudeChat.svelte` speaks
@@ -976,6 +984,16 @@ declare an ordering key, or two of its requests will race on that state; a metho
 stateless must return null so it is not queued behind an unrelated stream. Raising a fixed
 deadline only moves the cliff either way. If you add a long-running RPC, the heartbeat already
 covers it; if you add a *new wire*, carry the heartbeat across it.
+
+**A Windows shell on a WSL host is a command name the daemon resolves** (`windows:pwsh`,
+`WindowsShellHost`; docs/features/windows-shells.md). The name is what a tile, an attachment and a restart
+keep, so every start finds the program, checks its rights and maps the folder again; never record the
+resolved path. Three rules, each measured: it starts through the distro init's `/run/WSL/1_interop`, never
+an inherited `WSL_INTEROP` (a program started through a `wsl.exe`'s own socket dies with that `wsl.exe`, so
+closing the window killed the shell); it is refused at High integrity (interop runs programs as whoever
+started the distro, and a distro started by a highest-privileges task makes every one an administrator's
+with no prompt); and `WSLENV` is cut to what the daemon itself was started with, because it is the only way
+a token or secret could cross.
 
 **The frontend↔GUI hop has one request/response layer: `lib/stores/rpc.ts`.** The bus underneath it
 (`messages.ts`) is fire-and-forget pub/sub, which is right for output streams and wrong for the

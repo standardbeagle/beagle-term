@@ -51,13 +51,13 @@
   // open or connected there. Nothing here connects one; Connect and New desktop are the user's.
   const pinned = $derived(pinnedHosts.list());
 
-  type Group = { key: string; label: string; listing: HostListing | null; unopened: HostListing['desktops']; pinnedOrder: number | null };
+  type Group = { key: string; label: string; listing: HostListing; unopened: HostListing['desktops']; pinnedOrder: number | null };
 
   /**
    * One sub-group per listed host, with its desktops not open here. A host that cannot own
-   * desktops has nothing to offer; one that answered with nothing new is not shown either — unless
-   * it is configured to always show, which is never dropped. While a host is first being asked its
-   * header alone says so ("On devbox · checking…", §4.4). Configured hosts come first, in their
+   * desktops has nothing to offer, and one that answered with nothing new is not shown, configured or
+   * not: a connected host with nothing to offer here takes no space. While a host is first being asked
+   * its header alone says so ("On devbox · checking…", §4.4). Configured hosts come first, in their
    * configured order; the rest by name.
    */
   const hostGroups = $derived.by((): Group[] => {
@@ -71,30 +71,26 @@
         unopened: l.desktops.filter((d) => !openDesktopIds.has(d.id)),
         pinnedOrder: order.get(l.key) ?? null
       }))
-      .filter((g) => g.pinnedOrder !== null || g.listing.status === 'loading' || g.unopened.length > 0);
-    const listed = new Set(groups.map((g) => g.key));
-    for (const p of pinned) {
-      if (listed.has(p.key)) continue;
-      groups.push({ key: p.key, label: hostLabelOf(p.key, p.label), listing: null, unopened: [], pinnedOrder: p.order });
-    }
+      .filter((g) => g.listing.status === 'loading' || g.unopened.length > 0);
     return groups.sort((a, b) =>
       a.pinnedOrder !== null && b.pinnedOrder !== null ? a.pinnedOrder - b.pinnedOrder
         : a.pinnedOrder !== null ? -1 : b.pinnedOrder !== null ? 1
           : a.label.localeCompare(b.label));
   });
 
-  /** What a configured host's header says when its listing has nothing to: its connection, in a word. */
-  function pinnedNote(g: Group): string | null {
-    const state = connectionStore.getConnectionState(g.key)?.state;
-    if (state === 'connecting' || state === 'reconnecting') return `${state}…`;
-    if (state === 'failed') return 'unreachable';
-    if (!g.listing) return 'not connected';
-    if (g.listing.status === 'ok' && !g.listing.stale && g.unopened.length === 0) {
-      const open = g.listing.desktops.some((d) => openDesktopIds.has(d.id));
-      return open ? 'all open here' : 'no desktops';
-    }
-    return null;
-  }
+  /**
+   * Configured hosts nothing here is connected to, one line each under one heading, below everything that
+   * holds the user's own desktops. Each used to be a group of its own, above them.
+   */
+  const away = $derived.by(() => {
+    const shown = new Set([...hosts.map((h) => h.key), ...hostGroups.map((g) => g.key)]);
+    return pinned.filter((p) => !shown.has(p.key)).map((p) => {
+      const state = connectionStore.getConnectionState(p.key)?.state;
+      const busy = state === 'connecting' || state === 'reconnecting';
+      return { key: p.key, label: hostLabelOf(p.key, p.label), busy, note: busy ? `${state}…` : state === 'failed' ? 'unreachable' : null };
+    });
+  });
+  let awayExpanded = $state(false);
 
   function connectHost(key: string, label: string) {
     performHostAct('connect', key, { label });
@@ -160,9 +156,8 @@
       again does nothing new).
     -->
     {#each hostGroups as g (g.key)}
-      {#if g.listing}
       {@const listing = g.listing}
-      {@const note = groupNote(listing) ?? (g.pinnedOrder !== null ? pinnedNote(g) : null)}
+      {@const note = groupNote(listing)}
       {@const down = listing.status === 'unreachable' || listing.stale}
       {@const view = listing.stale ? hostActs.view(listing.key) : undefined}
       <div class="host-section" data-testid="not-open-host" data-connection-key={listing.key} data-stale={listing.stale || undefined} data-pinned={g.pinnedOrder !== null || undefined}>
@@ -224,37 +219,6 @@
           {/each}
         </ul>
       </div>
-      {:else}
-      {@const note = pinnedNote(g)}
-      {@const busy = note === 'connecting…' || note === 'reconnecting…'}
-      <!-- A configured host nothing has listed: it is shown anyway, with its connection and the acts that open it. -->
-      <div class="host-section" data-testid="not-open-host" data-connection-key={g.key} data-pinned="true" data-idle="true">
-        <div class="host-header">
-          <span class="host-header-name host-down">On {g.label}</span>
-          {#if note}<span class="host-count host-down" data-testid="not-open-host-note">· {note}</span>{/if}
-        </div>
-        <!-- The acts on their own line: beside the name they squeezed it out of a narrow rail. -->
-        <div class="host-why host-acts">
-          <button
-            type="button"
-            class="host-reconnect"
-            data-act="connect"
-            aria-label={`Connect ${g.label}`}
-            disabled={busy}
-            onclick={() => connectHost(g.key, g.label)}
-          >{busy ? 'Connecting…' : 'Connect'}</button>
-          <button
-            type="button"
-            class="host-reconnect"
-            data-act="new-desktop"
-            aria-label={`New desktop on ${g.label}`}
-            title={`New desktop on ${g.label}`}
-            disabled={busy}
-            onclick={() => newDesktopOn(g.key)}
-          >New desktop</button>
-        </div>
-      </div>
-      {/if}
     {/each}
   {/if}
 
@@ -318,6 +282,39 @@
     </div>
   {/if}
 
+  {#if away.length > 0 && !collapsed}
+    <div class="detached-section" data-testid="hosts-away">
+      <button
+        type="button"
+        class="away-header"
+        aria-expanded={awayExpanded}
+        onclick={() => (awayExpanded = !awayExpanded)}
+      >
+        <span class="detached-caret">{awayExpanded ? '▾' : '▸'}</span>
+        <span>Hosts not connected</span>
+        <span class="detached-count">{away.length}</span>
+      </button>
+      {#if awayExpanded}
+        <ul class="host-list">
+          {#each away as h (h.key)}
+            <li class="away-host" data-testid="host-away" data-connection-key={h.key}>
+              <span class="away-name" title={h.label}>{h.label}</span>
+              {#if h.note}<span class="host-count">· {h.note}</span>{/if}
+              <button
+                type="button"
+                class="host-reconnect"
+                data-act="connect"
+                aria-label={`Connect ${h.label}`}
+                disabled={h.busy}
+                onclick={() => connectHost(h.key, h.label)}
+              >Connect</button>
+            </li>
+          {/each}
+        </ul>
+      {/if}
+    </div>
+  {/if}
+
 <style>
   /* --- Detached desktops (the reconnect list) ---------------------------- */
 
@@ -331,7 +328,8 @@
     padding-top: 6px;
   }
 
-  .detached-header {
+  .detached-header,
+  .away-header {
     display: flex;
     align-items: center;
     gap: 6px;
@@ -346,7 +344,24 @@
     letter-spacing: 0.04em;
   }
 
-  .detached-header:hover {
+  .away-host {
+    display: flex;
+    align-items: center;
+    padding: 2px 8px;
+    font-size: var(--fs-meta);
+    color: var(--text-muted);
+  }
+
+  .away-name {
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    color: var(--text-primary);
+  }
+
+  .detached-header:hover,
+  .away-header:hover {
     color: var(--text-primary, #eee);
   }
 
