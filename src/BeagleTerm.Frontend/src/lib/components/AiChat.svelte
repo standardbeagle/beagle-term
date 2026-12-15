@@ -731,7 +731,7 @@
       {#if headerExtra}
         {@render headerExtra()}
       {/if}
-      <span class="status" class:connected={session.isConnected}>{session.status}</span>
+      <span class="status" class:connected={session.isConnected} title={session.status}>{session.status}</span>
     </div>
     <div class="header-right">
       {#if headerRightExtra}
@@ -1068,6 +1068,10 @@
     padding: 2px 8px;
     border-radius: 10px;
     background: var(--bg-secondary);
+    min-width: 3.5em;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .status.connected {
@@ -1078,7 +1082,10 @@
   .header-right {
     display: flex;
     align-items: center;
-    gap: var(--spacing-sm);
+    /* Two rows before the controls run over the status. */
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 4px var(--spacing-sm);
   }
 
   .abort-btn {

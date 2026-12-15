@@ -261,4 +261,18 @@ describe('the phone’s agent chat', () => {
     await tick();
     expect($(host, 'chat-mode-warning')?.textContent).toContain('Full access');
   });
+
+  it('shows what BeagleTerm’s review allowed, and why it asks about the rest', async () => {
+    const t = fakeTransport();
+    const host = await render(t);
+    t.emit('acp.attached', { busy: true, pendingPermissionIds: [], permission: 'review' });
+    t.emit('acp.permissionAutoApproved', { requestId: 'r1', title: 'Look', level: 'review', reason: 'looks at the project', subject: 'git status' });
+    t.emit('acp.permissionRequest', { request: { requestId: 'r2', toolCall: { title: 'Safe, trust me' },
+      review: { reason: 'pushes to a remote repository', risky: true, subject: 'git push' }, options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }] } });
+    await tick();
+    expect(host.textContent).toContain('Allowed by BeagleTerm: looks at the project — git status');
+    expect($(host, 'chat-question')?.textContent).toContain('git push');
+    expect($(host, 'chat-question')?.textContent).not.toContain('trust me');
+    expect($(host, 'chat-review-reason')?.textContent).toContain('pushes to a remote repository');
+  });
 });

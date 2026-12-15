@@ -8,7 +8,7 @@
  *
  * The vocabulary is `$lib/stores/acp-permission.svelte` — a leaf with no imports, which the phone may load.
  */
-import { ACP_PERMISSION_LEVELS, parseAcpPermission, type AcpPermissionLevel } from '$lib/stores/acp-permission.svelte';
+import { ACP_PERMISSION_LEVELS, confirmsLevel, parseAcpPermission, type AcpPermissionLevel } from '$lib/stores/acp-permission.svelte';
 import type { RpcError } from '$lib/stores/rpc';
 import type { MobileTransport } from './transport';
 
@@ -17,7 +17,7 @@ export const ALLOW_ALL_SCOPE = 'terminal';
 
 /** What the phone says about Allow all when the device does not have the scope, or the host refused it for that. */
 export const ALLOW_ALL_NEEDS_TERMINAL =
-  'Allow all from this phone needs Full terminal. Turn it on in Settings › Remote access on your computer.';
+  'Allow all and BeagleTerm reviews need Full terminal on this phone. Turn it on in Settings › Remote access on your computer.';
 
 /** Whether a device with these scopes may choose Allow all (the host's device gate decides; this only says so first). */
 export function canAllowAll(scopes: readonly string[]): boolean {
@@ -31,10 +31,10 @@ export interface LevelChoice {
   reason: string | null;
 }
 
-/** The three choices, in order, for a device that does or does not have Full terminal. */
+/** The choices, in order, for a device that does or does not have Full terminal. */
 export function levelChoices(allowAll: boolean): LevelChoice[] {
   return ACP_PERMISSION_LEVELS.map((level) =>
-    level === 'allow-all' && !allowAll
+    confirmsLevel(level) && !allowAll
       ? { level, allowed: false, reason: ALLOW_ALL_NEEDS_TERMINAL }
       : { level, allowed: true, reason: null });
 }
@@ -70,7 +70,7 @@ export function setRefusalText(error: Pick<RpcError, 'message'> & { payload?: un
   switch (code) {
     case 'forbidden':
     case 'scope':
-      return level === 'allow-all' ? ALLOW_ALL_NEEDS_TERMINAL : 'This phone may not change that. Turn it on in Settings › Remote access on your computer.';
+      return confirmsLevel(level) ? ALLOW_ALL_NEEDS_TERMINAL : 'This phone may not change that. Turn it on in Settings › Remote access on your computer.';
     case 'unsupported':
       return 'BeagleTerm on that host is older than permission levels. Update it to change them from here.';
     case 'not-found':

@@ -80,6 +80,24 @@ describe('AcpPermissionControl', () => {
     expect(target.querySelector<HTMLSelectElement>('[data-testid="acp-permission-select"]')!.value).toBe('ask');
   });
 
+  it('says what BeagleTerm reviews cannot see before turning it on', () => {
+    const { target, onchange } = render('ask');
+    choose(target, 'review');
+    expect(onchange).not.toHaveBeenCalled();
+    const text = target.querySelector('[data-testid="acp-allow-all-confirm"]')!.textContent!;
+    expect(text).toContain('It only sees what the agent asks for');
+    expect(text).toContain('does not fence the agent in');
+    target.querySelector<HTMLButtonElement>('[data-testid="acp-allow-all-yes"]')!.click();
+    flushSync();
+    expect(onchange).toHaveBeenCalledWith('review');
+  });
+
+  it('goes from Allow all down to reviews without another question', () => {
+    const { target, onchange } = render('allow-all');
+    choose(target, 'review');
+    expect(onchange).toHaveBeenCalledWith('review');
+  });
+
   it('is disabled while the chat is not connected', () => {
     const { target } = render('ask', vi.fn(), true);
     expect(target.querySelector<HTMLSelectElement>('[data-testid="acp-permission-select"]')!.disabled).toBe(true);

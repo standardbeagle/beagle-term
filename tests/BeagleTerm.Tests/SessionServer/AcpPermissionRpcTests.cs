@@ -188,6 +188,47 @@ public class AcpPermissionRpcTests : IAsyncLifetime
         Assert.Equal(("ask", "resumed"), (again.GetProperty("permission").GetString(), again.GetProperty("permissionSource").GetString()));
     }
 
+    /// <summary>The standing answers are the user's: made from the request the daemon holds, listed, removable, and no agent's to touch.</summary>
+    [SkippableFact]
+    public async Task ReviewAnswers_AreTheUsersOnly_AndApplyToTheNextRequest()
+    {
+        var command = MockAcpCommand();
+        Skip.If(command is null, "Node or mock-acp.js unavailable");
+        using var project = new BeagleTerm.Tests.Review.ReviewProject();
+        await using var window = await ConnectAsync();
+        await using var agent = await ConnectAsync();
+
+        var refused = await RequestAsync(agent, "acp.create", new { sessionId = "r0", command, cwd = project.Root, permission = "review" });
+        Assert.Equal("user-only", refused.GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
+        Ok(await RequestAsync(window, "acp.create", new { sessionId = "r1", command, cwd = project.Root, permission = "review", window = true }));
+        Ok(await RequestAsync(window, "acp.input", new { sessionId = "r1", content = "/cmd cat notes.txt" }));
+        var allowed = Last(await ReadUntilAsync(window, "acp.permissionAutoApproved"), "acp.permissionAutoApproved");
+        Assert.Equal(("reads files in the project", "cat notes.txt", "review"),
+            (allowed.GetProperty("reason").GetString(), allowed.GetProperty("subject").GetString(), allowed.GetProperty("level").GetString()));
+        await ReadUntilAsync(window, "acp.idle");
+
+        var requestId = allowed.GetProperty("requestId").GetString();
+        foreach (var (method, args) in new (string, object)[]
+        {
+            ("acp.reviewRule", new { sessionId = "r1", permissionId = requestId, answer = "allow" }), ("acp.reviewRules", new { }), ("acp.removeReviewRule", new { id = "x" }),
+        })
+            Assert.Equal("user-only", (await RequestAsync(agent, method, args)).GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
+
+        Ok(await RequestAsync(window, "acp.reviewRule", new { sessionId = "r1", permissionId = requestId, answer = "ask", window = true }));
+        var rules = await RequestAsync(window, "acp.reviewRules", new { window = true });
+        var rule = Assert.Single(rules.GetProperty("result").GetProperty("rules").EnumerateArray());
+        Assert.Equal(("ask", "cat notes.txt"), (rule.GetProperty("answer").GetString(), rule.GetProperty("subject").GetString()));
+
+        window.Notifications.Clear();
+        Ok(await RequestAsync(window, "acp.input", new { sessionId = "r1", content = "/cmd cat notes.txt" }));
+        var asked = Last(await ReadUntilAsync(window, "acp.permissionRequest"), "acp.permissionRequest").GetProperty("request").GetString()!;
+        Assert.Contains("always be asked", asked);
+
+        Ok(await RequestAsync(window, "acp.removeReviewRule", new { id = rule.GetProperty("id").GetString(), window = true }));
+        Assert.Empty((await RequestAsync(window, "acp.reviewRules", new { window = true })).GetProperty("result").GetProperty("rules").EnumerateArray());
+        Assert.True((await RequestAsync(window, "acp.reviewRule", new { sessionId = "r1", permissionId = "made-up", answer = "allow", window = true })).TryGetProperty("error", out _));
+    }
+
     /// <summary>
     /// An agent's own mode can do what Allow all does, with no record: only the user puts it there. And a chat whose
     /// agent starts in such a mode says so, and is brought back to one that asks.
@@ -232,6 +273,8 @@ public class AcpPermissionRpcTests : IAsyncLifetime
         phone.Notifications.Clear();
         Ok(await RequestAsync(phone, "acp.create", new { sessionId = "phone-mode", command = command + " --modes=agy", cwd = Cwd, window = true, remote = true }));
         await ReadUntilAsync(phone, "acp.configOptions");
+        var reviews = await RequestAsync(phone, "acp.create", new { sessionId = "phone-review", command, cwd = Cwd, permission = "review", window = true, remote = true });
+        Assert.Equal("user-only", reviews.GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
         foreach (var bypass in new[] { "bypassPermissions", "yolo" })
         {
             var refused = await RequestAsync(phone, "acp.setConfigOption", new { sessionId = "phone-mode", optionId = "mode", value = bypass, window = true, remote = true });

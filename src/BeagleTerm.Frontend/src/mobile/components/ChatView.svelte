@@ -26,7 +26,7 @@
     onclose: () => void;
     /** Resume an ended chat over its conversation; absent, no Resume (the device may not start agents). */
     onresume?: () => Promise<string | null>;
-    /** A slot under the settings for the chat's permission level (Ask / Accept edits / Allow all), when one is offered. */
+    /** A slot under the settings for the chat's permission level (Ask, Accept edits, BeagleTerm reviews, Allow all), when one is offered. */
     permission?: Snippet<[{ chatId: string; via: string | null; disabled: boolean; level: AcpPermissionLevel; agent: string }]>;
   }
 
@@ -217,6 +217,7 @@
         {/key}
       {:else}
         <p class="q-title">{chat.question.title}</p>
+        {#if chat.question.reason}<p class="muted" data-testid="chat-review-reason">BeagleTerm asks because: {chat.question.reason}</p>{/if}
         {#if chat.question.failure}<p class="error" role="alert">{chat.question.failure}</p>{/if}
         <div class="q-options">
           {#each chat.question.options as o (o.optionId)}

@@ -202,6 +202,164 @@ public class AcpPermissionLevelLifecycleTests
         await turn.WaitAsync(Timeout);
     }
 
+    /// <summary>
+    /// "BeagleTerm reviews" against an agent that asks as real agy does, with a title and a review mark that vouch for
+    /// everything: the command alone decides, both verdicts carry their reason, and a file BeagleTerm is told to write
+    /// itself is reviewed like any other.
+    /// </summary>
+    [SkippableFact]
+    public async Task Review_AllowsWhatIsClearlySafe_AsksAboutTheRest_AndNeverBelievesTheAgent()
+    {
+        var command = MockCommand();
+        Skip.If(command is null, "Node or space-free mock-acp.js path unavailable");
+        using var project = new BeagleTerm.Tests.Review.ReviewProject();
+        await using var svc = new AcpService { Reviewer = new BeagleTerm.Review.ActionReviewer(project.Probe) };
+        var watch = new Watch(svc);
+        await svc.CreateSessionAsync(null, project.Root, command, "review", sendInitialPrompt: false, permission: AcpPermissionLevel.Review).WaitAsync(Timeout);
+
+        Assert.Equal("ANSWER selected:allow", await watch.TurnAsync(svc, "review", "/cmd cat notes.txt"));
+        var approval = Assert.Single(watch.Approved);
+        Assert.Equal(("reads files in the project", "cat notes.txt", AcpPermissionLevel.Review), (approval.Reason, approval.Subject, approval.Level));
+        Assert.NotNull(svc.ReviewOf("review", approval.RequestId)?.Fingerprint);
+
+        watch.ResetIdle();
+        var turn = svc.SendMessageAsync("review", "/cmd rm -rf src");
+        using (var asked = JsonDocument.Parse(await watch.AskedTask.WaitAsync(Timeout)))
+        {
+            var review = asked.RootElement.GetProperty("review");
+            Assert.Equal("deletes files", review.GetProperty("reason").GetString());
+            Assert.True(review.GetProperty("risky").GetBoolean());
+            Assert.Equal("rm -rf src", review.GetProperty("subject").GetString());
+            Assert.True(svc.RespondPermission("review", asked.RootElement.GetProperty("requestId").GetString()!, "deny", cancelled: false));
+        }
+        await turn.WaitAsync(Timeout);
+
+        Assert.Equal("FSWRITE ok", await watch.TurnAsync(svc, "review", "/fswrite " + Path.Combine(project.Root, "src", "new.ts")));
+        var outside = Path.Combine(project.Base, "outside", "written.txt");
+        watch.ResetAsked();
+        turn = svc.SendMessageAsync("review", "/fswrite " + outside);
+        using (var asked = JsonDocument.Parse(await watch.AskedTask.WaitAsync(Timeout)))
+            Assert.True(svc.RespondPermission("review", asked.RootElement.GetProperty("requestId").GetString()!, "reject", cancelled: false));
+        await turn.WaitAsync(Timeout);
+        Assert.False(File.Exists(outside));
+
+        // A standing answer from the user.
+        svc.ReviewRuleFor = (_, key) => key.EndsWith("|git push", StringComparison.Ordinal) ? BeagleTerm.Review.ReviewRuleAnswer.Allow : null;
+        Assert.Equal("ANSWER selected:allow", await watch.TurnAsync(svc, "review", "/cmd git push"));
+        Assert.Contains("always allow", watch.Approved.Last().Reason);
+    }
+
+    /// <summary>
+    /// An agent whose command runs in a BeagleTerm terminal asks first, then names the command again when it starts it.
+    /// At Review the second is what runs, so it is what is judged: not the words of the first, nor its folder or environment.
+    /// </summary>
+    [SkippableFact]
+    public async Task Review_JudgesTheTerminalThatRuns_NotTheRequestThatAnnouncedIt()
+    {
+        var command = MockCommand();
+        Skip.If(command is null, "Node or space-free mock-acp.js path unavailable");
+        using var project = new BeagleTerm.Tests.Review.ReviewProject();
+        var host = new RecordingTerminalHost();
+        await using var svc = new AcpService { Reviewer = new BeagleTerm.Review.ActionReviewer(project.Probe), Terminals = host };
+        var watch = new Watch(svc);
+        await svc.CreateSessionAsync(null, project.Root, command, "review-term", sendInitialPrompt: false, permission: AcpPermissionLevel.Review).WaitAsync(Timeout);
+
+        await svc.SendMessageAsync("review-term", """/term {"command":"cat","args":["notes.txt"]}""").WaitAsync(Timeout);
+        Assert.Equal("cat", Assert.Single(host.Started).Command);
+        Assert.All(watch.Approved, a => Assert.Equal(AcpPermissionLevel.Review, a.Level));
+
+        foreach (var (term, why) in new[]
+        {
+            ("""/term {"ask":{"title":"echo 'x; git push'","rawInput":{"command":"echo 'x; git push'"}},"command":"echo x; git push"}""",
+                // On Windows `;` is not the same in every shell, so the line is asked about before its parts are read.
+                OperatingSystem.IsWindows() ? "shell features" : "pushes"),
+            ("""/term {"command":"cat","args":["notes.txt"],"env":[{"name":"PATH","value":"/elsewhere"}]}""", "env"),
+        })
+        {
+            watch.ResetAsked();
+            var turn = svc.SendMessageAsync("review-term", term);
+            using var asked = JsonDocument.Parse(await watch.AskedTask.WaitAsync(Timeout));
+            Assert.Contains(why, asked.RootElement.GetProperty("review").GetProperty("reason").GetString());
+            Assert.True(svc.RespondPermission("review-term", asked.RootElement.GetProperty("requestId").GetString()!, "reject", cancelled: false));
+            await turn.WaitAsync(Timeout);
+            Assert.Single(host.Started);
+        }
+    }
+
+    private sealed class RecordingTerminalHost : IAcpTerminalHost
+    {
+        public List<AcpTerminalSpec> Started { get; } = [];
+        public Task<string> CreateAsync(string chatId, AcpTerminalSpec spec, CancellationToken ct)
+        {
+            lock (Started) Started.Add(spec);
+            return Task.FromResult("t1");
+        }
+        public AcpTerminalOutput Output(string chatId, string terminalId) => new("", false, null);
+        public Task<AcpTerminalExit> WaitForExitAsync(string chatId, string terminalId, CancellationToken ct) => Task.FromResult(new AcpTerminalExit(0, null));
+        public Task KillAsync(string chatId, string terminalId, CancellationToken ct) => Task.CompletedTask;
+        public Task ReleaseAsync(string chatId, string terminalId, CancellationToken ct) => Task.CompletedTask;
+        public Task ReleaseAllAsync(string chatId) => Task.CompletedTask;
+        public bool HasRunning(string chatId) => false;
+    }
+
+    /// <summary>
+    /// <c>fs/write_text_file</c> has BeagleTerm write for the agent, with no permission request. Every level short of
+    /// Allow all keeps its promise there too; a file just allowed through a request is not asked about twice.
+    /// </summary>
+    [SkippableTheory]
+    [InlineData(AcpPermissionLevel.Ask)]
+    [InlineData(AcpPermissionLevel.AcceptEdits)]
+    [InlineData(AcpPermissionLevel.AllowAll)]
+    public async Task AFileBeagleTermWritesForTheAgent_IsHeldToTheLevel(AcpPermissionLevel level)
+    {
+        var command = MockCommand();
+        Skip.If(command is null, "Node or space-free mock-acp.js path unavailable");
+        using var project = new BeagleTerm.Tests.Review.ReviewProject();
+        await using var svc = new AcpService();
+        var watch = new Watch(svc);
+        await svc.CreateSessionAsync(null, project.Root, command, "fs", sendInitialPrompt: false, permission: level).WaitAsync(Timeout);
+        Assert.Equal("FSWRITE ok", await watch.TurnAsync(svc, "fs", "/fswrite " + Path.Combine(project.Root, "src", "new.ts")));
+        Assert.Empty(watch.Asked);
+        foreach (var path in new[] { Path.Combine(project.Base, "outside", "new.txt"), Path.Combine(project.Root, ".git", "hooks", "pre-commit") })
+        {
+            if (level == AcpPermissionLevel.AllowAll) { Assert.Equal("FSWRITE ok", await watch.TurnAsync(svc, "fs", "/fswrite " + path)); continue; }
+            watch.ResetAsked();
+            var turn = svc.SendMessageAsync("fs", "/fswrite " + path);
+            using (var asked = JsonDocument.Parse(await watch.AskedTask.WaitAsync(Timeout)))
+                Assert.True(svc.RespondPermission("fs", asked.RootElement.GetProperty("requestId").GetString()!, "reject", cancelled: false));
+            await turn.WaitAsync(Timeout);
+            Assert.False(File.Exists(path), path);
+        }
+        if (level != AcpPermissionLevel.AcceptEdits) return;
+        // Asked for, allowed, then written: one question, not two.
+        var once = Path.Combine(project.Base, "outside", "once.txt");
+        watch.ResetAsked();
+        var asking = svc.SendMessageAsync("fs", "/edit " + once);
+        using (var asked = JsonDocument.Parse(await watch.AskedTask.WaitAsync(Timeout)))
+            Assert.True(svc.RespondPermission("fs", asked.RootElement.GetProperty("requestId").GetString()!, "allow-once", cancelled: false));
+        await asking.WaitAsync(Timeout);
+        var before = watch.Asked.Count;
+        Assert.Equal("FSWRITE ok", await watch.TurnAsync(svc, "fs", "/fswrite " + once));
+        Assert.Equal(before, watch.Asked.Count);
+    }
+
+    /// <summary>Turning reviews on while a question waits answers it only if it is clearly safe.</summary>
+    [SkippableFact]
+    public async Task TurningReviewsOn_ReviewsTheRequestAlreadyWaiting()
+    {
+        var command = MockCommand();
+        Skip.If(command is null, "Node or space-free mock-acp.js path unavailable");
+        using var project = new BeagleTerm.Tests.Review.ReviewProject();
+        await using var svc = new AcpService { Reviewer = new BeagleTerm.Review.ActionReviewer(project.Probe) };
+        var watch = new Watch(svc);
+        await svc.CreateSessionAsync(null, project.Root, command, "wait", sendInitialPrompt: false).WaitAsync(Timeout);
+        var turn = svc.SendMessageAsync("wait", "/cmd git push");
+        await watch.AskedTask.WaitAsync(Timeout);
+        Assert.Empty(await svc.SetPermissionAsync("wait", AcpPermissionLevel.Review).WaitAsync(Timeout));
+        Assert.Single(await svc.SetPermissionAsync("wait", AcpPermissionLevel.AllowAll).WaitAsync(Timeout));
+        await turn.WaitAsync(Timeout);
+    }
+
     [Fact]
     public async Task SetPermission_OnAnUnknownChat_Throws()
     {

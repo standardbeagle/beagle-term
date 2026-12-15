@@ -33,7 +33,7 @@ internal static class AcpReviewAdapter
         var kind = Str(call, "kind");
         var paths = new List<string>();
         string? line = null, dir = null, unknown = null;
-        List<string>? argv = null;
+        List<string>? argv = null, args = null;
         var commands = 0;
 
         if (call.TryGetProperty("rawInput", out var raw) && raw.ValueKind == JsonValueKind.Object)
@@ -48,6 +48,10 @@ internal static class AcpReviewAdapter
                         argv = f.Value.EnumerateArray().Select(a => a.GetString()!).ToList();
                     else unknown ??= f.Name;
                 }
+                // A client terminal's shape (terminal/create): the program, its arguments, and its environment.
+                else if (f.Name == "args" && f.Value.ValueKind == JsonValueKind.Array && f.Value.EnumerateArray().All(a => a.ValueKind == JsonValueKind.String))
+                    args = f.Value.EnumerateArray().Select(a => a.GetString()!).ToList();
+                else if (f.Name == "env" && f.Value.ValueKind == JsonValueKind.Object && !f.Value.EnumerateObject().Any()) { }
                 else if (CwdKeys.Contains(f.Name)) { if (f.Value.ValueKind == JsonValueKind.String && dir is null) dir = f.Value.GetString(); else unknown ??= f.Name; }
                 else if (PathKeys.Contains(f.Name)) { if (f.Value.ValueKind == JsonValueKind.String) paths.Add(f.Value.GetString()!); else unknown ??= f.Name; }
                 else if (!Ignored.Contains(f.Name)) unknown ??= f.Name;
@@ -65,8 +69,15 @@ internal static class AcpReviewAdapter
         {
             if (unknown is not null) return Odd(cwd, $"it has a setting BeagleTerm doesn't know ({Clean(unknown)})");
             if (commands != 1) return Odd(cwd, "it doesn't say what it would run");
+            if (args is { Count: > 0 })
+            {
+                // With arguments, the command is the program alone: "git status" is then one odd file name, not a command line.
+                if (line is null) return Odd(cwd, "it doesn't say what it would run");
+                (argv, line) = ([line, .. args], null);
+            }
             return new ReviewRequest { Action = ReviewAction.Execute, CommandLine = line, Argv = argv, Cwd = At(cwd, dir) };
         }
+        if (args is not null) unknown ??= "args";
         var action = kind switch
         {
             "read" => ReviewAction.Read, "search" => ReviewAction.Search, "edit" => ReviewAction.Edit, "delete" => ReviewAction.Delete,

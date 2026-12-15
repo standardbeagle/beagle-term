@@ -46,6 +46,8 @@ export interface ChatQuestion {
   title: string;
   options: { optionId: string; name?: string; kind?: string }[];
   elicitation?: AcpElicitation;
+  /** Why BeagleTerm's review put it to the user, at that level. */
+  reason?: string;
   /** Set when the answer did not reach the agent: shown on the card. */
   failure?: string;
 }
@@ -224,9 +226,13 @@ function readQuestion(raw: unknown): ChatQuestion | null {
     ? req.options.filter(isObj).filter((o) => typeof o.optionId === 'string')
         .map((o) => ({ optionId: o.optionId as string, name: str(o.name), kind: str(o.kind) }))
     : [];
+  // At "BeagleTerm reviews" the command itself is the title: the agent's own words for it are not evidence.
+  const review = isObj(req.review) ? req.review : null;
+  const reason = str(review?.reason);
   return {
     requestId,
-    title: str(toolCall?.title) ?? (elicitation ? elicitation.message : 'The agent asks for permission'),
+    ...(reason ? { reason } : {}),
+    title: str(review?.subject) ?? str(toolCall?.title) ?? (elicitation ? elicitation.message : 'The agent asks for permission'),
     options,
     ...(elicitation ? { elicitation } : {})
   };
@@ -321,8 +327,10 @@ export function applyEvent(chat: ChatModel, event: unknown, now = Date.now()): v
       // A request nobody clicked on is still on the record, live and in the history alike.
       const level = parseAcpPermission(p.level);
       const option = str(p.optionName);
-      system(chat, `Approved automatically (${level ? ACP_PERMISSION_WORDS[level].label : 'permission level'}): `
-        + `${str(p.title)?.trim() || 'a tool call'}${option ? ` — “${option}”` : ''}`);
+      const what = str(p.title)?.trim() || 'a tool call';
+      if (level === 'review' && str(p.reason)) system(chat, `Allowed by BeagleTerm: ${str(p.reason)} — ${str(p.subject)?.trim() || what}`);
+      else system(chat, `Approved automatically (${level ? ACP_PERMISSION_WORDS[level].label : 'permission level'}): `
+        + `${what}${option ? ` — “${option}”` : ''}`);
       if (chat.question?.requestId === str(p.requestId)) chat.question = null;
       if (chat.replayedQuestion?.requestId === str(p.requestId)) chat.replayedQuestion = null;
       chat.lastActivityAt = now;

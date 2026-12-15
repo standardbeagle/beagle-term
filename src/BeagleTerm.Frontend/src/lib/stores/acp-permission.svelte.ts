@@ -6,22 +6,41 @@
  *  - `ask`: every permission request is shown (the agent's own default mode);
  *  - `accept-edits`: edits to the project's files go ahead (in the agent's accept-edits mode where it has one); the rest
  *    still asks. What the agent does without asking is its own: agy 1.5.30 writes anywhere in /tmp;
+ *  - `review`: BeagleTerm allows what is clearly safe and asks about the rest, giving its reason either way;
  *  - `allow-all`: BeagleTerm approves every request with the agent's allow option and records each in the chat.
  *
  * Held here, in a leaf with no imports, like `auto-continue.svelte.ts`: the chat and the phone read it without the
  * settings store's own dependencies. `settingsStore` owns the stored default (`settings.agents.acpPermission`).
  */
 
-export type AcpPermissionLevel = 'ask' | 'accept-edits' | 'allow-all';
+export type AcpPermissionLevel = 'ask' | 'accept-edits' | 'review' | 'allow-all';
 
-export const ACP_PERMISSION_LEVELS: readonly AcpPermissionLevel[] = ['ask', 'accept-edits', 'allow-all'];
+export const ACP_PERMISSION_LEVELS: readonly AcpPermissionLevel[] = ['ask', 'accept-edits', 'review', 'allow-all'];
 
 /** The control's words: a short label, and a sentence for a title or a hint. */
 export const ACP_PERMISSION_WORDS: Record<AcpPermissionLevel, { label: string; hint: string }> = {
   ask: { label: 'Ask', hint: 'Ask before edits and commands' },
   'accept-edits': { label: 'Accept edits', hint: 'BeagleTerm accepts edits to this project’s files and asks about the rest. The agent may make some changes without asking: agy also writes in the temp folder' },
+  review: { label: 'BeagleTerm reviews', hint: 'BeagleTerm allows what is clearly safe and asks you about the rest' },
   'allow-all': { label: 'Allow all', hint: 'Approve every request without asking (each is recorded in the chat)' }
 };
+
+/** Levels at which commands run with nobody looking: confirmed once, and on a phone only with Full terminal. */
+export function confirmsLevel(level: AcpPermissionLevel): level is 'review' | 'allow-all' {
+  return level === 'review' || level === 'allow-all';
+}
+
+/**
+ * What the user is told before either is turned on. For reviews that includes what they cannot do: an agent asks only
+ * about some of what it does, and what it does without asking never reaches BeagleTerm.
+ */
+export function confirmText(level: 'review' | 'allow-all', agent = 'the agent'): string {
+  if (level === 'allow-all') return 'Approve every request without asking?';
+  return `BeagleTerm will allow ${agent}’s clearly safe requests, like reading project files and running the project’s `
+    + 'tests, and ask you about the rest. It only sees what the agent asks for. Agents do some things without '
+    + 'asking, like reading project files, and agy also writes in the temp folder. Tests also run code the agent just wrote. This cuts down on questions; it does not '
+    + 'fence the agent in.';
+}
 
 /** A level from the wire, or null for anything else — never a guess. */
 export function parseAcpPermission(value: unknown): AcpPermissionLevel | null {

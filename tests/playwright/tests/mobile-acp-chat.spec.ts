@@ -152,8 +152,8 @@ test.describe('mobile /acp chat', () => {
       await chat.getByTestId('chat-settings-toggle').tap();
       const level = chat.getByTestId('mobile-permission');
       await expect(level, 'the permission level is not in the chat settings').toBeVisible();
-      await expect(level).toHaveAttribute('data-level', /^(ask|accept-edits|allow-all)$/);
-      await expect(level.getByTestId('mobile-permission-level')).toHaveCount(3);
+      await expect(level).toHaveAttribute('data-level', /^(ask|accept-edits|review|allow-all)$/);
+      await expect(level.getByTestId('mobile-permission-level')).toHaveCount(4);
       await expect(term).toHaveAttribute('data-state', 'running');
       await expect(term.getByTestId('chat-terminal-stop')).toBeVisible();
       await shot(phone, 'mobile-acp-terminal-settings');

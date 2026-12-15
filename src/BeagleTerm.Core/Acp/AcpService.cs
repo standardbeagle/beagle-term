@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Text;
 using System.Text.Json;
+using BeagleTerm.Review;
 
 namespace BeagleTerm.Acp;
 
@@ -763,6 +764,36 @@ public sealed class AcpService : IAsyncDisposable
     /// blocked chat unblocks it; the agent's mode follows where it has a matching one (<see cref="AcpPermissionPolicy.ModeFor"/>).
     /// Who may change it is the caller's rule, not this method's. Returns the requests it answered.
     /// </summary>
+    /// <summary>The user's standing answer for (the chat's directory, a request's fingerprint). Null: there is no store.</summary>
+    public Func<string, string, ReviewRuleAnswer?>? ReviewRuleFor { get; set; }
+
+    internal ActionReviewer Reviewer { get; set; } = new();
+
+    /// <summary>A request the reviewer saw lately in this chat, so a standing answer is made from the request itself.</summary>
+    public ReviewVerdict? ReviewOf(string sessionId, string requestId) =>
+        _sessions.TryGetValue(sessionId, out var s) && s.Reviews.TryGetValue(requestId, out var v) ? v : null;
+
+    /// <summary>The directory a session runs in.</summary>
+    public string? CwdOf(string sessionId) => _sessions.TryGetValue(sessionId, out var s) ? s.Cwd : null;
+
+    /// <summary>What the level says of a request: answer it with this option, or ask the user. The verdict at Review.</summary>
+    private async Task<(AcpPermissionOptionChoice? Choice, ReviewVerdict? Verdict)> DecideAsync(
+        AcpSession s, AcpPermissionLevel level, string requestId, JsonElement? prm)
+    {
+        if (level != AcpPermissionLevel.Review) return (AcpPermissionPolicy.AutoAnswer(level, prm, s.Cwd), null);
+        var verdict = await ReviewAsync(s, AcpReviewAdapter.From(prm, s.Cwd)).ConfigureAwait(false);
+        s.KeepReview(requestId, verdict);
+        // Allowed, but the agent offers no allow option that can be told apart: the user's after all.
+        return (verdict.Allow && prm is { } p ? AcpPermissionPolicy.AllowOnceOption(p) : null, verdict);
+    }
+
+    private Task<ReviewVerdict> ReviewAsync(AcpSession s, ReviewRequest request) => Reviewer.ReviewAsync(request, new ReviewFacts
+    {
+        ChatCwd = s.Cwd,
+        EditedByAgent = s.EditedTooMany ? null : s.Edited.Keys.ToArray(),
+        RuleFor = ReviewRuleFor is { } rule ? key => rule(s.Cwd, key) : null,
+    });
+
     public async Task<IReadOnlyList<string>> SetPermissionAsync(string sessionId, AcpPermissionLevel level, CancellationToken ct = default)
     {
         if (!_sessions.TryGetValue(sessionId, out var s))
@@ -771,12 +802,13 @@ public sealed class AcpService : IAsyncDisposable
         var answered = new List<string>();
         foreach (var (requestId, request) in s.PendingRequests.ToArray())
         {
-            if (AcpPermissionPolicy.AutoAnswer(level, request, s.Cwd) is not { } choice) continue;
+            var (decided, verdict) = await DecideAsync(s, level, requestId, request).ConfigureAwait(false);
+            if (decided is not { } choice || s.Permission != level) continue;
             if (!s.PendingPermissions.TryRemove(requestId, out var tcs)) continue;
             s.PendingRequests.TryRemove(requestId, out _);
-            if (!tcs.TrySetResult(SelectedOutcome(choice.OptionId))) continue;
+            if (!tcs.TrySetResult(AutoOutcome(level, choice.OptionId))) continue;
             answered.Add(requestId);
-            PermissionAutoAnswered?.Invoke(s.Id, AcpAutoApproval.For(requestId, request, choice, level));
+            PermissionAutoAnswered?.Invoke(s.Id, AcpAutoApproval.For(requestId, request, choice, level) with { Reason = verdict?.Reason, Subject = verdict?.Subject });
         }
         await ApplyModeAsync(s, level, ct).ConfigureAwait(false);
         return answered;
@@ -796,7 +828,15 @@ public sealed class AcpService : IAsyncDisposable
         }
     }
 
-    private static object SelectedOutcome(string optionId) => new { outcome = new { outcome = "selected", optionId } };
+    /// <summary>The selected outcome on the wire, as the level gave it: a review's is told apart from a person's.</summary>
+    private static object AutoOutcome(AcpPermissionLevel level, string optionId)
+    {
+        var chosen = new { outcome = "selected", optionId };
+        return level == AcpPermissionLevel.Review ? new ReviewAnswer(chosen) : new { outcome = chosen };
+    }
+
+    /// <summary>A permission answer BeagleTerm's review gave (its shape is the protocol's: one <c>outcome</c>).</summary>
+    private sealed record ReviewAnswer([property: System.Text.Json.Serialization.JsonPropertyName("outcome")] object Outcome);
 
     /// <summary>
     /// Answers a permission request. Returns false when there was nothing to answer — an id
@@ -1039,6 +1079,8 @@ public sealed class AcpService : IAsyncDisposable
                 break;
             case "tool_call":
             {
+                // What the agent changes is noted whether or not it asked: a later `npm test` runs it.
+                foreach (var file in AcpReviewAdapter.Edited(update)) session.NoteEdited(file);
                 var toolCallId = GetString(update, "toolCallId") ?? "";
                 var title = GetString(update, "title") ?? GetString(update, "kind") ?? "tool";
                 var argsJson = update.TryGetProperty("rawInput", out var ri) ? ri.GetRawText() : "{}";
@@ -1047,6 +1089,7 @@ public sealed class AcpService : IAsyncDisposable
             }
             case "tool_call_update":
             {
+                foreach (var file in AcpReviewAdapter.Edited(update)) session.NoteEdited(file);
                 var status = GetString(update, "status");
                 if (status is "completed" or "failed")
                 {
@@ -1067,8 +1110,10 @@ public sealed class AcpService : IAsyncDisposable
             {
                 var turn = session.TerminalGrants.Turn;
                 var answer = await HandlePermissionRequestAsync(session, prm).ConfigureAwait(false);
-                // An approved execute tool call covers the terminal that runs it (AcpTerminalGrants).
-                session.TerminalGrants.Observe(prm, answer, turn, session.Cwd, UtcNow());
+                // An approved execute tool call covers the terminal that runs it (AcpTerminalGrants) — when a person, or
+                // Allow all, approved it. A review's yes is to one request as BeagleTerm read it, so at Review the terminal
+                // is reviewed itself, by the same rules, rather than matched against what was announced.
+                if (answer is not ReviewAnswer) session.TerminalGrants.Observe(prm, answer, turn, session.Cwd, UtcNow());
                 return answer;
             }
 
@@ -1103,6 +1148,7 @@ public sealed class AcpService : IAsyncDisposable
                 return await HandleQuestionAsync(session, prm).ConfigureAwait(false);
 
             case "fs/read_text_file":
+                await GateFileAsync(session, ResolvePath(session.Cwd, GetString(prm, "path")), write: false).ConfigureAwait(false);
                 return await ReadTextFileAsync(session, prm).ConfigureAwait(false);
 
             case "fs/write_text_file":
@@ -1111,6 +1157,8 @@ public sealed class AcpService : IAsyncDisposable
                 var content = GetString(prm, "content") ?? "";
                 if ((long)content.Length * sizeof(char) > MaxFsBytes)
                     throw new InvalidOperationException($"content exceeds the {MaxFsBytes} byte limit");
+                await GateFileAsync(session, path, write: true).ConfigureAwait(false);
+                session.NoteEdited(path);
                 var dir = Path.GetDirectoryName(path);
                 if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
                 await BeagleTerm.Utilities.AtomicFile.WriteAllTextAsync(path, content).ConfigureAwait(false);
@@ -1285,17 +1333,21 @@ public sealed class AcpService : IAsyncDisposable
     private static string RequireTerminalId(JsonElement? prm)
         => GetString(prm, "terminalId") is { Length: > 0 } id ? id : throw new AcpUserFacingException("Missing terminalId.");
 
-    private Task<object?> HandlePermissionRequestAsync(AcpSession session, JsonElement? prm)
+    private async Task<object?> HandlePermissionRequestAsync(AcpSession session, JsonElement? prm)
     {
         var requestId = Guid.NewGuid().ToString();
 
         // At Accept edits or Allow all, BeagleTerm answers for the user — with the agent's allow-once option, and a
         // record of it (PermissionAutoAnswered) in place of the prompt. Nothing is held: the agent goes straight on.
         var level = session.Permission;
-        if (AcpPermissionPolicy.AutoAnswer(level, prm, session.Cwd) is { } choice)
+        var (decided, verdict) = await DecideAsync(session, level, requestId, prm).ConfigureAwait(false);
+        // Changed while the review ran: the level as it is now is the one that counts.
+        if (session.Permission is var now && now != level) (decided, verdict) = await DecideAsync(session, level = now, requestId, prm).ConfigureAwait(false);
+        if (decided is { } choice)
         {
-            PermissionAutoAnswered?.Invoke(session.Id, AcpAutoApproval.For(requestId, prm, choice, level));
-            return Task.FromResult<object?>(SelectedOutcome(choice.OptionId));
+            session.NoteGranted(prm);
+            PermissionAutoAnswered?.Invoke(session.Id, AcpAutoApproval.For(requestId, prm, choice, level) with { Reason = verdict?.Reason, Subject = verdict?.Subject });
+            return AutoOutcome(level, choice.OptionId);
         }
 
         var tcs = new TaskCompletionSource<object?>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1307,10 +1359,61 @@ public sealed class AcpService : IAsyncDisposable
         var toolCallJson = prm is { ValueKind: JsonValueKind.Object } p2 && p2.TryGetProperty("toolCall", out var tc) ? tc.GetRawText() : "null";
 
         // Forward to the frontend as opaque JSON so the dialog can render options + tool.
-        var payload = $"{{\"requestId\":{JsonSerializer.Serialize(requestId)},\"options\":{optionsJson},\"toolCall\":{toolCallJson}}}";
+        var payload = $"{{\"requestId\":{JsonSerializer.Serialize(requestId)},\"options\":{optionsJson},\"toolCall\":{toolCallJson}{ReviewJson(verdict)}}}";
         PermissionRequested?.Invoke(session.Id, payload);
 
-        return tcs.Task;
+        var answer = await tcs.Task.ConfigureAwait(false);
+        if (AllowedBy(prm, answer)) session.NoteGranted(prm);
+        return answer;
+    }
+
+    private static string ReviewJson(ReviewVerdict? v) => v is null ? "" : ",\"review\":" + JsonSerializer.Serialize(new
+    {
+        // Allowed, but the agent's options say nothing that reads as one allow.
+        reason = v.Allow ? "the agent offers no plain Allow to answer with" : v.Reason,
+        risky = v.Kind == ReviewAskKind.Risky, canRemember = v.Fingerprint is not null, subject = v.Subject,
+    });
+
+    /// <summary>Whether <paramref name="answer"/> chose one of the request's allow options.</summary>
+    private static bool AllowedBy(JsonElement? prm, object? answer)
+    {
+        var chosen = JsonSerializer.SerializeToElement(answer);
+        if (chosen.ValueKind != JsonValueKind.Object || !chosen.TryGetProperty("outcome", out var o) || GetString(o, "optionId") is not { } id) return false;
+        return prm is { } p && p.TryGetProperty("options", out var options) && options.ValueKind == JsonValueKind.Array
+            && options.EnumerateArray().Any(x => GetString(x, "optionId") == id && GetString(x, "kind") is "allow_once" or "allow_always");
+    }
+
+    /// <summary>
+    /// A file the agent has BeagleTerm read or write for it (<c>fs/*</c>). No permission request announces one, and
+    /// BeagleTerm itself would carry it out, so a level's promise has to hold here too — unless the user or the level has
+    /// just allowed that file, which is how an agent that does ask goes about the same edit. At Review it is reviewed; at
+    /// Ask and Accept edits an ordinary file of the project passes (the agent asks about those itself, or is in a mode
+    /// that need not) and anything else is put to the user.
+    /// </summary>
+    private async Task GateFileAsync(AcpSession session, string path, bool write)
+    {
+        if (session.Permission == AcpPermissionLevel.AllowAll || session.TakeGranted(path)) return;
+        if (session.Permission == AcpPermissionLevel.Review)
+        {
+            var verdict = await ReviewAsync(session, new ReviewRequest
+            {
+                Action = write ? ReviewAction.Edit : ReviewAction.Read, Cwd = session.Cwd, Paths = [path],
+            }).ConfigureAwait(false);
+            if (verdict.Allow) return;
+        }
+        else
+        {
+            var paths = new ReviewPaths(session.Cwd, OperatingSystem.IsWindows() ? ReviewShell.Windows : ReviewShell.Posix);
+            if ((write ? paths.WriteProblem(path, session.Cwd) : paths.ReadProblem(path, session.Cwd)) is null) return;
+        }
+        var request = JsonSerializer.SerializeToElement(new
+        {
+            options = new[] { new { optionId = "allow", name = "Allow", kind = "allow_once" }, new { optionId = "reject", name = "Reject", kind = "reject_once" } },
+            toolCall = new { toolCallId = "", title = (write ? "Write " : "Read ") + path, kind = write ? "edit" : "read", locations = new[] { new { path } } },
+        });
+        var answer = await HandlePermissionRequestAsync(session, request).ConfigureAwait(false);
+        session.TakeGranted(path);
+        if (!AllowedBy(request, answer)) throw new UnauthorizedAccessException("The user did not allow this file");
     }
 
     /// <summary>
@@ -1453,6 +1556,44 @@ public sealed class AcpService : IAsyncDisposable
         private int _permission;
         /// <summary>The agent's approved execute tool calls, covering the terminals that run them.</summary>
         public AcpTerminalGrants TerminalGrants { get; } = new();
+
+        private const int MaxEdited = 2000, MaxReviews = 200;
+
+        /// <summary>Files the agent was seen to change in this chat, asked or not.</summary>
+        public ConcurrentDictionary<string, byte> Edited { get; } = new();
+        public bool EditedTooMany { get; private set; }
+        public void NoteEdited(string path)
+        {
+            if (path.Length is 0 or > 4096) return;
+            if (Edited.Count >= MaxEdited && !Edited.ContainsKey(path)) { EditedTooMany = true; return; }
+            Edited[path] = 0;
+        }
+
+        /// <summary>The latest reviews, by request id: what a standing answer is made from.</summary>
+        public ConcurrentDictionary<string, ReviewVerdict> Reviews { get; } = new();
+        private readonly ConcurrentQueue<string> _reviewOrder = new();
+        public void KeepReview(string requestId, ReviewVerdict verdict)
+        {
+            if (!Reviews.ContainsKey(requestId)) _reviewOrder.Enqueue(requestId);
+            Reviews[requestId] = verdict;
+            while (_reviewOrder.Count > MaxReviews && _reviewOrder.TryDequeue(out var old)) Reviews.TryRemove(old, out _);
+        }
+
+        /// <summary>Files an answered request allowed, each good for the one file call that carries it out.</summary>
+        private readonly ConcurrentDictionary<string, byte> _granted = new();
+        public void NoteGranted(JsonElement? prm)
+        {
+            if (Permission == AcpPermissionLevel.AllowAll) return;
+            if (_granted.Count > MaxEdited) _granted.Clear();
+            var request = AcpReviewAdapter.From(prm, Cwd);
+            foreach (var p in request.Paths)
+            {
+                // Noted now, not when the edit lands: a command asked about beside it would run the changed file.
+                if (request.Action is ReviewAction.Edit or ReviewAction.Move or ReviewAction.Delete) NoteEdited(p);
+                _granted[Path.IsPathRooted(p) ? p : Path.Combine(Cwd, p)] = 0;
+            }
+        }
+        public bool TakeGranted(string path) => _granted.TryRemove(path, out _);
 
         public AcpSession(string id, AcpConnection connection, string cwd)
         {

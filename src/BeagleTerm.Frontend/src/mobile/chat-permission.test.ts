@@ -24,13 +24,14 @@ const ok = <T,>(value: T): RpcOutcome<T> => ({ ok: true, value });
 describe('levelChoices and canAllowAll', () => {
   it('lets a device with Full terminal make every choice', () => {
     expect(canAllowAll(['observe', 'respond', 'terminal'])).toBe(true);
-    expect(levelChoices(true).map((c) => [c.level, c.allowed])).toEqual([['ask', true], ['accept-edits', true], ['allow-all', true]]);
+    expect(levelChoices(true).map((c) => [c.level, c.allowed])).toEqual([['ask', true], ['accept-edits', true], ['review', true], ['allow-all', true]]);
   });
 
   it('keeps Allow all visible but not allowed without it, with the reason', () => {
     expect(canAllowAll(['observe', 'respond'])).toBe(false);
     const allowAll = levelChoices(false).find((c) => c.level === 'allow-all')!;
     expect(allowAll).toEqual({ level: 'allow-all', allowed: false, reason: ALLOW_ALL_NEEDS_TERMINAL });
+    expect(levelChoices(false).find((c) => c.level === 'review')!.allowed).toBe(false);
     expect(levelChoices(false).filter((c) => c.allowed).map((c) => c.level)).toEqual(['ask', 'accept-edits']);
   });
 });

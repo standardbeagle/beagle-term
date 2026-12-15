@@ -4,6 +4,7 @@
   import SettingRow from './kit/SettingRow.svelte';
   import RadioList from './kit/RadioList.svelte';
   import Switch from './kit/Switch.svelte';
+  import ReviewRules from './ReviewRules.svelte';
   import { ACP_PERMISSION_LEVELS, ACP_PERMISSION_WORDS, type AcpPermissionLevel } from '$lib/stores/acp-permission.svelte';
 
   // The path is committed on change (blur / Enter), not per keystroke: a half-typed path is not
@@ -116,7 +117,7 @@
   </SettingRow>
   <SettingRow
     label="Default /acp permissions"
-    description="What a new /acp chat may do without asking, until you change it in the chat. A level you choose in a chat is remembered for that agent in that project and wins over this. Allow all approves every request the agent makes; each approval is still recorded in the chat."
+    description="What a new /acp chat may do without asking, until you change it in the chat. A level you choose in a chat is remembered for that agent in that project and wins over this. BeagleTerm reviews allows requests that are clearly safe and asks you about the rest. Allow all approves every request. Every approval is recorded in the chat."
     stacked
     modified={settingsStore.acpPermissionDefault !== 'ask'}
     onReset={() => settingsStore.setAcpPermissionDefault('ask')}
@@ -134,6 +135,7 @@
       />
     {/snippet}
   </SettingRow>
+  <ReviewRules />
 </SettingGroup>
 
 <style>

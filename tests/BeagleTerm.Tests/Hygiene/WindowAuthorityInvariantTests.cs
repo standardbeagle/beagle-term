@@ -70,6 +70,8 @@ public class WindowAuthorityInvariantTests
             (Needs.Local, "msg.status: the relaying desktop window may ask after any message it relayed; a terminal only after its own"),
         [Ss + "MessageRpcHandler.Bridge.cs::var mine = ids.Where(id => Mailboxes.Recall(id) is { } s && (client.IsLocalWindow || s.From.ProcessId is null || s.From.ProcessId == caller.ProcessId))"] =
             (Needs.Local, "msg.status for another host's ids: the same sender rule, before it is relayed"),
+        [Ss + "AcpRpcHandler.cs::if (client.IsLocalWindow) return false;"] =
+            (Needs.Local, "acp.reviewRule / reviewRules / removeReviewRule: an 'always allow' outlives the chat it was made in, so it is given at the computer"),
         [Ss + "AcpRpcHandler.cs::if (!client.IsLocalWindow && _acp.ConfigOptionsOf(sessionId) is { } options"] =
             (Needs.Local, "acp.setConfigOption: an agent's own bypass or auto mode is Allow all with no record; a phone chooses Allow all instead, " +
                           "which its web host gate holds to the Full terminal scope"),

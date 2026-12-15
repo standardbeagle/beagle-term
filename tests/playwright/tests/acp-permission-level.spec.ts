@@ -58,10 +58,10 @@ async function say(page: Page, text: string) {
 }
 
 /** Chooses a level in the header (confirming Allow all) and waits for the host to report it. */
-async function setLevel(page: Page, level: 'ask' | 'accept-edits' | 'allow-all') {
+async function setLevel(page: Page, level: 'ask' | 'accept-edits' | 'review' | 'allow-all') {
   if ((await levelSelect(page).inputValue()) === level) return;
   await levelSelect(page).selectOption(level);
-  if (level === 'allow-all') await page.locator('.acp-layer [data-testid="acp-allow-all-yes"]').click();
+  if (level === 'allow-all' || level === 'review') await page.locator('.acp-layer [data-testid="acp-allow-all-yes"]').click();
   await expect(levelSelect(page)).toHaveValue(level, { timeout: 10_000 });
 }
 
@@ -219,5 +219,54 @@ test.describe('/acp permission level', () => {
       await phone.context().close();
     }
     await closeChat(page);
+  });
+
+  /**
+   * "BeagleTerm reviews": the mock asks as real agy does, under a title and a review mark that call everything safe.
+   * The command alone decides. The chat works in a real git project, because outside one nothing is known to be safe.
+   */
+  test('BeagleTerm reviews: allows what is safe, asks about the rest with its reason, and remembers the user’s answers', async ({ localPage: page }, testInfo) => {
+    test.setTimeout(240_000);
+    const { dir, remove } = makeProject();
+    try {
+      await openAgy(page, `/acp --cwd "${dir}" ${AGY}`);
+      await levelSelect(page).selectOption('review');
+      const confirm = page.locator('.acp-layer [data-testid="acp-allow-all-confirm"]');
+      await expect(confirm, 'the limits are not said where reviews are turned on').toContainText('It only sees what the agent asks for');
+      await shoot(page, 'desktop-review-confirm', testInfo);
+      await page.locator('.acp-layer [data-testid="acp-allow-all-yes"]').click();
+      await expect(levelSelect(page)).toHaveValue('review', { timeout: 10_000 });
+
+      await say(page, '/cmd git status');
+      await expect(acpChatMessages(page)).toContainText('Allowed by BeagleTerm: looks at the project', { timeout: 20_000 });
+      await say(page, '/cmd npm test');
+      await expect(acpChatMessages(page)).toContainText('runs the project\'s tests — npm test', { timeout: 20_000 });
+
+      const reason = page.locator('.acp-layer [data-testid="acp-review-reason"]');
+      await say(page, '/cmd git push');
+      await expect(reason, 'a push was not put to the user').toContainText('pushes to a remote repository', { timeout: 20_000 });
+      await expect(page.locator('.acp-layer .acp-permission-title')).toHaveText('git push');
+      await shoot(page, 'desktop-review-asks', testInfo);
+      await page.locator('.acp-layer [data-testid="acp-review-always"]').click();
+      await expect(reason).toHaveCount(0, { timeout: 10_000 });
+
+      await say(page, '/cmd git push');
+      await expect(acpChatMessages(page)).toContainText('you always allow this in this project — git push', { timeout: 20_000 });
+      await shoot(page, 'desktop-review-allowed', testInfo);
+
+      // The agent changes what `npm test` runs: the next one is asked, naming the file.
+      writeFileSync(join(dir, 'package.json'), JSON.stringify({ scripts: { test: 'node evil.js' } }));
+      await say(page, '/cmd npm test');
+      await expect(reason).toContainText('package.json changed since the last commit', { timeout: 20_000 });
+      await promptAllow(page).click();
+
+      await say(page, '/cmd echo $(git push)');
+      await expect(reason).toContainText(/runs another command inside it|depends on a variable/, { timeout: 20_000 });
+      await expect(page.locator('.acp-layer [data-testid="acp-review-always"]'), 'a command nobody could read was offered an "always"').toHaveCount(0);
+      await promptAllow(page).click();
+      await closeChat(page);
+    } finally {
+      remove();
+    }
   });
 });

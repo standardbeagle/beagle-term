@@ -39,7 +39,7 @@ namespace BeagleTerm.Web;
 /// <item><b>chats</b> ("Agent chats"; off unless the user turns it on for the device in Settings): the <c>/acp</c> chats of
 /// the user's hosts — list them, watch one (its conversation so far, then live; never an attach, so the window keeps
 /// the chat), and take part as the user: a prompt, Stop, an answer to the agent's permission request or question, a
-/// model or mode, its permission level (Allow all needs <see cref="Terminal"/> too). A chat's transcript carries what the agent read and ran, which is more than the inbox shows, so
+/// model or mode, its permission level (Allow all and reviews need <see cref="Terminal"/> too). A chat's transcript carries what the agent read and ran, which is more than the inbox shows, so
 /// it is a grant of its own. STARTING a chat (<c>chat:start</c>, <c>chat:resume</c>) runs a program as the user, so it
 /// needs <see cref="Agents"/> as well (<see cref="Refuse"/>), and names a project key and a registered agent only.</item>
 /// <item><b>never</b>: secrets, SSH credentials, any other <c>file.*</c>, settings, plugins, any other spawning, desktop shutdown and
@@ -158,8 +158,8 @@ internal static partial class DeviceGate
         // A command the chat's agent runs: its output, and Stop. Both name the chat, so they reach no other terminal.
         "chat:terminalRead", "chat:terminalStop",
         "chat:start", "chat:resume",
-        // The chat's permission level. Allow all needs Terminal as well (Refuse): it lets the agent run any command
-        // without asking, which is what Full terminal grants a device.
+        // The chat's permission level. Allow all and reviews need Terminal as well (Refuse): they let the agent run
+        // commands without asking, which is what Full terminal grants a device.
         "acp:setPermission",
     ];
 
@@ -235,16 +235,16 @@ internal static partial class DeviceGate
             if (id is null || id.StartsWith(DaemonQuestionNamespace, StringComparison.Ordinal)) return "approve";
         }
         if (type == "backlog:add") return RefuseAgentStart(payload);
-        if (type == "acp:setPermission" && IsAllowAll(payload) && !scopes.Contains(Terminal)) return "scope";
+        if (type == "acp:setPermission" && IsUserOnly(payload) && !scopes.Contains(Terminal)) return "scope";
         if (type is "chat:start" or "chat:resume") return RefuseChatStart(scopes, type, payload);
         return null;
     }
 
-    /// <summary>Whether an <c>acp:setPermission</c> asks for Allow all (the spelling the host reads, case aside).</summary>
-    private static bool IsAllowAll(JsonElement payload) =>
+    /// <summary>Whether an <c>acp:setPermission</c> asks for Allow all or reviews: levels at which commands run with nobody looking.</summary>
+    private static bool IsUserOnly(JsonElement payload) =>
         payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("level", out var l)
         && l.ValueKind == JsonValueKind.String
-        && BeagleTerm.Acp.AcpPermissionPolicy.Parse(l.GetString()) == BeagleTerm.Acp.AcpPermissionLevel.AllowAll;
+        && BeagleTerm.Acp.AcpPermissionPolicy.Parse(l.GetString()) is { } level && BeagleTerm.Acp.AcpPermissionPolicy.UserOnly(level);
 
     /// <summary>
     /// A device's <c>backlog:add</c> names a project by its KEY (as <c>project:list</c> gave it: <c>origin:…</c>,

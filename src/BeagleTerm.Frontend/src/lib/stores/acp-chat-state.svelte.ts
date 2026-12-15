@@ -61,11 +61,14 @@ export interface AcpPermissionPrompt {
   elicitation?: AcpElicitation;
   /** Set when an answer to this prompt was not delivered: shown on the card, with Dismiss. */
   failure?: string;
+  /** At "BeagleTerm reviews": why this is asked, and whether a standing answer can be made from it. */
+  review?: { reason: string; risky: boolean; canRemember: boolean; subject: string | null };
 }
 
 export function createAcpChatState() {
   let pendingPermission = $state<AcpPermissionPrompt | null>(null);
   let permission = $state<AcpPermissionLevel | null>(null);
+  let lastAllowed = $state<{ requestId: string; reason: string; subject: string | null } | null>(null);
   let skipsQuestions = $state<string | null>(null);
   let configOptions = $state<AcpConfigOption[]>([]);
   let reasoningContent = $state('');
@@ -85,6 +88,9 @@ export function createAcpChatState() {
      * null until bound, or for a host that reports none.
      */
     get permission() { return permission; },
+    /** The latest request BeagleTerm's review allowed, live: where "always ask" is offered. */
+    get lastAllowed() { return lastAllowed; },
+    set lastAllowed(v) { lastAllowed = v; },
     /** The agent's own mode, by name, when the host says it skips questions the level promises. */
     get skipsQuestions() { return skipsQuestions; },
     set skipsQuestions(v) { skipsQuestions = v; },

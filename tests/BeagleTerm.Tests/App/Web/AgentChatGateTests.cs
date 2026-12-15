@@ -47,6 +47,8 @@ public sealed class AgentChatGateTests
             Assert.Equal("scope", DeviceGate.Refuse(Phone, "acp:setPermission", P(new { sessionId = "c1", level })));
             Assert.Null(DeviceGate.Refuse(Chatter, "acp:setPermission", P(new { sessionId = "c1", level })));
         }
+        Assert.Equal("scope", DeviceGate.Refuse(Chatter, "acp:setPermission", P(new { sessionId = "c1", level = "review" })));
+        Assert.Null(DeviceGate.Refuse(full, "acp:setPermission", P(new { sessionId = "c1", level = "review" })));
         var allowAll = P(new { sessionId = "c1", level = "allow-all" });
         Assert.Equal("scope", DeviceGate.Refuse(ChatterStarter, "acp:setPermission", allowAll));
         Assert.Equal("scope", DeviceGate.Refuse([.. Phone, DeviceGate.Terminal], "acp:setPermission", allowAll));
