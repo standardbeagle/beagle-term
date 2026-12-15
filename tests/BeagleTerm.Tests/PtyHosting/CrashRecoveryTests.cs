@@ -388,7 +388,8 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
             JsonElement list = default;
             while (sw.Elapsed < TestTimeouts.Hang)
             {
-                list = LiveUpgradeTests.Result(await client.RequestAsync("sm.listProcesses", new { sessionManagerId = smId }), "sm.listProcesses");
+                // sm.reconcile, which answers for a manager it does not hold too (the test's terminal has no shell of its own).
+                list = LiveUpgradeTests.Result(await client.RequestAsync("sm.reconcile", new { sessionManagerId = smId }), "sm.reconcile");
                 if (list.TryGetProperty("lostWithHost", out var lost) && lost.GetRawText().Contains(processId)) return;
                 await Task.Delay(100);
             }

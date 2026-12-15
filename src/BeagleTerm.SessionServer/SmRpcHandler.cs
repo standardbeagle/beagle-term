@@ -584,6 +584,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 exited = Array.Empty<object>(),
                 lost = Array.Empty<object>(),
                 stillRunning = StillRunningWire(),
+                // Gone with the PTY host on THIS daemon, which a manager it no longer holds may have had: the same loss.
+                lostWithHost = PtyHost.LostWithHost.Wire(),
                 // OSC 7577: of the casualties the client asks about, the ones whose program left a
                 // resume command on this host. Absent when not asked (resumeFor).
                 resumable = await ProgramResumeStore.ResumableAsync(_transcripts, request.GetParam("resumeFor"), cancellationToken),
