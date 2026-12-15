@@ -69,6 +69,9 @@ test.beforeEach(async ({ localPage }) => {
 
 test.afterEach(async ({ localPage }) => {
   await removeOurProfiles(localPage);
+  // One test leaves this shared page on a desktop bound to the SSH fixture: another window on that host
+  // would hold its connection open while a later spec disconnects it.
+  await resetAppState(localPage);
 });
 
 test('a configured host with no desktop still shows, and nothing connects it', async ({ localPage: page }) => {
