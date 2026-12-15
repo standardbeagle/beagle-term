@@ -296,6 +296,108 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
         }
     }
 
+    /// <summary>The timer's pass may be under way when notes are asked for: the call returns once its own are written, not at once.</summary>
+    [SkippableFact]
+    public async Task NotesAskedForDuringAPass_AreWrittenWhenTheCallReturns()
+    {
+        SkipUnlessShell();
+        UseHost();
+        var server = Daemon.CreateIsolatedForTests();
+        await server.StartAsync(); // without its timer: the only passes are the two below
+        try
+        {
+            var (processId, _, _) = await LiveUpgradeTests.StartTickingTerminalAsync(server);
+            // The first is waiting for the host's answer by the time it gives the task back.
+            var running = server.WriteCrashNotesAsync();
+            var asked = server.WriteCrashNotesAsync();
+            var (returnedAtOnce, stillRunning) = (asked.IsCompleted, !running.IsCompleted);
+            await asked;
+            await running;
+            Assert.False(returnedAtOnce && stillRunning, "it returned with another pass still writing");
+            Assert.Equal(0, await AttemptsOfAsync(processId));
+        }
+        finally { await server.DisposeAsync(); }
+    }
+
+    /// <summary>Attaches the one terminal in the host to another connection, which is what the host sees of a dead server until it reads the end of its pipe.</summary>
+    private async Task<PtyHostClient> HoldElsewhereAsync()
+    {
+        var holder = await PtyHostClient.ConnectAsync(_options.PipeName, TestTimeouts.Hang, CancellationToken.None);
+        Assert.NotNull(holder);
+        var session = Assert.Single(await holder!.ListAsync(CancellationToken.None));
+        await holder.AttachAsync(session.Session, 0, session.Pid, CancellationToken.None);
+        return holder;
+    }
+
+    /// <summary>
+    /// The host may answer the next server before it has noticed that the last one is gone. It says the terminal is held
+    /// then; a server that believed it never showed the terminal again, and nothing ended it.
+    /// </summary>
+    [SkippableFact]
+    public async Task AHostThatHasNotNoticedTheCrash_IsWaitedFor()
+    {
+        SkipUnlessShell();
+        UseHost();
+        var first = await StartAsync(Daemon.CreateIsolatedForTests());
+        Daemon? next = null;
+        PtyHostClient? holder = null;
+        try
+        {
+            var (processId, _, _) = await LiveUpgradeTests.StartTickingTerminalAsync(first);
+            await first.WriteCrashNotesAsync();
+            await CrashAsync(first);
+            holder = await HoldElsewhereAsync();
+
+            next = Daemon.CreateSuccessorForTests(first);
+            next.HolderGoneWait = TestTimeouts.Hang;
+            var starting = StartAsync(next);
+            await Task.Delay(300);
+            Assert.False(starting.IsCompleted, "it serves only once it knows whose the terminal is");
+            await holder.DisposeAsync();
+            await starting.WaitAsync(TestTimeouts.Hang);
+
+            await using var client = await DaemonWireClient.ConnectAsync(next);
+            Assert.Contains(processId, LiveUpgradeTests.Result(await client.RequestAsync("process.listActivity", new { }), "process.listActivity").GetRawText());
+        }
+        finally
+        {
+            if (holder is not null) await holder.DisposeAsync();
+            await first.DisposeAsync();
+            if (next is not null) await next.DisposeAsync();
+        }
+    }
+
+    [SkippableFact]
+    public async Task ATerminalAnotherServerHolds_IsLeftToIt()
+    {
+        SkipUnlessShell();
+        UseHost();
+        var first = await StartAsync(Daemon.CreateIsolatedForTests());
+        Daemon? next = null;
+        PtyHostClient? holder = null;
+        try
+        {
+            var (_, pid, _) = await LiveUpgradeTests.StartTickingTerminalAsync(first);
+            await first.WriteCrashNotesAsync();
+            await CrashAsync(first);
+            holder = await HoldElsewhereAsync();
+
+            next = Daemon.CreateSuccessorForTests(first);
+            next.HolderGoneWait = TimeSpan.FromMilliseconds(300);
+            await StartAsync(next).WaitAsync(TestTimeouts.Hang);
+            Assert.True(LiveUpgradeTests.IsAlive(pid));
+            Assert.True(Assert.Single(await holder.ListAsync(CancellationToken.None)).Attached);
+            Assert.Empty(next.LeftRunning.StillRunning);
+            Assert.False(next.LeftRunning.Unnamed);
+        }
+        finally
+        {
+            if (holder is not null) await holder.DisposeAsync();
+            await first.DisposeAsync();
+            if (next is not null) await next.DisposeAsync();
+        }
+    }
+
     /// <summary>
     /// The server takes terminals over before it accepts a client. Building their PowerShell sessions is not part of that:
     /// it takes seconds on a cold server, the window killed servers that were doing it, and did so until the terminal was

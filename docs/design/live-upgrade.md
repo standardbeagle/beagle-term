@@ -627,6 +627,10 @@ nothing is wrong (`SessionServer.CrashRecovery.cs`).
   `AdoptHandover`. Clients see an upgrade: the same ids, and a lineage naming the daemon that went.
   The daemon waits for the host before it serves: up to 3 min while the host gives nothing up (the window says it is starting), and one more
   try when only some terminals did not answer. Serving without them showed empty terminals for programs that ran.
+- **A host that has not noticed the crash yet** still says the dead daemon holds the terminal: it lets go when
+  it reads the end of that daemon's pipe, which can be after it has answered the next one. So a fresh daemon
+  asks again for up to 5 s while another client holds anything. What is still held then belongs to a daemon
+  that lives, and is left to it.
 - **What is still ended:** a session with no note this build can read (a host from before notes, a
   later note format).
 - **A terminal that takes its daemon with it** cannot do so every second: after three daemons in a row

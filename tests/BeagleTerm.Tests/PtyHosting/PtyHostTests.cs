@@ -331,7 +331,14 @@ public sealed class PtyHostTests : IAsyncLifetime
         await PtyHostRouting.DropConnectionForTestsAsync();
         Assert.True(IsAlive(hosted.Pid), "the terminal outlived its daemon's connection");
         var client = await ConnectAsync(options.PipeName);
+        // The host lets go when it reads the end of the old connection, which can be after it has answered the new one.
+        var sw = Stopwatch.StartNew();
         var session = Assert.Single(await client.ListAsync(CancellationToken.None));
+        while (session.Attached && sw.Elapsed < TestTimeouts.Hang)
+        {
+            await Task.Delay(50);
+            session = Assert.Single(await client.ListAsync(CancellationToken.None));
+        }
         Assert.False(session.Attached);
         Assert.False(session.Noted);
     }
