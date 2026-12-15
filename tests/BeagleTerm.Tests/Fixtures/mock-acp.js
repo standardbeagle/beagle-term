@@ -627,8 +627,7 @@ async function runTerminalProbe(id, sessionId, specText) {
   try { spec = JSON.parse(specText || '{}'); } catch (e) { say('TERMINAL: bad spec'); end(); return; }
 
   const toolCallId = 'tc-term-' + (++terminalProbeCount);
-  // `say`: the command line the permission request names, when a test has it differ from what the terminal runs.
-  const commandLine = spec.say || [spec.command].concat(spec.args || []).join(' ');
+  const commandLine = [spec.command].concat(spec.args || []).join(' ');
   const update = (u) => notify('session/update', { sessionId, update: Object.assign({ toolCallId }, u) });
   // `ask: {title?, rawInput?}`: what the permission request says, when a test has it differ from what the terminal runs.
   const asked = Object.assign({ title: commandLine, rawInput: { command: commandLine } }, spec.ask);
