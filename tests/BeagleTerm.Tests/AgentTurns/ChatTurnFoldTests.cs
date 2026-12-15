@@ -216,6 +216,35 @@ public sealed class ChatTurnFoldTests
         Assert.Equal(ChatTurnFold.MaxRows + 5, s.Counts.Reads);
     }
 
+    /// <summary>
+    /// A long turn lists only so many calls, and the ones it must keep in front come last in it: the running command
+    /// with its terminal, the call waiting on the user, the failure. Listing the first calls left those out, and with
+    /// them the terminal and its Stop.
+    /// </summary>
+    [Fact]
+    public void ALongTurn_StillListsWhatMustStayInFront()
+    {
+        var f = NewFold();
+        for (var i = 0; i < ChatTurnFold.MaxRows + 50; i++) f.ToolStarted("c" + i, "read", "f" + i, "/f" + i, "completed");
+        f.ToolStarted("failed", "execute", "make", null, "failed");
+        f.ToolStarted("left-running", "execute", "npm run dev", null, "completed", terminals: ["t-dev"]);
+        f.ToolStarted("running", "execute", "npm test", null, "in_progress", terminals: ["t-test"]);
+        f.ToolStarted("asks", "execute", "rm x", null);
+        f.AwaitUser("asks");
+
+        var s = f.Snapshot();
+        Assert.Equal(ChatTurnFold.MaxRows, s.Rows.Count);
+        Assert.Equal(54, s.RowsOmitted);
+        Assert.Equal(["failed", "left-running", "running", "asks"], s.Rows.Select(r => r.Id).TakeLast(4));
+        Assert.Equal(["failed", "running", "asks"], s.Rows.Where(r => !r.Folded).Select(r => r.Id));
+        Assert.Equal("c0", s.Rows[0].Id);
+        Assert.Equal(["t-dev"], s.Rows.Single(r => r.Id == "left-running").Terminals!);
+
+        // The turn over, its command may run on: the row that shows it is still there.
+        f.End(ChatTurnStates.Completed);
+        Assert.Contains(f.Snapshot().Rows, r => r.Id == "left-running");
+    }
+
     [Fact]
     public void Titles_AreBounded_ToOneLine()
     {
