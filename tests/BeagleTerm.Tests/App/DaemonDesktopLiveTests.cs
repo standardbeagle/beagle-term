@@ -24,6 +24,8 @@ public sealed class DaemonDesktopLiveTests
         public string Host => "fake";
         public string? ClientId => clientId;
         public string DesktopsJson { get; set; } = "[]";
+        /// <summary>What this daemon's <c>fleet.home</c> says it owns; an older daemon's bare answer by default.</summary>
+        public string FleetHomeJson { get; set; } = """{"ok":true}""";
         public int Subscribers => _notification?.GetInvocationList().Length ?? 0;
         private EventHandler<WorkspaceNotificationEventArgs>? _notification;
         public event EventHandler<WorkspaceNotificationEventArgs>? NotificationReceived
@@ -42,6 +44,7 @@ public sealed class DaemonDesktopLiveTests
             {
                 "desktop.list" => J($$"""{"daemonInstanceId":"d","rev":0,"desktops":{{DesktopsJson}}}"""),
                 "desktop.subscribe" => J("""{"daemonInstanceId":"d","rev":7}"""),
+                "fleet.home" => J(FleetHomeJson),
                 _ => J("""{"ok":true}"""),
             };
             return Task.FromResult(new JsonRpcResponse(1, result, null));
@@ -210,6 +213,90 @@ public sealed class DaemonDesktopLiveTests
         Assert.False(refused.GetProperty("ok").GetBoolean());
         Assert.Equal("bad-request", refused.GetProperty("reason").GetString());
         Assert.DoesNotContain(local.Calls, c => c.Method == "desktop.shutdown");
+    }
+
+    private const string HubHome = """{"owner":true,"declared":true,"decided":true,"hub":"basehub","aggregates":false}""";
+    private const string AggregatorOnly = """{"owner":false,"declared":false,"decided":true,"hub":"basehub","aggregates":true}""";
+    private const string BothPlanes = """{"owner":true,"declared":false,"decided":true,"hub":null,"aggregates":true}""";
+
+    private static string Forward(string id, string method, string? plane, string pars = "{}")
+    {
+        var planeField = plane is null ? "" : "\"plane\":\"" + plane + "\",";
+        return $$"""{"forwardId":"{{id}}","method":"{{method}}",{{planeField}}"processId":"proc-7","processName":"claude","timeoutMs":30000,"params":{{pars}}}""";
+    }
+
+    private static JsonElement ResultOf(FakeDaemon from, string forwardId) =>
+        from.Calls.Where(c => c.Method == "fleet.forwardResult").Select(c => c.Args)
+            .Single(a => a.GetProperty("forwardId").GetString() == forwardId);
+
+    [Fact]
+    public async Task AForwardedOveruseReply_FromTheHubThatHoldsTheLeases_IsPerformedOnTheAggregator_NotHandedBack()
+    {
+        // basehub owns the lease table (declared home) and does not aggregate; basebox's local daemon,
+        // which raised the incident, aggregates. The hub's agent answers its over-use message.
+        var (backend, local, remote, _) = Make();
+        remote.FleetHomeJson = HubHome;
+        local.FleetHomeJson = AggregatorOnly;
+        await backend.GetLayoutAsync(null);
+        await backend.GetLayoutAsync("workspace://me@basehub:22");
+
+        remote.Raise("fleet.forwardRequested", Forward("f1", "fleet.overuseReply", "allocation", """{"incident":"ou-1","action":"fix","note":"capping"}"""));
+        await Until(() => remote.Calls.Any(c => c.Method == "fleet.forwardResult"));
+
+        var answer = ResultOf(remote, "f1");
+        Assert.True(answer.GetProperty("ok").GetBoolean(), answer.GetRawText());
+        var reply = Assert.Single(local.Calls, c => c.Method == "fleet.overuseReply").Args;
+        Assert.Equal("ou-1", reply.GetProperty("incident").GetString());
+        Assert.Equal("fix", reply.GetProperty("action").GetString());
+        Assert.Equal(DaemonDesktopBackend.WindowHostKey("workspace://me@basehub:22"), reply.GetProperty("onBehalfOf").GetProperty("host").GetString());
+        Assert.DoesNotContain(remote.Calls, c => c.Method == "fleet.overuseReply");
+
+        // The lease plane still goes to the hub: a lease the local daemon forwards is performed there.
+        local.Raise("fleet.forwardRequested", Forward("f2", "fleet.lease", "lease", """{"target":"win-e2e"}"""));
+        await Until(() => local.Calls.Any(c => c.Method == "fleet.forwardResult"));
+        Assert.True(ResultOf(local, "f2").GetProperty("ok").GetBoolean());
+        Assert.Single(remote.Calls, c => c.Method == "fleet.lease");
+        Assert.DoesNotContain(local.Calls, c => c.Method == "fleet.lease");
+    }
+
+    [Fact]
+    public async Task OneDaemonOwningBothPlanes_PerformsEitherKindOfForward()
+    {
+        // No hub named: the window's local daemon owns the lease table and aggregates.
+        var (backend, local, remote, _) = Make();
+        local.FleetHomeJson = BothPlanes;
+        await backend.GetLayoutAsync(null);
+        await backend.GetLayoutAsync("workspace://me@basehub:22");
+
+        remote.Raise("fleet.forwardRequested", Forward("f1", "fleet.overuseReply", "allocation", """{"incident":"ou-1","action":"ack"}"""));
+        remote.Raise("fleet.forwardRequested", Forward("f2", "fleet.lease", "lease", """{"target":"win-e2e"}"""));
+        remote.Raise("fleet.forwardRequested", Forward("f3", "fleet.reserve", "allocation", """{"machine":"basebox","cores":4}"""));
+        await Until(() => remote.Calls.Count(c => c.Method == "fleet.forwardResult") == 3);
+
+        foreach (var id in new[] { "f1", "f2", "f3" }) Assert.True(ResultOf(remote, id).GetProperty("ok").GetBoolean(), id);
+        Assert.Single(local.Calls, c => c.Method == "fleet.overuseReply");
+        Assert.Single(local.Calls, c => c.Method == "fleet.lease");
+        Assert.Single(local.Calls, c => c.Method == "fleet.reserve");
+        Assert.DoesNotContain(remote.Calls, c => c.Method is "fleet.overuseReply" or "fleet.lease" or "fleet.reserve");
+    }
+
+    [Fact]
+    public async Task AnAllocationForward_WithNoAggregatorBesideItsSender_IsUnreachable_AndAnUnknownPlaneIsRefused()
+    {
+        // Only the sender says it aggregates: the window does not hand it back, and guesses no other daemon.
+        var (backend, local, remote, _) = Make();
+        remote.FleetHomeJson = """{"owner":true,"declared":true,"decided":true,"aggregates":true}""";
+        await backend.GetLayoutAsync(null);
+        await backend.GetLayoutAsync("workspace://me@basehub:22");
+
+        remote.Raise("fleet.forwardRequested", Forward("f1", "fleet.overuseReply", "allocation", """{"incident":"ou-1","action":"ack"}"""));
+        remote.Raise("fleet.forwardRequested", Forward("f2", "fleet.overuseReply", "everything"));
+        await Until(() => remote.Calls.Count(c => c.Method == "fleet.forwardResult") == 2);
+
+        Assert.Equal("unreachable", ResultOf(remote, "f1").GetProperty("reason").GetString());
+        Assert.Equal("bad-request", ResultOf(remote, "f2").GetProperty("reason").GetString());
+        Assert.DoesNotContain(local.Calls, c => c.Method == "fleet.overuseReply");
+        Assert.DoesNotContain(remote.Calls, c => c.Method == "fleet.overuseReply");
     }
 
     [Fact]

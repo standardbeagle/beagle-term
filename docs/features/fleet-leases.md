@@ -39,9 +39,18 @@ the user's computer slept, or its window reconnected, every lease and every E2E 
 A daemon that does not own the table proves the caller from its token, hands the request to one
 window as `fleet.forwardRequested` (`WindowRequests`, as `desktop.forward` and `window.call` do), and
 the window performs it on the **home** on that caller's behalf and answers `fleet.forwardResult`. The
-window finds the home by asking each daemon it holds `fleet.home` (`{owner, declared, decided, hub}`,
+window finds the home by asking each daemon it holds `fleet.home` (`{owner, declared, decided, hub, aggregates}`,
 answered by every daemon without forwarding): a declared home wins, else the local daemon. A lease
-relayed from the window's own local daemon is held as host `window-<computer>`. The dock's lease list
+relayed from the window's own local daemon is held as host `window-<computer>`.
+
+Forwards come in two planes, and the forwarding daemon names which (`fleet.forwardRequested`'s
+`plane`, `FleetRpcHandler.PlaneOf`): `lease` (lease, renew, release, status, resources) goes to the
+home; `allocation` (allocation, reserve, unreserve, cancel, stats, overuseReply) goes to the
+**aggregator**, the daemon whose `fleet.home` says `aggregates: true` — the window's local daemon.
+With a hub named those are different daemons, and sending both to the home handed an agent's over-use
+reply from the hub straight back to the hub, which answered `unreachable` while the incident (raised
+by the window's local daemon) escalated to the user. With no connected aggregator the forward fails
+`unreachable`; a forward is never performed on the daemon it came from. The dock's lease list
 and its release go to the home too, and the window subscribes to the home's `fleet.*` events.
 
 Consequences, stated: a lease from a host that is not the home still needs an attached window
