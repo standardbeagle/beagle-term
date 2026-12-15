@@ -489,6 +489,9 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// <summary>A test daemon's private state root (its ledger, data, transcripts), or null for a production one.</summary>
     internal string? IsolatedStateRootForTests => _isolatedStateRoot;
 
+    /// <summary>The <c>process.*</c> handler, for tests that check what it holds.</summary>
+    internal ProcessRpcHandler ProcessHandlerForTests => _processHandler;
+
     /// <summary>Test seam: every transcript write so far has landed (or <c>""</c> without a store).</summary>
     internal async Task FlushTranscriptsForTestsAsync()
     {
@@ -584,7 +587,9 @@ public sealed partial class SessionServer : IAsyncDisposable
         _inboxFollow = WireInboxFollow();
         WireNoticeAnswers();
         // desktop.shutdown ends the work its rows record here through the stop RPCs' own paths.
-        _desktopHandler.WorkStop = new DesktopWorkStop(_smHandler, _acpHandler, localHost: _localMode, resumeStore: _transcripts);
+        _desktopHandler.WorkStop = new DesktopWorkStop(_smHandler, _acpHandler, localHost: _localMode, resumeStore: _transcripts,
+            own: new OwnHostProof(Path.Combine(isolatedStateRoot ?? BeagleTermPaths.DataDirectory, OwnHostProof.LedgerFile), _transcripts,
+                byAddress: OwnHostProof.AnswersSshHere(_localMode)));
         _smRuntimeHandler = new SmRuntimeRpcHandler(_sessionManagers);
         _netHandler = new NetRpcHandler();
         // A remote daemon has no vault: what it holds is leased to it, in memory (SPEC §5.2).
@@ -703,7 +708,9 @@ public sealed partial class SessionServer : IAsyncDisposable
         _inboxFollow = WireInboxFollow();
         WireNoticeAnswers();
         // desktop.shutdown ends the work its rows record here through the stop RPCs' own paths.
-        _desktopHandler.WorkStop = new DesktopWorkStop(_smHandler, _acpHandler, localHost: _localMode, resumeStore: _transcripts);
+        _desktopHandler.WorkStop = new DesktopWorkStop(_smHandler, _acpHandler, localHost: _localMode, resumeStore: _transcripts,
+            own: new OwnHostProof(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, OwnHostProof.LedgerFile), _transcripts,
+                byAddress: OwnHostProof.AnswersSshHere(_localMode)));
         _smRuntimeHandler = new SmRuntimeRpcHandler(_sessionManagers);
         _netHandler = new NetRpcHandler();
         // Only the production local daemon keeps the user's vault (docs/design/secrets/SPEC.md §4.1);
@@ -746,11 +753,13 @@ public sealed partial class SessionServer : IAsyncDisposable
             var dir = Path.GetDirectoryName(_socketPath)!;
             BeagleTerm.Utilities.PrivateDirectory.EnsureSocketDirectory(dir);
 
+            using var bindLock = await LocalSocketGuard.LockForBindAsync(_socketPath, LocalSocketGuard.BindLockTimeout, cancellationToken);
             await LocalSocketGuard.ClearStaleOrThrowAsync(_socketPath, m => ServerLog.Log(m), cancellationToken);
 
             _listener = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
             _listener.Bind(new UnixDomainSocketEndPoint(_socketPath));
-            _listener.Listen(10);
+            _listener.Listen(LocalSocketGuard.Backlog);
+            bindLock?.Dispose();
             _boundSocket = true;
 
             if (!OperatingSystem.IsWindows())
@@ -793,11 +802,13 @@ public sealed partial class SessionServer : IAsyncDisposable
         var dir = Path.GetDirectoryName(_socketPath)!;
         BeagleTerm.Utilities.PrivateDirectory.EnsureSocketDirectory(dir);
 
+        using var bindLock = await LocalSocketGuard.LockForBindAsync(_socketPath, LocalSocketGuard.BindLockTimeout, cancellationToken);
         await LocalSocketGuard.ClearStaleOrThrowAsync(_socketPath, m => ServerLog.Log(m), cancellationToken);
 
         _listener = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
         _listener.Bind(new UnixDomainSocketEndPoint(_socketPath));
-        _listener.Listen(10);
+        _listener.Listen(LocalSocketGuard.Backlog);
+        bindLock?.Dispose();
         _boundSocket = true;
 
         if (!OperatingSystem.IsWindows())
@@ -906,6 +917,8 @@ public sealed partial class SessionServer : IAsyncDisposable
         var ledger = Shutdown.ShutdownLedger.In(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory);
         _processHandler.Ledger = ledger;
         _smHandler.Ledger = ledger;
+        _processHandler.LeftRunning = _smHandler.LeftRunning = () => LeftRunning;
+        _processHandler.RetryLeft = _smHandler.RetryLeft = RetryLeftAsync;
         _acpHandler.Ledger = ledger;
         // A command's terminal the user was at (typed into, or it waits on them) makes the command interactive: never re-run.
         _smHandler.TerminalIsInteractive = pid => _processHandler.TryGetLiveProcess(pid, out var terminal)
@@ -926,6 +939,10 @@ public sealed partial class SessionServer : IAsyncDisposable
         // A plan lives only in its daemon's memory: a shutdown notice an earlier daemon left behind is about one that is over.
         _hostNotices.ClearStale();
         _shutdownHandler = new Shutdown.ShutdownRpcHandler(_shutdown);
+        // A pending upgrade (or any shutdown plan) holds every chat's prompt queue at turn end, so a busy queue
+        // never starves it; the queue drains when the plan is cancelled. Read through the field: tests swap it.
+        _acpHandler.UpgradeHolds = () => _shutdown?.HasPlan == true;
+        _processHandler.QueueUpgradeHolds = () => _shutdown?.HasPlan == true;
         _processHandler.Bus = _events;
         _operationHandler.Bus = _events;
         _messageHandler.Bus = _events;
@@ -2240,6 +2257,9 @@ public sealed partial class SessionServer : IAsyncDisposable
             return;
 
         var (status, reason) = ProbeReadiness();
+        // Serving, with the terminals it took over, while it still builds the PowerShell sessions they ran under. A
+        // field and not a status: every window that predates it reads any status but "ok" as a broken server.
+        var starting = !_handoverRebuild.IsCompleted;
 
         // Capacity, not just liveness: the probe proves a NEW runspace can open, but the
         // degradation mode that motivated these counts is _sessionManagers growing without
@@ -2273,14 +2293,14 @@ public sealed partial class SessionServer : IAsyncDisposable
         if (reason is not null)
         {
             await client.WriteResponseAsync(request.Id,
-                new { status, reason, pid = Environment.ProcessId, instanceId = InstanceId, predecessorInstanceId = PredecessorInstanceId, predecessorInstanceIds = PredecessorInstanceIds, hostName = ComputerName.Current, clientId = client.Id, shutdown = ShutdownFlag(),
+                new { status, reason, starting, pid = Environment.ProcessId, instanceId = InstanceId, predecessorInstanceId = PredecessorInstanceId, predecessorInstanceIds = PredecessorInstanceIds, hostName = ComputerName.Current, clientId = client.Id, shutdown = ShutdownFlag(),
                     sessionManagers, detachedSessionManagers, persistence, events, resources, memory },
                 cancellationToken);
         }
         else
         {
             await client.WriteResponseAsync(request.Id,
-                new { status, pid = Environment.ProcessId, instanceId = InstanceId, predecessorInstanceId = PredecessorInstanceId, predecessorInstanceIds = PredecessorInstanceIds, hostName = ComputerName.Current, clientId = client.Id, shutdown = ShutdownFlag(),
+                new { status, starting, pid = Environment.ProcessId, instanceId = InstanceId, predecessorInstanceId = PredecessorInstanceId, predecessorInstanceIds = PredecessorInstanceIds, hostName = ComputerName.Current, clientId = client.Id, shutdown = ShutdownFlag(),
                     sessionManagers, detachedSessionManagers, persistence, events, resources, memory },
                 cancellationToken);
         }
@@ -2400,6 +2420,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         RunDisposeStep("ai", _aiManager.Dispose);
 
         await RunDisposeStepAsync("acp", () => _acpHandler.DisposeAsync().AsTask());
+        await RunDisposeStepAsync("claude queue", () => { _processHandler.DisposeChatQueue(); return Task.CompletedTask; });
 
         // Dispose all filetree watches (server shutdown)
         RunDisposeStep("capabilities", _capabilities.Dispose);

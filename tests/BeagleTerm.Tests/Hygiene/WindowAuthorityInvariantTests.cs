@@ -79,6 +79,9 @@ public class WindowAuthorityInvariantTests
             (Needs.Local, "acp.create: a chat starts at Allow all (typed, requested or remembered) only when the user opens it at the computer: " +
                           "a phone needs no Full terminal scope to start a chat, and needs it for Allow all"),
         // ---- any window, remote included --------------------------------------------------------
+        [Ss + "DesktopRpcHandler.cs::&& !client.IsWindow"] =
+            (Needs.Any, "desktop.shutdown: what another client cannot finish is handed to a window; a window's own request " +
+                        "never is, or it would be asked to ask itself. It grants nothing"),
         [Ss + "AcpRpcHandler.cs::&& AcpPermissionPolicy.IsSkippingMode(options, optionId, value, bypassOnly: client.IsWindow))"] =
             (Needs.Any, "acp.setConfigOption: an agent's own accept-edits mode does what that level does, so it is any window's to choose"),
         [Ss + "AcpRpcHandler.cs::client.IsWindow ? AcpPermissionAuthority.ModeFromAPhoneMessage : AcpPermissionAuthority.UserOnlyMessage, new { reason = \"user-only\" }, ct);"] =

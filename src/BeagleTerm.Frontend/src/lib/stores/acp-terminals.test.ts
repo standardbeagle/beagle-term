@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { createAcpTerminals, describeExit, terminalIdsOf, MAX_ACP_TERMINALS } from './acp-terminals.svelte';
+import { createAcpTerminals, describeExit, MAX_ACP_TERMINALS } from './acp-terminals.svelte';
 
 describe('acp terminals store', () => {
   it('folds a start and an exit into one terminal', () => {
@@ -47,13 +47,6 @@ describe('acp terminals store', () => {
     expect(t.all.length).toBe(MAX_ACP_TERMINALS);
     expect(t.get('keep')).toBeDefined();
     expect(t.get('e0')).toBeUndefined();
-  });
-
-  it("reads a call's terminal ids once each, in order", () => {
-    expect(terminalIdsOf([
-      { type: 'content' }, { type: 'terminal', terminalId: 'a' }, { type: 'terminal', terminalId: 'b' },
-      { type: 'terminal', terminalId: 'a' }
-    ])).toEqual(['a', 'b']);
   });
 
   it('describes how a terminal ended', () => {

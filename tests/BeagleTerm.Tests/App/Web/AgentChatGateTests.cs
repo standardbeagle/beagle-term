@@ -24,6 +24,8 @@ public sealed class AgentChatGateTests
     [InlineData("chat:cancel")]
     [InlineData("chat:answer")]
     [InlineData("chat:setOption")]
+    [InlineData("chat:terminalRead")]
+    [InlineData("chat:terminalStop")]
     public void TakingPartInAChat_IsTheChatsScopes(string type)
     {
         var payload = P(new { chatId = "c1", watchId = "w1", content = "hi", requestId = "r1", optionId = "allow", value = "x", sessionManagerId = "host:me@box:22" });
@@ -61,6 +63,7 @@ public sealed class AgentChatGateTests
         Assert.Contains("chat:event", (IReadOnlySet<string>)DeviceGate.Pushes);
         Assert.True(DeviceGate.MaySend("chat:event"));
         Assert.True(DeviceGate.IsPrivateReply("chat:list:result"));
+        Assert.True(DeviceGate.IsPrivateReply("chat:terminalRead:result"));
         Assert.True(DeviceGate.IsPrivateReply("chat:prompt:error"));
         Assert.False(DeviceGate.IsPrivateReply("chat:watch:result"));
         Assert.False(DeviceGate.IsPrivateReply("chat:event"));

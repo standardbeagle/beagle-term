@@ -23,6 +23,8 @@ export interface ProcessInterruptedPayload {
   sessionManagerId?: string;
   processIds?: string[];
   reason?: string;
+  /** What they went with when it was not the daemon (see `Interruption.lostWith`). */
+  lostWith?: string;
   daemonInstanceId?: string;
   /** The host whose daemon restarted, when the reporter knows it (`sm:retired`). */
   connectionKey?: string;
@@ -110,6 +112,7 @@ export function createInlinePtyInterruption(deps: InlinePtyInterruptionDeps) {
         sessionIds: [...new Set(lost.map((l) => l.sessionId))],
         reason: 'daemon-restarted',
         what: 'terminal',
+        ...(payload.lostWith === 'terminal-host' ? { lostWith: 'terminal-host' as const } : {}),
         ownerProcessId,
         retire: (sessionId) => deps.forgetRecord(sessionId),
         restartNeedsCwd: deps.restartNeedsCwd

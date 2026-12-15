@@ -1034,11 +1034,22 @@ import type { Execution } from '$lib/types';
   /** The layout as drawn: unpinned splits sized from focus and states. */
   /** Pages: a glance parks a page and shows only its address, so they keep a live size (pane-sizing). */
   const livePanes = $derived(new Set(paneIds.filter((id) => isBrowser(id))));
-  const drawnLayout = $derived(autoSizeLayout(paneLayout, { focus: foregroundId, states: paneStates, area: paneArea, live: livePanes }));
+  /**
+   * The focus the layout reads. A press focuses its pane at once (onpointerdown), but the pane sizes and the command
+   * bar keep what the press began under until it is released: moved under the pointer, the press and its release land
+   * on different elements and the click never happens — "Back to chat" in an unfocused chat moved 44px (the bar hid
+   * as the chat came to the front) between them and did nothing.
+   */
+  let pressFocus = $state<{ focus: string | null; inputHidden: boolean } | null>(null);
+  const sizingFocus = $derived(pressFocus ? pressFocus.focus : foregroundId);
+  // Released after the input's whole sequence (pointerup, mouseup, click) has been dispatched: a resize between them
+  // would move the click's target just the same.
+  const releasePress = () => { pressFocus = null; };
+  const drawnLayout = $derived(autoSizeLayout(paneLayout, { focus: sizingFocus, states: paneStates, area: paneArea, live: livePanes }));
   const paneBoxes = $derived(new Map(rects(drawnLayout).map((r) => [r.id, r])));
   const paneHandles = $derived(handles(drawnLayout));
   /** Live xterm, the daemon's screen as text, or a strip — by the size each pane is drawn at. */
-  const paneModeOf = $derived(paneModes(drawnLayout, paneArea, foregroundId));
+  const paneModeOf = $derived(paneModes(drawnLayout, paneArea, sizingFocus));
   const modeOf = (processId: string): PaneMode => paneModeOf.get(processId) ?? 'live';
 
   /** What a glance shows: a terminal's daemon screen, else the transcript's or the chat's last line. */
@@ -1511,7 +1522,7 @@ import type { Execution } from '$lib/types';
    * disabled, saying "a terminal is in front"). It stays MOUNTED: its subscriptions, focus target
    * and per-desktop state survive, and it is back the moment the view is not single-terminal.
    */
-  const inputHidden = $derived.by(() => {
+  const inputHiddenNow = $derived.by(() => {
     if (fullscreenExecutionId !== null) return true;
     const desktop = desktopId
       ? desktopStore.desktops.find((d) => d.id === desktopId)
@@ -1522,6 +1533,8 @@ import type { Execution } from '$lib/types';
     const front = frontKindOf(fg);
     return front === 'terminal' || front === 'chat' || front === 'page';
   });
+  /** Held for a press like the pane sizes (`pressFocus`): pressing a chat's pane hid the bar under the pointer. */
+  const inputHidden = $derived(pressFocus ? pressFocus.inputHidden : inputHiddenNow);
   // The terminal gains (or gives back) the bar's height: refit it.
   let lastInputHidden: boolean | undefined;
   $effect(() => {
@@ -1957,6 +1970,13 @@ import type { Execution } from '$lib/types';
   // groupOutputs moved to ExecutionBlock.svelte
 </script>
 
+<svelte:window
+  onpointerdowncapture={() => { pressFocus = { focus: foregroundId, inputHidden: inputHiddenNow }; }}
+  onpointerupcapture={() => setTimeout(releasePress)}
+  onpointercancelcapture={releasePress}
+  onblur={releasePress}
+/>
+
     <!-- A pane's header, herdr desktop's way: its name, and on hover or focus its layout buttons.
          It is the pane's handle: dragged, it goes onto another pane, the dock or a desktop
          (process-drag.svelte.ts) — never the body, where a drag selects text. A shell pane's blocks
@@ -2111,7 +2131,7 @@ import type { Execution } from '$lib/types';
             onfocusin={() => (paneWithFocus = processId)}
             onfocusout={(e) => { if (paneWithFocus === processId && !(e.relatedTarget instanceof Node && (e.currentTarget as HTMLElement).contains(e.relatedTarget))) paneWithFocus = null; }}
             data-asking={highlightsQuestion(paneState, paneWithFocus === processId) ? '' : undefined}>
-            {#if paneState}<StateRing state={paneState} announce={false} seen={!highlightsQuestion(paneState, paneWithFocus === processId)} />{/if}
+            {#if paneState}<StateRing state={paneState} still announce={false} seen={!highlightsQuestion(paneState, paneWithFocus === processId)} />{/if}
             {@render paneHeader(processId, processId === foregroundId, false)}
             {#if mode === 'live'}
               {#if agentBlocks.has(processId)}

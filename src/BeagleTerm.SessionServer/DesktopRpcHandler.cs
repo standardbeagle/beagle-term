@@ -450,7 +450,7 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _shuttingDown = new(StringComparer.Ordinal);
 
     /// <summary>
-    /// <c>desktop.shutdown { id, expected?, stopped?, force? }</c> — ends the desktop's recorded work
+    /// <c>desktop.shutdown { id, expected?, stopped?, abandoned?, force? }</c> — ends the desktop's recorded work
     /// on this host, then forgets its rows. The GUI, <c>beaglectl desktop shutdown</c> and the MCP
     /// tool all end here; none of them decides what is stopped.
     ///
@@ -469,6 +469,9 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
     /// <item><description><c>stopped</c> lists records the caller ended on other hosts (the GUI reaches
     /// every host through its bridges). A fact, not a verdict: anything live here is ended here
     /// regardless.</description></item>
+    /// <item><description><c>abandoned</c> lists records the user confirmed leaving behind because their host
+    /// cannot be reached. Everything else is ended as usual and any other failure still keeps the
+    /// desktop; only those records may be forgotten unended.</description></item>
     /// <item><description><c>force: true</c> forgets the rows without stopping anything: the user
     /// confirmed abandoning work that could not be verified (a decommissioned host).</description></item>
     /// </list>
@@ -484,13 +487,14 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
     {
         string id;
         DesktopSnapshot? expected;
-        HashSet<string> stoppedElsewhere, onOwnerHost;
+        HashSet<string> stoppedElsewhere, onOwnerHost, abandoned;
         try
         {
             id = Id(request, "id");
             expected = ParseExpected(request);
             stoppedElsewhere = ParseIds(request, "stopped");
             onOwnerHost = ParseIds(request, "onOwnerHost");
+            abandoned = ParseIds(request, "abandoned");
         }
         catch (Invalid bad)
         {
@@ -505,10 +509,11 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
                 "Desktop shutdown is already in progress", new { reason = "in-progress" }, ct);
             return;
         }
+        var askWindow = false;
+        DesktopStopVerdict? verdict = null;
         try
         {
             var desktop = _layout.ListDesktops().Desktops.FirstOrDefault(d => d.Id == id);
-            DesktopStopVerdict? verdict = null;
             if (desktop is not null && !force)
             {
                 if (expected is not null && DesktopStopNames.GainedWork(desktop, expected))
@@ -527,8 +532,13 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
                             new { reason = "work-running", kept = true }, ct);
                         return;
                     }
-                    verdict = await WorkStop.StopAsync(desktop, stoppedElsewhere, ct, onOwnerHost);
-                    if (!verdict.Complete)
+                    verdict = await WorkStop.StopAsync(desktop, stoppedElsewhere, ct, onOwnerHost, abandoned);
+                    // What this host cannot reach, an open window can. Not for a window's own request (it
+                    // sends what it ended, and would be asked to ask itself), nor over a stop that failed here.
+                    askWindow = verdict.Failures.Any(f => f.Elsewhere) && verdict.Failures.All(f => f.Elsewhere)
+                        && !client.IsWindow
+                        && expected is null && request.GetParam("stopped") is null && _feed.HasWindow;
+                    if (!verdict.Complete && !askWindow)
                     {
                         await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, ShutdownIncompleteMessage,
                             new
@@ -543,36 +553,42 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
                 }
             }
 
-            try
+            if (!askWindow)
             {
-                // Guarded by what was stopped: work recorded while the stop ran is not forgotten.
-                _layout.ShutdownDesktop(id, force ? null : desktop);
+                try
+                {
+                    // Guarded by what was stopped: work recorded while the stop ran is not forgotten.
+                    _layout.ShutdownDesktop(id, force ? null : desktop);
+                }
+                catch (InvalidOperationException)
+                {
+                    await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, ShutdownChangedMessage,
+                        new { reason = "changed", kept = true, stopped = verdict?.Stopped ?? [] }, ct);
+                    return;
+                }
+                var rev = Publish("shutdown", client.Id, OriginRequestId(request),
+                    new Change([], [id], new Dictionary<string, object?> { ["desktopId"] = id }));
+                if (request.IsNotification) return;
+                await client.WriteResponseAsync(request.Id, new
+                {
+                    ok = true,
+                    rev,
+                    // The verdict, for the CLI and MCP to show as it is: ended, kept because another
+                    // desktop still uses it, and ended by the caller on another host.
+                    stopped = verdict?.Stopped ?? [],
+                    keptForOtherDesktops = verdict?.KeptForOtherDesktops ?? [],
+                    stoppedElsewhere = verdict?.StoppedElsewhere ?? [],
+                    abandoned = verdict?.Abandoned ?? [],
+                    forced = force,
+                }, ct);
             }
-            catch (InvalidOperationException)
-            {
-                await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, ShutdownChangedMessage,
-                    new { reason = "changed", kept = true, stopped = verdict?.Stopped ?? [] }, ct);
-                return;
-            }
-            var rev = Publish("shutdown", client.Id, OriginRequestId(request),
-                new Change([], [id], new Dictionary<string, object?> { ["desktopId"] = id }));
-            if (request.IsNotification) return;
-            await client.WriteResponseAsync(request.Id, new
-            {
-                ok = true,
-                rev,
-                // The verdict, for the CLI and MCP to show as it is: ended, kept because another
-                // desktop still uses it, and ended by the caller on another host.
-                stopped = verdict?.Stopped ?? [],
-                keptForOtherDesktops = verdict?.KeptForOtherDesktops ?? [],
-                stoppedElsewhere = verdict?.StoppedElsewhere ?? [],
-                forced = force,
-            }, ct);
         }
         finally
         {
             _shuttingDown.TryRemove(id, out _);
         }
+        // After the guard is released: the window ends what it reaches and then asks for this same shutdown.
+        if (askWindow) await ShutdownThroughWindowAsync(client, request, id, verdict!, ct);
     }
 
     /// <summary>The desktop's work-half collaborator; null in a daemon built without one, which then refuses to forget work.</summary>
@@ -596,8 +612,9 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
     }
 
     /// <summary>
-    /// A bounded id list the caller sends with a shutdown: <c>stopped</c> (records it ended) or
-    /// <c>onOwnerHost</c> (records it routed to this daemon's own host and left to it).
+    /// A bounded id list the caller sends with a shutdown: <c>stopped</c> (records it ended),
+    /// <c>onOwnerHost</c> (records it routed to this daemon's own host and left to it) or
+    /// <c>abandoned</c> (records the user confirmed leaving behind).
     /// </summary>
     private static HashSet<string> ParseIds(JsonRpcRequest r, string name)
     {

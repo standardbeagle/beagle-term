@@ -34,6 +34,9 @@ internal sealed class DesktopForwarding(DesktopChangeFeed feed)
     internal const int MaxDirectoryProcesses = 8192;
     internal static readonly TimeSpan Timeout = TimeSpan.FromSeconds(30);
 
+    /// <summary>A shutdown may have to connect a host first, and a remote connect's own budget is up to three minutes.</summary>
+    internal static readonly TimeSpan ShutdownTimeout = TimeSpan.FromMinutes(4);
+
     /// <summary>A desktop another host owns, as the window reported it.</summary>
     internal sealed record DirectoryEntry(string Id, string Name, string Owner, bool Detached,
         IReadOnlyList<DirectoryProcess> Processes);
@@ -51,6 +54,7 @@ internal sealed class DesktopForwarding(DesktopChangeFeed feed)
         ["unsupported"] = "That edit cannot be forwarded",
         ["timeout"] = "The BeagleTerm window did not answer in time",
         ["window-gone"] = "The BeagleTerm window closed before answering",
+        ["work-running"] = "Some of its work could not be stopped",
         ["busy"] = "Too many forwarded edits are waiting",
         ["no-window"] = "That desktop is not on this host, and no BeagleTerm window is attached to forward the edit",
     };

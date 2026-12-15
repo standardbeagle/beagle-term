@@ -1,0 +1,97 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+
+const calls = vi.hoisted(() => [] as { method: string; payload: unknown }[]);
+vi.mock('$lib/stores/rpc', () => ({
+  tryRequest: (method: string, payload: unknown) => {
+    calls.push({ method, payload });
+    return Promise.resolve({ ok: true, value: { queue: { items: [] } } });
+  }
+}));
+
+import { chipLabel, composerSendAction, parseChatQueue, parseSentItem, sameQueueTarget, sendQueueOp } from './chat-queue';
+
+describe('composerSendAction — what Enter does in a chat with a queue', () => {
+  it('sends when no turn runs, queues while one does', () => {
+    expect(composerSendAction(false, false)).toBe('send');
+    expect(composerSendAction(true, false)).toBe('queue');
+  });
+
+  it('is Interrupt & send with Ctrl/Cmd held', () => {
+    expect(composerSendAction(true, true)).toBe('interrupt');
+    expect(composerSendAction(false, true)).toBe('interrupt');
+  });
+});
+
+describe('parseChatQueue', () => {
+  it('reads the daemon wire shape', () => {
+    const q = parseChatQueue({
+      items: [
+        { id: 'a', text: 'one', state: 'queued', createdAt: 5, interrupt: false },
+        { id: 'b', text: 'two', state: 'uncertain', createdAt: 6, interrupt: true }
+      ],
+      paused: 'You stopped the turn.',
+      heldForUpgrade: true,
+      interrupting: 'b'
+    });
+    expect(q).toEqual({
+      items: [
+        { id: 'a', text: 'one', state: 'queued', createdAt: 5, interrupt: false },
+        { id: 'b', text: 'two', state: 'uncertain', createdAt: 6, interrupt: true }
+      ],
+      paused: 'You stopped the turn.',
+      heldForUpgrade: true,
+      interrupting: 'b'
+    });
+  });
+
+  it('is null when the host sent no queue (an older daemon), and drops malformed items', () => {
+    expect(parseChatQueue(undefined)).toBeNull();
+    expect(parseChatQueue('x')).toBeNull();
+    const q = parseChatQueue({ items: [{ id: '', text: 'x' }, { text: 'no id' }, { id: 'ok', text: 't', state: 'bogus' }] });
+    expect(q?.items).toEqual([{ id: 'ok', text: 't', state: 'queued', createdAt: 0, interrupt: false }]);
+    expect(q?.paused).toBeNull();
+  });
+
+  it('reads the item the daemon just sent', () => {
+    expect(parseSentItem({ id: 'a', text: 'go', state: 'delivered' })?.text).toBe('go');
+    expect(parseSentItem(null)).toBeNull();
+  });
+});
+
+describe('sendQueueOp', () => {
+  beforeEach(() => { calls.length = 0; });
+
+  it('passes the op as a fact, as one acp:queue request', async () => {
+    await sendQueueOp({ kind: 'acp', sessionId: 's1' }, { op: 'interrupt', text: 'now' });
+    await sendQueueOp({ kind: 'acp', sessionId: 's1' }, { op: 'remove', itemId: 'i1' });
+    expect(calls).toEqual([
+      { method: 'acp:queue', payload: { sessionId: 's1', op: 'interrupt', text: 'now' } },
+      { method: 'acp:queue', payload: { sessionId: 's1', op: 'remove', itemId: 'i1' } }
+    ]);
+  });
+
+  it('addresses a /claude chat by its process, on its session manager (process:queue)', async () => {
+    await sendQueueOp({ kind: 'process', processId: 'p1', sessionManagerId: 'sm1' }, { op: 'add', text: 'next' });
+    await sendQueueOp({ kind: 'process', processId: 'p1' }, { op: 'resume' });
+    expect(calls).toEqual([
+      { method: 'process:queue', payload: { processId: 'p1', sessionManagerId: 'sm1', op: 'add', text: 'next' } },
+      { method: 'process:queue', payload: { processId: 'p1', op: 'resume' } }
+    ]);
+  });
+});
+
+describe('sameQueueTarget', () => {
+  it('matches the same chat of the same adapter only', () => {
+    expect(sameQueueTarget({ kind: 'acp', sessionId: 'a' }, { kind: 'acp', sessionId: 'a' })).toBe(true);
+    expect(sameQueueTarget({ kind: 'acp', sessionId: 'a' }, { kind: 'acp', sessionId: 'b' })).toBe(false);
+    expect(sameQueueTarget({ kind: 'process', processId: 'a' }, { kind: 'process', processId: 'a', sessionManagerId: 's' })).toBe(true);
+    expect(sameQueueTarget({ kind: 'acp', sessionId: 'a' }, { kind: 'process', processId: 'a' })).toBe(false);
+  });
+});
+
+describe('chipLabel', () => {
+  it('shows the first line, trimmed', () => {
+    expect(chipLabel('  hello\nworld ')).toBe('hello');
+    expect(chipLabel('x'.repeat(100), 10)).toBe('xxxxxxxxx…');
+  });
+});

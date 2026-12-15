@@ -578,7 +578,11 @@ public sealed class AcpService : IAsyncDisposable
     /// would be attributed to the wrong question.
     /// </para>
     /// </summary>
-    public Task StartTurn(string sessionId, string content)
+    /// <param name="accepted">
+    /// Runs once the turn is claimed and its beginning announced, before the prompt is written — so anything it
+    /// sends is ordered ahead of the turn's output. The daemon's prompt queue uses it to say which item went.
+    /// </param>
+    public Task StartTurn(string sessionId, string content, Action? accepted = null)
     {
         if (!_sessions.TryGetValue(sessionId, out var s))
             throw new KeyNotFoundException($"ACP session '{sessionId}' not found");
@@ -591,11 +595,19 @@ public sealed class AcpService : IAsyncDisposable
         // The claim and the Begin are one hold of the turn state's lock, so a StartTurn admitted the
         // instant RunTurnAsync clears the flag can only Begin after that End: its turnBegan is
         // queued behind the idle, never ahead of it (the page would drop the idle as older).
-        s.Turns.BeginIf(() => Interlocked.CompareExchange(ref s.TurnInFlight, 1, 0) == 0, uncertain: false,
+        s.Turns.BeginIf(() =>
+            {
+                if (Interlocked.CompareExchange(ref s.TurnInFlight, 1, 0) != 0) return false;
+                Volatile.Write(ref s.CancelRequested, 0);
+                return true;
+            }, uncertain: false,
             a => TurnBegan?.Invoke(s.Id, a.State), out var claimed);
         if (!claimed)
             throw new AcpUserFacingException("The agent is still answering the previous prompt; wait for it to finish or stop it first.");
+        // What was approved between turns does not carry into this one.
+        s.TerminalGrants.EndTurn();
 
+        accepted?.Invoke();
         PromptSent?.Invoke(s.Id, content);
         return RunTurnAsync(s, content);
     }
@@ -603,6 +615,7 @@ public sealed class AcpService : IAsyncDisposable
     private async Task RunTurnAsync(AcpSession s, string content)
     {
         Exception? failure = null;
+        string? stopReason = null;
         try
         {
             // session/prompt resolves when the turn ends.
@@ -611,6 +624,9 @@ public sealed class AcpService : IAsyncDisposable
                 sessionId = s.AcpSessionId,
                 prompt = new[] { new { type = "text", text = content } }
             }).ConfigureAwait(false);
+            if (result.ValueKind == JsonValueKind.Object
+                && result.TryGetProperty("stopReason", out var reason) && reason.ValueKind == JsonValueKind.String)
+                stopReason = reason.GetString();
 
             // The turn's token counts are in its result (opencode, codex-acp, agy), not in any
             // update; dropping the result is why /acp showed context and cost but never tokens.
@@ -625,6 +641,13 @@ public sealed class AcpService : IAsyncDisposable
             failure = ex;
         }
 
+        // How the turn ended. ACP's stopReason says "cancelled" for a turn the client's session/cancel ended,
+        // and an agent may instead fail the prompt it was asked to abandon: after Abort that is the cancel
+        // too. The prompt queue sends an Interrupt & send only on an ending it can trust (ChatQueueService).
+        var outcome = stopReason == "cancelled" || (failure is not null && Volatile.Read(ref s.CancelRequested) == 1)
+            ? AgentTurnOutcomes.Cancelled
+            : failure is null ? AgentTurnOutcomes.Done : AgentTurnOutcomes.Failed;
+
         // The turn is over, and that is true BEFORE anyone is told. Clearing it after the events
         // (a finally) meant whoever heard idle found the session still busy: a prompt sent on idle
         // failed "still answering", acp.attached read busy for a turn that had ended (a reattached
@@ -638,7 +661,7 @@ public sealed class AcpService : IAsyncDisposable
         // are raised outside the lock, error first.
         // A turn's unused approvals end with it (AcpTerminalGrants): a later turn's terminal is asked about anew.
         s.TerminalGrants.EndTurn();
-        s.Turns.End(failure is null ? AgentTurnOutcomes.Done : AgentTurnOutcomes.Failed,
+        s.Turns.End(outcome,
             () => Volatile.Write(ref s.TurnInFlight, 0),
             a =>
             {
@@ -671,6 +694,8 @@ public sealed class AcpService : IAsyncDisposable
         // the button does not do what it says. The agent gets an error reply for the request it
         // is blocked on, which is what lets it act on the cancel it is about to receive.
         ReleasePendingPermissions(s, "the turn was aborted");
+
+        if (Volatile.Read(ref s.TurnInFlight) == 1) Volatile.Write(ref s.CancelRequested, 1);
 
         if (s.AcpSessionId is not null)
         {
@@ -1083,11 +1108,12 @@ public sealed class AcpService : IAsyncDisposable
         {
             case "session/request_permission":
             {
+                var turn = session.TerminalGrants.Turn;
                 var answer = await HandlePermissionRequestAsync(session, prm).ConfigureAwait(false);
                 // An approved execute tool call covers the terminal that runs it (AcpTerminalGrants) — when a person, or
-                // Allow all, approved it. A review approved one exact command, and a grant matches more than that (it
-                // ignores quoting, folder and environment), so at Review the terminal itself is reviewed instead.
-                if (answer is not ReviewAnswer) session.TerminalGrants.Observe(prm, answer, UtcNow());
+                // Allow all, approved it. A review's yes is to one request as BeagleTerm read it, so at Review the terminal
+                // is reviewed itself, by the same rules, rather than matched against what was announced.
+                if (answer is not ReviewAnswer) session.TerminalGrants.Observe(prm, answer, turn, session.Cwd, UtcNow());
                 return answer;
             }
 
@@ -1205,13 +1231,11 @@ public sealed class AcpService : IAsyncDisposable
         var spec = ReadTerminalSpec(session, prm);
         var line = AcpTerminalCommandLine.Display(spec.Command, spec.Args);
 
-        // The plain join is how agents spell a command line in their own tool call; the display line quotes it.
-        var plain = spec.Args.Count == 0 ? spec.Command : spec.Command + " " + string.Join(' ', spec.Args);
-        if (!session.TerminalGrants.TryConsume(UtcNow(), plain, line))
+        if (!session.TerminalGrants.TryConsume(spec, session.Cwd, UtcNow()))
         {
             // The same flow as the agent's own requests: the chat's prompt, its level, its release on
             // Stop and close. A terminal is never a way to run a command nobody approved.
-            var answer = await HandlePermissionRequestAsync(session, TerminalPermissionRequest(session, spec, line)).ConfigureAwait(false);
+            var answer = await HandlePermissionRequestAsync(session, TerminalPermissionRequest(session, spec)).ConfigureAwait(false);
             if (AcpTerminalCommandLine.SelectedOption(answer) != TerminalAllowOption)
                 throw new AcpUserFacingException($"The user did not allow running '{line}'.");
         }
@@ -1231,17 +1255,17 @@ public sealed class AcpService : IAsyncDisposable
     internal const string TerminalRejectOption = "reject";
 
     /// <summary>The permission request a <c>terminal/create</c> nobody approved is asked as: run this command, here.</summary>
-    private static JsonElement TerminalPermissionRequest(AcpSession session, AcpTerminalSpec spec, string line)
+    private static JsonElement TerminalPermissionRequest(AcpSession session, AcpTerminalSpec spec)
         => JsonSerializer.SerializeToElement(new
         {
             sessionId = session.AcpSessionId,
             toolCall = new
             {
                 toolCallId = "terminal-" + Guid.NewGuid().ToString("N"),
-                title = "Run " + line,
+                // The prompt shows the title alone, so the folder and the environment are in it.
+                title = AcpTerminalCommandLine.Question(spec, session.Cwd),
                 kind = "execute",
                 status = "pending",
-                // The whole request — environment included — is what is approved, so it is what is shown.
                 rawInput = new { command = spec.Command, args = spec.Args, cwd = spec.Cwd, env = spec.Env },
                 locations = new[] { new { path = spec.Cwd } },
             },
@@ -1503,6 +1527,8 @@ public sealed class AcpService : IAsyncDisposable
         public bool? ContextRestored { get; set; }
         /// <summary>1 while a session/prompt is outstanding. See <see cref="StartTurn"/>.</summary>
         public int TurnInFlight;
+        /// <summary>1 once <see cref="Abort"/> asked the running turn to cancel; reset when a turn begins.</summary>
+        public int CancelRequested;
         /// <summary>The daemon's count of this session's turns (B11).</summary>
         public AgentTurnState Turns { get; } = new();
         /// <summary>Agent settings as last reported by the agent (session/new, then updates).</summary>

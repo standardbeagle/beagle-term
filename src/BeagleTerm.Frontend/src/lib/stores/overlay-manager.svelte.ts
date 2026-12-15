@@ -77,6 +77,7 @@ const nullAiChatSession: AiChatSession = {
   providerNeedsInput: false, blockedOnUser: false, focusRequest: 0, requestFocus: () => {}, takeFocusRequest: () => null,
   recheckRequest: 0, requestRecheck: () => {}, takeRecheck: () => false,
   bridgeFailure: null,
+  turnFolds: {}, applyTurnFold: () => {}, openFolds: {}, toggleFold: () => {},
   open: () => {}, close: () => {}, background: () => {}, foreground: () => {},
   // Epoch 0, not "now": this stand-in exists only while no desktop is active, and dating it to
   // the present would claim an agent had just produced something. Nothing reads it before a real

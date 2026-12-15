@@ -109,19 +109,24 @@ internal static class SessionReconciler
             ? knownEl.ValueKind switch { JsonValueKind.True => true, JsonValueKind.False => false, _ => null }
             : null;
 
+        var left = LeftRunning.Read(result);
         // The daemon does not hold this manager at all: it is not the daemon the processes were
         // started on. Every one of them is a casualty of that, never an exit.
         if (known == false)
-            return All(processIds, new ReconcileVerdict.DaemonRestarted(daemonInstanceId));
+            return processIds.Distinct(StringComparer.Ordinal).ToDictionary(id => id,
+                id => left.VerdictOf(id) ?? new ReconcileVerdict.DaemonRestarted(daemonInstanceId), StringComparer.Ordinal);
 
         var alive = ReadIds(result, "alive");
+        var lostWithHost = ReadStrings(result, "lostWithHost");
         var exited = ReadExitCodes(result, "exited");
         var takenOver = DaemonRestartedSince(recordedDaemonInstanceId, daemonInstanceId) == true;
         var verdicts = new Dictionary<string, ReconcileVerdict>(StringComparer.Ordinal);
         foreach (var id in processIds)
         {
             if (alive.Contains(id)) verdicts[id] = ReconcileVerdict.IsAlive;
+            else if (lostWithHost.Contains(id)) verdicts[id] = new ReconcileVerdict.DaemonRestarted(daemonInstanceId);
             else if (exited.TryGetValue(id, out var code)) verdicts[id] = new ReconcileVerdict.Exited(code);
+            else if (left.VerdictOf(id) is { } running) verdicts[id] = running;
             else if (known == true && takenOver) verdicts[id] = new ReconcileVerdict.DaemonRestarted(daemonInstanceId);
             // The same manager on the same daemon no longer tracks it: it ended and was pruned.
             else if (known == true) verdicts[id] = new ReconcileVerdict.Exited(null);
@@ -236,7 +241,15 @@ internal static class SessionReconciler
                 listed[id] = new ListedState(state is not ("exited" or "stopped"), ReadInt(p, "exitCode"));
             }
         }
-        return ForRecords(records, listed, ListDaemon(result) ?? fallbackDaemonInstanceId);
+        var daemon = ListDaemon(result) ?? fallbackDaemonInstanceId;
+        var verdicts = ForRecords(records, listed, daemon);
+        // Gone with the process that ran them, on the same daemon: a loss to report, as a restart's casualties are.
+        var lost = ReadStrings(result, "lostWithHost");
+        var left = LeftRunning.Read(result);
+        return verdicts.ToDictionary(v => v.Key,
+            v => v.Value is ReconcileVerdict.Alive ? v.Value
+                : lost.Contains(v.Key) ? new ReconcileVerdict.DaemonRestarted(daemon)
+                : listed.ContainsKey(v.Key) ? v.Value : left.VerdictOf(v.Key) ?? v.Value, StringComparer.Ordinal);
     }
 
     /// <summary>
@@ -328,6 +341,11 @@ internal static class SessionReconciler
         => obj.TryGetProperty(name, out var el) && el.ValueKind == JsonValueKind.String
             && el.GetString() is { Length: > 0 } s ? s : null;
 
+    private static HashSet<string> ReadStrings(JsonElement result, string name)
+        => result.ValueKind == JsonValueKind.Object && result.TryGetProperty(name, out var arr) && arr.ValueKind == JsonValueKind.Array
+            ? arr.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.String).Select(e => e.GetString()!).ToHashSet(StringComparer.Ordinal)
+            : [];
+
     private static HashSet<string> ReadIds(JsonElement result, string name)
     {
         var ids = new HashSet<string>(StringComparer.Ordinal);
@@ -351,6 +369,28 @@ internal static class SessionReconciler
         }
         return codes;
     }
+}
+
+/// <summary>
+/// <c>stillRunning</c> on a daemon's reply: terminals a crashed daemon left that run in their host and that this one has
+/// not reconnected to yet. Never a loss. The daemon goes on trying, so the same question gets another answer later.
+/// </summary>
+internal readonly record struct LeftRunning(IReadOnlySet<string>? Ids, bool Unnamed)
+{
+    internal const string Reason = "Still running. BeagleTerm hasn't reconnected to it yet, and keeps trying.";
+    internal const string MayRunReason = "BeagleTerm is still reconnecting to terminals";
+
+    public static LeftRunning Read(JsonElement result)
+    {
+        if (result.ValueKind != JsonValueKind.Object || !result.TryGetProperty("stillRunning", out var el) || el.ValueKind != JsonValueKind.Object)
+            return default;
+        var ids = el.TryGetProperty("ids", out var arr) && arr.ValueKind == JsonValueKind.Array
+            ? arr.EnumerateArray().Where(i => i.ValueKind == JsonValueKind.String).Select(i => i.GetString()!).ToHashSet(StringComparer.Ordinal) : null;
+        return new(ids, el.TryGetProperty("unnamed", out var u) && u.ValueKind == JsonValueKind.True);
+    }
+
+    public ReconcileVerdict? VerdictOf(string id) => Ids?.Contains(id) == true ? new ReconcileVerdict.Unverified(Reason)
+        : Unnamed ? new ReconcileVerdict.Unverified(MayRunReason) : null;
 }
 
 /// <summary>A session restore or a reconcile asks about: its id and the daemon it was recorded under.</summary>

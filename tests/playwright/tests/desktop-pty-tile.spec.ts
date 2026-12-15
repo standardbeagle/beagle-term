@@ -24,6 +24,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import {
+  answerShutdown,
   closeAllSessions,
   textarea,
   tabs,
@@ -159,8 +160,8 @@ test.describe('desktop-level PTY tile', () => {
       await expect(detached).toHaveCount(1, { timeout: 10_000 });
       expect(isAlive(pid), 'detaching the desktop ended the tile — detach is not shutdown').toBe(true);
 
-      page.once('dialog', (dialog) => dialog.accept());
       await detached.getByRole('button', { name: /^Shut down / }).click();
+      await answerShutdown(page);
       await expect(detached, 'shutdown did not complete (a failed stop retains the desktop)')
         .toHaveCount(0, { timeout: 30_000 });
 

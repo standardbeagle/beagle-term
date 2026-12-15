@@ -351,6 +351,8 @@ export interface DetachedDesktop {
   processCount: number;
   /** What was live and blocked in it when it was closed; null when none was recorded. */
   closeSummary?: DesktopCloseSummary | null;
+  /** The host whose daemon owns it, as a restore said (null: this computer's); absent when none has said. */
+  host?: string | null;
   /**
    * A `desktop:reattach` is in flight. The entry stays in the list until the reply renders the
    * desktop as a tab: removing it early left the id in neither list, which the OverlayManager

@@ -53,7 +53,7 @@ import type { OpenSessionRequest } from './process-session';
 import { fallbackForegroundProcessId, endingOf, processPresence, endExecution, type EndReason } from './desktop-shared';
 import { rememberAgentLaunch } from './agent-attachment';
 import { requestCopilotTranscript } from './legacy-copilot';
-import { verdictFor, verifyRecords, type RestoreVerdicts } from './restore-verdict';
+import { unverifiedReason, verdictFor, verifyRecords, type RestoreVerdicts } from './restore-verdict';
 import { readonlyTerminals } from './readonly-terminals.svelte';
 import { isReadonlyRow, READONLY_LOST_DETAIL, readonlyLostText } from '$lib/utils/readonly-terminal';
 import { mergeRules, parseContinuable, parseResumable, planTileRestart, recordArgv, type RestartChoice, type RestartInvocation, type RestartRecord, type RestartResult, type ResumeCommand, type ResumeRule } from '$lib/utils/process-resume';
@@ -523,7 +523,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
             name: d.name,
             detachedAt: d.detachedAt as string,
             processCount: Array.isArray(d.processes) ? d.processes.length : 0,
-            closeSummary: d.closeSummary ?? null
+            closeSummary: d.closeSummary ?? null,
+            host: d.host ?? null
           }))
       );
     }
@@ -2295,6 +2296,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
         reason: 'unverified',
         what: 'terminal',
         ownerProcessId,
+        detail: unverifiedReason(outcome.value.verdicts, unverified.map((r) => r.sessionId)),
         retry: () => reattachPtySessions(
           ownerProcessId, sessionManagerId, unverified, isDesktopFallbackOwner, desktopId),
         retire: (sessionId) => deps.forgetInlinePtySession(sessionId),

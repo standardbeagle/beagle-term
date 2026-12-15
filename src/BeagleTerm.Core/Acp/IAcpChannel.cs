@@ -1,3 +1,4 @@
+using System.Text.Json;
 using BeagleTerm.Sessions;
 
 namespace BeagleTerm.Acp;
@@ -83,6 +84,11 @@ public sealed record AcpCreateRequest
     /// by agents that advertise <c>loadSession</c>; otherwise a new session starts.
     /// </summary>
     public string? ResumeAgentSessionId { get; init; }
+    /// <summary>
+    /// The recovered chat this one restarts, whose prompt queue it takes over (the daemon moves it to this
+    /// session). Null for a fresh chat.
+    /// </summary>
+    public string? AdoptQueueOf { get; init; }
     /// <summary>
     /// The user's auto-continue setting, as a fact for the daemon: false tells it not to send the continuation a
     /// cut-off chat's resume would otherwise start with. Null leaves it to the daemon's default (on).
@@ -200,6 +206,18 @@ public interface IAcpChannel
     /// </summary>
     Task SetConfigOptionAsync(
         string sessionId, string optionId, string value, CancellationToken ct = default);
+
+    /// <summary>
+    /// One op on the chat's prompt queue (<c>add</c>, <c>interrupt</c>, <c>sendNow</c>, <c>remove</c>, <c>edit</c>,
+    /// <c>resume</c>, <c>resend</c>, <c>discard</c>); answers with the queue in its wire shape. The queue is the
+    /// session daemon's (design §6.1), so a channel with no daemon behind it has none: it refuses, and the chat
+    /// keeps its composer closed while a turn runs, as it always did.
+    /// </summary>
+    Task<JsonElement?> QueueAsync(string sessionId, string op, string? text, string? itemId, CancellationToken ct = default)
+        => throw new AcpUserFacingException(QueueUnavailable);
+
+    /// <summary>Why a channel without a session daemon has no prompt queue. Composed for the user.</summary>
+    const string QueueUnavailable = "Queued prompts need the session server; wait for the agent to finish, then send.";
 
     /// <summary>
     /// Where the session's agent works, read now by its host (the daemon's <c>acp.place</c>: cwd, repository,

@@ -37,8 +37,9 @@ public class DesktopShutdownTests
             Budget = TimeSpan.FromMilliseconds(200)
         };
 
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+        var ex = await Assert.ThrowsAsync<DesktopStopException>(() =>
             shutdown.StopAsync(Desktop(Process("owner"))).WaitAsync(TestTimeouts.Hang));
+        Assert.IsAssignableFrom<OperationCanceledException>(Assert.Single(ex.Faults).Cause);
     }
 
     /// <summary>A host that accepts every request and answers none.</summary>
@@ -127,7 +128,7 @@ public class DesktopShutdownTests
     public async Task Stop_DoesNotRouteAnUnknownRemoteHostToLocal()
     {
         var manager = new FakeBridgeManager();
-        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+        await Assert.ThrowsAsync<DesktopStopException>(() =>
             new DesktopShutdown(manager, new TransportResolver(manager, manager))
                 .StopAsync(Desktop(Process("owner", "wsl"))));
         Assert.Empty(manager.Bridge.SentRequests);
@@ -138,7 +139,7 @@ public class DesktopShutdownTests
     {
         var manager = new FakeBridgeManager();
         Reply(manager, """{"stopped":true,"found":false,"keylessSessionsPresent":true}""");
-        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+        await Assert.ThrowsAsync<DesktopStopException>(() =>
             new DesktopShutdown(manager, new TransportResolver(manager, manager)).StopAsync(Desktop(Process("owner"))));
         Assert.Equal("sm.stop", Assert.Single(manager.Bridge.SentRequests).Method);
     }
@@ -172,7 +173,7 @@ public class DesktopShutdownTests
         var manager = new FakeBridgeManager();
         manager.Bridge.ResponseQueue.Enqueue(
             new JsonRpcResponse(1L, null, new JsonRpcError(-32000, "unreachable")));
-        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+        await Assert.ThrowsAsync<DesktopStopException>(() =>
             new DesktopShutdown(manager, new TransportResolver(manager, manager))
                 .StopAsync(Desktop(Process("raw-pty") with { Type = "pty" })));
         Assert.Equal("sm.stop", Assert.Single(manager.Bridge.SentRequests).Method);
@@ -183,7 +184,7 @@ public class DesktopShutdownTests
     {
         var manager = new FakeBridgeManager();
         var desktop = Desktop() with { Attachments = [new("agent", "acp", null, null, null, null)] };
-        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+        await Assert.ThrowsAsync<DesktopStopException>(() =>
             new DesktopShutdown(manager, new TransportResolver(manager, manager)).StopAsync(desktop));
         Assert.Empty(manager.Bridge.SentRequests);
     }
@@ -277,7 +278,7 @@ public class DesktopShutdownTests
             new JsonRpcResponse(1L, null, new JsonRpcError(-32000, "unreachable")));
         Reply(manager, """{"stopped":true,"found":true}""");
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+        await Assert.ThrowsAsync<DesktopStopException>(() =>
             new DesktopShutdown(manager, new TransportResolver(manager, manager))
                 .StopAsync(Desktop(Process("broken"), Process("healthy"))));
 
@@ -301,7 +302,7 @@ public class DesktopShutdownTests
         remote.GetOrCreateFailures.Enqueue(new InvalidOperationException("host unreachable"));
         Reply(local, """{"stopped":true,"found":true}""");
 
-        await Assert.ThrowsAsync<AggregateException>(() =>
+        await Assert.ThrowsAsync<DesktopStopException>(() =>
             new DesktopShutdown(local, new TransportResolver(remote, remote))
                 .StopAsync(Desktop(
                     Process("r1", "wsl", "wsl://Ubuntu"),
@@ -487,7 +488,7 @@ public class DesktopShutdownTests
         var stop = new DesktopShutdown(manager, new TransportResolver(manager, manager))
             .StopAsync(Desktop(PtyTile("tile", null)));
 
-        if (throws) await Assert.ThrowsAsync<InvalidOperationException>(() => stop);
+        if (throws) await Assert.ThrowsAsync<DesktopStopException>(() => stop);
         else await stop;
     }
 
@@ -520,7 +521,7 @@ public class DesktopShutdownTests
         manager.Bridge.ResponseQueue.Enqueue(
             new JsonRpcResponse(1L, null, new JsonRpcError(-32000, "unreachable")));
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+        await Assert.ThrowsAsync<DesktopStopException>(() =>
             new DesktopShutdown(manager, new TransportResolver(manager, manager))
                 .StopAsync(Desktop(PtyTile("tile", "p-pwsh"))));
 
@@ -581,7 +582,7 @@ public class DesktopShutdownTests
         var stop = new DesktopShutdown(manager, new TransportResolver(manager, manager)).StopAsync(
             Desktop(Process("owner")), [new("owner", null, "legacy-live")]);
         if (found) await stop;
-        else await Assert.ThrowsAsync<InvalidOperationException>(() => stop);
+        else await Assert.ThrowsAsync<DesktopStopException>(() => stop);
         var payload = JsonSerializer.SerializeToElement(manager.Bridge.SentRequests[1].Params);
         Assert.Equal("legacy-live", payload.GetProperty("sessionManagerId").GetString());
         Assert.True(payload.GetProperty("legacyOnly").GetBoolean());
@@ -690,5 +691,104 @@ public class DesktopShutdownTests
             .StopAsync(Desktop(Process("tab-local"), Process("tab-wsl", "wsl", "wsl://Ubuntu")), [],
                 new DesktopWorkOwner(null)));
         Assert.Empty(local.Bridge.SentRequests);
+    }
+
+    [Fact]
+    public async Task AnUnreachableHost_IsNamedPerRecord_AndAnotherFailureIsNot()
+    {
+        var local = new FakeBridgeManager();
+        var remote = new FakeBridgeManager();
+        remote.GetOrCreateFailures.Enqueue(new IOException("10.0.0.9 no route"));
+        Reply(local, """{"stopped":false}""");
+
+        var ex = await Assert.ThrowsAsync<DesktopStopException>(() =>
+            new DesktopShutdown(local, new TransportResolver(remote, remote))
+                .StopAsync(Desktop(Process("far", "wsl", "wsl://Ubuntu"), Process("near"))));
+
+        Assert.Equal(["far", "near"], ex.Faults.Select(f => f.Id));
+        Assert.Equal("Ubuntu", ex.Faults[0].Unreachable?.ConnectionKey);
+        Assert.Null(ex.Faults[1].Unreachable);
+    }
+
+    /// <summary>
+    /// "Forget it anyway" covers the records it named: their host is not connected to again, and the rest
+    /// of the desktop is still stopped. Force used to skip every stop.
+    /// </summary>
+    [Fact]
+    public async Task Forget_SkipsOnlyTheNamedRecords_AndStillStopsTheRest()
+    {
+        var local = new FakeBridgeManager();
+        var remote = new FakeBridgeManager();
+        Reply(local, """{"stopped":true,"found":true}""");
+
+        var outcome = await new DesktopShutdown(local, new TransportResolver(remote, remote))
+            .StopAsync(Desktop(Process("far", "wsl", "wsl://Ubuntu"), Process("near")), forget: new HashSet<string> { "far" });
+
+        Assert.Equal(0, remote.GetOrCreateCalls);
+        Assert.Equal(["near"], outcome.Stopped);
+    }
+
+    /// <summary>
+    /// A terminal whose tab left the desktop records no host this window can work out. The owner's daemon
+    /// holds it or minted its instance id, so it decides; the window used to keep the desktop over it.
+    /// </summary>
+    [Fact]
+    public async Task WithAnOwner_ARecordThisWindowCannotPlace_IsLeftToItsDaemon_UnclaimedEitherWay()
+    {
+        var manager = new FakeBridgeManager();
+        var desktop = Desktop() with { Attachments = [new("orphan", "pty", "gone-tab", "htop", null, null, null)] };
+
+        var outcome = await new DesktopShutdown(manager, new TransportResolver(manager, manager))
+            .StopAsync(desktop, [], new DesktopWorkOwner("workspace://me@host:22"));
+
+        Assert.Empty(outcome.Stopped);
+        Assert.Empty(outcome.OnOwnerHost);
+    }
+
+    /// <summary>
+    /// A task, a notice column or a browser panel is a binding, like a widget: it runs nothing and records
+    /// no host. Each kept its desktop on every shutdown, because the list of bindings named only three kinds.
+    /// </summary>
+    [Theory]
+    [InlineData("task")]
+    [InlineData("notice")]
+    [InlineData("browser")]
+    [InlineData("widget")]
+    public async Task ABinding_IsNothingToStop(string kind)
+    {
+        var manager = new FakeBridgeManager();
+        var desktop = Desktop() with { Attachments = [new("b", kind, null, null, null, null, null)] };
+        var outcome = await new DesktopShutdown(manager, new TransportResolver(manager, manager)).StopAsync(desktop);
+        Assert.Empty(outcome.Stopped);
+        Assert.Empty(manager.Bridge.SentRequests);
+    }
+
+    /// <summary>
+    /// A terminal whose recorded daemon is gone: every host the desktop uses answered, and none has it. One
+    /// that could not be asked may be the one holding it, so then it is not proven gone.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ATerminalOfADaemonThatIsGone_IsGone_OnlyOnceEveryHostHasAnswered(bool oneIsDown)
+    {
+        var local = new FakeBridgeManager();
+        var remote = new FakeBridgeManager();
+        if (oneIsDown) remote.GetOrCreateFailures.Enqueue(new IOException("down"));
+        Reply(local, """{"instanceId":"new-local"}""");
+        if (!oneIsDown) Reply(remote, """{"instanceId":"new-remote"}""");
+        Reply(local, """{"stopped":true,"found":false}""");
+        if (!oneIsDown) Reply(remote, """{"stopped":true,"found":false}""");
+        Reply(remote, """{"stopped":true,"found":false}""");
+        var desktop = Desktop(Process("a"), Process("b", "wsl", "wsl://Ubuntu")) with
+        {
+            Attachments = [new("lost", "pty", null, "htop", null, null, "a-daemon-that-is-gone")],
+        };
+
+        var stop = new DesktopShutdown(local, new TransportResolver(remote, remote))
+            .StopAsync(desktop, [], new DesktopWorkOwner(null));
+
+        if (oneIsDown) Assert.DoesNotContain("lost", (await Assert.ThrowsAsync<DesktopStopException>(() => stop)).Faults.Select(f => f.Id));
+        else Assert.Contains("lost", (await stop).Stopped);
     }
 }

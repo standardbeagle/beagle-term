@@ -248,6 +248,14 @@ internal sealed class BridgeNotificationRouter : IDisposable
 
                 var sessionManagerId = entry.SessionManagerId;
 
+                // It did not exit: the process that ran it went. Told to the page as the loss it is, on the one path every
+                // loss takes, because each of its exit listeners would end the block and forget the record.
+                if (e.Method == "process.exited" && LostWith(p) is { } lostWith)
+                {
+                    _sender.Send("process:interrupted", lostWith);
+                    return;
+                }
+
                 // Fast path: a chunk of output is written straight into its frontend frame —
                 // the same frame the slow path below builds, without re-parsing the params into
                 // a dictionary and serializing that again (BridgeFastPath). The routing decisions
@@ -308,6 +316,22 @@ internal sealed class BridgeNotificationRouter : IDisposable
     };
 
     private readonly bool _fastPath;
+
+    /// <summary><c>process:interrupted</c> for a <c>process.exited</c> that names what it was lost with, or null for an exit.</summary>
+    internal static Dictionary<string, object?>? LostWith(JsonElement p)
+    {
+        if (p.ValueKind != JsonValueKind.Object
+            || !p.TryGetProperty("lostWith", out var with) || with.ValueKind != JsonValueKind.String
+            || !p.TryGetProperty("processId", out var id) || id.ValueKind != JsonValueKind.String) return null;
+        var fields = new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["processIds"] = new[] { id.GetString() },
+            ["reason"] = "daemon-restarted",
+            ["lostWith"] = with.GetString(),
+        };
+        if (p.TryGetProperty("sessionManagerId", out var sm) && sm.ValueKind == JsonValueKind.String) fields["sessionManagerId"] = sm.GetString();
+        return fields;
+    }
 
     /// <summary>
     /// The fast frame for an object payload. The slow path's two object cases, both covered:

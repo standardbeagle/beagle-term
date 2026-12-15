@@ -1,0 +1,145 @@
+<!--
+  The prompts an agent chat has queued (design §6.1), as chips between the transcript and the composer.
+  It renders the state the daemon sends and turns each click into an op for it — Edit, Remove, Send now,
+  Resume, and for an item whose delivery is uncertain, Resend / Discard. It decides nothing itself.
+-->
+<script lang="ts">
+  import { chipLabel, type ChatQueueOp, type ChatQueueState } from '$lib/stores/chat-queue';
+
+  interface Props {
+    queue: ChatQueueState;
+    /** One op for the daemon. */
+    onOp: (op: ChatQueueOp) => void;
+    /** The last op the daemon refused, shown until the next one. */
+    error?: string | null;
+  }
+
+  let { queue, onOp, error = null }: Props = $props();
+
+  /** The item being edited and its draft. Component-local: nothing outside the chip reads it. */
+  let editingId = $state<string | null>(null);
+  let draft = $state('');
+
+  function startEdit(id: string, text: string) {
+    editingId = id;
+    draft = text;
+  }
+
+  function saveEdit() {
+    if (!editingId) return;
+    const text = draft.trim();
+    if (text) onOp({ op: 'edit', itemId: editingId, text });
+    editingId = null;
+  }
+
+  function editKey(e: KeyboardEvent) {
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); saveEdit(); }
+    else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); editingId = null; }
+  }
+
+  // An item that left the queue (sent, removed elsewhere) ends its edit.
+  $effect(() => {
+    if (editingId && !queue.items.some((i) => i.id === editingId)) editingId = null;
+  });
+</script>
+
+{#if queue.items.length > 0 || error}
+  <section class="chat-queue" aria-label="Queued prompts" data-testid="chat-queue">
+    {#if queue.items.length > 0}
+      <div class="queue-head">
+        <span class="queue-count">{queue.items.length} queued</span>
+        {#if queue.paused}
+          <span class="queue-paused" role="status" data-testid="chat-queue-paused">Paused: {queue.paused}</span>
+          <button type="button" class="q-btn" onclick={() => onOp({ op: 'resume' })} data-testid="chat-queue-resume">Resume</button>
+        {:else if queue.heldForUpgrade}
+          <span class="queue-paused" role="status">Waiting for the session server update</span>
+        {/if}
+      </div>
+    {/if}
+    <ul class="queue-items">
+      {#each queue.items as item (item.id)}
+        <li class="chip" data-state={item.state} data-testid="chat-queue-item">
+          {#if editingId === item.id}
+            <textarea
+              class="chip-edit"
+              aria-label="Edit queued prompt"
+              bind:value={draft}
+              onkeydown={editKey}
+              rows="2"
+            ></textarea>
+            <button type="button" class="q-btn" onclick={saveEdit}>Save</button>
+            <button type="button" class="q-btn" onclick={() => (editingId = null)}>Cancel</button>
+          {:else}
+            <span class="chip-text" title={item.text}>{chipLabel(item.text)}</span>
+            {#if item.state === 'uncertain'}
+              <span class="chip-note" role="status">Delivery uncertain</span>
+              <button type="button" class="q-btn" onclick={() => onOp({ op: 'resend', itemId: item.id })}>Resend</button>
+              <button type="button" class="q-btn" onclick={() => onOp({ op: 'discard', itemId: item.id })}>Discard</button>
+            {:else if item.state === 'dispatching' || queue.interrupting === item.id}
+              <span class="chip-note" role="status">Sending…</span>
+            {:else}
+              <button type="button" class="q-btn" aria-label={`Edit: ${chipLabel(item.text, 40)}`}
+                onclick={() => startEdit(item.id, item.text)}>Edit</button>
+              <button type="button" class="q-btn" aria-label={`Remove: ${chipLabel(item.text, 40)}`}
+                onclick={() => onOp({ op: 'remove', itemId: item.id })}>Remove</button>
+              <button type="button" class="q-btn" aria-label={`Send now: ${chipLabel(item.text, 40)}`}
+                onclick={() => onOp({ op: 'sendNow', itemId: item.id })}>Send now</button>
+            {/if}
+          {/if}
+        </li>
+      {/each}
+    </ul>
+    {#if error}
+      <div class="queue-error" role="alert" data-testid="chat-queue-error">{error}</div>
+    {/if}
+  </section>
+{/if}
+
+<style>
+  .chat-queue {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin: 0 var(--spacing-sm);
+    padding: 4px 6px;
+    border-top: 1px solid var(--border-color);
+    font-size: 0.8em;
+    flex-shrink: 0;
+  }
+  .queue-head { display: flex; align-items: center; gap: 8px; color: var(--text-muted); }
+  .queue-paused { color: var(--intent-warning); }
+  .queue-items { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 3px; max-height: 9rem; overflow-y: auto; }
+  .chip {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 6px;
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    background: var(--bg-secondary);
+    color: var(--text-primary);
+  }
+  .chip[data-state='uncertain'] { border-color: var(--intent-warning); }
+  .chip-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .chip-note { color: var(--text-muted); font-style: italic; }
+  .chip-edit {
+    flex: 1;
+    resize: vertical;
+    background: var(--bg-tertiary);
+    color: var(--text-primary);
+    border: 1px solid var(--border-color);
+    border-radius: 4px;
+    font: inherit;
+  }
+  .q-btn {
+    padding: 1px 8px;
+    background: var(--bg-tertiary);
+    color: var(--text-primary);
+    border: 1px solid var(--border-color);
+    border-radius: 4px;
+    font-size: 0.95em;
+    cursor: pointer;
+  }
+  .q-btn:hover { filter: brightness(1.15); }
+  .queue-error { color: var(--intent-error); }
+</style>

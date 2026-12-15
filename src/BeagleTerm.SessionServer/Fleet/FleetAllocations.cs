@@ -72,7 +72,7 @@ internal sealed partial class FleetAllocations : IDisposable
     public string LocalMachine => _localMachine;
     private volatile string _localMachine;
 
-    /// <summary>Whether this daemon aggregates the fleet (the lease-table owner).</summary>
+    /// <summary>Whether this daemon aggregates the fleet: the window's local daemon (not the lease-table owner when the inventory names a hub).</summary>
     public bool Aggregates { get; }
 
     /// <summary>Done once the inventory has been read and its machines' pollers made.</summary>
@@ -150,7 +150,7 @@ internal sealed partial class FleetAllocations : IDisposable
     private readonly Func<FleetMachineSpec, ITmanTransport?> _transportOf;
     private readonly bool _startPolling;
 
-    /// <param name="aggregates">True on the lease-table owner.</param>
+    /// <param name="aggregates">True on the window's local daemon.</param>
     /// <param name="inventoryPath">The machine inventory; null reads none (only this host).</param>
     /// <param name="startPolling">False for tests that drive polls themselves; the inventory is then read at once.</param>
     /// <param name="isMe">Whether an ssh destination is this machine; by address when null (<see cref="FleetLocality"/>).</param>

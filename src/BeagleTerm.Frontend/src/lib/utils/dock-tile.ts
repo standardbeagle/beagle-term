@@ -45,6 +45,16 @@ export function dockStatusMark(f: DockStatusFacts): DockStatusMark | null {
   return null;
 }
 
+/**
+ * Whether the icon throbs, beyond a needs-input ring, which always does. An open question holds the
+ * alarm until it is answered; a failure or a lost terminal says so and then rests, its mark staying.
+ * Nothing else throbs: working, quiet and finished are business as usual.
+ */
+export function dockRingAlert(f: { asks: number; status?: DockStatusMark['key'] }): 'hold' | 'brief' | undefined {
+  if (f.asks > 0 && f.status !== 'exited') return 'hold';
+  return f.status === 'error' || f.status === 'interrupted' ? 'brief' : undefined;
+}
+
 export interface DockBadgeFacts {
   /** Questions it asks the user that are not answered yet (interviews, asking posts). */
   asks: number;
