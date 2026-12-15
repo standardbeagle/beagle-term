@@ -152,6 +152,29 @@ public class AcpWatchTests : IAsyncLifetime
         return (owner, chatId);
     }
 
+    /// <summary>
+    /// A prompt the daemon's queue hands over is a prompt like any other: the phone is told of it. It used to reach only
+    /// the window holding the chat (<c>sent</c> on <c>acp.queue</c>), and the phone saw an answer with no question.
+    /// </summary>
+    [SkippableFact]
+    public async Task AWatcherIsToldOfAPromptTheQueueSends()
+    {
+        Skip.If(MockAcpCommand() is null, "Node or a space-free mock-acp.js path is unavailable");
+        var (owner, chatId) = await StartChatAsync("watch-queued");
+        await using var holder = owner;
+        await using var phone = await ConnectAsync();
+        await RequestAsync(phone, "acp.watch", new { sessionId = chatId, window = true, remote = true });
+
+        await RequestAsync(owner, "acp.input", new { sessionId = chatId, content = "/slow 300" });
+        var queued = await RequestAsync(owner, "acp.queue", new { sessionId = chatId, op = "add", text = "asked from the queue" });
+        Assert.False(queued.TryGetProperty("error", out _), queued.GetRawText());
+
+        var prompted = Inner(await ReadUntilAsync(phone, e => WatchedIs(e, "acp.prompted", "asked from the queue")));
+        // The holder has shown it from `sent`, and passes over a prompt that names no composer.
+        Assert.False(prompted.GetProperty("params").TryGetProperty("promptId", out _));
+        await ReadUntilAsync(phone, e => WatchedIs(e, "acp.delta", "asked from the queue"));
+    }
+
     [SkippableFact]
     public async Task AWatcherSeesTheConversationSoFar_ThenLive_AndTheHolderKeepsTheChat()
     {
