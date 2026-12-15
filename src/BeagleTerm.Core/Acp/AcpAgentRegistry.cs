@@ -28,6 +28,14 @@ public sealed record AcpAgentDefinition(
     public IReadOnlyDictionary<string, string> Environment { get; init; } = new Dictionary<string, string>();
 
     /// <summary>
+    /// This agent's own spellings of "approve everything" (<c>agy --dangerously-skip-permissions</c>, <c>copilot
+    /// --allow-all-tools</c>), beside <see cref="AcpPermissionPolicy.CommonAllowAllFlags"/>. A typed one is taken off
+    /// the launch and becomes the chat's Allow all level (<see cref="AcpPermissionPolicy.TakeAllowAllFlags"/>), which
+    /// BeagleTerm enforces by answering the agent's permission requests — see that class for why never the flag.
+    /// </summary>
+    public string[] AllowAllFlags { get; init; } = [];
+
+    /// <summary>
     /// What a user runs in a terminal to sign this agent in (D9), shown on the chat's signed-out card. Only a
     /// command checked against the vendor's own docs is recorded; null means "not verified", and the card falls
     /// back to the agent's own <c>authMethods</c> descriptions (<see cref="AcpSignIn"/>). The P1 login terminal
@@ -36,8 +44,12 @@ public sealed record AcpAgentDefinition(
     public string? LoginCommand { get; init; }
 }
 
-/// <summary>What a spec resolved to: the program, its arguments, and the agent it is (null for an unknown one).</summary>
-public sealed record AcpAgentLaunch(string Command, string[] Args, AcpAgentDefinition? Agent);
+/// <summary>
+/// What a spec resolved to: the program, its arguments, and the agent it is (null for an unknown one).
+/// <paramref name="AllowAll"/>: the user typed one of the agent's allow-all flags, which is not in
+/// <paramref name="Args"/> — the chat's permission level says it instead.
+/// </summary>
+public sealed record AcpAgentLaunch(string Command, string[] Args, AcpAgentDefinition? Agent, bool AllowAll = false);
 
 /// <summary>
 /// The ACP agents <c>/acp</c> knows by name — the daemon's one answer to "which agent is this, how is it run in ACP
@@ -49,7 +61,9 @@ public sealed record AcpAgentLaunch(string Command, string[] Args, AcpAgentDefin
 /// An entry is found by its <see cref="AcpAgentDefinition.Id"/> or by its executable's file name, so <c>/acp
 /// codex</c>, <c>/acp codex-acp</c> and <c>/acp /usr/local/bin/codex-acp</c> are one agent. A command with no entry
 /// launches bare: the correct default for a dedicated ACP adapter, and it keeps an unknown agent usable without a
-/// code change. Arguments a user types are honoured verbatim (<c>/acp my-agent --serve</c>).
+/// code change. Arguments a user types for an unknown agent are honoured verbatim (<c>/acp my-agent --serve</c>);
+/// for a known one they are ADDED to its ACP-mode arguments (<c>/acp agy --model x</c> is <c>agy acp --model x</c>),
+/// except its allow-all flags, which become the chat's permission level — see <see cref="Resolve"/>.
 /// </para>
 /// </summary>
 public static class AcpAgentRegistry
@@ -64,6 +78,7 @@ public static class AcpAgentRegistry
             "`brew install --cask copilot-cli`), then run `copilot` once and sign in with /login.",
             Offered: true)
         {
+            AllowAllFlags = ["--allow-all-tools", "--allow-all", "--yolo"],
             // Verified: docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/authenticate-copilot-cli
             // ("copilot login" starts the OAuth device flow; `/login` inside copilot is the same flow).
             LoginCommand = "copilot login",
@@ -76,6 +91,7 @@ public static class AcpAgentRegistry
             "(Windows PowerShell: `irm https://antigravity.google/cli/install.ps1 | iex`), then run `agy` once to sign in.",
             Offered: true)
         {
+            AllowAllFlags = ["--dangerously-skip-permissions"],
             // Verified: antigravity.google/docs/cli/install — there is no `agy login` subcommand; the first launch of
             // `agy` runs the Google sign-in (a browser, or a printed URL over SSH).
             LoginCommand = "agy",
@@ -100,6 +116,7 @@ public static class AcpAgentRegistry
             "when the chat asks, or set CODEX_API_KEY / OPENAI_API_KEY.",
             Offered: true)
         {
+            AllowAllFlags = ["--dangerously-bypass-approvals-and-sandbox", "--yolo"],
             // UNVERIFIED, so no LoginCommand: the adapter signs in through ACP `authenticate` (ChatGPT in a browser,
             // or an API key) and its README does not say it reads `codex login`'s credentials, nor is `codex` itself
             // necessarily installed beside it. The card shows the adapter's own authMethods instead.
@@ -112,6 +129,7 @@ public static class AcpAgentRegistry
             "app, as ~/.local/bin/agent), then sign in with `agent login` or set CURSOR_API_KEY.",
             Offered: true)
         {
+            AllowAllFlags = ["--force", "-f", "--yolo"],
             // Verified: cursor.com/docs/cli/reference/authentication ("agent login"; older docs spell it
             // `cursor-agent login`, which current installs no longer guarantee).
             LoginCommand = "agent login",
@@ -119,7 +137,8 @@ public static class AcpAgentRegistry
 
         // Legacy mappings, not offered. Gemini CLI is end-of-life — Antigravity (agy) replaced it — but a user who
         // still types `/acp gemini` or set BEAGLE_ACP_COMMAND=gemini keeps a working launch.
-        new("gemini", "Gemini CLI", "gemini", ["--experimental-acp"], InstallHint: null, Offered: false),
+        new("gemini", "Gemini CLI", "gemini", ["--experimental-acp"], InstallHint: null, Offered: false)
+            { AllowAllFlags = ["--yolo", "-y", "--approval-mode=yolo"] },
         new("goose", "Goose", "goose", ["acp"], InstallHint: null, Offered: false),
     ];
 
@@ -152,9 +171,21 @@ public static class AcpAgentRegistry
 
     /// <summary>
     /// The launch for a user's agent command: <paramref name="command"/> is its first word, <paramref name="args"/>
-    /// the rest. An agent's id becomes its program; a path or executable name keeps the user's spelling. Arguments
-    /// the user gave are authoritative — the registry's are added only when there are none, so an explicit invocation
-    /// can always override it (<c>/acp opencode acp</c> is never <c>opencode acp acp</c>).
+    /// the rest. An agent's id becomes its program; a path or executable name keeps the user's spelling.
+    /// <para>
+    /// For a known agent the user's arguments are its OPTIONS, and its ACP-mode arguments go in front of them unless
+    /// the user already named ACP mode (<see cref="NamesAcpMode"/>): <c>/acp agy --dangerously-skip-permissions</c>
+    /// launches <c>agy acp --dangerously-skip-permissions</c>, <c>/acp opencode acp</c> stays <c>opencode acp</c>
+    /// (never <c>opencode acp acp</c>), <c>/acp gemini --acp</c> stays as typed. The arguments used to REPLACE the
+    /// ACP-mode ones whenever there were any, so a flag the user runs the agent with every day started it in its
+    /// interactive mode: <c>agy --dangerously-skip-permissions</c> on a pipe never speaks ACP, and the chat sat on its
+    /// handshake for the full silence budget (the hub, 2026-12-13, every <c>/acp agy</c> after a live upgrade).
+    /// </para>
+    /// <para>
+    /// An allow-all flag is not an option at all: it is taken off the line and reported as
+    /// <see cref="AcpAgentLaunch.AllowAll"/>, so <c>/acp agy --dangerously-skip-permissions</c> launches <c>agy acp</c>
+    /// with the chat at Allow all (<see cref="AcpPermissionPolicy"/>).
+    /// </para>
     /// </summary>
     public static AcpAgentLaunch Resolve(string command, string[] args)
     {
@@ -164,7 +195,31 @@ public static class AcpAgentRegistry
         var named = string.Equals(command.Trim(), agent.Id, StringComparison.OrdinalIgnoreCase)
             && !string.Equals(agent.Id, agent.Executable, StringComparison.OrdinalIgnoreCase);
         var program = named ? agent.Executable : command;
-        return new AcpAgentLaunch(program, args.Length > 0 ? args : agent.Args, agent);
+        var (options, allowAll) = AcpPermissionPolicy.TakeAllowAllFlags(agent, args);
+        var launched = options.Length == 0 ? agent.Args
+            : NamesAcpMode(agent, options) ? options
+            : [.. agent.Args, .. options];
+        return new AcpAgentLaunch(program, launched, agent, allowAll);
+    }
+
+    /// <summary>
+    /// Whether <paramref name="args"/> already put <paramref name="agent"/> in ACP mode: they carry its own ACP-mode
+    /// arguments, or an argument that names ACP itself (<c>acp</c>, <c>--acp</c>, <c>--experimental-acp</c>) — the
+    /// user's own choice of how, honoured as typed. Anything else is an option of the agent's, not a mode.
+    /// </summary>
+    internal static bool NamesAcpMode(AcpAgentDefinition agent, IReadOnlyList<string> args)
+    {
+        if (agent.Args.Length > 0 && agent.Args.All(a => args.Contains(a, StringComparer.OrdinalIgnoreCase)))
+            return true;
+        return args.Any(a =>
+        {
+            var word = a.TrimStart('-');
+            var eq = word.IndexOf('=');
+            if (eq >= 0) word = word[..eq];
+            return word.Equals("acp", StringComparison.OrdinalIgnoreCase)
+                || word.EndsWith("-acp", StringComparison.OrdinalIgnoreCase)
+                || word.StartsWith("acp-", StringComparison.OrdinalIgnoreCase);
+        });
     }
 
     /// <summary>The activation arguments for <paramref name="command"/>, or an empty array (launch bare).</summary>

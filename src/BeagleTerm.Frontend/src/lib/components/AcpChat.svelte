@@ -1,6 +1,9 @@
 <script lang="ts">
   import { flushSync, untrack } from 'svelte';
   import AcpSettingControls from './AcpSettingControls.svelte';
+  import AcpPermissionControl from './AcpPermissionControl.svelte';
+  import { acpPermissionFields, parseAcpPermission, ACP_PERMISSION_WORDS, type AcpPermissionLevel } from '$lib/stores/acp-permission.svelte';
+  import { tryRequest } from '$lib/stores/rpc';
   import AcpActivity from './AcpActivity.svelte';
   import AcpSignInCard from './AcpSignInCard.svelte';
   import { readSignIn } from '$lib/utils/acp-sign-in';
@@ -73,6 +76,12 @@
      * Honoured only by agents that advertise it; the daemon starts fresh otherwise.
      */
     resumeAgentSessionId?: string;
+    /**
+     * A permission level the opener asked for (`chat open --permission`). The host decides.
+     * `openedByCaller`: `chat open` opened it and the user was not asked, so the host never starts it at Allow all.
+     */
+    permission?: string;
+    openedByCaller?: boolean;
     /** Reopens this chat from the overlay stack with the init the one resume path built (or a fresh start). */
     onRestart?: (init: AiChatInit) => void;
     onClose?: () => void;
@@ -81,7 +90,8 @@
   }
 
   let { session, command, initialPrompt, cwd, sessionManagerId, desktopId, ownerProcessId,
-        attachSessionId, resumeAgentSessionId, onRestart, onClose, onBackground, onInsertCommand }: Props = $props();
+        attachSessionId, resumeAgentSessionId, permission, openedByCaller,
+        onRestart, onClose, onBackground, onInsertCommand }: Props = $props();
 
   const agentLabel = $derived(command?.trim().split(/\s+/)[0] ?? '');
 
@@ -170,6 +180,27 @@
   /** The last `acp:update` was a `user_message_chunk`: the next one continues that message. */
   let lastUpdateWasUserChunk = false;
 
+  /**
+   * Asks the host for a new permission level. What the header shows changes only when the host says so
+   * (`acp:permissionLevel`, or this reply); a refusal is said in the chat, where the user is looking.
+   */
+  async function setPermission(level: AcpPermissionLevel) {
+    if (!session.sessionId) return;
+    const outcome = await tryRequest<{ level?: string }>('acp:setPermission', {
+      sessionId: session.sessionId, level, sessionManagerId
+    });
+    flushSync(() => {
+      if (outcome.ok) {
+        kept.permission = parseAcpPermission(outcome.value.level) ?? kept.permission;
+      } else {
+        session.messages = [...session.messages, {
+          id: crypto.randomUUID(), role: 'system', timestamp: new Date(),
+          content: `Permissions not changed: ${outcome.error.message}`
+        }];
+      }
+    });
+  }
+
   function setConfigOption(optionId: string, value: string) {
     if (!session.sessionId) return;
     send('acp:setConfigOption', { sessionId: session.sessionId, optionId, value });
@@ -195,6 +226,19 @@
   });
 
   /**
+   * The level a chat started in this one's place carries: the one this chat last had, so a Retry or Start over never
+   * goes back to the flag its command was typed with. Allow all was the user's here, so only a lower level still
+   * says a caller opened the chat.
+   */
+  function carriedPermission(): { permission?: string; openedByCaller?: boolean } {
+    const level = kept.permission ?? permission;
+    return {
+      ...(level ? { permission: level } : {}),
+      ...(openedByCaller && kept.permission !== 'allow-all' ? { openedByCaller: true } : {})
+    };
+  }
+
+  /**
    * The signed-out card's Retry (D9): re-creates the session — a fresh agent process that reads the
    * login the user just made — through the overlay's restart, the same close-and-reopen a recovered
    * chat's Restart uses. The signed-out session is retired only once the new one exists. The prompt the
@@ -205,7 +249,8 @@
     onRestart({
       ...(command ? { command } : {}),
       ...(cwd ? { cwd } : {}),
-      ...(initialPrompt ? { initialPrompt } : {})
+      ...(initialPrompt ? { initialPrompt } : {}),
+      ...carriedPermission()
     });
   } : undefined);
 
@@ -369,6 +414,7 @@
         command, initialPrompt, cwd, correlationId: session.correlationId, sessionManagerId,
         resumeAgentSessionId, ...(adoptQueueOf ? { adoptQueueOf } : {}),
         ...(resumeAgentSessionId ? autoContinueFields() : {}),
+        ...acpPermissionFields(permission, openedByCaller),
         // Settings → Agent tools, as facts: the daemon on the agent's host decides what is offered.
         mcp: acpMcpFacts()
       });
@@ -426,13 +472,14 @@
   function setup(sess: AiChatSession, helpers: AiChatHelpers): () => void {
     // The session whose turn state a close forgets. Plain: a teardown reads pre-batch signals.
     let boundTurnKey: string | null = sess.sessionId ?? null;
-    const unsubCreated = lifecycle.on<{ sessionId: string; correlationId?: string; continued?: string; queues?: boolean }>('acp:created', (payload) => {
+    const unsubCreated = lifecycle.on<{ sessionId: string; correlationId?: string; continued?: string; queues?: boolean; permission?: string }>('acp:created', (payload) => {
       // Binds only on the answer to the attempt in flight, once. Already bound: this is the answer
       // to a retried attach whose first answer arrived after all — binding again would re-record
       // the attachment and re-run the initial prompt. The recovered transcript this chat replaced
       // is closed in the same step this chat's own record is written below, so a reload never
       // restores both.
       if (!lifecycle.bind(payload.correlationId, payload.sessionId)) return;
+      kept.permission = parseAcpPermission(payload.permission);
       if (payload.queues === true) kept.queueSupported = true;
       bindCreated(payload.sessionId);
       showContinued(sess, payload);
@@ -608,12 +655,17 @@
       resume?: unknown;
       turnState?: unknown;
       continuable?: unknown;
+      permission?: string | null;
       queue?: unknown;
       turnFold?: unknown;
       terminals?: unknown;
     }>('acp:attached', (payload) => {
       if (payload.sessionId !== sess.sessionId) return;
       lifecycle.endReplay();
+      // The level now, after the replay (whose acp:permissionLevel lines are history).
+      // An ended chat has no level now; the last one replayed is what a Start over carries.
+      kept.permission = parseAcpPermission(payload.permission)
+        ?? (payload.recovered || payload.exited ? kept.permission : null);
       // The running turn's fold as it stands now; the ended turns' folds were in the replay.
       const runningFold = parseTurnFold(payload.turnFold);
       if (runningFold) sess.applyTurnFold(runningFold);
@@ -649,7 +701,7 @@
             ...(onRestart ? {
               onRestart: () => {
                 lifecycle.requestRestart();
-                onRestart(restart.init);
+                onRestart({ ...restart.init, ...carriedPermission() });
               },
               restartLabel: restart.label
             } : {})
@@ -673,6 +725,36 @@
           activity.noteUserResponded();
           sess.updateStatus(kept.signedOut ? 'Signed out' : payload.busy ? 'Responding...' : 'Ready', sess.lastResponse);
         }
+      });
+    });
+
+    // The level changed — here, on the phone, or in another window. Replayed ones are history; acp:attached restates.
+    const unsubPermissionLevel = lifecycle.on<{ sessionId: string; level?: string }>('acp:permissionLevel', (payload) => {
+      if (payload.sessionId !== sess.sessionId) return;
+      flushSync(() => { kept.permission = parseAcpPermission(payload.level) ?? kept.permission; });
+    });
+
+    // A request the host approved at this chat's level. Recorded in the transcript — live and replayed alike, since
+    // the host journals it — so an approval nobody clicked can still be read. If its prompt was on screen (the level
+    // was raised while it waited), the prompt is answered: take it down.
+    const unsubAutoApproved = lifecycle.on<{
+      sessionId: string; requestId?: string; title?: string | null; optionName?: string | null; optionId?: string; level?: string;
+    }>('acp:permissionAutoApproved', (payload) => {
+      if (payload.sessionId !== sess.sessionId) return;
+      const level = parseAcpPermission(payload.level);
+      const what = payload.title?.trim() || 'a tool call';
+      flushSync(() => {
+        sess.messages = [...sess.messages, {
+          id: crypto.randomUUID(), role: 'system', timestamp: new Date(),
+          content: `Approved automatically (${level ? ACP_PERMISSION_WORDS[level].label : 'permission level'}): ${what}`
+            + (payload.optionName ? ` — “${payload.optionName}”` : '')
+        }];
+        if (kept.pendingPermission && kept.pendingPermission.requestId === payload.requestId) {
+          kept.pendingPermission = null;
+          activity.noteUserResponded();
+          if (sess.isProcessing) sess.updateStatus('Responding...', sess.lastResponse);
+        }
+        if (kept.lastReplayedPermission?.requestId === payload.requestId) kept.lastReplayedPermission = null;
       });
     });
 
@@ -730,13 +812,14 @@
       });
     });
 
-    const unsubConfigOptions = lifecycle.on<{ sessionId: string; options: AcpConfigOption[] }>(
+    const unsubConfigOptions = lifecycle.on<{ sessionId: string; options: AcpConfigOption[]; skipsQuestions?: string | null }>(
       'acp:configOptions',
       (payload) => {
         if (payload.sessionId !== sess.sessionId) return;
         // flushSync: the picker is built from $state mutated in a WS handler — paint now.
         flushSync(() => {
           kept.configOptions = payload.options ?? [];
+          kept.skipsQuestions = typeof payload.skipsQuestions === 'string' ? payload.skipsQuestions : null;
         });
       }
     );
@@ -1037,6 +1120,8 @@
       unsubAttached();
       unsubCreated();
       unsubConfigOptions();
+      unsubPermissionLevel();
+      unsubAutoApproved();
       unsubQueue();
       unsubTurnFold();
       unsubTerminal();
@@ -1127,6 +1212,20 @@
   {/snippet}
 
   {#snippet headerRightExtra()}
+    <!-- How much the agent may do without asking: the host's level, Allow all badged while it holds. -->
+    <AcpPermissionControl
+      level={kept.permission}
+      disabled={!session.isConnected}
+      onchange={(level) => void setPermission(level)}
+    />
+    {#if kept.skipsQuestions}
+      <!-- The level promises questions this mode of the agent's own does not ask. Said, because the level would mislead. -->
+      <span class="acp-mode-warning" data-testid="acp-mode-warning"
+        title="The agent is in its own mode “{kept.skipsQuestions}”, in which it acts without asking. BeagleTerm cannot ask about what the agent does not. Change Mode to have it ask.">
+        Mode “{kept.skipsQuestions}” may not ask
+      </span>
+    {/if}
+
     <!-- The agent's own settings (model, mode, thinking, approval preset), as it reports them. -->
     <AcpSettingControls
       options={kept.configOptions}
@@ -1249,6 +1348,7 @@
     font-style: italic;
   }
 
+  .acp-mode-warning { font-size: 0.75rem; color: var(--intent-warning); white-space: nowrap; }
   .acp-permission {
     display: flex;
     justify-content: center;

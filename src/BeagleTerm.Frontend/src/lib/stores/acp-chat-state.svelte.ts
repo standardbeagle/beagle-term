@@ -9,6 +9,7 @@
  * already lived on the session; this is the rest of what a remount must find where it left it.
  * (`.claude/rules/no-dom-state`: what must survive a desktop switch belongs in a store.)
  */
+import type { AcpPermissionLevel } from '$lib/stores/acp-permission.svelte';
 import { createAcpActivity } from './acp-activity.svelte';
 import { EMPTY_QUEUE, type ChatQueueState } from './chat-queue';
 import { createAcpTerminals } from './acp-terminals.svelte';
@@ -64,6 +65,8 @@ export interface AcpPermissionPrompt {
 
 export function createAcpChatState() {
   let pendingPermission = $state<AcpPermissionPrompt | null>(null);
+  let permission = $state<AcpPermissionLevel | null>(null);
+  let skipsQuestions = $state<string | null>(null);
   let configOptions = $state<AcpConfigOption[]>([]);
   let reasoningContent = $state('');
   let queue = $state<ChatQueueState>(EMPTY_QUEUE);
@@ -79,6 +82,15 @@ export function createAcpChatState() {
     /** The prompt on screen, or null. */
     get pendingPermission() { return pendingPermission; },
     set pendingPermission(v) { pendingPermission = v; },
+    /**
+     * The chat's permission level as the host last reported it (`acp:created`, `acp:attached`, `acp:permissionLevel`);
+     * null until bound, or for a host that reports none.
+     */
+    get permission() { return permission; },
+    /** The agent's own mode, by name, when the host says it skips questions the level promises. */
+    get skipsQuestions() { return skipsQuestions; },
+    set skipsQuestions(v) { skipsQuestions = v; },
+    set permission(v) { permission = v; },
     /** Settings the agent reports about itself (opencode: model / mode / effort). */
     get configOptions() { return configOptions; },
     set configOptions(v) { configOptions = v; },

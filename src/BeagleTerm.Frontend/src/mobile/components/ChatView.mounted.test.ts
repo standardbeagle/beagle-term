@@ -192,4 +192,26 @@ describe('the phone’s agent chat', () => {
     const refused = await render(off);
     await vi.waitFor(() => expect($(refused, 'chat-watch-error')?.textContent).toContain('Agent chats'));
   });
+
+  it('badges Allow all, follows the level, and puts each automatic approval in the conversation', async () => {
+    const t = fakeTransport();
+    const host = await render(t);
+    t.emit('acp.attached', { busy: false, pendingPermissionIds: [], permission: 'allow-all' });
+    await tick();
+    expect($(host, 'chat-allow-all')).not.toBeNull();
+    t.emit('acp.permissionAutoApproved', { requestId: 'r1', title: 'Run npm test', optionName: 'Allow', level: 'allow-all' });
+    await tick();
+    expect(host.textContent).toContain('Approved automatically (Allow all): Run npm test — “Allow”');
+    t.emit('acp.permissionLevel', { level: 'ask' });
+    await tick();
+    expect($(host, 'chat-allow-all')).toBeNull();
+  });
+
+  it('says when the agent’s own mode may not ask', async () => {
+    const t = fakeTransport();
+    const host = await render(t);
+    t.emit('acp.configOptions', { options: [], skipsQuestions: 'Full access' });
+    await tick();
+    expect($(host, 'chat-mode-warning')?.textContent).toContain('Full access');
+  });
 });
