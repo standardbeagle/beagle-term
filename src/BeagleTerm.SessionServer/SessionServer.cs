@@ -489,6 +489,9 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// <summary>A test daemon's private state root (its ledger, data, transcripts), or null for a production one.</summary>
     internal string? IsolatedStateRootForTests => _isolatedStateRoot;
 
+    /// <summary>The <c>process.*</c> handler, for tests that check what it holds.</summary>
+    internal ProcessRpcHandler ProcessHandlerForTests => _processHandler;
+
     /// <summary>Test seam: every transcript write so far has landed (or <c>""</c> without a store).</summary>
     internal async Task FlushTranscriptsForTestsAsync()
     {
@@ -933,6 +936,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         // A pending upgrade (or any shutdown plan) holds every chat's prompt queue at turn end, so a busy queue
         // never starves it; the queue drains when the plan is cancelled. Read through the field: tests swap it.
         _acpHandler.UpgradeHolds = () => _shutdown?.HasPlan == true;
+        _processHandler.QueueUpgradeHolds = () => _shutdown?.HasPlan == true;
         _processHandler.Bus = _events;
         _operationHandler.Bus = _events;
         _messageHandler.Bus = _events;
@@ -2410,6 +2414,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         RunDisposeStep("ai", _aiManager.Dispose);
 
         await RunDisposeStepAsync("acp", () => _acpHandler.DisposeAsync().AsTask());
+        await RunDisposeStepAsync("claude queue", () => { _processHandler.DisposeChatQueue(); return Task.CompletedTask; });
 
         // Dispose all filetree watches (server shutdown)
         RunDisposeStep("capabilities", _capabilities.Dispose);
