@@ -408,6 +408,44 @@ Sources were read on 2026-12-12 unless a date is given.
    - An opt-in "ask for a recap" button sends a visible prompt. Its reply is labelled a recap, never mixed
      with the derived facts (D14).
 
+#### Shipped (items 1–2, ACP; the `/claude` mapper without its delivery)
+
+- **The reducer** is `ChatTurnFold` (`src/BeagleTerm.Core/Agents/Turns/`): one turn, fed the common
+  turn-event calls (`Text`, `ToolStarted`, `ToolUpdated`, `AwaitUser`, `UserAnswered`, `End`). Its
+  snapshot carries the typed counts (distinct files for edits and reads), the latest call, the rows
+  (capped at 200, the rest counted), the turn's text segments with their fold membership, and the
+  anchor segment the fold line sits before. Narration is prose a call followed that is under 300
+  characters and does not end in `?`. A failed call, a call awaiting a permission prompt, a `question`
+  call and (while running) the running call are never folded. At the end an open call becomes
+  `interrupted`. A text-only turn has no fold; a stopped one always has one, so it can say "You stopped
+  after …".
+- **Mappers**: `AcpTurnMapper` (raw `session/update` plus the permission request) and
+  `ClaudeTurnMapper` (one stream-json line). Nothing after them branches on the adapter.
+- **ACP delivery**: `AcpTurnTracker` (one per `AcpService`, in the daemon's `AcpRpcHandler` and in the
+  GUI's no-bridge `LocalAcpChannel`) sends `acp.turnFold {sessionId, fold}`. A running fold is sent
+  unjournaled, only when a call starts or changes (never for streamed output or prose), and is restated
+  in `acp.attached.turnFold`. The final fold (`completed` / `stopped` / `failed`, from the idle's
+  outcome; an agent exit is `failed`) is journaled and goes out ahead of `acp.idle`, so an attach replay
+  and a recovered chat's transcript render their turns folded with no second reducer. `acp.delta` now
+  carries `segKey`, the text segment the prose belongs to; the window starts a new message per segment
+  and the fold names messages by that key.
+- **Rendering**: `AiChat.svelte` lays the transcript out with `layoutTranscript`
+  (`lib/stores/chat-turn-fold.ts`) and draws `ai/TurnFold.svelte`, a button with `aria-expanded`. The
+  open state lives on the session. `AcpActivity.svelte` keeps only the plan and the silence diagnostic;
+  its tool-call reduction, batch markers and done bar are deleted.
+- **Deviations**:
+  - The event is `acp.turnFold`, not `chat.turn`: `process.turn` already names the B11 turn state, and
+    every other ACP notification is `acp.*`.
+  - Turns are not yet persisted in their own `turns` kind. The final fold rides the ACP journal, which
+    is enough for items 1–2. The `turns` kind arrives with the P1 card.
+  - A chat recorded before this shipped replays its prose with no fold and no tool rows; there is no
+    raw-row fallback.
+  - `/claude`: the mapper and its tests ship. Feeding it from the pipes read loop, the
+    `process.turnFold` notification and its GUI relay, the rebuild from the ring on attach, and
+    `ClaudeChat.svelte` keying its messages by message id are a follow-up. `/claude` keeps its single
+    "active tool" line until then.
+  - Thinking is left as it was: ACP's reasoning toggle is outside the fold.
+
 #### Where this lives
 
 | Piece | Owner |

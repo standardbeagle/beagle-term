@@ -19,6 +19,7 @@
   import ApproveControl from './components/ApproveControl.svelte';
   import { createApprovals, type Approvals } from './approvals';
   import TerminalsView from './components/TerminalsView.svelte';
+  import ChatPermission from './components/ChatPermission.svelte';
   import UndoSnackbar from './components/UndoSnackbar.svelte';
   import {
     browserUpdateEnv,
@@ -414,7 +415,11 @@
     {#key openedChat.chatId}
       <ChatView {transport} target={openedChat} onclose={() => chats?.close()}
         where={chatWhere(openedChat.chatId)}
-        onresume={scopes.includes('agents') ? () => chats!.resume(openedChat) : undefined} />
+        onresume={scopes.includes('agents') ? () => chats!.resume(openedChat) : undefined}>
+        {#snippet permission(p)}
+          <ChatPermission transport={transport!} {scopes} {...p} />
+        {/snippet}
+      </ChatView>
     {/key}
   {/if}
 

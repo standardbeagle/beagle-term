@@ -7,6 +7,7 @@ import { typographyStore } from '$lib/theme/typography.svelte';
 import { mergeRules, type ResumeRule } from '$lib/utils/process-resume';
 import { isClipboardPolicy, type ClipboardPolicy } from '$lib/utils/osc52';
 import { autoContinueSetting } from '$lib/stores/auto-continue.svelte';
+import { acpPermissionDefault, parseAcpPermission, type AcpPermissionLevel } from '$lib/stores/acp-permission.svelte';
 import {
   DEFAULT_TYPOGRAPHY, clampFontSize, clampLineHeight, parseStoredNumber, type Typography
 } from '$lib/theme/typography';
@@ -102,11 +103,14 @@ const KEY_CLAUDE_TUI = 'settings.claude.tui';
 /** Continue a chat or terminal an upgrade cut off mid-turn once it is back ('0' off; on by default). See auto-continue.svelte.ts. */
 const KEY_AUTO_CONTINUE = 'settings.agents.autoContinue';
 
+/** The permission level a new /acp chat starts at when nothing more specific applies. See acp-permission.svelte.ts. */
+const KEY_ACP_PERMISSION = 'settings.agents.acpPermission';
+
 /** User resume rules (JSON array of {@link ResumeRule}); layered over the built-ins. */
 const KEY_RESUME_RULES = 'settings.resume.rules';
 
 const ALL_KEYS = [
-  KEY_RESUME_RULES, KEY_AUTO_CONTINUE,
+  KEY_RESUME_RULES, KEY_AUTO_CONTINUE, KEY_ACP_PERMISSION,
   KEY_DEBUG_DIAGNOSTICS, KEY_ATTENTION_SOUND, KEY_CLIPBOARD_WRITE, KEY_CLIPBOARD_READ,
   KEY_INPUT_POSITION, KEY_PSBASHRC_MODE, KEY_PSBASHRC_PATH, KEY_CLAUDE_TUI,
   KEY_APPEARANCE, KEY_UI_FAMILY, KEY_MONO_FAMILY,
@@ -156,6 +160,9 @@ function createSettingsStore() {
         break;
       case KEY_AUTO_CONTINUE:
         autoContinueSetting.apply(value !== '0');
+        break;
+      case KEY_ACP_PERMISSION:
+        acpPermissionDefault.apply(parseAcpPermission(value) ?? 'ask');
         break;
       case KEY_DEBUG_DIAGNOSTICS:
         debugDiagnostics = value === '1';
@@ -215,6 +222,7 @@ function createSettingsStore() {
     get debugDiagnostics() { return debugDiagnostics; },
     get attentionSound() { return attentionSound; },
     get agentAutoContinue() { return autoContinueSetting.enabled; },
+    get acpPermissionDefault(): AcpPermissionLevel { return acpPermissionDefault.level; },
     get clipboardWrite() { return clipboardWrite; },
     get clipboardRead() { return clipboardRead; },
     get appearanceMode() { return appearanceMode; },
@@ -278,6 +286,11 @@ function createSettingsStore() {
     setAgentAutoContinue(value: boolean) {
       autoContinueSetting.apply(value);
       persist(KEY_AUTO_CONTINUE, value ? '1' : '0');
+    },
+
+    setAcpPermissionDefault(value: AcpPermissionLevel) {
+      acpPermissionDefault.apply(value);
+      persist(KEY_ACP_PERMISSION, value);
     },
 
     setAttentionSound(value: boolean) {

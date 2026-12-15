@@ -13,7 +13,7 @@ namespace BeagleTerm.Tests.PtyHosting;
 /// <summary>
 /// A session server that CRASHED leaves its terminals running in the PTY host, and the next one takes them over
 /// (docs/design/live-upgrade.md §10.7): same process, same ids, same screen, output continuing. What it cannot take over
-/// — no note, a note that has already cost servers their lives — it ends, as every crash used to end everything.
+/// — no note this build can read — it ends, as every crash used to end everything.
 /// The daemon's death is in-process here (<c>CrashForTestsAsync</c>: its socket and its host connection go, and it says
 /// nothing); windows-crash-recovery.spec.ts kills the real one.
 /// </summary>
@@ -49,6 +49,16 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
         catch (Exception) { /* the host is gone */ }
         await PtyHostRouting.ResetForTestsAsync();
         try { Directory.Delete(_root, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+    }
+
+    private static async Task<int?> AttemptsOfAsync(string processId)
+    {
+        using var cts = new CancellationTokenSource(TestTimeouts.Hang);
+        var host = await PtyHostRouting.ExistingAsync(cts.Token);
+        foreach (var s in await host!.ListAsync(cts.Token))
+            if (await host.ReadNoteAsync(s.Session, cts.Token) is { } kept && CrashNote.Read(kept.Note) is { } note && note.Process!.Id == processId)
+                return note.Attempts;
+        return null;
     }
 
     private static void SkipUnlessShell() =>
@@ -119,27 +129,208 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
     }
 
     [SkippableFact]
-    public async Task ASecondCrash_IsRecoveredToo_AndTheThirdInARowWithoutAStableServer_EndsTheTerminal()
+    public async Task ATerminalThreeServersInARowWentDownWith_IsStillTakenOver_WithoutItsSavedScreen()
     {
         SkipUnlessShell();
         UseHost();
         var server = await StartAsync(Daemon.CreateIsolatedForTests());
         try
         {
-            var (_, pid, _) = await LiveUpgradeTests.StartTickingTerminalAsync(server);
+            var (processId, pid, _) = await LiveUpgradeTests.StartTickingTerminalAsync(server);
+            async Task<bool> HeldAsync()
+            {
+                await using var client = await DaemonWireClient.ConnectAsync(server);
+                return LiveUpgradeTests.Result(await client.RequestAsync("process.listActivity", new { }), "process.listActivity").GetRawText().Contains(processId);
+            }
+            async Task NextAsync()
+            {
+                await CrashAsync(server);
+                server = Daemon.CreateSuccessorForTests(server);
+                await StartAsync(server);
+            }
             await server.WriteCrashNotesAsync();
             for (var crash = 1; crash <= CrashNote.MaxAttempts; crash++)
             {
-                await CrashAsync(server);
-                server = await StartAsync(Daemon.CreateSuccessorForTests(server));
-                Assert.True(LiveUpgradeTests.IsAlive(pid), $"still running after crash {crash}");
+                await NextAsync();
+                Assert.True(await HeldAsync(), $"taken over after crash {crash}");
                 await server.WriteCrashNotesAsync(); // its own note keeps the count: it has not been up long enough
             }
-            await CrashAsync(server);
-            server = await StartAsync(Daemon.CreateSuccessorForTests(server));
-            await AssertEndsAsync(pid, "a terminal three servers in a row went down with is not taken over a fourth time");
+
+            // One started on this server has been through nothing: the old one's count is not its own.
+            var (newer, _, _) = await LiveUpgradeTests.StartTickingTerminalAsync(server);
+            await server.WriteCrashNotesAsync();
+            Assert.Equal(0, await AttemptsOfAsync(newer));
+            Assert.Equal(CrashNote.MaxAttempts, await AttemptsOfAsync(processId));
+
+            await NextAsync();
+            Assert.True(await HeldAsync(), "the fourth holds it too: never left out, and never ended for the count");
+            Assert.True(LiveUpgradeTests.IsAlive(pid));
+            Assert.Empty(server.LeftRunning.StillRunning);
         }
         finally { await server.DisposeAsync(); }
+    }
+
+    /// <summary>
+    /// A terminal whose host does not answer for it at start is running, not lost: the server says so on every question
+    /// about it, never "not found" (which a window reads as proof that it ended), and takes it over as soon as it answers.
+    /// </summary>
+    [SkippableFact]
+    public async Task ATerminalThatDoesNotAnswerAtStart_IsSaidToRun_AndARetryTakesItOver()
+    {
+        SkipUnlessShell();
+        UseHost();
+        var first = await StartAsync(Daemon.CreateIsolatedForTests());
+        Daemon? next = null;
+        try
+        {
+            var (processId, pid, managerId) = await LiveUpgradeTests.StartTickingTerminalAsync(first);
+            await first.WriteCrashNotesAsync();
+            await CrashAsync(first);
+
+            var silent = true;
+            next = Daemon.CreateSuccessorForTests(first);
+            next.CrashRecoveryWait = TimeSpan.Zero;
+            next.UnansweredForTests = id => id == processId && Volatile.Read(ref silent);
+            await StartAsync(next);
+            await using var client = await DaemonWireClient.ConnectAsync(next);
+
+            var reconcile = LiveUpgradeTests.Result(await client.RequestAsync("sm.reconcile", new { sessionManagerId = managerId }), "sm.reconcile");
+            Assert.Equal(processId, Assert.Single(reconcile.GetProperty("stillRunning").GetProperty("ids").EnumerateArray()).GetString());
+            var refused = (await client.RequestAsync("process.attach", new { processId })).GetRawText();
+            Assert.Contains("Still running", refused);
+            Assert.DoesNotContain("not found", refused);
+            Assert.True(LiveUpgradeTests.IsAlive(pid));
+
+            Volatile.Write(ref silent, false);
+            LiveUpgradeTests.Result(await client.RequestAsync("process.attach", new { processId }), "process.attach");
+            Assert.True(LiveUpgradeTests.IsAlive(pid));
+            Assert.Empty(next.LeftRunning.StillRunning);
+        }
+        finally
+        {
+            await first.DisposeAsync();
+            if (next is not null) await next.DisposeAsync();
+        }
+    }
+
+    /// <summary>
+    /// The host itself does not answer at start (a busy machine): it runs, so its terminals do. Nothing is called lost, no
+    /// upgrade leaves them behind, and they are taken over once it answers.
+    /// </summary>
+    [SkippableFact]
+    public async Task AHostThatDoesNotAnswerAtStart_LosesNothing()
+    {
+        SkipUnlessShell();
+        UseHost();
+        var first = await StartAsync(Daemon.CreateIsolatedForTests());
+        Daemon? next = null;
+        try
+        {
+            var (processId, pid, managerId) = await LiveUpgradeTests.StartTickingTerminalAsync(first);
+            await first.WriteCrashNotesAsync();
+            Assert.True(PtyHostRouting.HostRuns());
+            await CrashAsync(first);
+
+            var silent = true;
+            PtyHostRouting.SilentForTests = () => Volatile.Read(ref silent);
+            next = Daemon.CreateSuccessorForTests(first);
+            next.CrashRecoveryWait = TimeSpan.Zero; // it never answers while the server starts
+            await StartAsync(next);
+            await using var client = await DaemonWireClient.ConnectAsync(next);
+            var reconcile = LiveUpgradeTests.Result(await client.RequestAsync("sm.reconcile", new { sessionManagerId = managerId }), "sm.reconcile");
+            Assert.True(reconcile.GetProperty("stillRunning").GetProperty("unnamed").GetBoolean());
+            Assert.DoesNotContain("not found", (await client.RequestAsync("process.attach", new { processId })).GetRawText());
+            var upgrade = await next.UpgradeAsync(_ => throw new InvalidOperationException("no successor may be started"), CancellationToken.None);
+            Assert.False(upgrade.Upgraded);
+
+            Volatile.Write(ref silent, false);
+            LiveUpgradeTests.Result(await client.RequestAsync("process.attach", new { processId }), "process.attach");
+            Assert.True(LiveUpgradeTests.IsAlive(pid));
+            Assert.False(next.LeftRunning.Unnamed);
+        }
+        finally
+        {
+            PtyHostRouting.SilentForTests = null;
+            await first.DisposeAsync();
+            if (next is not null) await next.DisposeAsync();
+        }
+    }
+
+    /// <summary>
+    /// A host that is only slow: the server waits for it rather than serve without its terminals, which is what left a
+    /// window with empty terminals for programs that were running.
+    /// </summary>
+    [SkippableFact]
+    public async Task AHostThatIsSlowAtStart_IsWaitedFor_AndEveryTerminalIsHeldBeforeAWindowConnects()
+    {
+        SkipUnlessShell();
+        UseHost();
+        var first = await StartAsync(Daemon.CreateIsolatedForTests());
+        Daemon? next = null;
+        try
+        {
+            var (processId, _, _) = await LiveUpgradeTests.StartTickingTerminalAsync(first);
+            await first.WriteCrashNotesAsync();
+            await CrashAsync(first);
+
+            var hostAsked = 0;
+            PtyHostRouting.SilentForTests = () => Interlocked.Increment(ref hostAsked) <= 1;
+            var terminalAsked = 0;
+            next = Daemon.CreateSuccessorForTests(first);
+            next.UnansweredForTests = _ => Interlocked.Increment(ref terminalAsked) <= 1;
+            await StartAsync(next).WaitAsync(TestTimeouts.Hang);
+            Assert.True(hostAsked > 1 && terminalAsked > 1);
+            Assert.Empty(next.LeftRunning.StillRunning);
+            Assert.False(next.LeftRunning.Unnamed);
+            await using var client = await DaemonWireClient.ConnectAsync(next);
+            Assert.Contains(processId, LiveUpgradeTests.Result(await client.RequestAsync("process.listActivity", new { }), "process.listActivity").GetRawText());
+        }
+        finally
+        {
+            PtyHostRouting.SilentForTests = null;
+            await first.DisposeAsync();
+            if (next is not null) await next.DisposeAsync();
+        }
+    }
+
+    /// <summary>
+    /// The server takes terminals over before it accepts a client. Building their PowerShell sessions is not part of that:
+    /// it takes seconds on a cold server, the window killed servers that were doing it, and did so until the terminal was
+    /// given up on.
+    /// </summary>
+    [SkippableFact]
+    public async Task TakingOver_DoesNotWaitForAPowerShellSession()
+    {
+        SkipUnlessShell();
+        UseHost();
+        var first = await StartAsync(Daemon.CreateIsolatedForTests());
+        Daemon? next = null;
+        var never = new TaskCompletionSource();
+        // The one place that builds a PowerShell session is occupied for as long as the test says.
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Thread? builder = null;
+        try
+        {
+            var (processId, _, _) = await LiveUpgradeTests.StartTickingTerminalAsync(first);
+            await first.WriteCrashNotesAsync();
+            await CrashAsync(first);
+            builder = new Thread(() => PowerShellWarmup.Serialize("test", () => { entered.SetResult(); never.Task.Wait(); return 0; })) { IsBackground = true };
+            builder.Start();
+            await entered.Task.WaitAsync(TestTimeouts.Hang);
+
+            next = Daemon.CreateSuccessorForTests(first);
+            await StartAsync(next).WaitAsync(TestTimeouts.Hang);
+            await using var client = await DaemonWireClient.ConnectAsync(next);
+            var held = LiveUpgradeTests.Result(await client.RequestAsync("process.listActivity", new { }), "process.listActivity").GetRawText();
+            Assert.Contains(processId, held);
+        }
+        finally
+        {
+            never.TrySetResult();
+            builder?.Join(TestTimeouts.Hang);
+            await first.DisposeAsync();
+            if (next is not null) await next.DisposeAsync();
+        }
     }
 
     [SkippableFact]

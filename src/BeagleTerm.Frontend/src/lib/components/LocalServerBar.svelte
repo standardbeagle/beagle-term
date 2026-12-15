@@ -7,10 +7,19 @@
    */
   import { connectionStore, LOCAL_CONNECTION_KEY } from '$lib/stores/connection.svelte';
   import { localHolder } from '$lib/stores/local-holder.svelte';
+  import { localServer } from '$lib/stores/local-server.svelte';
   import { tryRequest } from '$lib/stores/rpc';
 
   /** Shorter than this and the user has seen nothing. */
   const SAY_AFTER_MS = 4_000;
+  /** A server that has been starting this long may be stuck: the user is offered another. Never done for them. */
+  const OFFER_RESTART_MS = 60_000;
+
+  const starting = $derived(localServer.startingMs ?? 0);
+  const took = (ms: number) => {
+    const s = Math.floor(ms / 1000);
+    return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`;
+  };
 
   const cs = $derived(connectionStore.getConnectionState(LOCAL_CONNECTION_KEY));
   const coming = $derived(cs?.state === 'reconnecting' || cs?.state === 'connecting');
@@ -37,7 +46,27 @@
 
 <!-- A server the window will not use has its own line, with its own way out. -->
 {#if !localHolder.holder}
-  {#if cs?.state === 'failed'}
+  {#if starting >= SAY_AFTER_MS}
+    <div class="server-bar" role="status" data-testid="local-server-bar">
+      <span class="summary">
+        BeagleTerm's background process is starting: <span class="took" aria-live="off" data-testid="local-server-starting">{took(starting)}</span> so far.
+        {#if starting >= OFFER_RESTART_MS}
+          If it is stuck, restart it. {localServer.keepsTerminals
+            ? 'That ends only the process that is starting. Programs in your terminals keep running.'
+            : 'That ends only the process that is starting, which holds no terminals yet.'}
+        {:else if localServer.keepsTerminals}
+          Programs in your terminals keep running.
+        {/if}
+        {#if localServer.error}<span class="error" data-testid="local-server-error">{localServer.error}</span>{/if}
+      </span>
+      {#if starting >= OFFER_RESTART_MS}
+        <button type="button" disabled={localServer.restarting} aria-busy={localServer.restarting}
+          data-testid="local-server-restart" onclick={() => void localServer.restart()}>
+          {localServer.restarting ? 'Restarting…' : 'Restart it'}
+        </button>
+      {/if}
+    </div>
+  {:else if cs?.state === 'failed'}
     <div class="server-bar failed" role="alert" data-testid="local-server-bar">
       <span class="icon" aria-hidden="true">!</span>
       <span class="summary">{cs.error || "BeagleTerm's background process on this computer did not start."}</span>
@@ -72,6 +101,14 @@
   .icon {
     font-weight: 700;
     color: var(--intent-error);
+  }
+
+  .error {
+    color: var(--intent-error);
+  }
+
+  .took {
+    font-variant-numeric: tabular-nums;
   }
 
   .summary {

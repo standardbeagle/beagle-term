@@ -625,11 +625,31 @@ nothing is wrong (`SessionServer.CrashRecovery.cs`).
   takes them). It attaches each noted session from its offset, replays onto the screen what the
   crashed daemon had already been sent (nobody is notified of it again), and adopts them through
   `AdoptHandover`. Clients see an upgrade: the same ids, and a lineage naming the daemon that went.
-  The whole step is bounded (6 s; the window waits 10 s for a new daemon). A terminal that does not
-  answer in time is left running, unheld, for the next start.
+  The daemon waits for the host before it serves: up to 60 s while the host gives nothing up, and one more
+  try when only some terminals did not answer. Serving without them showed empty terminals for programs that ran.
 - **What is still ended:** a session with no note this build can read (a host from before notes, a
-  later note format), and one that three daemons in a row went down with inside a minute of taking
-  it over (`CrashNote.Attempts`), so a terminal that takes its daemon with it cannot do so for ever.
+  later note format).
+- **A terminal that takes its daemon with it** cannot do so every second: after three daemons in a row
+  went down inside a minute of taking it over (`CrashNote.Attempts`) it is taken over without its saved
+  screen, which may be the cause. It is never ended for the count, which cannot tell it from a terminal
+  whose daemons were killed for starting slowly.
+- **A terminal whose host does not answer in time** runs on. The daemon serves without it, says
+  `stillRunning` on every list and reconcile, tries again every five seconds and whenever a window asks
+  (its Retry now), and the window says "Still running", never "lost".
+- **A host that runs and does not answer at all** (it holds its lock file) is the same case for everything
+  in it. Until it answers, a terminal the daemon does not know "may still be running", never "not found".
+  No live upgrade starts while anything is left: a successor looks for nothing it was not handed.
+- **The host answers however many terminals it has.** Each quiet one keeps a pool thread on Windows, and the
+  pool starts with one per core: with more terminals than cores, requests went unanswered for 10 to 30 s.
+  A host that was already running keeps its old limit until it ends.
+- **Two daemons never share the terminals.** One that was stuck and wakes up finds the socket served and
+  exits without touching the host. Finding the socket dead, removing it and binding are one step under
+  `<socket>.bind`, and a probe nobody refuses counts as alive (`LocalSocketGuard`).
+- **The window never kills a starting daemon** (`LocalServerStart`). An attempt that stops waiting leaves
+  it, and the next one waits for the same process. `LocalServerBar` shows how long it has been starting
+  and after a minute offers the user another.
+- **No PowerShell session is built on the way.** The managers are rebuilt in the background, as after an
+  upgrade: a daemon that built one first answered so late on a busy machine that the window killed it.
 - **What a crash still loses:** runspaces in the daemon, ACP agents and pipes chats (`/claude`).
   Their transcripts come back as before (§4), read-only, with Resume.
 - `BEAGLE_CRASH_RECOVERY=off` ends a crashed daemon's terminals at the next start, as before.

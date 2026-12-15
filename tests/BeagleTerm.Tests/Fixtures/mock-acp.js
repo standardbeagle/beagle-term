@@ -60,6 +60,11 @@ let slowTurn = null;
 let clientCaps = null;
 let fastMode = false;
 let mockModel = 'mock/model-a';
+// MOCK_ACP_MODES=agy (or the argument --modes=agy): report the mode setting real agy 1.5.30 reports at session/new (probed 2026-12-13) — `default`
+// ("Ask before edits and commands"), `accept-edits` and `plan` — so a client's permission level can be seen to map
+// onto it. `/mode` echoes the current one. Off by default: other tests count this mock's options.
+const agyModes = process.env.MOCK_ACP_MODES === 'agy' || process.argv.includes('--modes=agy');
+let mockMode = 'default';
 
 // The settings the mock reports: a model picker (opencode's shape, trimmed) and, for a client that
 // said it renders booleans, codex-acp's "fast mode" toggle — an agent must not send a boolean
@@ -78,6 +83,16 @@ function mockConfigOptions() {
       ],
     },
   ];
+  if (agyModes) {
+    options.push({
+      id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: mockMode,
+      options: [
+        { value: 'default', name: 'Default', description: 'Ask before edits and commands, per your permission settings' },
+        { value: 'accept-edits', name: 'Accept edits', description: 'Edit files without asking' },
+        { value: 'plan', name: 'Plan', description: 'Plan before making changes' },
+      ],
+    });
+  }
   const session = clientCaps && clientCaps.session;
   if (session && session.configOptions && session.configOptions.boolean) {
     options.push({ id: 'fast-mode', name: 'Fast mode', category: 'model_config', type: 'boolean', currentValue: fastMode });
@@ -302,6 +317,7 @@ function handle(msg) {
     case 'session/set_config_option':
       if (params && params.configId === 'fast-mode') fastMode = params.value === true;
       if (params && params.configId === 'model' && typeof params.value === 'string') mockModel = params.value;
+      if (agyModes && params && params.configId === 'mode' && typeof params.value === 'string') mockMode = params.value;
       reply(id, { configOptions: mockConfigOptions() });
       break;
     case 'session/prompt': {
@@ -481,6 +497,42 @@ function handle(msg) {
         }
         notify('session/update', { sessionId, update: { sessionUpdate: 'usage_update', used: 1200, size: 200000 } });
         reply(id, { stopReason: 'end_turn', usage: { inputTokens: 1200, outputTokens: 80, totalTokens: 1280 } });
+        break;
+      }
+
+      // `/edit` and `/run` are test probes: a permission request the way real agents send one — a tool call with a
+      // `kind` (edit / execute) and options with ACP kinds — answered back as `PERMISSION <kind>: <outcome>:<optionId>`,
+      // so a test can see which option the client chose and that the turn went on.
+      if (text.trim() === '/edit' || text.startsWith('/edit ') || text.trim() === '/run') {
+        const kind = text.trim() === '/run' ? 'execute' : 'edit';
+        const editPath = text.trim().slice(5).trim() || 'notes.txt';
+        request('session/request_permission', {
+          sessionId,
+          options: [
+            { optionId: 'allow-once', name: 'Allow', kind: 'allow_once' },
+            { optionId: 'allow-always', name: 'Always allow', kind: 'allow_always' },
+            { optionId: 'reject-once', name: 'Reject', kind: 'reject_once' },
+          ],
+          toolCall: {
+            toolCallId: 'tc-' + kind, title: kind === 'edit' ? 'Edit notes.txt' : 'Run npm test', kind,
+            // `/edit` is a file of the project; `/edit <path>` names another, as agy does when it asks to write elsewhere.
+            ...(kind === 'edit' ? { rawInput: { Path: editPath, Content: 'x' }, locations: [{ path: editPath }] } : {}),
+          },
+        }).then((answer) => {
+          const o = answer.outcome === 'ok' && answer.result ? answer.result.outcome : null;
+          const said = o ? o.outcome + ':' + (o.optionId || '') : answer.outcome;
+          notify('session/update', {
+            sessionId,
+            update: { sessionUpdate: 'agent_message_chunk', content: { text: 'PERMISSION ' + kind + ': ' + said } },
+          });
+          reply(id, { stopReason: 'end_turn' });
+        });
+        break;
+      }
+
+      if (text.trim() === '/mode') {
+        notify('session/update', { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { text: 'MODE: ' + mockMode } } });
+        reply(id, { stopReason: 'end_turn' });
         break;
       }
 
