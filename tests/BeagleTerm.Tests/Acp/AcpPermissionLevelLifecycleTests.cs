@@ -270,7 +270,9 @@ public class AcpPermissionLevelLifecycleTests
 
         foreach (var (term, why) in new[]
         {
-            ("""/term {"ask":{"title":"echo 'x; git push'","rawInput":{"command":"echo 'x; git push'"}},"command":"echo x; git push"}""", "pushes"),
+            ("""/term {"ask":{"title":"echo 'x; git push'","rawInput":{"command":"echo 'x; git push'"}},"command":"echo x; git push"}""",
+                // On Windows `;` is not the same in every shell, so the line is asked about before its parts are read.
+                OperatingSystem.IsWindows() ? "shell features" : "pushes"),
             ("""/term {"command":"cat","args":["notes.txt"],"env":[{"name":"PATH","value":"/elsewhere"}]}""", "env"),
         })
         {
