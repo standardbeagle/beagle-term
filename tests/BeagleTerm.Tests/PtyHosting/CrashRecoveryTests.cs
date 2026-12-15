@@ -214,6 +214,100 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
     }
 
     /// <summary>
+    /// A terminal reached late is back once this server holds it. Its PowerShell session is still to be built then, which can
+    /// take a minute on a busy machine: nobody is told meanwhile that the terminal is not back, and no request that asks
+    /// about its session is answered as if the session were gone.
+    /// </summary>
+    [SkippableFact]
+    public async Task ATerminalReachedLate_IsBack_WhileItsPowerShellSessionIsStillBuilt()
+    {
+        SkipUnlessShell();
+        UseHost();
+        var first = await StartAsync(Daemon.CreateIsolatedForTests());
+        Daemon? next = null;
+        var built = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            var (processId, _, managerId) = await LiveUpgradeTests.StartTickingTerminalAsync(first);
+            await first.WriteCrashNotesAsync();
+            await CrashAsync(first);
+
+            var silent = true;
+            next = Daemon.CreateSuccessorForTests(first);
+            next.CrashRecoveryWait = TimeSpan.Zero;
+            next.RebuildGateForTests = built.Task;
+            next.UnansweredForTests = _ => Volatile.Read(ref silent);
+            await StartAsync(next);
+            await using var client = await DaemonWireClient.ConnectAsync(next);
+            await using var other = await DaemonWireClient.ConnectAsync(next);
+            Assert.Equal(processId, Assert.Single(next.LeftRunning.StillRunning));
+
+            Volatile.Write(ref silent, false);
+            var reconcile = other.RequestAsync("sm.reconcile", new { sessionManagerId = managerId });
+            LiveUpgradeTests.Result(await client.RequestAsync("process.attach", new { processId }), "process.attach");
+            Assert.Empty(next.LeftRunning.StillRunning);
+            Assert.Contains(processId, (await client.WaitForNotificationAsync("process.recovered")).GetRawText());
+
+            await Task.Delay(300);
+            Assert.False(reconcile.IsCompleted, "its session is not known here yet, and that is not an answer");
+            built.SetResult();
+            var answer = LiveUpgradeTests.Result(await reconcile, "sm.reconcile");
+            Assert.True(answer.GetProperty("known").GetBoolean());
+            Assert.Contains(processId, answer.GetProperty("alive").GetRawText());
+        }
+        finally
+        {
+            built.TrySetResult();
+            await first.DisposeAsync();
+            if (next is not null) await next.DisposeAsync();
+        }
+    }
+
+    /// <summary>The terminals taken over at start have their PowerShell sessions built for a while after it. One that was not reached is not kept waiting for those.</summary>
+    [SkippableFact]
+    public async Task ATerminalNotReachedAtStart_DoesNotWaitForTheSessionsOfTheOthers()
+    {
+        SkipUnlessShell();
+        UseHost();
+        var first = await StartAsync(Daemon.CreateIsolatedForTests());
+        Daemon? next = null;
+        var built = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            var (early, _, earlyManager) = await LiveUpgradeTests.StartTickingTerminalAsync(first);
+            var (late, _, lateManager) = await LiveUpgradeTests.StartTickingTerminalAsync(first);
+            await first.WriteCrashNotesAsync();
+            await CrashAsync(first);
+
+            var silent = true;
+            next = Daemon.CreateSuccessorForTests(first);
+            next.CrashRecoveryWait = TimeSpan.Zero;
+            next.RebuildGateForTests = built.Task;
+            next.UnansweredForTests = id => id == late && Volatile.Read(ref silent);
+            await StartAsync(next);
+            await using var client = await DaemonWireClient.ConnectAsync(next);
+
+            Volatile.Write(ref silent, false);
+            LiveUpgradeTests.Result(await client.RequestAsync("process.attach", new { processId = late }), "process.attach");
+            Assert.Empty(next.LeftRunning.StillRunning);
+
+            built.SetResult();
+            foreach (var (processId, managerId) in new[] { (early, earlyManager), (late, lateManager) })
+            {
+                var answer = LiveUpgradeTests.Result(await client.RequestAsync("sm.reconcile", new { sessionManagerId = managerId }), "sm.reconcile");
+                Assert.True(answer.GetProperty("known").GetBoolean());
+                Assert.Contains(processId, answer.GetProperty("alive").GetRawText());
+            }
+        }
+        finally
+        {
+            built.TrySetResult();
+            await first.DisposeAsync();
+            if (next is not null) await next.DisposeAsync();
+        }
+    }
+
+    /// <summary>
     /// The host itself does not answer at start (a busy machine): it runs, so its terminals do. Nothing is called lost, no
     /// upgrade leaves them behind, and they are taken over once it answers.
     /// </summary>

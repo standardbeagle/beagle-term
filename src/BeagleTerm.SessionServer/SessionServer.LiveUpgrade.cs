@@ -68,9 +68,14 @@ public sealed partial class SessionServer
     /// </summary>
     private async Task WaitForHandoverRebuildAsync(JsonRpcRequest request)
     {
+        if (_handoverRebuild.IsCompleted || !HeldForHandoverRebuild(request, _handedManagerIds)) return;
+        await HandoverRebuiltAsync(request.Method).ConfigureAwait(false);
+    }
+
+    private async Task HandoverRebuiltAsync(string method)
+    {
         var rebuild = _handoverRebuild;
-        if (rebuild.IsCompleted || !HeldForHandoverRebuild(request, _handedManagerIds)) return;
-        var method = request.Method;
+        if (rebuild.IsCompleted) return;
         try { await rebuild.WaitAsync(HandoverRebuildWait).ConfigureAwait(false); }
         catch (TimeoutException) { ServerLog.Log($"live-upgrade: {method} stopped waiting for the session-manager rebuild"); }
         catch (Exception) { /* the rebuild logs its own failures */ }
@@ -279,7 +284,7 @@ public sealed partial class SessionServer
     internal async Task<UpgradeOutcome> UpgradeAsync(Func<string, int> startAdopter, CancellationToken ct)
     {
         // What a crash left is brought in first: a successor is handed what this server holds and looks for nothing else.
-        await _handoverRebuild.WaitAsync(ct).ConfigureAwait(false);
+        // Not the managers still being rebuilt: those are handed on as they are (ManagersToHand).
         await RetryLeftAsync(ct).ConfigureAwait(false);
         if (!NothingLeft) return new UpgradeOutcome(false, "preflight", "terminals from before a crash are still being reconnected");
         if (Interlocked.Exchange(ref _upgrading, 1) == 1) return new UpgradeOutcome(false, "preflight", "an upgrade is already in progress");
@@ -773,12 +778,19 @@ public sealed partial class SessionServer
             if (!manifest.Managers.Any(h => h.Id == m.Id))
                 ServerLog.Log($"live-upgrade: the donor did not hand session manager {Short(m.Id)}, which adopted terminals run under; rebuilding it without a session key");
         }
-        _handedManagerIds = new HashSet<string>(managers.Select(m => m.Id), StringComparer.Ordinal);
+        // Terminals a crash left can be taken over while the managers of the first ones are still being built: one rebuild
+        // at a time, and a request waits for both.
+        var earlier = _handoverRebuild;
+        _handedManagerIds = new HashSet<string>(managers.Select(m => m.Id).Concat(earlier.IsCompleted ? [] : _handedManagerIds), StringComparer.Ordinal);
         // On the pool, not on this thread: with no donor to wait for (a crash recovery, which runs before a client is
         // accepted) nothing in it yields before a PowerShell session is built. That is seconds on a cold server, and the
         // window gave up on servers that were only doing this, killed them and started others.
-        _handoverRebuild = managers.Count == 0 ? Task.CompletedTask
-            : Task.Run(() => RebuildManagersAsync(manifest.DonorPid, managers, byManager));
+        _handoverRebuild = managers.Count == 0 ? earlier
+            : Task.Run(async () =>
+            {
+                await earlier.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                await RebuildManagersAsync(manifest.DonorPid, managers, byManager).ConfigureAwait(false);
+            });
     }
 
     private static string Short(string id) => id[..Math.Min(8, id.Length)];

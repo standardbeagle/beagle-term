@@ -83,13 +83,13 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
     /// <summary>What the daemon before this one cut off (<see cref="Shutdown.ShutdownLedger"/>); null answers no <c>continuable</c>.</summary>
     internal Shutdown.ShutdownLedger? Ledger { get; set; }
 
-    /// <summary>As <see cref="ProcessRpcHandler.LeftRunning"/>: terminals that run and are not held yet.</summary>
-    internal Func<(IReadOnlyList<string> StillRunning, bool Unnamed)>? LeftRunning { get; set; }
-    internal Func<CancellationToken, Task>? RetryLeft { get; set; }
+    /// <summary>The terminals that run and are not held yet, once another try was made (<see cref="SessionServer.SettleLeftAsync"/>).</summary>
+    internal Func<CancellationToken, Task<(IReadOnlyList<string> StillRunning, bool Unnamed)>>? SettleLeft { get; set; }
 
     /// <summary><c>stillRunning</c> on a list or a reconcile: absent when there is none, so a missing process means what it did.</summary>
-    private object? StillRunningWire() => LeftRunning?.Invoke() is { } left && (left.Unnamed || left.StillRunning.Count > 0)
-        ? new { ids = left.StillRunning, unnamed = left.Unnamed } : null;
+    private async Task<object?> StillRunningWireAsync(CancellationToken ct) =>
+        SettleLeft is { } settle && await settle(ct) is var left && (left.Unnamed || left.StillRunning.Count > 0)
+            ? new { ids = left.StillRunning, unnamed = left.Unnamed } : null;
 
     /// <summary>
     /// How long a detached user-owned shell is kept, and which ones a limit disposed. The sweep
@@ -567,7 +567,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             return;
         }
 
-        if (RetryLeft is { } retry) await retry(cancellationToken);
+        var stillRunning = await StillRunningWireAsync(cancellationToken);
         if (!_registry.TryGet(sessionManagerId, out var sm))
         {
             // `known: false`, not three empty arrays. Empty arrays are indistinguishable from
@@ -583,7 +583,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 alive = Array.Empty<object>(),
                 exited = Array.Empty<object>(),
                 lost = Array.Empty<object>(),
-                stillRunning = StillRunningWire(),
+                stillRunning,
                 // Gone with the PTY host on THIS daemon, which a manager it no longer holds may have had: the same loss.
                 lostWithHost = PtyHost.LostWithHost.Wire(),
                 // OSC 7577: of the casualties the client asks about, the ones whose program left a
@@ -616,7 +616,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 exitCode = p.ExitCode
             }).ToArray(),
             lost = Array.Empty<object>(),
-            stillRunning = StillRunningWire(),
+            stillRunning,
             lostWithHost = PtyHost.LostWithHost.Wire(),
         }, cancellationToken);
     }
@@ -1723,7 +1723,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             return;
         }
 
-        if (RetryLeft is { } retry) await retry(cancellationToken);
+        var stillRunning = await StillRunningWireAsync(cancellationToken);
         var processes = new List<object>();
 
         // Console process is always present
@@ -1766,7 +1766,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         await client.WriteResponseAsync(request.Id,
             new
             {
-                processes, stillRunning = StillRunningWire(), daemonInstanceId = SessionServer.InstanceId, predecessorInstanceIds = SessionServer.PredecessorInstanceIds, keptTranscripts = KeptPipesTranscripts(request),
+                processes, stillRunning, daemonInstanceId = SessionServer.InstanceId, predecessorInstanceIds = SessionServer.PredecessorInstanceIds, keptTranscripts = KeptPipesTranscripts(request),
                 // Of what is not running here, the ones that went with the PTY host: losses, never exits.
                 lostWithHost = PtyHost.LostWithHost.Wire(),
                 // OSC 7577: recorded terminals whose program said how to resume it (ProgramResumeStore).

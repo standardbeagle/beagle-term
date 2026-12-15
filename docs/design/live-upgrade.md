@@ -641,6 +641,9 @@ nothing is wrong (`SessionServer.CrashRecovery.cs`).
   `stillRunning` on every list and reconcile, tries again every five seconds and whenever a window asks
   (its Retry now), and the window says "Still running", never "lost". Once it holds them it says so
   (`process.recovered`), and the window attaches them by itself.
+  That does not wait for PowerShell sessions, neither theirs nor those of the terminals taken over at
+  start: a build takes seconds, or a minute on a busy machine, and the window said "Still running" all the
+  while. An `sm.*` request does wait for them, since a manager not rebuilt yet would read as lost.
 - **A host that runs and does not answer at all** (it holds its lock file) is the same case for everything
   in it. Until it answers, a terminal the daemon does not know "may still be running", never "not found".
   No live upgrade starts while anything is left: a successor looks for nothing it was not handed.

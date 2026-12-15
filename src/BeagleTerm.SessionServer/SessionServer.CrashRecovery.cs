@@ -270,6 +270,19 @@ public sealed partial class SessionServer
         catch (TimeoutException) { }
     }
 
+    /// <summary>
+    /// For an <c>sm.*</c> request, which answers for managers: what is left after another try, and then the managers of what
+    /// was taken over, which are still being rebuilt. In that order, so a terminal is in one or the other: without the wait
+    /// its manager is unknown here for a moment, which a window reads as proof that the terminal is lost.
+    /// </summary>
+    internal async Task<(IReadOnlyList<string> StillRunning, bool Unnamed)> SettleLeftAsync(CancellationToken ct)
+    {
+        await RetryLeftAsync(ct).ConfigureAwait(false);
+        var left = LeftRunning;
+        await HandoverRebuiltAsync("sm").WaitAsync(ct).ConfigureAwait(false);
+        return left;
+    }
+
     /// <summary>One try at everything left, shared by all who ask meanwhile. Never throws, and never ends a terminal.</summary>
     private Task TakeOverLeftAsync()
     {
@@ -280,8 +293,6 @@ public sealed partial class SessionServer
             try
             {
                 if (NothingLeft || Volatile.Read(ref _disposed) == 1 || Volatile.Read(ref _upgrading) == 1 || HandedOver) return;
-                // AdoptHandover starts a rebuild of its own: never two at once.
-                await _handoverRebuild.ConfigureAwait(false);
                 using var budget = new CancellationTokenSource(CrashRecoveryBudget);
                 if (await PtyHostRouting.ExistingAsync(budget.Token).ConfigureAwait(false) is not { } client)
                 {
@@ -307,8 +318,8 @@ public sealed partial class SessionServer
                     AdoptHandover(package);
                     PredecessorInstanceIds = [.. lineage.Concat(PredecessorInstanceIds).Distinct(StringComparer.Ordinal)];
                     ServerLog.Log($"crash-recovery: took over {taken.Count} terminal(s) that had not answered at start");
-                    await _handoverRebuild.ConfigureAwait(false);
                 }
+                // Now, and not once their PowerShell sessions are built: they are held, and a window attaches them by id.
                 if (unread) _hostUnread = false;
                 NoteLeft(tried.OfType<Left>(), gone.Concat(tried.Where(t => t is not Left).Select(t => t.Session)));
                 // A window that asked meanwhile was told they run and left them as they were: it attaches them now by itself.
