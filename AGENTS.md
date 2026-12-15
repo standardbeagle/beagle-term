@@ -520,6 +520,10 @@ run. Deferred, no check is named `test` (the skipped job shows its name expressi
 success = ran on this head and passed (or nothing to test), skipped = deferred, failure = failed.
 Adding any other label to a `merge-ready` PR re-runs them.
 
+**A Windows job's `timeout-minutes` must cover the queue as well as the work.** On a self-hosted runner the
+wait for room on the machine (up to 95m) is the job's first step, "Set up runner". A job that ended `cancelled`
+there, with no later step and no log, waited out its limit: no test hung. Bound the work with step limits.
+
 ## Architecture
 
 **Session server is the source of truth** (tmux model). It owns PTY sessions, AI chat,
