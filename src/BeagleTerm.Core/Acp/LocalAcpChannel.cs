@@ -1,4 +1,5 @@
 using BeagleTerm.Agents;
+using BeagleTerm.Agents.Turns;
 using BeagleTerm.Sessions;
 
 namespace BeagleTerm.Acp;
@@ -32,6 +33,8 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
     private readonly AcpService _service;
     private readonly Func<SessionScope, CancellationToken, Task<string?>>? _resolveCwd;
     private readonly BeagleTerm.Utilities.EventSubscriptionTracker _tracker = new();
+    /// <summary>The work fold of each chat's running turn (design §4.6) — the same reducer the daemon runs.</summary>
+    private readonly AcpTurnTracker _turns;
     private int _disposed;
 
     public event Action<AcpChannelEvent>? Event;
@@ -52,6 +55,11 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
     {
         _service = service;
         _resolveCwd = resolveCwd;
+
+        // Before the subscriptions below: the final fold is then emitted ahead of acp:idle.
+        _turns = new AcpTurnTracker(service);
+        Action<string, ChatTurnFoldSnapshot> onTurnFold = OnTurnFold;
+        _tracker.Track(() => _turns.Changed += onTurnFold, () => _turns.Changed -= onTurnFold);
 
         // Through the tracker, not bare `+=`: AcpService outlives this channel (the handler
         // rebuilds channels on reconnect), so an unpaired subscription would double-forward
@@ -194,6 +202,8 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
             pendingPermissionIds = _service.PendingPermissionRequestIds(sessionId),
             // B11: the snapshot an attach is baselined on.
             turnState = _service.TurnState(sessionId)?.ToWire(),
+            // The running turn's work fold (§4.6).
+            turnFold = _turns.Current(sessionId)?.ToWire(),
         }, sessionId);
         return Task.CompletedTask;
     }
@@ -218,6 +228,7 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
             && !_exited.TryRemove(sessionId, out _))
             throw new KeyNotFoundException($"ACP session '{sessionId}' not found");
         _correlationIds.TryRemove(sessionId, out _);
+        _turns.Forget(sessionId);
     }
 
     /// <summary>
@@ -281,6 +292,7 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
         // handler refuses the same way, so both channels fail alike.
         if (!_service.RespondPermission(sessionId, requestId, optionId, cancelled, answer))
             throw new AcpUserFacingException(PermissionNotWaitingError);
+        _turns.NoteUserAnswered(sessionId);
         return Task.CompletedTask;
     }
 
@@ -326,7 +338,10 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
     }
 
     private void OnDelta(string sessionId, string content)
-        => Emit("acp:delta", new { sessionId, content }, sessionId);
+        => Emit("acp:delta", new { sessionId, content, segKey = _turns.SegmentKeyOf(sessionId) }, sessionId);
+
+    private void OnTurnFold(string sessionId, ChatTurnFoldSnapshot fold)
+        => Emit("acp:turnFold", new { sessionId, fold = fold.ToWire() }, sessionId);
 
     private void OnReasoning(string sessionId, string content)
         => Emit("acp:reasoning", new { sessionId, content }, sessionId);
@@ -379,6 +394,7 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
         if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
 
         _tracker.Dispose();
+        _turns.Dispose();
         _correlationIds.Clear();
         lock (_exitedGate)
         {
