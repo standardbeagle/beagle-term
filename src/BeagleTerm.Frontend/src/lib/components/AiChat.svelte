@@ -74,6 +74,11 @@
      * omit it keep the old behaviour (the composer is closed while a turn runs).
      */
     onQueueMessage?: (session: AiChatSession, content: string, interrupt: boolean) => void;
+    /**
+     * How many prompts wait in the daemon's queue for this chat (design §6.1). Shown beside the title so a
+     * collapsed or scrolled chat still says work is waiting; 0 (or omitted) shows nothing.
+     */
+    queuedCount?: number;
     /** Placeholder override when processing. */
     processingPlaceholder?: string;
     onClose?: () => void;
@@ -140,7 +145,7 @@
 
   let {
     session, surfaceOwner = null, provider, onSetup, onSendMessage, onAbortRequest, onStopSettled,
-    inputEnabledDuringProcessing = false, onQueueMessage, processingPlaceholder,
+    inputEnabledDuringProcessing = false, onQueueMessage, queuedCount = 0, processingPlaceholder,
     desktopId,
     onClose, onBackground, onInsertCommand,
     headerExtra, headerRightExtra, messagesExtra, belowMessages, foldRowDetail, overlays,
@@ -706,6 +711,10 @@
     <div class="header-left">
       <span class="provider-icon">{provider.icon}</span>
       <span class="title">{provider.title}</span>
+      {#if queuedCount > 0}
+        <span class="queued-count" data-testid="chat-queued-count"
+          title="{queuedCount} prompt{queuedCount === 1 ? '' : 's'} queued">{queuedCount} queued</span>
+      {/if}
       {#if place}
         <ChatPlaceChip
           {place}
@@ -969,6 +978,15 @@
 </div>
 
 <style>
+  .queued-count {
+    font-size: 11px;
+    padding: 0 6px;
+    border-radius: 8px;
+    border: 1px solid var(--provider-accent);
+    color: var(--text-primary);
+    white-space: nowrap;
+  }
+
   .slash-popover {
     margin: 0 0.5rem;
     max-height: 14rem;

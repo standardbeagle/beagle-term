@@ -831,6 +831,12 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// </summary>
     private void SendTurn(AgentTurnAnnouncement a)
     {
+        // The daemon's own listener (a /claude chat's prompt queue) hears every announcement, held or not.
+        if (TurnObserved is { } observed)
+        {
+            try { observed(this, a); }
+            catch (Exception ex) { ServerLog.Log($"Process {Id} turn observer failed: {ex.GetType().Name}"); }
+        }
         // A turn's end is when what the agent did to its working tree is worth reading (a chat's place, §6.3).
         if (a.Kind == AgentTurnKinds.Ended && TurnEnded is { } ended)
         {
@@ -852,6 +858,43 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                     {
                         try { await client.WriteLineAsync(line, CancellationToken.None).ConfigureAwait(false); }
                         catch (Exception ex) { ServerLog.Log($"Process {Id} process.turn not delivered: {ex.Message}"); }
+                    },
+                    CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default)
+                .Unwrap();
+        }
+    }
+
+    /// <summary>
+    /// Told each turn announcement of a pipes process, in state-version order and outside the turn state's lock,
+    /// whether or not a client holds it (<see cref="ClaudeChatQueueAgent"/>). Must not block.
+    /// </summary>
+    internal Action<ManagedProcess, AgentTurnAnnouncement>? TurnObserved { get; set; }
+
+    /// <summary>
+    /// Fed every chunk a pipes process writes, from the read loop, outside the ring's lock (a /claude chat's stream
+    /// facts: its init, a permission prompt and its withdrawal). Set before reading starts. Must not block.
+    /// </summary>
+    internal ClaudeStreamWatcher? StreamWatcher { get; set; }
+
+    /// <summary>
+    /// Sends <paramref name="line"/> to <paramref name="clients"/> on this process's ordered notification chain — the
+    /// one <c>process.turn</c> rides — so it keeps its place among this process's turn announcements. Dropped once
+    /// the process is disposed.
+    /// </summary>
+    internal void SendOrdered(string line, IReadOnlyList<ServerClient> clients)
+    {
+        if (clients.Count == 0) return;
+        lock (_turnChainLock)
+        {
+            if (_turnChainClosed) return;
+            _turnChain = _turnChain.ContinueWith(
+                    async _ =>
+                    {
+                        foreach (var client in clients)
+                        {
+                            try { await client.WriteLineAsync(line, CancellationToken.None).ConfigureAwait(false); }
+                            catch (Exception ex) { ServerLog.Log($"Process {Id} notification not delivered: {ex.Message}"); }
+                        }
                     },
                     CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default)
                 .Unwrap();
@@ -1722,6 +1765,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 _resume?.Feed(buffer.AsSpan(0, bytesRead));
                 // A /claude pipes chat: its init line names the conversation the resume record resumes.
                 _claudeInit?.Feed(buffer.AsSpan(0, bytesRead));
+                // ...and its prompt queue's facts (a permission prompt, the init a resume is proven by).
+                StreamWatcher?.Feed(buffer.AsSpan(0, bytesRead));
                 // After the append, so the tick it asks for sees this chunk's LastOutputAt.
                 NudgeIfAwaitingAnswer();
                 // B11: a pipes process's lines are judged for a /claude turn's end, here, on the

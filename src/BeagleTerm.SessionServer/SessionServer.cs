@@ -933,6 +933,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         // A pending upgrade (or any shutdown plan) holds every chat's prompt queue at turn end, so a busy queue
         // never starves it; the queue drains when the plan is cancelled. Read through the field: tests swap it.
         _acpHandler.UpgradeHolds = () => _shutdown?.HasPlan == true;
+        _processHandler.QueueUpgradeHolds = () => _shutdown?.HasPlan == true;
         _processHandler.Bus = _events;
         _operationHandler.Bus = _events;
         _messageHandler.Bus = _events;
@@ -2410,6 +2411,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         RunDisposeStep("ai", _aiManager.Dispose);
 
         await RunDisposeStepAsync("acp", () => _acpHandler.DisposeAsync().AsTask());
+        await RunDisposeStepAsync("claude queue", () => { _processHandler.DisposeChatQueue(); return Task.CompletedTask; });
 
         // Dispose all filetree watches (server shutdown)
         RunDisposeStep("capabilities", _capabilities.Dispose);

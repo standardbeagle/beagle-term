@@ -319,6 +319,26 @@ internal sealed class ChatQueueService : IDisposable
         finally { old.Gate.Release(); }
     }
 
+    /// <summary>
+    /// The chat's agent came across a live upgrade still running (a <c>/claude</c> process the PTY host kept): the
+    /// queue read back at start was paused only for the restart, which this chat did not have, so it drains again —
+    /// unless an item's delivery is uncertain, which is the user's to settle first.
+    /// </summary>
+    public Task ContinueAfterHandoverAsync(string chatId)
+        => WithChat(chatId, create: false, async st =>
+        {
+            if (st.Paused != ChatQueuePauses.Restored) return;
+            bool uncertain;
+            lock (st.Items) uncertain = st.Items.Any(i => i.State == ChatQueueStates.Uncertain);
+            if (uncertain) return;
+            st.Paused = null;
+            await TryDrainAsync(st);
+            Publish(st);
+        });
+
+    /// <summary>Whether a queue with anything in it is kept for <paramref name="chatId"/>.</summary>
+    public bool Has(string chatId) => _chats.TryGetValue(chatId, out var st) && !st.Forgotten && st.Items.Count > 0;
+
     /// <summary>The user closed the chat: its queue and its file go.</summary>
     public async Task ForgetAsync(string chatId, CancellationToken ct = default)
     {
@@ -331,6 +351,9 @@ internal sealed class ChatQueueService : IDisposable
         await st.Gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
+            // Adopted by a restart while this waited (the recovered chat's close lands just after the restart took
+            // its queue): the queue is the new chat's now, and the old id has nothing left to forget.
+            if (st.Forgotten || st.ChatId != chatId) return;
             ClearInterrupt(st);
             st.Forgotten = true;
             _chats.TryRemove(new KeyValuePair<string, ChatState>(chatId, st));

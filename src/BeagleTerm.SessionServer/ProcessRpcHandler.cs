@@ -338,6 +338,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         RegisterLookMethods();
         RegisterProjectTerminalMethods();
         RegisterNameMethods();
+        InitChatQueue();
         RegisterChatPlaceMethods();
         _panes.Changed = (processId, pane, opened) => Bus?.Emit(
             opened ? Events.EventTypes.PaneOpened : Events.EventTypes.PaneClosed,
@@ -584,6 +585,14 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             // Before the read loop starts (it starts after the reply), so the check reads every byte.
             if (Checks?.Start(managed.Id, sessionManagerId, command, args, cwd) is { } check)
                 managed.ObserveOutput(check.Feed);
+            // A /claude chat keeps a prompt queue (design §6.1): its facts are read from the first byte, and a restart
+            // of a recovered chat takes over that chat's queue once its CLI says which conversation it runs.
+            var queues = IsClaudeChat(managed);
+            if (queues)
+            {
+                WireChatQueue(managed, midStream: false);
+                ExpectQueueAdoption(managed, request.GetStringParam("adoptQueueOf"), command, args);
+            }
 
             ServerLog.Log($"process.spawn: id={managed.Id} pid={managed.Model.Pid} sm={sessionManagerId} pty={usePty} command={command} args=[{string.Join(' ', (args ?? Array.Empty<string>()).Select(x => '"' + x + '"'))}] cwd={cwd}");
 
@@ -618,6 +627,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                         fleet = admission.Wire,
                         // A pipes chat a replace cut off mid-turn: the words its window sends to continue (ShutdownLedger).
                         @continue = ContinueFor(continued, usePty),
+                        // A /claude chat: this host keeps its prompt queue (process.queue). Absent otherwise.
+                        queues = queues ? true : (bool?)null,
                         // A pipes chat's place (§6.3), as it stands; a background read follows with git. Absent for a PTY.
                         place = ChatPlaceNow(managed),
                     }, cancellationToken);
@@ -1295,6 +1306,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         // A check stopped on purpose ends as cancelled, not failed (Checks/CheckTracker).
         Checks?.OnCancelRequested(managed.Id);
         var outcome = await EndProcessAsync(managed, cancellationToken);
+        // The user's end of a /claude chat: its prompt queue goes with it (a file left behind is logged, never a failed kill).
+        if (_queuedChats.ContainsKey(processId)) await ForgetChatQueueAsync(processId, cancellationToken);
 
         if (!request.IsNotification)
         {
@@ -1352,6 +1365,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                     // Closing the chat discards its resume record too.
                     ProgramResumeStore.Forget(forgetStore, processId);
                 }
+                // ...and its prompt queue, unless a restart of it is about to take that over.
+                if (!_claudeQueue.AdoptionPendingFor(processId)) await ForgetChatQueueAsync(processId, cancellationToken);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -1392,6 +1407,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                 found = false,
                 daemonInstanceId = SessionServer.InstanceId,
                 resume,
+                // A recovered /claude chat's prompt queue, kept for its restart to adopt (absent when none).
+                queue = QueueWireOf(processId, live: false),
             }, cancellationToken);
             return;
         }
@@ -1417,6 +1434,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             // A pipes chat (/claude) a replace cut off: whether it comes back by itself (ShutdownLedger) — its Resume then
             // names it (continueOf) and the reply to that spawn says what to send to continue.
             continuable = Ledger?.Peek(processId)?.Wire(),
+            // A recovered /claude chat's prompt queue, kept for its restart to adopt (absent when none).
+            queue = QueueWireOf(processId, live: false),
         }, cancellationToken);
     }
 
@@ -1514,6 +1533,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         var fullTerminal = request.GetParam("fullTerminal") is { ValueKind: JsonValueKind.True };
         var forced = OwnershipGuard.ParseForce(request) is { } f ? new HashSet<string>(StringComparer.Ordinal) { f } : new HashSet<string>();
         var caller = new InputCaller(client, request, CallerIdentity.Of(client, request).ProcessId, forced, SubjectOf(managed));
+        // A /claude chat's Stop and answers are its prompt queue's facts, heard before the CLI can act on them.
+        ObserveChatInput(processId, data);
         InputOutcome outcome;
         try
         {
@@ -1945,6 +1966,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                     // Absent for a PTY.
                     turnState = managed.Turns?.Snapshot().ToWire(),
                     secretNames = managed.SecretNames.Count > 0 ? managed.SecretNames : null,
+                    // A /claude chat's prompt queue (§6.1), as it stands. Later changes arrive as process.queue.
+                    queue = IsClaudeChat(managed) ? QueueWireOf(processId, live: true) : null,
                     // A pipes chat's place (§6.3), as it stands; a background read follows with git. Absent for a PTY.
                     place = ChatPlaceNow(managed),
                 }, cancellationToken);
@@ -2030,6 +2053,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         if (exiting is { ShellTitle: not null } && exitCode != 0 && DateTime.UtcNow - exiting.Model.StartedAt < TimeSpan.FromSeconds(3))
             ServerLog.Log($"process.exited: {exiting.Model.Command} ended as it started, in {exiting.Model.Cols}x{exiting.Model.Rows}: {exiting.Preview()?.ReplaceLineEndings(" | ") ?? "(nothing on its screen)"}");
         _feeders.TryRemove(processId, out _);
+        OnChatExited(processId);
         try { ExitObserved?.Invoke(processId, exitCode); }
         catch (Exception ex) { ServerLog.Log($"process.exited: {processId} exit observer failed: {ex.GetType().Name}"); }
 
