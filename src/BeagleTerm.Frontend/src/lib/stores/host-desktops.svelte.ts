@@ -22,8 +22,9 @@ import { tryRequest } from './rpc';
 import { desktopStore } from './desktop.svelte';
 import { sessionManagerStore } from './session-manager.svelte';
 import { connectionStore } from './connection.svelte';
-import { pinnedHosts } from './pinned-hosts.svelte';
+import { pinnedHosts, type KnownConnection } from './pinned-hosts.svelte';
 import { connectionKeyFromUri, managerConnectionKey } from '$lib/utils/connection';
+import { parseSshKey } from '$lib/utils/host-name';
 
 export type HostStatus = 'loading' | 'ok' | 'unreachable' | 'unsupported';
 
@@ -145,6 +146,32 @@ function liveHosts(): ConnectedHost[] {
   }
   return hosts.sort((a, b) => a.key.localeCompare(b.key));
 }
+
+/**
+ * Every SSH host this window has a connection to or has had one, by the key it is reported under: what a
+ * configured host is compared with to tell that it is already here (pinned-hosts). Managers too, since one
+ * adopted after a reload can be connected with no state reported for its key yet.
+ */
+export function knownConnections(
+  managers: Iterable<ManagerLike>,
+  states: Iterable<readonly [string, { state: string }]>
+): KnownConnection[] {
+  const managed = [...managers];
+  const out = new Map<string, KnownConnection>();
+  const reported = new Map(states);
+  for (const [key, s] of reported) {
+    if (parseSshKey(key)) out.set(key, { key, uri: `workspace://${key}`, connected: s.state === 'connected' });
+  }
+  const up = new Set(connectedHosts(managed, (k) => reported.get(k)?.state).map((h) => h.key));
+  for (const sm of managed) {
+    const key = managerConnectionKey(sm);
+    if (!key || !parseSshKey(key) || !sm.connectionUri) continue;
+    out.set(key, { key, uri: sm.connectionUri, connected: up.has(key) });
+  }
+  return [...out.values()].sort((a, b) => a.key.localeCompare(b.key));
+}
+
+pinnedHosts.connections(() => knownConnections(sessionManagerStore.sessionManagers.values(), connectionStore.connectionStates));
 
 function createHostDesktopsStore() {
   let listings = $state<Record<string, HostListing>>({});

@@ -28,6 +28,8 @@ public sealed class DrainPolicyTests
         ["process.spawnInProject"] = RpcWork.NewWork,
         ["pane.newWindow"] = RpcWork.NewWork,
         ["pane.respawn"] = RpcWork.NewWork,
+        // A /claude chat to a terminal and back (D8): starts claude in a terminal, or the chat's CLI again.
+        ["process.handover"] = RpcWork.NewWork,
         ["acp.create"] = RpcWork.NewWork,
         ["ai.create"] = RpcWork.NewWork,
         ["sm.connect"] = RpcWork.NewSessionManager,

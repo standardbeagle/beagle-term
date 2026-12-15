@@ -30,7 +30,7 @@ describe('pinnedHosts', () => {
     await flush();
     await flush();
     expect(tryRequest).toHaveBeenCalledWith('connection:resolve', { uris: ['workspace://buildhost3', 'workspace://nope'] });
-    expect(pinnedHosts.list()).toEqual([{ key: 'andy@10.0.0.3:22', uri: 'workspace://buildhost3', label: 'buildhost3', order: 0, source: 'inv' }]);
+    expect(pinnedHosts.list()).toEqual([{ key: 'andy@10.0.0.3:22', uri: 'workspace://buildhost3', configuredUri: 'workspace://buildhost3', label: 'buildhost3', order: 0, source: 'inv' }]);
     // An unkeyable URI is not asked again.
     pinnedHosts.list();
     await flush();
@@ -62,6 +62,55 @@ describe('pinnedHosts', () => {
   it('leaves out this computer: it is the rail\'s own local row', () => {
     pinnedHosts.register('inv', () => [{ uri: 'workspace://thispc', key: 'me@thispc:22' }, { uri: 'workspace://x', key: 'local' }]);
     expect(pinnedHosts.list()).toEqual([]);
+  });
+
+  describe('a configured alias and the connections the window has', () => {
+    const ALIAS = 'workspace://buildhost3';
+    const ADDRESS = 'workspace://me@10.0.0.3';
+    const answers: Record<string, object> = {
+      [ALIAS]: { uri: ALIAS, connectionKey: 'me@buildhost3:22', endpoints: ['me@10.0.0.3:22'] },
+      [ADDRESS]: { uri: ADDRESS, connectionKey: 'me@10.0.0.3:22', endpoints: ['me@10.0.0.3:22'] },
+      'workspace://root@10.0.0.3': { uri: 'workspace://root@10.0.0.3', connectionKey: 'root@10.0.0.3:22', endpoints: ['root@10.0.0.3:22'] }
+    };
+    const listed = async (connections: { key: string; uri: string; connected: boolean }[]) => {
+      tryRequest.mockImplementation(async (_t: string, p: { uris: string[] }) =>
+        ({ ok: true, value: { hosts: p.uris.map((u) => answers[u]).filter(Boolean) } }));
+      pinnedHosts.connections(() => connections);
+      pinnedHosts.register('inv', () => [{ uri: ALIAS, label: 'buildhost3' }]);
+      for (let i = 0; i < 4; i++) { pinnedHosts.list(); await flush(); }
+      return pinnedHosts.list().map(({ key, uri, configuredUri, label }) => ({ key, uri, configuredUri, label }));
+    };
+
+    it('is the connection made at its address, under its own name', async () => {
+      expect(await listed([{ key: 'me@10.0.0.3:22', uri: ADDRESS, connected: true }]))
+        .toEqual([{ key: 'me@10.0.0.3:22', uri: ADDRESS, configuredUri: ALIAS, label: 'buildhost3' }]);
+    });
+
+    it('is its own connection when reached by the alias', async () => {
+      expect(await listed([{ key: 'me@buildhost3:22', uri: ALIAS, connected: true }, { key: 'me@10.0.0.3:22', uri: ADDRESS, connected: false }]))
+        .toEqual([{ key: 'me@buildhost3:22', uri: ALIAS, configuredUri: ALIAS, label: 'buildhost3' }]);
+    });
+
+    it('is itself when nothing is connected, and another login on that address is another host', async () => {
+      const own = [{ key: 'me@buildhost3:22', uri: ALIAS, configuredUri: ALIAS, label: 'buildhost3' }];
+      expect(await listed([])).toEqual(own);
+      expect(await listed([{ key: 'root@10.0.0.3:22', uri: 'workspace://root@10.0.0.3', connected: true }])).toEqual(own);
+    });
+
+    it('asks again about a name that had no address, once there is a connection to compare with', async () => {
+      answers['workspace://late'] = { uri: 'workspace://late', connectionKey: 'me@late:22', endpoints: ['me@late:22'], addressed: false };
+      let connections: { key: string; uri: string; connected: boolean }[] = [];
+      tryRequest.mockImplementation(async (_t: string, p: { uris: string[] }) =>
+        ({ ok: true, value: { hosts: p.uris.map((u) => answers[u]).filter(Boolean) } }));
+      pinnedHosts.connections(() => connections);
+      pinnedHosts.register('inv', () => [{ uri: 'workspace://late' }]);
+      for (let i = 0; i < 3; i++) { pinnedHosts.list(); await flush(); }
+      expect(pinnedHosts.list()[0].key).toBe('me@late:22');
+      answers['workspace://late'] = { uri: 'workspace://late', connectionKey: 'me@late:22', endpoints: ['me@10.0.0.3:22'], addressed: true };
+      connections = [{ key: 'me@10.0.0.3:22', uri: ADDRESS, connected: true }];
+      for (let i = 0; i < 3; i++) { pinnedHosts.list(); await flush(); }
+      expect(pinnedHosts.list()[0].key).toBe('me@10.0.0.3:22');
+    });
   });
 
   it('runs a source\'s start only while something reads, and stops it after', () => {

@@ -63,6 +63,13 @@ internal sealed class ChatQueueService : IDisposable
     /// <summary>A shutdown or upgrade plan is in force: hold every queue at turn end.</summary>
     public Func<bool> UpgradeHolds { get; set; } = static () => false;
 
+    /// <summary>
+    /// Why one chat's queue may not send anything now, or null. A <c>/claude</c> chat handed over to a terminal (D8)
+    /// answers <see cref="ChatQueuePauses.InTerminal"/>: nothing is sent — not even an explicit Send now — until the
+    /// chat is back, because its conversation is the terminal's while it is there.
+    /// </summary>
+    public Func<string, string?> ChatHold { get; set; } = static _ => null;
+
     public TimeSpan InterruptTimeout { get; set; } = TimeSpan.FromSeconds(15);
     public TimeSpan UpgradeRecheck { get; set; } = TimeSpan.FromSeconds(2);
 
@@ -184,12 +191,12 @@ internal sealed class ChatQueueService : IDisposable
             return Task.CompletedTask;
         });
 
-    /// <summary>The agent process is gone.</summary>
-    public Task OnAgentExitedAsync(string chatId)
+    /// <summary>The agent process is gone. <paramref name="reason"/> says why, when it is not just an exit (a handover).</summary>
+    public Task OnAgentExitedAsync(string chatId, string? reason = null)
         => WithChat(chatId, create: false, st =>
         {
             var changed = ClearInterrupt(st);
-            changed |= PauseIfAny(st, ChatQueuePauses.Exited);
+            changed |= PauseIfAny(st, reason ?? ChatQueuePauses.Exited);
             if (changed) Publish(st);
             return Task.CompletedTask;
         });
@@ -319,6 +326,39 @@ internal sealed class ChatQueueService : IDisposable
         finally { old.Gate.Release(); }
     }
 
+    /// <summary>
+    /// The chat's agent came across a live upgrade still running (a <c>/claude</c> process the PTY host kept): the
+    /// queue read back at start was paused only for the restart, which this chat did not have, so it drains again —
+    /// unless an item's delivery is uncertain, which is the user's to settle first.
+    /// </summary>
+    public Task ContinueAfterHandoverAsync(string chatId)
+        => WithChat(chatId, create: false, async st =>
+        {
+            if (st.Paused != ChatQueuePauses.Restored) return;
+            bool uncertain;
+            lock (st.Items) uncertain = st.Items.Any(i => i.State == ChatQueueStates.Uncertain);
+            if (uncertain) return;
+            st.Paused = null;
+            await TryDrainAsync(st);
+            Publish(st);
+        });
+
+    /// <summary>
+    /// A hold (<see cref="ChatHold"/>) ended without the chat moving — a handover that did not happen: a queue paused only
+    /// for it drains again; any other pause stays the user's to resume.
+    /// </summary>
+    public Task ReleaseHoldAsync(string chatId, string reason)
+        => WithChat(chatId, create: false, async st =>
+        {
+            if (st.Paused != reason) return;
+            st.Paused = null;
+            await TryDrainAsync(st);
+            Publish(st);
+        });
+
+    /// <summary>Whether a queue with anything in it is kept for <paramref name="chatId"/>.</summary>
+    public bool Has(string chatId) => _chats.TryGetValue(chatId, out var st) && !st.Forgotten && st.Items.Count > 0;
+
     /// <summary>The user closed the chat: its queue and its file go.</summary>
     public async Task ForgetAsync(string chatId, CancellationToken ct = default)
     {
@@ -331,6 +371,9 @@ internal sealed class ChatQueueService : IDisposable
         await st.Gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
+            // Adopted by a restart while this waited (the recovered chat's close lands just after the restart took
+            // its queue): the queue is the new chat's now, and the old id has nothing left to forget.
+            if (st.Forgotten || st.ChatId != chatId) return;
             ClearInterrupt(st);
             st.Forgotten = true;
             _chats.TryRemove(new KeyValuePair<string, ChatState>(chatId, st));
@@ -391,6 +434,11 @@ internal sealed class ChatQueueService : IDisposable
     /// </summary>
     private async Task TryDispatchAsync(ChatState st, ChatQueueItem item, bool explicitByUser)
     {
+        if (ChatHold(st.ChatId) is { } hold)
+        {
+            PauseIfAny(st, hold);
+            return;
+        }
         if (!explicitByUser && st.Paused is not null) return;
         if (UpgradeHolds())
         {

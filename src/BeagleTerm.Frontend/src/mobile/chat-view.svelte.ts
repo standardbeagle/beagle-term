@@ -8,6 +8,7 @@ import { flushSync } from 'svelte';
 import type { MobileTransport } from './transport';
 import {
   applyEvent,
+  applyTerminal,
   createChat,
   enqueue,
   mustQueue,
@@ -219,6 +220,26 @@ export function createChatView(transport: Pick<MobileTransport, 'request' | 'on'
       const outcome = await transport.request('chat:setOption', { chatId: target.chatId, optionId, value, ...routing() });
       if (!outcome.ok) actionError = chatRefusal(codeOf(outcome.error), outcome.error.message);
       flushSync();
+    },
+
+    /** Reads the end of one of the agent's terminals into the chat; false when reading again will not help. */
+    async readTerminal(terminalId: string): Promise<boolean> {
+      const outcome = await transport.request<{ terminal?: unknown }>('chat:terminalRead', { chatId: target.chatId, terminalId, ...routing() });
+      if (stopped) return false;
+      if (!outcome.ok) {
+        const code = codeOf(outcome.error);
+        // Released since (its end is on its way as an event), an older daemon, or not allowed: the same next time.
+        return code !== 'terminal-gone' && code !== 'too-old' && code !== 'forbidden';
+      }
+      applyTerminal(chat, outcome.value.terminal);
+      flushSync();
+      return true;
+    },
+
+    /** Stops a command the agent runs; resolves to what went wrong, or null. Its end arrives as an event. */
+    async stopTerminal(terminalId: string): Promise<string | null> {
+      const outcome = await transport.request('chat:terminalStop', { chatId: target.chatId, terminalId, ...routing() });
+      return outcome.ok ? null : chatRefusal(codeOf(outcome.error), outcome.error.message);
     },
 
     dismissError(): void {

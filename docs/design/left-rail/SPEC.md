@@ -1207,7 +1207,7 @@ async function reconnectHost(key, preferSessionManagerId?): Promise<'started' | 
 
 ### 4.3 "Not open here", and what the rail does not watch
 
-Sub-groups: **Closed here** (detached desktops; keeps `.detached-list/-item/-header/-action`) and **On <host>**.
+Sub-groups: **Closed here** (detached desktops; keeps `.detached-list/-item/-header/-action`) and **On <host>**. Below them, hosts configured to always show that nothing is connected to are one line each, with Connect, under one collapsed heading, **Hosts not connected**. A connected host with nothing to offer takes no space, and a host reached by its alias and by its address is one host (`connection:resolve`'s `endpoints`).
 
 - Closing has no confirm (it destroys nothing). The toast is specific and always names the desktop:
   - nothing live: "Closed "scratch" · Undo"
