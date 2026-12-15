@@ -108,7 +108,7 @@ func uiHelp(domain string) string {
 var uiNotes = map[string]string{
 	"editor":  "write leaves the buffer unsaved; close refuses unsaved changes (dirty)",
 	"panel":   "kind: one of kinds",
-	"chat":    "kind: acp|claude; agent (acp only): copilot|agy|opencode|codex|cursor|<ACP command>",
+	"chat":    "kind: acp|claude; agent (acp only): copilot|agy|opencode|codex|cursor|<ACP command>; permission (acp only): ask|accept-edits|allow-all (allow-all from a terminal asks the user in the window first; declined -> refused)",
 	"browser": "click needs ref or selector; panel: id from list/open, omit for newest; watch long-polls lines since the last call",
 	"window":  "screenshot returns the window as an image",
 }

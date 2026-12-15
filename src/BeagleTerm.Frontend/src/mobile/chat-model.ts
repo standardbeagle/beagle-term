@@ -15,6 +15,7 @@ import type { AcpConfigOption } from '$lib/stores/acp-chat-state.svelte';
 import { foldTerminal, type AcpTerminalState } from '$lib/utils/acp-terminal';
 import type { ActivityState } from '$lib/utils/activity-state';
 import { resolveActivityState } from '$lib/utils/activity-state';
+import { ACP_PERMISSION_WORDS, parseAcpPermission, type AcpPermissionLevel } from '$lib/stores/acp-permission.svelte';
 
 export type ToolStatus = 'pending' | 'in_progress' | 'completed' | 'failed' | 'interrupted';
 
@@ -65,6 +66,10 @@ export interface ChatModel {
   /** The agent's thinking in the running turn (cleared when it ends). */
   thinking: string;
   options: AcpConfigOption[];
+  /** How much the agent may do without asking, as the host last said; null before it has, or for an ended chat. */
+  permission: AcpPermissionLevel | null;
+  /** The agent's own mode, by name, when the host says it skips questions the level promises. */
+  skipsQuestions: string | null;
   /** A turn is running. */
   busy: boolean;
   exited: boolean;
@@ -108,7 +113,8 @@ export const localId = (prefix: string): string =>
 
 export function createChat(chatId: string, agent: string | null = null, now = Date.now()): ChatModel {
   return {
-    chatId, agent, items: [], tools: {}, terminals: {}, plan: [], thinking: '', options: [], busy: false, exited: false,
+    chatId, agent, items: [], tools: {}, terminals: {}, plan: [], thinking: '', options: [], permission: null, skipsQuestions: null,
+    busy: false, exited: false,
     recovered: false, closed: false, replaying: true, question: null, replayedQuestion: null, queue: [],
     lastActivityAt: now, turnTools: null, dropped: 0
   };
@@ -303,6 +309,23 @@ export function applyEvent(chat: ChatModel, event: unknown, now = Date.now()): v
         chat.lastActivityAt = now;
       }
       return;
+    case 'acp.created':
+      chat.permission = parseAcpPermission(p.permission) ?? chat.permission;
+      return;
+    case 'acp.permissionLevel':
+      chat.permission = parseAcpPermission(p.level) ?? chat.permission;
+      return;
+    case 'acp.permissionAutoApproved': {
+      // A request nobody clicked on is still on the record, live and in the history alike.
+      const level = parseAcpPermission(p.level);
+      const option = str(p.optionName);
+      system(chat, `Approved automatically (${level ? ACP_PERMISSION_WORDS[level].label : 'permission level'}): `
+        + `${str(p.title)?.trim() || 'a tool call'}${option ? ` — “${option}”` : ''}`);
+      if (chat.question?.requestId === str(p.requestId)) chat.question = null;
+      if (chat.replayedQuestion?.requestId === str(p.requestId)) chat.replayedQuestion = null;
+      chat.lastActivityAt = now;
+      return;
+    }
     case 'acp.prompted':
       if (typeof p.content === 'string') {
         userText(chat, p.content, str(p.promptId));
@@ -343,6 +366,7 @@ export function applyEvent(chat: ChatModel, event: unknown, now = Date.now()): v
       return;
     case 'acp.configOptions':
       chat.options = Array.isArray(p.options) ? (p.options.filter(isObj) as unknown as AcpConfigOption[]) : [];
+      chat.skipsQuestions = str(p.skipsQuestions) ?? null;
       return;
     case 'acp.attached':
       applyAttached(chat, p);
@@ -355,6 +379,8 @@ export function applyAttached(chat: ChatModel, p: Obj): void {
   chat.replaying = false;
   const replayed = chat.replayedQuestion;
   chat.replayedQuestion = null;
+  // As it stands now: the levels in the replay are history, and an ended chat has none.
+  chat.permission = parseAcpPermission(p.permission);
   if (p.recovered === true || p.exited === true) {
     endTurn(chat);
     chat.exited = true;
@@ -439,6 +465,7 @@ export interface ChatSummary {
   recovered: boolean;
   /** A window holds it now (the desktop shows it). */
   attached: boolean;
+  permission: AcpPermissionLevel | null;
   lastActivity: string | null;
   place: ChatPlace | null;
 }
@@ -459,6 +486,7 @@ export function parseChatList(raw: unknown, via: string | null): ChatSummary[] {
       exited: c.exited === true,
       recovered: c.recovered === true,
       attached: c.attached === true,
+      permission: parseAcpPermission(c.permission),
       lastActivity: str(c.lastActivity) ?? null,
       place: place ? {
         project: str(place.project) ?? null,

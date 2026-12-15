@@ -11,6 +11,7 @@
     "acp-autoscroll.spec.ts": "linux",
     "acp-builtin-agents.spec.ts": "linux",
     "acp-multi-chat.spec.ts": "linux",
+    "acp-permission-level.spec.ts": "linux",
     "acp-reconnect.spec.ts": "linux",
     "acp-ssh.spec.ts": "windows: drives WSL",
     "acp-wsl.spec.ts": "windows: drives WSL",

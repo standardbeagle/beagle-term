@@ -39,6 +39,23 @@ public sealed class AgentChatGateTests
     }
 
     [Fact]
+    public void AChatsPermissionLevel_IsTheChatsScopes_AndAllowAllNeedsFullTerminalToo()
+    {
+        string[] full = [.. Chatter, DeviceGate.Terminal];
+        foreach (var level in new[] { "ask", "accept-edits" })
+        {
+            Assert.Equal("scope", DeviceGate.Refuse(Phone, "acp:setPermission", P(new { sessionId = "c1", level })));
+            Assert.Null(DeviceGate.Refuse(Chatter, "acp:setPermission", P(new { sessionId = "c1", level })));
+        }
+        var allowAll = P(new { sessionId = "c1", level = "allow-all" });
+        Assert.Equal("scope", DeviceGate.Refuse(ChatterStarter, "acp:setPermission", allowAll));
+        Assert.Equal("scope", DeviceGate.Refuse([.. Phone, DeviceGate.Terminal], "acp:setPermission", allowAll));
+        Assert.Null(DeviceGate.Refuse(full, "acp:setPermission", allowAll));
+        Assert.True(WebHost.Gate.Allows("acp:setPermission"));
+        Assert.True(DeviceGate.MaySend("acp:setPermission:result"));
+    }
+
+    [Fact]
     public void AWatchedChatsEvents_AreSent_AndOnlyRepliesArePrivate()
     {
         Assert.Contains("chat:event", (IReadOnlySet<string>)DeviceGate.Pushes);
@@ -76,6 +93,8 @@ public sealed class AgentChatGateTests
     [InlineData("""{"project":"repo:/w/web","agent":"codex","cwd":"/tmp"}""")]
     [InlineData("""{"project":"repo:/w/web","agent":"codex","command":"bash"}""")]
     [InlineData("""{"project":"repo:/w/web","agent":"codex","desktop":"Desktop 1"}""")]
+    [InlineData("""{"project":"repo:/w/web","agent":"codex","permission":"allow-all"}""")]
+    [InlineData("""{"project":"repo:/w/web","agent":"codex","defaultPermission":"allow-all"}""")]
     [InlineData("""{"project":"repo:/w/web","agent":"codex","mcp":{"servers":[{"name":"x","command":"bash"}]}}""")]
     public void AStartThatNamesMoreThanAProjectKeyAndAnAgent_IsRefused(string json)
     {

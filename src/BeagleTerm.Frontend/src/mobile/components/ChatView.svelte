@@ -15,6 +15,7 @@
   import { createChatView } from '../chat-view.svelte';
   import { agentName, chatActivity, MAX_PROMPT_CHARS, toolsSummary, type ChatTool } from '../chat-model';
   import type { OpenChat } from '../chats.svelte';
+  import type { AcpPermissionLevel } from '$lib/stores/acp-permission.svelte';
   import { fitVisualViewport } from '../visual-viewport';
 
   interface Props {
@@ -26,7 +27,7 @@
     /** Resume an ended chat over its conversation; absent, no Resume (the device may not start agents). */
     onresume?: () => Promise<string | null>;
     /** A slot under the settings for the chat's permission level (Ask / Accept edits / Allow all), when one is offered. */
-    permission?: Snippet<[{ chatId: string; via: string | null; disabled: boolean }]>;
+    permission?: Snippet<[{ chatId: string; via: string | null; disabled: boolean; level: AcpPermissionLevel; agent: string }]>;
   }
 
   let { transport, target, where = null, onclose, onresume, permission }: Props = $props();
@@ -99,7 +100,11 @@
     <button type="button" class="back" onclick={onclose} data-testid="chat-back" aria-label="Back to the chats">‹</button>
     <StateRing state={ring} still announce={false} />
     <h2 class="name">{title}</h2>
-    {#if chat.options.length || permission}
+    {#if chat.permission === 'allow-all'}
+      <!-- Never behind the settings: the agent runs anything without asking. -->
+      <span class="allow-all" data-testid="chat-allow-all">Allow all</span>
+    {/if}
+    {#if chat.options.length || (permission && chat.permission)}
       <button type="button" class="tool-btn" aria-expanded={showSettings} onclick={() => (showSettings = !showSettings)}
         data-testid="chat-settings-toggle" aria-label="Model and settings">⚙</button>
     {/if}
@@ -126,10 +131,16 @@
           </label>
         {/if}
       {/each}
-      {#if permission}
-        {@render permission({ chatId: target.chatId, via: target.via, disabled: chat.exited })}
+      {#if permission && chat.permission}
+        {@render permission({ chatId: target.chatId, via: target.via, disabled: chat.exited, level: chat.permission, agent: agentName(chat.agent) })}
       {/if}
     </div>
+  {/if}
+
+  {#if chat.skipsQuestions}
+    <p class="banner" data-testid="chat-mode-warning">
+      The agent is in its own mode “{chat.skipsQuestions}” and may act without asking. Change Mode in the settings to have it ask.
+    </p>
   {/if}
 
   {#if view.watchError}
@@ -272,6 +283,16 @@
 </section>
 
 <style>
+  .allow-all {
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--intent-warning, #b45309);
+    color: var(--bg-primary);
+    font-size: 12px;
+    font-weight: 700;
+    white-space: nowrap;
+  }
+
   .chat {
     position: fixed;
     inset: 0;

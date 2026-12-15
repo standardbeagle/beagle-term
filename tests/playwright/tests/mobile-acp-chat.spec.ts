@@ -148,6 +148,17 @@ test.describe('mobile /acp chat', () => {
       await expect(chat).toHaveAttribute('data-state', 'working');
       await shot(phone, 'mobile-acp-terminal-running');
 
+      // The chat's settings, with the permission level (#341), open beside the running command.
+      await chat.getByTestId('chat-settings-toggle').tap();
+      const level = chat.getByTestId('mobile-permission');
+      await expect(level, 'the permission level is not in the chat settings').toBeVisible();
+      await expect(level).toHaveAttribute('data-level', /^(ask|accept-edits|allow-all)$/);
+      await expect(level.getByTestId('mobile-permission-level')).toHaveCount(3);
+      await expect(term).toHaveAttribute('data-state', 'running');
+      await expect(term.getByTestId('chat-terminal-stop')).toBeVisible();
+      await shot(phone, 'mobile-acp-terminal-settings');
+      await chat.getByTestId('chat-settings-toggle').tap();
+
       await term.getByTestId('chat-terminal-stop').tap();
       await expect(term, 'Stop did not end the command').toHaveAttribute('data-state', 'exited', { timeout: 20_000 });
       await expect(output, 'the output went away with the command').toContainText('tick-');
