@@ -2,7 +2,7 @@
 #
 # fleet-run books N cores and exports FLEET_RUN_CORES=N (and DOTNET_PROCESSOR_COUNT=N). A `dotnet
 # build`/`test`/`publish` with no -m: starts one MSBuild node per logical CPU it believes it has, and each
-# node's compiler fans out again, so a 4-core booking measured 8.2 cores on beagle-ab during the build
+# node's compiler fans out again, so a 4-core booking measured 8.2 cores on a build host during the build
 # phase of `tman testf` (the fleet's over-use monitor flagged it). -m:N holds the node count to the booking.
 # Unset (a developer's machine, Windows, CI) this adds nothing and every build is as it was.
 #
