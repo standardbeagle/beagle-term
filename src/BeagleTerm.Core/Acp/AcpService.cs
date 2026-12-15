@@ -603,6 +603,8 @@ public sealed class AcpService : IAsyncDisposable
             a => TurnBegan?.Invoke(s.Id, a.State), out var claimed);
         if (!claimed)
             throw new AcpUserFacingException("The agent is still answering the previous prompt; wait for it to finish or stop it first.");
+        // What was approved between turns does not carry into this one.
+        s.TerminalGrants.EndTurn();
 
         accepted?.Invoke();
         PromptSent?.Invoke(s.Id, content);
@@ -1063,9 +1065,10 @@ public sealed class AcpService : IAsyncDisposable
         {
             case "session/request_permission":
             {
+                var turn = session.TerminalGrants.Turn;
                 var answer = await HandlePermissionRequestAsync(session, prm).ConfigureAwait(false);
                 // An approved execute tool call covers the terminal that runs it (AcpTerminalGrants).
-                session.TerminalGrants.Observe(prm, answer, UtcNow());
+                session.TerminalGrants.Observe(prm, answer, turn, session.Cwd, UtcNow());
                 return answer;
             }
 
@@ -1180,13 +1183,11 @@ public sealed class AcpService : IAsyncDisposable
         var spec = ReadTerminalSpec(session, prm);
         var line = AcpTerminalCommandLine.Display(spec.Command, spec.Args);
 
-        // The plain join is how agents spell a command line in their own tool call; the display line quotes it.
-        var plain = spec.Args.Count == 0 ? spec.Command : spec.Command + " " + string.Join(' ', spec.Args);
-        if (!session.TerminalGrants.TryConsume(UtcNow(), plain, line))
+        if (!session.TerminalGrants.TryConsume(spec, session.Cwd, UtcNow()))
         {
             // The same flow as the agent's own requests: the chat's prompt, its level, its release on
             // Stop and close. A terminal is never a way to run a command nobody approved.
-            var answer = await HandlePermissionRequestAsync(session, TerminalPermissionRequest(session, spec, line)).ConfigureAwait(false);
+            var answer = await HandlePermissionRequestAsync(session, TerminalPermissionRequest(session, spec)).ConfigureAwait(false);
             if (AcpTerminalCommandLine.SelectedOption(answer) != TerminalAllowOption)
                 throw new AcpUserFacingException($"The user did not allow running '{line}'.");
         }
@@ -1206,17 +1207,17 @@ public sealed class AcpService : IAsyncDisposable
     internal const string TerminalRejectOption = "reject";
 
     /// <summary>The permission request a <c>terminal/create</c> nobody approved is asked as: run this command, here.</summary>
-    private static JsonElement TerminalPermissionRequest(AcpSession session, AcpTerminalSpec spec, string line)
+    private static JsonElement TerminalPermissionRequest(AcpSession session, AcpTerminalSpec spec)
         => JsonSerializer.SerializeToElement(new
         {
             sessionId = session.AcpSessionId,
             toolCall = new
             {
                 toolCallId = "terminal-" + Guid.NewGuid().ToString("N"),
-                title = "Run " + line,
+                // The prompt shows the title alone, so the folder and the environment are in it.
+                title = AcpTerminalCommandLine.Question(spec, session.Cwd),
                 kind = "execute",
                 status = "pending",
-                // The whole request — environment included — is what is approved, so it is what is shown.
                 rawInput = new { command = spec.Command, args = spec.Args, cwd = spec.Cwd, env = spec.Env },
                 locations = new[] { new { path = spec.Cwd } },
             },
