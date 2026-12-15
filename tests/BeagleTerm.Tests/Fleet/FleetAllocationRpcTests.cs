@@ -59,9 +59,9 @@ public sealed class FleetAllocationRpcTests : IDisposable
         public FakeHold Last() { lock (Started) return Started[^1]; }
     }
 
-    internal static async Task<FleetAllocations> NewAllocations(FakeLauncher launcher, string queueJson = Queue, int queueExit = 0)
+    internal static async Task<FleetAllocations> NewAllocations(FakeLauncher launcher, string queueJson = Queue, int queueExit = 0, bool aggregates = true)
     {
-        var alloc = new FleetAllocations(aggregates: true, inventoryPath: null, launcher,
+        var alloc = new FleetAllocations(aggregates: aggregates, inventoryPath: null, launcher,
             transportOf: s => new FakeTransport(s.Name), startPolling: false, localName: "testbox");
         var poller = alloc.Poller(alloc.LocalMachine)!;
         poller.Run = (_, args, _, _) => Task.FromResult(args[0] switch
@@ -352,6 +352,74 @@ public sealed class FleetAllocationRpcTests : IDisposable
         // The window that carried them leaves: nobody keeps them current, so they go.
         h.CleanupClient(window.Client.Id);
         Assert.DoesNotContain(alloc.Snapshot().Allocations, a => a.Source == "lease");
+    }
+
+    [Fact]
+    public async Task TheHub_OwnsTheLeasesNotTheIncidents_SaysSo_AndForwardsAnOveruseReplyAsTheAllocationPlane()
+    {
+        // basehub: the declared lease home, a remote daemon, so not the aggregator (that is basebox's local daemon).
+        var alloc = await NewAllocations(new FakeLauncher(), aggregates: false);
+        var feed = new DesktopChangeFeed();
+        using var hub = new FleetRpcHandler(new FleetLeaseTable(), null, feed, _live.Contains, pid => "name of " + pid, allocations: alloc);
+        var home = (await Call(hub, NewPeer(), "fleet.home", new { })).GetProperty("result");
+        Assert.True(home.GetProperty("owner").GetBoolean());
+        Assert.False(home.GetProperty("aggregates").GetBoolean());
+
+        var window = NewWindow();
+        Assert.True(feed.Subscribe(window.Client.Id, window: true, line => window.Client.WriteLineAsync(line, CancellationToken.None)));
+        var replying = Call(hub, NewPeer(), "fleet.overuseReply", new { incident = "ou-1", action = "fix", note = "capping", callerToken = Terminal() });
+        var req = await Requested(window, replying);
+        Assert.Equal("fleet.overuseReply", req.GetProperty("method").GetString());
+        Assert.Equal("allocation", req.GetProperty("plane").GetString());
+        Assert.Equal("ou-1", req.GetProperty("params").GetProperty("incident").GetString());
+
+        await AnswerForward(hub, window, req.GetProperty("forwardId").GetString()!, new { ok = true, result = new { incident = "ou-1", stage = "answered", open = true } });
+        var reply = await replying.WaitAsync(Bound);
+        Assert.Equal("answered", reply.GetProperty("result").GetProperty("stage").GetString());
+    }
+
+    [Fact]
+    public async Task TheWindowsDaemon_SaysItAggregates()
+    {
+        var (h, _) = await NewHandler(new FakeLauncher());
+        using var _h = h;
+        Assert.True((await Call(h, NewPeer(), "fleet.home", new { })).GetProperty("result").GetProperty("aggregates").GetBoolean());
+    }
+
+    [Theory]
+    [InlineData("fleet.overuseReply", "allocation")]
+    [InlineData("fleet.allocation", "allocation")]
+    [InlineData("fleet.reserve", "allocation")]
+    [InlineData("fleet.unreserve", "allocation")]
+    [InlineData("fleet.cancel", "allocation")]
+    [InlineData("fleet.stats", "allocation")]
+    [InlineData("fleet.lease", "lease")]
+    [InlineData("fleet.renew", "lease")]
+    [InlineData("fleet.release", "lease")]
+    [InlineData("fleet.status", "lease")]
+    [InlineData("fleet.resources", "lease")]
+    public void EachForwardedMethod_NamesThePlaneThatOwnsIt(string method, string plane) =>
+        Assert.Equal(plane, FleetRpcHandler.PlaneOf(method));
+
+    private static async Task<JsonElement> Requested(Peer window, Task pending)
+    {
+        var deadline = DateTime.UtcNow + Bound;
+        while (true)
+        {
+            var hit = window.Frames().FirstOrDefault(f => f.TryGetProperty("method", out var m) && m.GetString() == "fleet.forwardRequested");
+            if (hit.ValueKind != JsonValueKind.Undefined) return hit.GetProperty("params");
+            if (pending.IsFaulted) await pending;
+            if (DateTime.UtcNow > deadline) throw new Xunit.Sdk.XunitException("no fleet.forwardRequested");
+            await Task.Delay(10);
+        }
+    }
+
+    private static Task AnswerForward(FleetRpcHandler h, Peer window, string forwardId, object answer)
+    {
+        var node = JsonSerializer.SerializeToNode(answer)!.AsObject();
+        node["forwardId"] = forwardId;
+        var request = JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(999, "fleet.forwardResult", node))!;
+        return h.HandleAsync("fleet.forwardResult", window.Client, request, CancellationToken.None);
     }
 
     [Fact]

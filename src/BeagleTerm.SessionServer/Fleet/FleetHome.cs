@@ -121,6 +121,13 @@ internal sealed class FleetHome
         catch (TimeoutException) { return false; }
     }
 
-    /// <summary>What <c>fleet.home</c> answers: every daemon says it, owner or not, without forwarding.</summary>
-    public object Wire() => new { owner = Owns, declared = Declared && Owns, decided = _owns.Task.IsCompleted, hub = Hub };
+    /// <summary>
+    /// What <c>fleet.home</c> answers: every daemon says it, owner or not, without forwarding.
+    /// <paramref name="aggregates"/> is the other plane's owner: whether this daemon aggregates the
+    /// fleet's allocation (FleetAllocations.Aggregates) — the daemon a window sends forwarded
+    /// reservations, snapshots, run history and over-use replies to, which is not the lease home when a
+    /// hub is named.
+    /// </summary>
+    public object Wire(bool aggregates = false) =>
+        new { owner = Owns, declared = Declared && Owns, decided = _owns.Task.IsCompleted, hub = Hub, aggregates };
 }

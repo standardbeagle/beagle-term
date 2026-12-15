@@ -175,7 +175,7 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
         Register("fleet.home", RpcWork.Plumbing, async (c, r, ct) =>
         {
             await _home.OwnsAsync(ct).ConfigureAwait(false);
-            await c.ReplyAsync(r, _home.Wire(), ct).ConfigureAwait(false);
+            await c.ReplyAsync(r, _home.Wire(aggregates: Allocations?.Aggregates == true), ct).ConfigureAwait(false);
         });
         Register("fleet.allocation", RpcWork.Plumbing, (c, r, ct) => RouteAllocation(c, r, "fleet.allocation", ct));
         Register("fleet.subscribe", RpcWork.Plumbing, (c, r, ct) => RouteAllocation(c, r, "fleet.subscribe", ct));
@@ -355,12 +355,26 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
         {
             forwardId = id,
             method,
+            plane = PlaneOf(method),
             @params = args,
             processId,
             processName = EventTypes.Bound(processName, 128),
             timeoutMs = (long)timeout.TotalMilliseconds,
         }, timeout, prefer, ct);
     }
+
+    /// <summary>
+    /// Which daemon a forwarded method belongs to, said to the window as <c>fleet.forwardRequested</c>'s
+    /// <c>plane</c>: <c>allocation</c> for what lives with the aggregator (FleetAllocations.Aggregates —
+    /// the snapshot, reservations and cancels on other machines, run history, over-use incidents),
+    /// <c>lease</c> for the lease table's home. They are different daemons when the inventory names a hub
+    /// (the hub owns the table, the window's local daemon aggregates), so the window must not send both
+    /// to one: an over-use reply sent to the hub's lease home came straight back as <c>unreachable</c>.
+    /// </summary>
+    internal static string PlaneOf(string method) =>
+        method is "fleet.allocation" or "fleet.reserve" or "fleet.unreserve" or "fleet.cancel" or "fleet.stats" or "fleet.overuseReply"
+            ? "allocation"
+            : "lease";
 
     /// <summary>Remembers (or forgets) what this daemon's process holds on the owner, for its exit.</summary>
     private void Track(string processId, string method, JsonObject args, JsonElement? result)
