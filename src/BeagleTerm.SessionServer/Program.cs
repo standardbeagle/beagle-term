@@ -462,6 +462,7 @@ static async Task<int> RunLocalAsync(string[] args)
     if (port == 0) server.EnableIdleMemoryTrim();
     try
     {
+        if (SlowStartForTests.Start is { } slow && slow > TimeSpan.Zero) await Task.Delay(slow);
         await server.StartLocalAsync();
         if (handover is not null) await handover.CompleteAsync(server);
     }

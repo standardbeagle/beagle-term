@@ -142,9 +142,9 @@ test('Ctrl+C before the daemon has started the command still cancels it', async 
     for (const p of context.pages()) {
       await p.evaluate(async () => {
         const ds = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as {
-          desktopStore: { activeDesktopId: string; shutdownDesktop(id: string, force?: boolean): Promise<boolean> };
+          desktopStore: { activeDesktopId: string; shutdownDesktop(id: string, options?: { force?: boolean }): Promise<unknown> };
         };
-        await ds.desktopStore.shutdownDesktop(ds.desktopStore.activeDesktopId, true);
+        await ds.desktopStore.shutdownDesktop(ds.desktopStore.activeDesktopId, { force: true });
       }).catch(() => undefined);
     }
     await context.close();

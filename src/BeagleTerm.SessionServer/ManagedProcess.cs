@@ -831,6 +831,12 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// </summary>
     private void SendTurn(AgentTurnAnnouncement a)
     {
+        // The daemon's own listener (a /claude chat's prompt queue) hears every announcement, held or not.
+        if (TurnObserved is { } observed)
+        {
+            try { observed(this, a); }
+            catch (Exception ex) { ServerLog.Log($"Process {Id} turn observer failed: {ex.GetType().Name}"); }
+        }
         // A turn's end is when what the agent did to its working tree is worth reading (a chat's place, §6.3).
         if (a.Kind == AgentTurnKinds.Ended && TurnEnded is { } ended)
         {
@@ -852,6 +858,43 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                     {
                         try { await client.WriteLineAsync(line, CancellationToken.None).ConfigureAwait(false); }
                         catch (Exception ex) { ServerLog.Log($"Process {Id} process.turn not delivered: {ex.Message}"); }
+                    },
+                    CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default)
+                .Unwrap();
+        }
+    }
+
+    /// <summary>
+    /// Told each turn announcement of a pipes process, in state-version order and outside the turn state's lock,
+    /// whether or not a client holds it (<see cref="ClaudeChatQueueAgent"/>). Must not block.
+    /// </summary>
+    internal Action<ManagedProcess, AgentTurnAnnouncement>? TurnObserved { get; set; }
+
+    /// <summary>
+    /// Fed every chunk a pipes process writes, from the read loop, outside the ring's lock (a /claude chat's stream
+    /// facts: its init, a permission prompt and its withdrawal). Set before reading starts. Must not block.
+    /// </summary>
+    internal ClaudeStreamWatcher? StreamWatcher { get; set; }
+
+    /// <summary>
+    /// Sends <paramref name="line"/> to <paramref name="clients"/> on this process's ordered notification chain — the
+    /// one <c>process.turn</c> rides — so it keeps its place among this process's turn announcements. Dropped once
+    /// the process is disposed.
+    /// </summary>
+    internal void SendOrdered(string line, IReadOnlyList<ServerClient> clients)
+    {
+        if (clients.Count == 0) return;
+        lock (_turnChainLock)
+        {
+            if (_turnChainClosed) return;
+            _turnChain = _turnChain.ContinueWith(
+                    async _ =>
+                    {
+                        foreach (var client in clients)
+                        {
+                            try { await client.WriteLineAsync(line, CancellationToken.None).ConfigureAwait(false); }
+                            catch (Exception ex) { ServerLog.Log($"Process {Id} notification not delivered: {ex.Message}"); }
+                        }
                     },
                     CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default)
                 .Unwrap();
@@ -1145,6 +1188,20 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// </summary>
     private void MirrorToTranscript(ReadOnlySpan<byte> bytes) =>
         _transcripts?.AppendBase64(TranscriptKind, Model.Id, bytes);
+
+    /// <summary>
+    /// A <c>/claude</c> chat coming back from a terminal (D8): the conversation so far — the previous chat process's
+    /// stream — goes into this process's ring and transcript ahead of anything its CLI writes, so an attach replays the
+    /// whole chat from the top, as for any pipes chat. Before <see cref="AttachAndStartReading"/>; nothing a seeded
+    /// chunk says reaches the turn count, the init reader or the queue's facts (only the read loop feeds those).
+    /// </summary>
+    internal void SeedPipeTranscript(IEnumerable<byte[]> chunks)
+    {
+        if (_pump.HasScreen) throw new InvalidOperationException("Only a pipes process has a line-protocol transcript");
+        if (_readTask is not null) throw new InvalidOperationException("Seed before the read loop starts");
+        foreach (var chunk in chunks)
+            if (chunk.Length > 0) _pump.Append(chunk, chunk.Length);
+    }
 
     /// <summary>Connects a reader to every chunk this process's ring stores (post-redaction). One at a time.</summary>
     internal void ObserveOutput(PtyOutputPump.StoredChunkSink sink) => _pump.Observed = sink;
@@ -1722,6 +1779,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 _resume?.Feed(buffer.AsSpan(0, bytesRead));
                 // A /claude pipes chat: its init line names the conversation the resume record resumes.
                 _claudeInit?.Feed(buffer.AsSpan(0, bytesRead));
+                // ...and its prompt queue's facts (a permission prompt, the init a resume is proven by).
+                StreamWatcher?.Feed(buffer.AsSpan(0, bytesRead));
                 // After the append, so the tick it asks for sees this chunk's LastOutputAt.
                 NudgeIfAwaitingAnswer();
                 // B11: a pipes process's lines are judged for a /claude turn's end, here, on the
@@ -2043,7 +2102,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         // The terminal ended while the daemon still held it: its program exited, so nothing is left
         // to resume — after the grace, unless the daemon is stopping by then (a child it takes down
         // with it is the terminal ending). A disposal never gets here with _disposed clear.
-        if (Volatile.Read(ref _disposed) == 0) _resume?.ForgetAfterGrace();
+        // Nor is one that went with the PTY host the program's exit: how to resume it is what the window offers now.
+        if (Volatile.Read(ref _disposed) == 0 && _connection is not PtyHost.HostPtyConnection { HostLost: true }) _resume?.ForgetAfterGrace();
         // After the read loop has ended, so a result line written just before exit has already
         // ended its turn: the exit ends only what is still open.
         _turns?.OnExited(_turnSink);

@@ -98,6 +98,16 @@ describe('a host that answers and cannot run the server', () => {
     expect(n.message).toBe('Use a glibc distribution.');
     expect(n.acts.map((a) => a.act)).toEqual(['reconnect', 'diagnose']);
   });
+
+  it('offers what works on a Windows computer, and no Try again', () => {
+    const windows = { kind: 'windowshost', reason: 'it is a Windows computer', command: null, advice: 'Open a plain SSH terminal.',
+      terminal: ['ssh', '-t', 'winbox'], psRemoteUri: 'psremote://winbox' };
+    const n = hostNote('winbox', { ...down, setup: windows })!;
+    expect(n.phrases).toContain('it is a Windows computer');
+    expect(n.message).toBe('Open a plain SSH terminal.');
+    expect(n.acts.map((a) => a.act)).toEqual(['open-ssh', 'open-psremote', 'diagnose']);
+    expect(hostNote('winbox', { ...down, setup: { ...windows, terminal: null } })!.acts.map((a) => a.act)).toEqual(['open-psremote', 'diagnose']);
+  });
 });
 
 describe('hostNote', () => {

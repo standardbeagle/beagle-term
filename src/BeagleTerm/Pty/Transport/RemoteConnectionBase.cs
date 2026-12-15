@@ -414,7 +414,7 @@ public abstract class RemoteConnectionBase : ISessionBridge
     /// <summary>The host cannot run the server: what it needs, and the terminal in which its user can run the command.</summary>
     private protected ConnectionFailedException SetupNeeded(HostSetupProblem problem, string? detail, string stage) =>
         ConnectionFailedException.HostSetupNeeded(
-            problem with { Terminal = HostTerminal.For(HostConfig, problem.Command) }, detail, stage, Host);
+            problem.Command is null ? problem : problem with { Terminal = HostTerminal.For(HostConfig, problem.Command) }, detail, stage, Host);
 
     /// <summary>
     /// The failure of a deploy that left no server to use: what the host needs when that is known

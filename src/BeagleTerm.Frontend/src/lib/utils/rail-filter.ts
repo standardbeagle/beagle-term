@@ -176,6 +176,8 @@ const NOTE_VERB: Record<HostActName, string> = {
   diagnose: 'diagnose',
   'copy-command': 'copy the command',
   install: 'install what is missing',
+  'open-ssh': 'open a plain SSH terminal',
+  'open-psremote': 'use PowerShell remoting',
   'new-desktop': 'open a new desktop there',
   disconnect: 'disconnect',
   connect: 'connect'

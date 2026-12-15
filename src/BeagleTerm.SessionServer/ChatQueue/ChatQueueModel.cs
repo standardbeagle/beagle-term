@@ -1,0 +1,125 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace BeagleTerm.SessionServer;
+
+/// <summary>An item's place in its life: <c>queued → dispatching → delivered | uncertain</c>.</summary>
+internal static class ChatQueueStates
+{
+    public const string Queued = "queued";
+    /// <summary>Recorded on disk before the prompt is written to the agent. Found at load, it is <see cref="Uncertain"/>.</summary>
+    public const string Dispatching = "dispatching";
+    /// <summary>The agent accepted it. Never kept: a delivered item leaves the queue (and the file).</summary>
+    public const string Delivered = "delivered";
+    /// <summary>It may or may not have reached the agent. Resend or Discard; never replayed by itself.</summary>
+    public const string Uncertain = "uncertain";
+}
+
+/// <summary>Why a queue stopped draining. Composed for the user: they are shown as written.</summary>
+internal static class ChatQueuePauses
+{
+    public const string Stopped = "You stopped the turn.";
+    public const string Failed = "The last turn failed.";
+    public const string Permission = "The agent asked for permission.";
+    public const string Exited = "The agent is not running.";
+    public const string InterruptTimedOut = "The turn did not stop in time, so nothing was sent.";
+    public const string Restored = "Restored after a restart — Resume to continue.";
+    public const string FreshSession = "The agent started a fresh conversation — check the queue still makes sense, then Resume.";
+    public const string NotSaved = "The queue could not be saved, so nothing was sent.";
+    /// <summary>A /claude chat handed over to a terminal (D8): held until Back to chat, which takes the queue over.</summary>
+    public const string InTerminal = "Continuing in a terminal — the queue waits until you come back to the chat.";
+}
+
+/// <summary>One prompt waiting for its turn. Mutated only under its queue's gate.</summary>
+internal sealed class ChatQueueItem
+{
+    public required string Id { get; init; }
+    public required string Text { get; set; }
+    public string State { get; set; } = ChatQueueStates.Queued;
+    public DateTimeOffset CreatedAt { get; init; }
+    /// <summary>Added by Interrupt &amp; send (or Send now while a turn ran): it goes before the rest.</summary>
+    public bool Interrupt { get; set; }
+
+    public Dictionary<string, object?> ToWire() => new()
+    {
+        ["id"] = Id,
+        ["text"] = Text,
+        ["state"] = State,
+        ["createdAt"] = CreatedAt.ToUnixTimeMilliseconds(),
+        ["interrupt"] = Interrupt,
+    };
+
+    private sealed record Line(
+        [property: JsonPropertyName("id")] string Id,
+        [property: JsonPropertyName("text")] string Text,
+        [property: JsonPropertyName("state")] string State,
+        [property: JsonPropertyName("createdAt")] long CreatedAt,
+        [property: JsonPropertyName("interrupt")] bool Interrupt);
+
+    /// <summary>The item as one line of its queue file.</summary>
+    public string ToLine() => JsonSerializer.Serialize(new Line(Id, Text, State, CreatedAt.ToUnixTimeMilliseconds(), Interrupt));
+
+    /// <summary>An item read back from its queue file, or null for a line that is not one.</summary>
+    public static ChatQueueItem? FromLine(string line)
+    {
+        try
+        {
+            var l = JsonSerializer.Deserialize<Line>(line);
+            if (l is null || string.IsNullOrEmpty(l.Id) || l.Text is null) return null;
+            return new ChatQueueItem
+            {
+                Id = l.Id,
+                Text = l.Text,
+                State = l.State is ChatQueueStates.Queued or ChatQueueStates.Dispatching or ChatQueueStates.Uncertain
+                    ? l.State : ChatQueueStates.Queued,
+                CreatedAt = DateTimeOffset.FromUnixTimeMilliseconds(l.CreatedAt),
+                Interrupt = l.Interrupt,
+            };
+        }
+        catch (JsonException) { return null; }
+    }
+}
+
+/// <summary>A queue at one moment, for the wire. Copied under the gate, so it can go anywhere.</summary>
+internal sealed record ChatQueueSnapshot(
+    IReadOnlyList<Dictionary<string, object?>> Items,
+    string? Paused,
+    bool HeldForUpgrade,
+    string? Interrupting)
+{
+    public static readonly ChatQueueSnapshot Empty = new([], null, false, null);
+
+    public Dictionary<string, object?> ToWire() => new()
+    {
+        ["items"] = Items,
+        ["paused"] = Paused,
+        ["heldForUpgrade"] = HeldForUpgrade,
+        ["interrupting"] = Interrupting,
+    };
+}
+
+/// <summary>A queue op the user asked for that cannot be done. The message is composed for the user.</summary>
+internal sealed class ChatQueueRefusedException(string message) : Exception(message);
+
+/// <summary>
+/// What the queue needs of the agent behind a chat — the seam a second adapter (<c>/claude</c>, D2b) plugs
+/// into. Facts flow the other way through <see cref="ChatQueueService"/>'s <c>On…</c> methods.
+/// </summary>
+internal interface IChatQueueAgent
+{
+    /// <summary>A turn is open.</summary>
+    bool IsTurnRunning(string chatId);
+
+    /// <summary>The agent is blocked on a question to the user (a permission prompt).</summary>
+    bool HasPendingQuestion(string chatId);
+
+    /// <summary>
+    /// Starts a turn with <paramref name="text"/>. Throws, synchronously, when the agent refuses it (a turn
+    /// already running, the agent gone). <paramref name="accepted"/> runs once the turn is claimed and
+    /// before the prompt is written, so whatever it sends is ordered ahead of the turn's output.
+    /// </summary>
+    void StartTurn(string chatId, string text, Action accepted);
+
+    /// <summary>Asks the agent to cancel its running turn. The turn's end says whether it did.</summary>
+    void Interrupt(string chatId);
+}

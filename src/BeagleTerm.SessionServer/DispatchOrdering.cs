@@ -232,7 +232,11 @@ internal static class DispatchOrdering
         Add(Process,
             "process.transcript", "process.kill", "process.input", "process.resize",
             "process.background", "process.foreground", "process.detach", "process.attach",
-            "process.resume");
+            "process.resume",
+            // A /claude chat's prompt queue (§6.1): its conversation IS the process's stream.
+            "process.queue",
+            // ...and its handover to a terminal and back (D8), in order against the chat's input and queue.
+            "process.handover");
         // The fake tmux's panes (ProcessRpcHandler.Panes). A split creates a terminal and a list reads
         // the registry: neither owns a stream. Changes to one pane stay in order against each other.
         // new-window creates a terminal too, and list-windows reads. Layout commands, break, join and
@@ -351,11 +355,13 @@ internal static class DispatchOrdering
         // Agent conversations.
         Add(Conversation("acp"),
             "acp.create", "acp.input", "acp.close", "acp.abort", "acp.permissionResponse",
-            "acp.setConfigOption", "acp.setPermission", "acp.list", "acp.attach", "acp.detach", "acp.watch", "acp.terminalKill");
+            "acp.setConfigOption", "acp.setPermission", "acp.queue", "acp.list", "acp.attach", "acp.detach", "acp.watch", "acp.terminalKill");
         // Ending a watch (AgentSurface.Watch) touches only the surface's thread-safe watch table, and names no session.
         Add(Unordered, "acp.unwatch");
         // The user's standing answers to BeagleTerm's reviews: a store of their own, no stream.
         Add(Unordered, "acp.reviewRule", "acp.reviewRules", "acp.removeReviewRule");
+        // A read of one agent terminal's screen, under that screen's own lock: polled, and never queued behind a turn.
+        Add(Unordered, "acp.terminalRead");
         // A chat's place (ChatPlaces): reads the journaled cwd or a process's directory and runs a bounded git status
         // in that tree. No stream, no per-client state — and never queued behind a turn, a create or a replay.
         Add(Unordered, "acp.place", "process.place");

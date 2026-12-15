@@ -4,6 +4,7 @@
  * a password there and nothing changes on the host unseen.
  */
 import { desktopStore } from '$lib/stores/desktop.svelte';
+import type { HostSetup } from '$lib/stores/connection.svelte';
 
 export function installQuestion(label: string, command: string): string {
   return `Run this on ${label}?\n\n${command}\n\nIt opens in a new terminal, which may ask for your password on ${label}.`;
@@ -21,4 +22,17 @@ export function installOnHost(
   const [program, ...args] = terminal;
   desktopStore.createPtyProcess(desktopId, program, args, undefined, { name: `Set up ${label}` });
   return true;
+}
+
+/**
+ * What works on a Windows computer, on a desktop of its own: its login shell through `ssh`, as a terminal of THIS
+ * computer (so closing the window does not end it), or a PowerShell remoting session.
+ */
+export function openWindowsHost(how: 'ssh' | 'psremote', label: string, setup: Pick<HostSetup, 'terminal' | 'psRemoteUri'>): void {
+  if (how === 'ssh' && setup.terminal?.length) {
+    const [program, ...args] = setup.terminal;
+    desktopStore.createPtyProcess(desktopStore.createDesktop(label), program, args, undefined, { name: label });
+  } else if (how === 'psremote' && setup.psRemoteUri) {
+    desktopStore.createAndConnectProcess(desktopStore.createDesktop(label), 'psremote', setup.psRemoteUri, label);
+  }
 }

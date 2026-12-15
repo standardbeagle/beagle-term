@@ -1,9 +1,9 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 
-const h = vi.hoisted(() => ({ createDesktop: vi.fn(() => 'd9'), createPtyProcess: vi.fn() }));
+const h = vi.hoisted(() => ({ createDesktop: vi.fn(() => 'd9'), createPtyProcess: vi.fn(), createAndConnectProcess: vi.fn() }));
 vi.mock('$lib/stores/desktop.svelte', () => ({ desktopStore: h }));
 
-import { installOnHost } from './host-install';
+import { installOnHost, openWindowsHost } from './host-install';
 
 const command = 'sudo apt-get update && sudo apt-get install -y tar';
 const terminal = ['ssh', '-t', 'devbox', command];
@@ -30,5 +30,27 @@ describe('Install it for me', () => {
     expect(installOnHost('devbox', null, terminal, ask)).toBe(false);
     expect(installOnHost('devbox', command, null, ask)).toBe(false);
     expect(ask).not.toHaveBeenCalled();
+  });
+});
+
+describe('a Windows computer', () => {
+  beforeEach(() => vi.clearAllMocks());
+  const setup = { terminal: ['ssh', '-t', 'winbox'], psRemoteUri: 'psremote://dev@winbox' };
+
+  it('opens its login shell in a terminal of this computer', () => {
+    openWindowsHost('ssh', 'winbox', setup);
+    expect(h.createPtyProcess).toHaveBeenCalledWith('d9', 'ssh', ['-t', 'winbox'], undefined, { name: 'winbox' });
+    expect(h.createAndConnectProcess).not.toHaveBeenCalled();
+  });
+
+  it('opens a PowerShell remoting session', () => {
+    openWindowsHost('psremote', 'winbox', setup);
+    expect(h.createAndConnectProcess).toHaveBeenCalledWith('d9', 'psremote', 'psremote://dev@winbox', 'winbox');
+  });
+
+  it('opens no empty desktop for a way the host does not have', () => {
+    openWindowsHost('ssh', 'winbox', { terminal: null });
+    openWindowsHost('psremote', 'winbox', {});
+    expect(h.createDesktop).not.toHaveBeenCalled();
   });
 });

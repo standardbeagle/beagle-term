@@ -86,6 +86,15 @@ internal static class HostPreflight
         $"if [ -d \"${{_d:-/}}\" ] && [ -w \"${{_d:-/}}\" ]; then echo '{Prefix}SOCKDIR=ok'; else echo '{Prefix}SOCKDIR=readonly'; fi; " +
         $"echo '{DoneLine}'";
 
+    /// <summary>
+    /// Asked first on a connection, before any script: one line that cmd, PowerShell and <c>sh</c> all accept, where
+    /// only Windows has a value to print. It must reach the login shell as it is (no <c>sh -c</c> around it). An
+    /// <c>sh</c> that Git put on a Windows PATH answers too, through <c>$OS</c>.
+    /// </summary>
+    internal const string WindowsQuestion = "echo " + Prefix + "OS=%OS% $env:OS $OS";
+
+    internal static bool AnswersWindows(string? output) => output?.Contains("Windows_NT", StringComparison.Ordinal) == true;
+
     /// <summary>What a report means: why the host cannot run the server, if it cannot, and what will be missing if it can.</summary>
     internal sealed record Verdict(HostSetupProblem? Problem, IReadOnlyList<HostLimit> Limits, HostOs Os, bool ServerStartedWithoutIcu = false)
     {

@@ -1045,6 +1045,12 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader, I
     {
         Log($"Phase: Probing remote environment on {Host}");
         progress?.Report(new ConnectionProgress("bootstrap:probe", "Probing remote environment..."));
+        // Before any script, and first on the connection. cmd does not honour the single quotes our scripts are sent
+        // in: it splits them at && and | and runs the pieces. And a Windows sshd answers every later command of a
+        // connection with the first one's result (Win32-OpenSSH 10.0, measured on two computers), so a question asked
+        // after a failed probe is answered with that failure.
+        if (await IsWindowsAsync(ct).ConfigureAwait(false))
+            throw SetupNeeded(HostSetup.Windows(HostConfig), "the host answered as Windows before anything was run there", "bootstrap:probe");
         var probe = await RunWithStageTimeoutAsync(ct, ProbeTimeoutMs, "bootstrap:probe",
             c => ProbeSshAsync(c));
         Log($"Phase: Probe complete — arch={probe.Arch}, dotnet={probe.DotnetVersion}, " +
@@ -1060,6 +1066,27 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader, I
         _dotnetPath = probe.DotnetPath;
         _remoteHome = probe.Home;
         return bootstrapProbe;
+    }
+
+    /// <summary>Whether the host is Windows (<see cref="HostPreflight.WindowsQuestion"/>). A host that cannot be asked is not: its own failure is reported.</summary>
+    private async Task<bool> IsWindowsAsync(CancellationToken ct)
+    {
+        try
+        {
+            var answer = await RunWithStageTimeoutAsync(ct, ProbeTimeoutMs, "bootstrap:probe", async c =>
+            {
+                using var process = await _client!.ExecuteAsync(HostPreflight.WindowsQuestion, c).ConfigureAwait(false);
+                return (await process.ReadToEndAsStringAsync(readStdout: true, readStderr: false, c).ConfigureAwait(false)).stdout;
+            }).ConfigureAwait(false);
+            var windows = HostPreflight.AnswersWindows(answer);
+            Log($"{Host}: asked which system it runs: {(windows ? "Windows" : "not Windows")} ({answer.Length} characters)");
+            return windows;
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            Log($"{Host}: could not ask which system it runs: {ex.GetType().Name}: {ex.Message}");
+            return false;
+        }
     }
 
     private protected override async Task<BootstrapProbe> ReprobeForBootstrapAsync(CancellationToken ct)

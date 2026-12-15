@@ -83,6 +83,14 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
     /// <summary>What the daemon before this one cut off (<see cref="Shutdown.ShutdownLedger"/>); null answers no <c>continuable</c>.</summary>
     internal Shutdown.ShutdownLedger? Ledger { get; set; }
 
+    /// <summary>As <see cref="ProcessRpcHandler.LeftRunning"/>: terminals that run and are not held yet.</summary>
+    internal Func<(IReadOnlyList<string> StillRunning, bool Unnamed)>? LeftRunning { get; set; }
+    internal Func<CancellationToken, Task>? RetryLeft { get; set; }
+
+    /// <summary><c>stillRunning</c> on a list or a reconcile: absent when there is none, so a missing process means what it did.</summary>
+    private object? StillRunningWire() => LeftRunning?.Invoke() is { } left && (left.Unnamed || left.StillRunning.Count > 0)
+        ? new { ids = left.StillRunning, unnamed = left.Unnamed } : null;
+
     /// <summary>
     /// How long a detached user-owned shell is kept, and which ones a limit disposed. The sweep
     /// (in <see cref="SessionServer"/>) applies it; <c>sm.connect</c> reports what it recorded.
@@ -559,6 +567,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             return;
         }
 
+        if (RetryLeft is { } retry) await retry(cancellationToken);
         if (!_registry.TryGet(sessionManagerId, out var sm))
         {
             // `known: false`, not three empty arrays. Empty arrays are indistinguishable from
@@ -574,6 +583,9 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 alive = Array.Empty<object>(),
                 exited = Array.Empty<object>(),
                 lost = Array.Empty<object>(),
+                stillRunning = StillRunningWire(),
+                // Gone with the PTY host on THIS daemon, which a manager it no longer holds may have had: the same loss.
+                lostWithHost = PtyHost.LostWithHost.Wire(),
                 // OSC 7577: of the casualties the client asks about, the ones whose program left a
                 // resume command on this host. Absent when not asked (resumeFor).
                 resumable = await ProgramResumeStore.ResumableAsync(_transcripts, request.GetParam("resumeFor"), cancellationToken),
@@ -603,7 +615,9 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 name = p.Name,
                 exitCode = p.ExitCode
             }).ToArray(),
-            lost = Array.Empty<object>()
+            lost = Array.Empty<object>(),
+            stillRunning = StillRunningWire(),
+            lostWithHost = PtyHost.LostWithHost.Wire(),
         }, cancellationToken);
     }
 
@@ -1709,6 +1723,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             return;
         }
 
+        if (RetryLeft is { } retry) await retry(cancellationToken);
         var processes = new List<object>();
 
         // Console process is always present
@@ -1751,7 +1766,9 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         await client.WriteResponseAsync(request.Id,
             new
             {
-                processes, daemonInstanceId = SessionServer.InstanceId, predecessorInstanceIds = SessionServer.PredecessorInstanceIds, keptTranscripts = KeptPipesTranscripts(request),
+                processes, stillRunning = StillRunningWire(), daemonInstanceId = SessionServer.InstanceId, predecessorInstanceIds = SessionServer.PredecessorInstanceIds, keptTranscripts = KeptPipesTranscripts(request),
+                // Of what is not running here, the ones that went with the PTY host: losses, never exits.
+                lostWithHost = PtyHost.LostWithHost.Wire(),
                 // OSC 7577: recorded terminals whose program said how to resume it (ProgramResumeStore).
                 resumable = await ProgramResumeStore.ResumableAsync(_transcripts, request.GetParam("resumeFor"), cancellationToken),
                 // Recorded terminals a stop or replace cut off, and what comes back by itself (Shutdown.ShutdownLedger).
