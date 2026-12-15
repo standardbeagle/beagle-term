@@ -534,8 +534,15 @@ public sealed partial class LocalSessionBridgeManager : ISessionBridgeManager, I
                 && !existing.IsCompleted
                 && !_finishingReconnects.ContainsKey(existing))
             {
-                release.TrySetResult(false); // a live loop owns this key
-                return;
+                // Still registered AFTER it was seen not finishing, or it is no proof: a loop ending in between left both
+                // registries before the second read, and this loss was left to a loop that was gone. An ending loop
+                // leaves the registry before it drops its finishing mark, so one still here is not on its way out.
+                if (_reconnectTasks.TryGetValue(key, out var still) && ReferenceEquals(still, existing))
+                {
+                    release.TrySetResult(false); // a live loop owns this key
+                    return;
+                }
+                continue;
             }
 
             if (existing is not null)
@@ -555,14 +562,18 @@ public sealed partial class LocalSessionBridgeManager : ISessionBridgeManager, I
             }
             finally
             {
-                _finishingReconnects.TryRemove(self!, out _);
+                // Finishing until it is no longer registered, never the other way round: a loss that found this loop
+                // still registered but no longer finishing took it for a live loop that would reconnect, left the
+                // reconnect to it, and this loop was already on its way out — nobody reconnected. Marked here too for
+                // the exits that did not mark it (cancellation, a throwing handler).
+                _finishingReconnects[self!] = 0;
                 // By VALUE on both registries — a successor loop already owns the key.
                 ((ICollection<KeyValuePair<string, CancellationTokenSource>>)_reconnectCts)
                     .Remove(new KeyValuePair<string, CancellationTokenSource>(key, cts));
                 cts.Dispose();
-                if (self is not null)
-                    ((ICollection<KeyValuePair<string, Task>>)_reconnectTasks)
-                        .Remove(new KeyValuePair<string, Task>(key, self));
+                ((ICollection<KeyValuePair<string, Task>>)_reconnectTasks)
+                    .Remove(new KeyValuePair<string, Task>(key, self!));
+                _finishingReconnects.TryRemove(self!, out _);
             }
         }
     }
