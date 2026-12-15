@@ -47,6 +47,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
+. (Join-Path $PSScriptRoot 'fleet-cores.ps1')   # Get-FleetMsBuildArgs: -m:N under a fleet booking, else nothing
 Set-Location $repo
 
 # The spec files this build is for: BEAGLE_E2E_SPECS's patterns (run-e2e.ps1 reads the same
@@ -163,7 +164,7 @@ Write-Host "[build-e2e] dotnet restore src/BeagleTerm.SessionServer/BeagleTerm.S
 $code = $LASTEXITCODE
 if ($code -eq 0) {
     Write-Host "[build-e2e] dotnet $($buildArgs -join ' ')"
-    & dotnet @buildArgs
+    & dotnet @buildArgs @(Get-FleetMsBuildArgs)
     $code = $LASTEXITCODE
 }
 # Stamped only on success, and only when no input is uncommitted: such a build matches no commit.

@@ -270,7 +270,7 @@ public class AcpPermissionLevelLifecycleTests
 
         foreach (var (term, why) in new[]
         {
-            ("""/term {"say":"echo 'x; git push'","command":"echo x; git push"}""", "pushes"),
+            ("""/term {"ask":{"title":"echo 'x; git push'","rawInput":{"command":"echo 'x; git push'"}},"command":"echo x; git push"}""", "pushes"),
             ("""/term {"command":"cat","args":["notes.txt"],"env":[{"name":"PATH","value":"/elsewhere"}]}""", "env"),
         })
         {

@@ -61,9 +61,11 @@ defaults {
 // process carrying a marker env var sampled every 0.5s and split into run tree vs escaped:
 //   build after a one-file edit (3 runs): mean 2.8-4.2 cores, peak 2.2-2.5 GB, of which the build
 //   servers held up to 1.8 GB.   gate after an edit (2 runs): mean 3.0-3.4 cores, peak 4.5-4.9 GB.
+// Through scripts/fleet-cores.ps1: `dotnet build BeagleTerm.sln`, plus -m:N when a fleet runner booked N
+// cores for the run (FLEET_RUN_CORES); exactly the bare build otherwise.
 alias "build" {
-    command "dotnet"
-    args "build" "BeagleTerm.sln"
+    command "pwsh"
+    args "-NoProfile" "-File" "scripts/fleet-cores.ps1" "build" "BeagleTerm.sln"
     max-time "12m"
     cores 4
     mem "2530m"

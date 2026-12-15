@@ -183,12 +183,13 @@ export default defineConfig({
     // being environment setup (happy-dom) and worker preparation. The cost is memory: a VM
     // context's modules are only reclaimed when its worker is recycled past memoryLimit, so the
     // run peaks at ~2.0GB against threads' ~1.1GB. Four workers rather than the default seven
-    // (2.6GB peak, ~2s faster) because this machine runs builds beside it.
+    // (2.6GB peak, ~2s faster) because this machine runs builds beside it. Fewer when a fleet runner
+    // booked fewer cores for the run (FLEET_RUN_CORES): the booking is a limit, not a hint.
     // (Vitest 4 moved these out of `poolOptions.vmThreads`: `memoryLimit` is `vmMemoryLimit`,
     // `maxThreads` is `maxWorkers`.)
     pool: 'vmThreads',
     vmMemoryLimit: '300MB',
-    maxWorkers: 4,
+    maxWorkers: Math.max(1, Math.min(4, Number(process.env.FLEET_RUN_CORES) || 4)),
     // A test's console output goes straight to the worker's stdout, not over its RPC to the main
     // process. A worker recycled past vmMemoryLimit while a log was still in flight failed the
     // whole run with `EnvironmentTeardownError: Closing rpc while "onUserConsoleLog" was pending`

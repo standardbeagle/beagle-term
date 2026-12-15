@@ -3,6 +3,7 @@ param()
 
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot 'fleet-cores.ps1')   # Get-FleetMsBuildArgs: -m:N under a fleet booking, else nothing
 $verificationRoot = Join-Path ([System.IO.Path]::GetTempPath()) (
     'beagle-term-security-' + [guid]::NewGuid().ToString('N'))
 $packagesRoot = Join-Path $verificationRoot 'packages'
@@ -36,7 +37,7 @@ try {
             "-p:IsolatedBuildRoot=$verificationRoot"
         if ($LASTEXITCODE -ne 0) { throw "Locked restore failed with exit code $LASTEXITCODE." }
 
-        dotnet test $testProject --no-restore --disable-build-servers `
+        dotnet test $testProject --no-restore --disable-build-servers @(Get-FleetMsBuildArgs) `
             "-p:IsolatedBuildRoot=$verificationRoot" `
             '-p:RestorePackagesWithLockFile=false' `
             --filter $testFilter

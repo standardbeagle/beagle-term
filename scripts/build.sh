@@ -91,7 +91,7 @@ payload_hash() {
         # payload or app publish copies from.
         dotnet build "$REPO_ROOT/src/BeagleTerm.SessionServer/BeagleTerm.SessionServer.csproj" \
             -c "$CONFIGURATION" -p:SkipFrontend=true --nologo -v:q \
-            ${VERSION_ARGS[@]+"${VERSION_ARGS[@]}"} >&2 || exit 1
+            ${VERSION_ARGS[@]+"${VERSION_ARGS[@]}"} ${FLEET_MSBUILD_ARGS[@]+"${FLEET_MSBUILD_ARGS[@]}"} >&2 || exit 1
     fi
     if [ ! -f "$server_dll" ]; then
         echo "ERROR: $server_dll not built — cannot compute the deploy hash, and shipping a wrong one silently defeats redeploy-on-change." >&2
@@ -118,6 +118,10 @@ write_payload_hash() {
 # version (the payloads said 1.0.0 in v1.2.0-beta.1: `--version` and every remote daemon's health).
 VERSION_ARGS=()
 if [ -n "${BEAGLE_VERSION:-}" ]; then VERSION_ARGS=("-p:Version=$BEAGLE_VERSION"); fi
+# A fleet runner's booking (FLEET_RUN_CORES, exported by fleet-run): -m:N holds every build and publish
+# below to its MSBuild nodes (scripts/fleet-cores.ps1 does the same for the pwsh paths). Nothing when unset.
+FLEET_MSBUILD_ARGS=()
+if [[ "${FLEET_RUN_CORES:-}" =~ ^[1-9][0-9]*$ ]]; then FLEET_MSBUILD_ARGS=("-m:$FLEET_RUN_CORES"); fi
 
 # The date of the commit being built, stamped into every assembly (Directory.Build.props, BuildInfo.CommitDate)
 # for the window's build chip. The commit's date, not the clock's, so a rebuild stays byte-identical and the
@@ -178,7 +182,7 @@ for rid in "${RIDS[@]}"; do
         -o "$outdir" \
         -p:SkipFrontend=true \
         -p:SkipSessionServer=true \
-        --no-restore ${VERSION_ARGS[@]+"${VERSION_ARGS[@]}"} ${APP_SC_ARGS[@]+"${APP_SC_ARGS[@]}"}
+        --no-restore ${VERSION_ARGS[@]+"${VERSION_ARGS[@]}"} ${FLEET_MSBUILD_ARGS[@]+"${FLEET_MSBUILD_ARGS[@]}"} ${APP_SC_ARGS[@]+"${APP_SC_ARGS[@]}"}
 
     # LOCAL session server, alongside the app binary.
     #
@@ -200,7 +204,7 @@ for rid in "${RIDS[@]}"; do
         -p:SkipFrontend=true \
         -o "$local_srv_stage" \
         --no-restore \
-        --nologo -v:q ${VERSION_ARGS[@]+"${VERSION_ARGS[@]}"} ${APP_SC_ARGS[@]+"${APP_SC_ARGS[@]}"}
+        --nologo -v:q ${VERSION_ARGS[@]+"${VERSION_ARGS[@]}"} ${FLEET_MSBUILD_ARGS[@]+"${FLEET_MSBUILD_ARGS[@]}"} ${APP_SC_ARGS[@]+"${APP_SC_ARGS[@]}"}
 
     # Copy only what the app does not already carry. App and server are built from the same
     # source in the same run, so their shared Core/Services assemblies are identical, but
@@ -232,7 +236,7 @@ for rid in "${RIDS[@]}"; do
             -p:SkipFrontend=true \
             -o "$web_stage" \
             --no-restore \
-            --nologo -v:q ${VERSION_ARGS[@]+"${VERSION_ARGS[@]}"} ${APP_SC_ARGS[@]+"${APP_SC_ARGS[@]}"}
+            --nologo -v:q ${VERSION_ARGS[@]+"${VERSION_ARGS[@]}"} ${FLEET_MSBUILD_ARGS[@]+"${FLEET_MSBUILD_ARGS[@]}"} ${APP_SC_ARGS[@]+"${APP_SC_ARGS[@]}"}
         (
             cd "$web_stage"
             find . -type f ! -name '*.pdb' -print0 | while IFS= read -r -d '' f; do
@@ -293,7 +297,7 @@ for server_rid in "${SERVER_RIDS[@]}"; do
         -r "$server_rid" \
         -p:SelfContained=true \
         -o "$server_outdir" \
-        --no-restore ${VERSION_ARGS[@]+"${VERSION_ARGS[@]}"}
+        --no-restore ${VERSION_ARGS[@]+"${VERSION_ARGS[@]}"} ${FLEET_MSBUILD_ARGS[@]+"${FLEET_MSBUILD_ARGS[@]}"}
 
     server_fd_outdir="$PUBLISH_DIR/session-server/$server_rid-fd"
     echo "==> Publishing session-server (framework-dependent) $server_rid -> $server_fd_outdir"
@@ -304,7 +308,7 @@ for server_rid in "${SERVER_RIDS[@]}"; do
         -p:OutputPath="bin/$CONFIGURATION/net10.0/$server_rid-fd/" \
         -p:IntermediateOutputPath="obj/$CONFIGURATION/net10.0/$server_rid-fd/" \
         -o "$server_fd_outdir" \
-        --no-restore ${VERSION_ARGS[@]+"${VERSION_ARGS[@]}"}
+        --no-restore ${VERSION_ARGS[@]+"${VERSION_ARGS[@]}"} ${FLEET_MSBUILD_ARGS[@]+"${FLEET_MSBUILD_ARGS[@]}"}
 
     # Native SQLite asset guard: the db capability is dead without the platform's native
     # e_sqlite3 sitting next to the managed provider. A stripped/absent asset must fail the
