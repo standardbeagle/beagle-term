@@ -84,6 +84,9 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader, ITreeD
     /// </summary>
     public string? DaemonInstanceId { get; private set; }
 
+    /// <summary>The daemon's process id, from the same probe.</summary>
+    internal int? DaemonPid { get; private set; }
+
     /// <summary>
     /// The daemon this bridge attached to when it runs in ANOTHER Windows session (usable, but worth saying once:
     /// its terminals are in that session). Null otherwise.
@@ -526,8 +529,7 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader, ITreeD
             DiagnosticLog.Log(
                 $"[LocalSessionBridge] Local daemon (pid {endpoint.Pid}) is alive but unreachable: {ex.Message}; " +
                 "leaving discovery intact to avoid orphaning its sessions");
-            throw new InvalidOperationException(
-                $"Local session daemon (pid {endpoint.Pid}) is alive but did not respond in time.", ex);
+            throw new LocalDaemonNotAnsweringException(endpoint.Pid, ex);
         }
     }
 
@@ -916,6 +918,8 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader, ITreeD
         ThrowUnlessReady(health);
         if (health.InstanceId is not null)
             DaemonInstanceId = health.InstanceId;
+        if (response.Result is { ValueKind: JsonValueKind.Object } r && r.TryGetProperty("pid", out var pid) && pid.TryGetInt32(out var id))
+            DaemonPid = id;
 
         DiagnosticLog.Log(
             $"[LocalSessionBridge] Health check passed (status: ok, instance: {DaemonInstanceId ?? "unknown"})");

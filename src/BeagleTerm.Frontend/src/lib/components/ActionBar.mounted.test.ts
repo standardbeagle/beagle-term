@@ -120,6 +120,32 @@ describe('ActionBar', () => {
     expect(h.request).toHaveBeenCalledWith('connection:reconnect', { connectionKey: 'local' });
   });
 
+  it('says a background process is not answering, what a restart costs, and restarts only when pressed', async () => {
+    const stop = localServer.initialize();
+    const bar = render();
+    await vi.waitFor(() => expect(h.request).toHaveBeenCalledWith('connection:getLocalServer', {}));
+    await new Promise((r) => setTimeout(r, 0)); // its answer is in
+    h.request.mockClear();
+    h.handlers.get('connection:localServer')!({ notAnswering: true, keepsTerminals: true });
+    flushSync();
+    const row = () => bar.querySelector('[data-testid="local-server-bar"]');
+    expect(row()!.getAttribute('role')).toBe('alert');
+    expect(row()!.textContent).toContain("isn't answering");
+    expect(row()!.textContent).toContain('keep running if you restart it');
+    expect(row()!.textContent).toContain('PowerShell tabs lose their variables');
+    expect(h.request).not.toHaveBeenCalled();
+
+    h.restart = { restarted: false, message: 'BeagleTerm could not end it.' };
+    (row()!.querySelector('[data-testid="local-server-restart"]') as HTMLButtonElement).click();
+    await vi.waitFor(() => expect(row()!.querySelector('[data-testid="local-server-error"]')?.textContent).toContain('could not end it'));
+    expect(h.request).toHaveBeenCalledWith('connection:restartLocalServer', {});
+
+    h.handlers.get('connection:localServer')!({ notAnswering: false });
+    flushSync();
+    expect(row()).toBeNull();
+    stop();
+  });
+
   it('says how long a background process has been starting, and offers another only after a while, only when pressed', async () => {
     const stop = localServer.initialize();
     const bar = render();

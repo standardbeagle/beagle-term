@@ -593,6 +593,14 @@ it is a lifetime switch — it is what made a local `/acp` die on reload while t
 one lived. `AcpMessageHandler.ResolveChannel` takes the bridge whenever the session has a context;
 `LocalAcpChannel` in the GUI is the no-bridge fallback, not the local path.
 
+**An `/acp` chat's permission level is the daemon's, and Allow all is the user's.** Ask / Accept edits / Allow all
+(`AcpPermissionPolicy`, `AcpPermissionAuthority`) are applied by the daemon answering `session/request_permission`
+with the agent's allow-ONCE option, each journaled as `acp.permissionAutoApproved` — never by launching the agent with
+its own skip flag, which would send no requests and leave no record. A typed flag (`AcpAgentDefinition.AllowAllFlags`)
+is taken off the launch line and becomes the level. Only a window sets Allow all; a chat that `chat open` opened
+without the user's Allow says `openedByCaller` and never starts there, whether the level was asked for, typed in
+`agent`, remembered or the default. A resume continues at the conversation's own recorded level and never raises it.
+
 **`ai.*` has no production caller.** `AiSessionManager` / `AiRpcHandler` drive an agent over
 plain stdio pipes, and nothing in the app uses them: `/acp` goes through `AcpRpcHandler`, and
 `/claude` needs a terminal so it goes through `process.spawn` (`ClaudeChat.svelte` speaks

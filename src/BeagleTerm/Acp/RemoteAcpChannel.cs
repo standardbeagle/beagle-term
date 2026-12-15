@@ -45,6 +45,9 @@ internal sealed class RemoteAcpChannel : IAcpChannel, IDisposable
             ["acp.toolStart"] = "acp:toolStart",
             ["acp.toolComplete"] = "acp:toolComplete",
             ["acp.permissionRequest"] = "acp:permissionRequest",
+            // A permission request the host approved at the chat's level, and a change of that level.
+            ["acp.permissionAutoApproved"] = "acp:permissionAutoApproved",
+            ["acp.permissionLevel"] = "acp:permissionLevel",
             ["acp.configOptions"] = "acp:configOptions",
             // D9: the agent is signed out, and what to run (AcpSignIn).
             ["acp.signedOut"] = "acp:signedOut",
@@ -123,7 +126,8 @@ internal sealed class RemoteAcpChannel : IAcpChannel, IDisposable
 
         await _context.Agents.CreateAcpSessionAsync(
             request.SessionId, request.CorrelationId, request.Command, cwd, request.InitialPrompt, ct,
-            request.ResumeAgentSessionId, request.AdoptQueueOf, request.AutoContinue, request.Mcp)
+            request.ResumeAgentSessionId, request.AdoptQueueOf, request.AutoContinue, request.Permission, request.DefaultPermission,
+            request.RemoteWindow, request.OpenedByCaller, request.Mcp)
             .ConfigureAwait(false);
     }
 
