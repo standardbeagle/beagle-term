@@ -36,3 +36,12 @@ export function verdictFor(verdicts: RestoreVerdicts, id: string): RestoreVerdic
   if (v && typeof v === 'object' && typeof v.verdict === 'string' && KNOWN.has(v.verdict)) return v;
   return { verdict: 'unverified', reason: 'the host gave no verdict for it' };
 }
+
+/** Why these could not be verified, when the host gave one reason for all of them; mixed reasons say nothing. */
+export function unverifiedReason(verdicts: RestoreVerdicts, ids: readonly string[]): string | undefined {
+  const reasons = new Set(ids.map((id) => {
+    const v = verdictFor(verdicts, id);
+    return v.verdict === 'unverified' ? v.reason ?? undefined : undefined;
+  }));
+  return reasons.size === 1 ? [...reasons][0] : undefined;
+}

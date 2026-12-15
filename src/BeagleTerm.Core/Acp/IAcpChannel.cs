@@ -94,6 +94,26 @@ public sealed record AcpCreateRequest
     /// cut-off chat's resume would otherwise start with. Null leaves it to the daemon's default (on).
     /// </summary>
     public bool? AutoContinue { get; init; }
+
+    /// <summary>
+    /// A permission level the opener asked for (<c>chat open --permission</c>), as the wire spells it; null for none.
+    /// The host decides the level (the daemon's <c>AcpPermissionAuthority</c>) — this is a request, never the answer.
+    /// </summary>
+    public string? Permission { get; init; }
+
+    /// <summary>The user's default level from Settings, for a chat with nothing more specific; null for none.</summary>
+    public string? DefaultPermission { get; init; }
+
+    /// <summary>
+    /// The window asking is the web host — the user on another device — not the desktop window on this computer. Carried
+    /// to the host as the request's window declaration; the host treats either as the user.
+    /// </summary>
+    public bool RemoteWindow { get; init; }
+
+    /// <summary>A caller of <c>chat open</c> had the window open this chat and the user was not asked: not the user's act,
+    /// so the host does not start it at Allow all.</summary>
+    public bool OpenedByCaller { get; init; }
+
     /// <summary>
     /// The user's MCP facts for the daemon (<c>{beagleterm?: bool, servers?: [...]}</c>, from Settings): whether to
     /// offer BeagleTerm's own tools, and the servers the user listed — secret NAMES, never values. The daemon on

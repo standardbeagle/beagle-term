@@ -4,6 +4,7 @@
   import SettingRow from './kit/SettingRow.svelte';
   import RadioList from './kit/RadioList.svelte';
   import Switch from './kit/Switch.svelte';
+  import { ACP_PERMISSION_LEVELS, ACP_PERMISSION_WORDS, type AcpPermissionLevel } from '$lib/stores/acp-permission.svelte';
 
   // The path is committed on change (blur / Enter), not per keystroke: a half-typed path is not
   // a setting, and every keystroke was a stored write.
@@ -111,6 +112,26 @@
     {#snippet control({ labelId, describedBy })}
       <Switch checked={settingsStore.agentAutoContinue} labelledBy={labelId} {describedBy}
         onChange={(on) => settingsStore.setAgentAutoContinue(on)} />
+    {/snippet}
+  </SettingRow>
+  <SettingRow
+    label="Default /acp permissions"
+    description="What a new /acp chat may do without asking, until you change it in the chat. A level you choose in a chat is remembered for that agent in that project and wins over this. Allow all approves every request the agent makes; each approval is still recorded in the chat."
+    stacked
+    modified={settingsStore.acpPermissionDefault !== 'ask'}
+    onReset={() => settingsStore.setAcpPermissionDefault('ask')}
+    defaultText="Ask"
+  >
+    {#snippet control({ labelId, describedBy })}
+      <RadioList
+        labelledBy={labelId}
+        {describedBy}
+        value={settingsStore.acpPermissionDefault}
+        onChange={(v: AcpPermissionLevel) => settingsStore.setAcpPermissionDefault(v)}
+        options={ACP_PERMISSION_LEVELS.map((level) => ({
+          value: level, label: ACP_PERMISSION_WORDS[level].label, hint: ACP_PERMISSION_WORDS[level].hint
+        }))}
+      />
     {/snippet}
   </SettingRow>
 </SettingGroup>

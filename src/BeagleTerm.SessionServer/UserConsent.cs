@@ -95,6 +95,29 @@ internal sealed class UserConsent
     {
         var grant = new Grant(callerClientId, processId, holderClientId);
         if (_grants.ContainsKey(grant)) return Outcome.Allowed;
+        var markdown = $"**{Clean(who)}** wants to **{verb}** this terminal ({Clean(what)}), which you hold.\n\n" +
+                       "Allow it only if you asked for this. Deny, dismiss, or leave it to decline.";
+        var outcome = await AskCoreAsync(callerClientId, processId, verb,
+            "Allow another client to " + verb + " this terminal?", markdown, ct).ConfigureAwait(false);
+        if (outcome == Outcome.Allowed) _grants[grant] = 0;
+        return outcome;
+    }
+
+    /// <summary>
+    /// Asks the user, on the terminal <paramref name="processId"/> a window holds, a question that is not "may another
+    /// client act on this terminal": the caller IS that terminal, asking for something only the user may grant
+    /// (<c>chat open --permission allow-all</c>). Never remembered: each request is its own question, because what it
+    /// grants is not a standing right over one terminal. <paramref name="detail"/> is markdown; agent-supplied parts
+    /// must already be cleaned (<see cref="Clean"/>).
+    /// </summary>
+    public Task<Outcome> AskOnceAsync(string callerClientId, string processId, string verb, string title, string detail,
+        CancellationToken ct)
+        => AskCoreAsync(callerClientId, processId, verb, title,
+            detail + "\n\nAllow it only if you asked for this. Deny, dismiss, or leave it to decline.", ct);
+
+    private async Task<Outcome> AskCoreAsync(string callerClientId, string processId, string verb, string title,
+        string markdown, CancellationToken ct)
+    {
         if (_pending.Count >= MaxPending)
         {
             ServerLog.Log($"consent: {processId} not asked, {MaxPending} questions already open");
@@ -102,8 +125,6 @@ internal sealed class UserConsent
         }
 
         var id = IdPrefix + Interlocked.Increment(ref _seq);
-        var markdown = $"**{Clean(who)}** wants to **{verb}** this terminal ({Clean(what)}), which you hold.\n\n" +
-                       "Allow it only if you asked for this. Deny, dismiss, or leave it to decline.";
         var data = JsonSerializer.SerializeToElement(new { markdown });
         var actions = new List<SurfaceAction>
         {
@@ -111,7 +132,7 @@ internal sealed class UserConsent
             new(DenyAction, "Deny", null, new SurfaceEffect("event", null, null), "primary"),
         };
         var record = new SurfaceRecord(id, processId, new SurfaceEmitter(Carrier, "BeagleTerm", null), Carrier,
-            "markdown", "Allow another client to " + verb + " this terminal?", "panel", data, actions, "fresh",
+            "markdown", title, "panel", data, actions, "fresh",
             _store.NextSeq(), DateTime.UtcNow, markdown.Length + 256);
 
         var pending = new Pending();
@@ -136,9 +157,7 @@ internal sealed class UserConsent
             var by = Volatile.Read(ref pending.By) ?? "window";
             ServerLog.Log($"consent: {id} for {processId} {(allowed ? "allowed" : "declined")} by {by}");
             Record(id, processId, verb, allowed ? Outcome.Allowed : Outcome.Declined, by);
-            if (!allowed) return Outcome.Declined;
-            _grants[grant] = 0;
-            return Outcome.Allowed;
+            return allowed ? Outcome.Allowed : Outcome.Declined;
         }
         finally
         {
@@ -194,7 +213,7 @@ internal sealed class UserConsent
     /// <summary>Test seam: open questions.</summary>
     internal int PendingCount => _pending.Count;
 
-    private static string Clean(string s)
+    internal static string Clean(string s)
     {
         var t = new string(s.Where(c => !char.IsControl(c) && c is not ('*' or '_' or '`' or '[' or ']' or '<' or '>')).ToArray()).Trim();
         return t.Length > 80 ? t[..80] : t.Length == 0 ? "?" : t;

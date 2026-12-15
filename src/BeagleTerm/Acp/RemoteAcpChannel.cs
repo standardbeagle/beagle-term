@@ -45,6 +45,9 @@ internal sealed class RemoteAcpChannel : IAcpChannel, IDisposable
             ["acp.toolStart"] = "acp:toolStart",
             ["acp.toolComplete"] = "acp:toolComplete",
             ["acp.permissionRequest"] = "acp:permissionRequest",
+            // A permission request the host approved at the chat's level, and a change of that level.
+            ["acp.permissionAutoApproved"] = "acp:permissionAutoApproved",
+            ["acp.permissionLevel"] = "acp:permissionLevel",
             ["acp.configOptions"] = "acp:configOptions",
             // D9: the agent is signed out, and what to run (AcpSignIn).
             ["acp.signedOut"] = "acp:signedOut",
@@ -52,6 +55,8 @@ internal sealed class RemoteAcpChannel : IAcpChannel, IDisposable
             ["acp.attached"] = "acp:attached",
             // The prompt queue changed (design §6.1): the whole queue, and the item just sent, if one was.
             ["acp.queue"] = "acp:queue",
+            // The running or settled turn's work fold, reduced by the daemon (design §4.6).
+            ["acp.turnFold"] = "acp:turnFold",
             // Where the agent works changed (a turn's end, a git state that moved): §6.3.
             ["acp.placeChanged"] = "acp:placeChanged",
             // Another client named this bridge in a takeover and the host handed it the chat.
@@ -121,7 +126,8 @@ internal sealed class RemoteAcpChannel : IAcpChannel, IDisposable
 
         await _context.Agents.CreateAcpSessionAsync(
             request.SessionId, request.CorrelationId, request.Command, cwd, request.InitialPrompt, ct,
-            request.ResumeAgentSessionId, request.AdoptQueueOf, request.AutoContinue, request.Mcp)
+            request.ResumeAgentSessionId, request.AdoptQueueOf, request.AutoContinue, request.Permission, request.DefaultPermission,
+            request.RemoteWindow, request.OpenedByCaller, request.Mcp)
             .ConfigureAwait(false);
     }
 

@@ -1883,6 +1883,10 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         }
     }
 
+    /// <summary>The terminals a crashed server left that do not answer yet (<see cref="SessionServer.LeftRunning"/>), and another try at them.</summary>
+    internal Func<(IReadOnlyList<string> StillRunning, bool Unnamed)>? LeftRunning { get; set; }
+    internal Func<CancellationToken, Task>? RetryLeft { get; set; }
+
     private async Task HandleProcessAttach(ServerClient client, JsonRpcRequest request,
         CancellationToken cancellationToken)
     {
@@ -1896,9 +1900,19 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
 
         if (!_processIndex.TryGetValue(processId, out var managed))
         {
-            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
-                $"Process '{processId}' not found", ProcessNotFoundData(processId), cancellationToken);
-            return;
+            // One a crash left in its host that has not answered yet: this is the window's Retry. "Not found" is proof
+            // that it is gone, so it is never said of one that runs.
+            if (RetryLeft is { } retry) await retry(cancellationToken);
+            if (!_processIndex.TryGetValue(processId, out managed))
+            {
+                if (LeftRunning?.Invoke() is { } left && (left.Unnamed || left.StillRunning.Contains(processId)))
+                    await client.ReplyErrorAsync(request, JsonRpcProtocol.InternalError,
+                        left.StillRunning.Contains(processId) ? SessionServer.StillRunningMessage : "It may still be running; BeagleTerm is still reconnecting to terminals.", cancellationToken);
+                else
+                    await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                        $"Process '{processId}' not found", ProcessNotFoundData(processId), cancellationToken);
+                return;
+            }
         }
 
         var cols = GetIntParam(request, "cols");

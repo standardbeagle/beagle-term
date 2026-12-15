@@ -44,7 +44,11 @@ internal static class PowerShellWarmup
     /// <summary>
     /// Runs <paramref name="build"/> with at most one PowerShell host under construction at a time.
     /// </summary>
-    public static T Serialize<T>(string label, Func<T> build) => Gate.Serialize(label, build, MaxWait);
+    public static T Serialize<T>(string label, Func<T> build)
+    {
+        var slow = SlowStartForTests.Session;
+        return Gate.Serialize(label, () => { if (slow > TimeSpan.Zero) Thread.Sleep(slow); return build(); }, MaxWait);
+    }
 }
 
 /// <summary>
