@@ -30,6 +30,13 @@ public sealed partial class SessionServer
     /// <summary>One terminal: attach it and read what its last server had already been sent.</summary>
     internal static readonly TimeSpan CrashReplayBudget = TimeSpan.FromSeconds(10);
 
+    /// <summary>
+    /// How long a try waits for sessions the host says another client holds. The host learns that a server died when it
+    /// reads the end of that server's pipe, which can be after it has answered the next server: taking "held" at its word
+    /// left those terminals running with nobody to show or end them. Bounded, because the holder may be a server that lives.
+    /// </summary>
+    internal TimeSpan HolderGoneWait { get; set; } = TimeSpan.FromSeconds(5);
+
     /// <summary>Set by the real daemon (<c>Program</c>): it leaves notes beside its terminals, so they survive its crash.</summary>
     internal bool CrashRecovery { get; set; }
 
@@ -56,15 +63,19 @@ public sealed partial class SessionServer
     {
         if (!CrashRecovery || !CrashNotes.Enabled || !PtyHostRouting.Enabled) return;
         _servingSince = Environment.TickCount64;
-        _crashNoteTimer ??= new Timer(_ => _ = WriteCrashNotesAsync(), null, CrashNotes.Interval, CrashNotes.Interval);
+        _crashNoteTimer ??= new Timer(_ => _ = WriteCrashNotesAsync(skipIfRunning: true), null, CrashNotes.Interval, CrashNotes.Interval);
     }
 
-    /// <summary>One pass over the terminals in the host: writes the note of each whose facts or screen are due. Never throws.</summary>
-    internal async Task WriteCrashNotesAsync()
+    /// <summary>
+    /// One pass over the terminals in the host: writes the note of each whose facts or screen are due. Never throws.
+    /// The timer skips its turn while a pass runs. Anyone else waits for that one and then makes its own, so what it was
+    /// called for is written when it returns.
+    /// </summary>
+    internal async Task WriteCrashNotesAsync(bool skipIfRunning = false)
     {
-        // A handover in progress (or done) owns the terminals' state; a pass still running is enough.
+        // A handover in progress (or done) owns the terminals' state.
         if (Volatile.Read(ref _disposed) == 1 || Volatile.Read(ref _upgrading) == 1 || HandedOver) return;
-        if (!await _crashNoteGate.WaitAsync(0).ConfigureAwait(false)) return;
+        if (!await _crashNoteGate.WaitAsync(skipIfRunning ? TimeSpan.Zero : Timeout.InfiniteTimeSpan).ConfigureAwait(false)) return;
         try
         {
             var live = new HashSet<string>(StringComparer.Ordinal);
@@ -157,6 +168,24 @@ public sealed partial class SessionServer
         catch (Exception ex) { ServerLog.Log($"crash-recovery: failed: {ex.GetType().Name}: {ex.Message}"); }
     }
 
+    /// <summary>What the host holds, once no session is held by a client other than <paramref name="client"/> or <see cref="HolderGoneWait"/> has passed.</summary>
+    private async Task<IReadOnlyList<HostSessionInfo>> ListOnceReleasedAsync(PtyHostClient client, CancellationToken ct)
+    {
+        var until = Environment.TickCount64 + (long)HolderGoneWait.TotalMilliseconds;
+        while (true)
+        {
+            var listed = await client.ListAsync(ct).ConfigureAwait(false);
+            var held = listed.Count(s => s.Attached && !client.Holds(s.Session));
+            if (held == 0) return listed;
+            if (Environment.TickCount64 >= until)
+            {
+                ServerLog.Log($"crash-recovery: {held} terminal(s) in the host are held by another session server; left to it");
+                return listed;
+            }
+            await Task.Delay(50, ct).ConfigureAwait(false);
+        }
+    }
+
     /// <summary>One try: adds what it takes over to <paramref name="taken"/>. True when something runs that did not answer. Never throws.</summary>
     private async Task<bool> TryRecoverAsync(List<Recovered> taken)
     {
@@ -165,7 +194,7 @@ public sealed partial class SessionServer
         {
             if (await PtyHostRouting.ExistingAsync(budget.Token).ConfigureAwait(false) is not { } client)
                 return _hostUnread = PtyHostRouting.HostRuns();
-            var unheld = (await client.ListAsync(budget.Token).ConfigureAwait(false)).Where(s => !s.Attached).ToList();
+            var unheld = (await ListOnceReleasedAsync(client, budget.Token).ConfigureAwait(false)).Where(s => !s.Attached).ToList();
             _hostUnread = false;
             var recovered = CrashNotes.Enabled
                 ? await Task.WhenAll(unheld.Where(s => s.Noted).Select(s => TakeOverAsync(client, s, budget.Token))).ConfigureAwait(false)
@@ -259,7 +288,7 @@ public sealed partial class SessionServer
                     if (!PtyHostRouting.HostRuns()) { _hostUnread = false; NoteLeft([], _left.Keys.ToList()); } // gone, with all it held
                     return;
                 }
-                var listed = await client.ListAsync(budget.Token).ConfigureAwait(false);
+                var listed = await ListOnceReleasedAsync(client, budget.Token).ConfigureAwait(false);
                 var unread = _hostUnread;
                 var waiting = listed.Where(s => !s.Attached && (_left.ContainsKey(s.Session) || (unread && s.Noted))).ToList();
                 var gone = _left.Keys.Except(waiting.Select(s => s.Session)).ToList();

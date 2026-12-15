@@ -42,6 +42,9 @@ internal sealed class PtyHostClient : IAsyncDisposable
 
     public bool Has(string feature) => Features.Contains(feature);
 
+    /// <summary>Whether this client holds <paramref name="session"/>, as far as it knows.</summary>
+    public bool Holds(uint session) => _holders.ContainsKey(session);
+
     /// <summary>
     /// Connects and says hello. Null when no host answers within <paramref name="timeout"/>. Throws
     /// <see cref="PtyHostIncompatibleException"/> when one answers that speaks a protocol this build
