@@ -73,6 +73,8 @@ export interface HostSetup {
   advice?: string | null;
   /** The argv of a terminal on this computer that runs `command` on the host (`ssh -t …`, `wsl.exe …`). */
   terminal?: string[] | null;
+  /** With kind `windowshost`: the same computer over PowerShell remoting; `terminal` is then plain `ssh` to it. */
+  psRemoteUri?: string | null;
 }
 
 export interface ConnectionState {

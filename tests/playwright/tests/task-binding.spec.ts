@@ -1,5 +1,6 @@
 import { test, expect, type Browser, type BrowserContext, type Locator, type Page } from '@playwright/test';
 import {
+  answerShutdown,
   addDesktop,
   closeAllSessions,
   resetAppState,
@@ -373,5 +374,6 @@ async function desktopStoreShutdown(page: Page, desktopId: string): Promise<void
   await tab.locator('.tab-close').click({ force: true, timeout: 5_000 });
   const item = desktopSidebar(page).locator('.detached-list .detached-item').filter({ hasText: name }).first();
   await item.locator('.detached-action.shutdown').click({ timeout: 10_000 });
+  await answerShutdown(page);
   await expect(item).toHaveCount(0, { timeout: 15_000 });
 }

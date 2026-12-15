@@ -586,7 +586,9 @@ public sealed partial class SessionServer : IAsyncDisposable
         _inboxFollow = WireInboxFollow();
         WireNoticeAnswers();
         // desktop.shutdown ends the work its rows record here through the stop RPCs' own paths.
-        _desktopHandler.WorkStop = new DesktopWorkStop(_smHandler, _acpHandler, localHost: _localMode, resumeStore: _transcripts);
+        _desktopHandler.WorkStop = new DesktopWorkStop(_smHandler, _acpHandler, localHost: _localMode, resumeStore: _transcripts,
+            own: new OwnHostProof(Path.Combine(isolatedStateRoot ?? BeagleTermPaths.DataDirectory, OwnHostProof.LedgerFile), _transcripts,
+                byAddress: OwnHostProof.AnswersSshHere(_localMode)));
         _smRuntimeHandler = new SmRuntimeRpcHandler(_sessionManagers);
         _netHandler = new NetRpcHandler();
         // A remote daemon has no vault: what it holds is leased to it, in memory (SPEC §5.2).
@@ -704,7 +706,9 @@ public sealed partial class SessionServer : IAsyncDisposable
         _inboxFollow = WireInboxFollow();
         WireNoticeAnswers();
         // desktop.shutdown ends the work its rows record here through the stop RPCs' own paths.
-        _desktopHandler.WorkStop = new DesktopWorkStop(_smHandler, _acpHandler, localHost: _localMode, resumeStore: _transcripts);
+        _desktopHandler.WorkStop = new DesktopWorkStop(_smHandler, _acpHandler, localHost: _localMode, resumeStore: _transcripts,
+            own: new OwnHostProof(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, OwnHostProof.LedgerFile), _transcripts,
+                byAddress: OwnHostProof.AnswersSshHere(_localMode)));
         _smRuntimeHandler = new SmRuntimeRpcHandler(_sessionManagers);
         _netHandler = new NetRpcHandler();
         // Only the production local daemon keeps the user's vault (docs/design/secrets/SPEC.md §4.1);

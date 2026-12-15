@@ -16,10 +16,14 @@ namespace BeagleTerm.App.Handlers;
 /// </summary>
 internal sealed class LayoutHandler : IMessageHandler
 {
+    /// <summary>Ends a desktop's work that its owner's daemon cannot reach (<see cref="DesktopShutdown.StopAsync"/>).</summary>
+    internal delegate Task<DesktopStopOutcome> StopDesktop(DesktopSnapshot desktop, IReadOnlyList<DesktopProcessBinding> bindings,
+        DesktopWorkOwner? owner, IReadOnlySet<string> forget);
+
     private readonly MessageSender _sender;
     private readonly IDesktopBackend _layout;
     private readonly bool _failRestore;
-    private readonly Func<DesktopSnapshot, IReadOnlyList<DesktopProcessBinding>, DesktopWorkOwner?, Task<DesktopStopOutcome>>? _stopDesktop;
+    private readonly StopDesktop? _stopDesktop;
     private readonly HashSet<string> _shuttingDown = new();
 
     /// <summary>
@@ -50,13 +54,13 @@ internal sealed class LayoutHandler : IMessageHandler
     /// captured into a static.
     /// </param>
     public LayoutHandler(MessageSender sender, LayoutService layout, bool? failRestore = null,
-        Func<DesktopSnapshot, IReadOnlyList<DesktopProcessBinding>, DesktopWorkOwner?, Task<DesktopStopOutcome>>? stopDesktop = null)
+        StopDesktop? stopDesktop = null)
         : this(sender, new LocalDesktopBackend(layout), failRestore, stopDesktop)
     {
     }
 
     public LayoutHandler(MessageSender sender, IDesktopBackend layout, bool? failRestore = null,
-        Func<DesktopSnapshot, IReadOnlyList<DesktopProcessBinding>, DesktopWorkOwner?, Task<DesktopStopOutcome>>? stopDesktop = null)
+        StopDesktop? stopDesktop = null)
     {
         _sender = sender;
         _layout = layout;
@@ -89,6 +93,7 @@ internal sealed class LayoutHandler : IMessageHandler
         register("desktop:close", p => Command("desktop:close", p, HandleDetach));
         register("desktop:reattach", p => Read(p, HandleReattach));
         register("desktop:shutdown", HandleShutdownAsync);
+        register("desktop:shutdownPreview", HandleShutdownPreviewAsync);
         register("desktop:rename", p => Command("desktop:rename", p, HandleRename));
         register("desktop:reorder", p => Command("desktop:reorder", p, HandleReorder));
         register("desktop:setActive", p => Command("desktop:setActive", p, HandleSetActive));
@@ -395,6 +400,17 @@ internal sealed class LayoutHandler : IMessageHandler
     /// deadline; without this the desktop was retained forever, with no way to clear it. Force
     /// deliberately skips the stop rather than timing out through it again, and forgets the rows.
     /// </para>
+    /// <para>
+    /// <c>forget: [recordId]</c> is what the window sends instead once the user has answered "Forget it
+    /// anyway": only those records may be left behind, and everything else is still ended. <c>force</c> skipped
+    /// every stop, so one unreachable terminal left the desktop's reachable ones running with nothing
+    /// pointing at them. <c>seen: [recordId]</c> is what the user was shown; a desktop holding more than that
+    /// is kept (<c>changed</c>) rather than ending work nobody was asked about.
+    /// </para>
+    /// <para>
+    /// A refusal says what it was in fixed words: <c>code</c> (<see cref="ShutdownCode"/>) and, per record that
+    /// could not be ended, its kind, its host's name and whether the host could not be reached.
+    /// </para>
     /// </summary>
     private async Task HandleShutdownAsync(JsonElement p)
     {
@@ -407,85 +423,208 @@ internal sealed class LayoutHandler : IMessageHandler
             _sender.ReplyError("desktop:shutdown", ids, "Desktop shutdown requires an id");
             return;
         }
-        var force = Bool(p, "force");
+        var refusal = await ShutdownAsync(id, HostHint(p), p.TryGetProperty("bindings", out var b) ? b : null,
+            Bool(p, "force"), Ids(p, "forget") ?? [], Ids(p, "seen")).ConfigureAwait(false);
+        if (refusal is null)
+        {
+            _sender.Reply("desktop:shutdown", ids, new Dictionary<string, object?> { ["id"] = id });
+            return;
+        }
+        _sender.ReplyAs("desktop:shutdown:error", ids, new Dictionary<string, object?>
+        {
+            ["error"] = refusal.Error, ["code"] = refusal.Code, ["failures"] = refusal.Failures,
+        });
+    }
+
+    /// <summary>
+    /// The same shutdown, asked by the desktop's own daemon for a CLI or an agent on that host
+    /// (<c>desktop.forwardRequested</c>). Nothing is ever forgotten this way: that is the user's answer.
+    /// </summary>
+    internal async Task<(bool Ok, string? Reason, object? Result)> ShutdownForwardedAsync(string id, string? host)
+    {
+        var refusal = await ShutdownAsync(id, host, null, force: false, forget: [], seen: null).ConfigureAwait(false);
+        return refusal is null ? (true, null, null) : (false, refusal.Code switch
+        {
+            ShutdownCode.WorkRunning => "work-running",
+            ShutdownCode.OwnerUnreachable => "unreachable",
+            ShutdownCode.InProgress => "busy",
+            _ => "refused",
+        }, new { failures = refusal.Failures });
+    }
+
+    /// <summary>A shutdown that kept the desktop, in words that are safe to send.</summary>
+    private sealed record ShutdownRefusal(string Error, string Code, object[] Failures);
+
+    private static ShutdownRefusal Refuse(string error, string code, IEnumerable<object>? failures = null) =>
+        new(error, code, failures?.ToArray() ?? []);
+
+    /// <summary>Ends a desktop's work and forgets it; null when it is gone.</summary>
+    private async Task<ShutdownRefusal?> ShutdownAsync(string id, string? host, JsonElement? bindingArray, bool force,
+        HashSet<string> forget, HashSet<string>? seen)
+    {
         lock (_shuttingDown)
         {
-            if (!_shuttingDown.Add(id))
-            {
-                _sender.ReplyError("desktop:shutdown", ids, "Desktop shutdown is already in progress");
-                return;
-            }
+            if (!_shuttingDown.Add(id)) return Refuse("Desktop shutdown is already in progress", ShutdownCode.InProgress);
         }
+        IReadOnlyList<DesktopWorkRecord> work = [];
         try
         {
-            var desktop = await _layout.FindDesktopAsync(id).ConfigureAwait(false);
-            if (desktop is not null)
+            var desktop = await _layout.FindDesktopAsync(id, host).ConfigureAwait(false);
+            if (desktop is null) return null;
+            work = DesktopWorkFacts.Of(desktop);
+            if (seen is not null && work.Any(w => !seen.Contains(w.Id)))
             {
-                var bindings = new List<DesktopProcessBinding>();
-                if (p.TryGetProperty("bindings", out var bindingArray))
+                return Refuse(ShutdownChanged, ShutdownCode.Changed);
+            }
+            var bindings = new List<DesktopProcessBinding>();
+            if (bindingArray is { } given)
+            {
+                if (given.ValueKind != JsonValueKind.Array)
+                    throw new InvalidOperationException("Invalid desktop shutdown bindings");
+                foreach (var binding in given.EnumerateArray())
                 {
-                    if (bindingArray.ValueKind != JsonValueKind.Array)
-                        throw new InvalidOperationException("Invalid desktop shutdown bindings");
-                    foreach (var binding in bindingArray.EnumerateArray())
+                    var processId = Str(binding, "id");
+                    // A binding naming a process this layout snapshot does not know about is
+                    // a race with addProcess, not a malformed request: the frontend can send
+                    // a binding for a process that has not finished persisting yet, or one
+                    // more binding than there are persisted processes for the same reason.
+                    // Rejecting the whole shutdown over that race threw away every OTHER
+                    // binding's information too; ignoring the unknown one and keeping the
+                    // rest is safe because StopAsync already falls back to resolving a
+                    // process without a live binding.
+                    if (processId is null || !desktop.Processes.Any(process => process.Id == processId))
                     {
-                        var processId = Str(binding, "id");
-                        // A binding naming a process this layout snapshot does not know about is
-                        // a race with addProcess, not a malformed request: the frontend can send
-                        // a binding for a process that has not finished persisting yet, or one
-                        // more binding than there are persisted processes for the same reason.
-                        // Rejecting the whole shutdown over that race threw away every OTHER
-                        // binding's information too; ignoring the unknown one and keeping the
-                        // rest is safe because StopAsync already falls back to resolving a
-                        // process without a live binding.
-                        if (processId is null || !desktop.Processes.Any(process => process.Id == processId))
-                        {
-                            DiagnosticLog.Log(
-                                $"[LayoutHandler] desktop:shutdown ignoring unknown process binding: {processId ?? "(missing id)"}");
-                            continue;
-                        }
-                        bindings.Add(new(processId, Str(binding, "sessionId"), Str(binding, "sessionManagerId")));
+                        DiagnosticLog.Log(
+                            $"[LayoutHandler] desktop:shutdown ignoring unknown process binding: {processId ?? "(missing id)"}");
+                        continue;
                     }
-                }
-                if (force)
-                {
-                    // The user confirmed forgetting rows whose work could not be verified. Do not
-                    // pass an expected snapshot: there was no stop to race, and a row the layout
-                    // reports differently now is exactly the residue force exists to clear.
-                    await _layout.ShutdownAsync(id, null, force: true).ConfigureAwait(false);
-                }
-                else
-                {
-                    // The owner's daemon ends its own host's work (DesktopWorkStop). This window ends
-                    // only what that daemon cannot reach — records on other hosts, a live binding to
-                    // a legacy URI-keyed manager, its own raw PTYs — and tells the daemon exactly
-                    // that (`stopped`), plus which records it routed to the daemon's own host
-                    // (`onOwnerHost`). The daemon is the one that decides to forget: it refuses while
-                    // anything it can see, or cannot place, is still running. A failure here throws
-                    // before the daemon is asked, so the desktop is kept.
-                    var owner = _layout.WorkOwnerOf(id);
-                    var outcome = DesktopStopOutcome.None;
-                    if (_stopDesktop is not null)
-                        outcome = await _stopDesktop(desktop, bindings, owner);
-                    else if (owner is null && (desktop.Processes.Count > 0 || desktop.Attachments?.Any(a =>
-                        a.Kind is not ("widget" or "editor" or "viewer")) == true))
-                        throw new InvalidOperationException("Desktop shutdown service is unavailable");
-                    await _layout.ShutdownAsync(id, desktop, outcome.Stopped, onOwnerHost: outcome.OnOwnerHost)
-                        .ConfigureAwait(false);
-                    await outcome.RetireAsync().ConfigureAwait(false);
+                    bindings.Add(new(processId, Str(binding, "sessionId"), Str(binding, "sessionManagerId")));
                 }
             }
-            _sender.Reply("desktop:shutdown", ids, new Dictionary<string, object?> { ["id"] = id });
+            if (force)
+            {
+                // The user confirmed forgetting rows whose work could not be verified. Do not
+                // pass an expected snapshot: there was no stop to race, and a row the layout
+                // reports differently now is exactly the residue force exists to clear.
+                await _layout.ShutdownAsync(id, null, force: true).ConfigureAwait(false);
+            }
+            else
+            {
+                // The owner's daemon ends its own host's work (DesktopWorkStop). This window ends
+                // only what that daemon cannot reach — records on other hosts, a live binding to
+                // a legacy URI-keyed manager, its own raw PTYs — and tells the daemon exactly
+                // that (`stopped`), plus which records it routed to the daemon's own host
+                // (`onOwnerHost`). The daemon is the one that decides to forget: it refuses while
+                // anything it can see, or cannot place, is still running. A failure here throws
+                // before the daemon is asked, so the desktop is kept.
+                var owner = _layout.WorkOwnerOf(id);
+                var outcome = DesktopStopOutcome.None;
+                if (_stopDesktop is not null)
+                    outcome = await _stopDesktop(desktop, bindings, owner, forget);
+                else if (owner is null && (desktop.Processes.Count > 0 || desktop.Attachments?.Any(a =>
+                    DesktopAttachmentKinds.IsSession(a.Kind)) == true))
+                    throw new InvalidOperationException("Desktop shutdown service is unavailable");
+                await _layout.ShutdownAsync(id, desktop, outcome.Stopped, onOwnerHost: outcome.OnOwnerHost, abandoned: forget)
+                    .ConfigureAwait(false);
+                await outcome.RetireAsync().ConfigureAwait(false);
+            }
+            return null;
         }
         catch (Exception ex)
         {
             DiagnosticLog.Log($"[LayoutHandler] desktop:shutdown failed: {ex}");
-            _sender.ReplyError("desktop:shutdown", ids,
-                "Could not stop all desktop work. The desktop was kept; reconnect it and retry.");
+            switch (ex)
+            {
+                case DesktopStopException stop:
+                    return Refuse(ShutdownIncomplete, ShutdownCode.WorkRunning, stop.Faults.Select(f => new
+                    {
+                        id = f.Id,
+                        kind = DesktopWorkFacts.KindOf(f.Kind),
+                        host = DesktopWorkFacts.WireHost(f.Unreachable ?? work.FirstOrDefault(w => w.Id == f.Id)?.Host),
+                        unreachable = f.Unreachable is not null,
+                    }));
+                // The owner's daemon refused: it names the records; what they are and where is this record's.
+                case DesktopHostException { Reason: "work-running" } refused:
+                    return Refuse(ShutdownIncomplete, ShutdownCode.WorkRunning, refused.FailedRecords.Select(f => new
+                    {
+                        id = f,
+                        kind = work.FirstOrDefault(w => w.Id == f)?.Kind ?? DesktopWorkRecord.Terminal,
+                        host = DesktopWorkFacts.WireHost(work.FirstOrDefault(w => w.Id == f)?.Host),
+                        unreachable = false,
+                    }));
+                case DesktopHostException { Reason: "changed" }:
+                    return Refuse(ShutdownChanged, ShutdownCode.Changed);
+                case DesktopHostException { Refusal: null, Unsupported: false }:
+                    return Refuse(HostUnreachable, ShutdownCode.OwnerUnreachable);
+                default:
+                    return Refuse(ShutdownIncomplete, ShutdownCode.Failed);
+            }
         }
         finally
         {
             lock (_shuttingDown) _shuttingDown.Remove(id);
         }
+    }
+
+    /// <summary>Why a shutdown kept the desktop: a fixed vocabulary the window words its question and its row from.</summary>
+    internal static class ShutdownCode
+    {
+        /// <summary>Records could not be ended; <c>failures</c> names them. The only one "Forget it anyway" answers.</summary>
+        public const string WorkRunning = "work-running";
+        /// <summary>The daemon that owns the desktop could not be asked, so neither it nor its record can go.</summary>
+        public const string OwnerUnreachable = "owner-unreachable";
+        public const string Changed = "changed";
+        public const string InProgress = "in-progress";
+        public const string Failed = "failed";
+    }
+
+    internal const string ShutdownIncomplete = "Could not stop all desktop work. The desktop was kept.";
+    internal const string ShutdownChanged = "The desktop gained work since you were asked. It was kept.";
+
+    /// <summary>
+    /// What <c>desktop:shutdown</c> would end, read fresh from the desktop's owner: the question is asked
+    /// with this, never with the window's last listing. Changes nothing, and connects to no host but the owner.
+    /// </summary>
+    private async Task HandleShutdownPreviewAsync(JsonElement p)
+    {
+        await HandlerYield.OffReadThread();
+        var ids = RequestIds.From(p);
+        var id = Str(p, "id");
+        if (id is null)
+        {
+            _sender.ReplyError("desktop:shutdownPreview", ids, "Desktop shutdown requires an id");
+            return;
+        }
+        DesktopSnapshot? desktop;
+        try { desktop = await _layout.FindDesktopAsync(id, HostHint(p)).ConfigureAwait(false); }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[LayoutHandler] desktop:shutdownPreview failed: {ex}");
+            _sender.ReplyError("desktop:shutdownPreview", ids, HostUnreachable);
+            return;
+        }
+        _sender.Reply("desktop:shutdownPreview", ids, new Dictionary<string, object?>
+        {
+            ["id"] = id,
+            // Its owner answered and has no such desktop: it is already gone.
+            ["known"] = desktop is not null,
+            ["detached"] = desktop?.DetachedAt is not null,
+            ["work"] = desktop is null ? [] : DesktopWorkFacts.Of(desktop)
+                .Select(w => new { id = w.Id, kind = w.Kind, host = DesktopWorkFacts.WireHost(w.Host) }).ToArray(),
+            // Not work, but an open editor's unsaved text goes with the desktop, so it is never ended unasked.
+            ["editors"] = desktop?.Attachments?.Count(a => a.Kind == DesktopAttachmentKinds.Editor) ?? 0,
+        });
+    }
+
+    /// <summary>The host the window listed the desktop from, when it says.</summary>
+    private static string? HostHint(JsonElement p) => Str(p, "host") is { Length: > 0 and <= 512 } h ? h : null;
+
+    /// <summary>A bounded set of record ids, or null when the field is absent.</summary>
+    private static HashSet<string>? Ids(JsonElement p, string name)
+    {
+        if (!p.TryGetProperty(name, out var arr) || arr.ValueKind != JsonValueKind.Array) return null;
+        return arr.EnumerateArray().Take(4096).Where(e => e.ValueKind == JsonValueKind.String)
+            .Select(e => e.GetString()!).Where(v => v.Length is > 0 and <= 256).ToHashSet(StringComparer.Ordinal);
     }
 
     private Task HandleRename(JsonElement p)

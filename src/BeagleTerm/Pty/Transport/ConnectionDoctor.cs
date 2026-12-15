@@ -210,6 +210,13 @@ internal sealed class ConnectionDoctor
         {
             HostShell shell = (script, token) => RunSshAsync(client, script, token);
 
+            if (await IsWindowsAsync(client, ct))
+            {
+                var windows = HostSetup.Windows(config);
+                Report(new DiagnosticResult("host", DiagnosticStatus.Error, $"No session server can run here: {windows.Reason}", windows.Advice));
+                return results;
+            }
+
             // 2. Architecture
             string remoteRid;
             try
@@ -811,6 +818,8 @@ internal sealed class ConnectionDoctor
             using var client = await SshSettingsBuilder.CreateClientAsync(ws, prompter, ct).ConfigureAwait(false);
             await client.ConnectAsync(ct).ConfigureAwait(false);
             await (prompter.LoginPasswords?.CommitAsync(ct) ?? Task.CompletedTask).ConfigureAwait(false);
+            if (await IsWindowsAsync(client, ct).ConfigureAwait(false))
+                return new DiagnosticResult("fix", DiagnosticStatus.Error, WindowsKeyMessage(ws.Hostname, path));
             outcome = (await RunSshAsync(client, SshLoginKey.InstallScript(line), ct).ConfigureAwait(false)).Trim();
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
@@ -935,6 +944,34 @@ internal sealed class ConnectionDoctor
                 $"SSH command failed (exit {exitCode}): {stdout}");
 
         return stdout;
+    }
+
+    /// <summary>What "Add this computer's key" says to a Windows host, where nothing was sent.</summary>
+    internal static string WindowsKeyMessage(string host, string keyPath) =>
+        $"The key was not added: {host} is a Windows computer, and nothing was changed there. Add the line in {SshLoginKey.Display(keyPath)}.pub yourself, " +
+        @"to .ssh\authorized_keys in your user folder there or, for an administrator account, to C:\ProgramData\ssh\administrators_authorized_keys.";
+
+    /// <summary>
+    /// Whether the host is Windows. Call it first on a connection, before any script: see
+    /// <see cref="HostPreflight.WindowsQuestion"/>. A host that cannot be asked is not; the steps after it report why.
+    /// </summary>
+    private static async Task<bool> IsWindowsAsync(SshClient client, CancellationToken ct)
+    {
+        try { return HostPreflight.AnswersWindows(await RunSshRawAsync(client, HostPreflight.WindowsQuestion, ct).ConfigureAwait(false)); }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            DiagnosticLog.Log($"[ConnectionDoctor] could not ask which system the host runs: {ex.GetType().Name}");
+            return false;
+        }
+    }
+
+    /// <summary>One line for the account's own login shell, whatever it is (cmd included); its exit code says nothing.</summary>
+    private static async Task<string> RunSshRawAsync(SshClient client, string commandText, CancellationToken ct)
+    {
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        cts.CancelAfter(CommandTimeout);
+        using var process = await client.ExecuteAsync(commandText, cts.Token);
+        return (await process.ReadToEndAsStringAsync(readStdout: true, readStderr: false, cts.Token)).stdout;
     }
 
     /// <summary>Run a command inside WSL via wsl.exe.</summary>
