@@ -1518,6 +1518,21 @@ function createDesktopStore() {
         }
         flushSync();
       }),
+      // Terminals a crash left that the new server could not reach at first, and holds now: what Retry now does, done for
+      // the user. Nobody is displaced (an attach without a takeover is refused when another window has it), and one
+      // already reported as lost is left to its own card.
+      on<{ processIds?: string[] }>('process:recovered', (payload) => {
+        for (const sessionId of payload?.processIds ?? []) {
+          const entry = interruptions.entryFor(sessionId);
+          if (entry && entry.reason !== 'unverified') continue;
+          if (entry?.retry) void entry.retry();
+          else if (findDaemonProcessOwner(sessionId)) {
+            interruptions.clearSession(sessionId);
+            reattachProcess(sessionId);
+          }
+        }
+        flushSync();
+      }),
       // The backend retired a session manager because its daemon was REPLACED (SmConnectHandler.
       // RetireSuperseded). Every terminal this page still has under that id died with the daemon:
       // the same casualty `process:interrupted` reports, said once for the manager.

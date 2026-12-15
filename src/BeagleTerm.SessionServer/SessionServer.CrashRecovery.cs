@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using BeagleTerm.SessionServer.LiveUpgrade;
 using BeagleTerm.SessionServer.PtyHost;
+using BeagleTerm.Terminal;
 
 namespace BeagleTerm.SessionServer;
 
@@ -24,7 +25,7 @@ public sealed partial class SessionServer
     /// opens new ones, and shows an empty terminal where a program is running. It shows a late server as one that is
     /// starting. What has not answered by then is retried while serving.
     /// </summary>
-    internal TimeSpan CrashRecoveryWait { get; set; } = TimeSpan.FromSeconds(60);
+    internal TimeSpan CrashRecoveryWait { get; set; } = TimeSpan.FromMinutes(3);
 
     /// <summary>One terminal: attach it and read what its last server had already been sent.</summary>
     internal static readonly TimeSpan CrashReplayBudget = TimeSpan.FromSeconds(10);
@@ -281,6 +282,10 @@ public sealed partial class SessionServer
                 }
                 if (unread) _hostUnread = false;
                 NoteLeft(tried.OfType<Left>(), gone.Concat(tried.Where(t => t is not Left).Select(t => t.Session)));
+                // A window that asked meanwhile was told they run and left them as they were: it attaches them now by itself.
+                if (taken.Count > 0)
+                    await NotifyAllBoundedAsync(_clients.Values.ToArray(), JsonRpcProtocol.SerializeNotification("process.recovered",
+                        new { processIds = taken.Select(r => r.Note.Process!.Id).ToArray() }), ShutdownNotifyBound).ConfigureAwait(false);
             }
             catch (Exception ex) { ServerLog.Log($"crash-recovery: another try failed: {ex.GetType().Name}: {ex.Message}"); }
         }

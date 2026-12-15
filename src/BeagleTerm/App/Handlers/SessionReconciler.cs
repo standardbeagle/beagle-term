@@ -117,12 +117,14 @@ internal static class SessionReconciler
                 id => left.VerdictOf(id) ?? new ReconcileVerdict.DaemonRestarted(daemonInstanceId), StringComparer.Ordinal);
 
         var alive = ReadIds(result, "alive");
+        var lostWithHost = ReadStrings(result, "lostWithHost");
         var exited = ReadExitCodes(result, "exited");
         var takenOver = DaemonRestartedSince(recordedDaemonInstanceId, daemonInstanceId) == true;
         var verdicts = new Dictionary<string, ReconcileVerdict>(StringComparer.Ordinal);
         foreach (var id in processIds)
         {
             if (alive.Contains(id)) verdicts[id] = ReconcileVerdict.IsAlive;
+            else if (lostWithHost.Contains(id)) verdicts[id] = new ReconcileVerdict.DaemonRestarted(daemonInstanceId);
             else if (exited.TryGetValue(id, out var code)) verdicts[id] = new ReconcileVerdict.Exited(code);
             else if (left.VerdictOf(id) is { } running) verdicts[id] = running;
             else if (known == true && takenOver) verdicts[id] = new ReconcileVerdict.DaemonRestarted(daemonInstanceId);
@@ -239,10 +241,15 @@ internal static class SessionReconciler
                 listed[id] = new ListedState(state is not ("exited" or "stopped"), ReadInt(p, "exitCode"));
             }
         }
-        var verdicts = ForRecords(records, listed, ListDaemon(result) ?? fallbackDaemonInstanceId);
+        var daemon = ListDaemon(result) ?? fallbackDaemonInstanceId;
+        var verdicts = ForRecords(records, listed, daemon);
+        // Gone with the process that ran them, on the same daemon: a loss to report, as a restart's casualties are.
+        var lost = ReadStrings(result, "lostWithHost");
         var left = LeftRunning.Read(result);
         return verdicts.ToDictionary(v => v.Key,
-            v => v.Value is ReconcileVerdict.Alive || listed.ContainsKey(v.Key) ? v.Value : left.VerdictOf(v.Key) ?? v.Value, StringComparer.Ordinal);
+            v => v.Value is ReconcileVerdict.Alive ? v.Value
+                : lost.Contains(v.Key) ? new ReconcileVerdict.DaemonRestarted(daemon)
+                : listed.ContainsKey(v.Key) ? v.Value : left.VerdictOf(v.Key) ?? v.Value, StringComparer.Ordinal);
     }
 
     /// <summary>
@@ -333,6 +340,11 @@ internal static class SessionReconciler
     private static string? ReadString(JsonElement obj, string name)
         => obj.TryGetProperty(name, out var el) && el.ValueKind == JsonValueKind.String
             && el.GetString() is { Length: > 0 } s ? s : null;
+
+    private static HashSet<string> ReadStrings(JsonElement result, string name)
+        => result.ValueKind == JsonValueKind.Object && result.TryGetProperty(name, out var arr) && arr.ValueKind == JsonValueKind.Array
+            ? arr.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.String).Select(e => e.GetString()!).ToHashSet(StringComparer.Ordinal)
+            : [];
 
     private static HashSet<string> ReadIds(JsonElement result, string name)
     {

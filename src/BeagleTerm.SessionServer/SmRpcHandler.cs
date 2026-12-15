@@ -584,6 +584,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 exited = Array.Empty<object>(),
                 lost = Array.Empty<object>(),
                 stillRunning = StillRunningWire(),
+                // Gone with the PTY host on THIS daemon, which a manager it no longer holds may have had: the same loss.
+                lostWithHost = PtyHost.LostWithHost.Wire(),
                 // OSC 7577: of the casualties the client asks about, the ones whose program left a
                 // resume command on this host. Absent when not asked (resumeFor).
                 resumable = await ProgramResumeStore.ResumableAsync(_transcripts, request.GetParam("resumeFor"), cancellationToken),
@@ -615,6 +617,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             }).ToArray(),
             lost = Array.Empty<object>(),
             stillRunning = StillRunningWire(),
+            lostWithHost = PtyHost.LostWithHost.Wire(),
         }, cancellationToken);
     }
 
@@ -1764,6 +1767,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             new
             {
                 processes, stillRunning = StillRunningWire(), daemonInstanceId = SessionServer.InstanceId, predecessorInstanceIds = SessionServer.PredecessorInstanceIds, keptTranscripts = KeptPipesTranscripts(request),
+                // Of what is not running here, the ones that went with the PTY host: losses, never exits.
+                lostWithHost = PtyHost.LostWithHost.Wire(),
                 // OSC 7577: recorded terminals whose program said how to resume it (ProgramResumeStore).
                 resumable = await ProgramResumeStore.ResumableAsync(_transcripts, request.GetParam("resumeFor"), cancellationToken),
                 // Recorded terminals a stop or replace cut off, and what comes back by itself (Shutdown.ShutdownLedger).
