@@ -180,11 +180,15 @@ internal sealed class TransferMessageHandler : IMessageHandler
             });
 
             var sw = Stopwatch.StartNew();
-            long lastReported = -1;
-            var progress = new Progress<Pty.Transport.TreeUploadProgress>(p =>
+            // Synchronous and throttled, as a folder download's is (HandleDownloadTree): Progress<T> posts to the pool,
+            // so ticks arrived out of order and after transfer:complete, or after this request had returned.
+            long lastReported = -1, lastSentAt = -1;
+            var progress = new SyncProgress<Pty.Transport.TreeUploadProgress>(p =>
             {
-                if (p.BytesTransferred == lastReported) return;
+                var now = sw.ElapsedMilliseconds;
+                if (p.BytesTransferred == lastReported || (lastSentAt >= 0 && now - lastSentAt < 100)) return;
                 lastReported = p.BytesTransferred;
+                lastSentAt = now;
                 _sender.Send("transfer:progress", new Dictionary<string, object?>
                 {
                     ["transferId"] = transferId, ["bytesTransferred"] = p.BytesTransferred,
