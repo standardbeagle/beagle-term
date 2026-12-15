@@ -57,17 +57,24 @@ internal sealed class ConnectionHandler : IMessageHandler
     internal const int MaxResolveUris = 128;
 
     /// <summary>
-    /// <c>connection:resolve {uris}</c> → <c>{hosts: [{uri, connectionKey, hostLabel}]}</c>: the key each
+    /// <c>connection:resolve {uris}</c> → <c>{hosts: [{uri, connectionKey, hostLabel, endpoints, addressed}]}</c>: the key each
     /// URI's connection would be reported under, WITHOUT connecting. A host listed from configuration
     /// (a pinned profile, a contributed machine) has to be keyed exactly as its connection will be once
     /// it connects, or it shows twice; the page must never derive a key, so it asks. The parse is
     /// <see cref="TransportConfig.Parse(string?)"/>, the one the connect runs (SSH config included). A URI
     /// that does not parse, or names no session server, is left out of the answer.
+    ///
+    /// <para>
+    /// <c>endpoints</c> says where it goes: the login, address and port, through the SSH config and, for a name
+    /// that is still not an address, a DNS lookup. Two URIs that share one are one host — an alias and the
+    /// address a connection was made at have different keys, and the page listed the machine as connected and
+    /// not connected at once. <c>addressed</c> is false when no address was found, so the page may ask again.
+    /// </para>
     /// </summary>
-    private void HandleConnectionResolve(JsonElement payload)
+    private async Task HandleConnectionResolveAsync(JsonElement payload)
     {
         var ids = RequestIds.From(payload);
-        var hosts = new List<Dictionary<string, object?>>();
+        var parsed = new List<(string Uri, string Key, TransportConfig Config)>();
         if (payload.TryGetProperty("uris", out var urisEl) && urisEl.ValueKind == JsonValueKind.Array)
         {
             foreach (var el in urisEl.EnumerateArray().Take(MaxResolveUris))
@@ -81,10 +88,41 @@ internal sealed class ConnectionHandler : IMessageHandler
                     continue;
                 }
                 if (config?.ConnectionKey is not { } key) continue;
-                hosts.Add(new Dictionary<string, object?> { ["uri"] = uri, ["connectionKey"] = key, ["hostLabel"] = config.HostLabel });
+                parsed.Add((uri, key, config));
             }
         }
+        var hosts = await Task.WhenAll(parsed.Select(async p =>
+        {
+            var addresses = await AddressesOfAsync(p.Config.DialedHost).ConfigureAwait(false);
+            var named = addresses.Count > 0 || p.Config.DialedHost is null ? addresses : [p.Config.DialedHost];
+            return new Dictionary<string, object?>
+            {
+                ["uri"] = p.Uri, ["connectionKey"] = p.Key, ["hostLabel"] = p.Config.HostLabel,
+                ["endpoints"] = named.Select(p.Config.EndpointAt).OfType<string>().ToArray(),
+                ["addressed"] = addresses.Count > 0 || p.Config.DialedHost is null,
+            };
+        })).ConfigureAwait(false);
         _sender.Reply("connection:resolve", ids, new Dictionary<string, object?> { ["hosts"] = hosts });
+    }
+
+    private static readonly TimeSpan LookupBudget = TimeSpan.FromSeconds(2);
+
+    /// <summary>A dialed host's addresses: itself when it is one, else what the name resolves to; none when it does not.</summary>
+    private static async Task<IReadOnlyList<string>> AddressesOfAsync(string? host)
+    {
+        if (string.IsNullOrEmpty(host)) return [];
+        if (System.Net.IPAddress.TryParse(host.Trim('[', ']'), out var literal)) return [literal.ToString()];
+        using var budget = new CancellationTokenSource(LookupBudget);
+        try
+        {
+            return (await System.Net.Dns.GetHostAddressesAsync(host, budget.Token).ConfigureAwait(false))
+                // A name for this computer says nothing about which host it is.
+                .Where(a => !System.Net.IPAddress.IsLoopback(a)).Select(a => a.ToString()).Distinct().ToList();
+        }
+        catch (Exception ex) when (ex is System.Net.Sockets.SocketException or OperationCanceledException or ArgumentException)
+        {
+            return [];
+        }
     }
 
     public void Register(Action<string, Func<JsonElement, Task>> register)
@@ -97,7 +135,7 @@ internal sealed class ConnectionHandler : IMessageHandler
         register("connection:replaceFlows", p => { HandleReplaceFlows(p); return Task.CompletedTask; });
         register("connection:drainStartNow", p => { HandleDrainStartNow(p); return Task.CompletedTask; });
         register("connection:detach", p => { HandleConnectionDetach(p); return Task.CompletedTask; });
-        register("connection:resolve", p => Task.Run(() => HandleConnectionResolve(p)));
+        register("connection:resolve", p => Task.Run(() => HandleConnectionResolveAsync(p)));
         // DESIGN-2: Cancel an in-progress initial bootstrap. Tries both workspace
         // and WSL managers; at most one will have a live in-progress CTS for the key.
         register("workspace:cancel", p => { HandleWorkspaceCancel(p); return Task.CompletedTask; });

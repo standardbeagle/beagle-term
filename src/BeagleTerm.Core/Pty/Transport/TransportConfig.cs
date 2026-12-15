@@ -82,6 +82,17 @@ public abstract record TransportConfig
     public abstract string HostLabel { get; }
 
     /// <summary>
+    /// The host an SSH connect goes to once <c>~/.ssh/config</c> has named it, or null for a transport that
+    /// dials none. <see cref="ConnectionKey"/> keeps the name the user gave, so one machine reached by its
+    /// alias and by its address has two keys; what says they are one is where they go
+    /// (<see cref="EndpointAt"/>).
+    /// </summary>
+    public virtual string? DialedHost => null;
+
+    /// <summary>Who and where a connect to <paramref name="address"/> of this host is: equal for two configs of one login.</summary>
+    public virtual string? EndpointAt(string address) => null;
+
+    /// <summary>
     /// The COMPUTER this config reaches, as a person names it — the one decision behind every host
     /// name the page prints (<see cref="ComputerName"/>). <paramref name="reportedHostName"/> is what
     /// the host's own daemon said it is called (<c>hostName</c> on <c>sm.connect</c> / <c>health</c>;
@@ -533,6 +544,8 @@ public sealed record WorkspaceTransportConfig : TransportConfig
     /// </para>
     /// </summary>
     public override string? ConnectionKey => $"{Username ?? Environment.UserName}@{HostAlias ?? Hostname}:{Port}";
+    public override string? DialedHost => Hostname;
+    public override string? EndpointAt(string address) => $"{Username ?? Environment.UserName}@{address.ToLowerInvariant()}:{Port}";
     public override string? Uri => SshStyleUri("workspace", Username, HostAlias ?? Hostname, PortIsDefaulted ? null : Port);
 
     /// <summary>

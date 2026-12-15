@@ -15,10 +15,10 @@ vi.mock('./desktop.svelte', () => ({
 vi.mock('./session-manager.svelte', () => ({ sessionManagerStore: { sessionManagers } }));
 const hostStates = vi.hoisted(() => new Map<string, { state: string }>());
 const pinned = vi.hoisted(() => ({ list: [] as { key: string; uri: string; label: string | null; order: number; source: string }[] }));
-vi.mock('./pinned-hosts.svelte', () => ({ pinnedHosts: { list: () => pinned.list } }));
+vi.mock('./pinned-hosts.svelte', () => ({ pinnedHosts: { list: () => pinned.list, connections: () => {} } }));
 vi.mock('./connection.svelte', () => ({ connectionStore: { getConnectionState: (k: string) => hostStates.get(k) } }));
 
-import { hostDesktopsStore, connectedHosts, connectedHostUris, toHostDesktop, lastSeenText } from './host-desktops.svelte';
+import { knownConnections, hostDesktopsStore, connectedHosts, connectedHostUris, toHostDesktop, lastSeenText } from './host-desktops.svelte';
 
 const HOST = 'workspace://me@box:22';
 const KEY = 'me@box:22';
@@ -97,6 +97,20 @@ describe('connectedHosts (a host that is down)', () => {
     await hostDesktopsStore.refreshConnected();
     expect(tryRequest).toHaveBeenCalledTimes(1);
     expect(hostDesktopsStore.listings[KEY]?.stale).toBe(true);
+  });
+});
+
+describe('knownConnections', () => {
+  it('names every SSH host by the key it is reported under, with or without a reported state', () => {
+    const sm = (key: string, state: string) => ({ connectionKind: 'ssh', connectionUri: `workspace://${key.split(':')[0]}`, connectionKey: key, state });
+    expect(knownConnections(
+      [sm('me@10.0.0.1:22', 'connected'), sm('me@10.0.0.2:22', 'connected'), { connectionKind: 'wsl', connectionUri: 'wsl://Ubuntu', connectionKey: 'Ubuntu', state: 'connected' }],
+      [['me@10.0.0.2:22', { state: 'disconnected' }], ['me@10.0.0.3:22', { state: 'failed' }], ['local', { state: 'connected' }]]
+    )).toEqual([
+      { key: 'me@10.0.0.1:22', uri: 'workspace://me@10.0.0.1', connected: true },
+      { key: 'me@10.0.0.2:22', uri: 'workspace://me@10.0.0.2', connected: false },
+      { key: 'me@10.0.0.3:22', uri: 'workspace://me@10.0.0.3:22', connected: false }
+    ]);
   });
 });
 

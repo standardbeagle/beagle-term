@@ -13,7 +13,7 @@
 
   let { machine }: { machine: FleetMachine } = $props();
 
-  const host = $derived(machine.ssh ? pinnedHosts.list().find((h) => h.uri === `workspace://${machine.ssh}`) : undefined);
+  const host = $derived(machine.ssh ? pinnedHosts.list().find((h) => h.configuredUri === `workspace://${machine.ssh}`) : undefined);
   const state = $derived(host ? connectionStore.getConnectionState(host.key)?.state : undefined);
   const word = $derived(
     state === 'connected' ? 'connected'
