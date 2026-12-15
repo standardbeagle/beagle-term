@@ -208,7 +208,7 @@ internal sealed class SmConnectHandler : IMessageHandler
                 // the host: the generic text read "Session bridge not available: The request was
                 // cancelled or timed out", which named neither the host nor what was being done,
                 // while connection:stateChanged carried the precise cause for the same failure.
-                scope.Error(ex is OperationCanceledException
+                scope.WithErrorContext("setup", (ex as ConnectionFailedException)?.Setup?.ForClient()).Error(ex is OperationCanceledException
                     ? $"Connection to {transportConfig.HostLabel} was cancelled or timed out while connecting"
                     // A composed sentence (a classified connection failure, the local server's start failure)
                     // already says which component failed and what to do; a prefix only buries it.
@@ -345,7 +345,10 @@ internal sealed class SmConnectHandler : IMessageHandler
                     .Error(response.Error?.Message ?? "sm.connect refused");
                 return;
             }
-            scope.Error(response.Error?.Message ?? "sm.connect failed");
+            // What the host needs (psremote): the daemon composed it, the window shows the command and Try again.
+            var setup = response.Error?.Data is { ValueKind: JsonValueKind.Object } data && data.TryGetProperty("setup", out var s)
+                && s.ValueKind == JsonValueKind.Object ? s.Clone() : (JsonElement?)null;
+            scope.WithErrorContext("setup", setup).Error(response.Error?.Message ?? "sm.connect failed");
             return;
         }
 

@@ -20,6 +20,8 @@
  * that attempt again.
  */
 
+import type { HostSetup } from './connection.svelte';
+
 /** How far the initial `desktop:restore` got. */
 export type BootstrapPhase = 'idle' | 'loading' | 'ready' | 'failed';
 
@@ -39,6 +41,10 @@ export interface ConnectFailure {
   processId: string;
   desktopId: string;
   message: string;
+  /** What the host needs, when the backend could say (a card with the command instead of a bare retry). */
+  setup?: HostSetup;
+  /** The host's name for that card. */
+  host?: string;
   retry: () => void;
 }
 

@@ -33,6 +33,9 @@ public static class GlobalizationFallback
     /// <summary>Set by the launch beside the two above: they are ours to take out again, not the user's.</summary>
     public const string MarkerVariable = "BEAGLE_ICU_FALLBACK";
 
+    /// <summary>What .NET prints when it finds no ICU.</summary>
+    public const string MissingIcuMessage = "valid ICU package";
+
     /// <summary>The <c>env</c> words that start a process in the fallback mode.</summary>
     public const string LaunchWords = InvariantVariable + "=1 " + PredefinedVariable + "=0 " + MarkerVariable + "=1";
 

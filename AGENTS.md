@@ -728,7 +728,15 @@ A Windows computer is told apart by the FIRST command of a connection (`HostPref
 cmd, PowerShell and `sh` all accept): cmd runs the pieces of a POSIX script sent to it, and a Windows sshd answers
 later commands of a connection with the first one's result. Never put an exec before it. It is never watched:
 the window offers `ssh` in a terminal of this computer and PowerShell remoting instead.
-What a host merely goes without (ICU, CA certificates, time zones) is a row in the doctor. `scripts/test-installer-containers.sh` deploys the real payload to stock
+What a host merely goes without (ICU, CA certificates, time zones) is a row in the doctor.
+
+PowerShell remoting answers in the same vocabulary. `PsRemoteConnector.ExplainAsync` asks after a
+failed open: over SSH an ordinary exec (`PsRemoteSshProbe`: is PowerShell installed, does it start,
+does sshd refuse the subsystem), over WinRM the error code and the port (`PsRemoteWinRm`). The SDK
+says only that its ssh process ended, so never classify an SSH failure from its text alone. The
+command that edits sshd_config copies it, checks it with `sshd -t` before the restart and puts the
+copy back when either fails; keep that order. A WinRM command is only ever shown, with the computer it
+runs on and what it opens. `scripts/test-installer-containers.sh` deploys the real payload to stock
 images.
 
 **Server-side terminal emulator.** Both PTY id-spaces — `ManagedSession` (`session.*`) and

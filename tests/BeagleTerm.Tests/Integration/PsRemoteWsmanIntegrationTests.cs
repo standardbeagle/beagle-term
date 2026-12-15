@@ -5,6 +5,7 @@ using BeagleTerm.Pty.Transport;
 using BeagleTerm.Services;
 using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.PsRemote;
+using BeagleTerm.Tests.Helpers;
 using Xunit;
 using Xunit.Abstractions;
 
@@ -147,6 +148,42 @@ public sealed class PsRemoteWsmanIntegrationTests
         Assert.NotEqual(RpcErrorScrub.PublicInternalError, shown);
 
         await sm.ExecuteAsync("Get-Date", _ => { }, _ => { }, _ => { }, cts.Token);
+    }
+
+    private async Task<PsRemoteException> FailureAsync(string uri, System.Management.Automation.PSCredential? credential)
+    {
+        using var hang = TestTimeouts.HangToken();
+        var ex = await Assert.ThrowsAsync<PsRemoteException>(async () =>
+            (await PsRemoteConnector.OpenAsync((PsRemoteTransportConfig)TransportConfig.Parse(uri)!, credential, hang.Token)).Dispose());
+        _output.WriteLine($"{ex.Reason}: {ex.Message} | {ex.Detail}");
+        return ex;
+    }
+
+    /// <summary>Nothing listens on that port: WinRM is stopped or was never enabled, which is not a firewall.</summary>
+    [SkippableFact]
+    public async Task AStoppedService_IsToldFromAFirewall_WithTheCommandThatStartsIt()
+    {
+        RequireWsman();
+        var ex = await FailureAsync("psremote://localhost:5999?transport=wsman", Cred);
+        Assert.Equal("Enable-PSRemoting -Force", ex.Setup?.Command);
+        Assert.Contains("needs setup", ex.Message);
+    }
+
+    /// <summary>Real WinRM's refusal of a host named by its address, with TrustedHosts as Windows ships it (empty).</summary>
+    [SkippableFact]
+    public async Task AHostNotInTrustedHosts_IsItsOwnAnswer()
+    {
+        RequireWsman();
+        var address = System.Net.Dns.GetHostAddresses(System.Net.Dns.GetHostName())
+            .First(a => a.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork).ToString();
+        var secret = new System.Security.SecureString();
+        foreach (var c in Guid.NewGuid().ToString("N")) secret.AppendChar(c);
+
+        var ex = await FailureAsync($"psremote://{address}?transport=wsman", new System.Management.Automation.PSCredential("nobody", secret));
+
+        Assert.Equal(PsRemoteFailure.NotTrusted, ex.Reason);
+        Assert.Contains($"-Value '{address}' -Concatenate", ex.Setup!.Command);
+        Assert.StartsWith("this computer", ex.Setup.RunOn);
     }
 
     [SkippableFact]

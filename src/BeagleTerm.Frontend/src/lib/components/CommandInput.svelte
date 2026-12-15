@@ -1,4 +1,5 @@
 <script lang="ts">
+  import HostSetupCard from './HostSetupCard.svelte';
   import { collapseHome, isCaseInsensitivePlatform } from '$lib/utils/path-display';
   import { onMount, tick, flushSync, getContext, untrack } from 'svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
@@ -920,6 +921,14 @@
   );
 </script>
 
+{#if connectFailure?.setup}
+  <HostSetupCard
+    setup={connectFailure.setup}
+    host={connectFailure.host ?? desktopStore.activeForegroundProcess?.name ?? 'The host'}
+    onRetry={() => restoreStatus.retryConnect(connectFailure.processId)}
+  />
+{/if}
+
 <div class="command-input" bind:this={rootElement} data-ready={desktopStore.activeSessionId ? '' : undefined}>
   <button
     class="mode-toggle"
@@ -984,7 +993,7 @@
     the desktop — was the only way out. Retrying reconnects under the SAME session key, which is
     what makes it a reattach to the tab's own runspace rather than a new one.
   -->
-  {#if connectFailure}
+  {#if connectFailure && !connectFailure.setup}
     <button
       type="button"
       class="connect-retry"
