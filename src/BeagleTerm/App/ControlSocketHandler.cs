@@ -50,6 +50,14 @@ internal sealed class ControlSocketHandler
         var domain = Str(p, "domain")!;
         var cmd = Str(p, "cmd")!;
         JsonElement? args = p.TryGetProperty("args", out var a) && a.ValueKind == JsonValueKind.Object ? a.Clone() : null;
+        // The user's consent to an Allow all chat is stamped by a daemon that asked the user (ChatOpenPermission),
+        // never carried in by a caller: this road asks nobody, so a stamp on it is dropped and the window refuses.
+        if (args is { } withConsent && withConsent.TryGetProperty("permissionConsent", out _))
+        {
+            var node = System.Text.Json.Nodes.JsonNode.Parse(withConsent.GetRawText())!.AsObject();
+            node.Remove("permissionConsent");
+            args = JsonSerializer.SerializeToElement(node);
+        }
         TimeSpan? timeout = p.TryGetProperty("timeoutMs", out var t) && t.TryGetInt32(out var ms) && ms > 0
             ? TimeSpan.FromMilliseconds(ms) : null;
         // The control socket is the GUI machine's own user (it holds the control key); a processId it

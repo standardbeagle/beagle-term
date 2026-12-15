@@ -1,3 +1,4 @@
+using System.Text.Json;
 using BeagleTerm.Sessions;
 
 namespace BeagleTerm.Acp;
@@ -84,10 +85,35 @@ public sealed record AcpCreateRequest
     /// </summary>
     public string? ResumeAgentSessionId { get; init; }
     /// <summary>
+    /// The recovered chat this one restarts, whose prompt queue it takes over (the daemon moves it to this
+    /// session). Null for a fresh chat.
+    /// </summary>
+    public string? AdoptQueueOf { get; init; }
+    /// <summary>
     /// The user's auto-continue setting, as a fact for the daemon: false tells it not to send the continuation a
     /// cut-off chat's resume would otherwise start with. Null leaves it to the daemon's default (on).
     /// </summary>
     public bool? AutoContinue { get; init; }
+
+    /// <summary>
+    /// A permission level the opener asked for (<c>chat open --permission</c>), as the wire spells it; null for none.
+    /// The host decides the level (the daemon's <c>AcpPermissionAuthority</c>) — this is a request, never the answer.
+    /// </summary>
+    public string? Permission { get; init; }
+
+    /// <summary>The user's default level from Settings, for a chat with nothing more specific; null for none.</summary>
+    public string? DefaultPermission { get; init; }
+
+    /// <summary>
+    /// The window asking is the web host — the user on another device — not the desktop window on this computer. Carried
+    /// to the host as the request's window declaration; the host treats either as the user.
+    /// </summary>
+    public bool RemoteWindow { get; init; }
+
+    /// <summary>A caller of <c>chat open</c> had the window open this chat and the user was not asked: not the user's act,
+    /// so the host does not start it at Allow all.</summary>
+    public bool OpenedByCaller { get; init; }
+
     /// <summary>
     /// The user's MCP facts for the daemon (<c>{beagleterm?: bool, servers?: [...]}</c>, from Settings): whether to
     /// offer BeagleTerm's own tools, and the servers the user listed — secret NAMES, never values. The daemon on
@@ -180,6 +206,18 @@ public interface IAcpChannel
     /// </summary>
     Task SetConfigOptionAsync(
         string sessionId, string optionId, string value, CancellationToken ct = default);
+
+    /// <summary>
+    /// One op on the chat's prompt queue (<c>add</c>, <c>interrupt</c>, <c>sendNow</c>, <c>remove</c>, <c>edit</c>,
+    /// <c>resume</c>, <c>resend</c>, <c>discard</c>); answers with the queue in its wire shape. The queue is the
+    /// session daemon's (design §6.1), so a channel with no daemon behind it has none: it refuses, and the chat
+    /// keeps its composer closed while a turn runs, as it always did.
+    /// </summary>
+    Task<JsonElement?> QueueAsync(string sessionId, string op, string? text, string? itemId, CancellationToken ct = default)
+        => throw new AcpUserFacingException(QueueUnavailable);
+
+    /// <summary>Why a channel without a session daemon has no prompt queue. Composed for the user.</summary>
+    const string QueueUnavailable = "Queued prompts need the session server; wait for the agent to finish, then send.";
 
     /// <summary>
     /// Where the session's agent works, read now by its host (the daemon's <c>acp.place</c>: cwd, repository,

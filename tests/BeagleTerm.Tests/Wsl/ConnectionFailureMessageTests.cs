@@ -113,7 +113,7 @@ public sealed class ConnectionFailureMessageTests
 
     [Theory]
     [InlineData("Local daemon (pid 4242) is alive but did not respond in time.",
-        "The local session server didn't start — a session server is already running (pid 4242) but is not answering. Quit BeagleTerm and end 'BeagleTerm.SessionServer' in Task Manager, then start BeagleTerm again.")]
+        "The local session server didn't start — a session server is already running (pid 4242) but is not answering. Press Restart it at the top of the window.")]
     [InlineData("SessionServer did not report a socket path (got: 'C:\\secret') (exited with code 3)",
         "The local session server didn't start — it exited during startup (code 3). The diagnostic log has its output; reinstalling BeagleTerm fixes a damaged install.")]
     [InlineData("SessionServer did not report a socket path (got: 'C:\\secret')",

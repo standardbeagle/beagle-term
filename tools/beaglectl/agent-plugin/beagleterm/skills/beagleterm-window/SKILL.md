@@ -85,6 +85,9 @@ Git views and other widget panels, bound to a repository on this host:
 
     beaglectl chat open claude                  # acp | claude
     beaglectl chat open acp --agent copilot     # ACP agent: copilot, agy, opencode (default), codex, cursor or any ACP command
+    beaglectl chat open acp --agent agy --permission accept-edits   # ask | accept-edits | allow-all
+                                                # allow-all asks the user in the window first (Allow/Deny);
+                                                # declined, the call fails with reason refused
     beaglectl chat open claude --cwd ../api     # start the agent in another directory (acp, claude)
     beaglectl chat list
     beaglectl chat close <id>
