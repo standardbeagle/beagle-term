@@ -227,10 +227,12 @@ export function applyEvent(chat: ChatModel, event: unknown, now = Date.now()): v
       const kind = str(p.kind) ?? '';
       const update = isObj(p.update) ? p.update : {};
       if (kind === 'user_message_chunk') {
-        // The user's own prompt as the transcript records it: history, shown once.
+        // The user's own prompt as the transcript records it. An agent may echo the prompt it was just given; only
+        // that one is passed over — asking the same thing again later is a prompt of its own.
         const content = isObj(update.content) ? update.content : update;
         const text = str(content.text);
-        if (text && !chat.items.slice(-6).some((i) => i.type === 'user' && i.text === text)) userText(chat, text);
+        const last = chat.items[chat.items.length - 1];
+        if (text && !(last?.type === 'user' && last.text === text)) userText(chat, text);
         return;
       }
       if (TURN_KINDS.has(kind)) {

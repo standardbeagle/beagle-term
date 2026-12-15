@@ -74,6 +74,16 @@ describe('chat-model: the conversation', () => {
     }
   });
 
+  it('reads back the same prompt asked twice as two prompts', () => {
+    const chat = createChat('c1');
+    const asked = ev('acp.update', { kind: 'user_message_chunk', update: { content: { type: 'text', text: 'continue' } } });
+    applyEvent(chat, asked);
+    applyEvent(chat, ev('acp.delta', { content: 'one' }));
+    applyEvent(chat, asked);
+    applyEvent(chat, ev('acp.delta', { content: 'two' }));
+    expect(chat.items.map((i) => i.type)).toEqual(['user', 'assistant', 'user', 'assistant']);
+  });
+
   it('replaces the plan whole', () => {
     const chat = live();
     applyEvent(chat, ev('acp.update', { kind: 'plan', update: { entries: [{ content: 'a', status: 'completed' }, { content: 'b', status: 'pending' }] } }));
