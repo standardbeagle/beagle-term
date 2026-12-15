@@ -339,6 +339,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         RegisterProjectTerminalMethods();
         RegisterNameMethods();
         InitChatQueue();
+        RegisterClaudeTerminalMethods();
         RegisterChatPlaceMethods();
         _panes.Changed = (processId, pane, opened) => Bus?.Emit(
             opened ? Events.EventTypes.PaneOpened : Events.EventTypes.PaneClosed,
@@ -547,6 +548,14 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         var autoContinue = AutoContinueBeforeSpawn(autoContinueAsk, command, args, cwd);
         // A restart of a terminal a stop or replace cut off names it: the ledger's record is taken once the program runs.
         var continueOf = ContinueOf(autoContinueAsk);
+
+        // The chat and the terminal never run one conversation at once (D8): a /claude --resume of one in a terminal waits.
+        if (HandoverRefusesSpawn(command, args, usePty) is { } handoverRefusal)
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, handoverRefusal,
+                new { reason = HandoverRefusals.ConversationInTerminal }, cancellationToken);
+            return;
+        }
 
         var admission = await AdmitThroughFleetAsync(client, request, sessionManagerId, command, args, extraEnv, cancellationToken);
         if (admission.Refused) return;
@@ -1367,6 +1376,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                 }
                 // ...and its prompt queue, unless a restart of it is about to take that over.
                 if (!_claudeQueue.AdoptionPendingFor(processId)) await ForgetChatQueueAsync(processId, cancellationToken);
+                // ...and a handover the user closed the chat in the middle of (D8): the conversation is nobody's to come back to.
+                ForgetHandoverOnClose(processId);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -1409,6 +1420,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                 resume,
                 // A recovered /claude chat's prompt queue, kept for its restart to adopt (absent when none).
                 queue = QueueWireOf(processId, live: false),
+                // A /claude chat continuing in a terminal (D8), and whether it may come back now.
+                handover = HandoverWireOf(processId),
             }, cancellationToken);
             return;
         }
@@ -1436,6 +1449,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             continuable = Ledger?.Peek(processId)?.Wire(),
             // A recovered /claude chat's prompt queue, kept for its restart to adopt (absent when none).
             queue = QueueWireOf(processId, live: false),
+            // A /claude chat continuing in a terminal (D8), and whether it may come back now.
+            handover = HandoverWireOf(processId),
         }, cancellationToken);
     }
 
@@ -1968,6 +1983,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                     secretNames = managed.SecretNames.Count > 0 ? managed.SecretNames : null,
                     // A /claude chat's prompt queue (§6.1), as it stands. Later changes arrive as process.queue.
                     queue = IsClaudeChat(managed) ? QueueWireOf(processId, live: true) : null,
+                    // A /claude chat handing over to a terminal (D8) while its CLI still ends.
+                    handover = HandoverWireOf(processId),
                     // A pipes chat's place (§6.3), as it stands; a background read follows with git. Absent for a PTY.
                     place = ChatPlaceNow(managed),
                 }, cancellationToken);
@@ -2054,6 +2071,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             ServerLog.Log($"process.exited: {exiting.Model.Command} ended as it started, in {exiting.Model.Cols}x{exiting.Model.Rows}: {exiting.Preview()?.ReplaceLineEndings(" | ") ?? "(nothing on its screen)"}");
         _feeders.TryRemove(processId, out _);
         OnChatExited(processId);
+        // A /claude chat's terminal (D8) exited: Back to chat may run now.
+        OnHandoverProcessExited(processId);
         try { ExitObserved?.Invoke(processId, exitCode); }
         catch (Exception ex) { ServerLog.Log($"process.exited: {processId} exit observer failed: {ex.GetType().Name}"); }
 

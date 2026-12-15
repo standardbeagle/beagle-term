@@ -26,6 +26,8 @@ internal static class ChatQueuePauses
     public const string Restored = "Restored after a restart — Resume to continue.";
     public const string FreshSession = "The agent started a fresh conversation — check the queue still makes sense, then Resume.";
     public const string NotSaved = "The queue could not be saved, so nothing was sent.";
+    /// <summary>A /claude chat handed over to a terminal (D8): held until Back to chat, which takes the queue over.</summary>
+    public const string InTerminal = "Continuing in a terminal — the queue waits until you come back to the chat.";
 }
 
 /// <summary>One prompt waiting for its turn. Mutated only under its queue's gate.</summary>

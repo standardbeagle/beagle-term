@@ -57,6 +57,9 @@ internal sealed class ClaudeChatQueueAgent : IChatQueueAgent, IDisposable
     /// <summary>A restart waiting for its CLI's init: new chat → (old chat, the conversation its <c>--resume</c> named).</summary>
     private readonly ConcurrentDictionary<string, (string OldChat, string? ResumeSessionId)> _adoptions = new(StringComparer.Ordinal);
 
+    /// <summary>The conversation each chat's CLI announced in its init line (D8 hands that conversation to a terminal).</summary>
+    private readonly ConcurrentDictionary<string, string> _sessions = new(StringComparer.Ordinal);
+
     private int _disposed;
 
     public ClaudeChatQueueAgent(IClaudeChatProcesses processes, TimeProvider? time = null)
@@ -123,6 +126,7 @@ internal sealed class ClaudeChatQueueAgent : IChatQueueAgent, IDisposable
         switch (fact.Kind)
         {
             case ClaudeFactKind.Init:
+                if (fact.Id is { Length: > 0 } announced) _sessions[chatId] = announced;
                 if (_adoptions.TryRemove(chatId, out var adoption))
                 {
                     var proven = adoption.ResumeSessionId is { } resumed
@@ -160,13 +164,17 @@ internal sealed class ClaudeChatQueueAgent : IChatQueueAgent, IDisposable
         }
     }
 
-    /// <summary>The chat's CLI is gone.</summary>
-    public void OnExited(string chatId)
+    /// <summary>The conversation the chat's CLI announced (its init's <c>session_id</c>), or null before the init.</summary>
+    public string? SessionIdOf(string chatId) => _sessions.TryGetValue(chatId, out var id) ? id : null;
+
+    /// <summary>The chat's CLI is gone. <paramref name="pauseReason"/>: why, when it is not just an exit (a handover).</summary>
+    public void OnExited(string chatId, string? pauseReason = null)
     {
         ClearPending(chatId);
         _interrupted.TryRemove(chatId, out _);
         _adoptions.TryRemove(chatId, out _);
-        Queue.Post(q => q.OnAgentExitedAsync(chatId));
+        _sessions.TryRemove(chatId, out _);
+        Queue.Post(q => q.OnAgentExitedAsync(chatId, pauseReason));
     }
 
     /// <summary>

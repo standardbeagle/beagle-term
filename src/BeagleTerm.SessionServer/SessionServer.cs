@@ -489,6 +489,9 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// <summary>A test daemon's private state root (its ledger, data, transcripts), or null for a production one.</summary>
     internal string? IsolatedStateRootForTests => _isolatedStateRoot;
 
+    /// <summary>The <c>process.*</c> handler, for tests that check what it holds.</summary>
+    internal ProcessRpcHandler ProcessHandlerForTests => _processHandler;
+
     /// <summary>Test seam: every transcript write so far has landed (or <c>""</c> without a store).</summary>
     internal async Task FlushTranscriptsForTestsAsync()
     {

@@ -226,6 +226,25 @@ A header action, capability-gated per agent:
      in the same cwd.
   3. When that terminal exits, "Back to chat" resumes the session over stream-json.
   4. The two never run the same session at once.
+
+  **Shipped (D8, `/claude`).** One daemon RPC, `process.handover {processId, to: "terminal"|"chat",
+  confirmStop?}` (`ProcessRpcHandler.ClaudeTerminal`), with the state in `ClaudeTerminalHandovers`. To the
+  terminal: refused mid-turn (`turn-running`) unless the user confirmed the Stop, which interrupts the turn
+  and waits for it to end (a turn that will not end changes nothing); refused before the CLI has named its
+  conversation; then the chat's CLI is ended (not killed as a close: transcript, resume record and queue
+  stay) and `claude <the user's flags> --resume <id>` starts in a PTY in the chat's cwd on the chat's
+  session manager, without the stream-json protocol flags. The window shows it as an inline terminal in
+  the chat owner's transcript, split beside the chat, and the chat shows "Continuing in a terminal" with
+  Back to chat disabled until the daemon says the terminal has exited (`canReturn`). Back to chat starts
+  the stream-json CLI with `--resume`, seeded with the old chat's transcript plus a
+  `system/beagleterm_handover` marker, and adopts the queue (`adoptQueueOf`, proven on the init, else
+  paused as a fresh conversation, which the chat also says). The queue takes prompts while the chat is in
+  the terminal and sends nothing (paused `InTerminal`; interrupt/sendNow/resend refused). Exclusion is the
+  daemon's: one handover per chat and per conversation, no Back to chat while the terminal lives, and any
+  other `/claude --resume` of that conversation is refused (`conversation-in-terminal`). Every change is a
+  `process.handover` notification to every window, and the state rides `process.transcript` and
+  `process.attach`, so a reload in any phase shows it. Closing the chat ends the handover; the terminal
+  keeps running as the user's.
 - **ACP agents, plain terminal (P1).** A terminal beside the chat runs the agent's CLI in the same cwd,
   for login, configuration and anything else. The chat keeps running; nothing is handed over.
 - **ACP agents, same-session handover (P2, per agent).** Only where a probe proves the agent's CLI can

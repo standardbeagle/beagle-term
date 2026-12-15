@@ -140,6 +140,8 @@
        */
       onRestart?: () => void;
       restartLabel?: string;
+      /** Why the restart cannot run yet (the host's verdict); the button is shown disabled with this as its reason. */
+      restartDisabledReason?: string | null;
     } | null;
   }
 
@@ -912,6 +914,8 @@
           type="button"
           class="reattach-retry"
           data-testid="restart-recovered"
+          disabled={!!recoveredNotice.restartDisabledReason}
+          title={recoveredNotice.restartDisabledReason ?? undefined}
           onclick={recoveredNotice.onRestart}
         >{recoveredNotice.restartLabel ?? 'Restart'}</button>
       {/if}
@@ -1556,6 +1560,11 @@
     padding: 2px 10px;
     cursor: pointer;
     font: inherit;
+  }
+
+  .reattach-retry:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
   }
 
   .recovered-notice {
