@@ -41,10 +41,17 @@ internal sealed class DesktopShutdown(
     /// </summary>
     public TimeSpan Budget { get; init; } = TimeSpan.FromMinutes(5);
 
+    /// <param name="forget">
+    /// Records the user confirmed abandoning (<c>desktop:shutdown { forget }</c>): not attempted, so a host
+    /// that cannot be reached is not waited for again. They are the caller's to tell the owner about.
+    /// </param>
+    /// <exception cref="DesktopStopException">Something could not be stopped; names each record and why.</exception>
     public async Task<DesktopStopOutcome> StopAsync(DesktopSnapshot desktop,
-        IReadOnlyList<DesktopProcessBinding>? bindings = null, DesktopWorkOwner? owner = null)
+        IReadOnlyList<DesktopProcessBinding>? bindings = null, DesktopWorkOwner? owner = null,
+        IReadOnlySet<string>? forget = null)
     {
         bindings ??= [];
+        forget ??= new HashSet<string>();
         var ended = new List<string>();
         var onOwnerHost = new List<string>();
         using var budget = new CancellationTokenSource(Budget);
@@ -78,14 +85,15 @@ internal sealed class DesktopShutdown(
                 ExceptionDispatchInfo.Capture(failure).Throw();
             var manager = routes.ManagerFor(config)
                 ?? throw new InvalidOperationException("No session bridge for the recorded host");
+            // Out of time before this host was even tried: that says nothing about the host.
+            ct.ThrowIfCancellationRequested();
             try
             {
                 return bridges[key] = await manager.GetOrCreateBridgeAsync(config, ct);
             }
             catch (Exception ex)
             {
-                unreachable[key] = ex;
-                throw;
+                throw unreachable[key] = new DesktopHostUnreachableException(config, ex);
             }
         }
 
@@ -129,26 +137,37 @@ internal sealed class DesktopShutdown(
         // can be reached first, then report; the layout is retained so the user can retry or
         // force-forget, but the reachable sessions are already down and a later forget cannot
         // orphan them.
-        var failures = new List<Exception>();
+        var failures = new List<DesktopStopFault>();
+        void Failed(string id, string kind, Exception ex)
+        {
+            // The user already agreed to leave this one.
+            if (!forget.Contains(id)) failures.Add(new(id, kind, (ex as DesktopHostUnreachableException)?.Config, ex));
+        }
 
         async Task StopAttachmentAsync(AttachmentSnapshot attachment)
         {
-            var owner = desktop.Processes.FirstOrDefault(p => p.Id == attachment.OwnerProcessId);
+            var holder = desktop.Processes.FirstOrDefault(p => p.Id == attachment.OwnerProcessId);
             ISessionBridge bridge;
             if (attachment.SourceKind is not null || attachment.SourceUri is not null)
                 bridge = await Bridge(attachment.SourceKind, attachment.SourceUri);
-            else if (owner is not null)
-                bridge = await ProcessBridge(owner);
+            else if (holder is not null)
+                bridge = await ProcessBridge(holder);
             else
             {
                 // Shipped chat records omitted owner/source but DID record the daemon id.
                 // Match that identity against the desktop's hosts; foreground is not evidence.
                 if (string.IsNullOrEmpty(attachment.DaemonInstanceId))
-                    throw new InvalidOperationException("Cannot verify the recorded agent host");
+                    throw new DesktopRecordUnplacedException();
                 var candidates = new HashSet<ISessionBridge>();
+                var unasked = false;
                 foreach (var process in desktop.Processes.Where(p => p.Type == "powershell"
                     || bindings.Any(b => b.Id == p.Id && b.SessionManagerId is not null)))
-                    candidates.Add(await ProcessBridge(process));
+                {
+                    if (forget.Contains(process.Id)) { unasked = true; continue; }
+                    try { candidates.Add(await ProcessBridge(process)); }
+                    // Only a search: with an owner to ask, a host that cannot be reached is not an answer.
+                    catch (DesktopHostUnreachableException) when (ownerKey is not null) { unasked = true; }
+                }
                 var matches = new List<ISessionBridge>();
                 foreach (var candidate in candidates)
                 {
@@ -170,7 +189,7 @@ internal sealed class DesktopShutdown(
                     // match and retained the desktop forever.
                     // No candidate host means nothing was asked; that is not proof of absence.
                     if (candidates.Count == 0)
-                        throw new InvalidOperationException("Cannot verify the recorded agent host");
+                        throw new DesktopRecordUnplacedException();
                     var holders = new List<ISessionBridge>();
                     foreach (var candidate in candidates)
                     {
@@ -179,8 +198,13 @@ internal sealed class DesktopShutdown(
                             s.GetProperty("sessionId").GetString() == attachment.Id))
                             holders.Add(candidate);
                     }
-                    if (holders.Count == 0) return;
-                    if (holders.Count > 1) throw new InvalidOperationException("Cannot verify the recorded agent host");
+                    if (holders.Count == 0)
+                    {
+                        // A host that was not asked may be the one holding it.
+                        if (unasked) throw new DesktopRecordUnplacedException();
+                        return;
+                    }
+                    if (holders.Count > 1) throw new DesktopRecordUnplacedException();
                     bridge = holders[0];
                     // The list query above already proved presence, so close directly rather than
                     // re-listing on the bridge below.
@@ -191,7 +215,13 @@ internal sealed class DesktopShutdown(
                 }
                 else
                 {
-                    throw new InvalidOperationException("Cannot verify the recorded agent host");
+                    // The same for a terminal: its daemon is gone, so every host the desktop uses is told to
+                    // stop it by its id, which is minted once and held by one daemon at most. Once all of them
+                    // have answered it runs on none.
+                    if (candidates.Count == 0 || unasked) throw new DesktopRecordUnplacedException();
+                    foreach (var candidate in candidates)
+                        await Stop(ct, candidate, new { processId = attachment.Id });
+                    return;
                 }
             }
             if (attachment.Kind is "pty" or "claude")
@@ -216,7 +246,8 @@ internal sealed class DesktopShutdown(
 
         foreach (var attachment in desktop.Attachments ?? [])
         {
-            if (attachment.Kind is "widget" or "editor" or "viewer") continue;
+            // A binding (a panel, an editor, the pane layout) runs nothing.
+            if (!BeagleTerm.Store.DesktopAttachmentKinds.IsSession(attachment.Kind)) continue;
             // A Copilot SDK chat (legacy): the SDK is gone, so nothing runs for it anywhere. Ended by saying so;
             // its transcript stays on its host (core data).
             if (attachment.Kind == BeagleTerm.Store.DesktopAttachmentKinds.Copilot)
@@ -229,12 +260,17 @@ internal sealed class DesktopShutdown(
                 onOwnerHost.Add(attachment.Id);
                 continue;
             }
+            if (forget.Contains(attachment.Id)) continue;
             try
             {
                 await StopAttachmentAsync(attachment);
                 ended.Add(attachment.Id);
             }
-            catch (Exception ex) { failures.Add(ex); }
+            // This window cannot tell which host it is on (its process left the desktop, and nothing recorded a
+            // host). The owner's daemon can: it holds the work, or minted the recorded instance id. Reported
+            // as neither stopped nor routed, so the daemon decides, and refuses if it cannot place it either.
+            catch (DesktopRecordUnplacedException) when (ownerKey is not null) { }
+            catch (Exception ex) { Failed(attachment.Id, attachment.Kind, ex); }
         }
 
         // What this desktop shows — facts, never a verdict — by the one naming rule the daemon's
@@ -344,15 +380,14 @@ internal sealed class DesktopShutdown(
                         ended.Add(process.Id);
                     continue;
                 }
+                if (forget.Contains(process.Id)) continue;
                 await StopProcessAsync(process);
                 ended.Add(process.Id);
             }
-            catch (Exception ex) { failures.Add(ex); }
+            catch (Exception ex) { Failed(process.Id, process.Type, ex); }
         }
 
-        if (failures.Count == 1) ExceptionDispatchInfo.Capture(failures[0]).Throw();
-        if (failures.Count > 1)
-            throw new AggregateException("Could not stop all desktop work", failures);
+        if (failures.Count > 0) throw new DesktopStopException(failures);
 
         // Retire the live session-manager ids this desktop's processes were bound to, once the
         // daemon proves it no longer holds them — run by the caller AFTER the owner's daemon has
@@ -429,6 +464,29 @@ internal sealed class DesktopShutdown(
         return result;
     }
 }
+
+/// <summary>
+/// One record a shutdown could not end: <see cref="Unreachable"/> names the host when the reason is that no
+/// bridge to it could be had. <see cref="Cause"/> is for the log, never for the window.
+/// </summary>
+internal sealed record DesktopStopFault(string Id, string Kind, TransportConfig? Unreachable, Exception Cause);
+
+/// <summary>A shutdown that ended what it could and kept the desktop for the rest.</summary>
+internal sealed class DesktopStopException(IReadOnlyList<DesktopStopFault> faults)
+    : Exception("Could not stop all desktop work", faults.Count == 1 ? faults[0].Cause : new AggregateException(faults.Select(f => f.Cause)))
+{
+    public IReadOnlyList<DesktopStopFault> Faults { get; } = faults;
+}
+
+/// <summary>No bridge to a record's host could be had.</summary>
+internal sealed class DesktopHostUnreachableException(TransportConfig config, Exception inner)
+    : Exception("The recorded host could not be reached", inner)
+{
+    public TransportConfig Config { get; } = config;
+}
+
+/// <summary>A record names no host this window can work out.</summary>
+internal sealed class DesktopRecordUnplacedException() : InvalidOperationException("Cannot verify the recorded agent host");
 
 internal sealed record DesktopProcessBinding(string Id, string? SessionId, string? SessionManagerId);
 

@@ -57,6 +57,7 @@
   import KeybindingsHelp from '$lib/components/KeybindingsHelp.svelte';
   import CredentialPromptHost from '$lib/components/CredentialPromptHost.svelte';
   import ConfirmReplaceServerDialog from '$lib/components/ConfirmReplaceServerDialog.svelte';
+  import ShutdownDesktopDialog from '$lib/components/ShutdownDesktopDialog.svelte';
   import ReplaceServerChoiceDialog from '$lib/components/ReplaceServerChoiceDialog.svelte';
   import { replaceChoice } from '$lib/stores/replace-choice.svelte';
   import { localHolder } from '$lib/stores/local-holder.svelte';
@@ -100,7 +101,7 @@
   import { POWER_ACTIONS, type PowerActionId } from '$lib/utils/power-actions';
   import AppMenu from '$lib/components/AppMenu.svelte';
   import { DOCS_URL, type AppMenuActId } from '$lib/utils/app-menu';
-  import { confirmShutdownDesktop } from '$lib/utils/desktop-shutdown';
+  import { desktopShutdowns } from '$lib/stores/desktop-shutdowns.svelte';
   import { defaultOpenTarget } from '$lib/stores/browser-preferences.svelte';
   import { preferences } from '$lib/stores/preferences.svelte';
   import FileTree from '$lib/components/FileTree.svelte';
@@ -234,12 +235,7 @@
       // The rail row's own Close and Shut down, for the desktop on screen.
       case 'desktop-close': if (desktop) desktopStore.closeDesktop(desktop.id); break;
       case 'desktop-shutdown':
-        if (desktop) {
-          void confirmShutdownDesktop(
-            { id: desktop.id, name: desktop.name, processCount: desktop.processes.length },
-            { confirm: (m) => confirm(m), shutdown: (d, force) => desktopStore.shutdownDesktop(d, force) }
-          );
-        }
+        if (desktop) void desktopShutdowns.one(desktop);
         break;
       case 'reload': case 'exit': case 'close-all': runPowerAction(id); break;
     }
@@ -1303,6 +1299,12 @@
       onChoose={(c) => replaceChoice.choose(c)}
       onClose={() => replaceChoice.close()}
     />
+  {/if}
+  <!-- What shutting down one desktop, or a group of closed ones, would end (desktop-shutdowns). -->
+  {#if desktopShutdowns.question}
+    {#key desktopShutdowns.question}
+      <ShutdownDesktopDialog question={desktopShutdowns.question} onAnswer={(yes) => desktopShutdowns.answer(yes)} />
+    {/key}
   {/if}
   <!-- Secrets reaching a host only through hosts:* (SPEC §6.2). Subscribes its own store. -->
   <SecretConsentDialog />

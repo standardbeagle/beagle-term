@@ -68,6 +68,9 @@ internal sealed class HostPtyConnection : IPtyConnection, IExitStatusKnowledge
     /// <summary>False when the host vanished before telling how the child ended.</summary>
     public bool ExitCodeKnown { get; private set; } = true;
 
+    /// <summary>It ended because the PTY host did, not because its program did (<see cref="LostWithHost"/>).</summary>
+    public bool HostLost { get; private set; }
+
     public bool WaitForExit(int milliseconds) => _exited.Wait(milliseconds);
 
     public void Kill()
@@ -199,7 +202,9 @@ internal sealed class HostPtyConnection : IPtyConnection, IExitStatusKnowledge
 
     internal void OnHostLost()
     {
-        if (!_exited.IsSet && !_released) OnExited(-1, 0, known: false);
+        if (_exited.IsSet || _released) return;
+        HostLost = true;
+        OnExited(-1, 0, known: false);
     }
 
     private async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct)

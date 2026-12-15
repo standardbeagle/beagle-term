@@ -419,6 +419,7 @@ public sealed class FleetRpcHandlerTests : IDisposable
 
         var req = await Requested(window, 0, replying);
         Assert.Equal("fleet.lease", req.GetProperty("method").GetString());
+        Assert.Equal("lease", req.GetProperty("plane").GetString());
         Assert.Equal(pid, req.GetProperty("processId").GetString());
         Assert.Equal("name of " + pid, req.GetProperty("processName").GetString());
         var raw = req.GetRawText();

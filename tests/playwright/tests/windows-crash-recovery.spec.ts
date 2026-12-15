@@ -24,7 +24,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  closeAllSessions, isWindows, resetAppState, restartSessionDaemon, textarea,
+  closeAllSessions, e2ePtyHosts, isWindows, resetAppState, restartSessionDaemon, textarea,
 } from '../fixtures';
 import { installBackendSocketSeam, waitForLayoutPersisted } from '../fixtures/layout-signals';
 import { e2eTmpdir } from '../fixtures/temp';
@@ -70,7 +70,13 @@ const isAlive = (pid: number) => { try { process.kill(pid, 0); return true; } ca
 
 
 /** What the next session server is slowed down by, and how long the terminal may then stand still. */
-interface Crash { start?: number; session?: number; silentMs?: number; pressRestart?: boolean }
+interface Crash { start?: number; session?: number; silentMs?: number; pressRestart?: boolean; hostSilentMs?: number }
+/** Stops or resumes every thread of a process: it is there and answers nothing. */
+function setSuspended(pid: number, suspended: boolean): void {
+  execFileSync('powershell', ['-NoLogo', '-NoProfile', '-Command',
+    `Add-Type -Namespace N -Name P -MemberDefinition '[DllImport("ntdll.dll")] public static extern int ${suspended ? 'NtSuspendProcess' : 'NtResumeProcess'}(IntPtr h);'; ` +
+    `exit [N.P]::${suspended ? 'NtSuspendProcess' : 'NtResumeProcess'}((Get-Process -Id ${pid}).Handle)`], { timeout: 60_000, windowsHide: true });
+}
 const slowFile = join(tmpdir(), 'beagle-e2e-slow-start');
 
 test.describe('the session server crashes', () => {
@@ -111,6 +117,7 @@ test.describe('the session server crashes', () => {
     ['its PowerShell session takes 70 s to build', { session: 70_000 }],
     ['it takes 90 s before it serves at all', { start: 90_000, silentMs: 150_000 }],
     ['it is stuck, and the user restarts it', { start: 900_000, silentMs: 120_000, pressRestart: true }],
+    ['the process that runs the terminals does not answer it for 75 s', { silentMs: 150_000, hostSilentMs: 75_000 }],
   ] as [string, Crash][]) {
     test(`the same when the next server is slow: ${name}`, ({ browser }) => {
       test.skip(process.env.BEAGLE_E2E_SLOW_START !== '1', 'needs BEAGLE_E2E_SLOW_START=1 for the backend and the spec');
@@ -168,6 +175,12 @@ test.describe('the session server crashes', () => {
         const before = maxTick(await allText(page), token);
         console.log(`[crash ${crash}] pids before: ${JSON.stringify(pids)}`);
         const at = Date.now();
+        const hosts = slow.hostSilentMs ? e2ePtyHosts() : [];
+        if (slow.hostSilentMs) {
+          expect(hosts.length, 'no PTY host was found for this instance').toBeGreaterThan(0);
+          for (const host of hosts) setSuspended(host, true);
+          setTimeout(() => { for (const host of hosts) try { setSuspended(host, false); } catch { /* gone */ } }, slow.hostSilentMs);
+        }
         const back = restartSessionDaemon(240_000);
         if (slow.start) {
           const bar = page.locator('[data-testid="local-server-bar"]');

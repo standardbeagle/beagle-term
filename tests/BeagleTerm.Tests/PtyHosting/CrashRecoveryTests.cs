@@ -244,6 +244,9 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
             Assert.False(upgrade.Upgraded);
 
             Volatile.Write(ref silent, false);
+            // Nobody asks: the server takes it over by itself and says so, which is when a window attaches it again.
+            var recovered = await client.WaitForNotificationAsync("process.recovered");
+            Assert.Contains(processId, recovered.GetRawText());
             LiveUpgradeTests.Result(await client.RequestAsync("process.attach", new { processId }), "process.attach");
             Assert.True(LiveUpgradeTests.IsAlive(pid));
             Assert.False(next.LeftRunning.Unnamed);
@@ -366,5 +369,32 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
         await first.WriteCrashNotesAsync();
         await first.DisposeAsync();
         await AssertEndsAsync(pid, "a stop is not a crash");
+    }
+
+    [SkippableFact]
+    public async Task APtyHostThatIsKilled_LosesItsTerminals_AndIsNotSaidToHaveEndedThem()
+    {
+        SkipUnlessShell();
+        UseHost();
+        var server = await StartAsync(Daemon.CreateIsolatedForTests());
+        try
+        {
+            var (processId, _, smId) = await LiveUpgradeTests.StartTickingTerminalAsync(server);
+            await using var client = await DaemonWireClient.ConnectAsync(server);
+            var host = await PtyHostRouting.ClientForAsync(_options.PipeName, CancellationToken.None);
+            using (var process = Process.GetProcessById(host.HostPid)) process.Kill();
+
+            var sw = Stopwatch.StartNew();
+            JsonElement list = default;
+            while (sw.Elapsed < TestTimeouts.Hang)
+            {
+                // sm.reconcile, which answers for a manager it does not hold too (the test's terminal has no shell of its own).
+                list = LiveUpgradeTests.Result(await client.RequestAsync("sm.reconcile", new { sessionManagerId = smId }), "sm.reconcile");
+                if (list.TryGetProperty("lostWithHost", out var lost) && lost.GetRawText().Contains(processId)) return;
+                await Task.Delay(100);
+            }
+            Assert.Fail($"the list never said the terminal was lost: {list.GetRawText()}");
+        }
+        finally { await server.DisposeAsync(); }
     }
 }

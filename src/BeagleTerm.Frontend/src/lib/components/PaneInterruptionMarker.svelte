@@ -146,7 +146,7 @@
 
 {#if reason}
   <div class="pane-interruption" data-testid="pane-interruption" data-reason={reason}>
-    <span class="text">{describeLostSession(reason, entry?.detail)}</span>
+    <span class="text">{describeLostSession(reason, entry?.detail, entry?.lostWith)}</span>
     {#if choosing}
       <div class="choose-cwd" data-testid="restart-cwd">
         <span class="choose-note">{RESTART_CHOOSE_CWD}</span>

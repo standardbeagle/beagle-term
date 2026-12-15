@@ -25,7 +25,7 @@ func init() {
 //	rename <desktop> <name…>              rename a desktop
 //	close <desktop>                       stop showing it as a tab; its work keeps running (attach brings it back)
 //	attach <desktop>                      show a closed desktop as a tab again
-//	shutdown <desktop>                    end a desktop and everything in it (this host's desktops only)
+//	shutdown <desktop>                    end a desktop and everything in it (this host's desktops; its terminals on other hosts through the window)
 //	move <process> <desktop>              move a terminal to another desktop
 //	dock <process> [--size N] [--column C]   put a terminal in the desktop's dock, in column C (an id,
 //	                                      a 1-based position, or a type: preview|compact)

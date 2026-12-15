@@ -13,8 +13,10 @@ namespace BeagleTerm.SessionServer.Fleet;
 /// <para>
 /// Where a request is decided: a reservation on THIS daemon's own host (no <c>machine</c>, or its own
 /// name) is taken here, on every daemon, so a subagent's slot is booked where it runs. The snapshot,
-/// and reservations and cancels on other machines, belong to the aggregator (the lease-table owner);
-/// any other daemon hands those to a window, exactly as it does a lease.
+/// and reservations and cancels on other machines, belong to the aggregator (the window's local daemon,
+/// <see cref="FleetAllocations.Aggregates"/>) — which is NOT the lease-table owner when the inventory names
+/// a hub. Any other daemon hands those to a window, exactly as it does a lease, marked
+/// <c>plane: "allocation"</c> (<see cref="PlaneOf"/>) so the window performs it on the aggregator.
 /// </para>
 /// </summary>
 internal sealed partial class FleetRpcHandler

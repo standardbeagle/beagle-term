@@ -523,7 +523,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
             name: d.name,
             detachedAt: d.detachedAt as string,
             processCount: Array.isArray(d.processes) ? d.processes.length : 0,
-            closeSummary: d.closeSummary ?? null
+            closeSummary: d.closeSummary ?? null,
+            host: d.host ?? null
           }))
       );
     }

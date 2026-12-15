@@ -35,7 +35,7 @@
   import ConnectionEditor from './ConnectionEditor.svelte';
   import type { ContextMenuItem } from './ContextMenu.svelte';
   import type { ConnectionProfile } from '$lib/types';
-  import { confirmShutdownDesktop } from '$lib/utils/desktop-shutdown';
+  import { desktopShutdowns } from '$lib/stores/desktop-shutdowns.svelte';
   import { buildDesktopMenu } from '$lib/utils/desktop-menu';
   import { connectionStore } from '$lib/stores/connection.svelte';
   import {
@@ -289,10 +289,7 @@
         rename: (id) => { renamingDesktopId = id; },
         create: (name) => { desktopStore.createDesktop(name); },
         close: (id) => desktopStore.closeDesktop(id),
-        shutdown: (id) => void confirmShutdownDesktop(
-          { id, name: desktop.name, processCount: desktop.processes.length },
-          { confirm: (m) => confirm(m), shutdown: (d, force) => desktopStore.shutdownDesktop(d, force) }
-        ),
+        shutdown: (id) => void desktopShutdowns.one({ id, name: desktop.name }),
         reorder: (from, to) => desktopStore.reorderDesktops(from, to),
         attachSession: (id) => {
           desktopStore.setActiveDesktop(id);

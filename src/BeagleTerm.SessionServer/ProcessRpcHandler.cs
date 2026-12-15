@@ -2064,7 +2064,9 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         // A placeholder code (-1 from a terminal adopted in a live upgrade) is said to be one, never
         // passed off as the program's: the window then says "ended", not "failed with -1".
         var exitCodeKnown = exiting?.ExitCodeKnown ?? true;
-        ServerLog.Log($"process.exited: processId={processId} exitCode={exitCode}{(exitCodeKnown ? "" : " (unknown)")}");
+        var lostWithHost = exiting?.Connection is PtyHost.HostPtyConnection { HostLost: true };
+        if (lostWithHost) PtyHost.LostWithHost.Note(processId);
+        ServerLog.Log($"process.exited: processId={processId} exitCode={exitCode}{(lostWithHost ? " (lost with the PTY host)" : exitCodeKnown ? "" : " (unknown)")}");
         // A Windows shell that ends as it starts says why only on its own screen (interop's error, a policy's
         // refusal), which the window may never have drawn: kept in the log, and only from before anyone could type.
         if (exiting is { ShellTitle: not null } && exitCode != 0 && DateTime.UtcNow - exiting.Model.StartedAt < TimeSpan.FromSeconds(3))
@@ -2100,7 +2102,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             processId,
             sessionManagerId,
             exitCode,
-            exitCodeKnown
+            exitCodeKnown,
+            lostWith = lostWithHost ? PtyHost.LostWithHost.TerminalHost : null
         });
 
         // Notify only the owning client; never fan out to every connection.

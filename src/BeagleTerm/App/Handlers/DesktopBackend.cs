@@ -25,8 +25,13 @@ internal interface IDesktopBackend
     /// its own while the window has others' is not a reason to make anything.
     /// </summary>
     Task<LayoutSnapshot> GetLayoutAsync(string? host, bool makeATabIfNone = false);
-    /// <summary>One desktop wherever its owner is, or null when none is known by that id.</summary>
-    Task<DesktopSnapshot?> FindDesktopAsync(string id);
+    /// <summary>
+    /// One desktop wherever its owner is, or null when its owner has none by that id.
+    /// <paramref name="hostHint"/> is the host the window listed it from, used only when this backend has not
+    /// met the desktop (it restarted since): asking this computer's daemon instead answered "no such desktop",
+    /// which reads as already shut down.
+    /// </summary>
+    Task<DesktopSnapshot?> FindDesktopAsync(string id, string? hostHint = null);
     Task CreateAsync(string? host, string? name, string? id);
     Task DetachAsync(string id, string? replacementId, string? replacementName, DesktopCloseSummary? closeSummary = null);
     Task<ReattachResult> ReattachAsync(string id);
@@ -36,10 +41,11 @@ internal interface IDesktopBackend
     /// the records the caller already ended (on other hosts, or that only it could reach),
     /// <paramref name="onOwnerHost"/> the records the caller routed to the owner's own host and left
     /// to it, and <paramref name="force"/> forgets the rows without stopping anything (the user
-    /// confirmed abandoning unverifiable work).
+    /// confirmed abandoning unverifiable work). <paramref name="abandoned"/> names single records the user
+    /// confirmed abandoning: everything else is still ended, and only those may be left.
     /// </summary>
     Task ShutdownAsync(string id, DesktopSnapshot? expected, IReadOnlyCollection<string>? stoppedElsewhere = null,
-        bool force = false, IReadOnlyCollection<string>? onOwnerHost = null);
+        bool force = false, IReadOnlyCollection<string>? onOwnerHost = null, IReadOnlyCollection<string>? abandoned = null);
     /// <summary>
     /// The daemon that ends <paramref name="desktopId"/>'s own host's work on shutdown, or null when
     /// no daemon does (the GUI's own layout) and the caller must end every record itself.
@@ -83,8 +89,22 @@ internal static class DesktopOrigin
 }
 
 /// <summary>A host could not be asked for its desktops. The message is fixed, client-safe text.</summary>
-internal sealed class DesktopHostException(string message, bool unsupported = false) : Exception(message)
+internal sealed class DesktopHostException(string message, bool unsupported = false, JsonRpcError? refusal = null) : Exception(message)
 {
+    /// <summary>The daemon's own refusal, when the host DID answer; null when it could not be asked.</summary>
+    public JsonRpcError? Refusal { get; } = refusal;
+
+    /// <summary>The refusal's <c>data.reason</c> word (<c>changed</c>, <c>work-running</c>, …), or null.</summary>
+    public string? Reason => Refusal?.Data is { ValueKind: JsonValueKind.Object } d && d.TryGetProperty("reason", out var r)
+        && r.ValueKind == JsonValueKind.String ? r.GetString() : null;
+
+    /// <summary>The ids of the records a refused <c>desktop.shutdown</c> could not end (<c>data.failures</c>).</summary>
+    public IReadOnlyList<string> FailedRecords => Refusal?.Data is { ValueKind: JsonValueKind.Object } d
+        && d.TryGetProperty("failures", out var f) && f.ValueKind == JsonValueKind.Array
+        ? f.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.Object && e.TryGetProperty("id", out var i) && i.ValueKind == JsonValueKind.String)
+            .Select(e => e.GetProperty("id").GetString()!).ToList()
+        : [];
+
     /// <summary>True when the host answered but has no desktop RPCs (an older daemon).</summary>
     public bool Unsupported { get; } = unsupported;
 }
@@ -93,7 +113,7 @@ internal sealed class DesktopHostException(string message, bool unsupported = fa
 internal sealed class LocalDesktopBackend(LayoutService layout) : IDesktopBackend
 {
     public Task<LayoutSnapshot> GetLayoutAsync(string? host, bool makeATabIfNone = false) => Task.FromResult(layout.GetLayout());
-    public Task<DesktopSnapshot?> FindDesktopAsync(string id) =>
+    public Task<DesktopSnapshot?> FindDesktopAsync(string id, string? hostHint = null) =>
         Task.FromResult(layout.GetLayout().Desktops.FirstOrDefault(d => d.Id == id));
     /// <summary>No daemon owns these desktops: the GUI ends every record itself.</summary>
     public DesktopWorkOwner? WorkOwnerOf(string desktopId) => null;
@@ -108,7 +128,7 @@ internal sealed class LocalDesktopBackend(LayoutService layout) : IDesktopBacken
     }
 
     public Task ShutdownAsync(string id, DesktopSnapshot? expected, IReadOnlyCollection<string>? stoppedElsewhere = null,
-        bool force = false, IReadOnlyCollection<string>? onOwnerHost = null)
+        bool force = false, IReadOnlyCollection<string>? onOwnerHost = null, IReadOnlyCollection<string>? abandoned = null)
     { layout.ShutdownDesktop(id, force ? null : expected); return Task.CompletedTask; }
     public Task RenameAsync(string id, string name) { layout.RenameDesktop(id, name); return Task.CompletedTask; }
     public Task ReorderAsync(int fromIndex, int toIndex) { layout.ReorderDesktop(fromIndex, toIndex); return Task.CompletedTask; }
@@ -238,7 +258,7 @@ internal sealed partial class DaemonDesktopBackend : IDesktopBackend
             DiagnosticLog.Log($"[DaemonDesktopBackend] {method} refused: {response.Error?.Code} {response.Error?.Message}");
             // -32601: an older daemon with no desktop RPCs. Its desktops cannot live there yet.
             if (response.Error?.Code == -32601) throw new DesktopHostException("That host cannot own desktops yet", unsupported: true);
-            throw new DesktopHostException("That host refused the request");
+            throw new DesktopHostException("That host refused the request", refusal: response.Error);
         }
         return response.Result ?? default;
     }
@@ -339,9 +359,9 @@ internal sealed partial class DaemonDesktopBackend : IDesktopBackend
         return new LayoutSnapshot(shaped, active);
     }
 
-    public async Task<DesktopSnapshot?> FindDesktopAsync(string id)
+    public async Task<DesktopSnapshot?> FindDesktopAsync(string id, string? hostHint = null)
     {
-        var host = OwnerOfDesktop(id);
+        var host = _desktopHost.TryGetValue(id, out var known) ? known : Normalize(hostHint);
         return (await ListAsync(host).ConfigureAwait(false)).FirstOrDefault(d => d.Id == id);
     }
 
@@ -384,7 +404,7 @@ internal sealed partial class DaemonDesktopBackend : IDesktopBackend
     public DesktopWorkOwner? WorkOwnerOf(string desktopId) => new(OwnerOfDesktop(desktopId));
 
     public async Task ShutdownAsync(string id, DesktopSnapshot? expected, IReadOnlyCollection<string>? stoppedElsewhere = null,
-        bool force = false, IReadOnlyCollection<string>? onOwnerHost = null)
+        bool force = false, IReadOnlyCollection<string>? onOwnerHost = null, IReadOnlyCollection<string>? abandoned = null)
     {
         // The owner's daemon ends the work its rows record on its own host and refuses to forget
         // anything it could not end; `expected` (what the user saw) makes it refuse a desktop that
@@ -398,8 +418,18 @@ internal sealed partial class DaemonDesktopBackend : IDesktopBackend
             Layout = null,
             Attachments = expected.Attachments?.Select(a => a with { Payload = null }).ToList(),
         };
-        await CallAsync(host, "desktop.shutdown",
-            new { id, expected = seen, stopped = stoppedElsewhere, onOwnerHost, force }).ConfigureAwait(false);
+        try
+        {
+            await CallAsync(host, "desktop.shutdown",
+                new { id, expected = seen, stopped = stoppedElsewhere, onOwnerHost, force, abandoned }).ConfigureAwait(false);
+        }
+        // A daemon from before `abandoned` ended everything it could, then refused over exactly the records the
+        // user agreed to leave. Only then are the rows forgotten without it: nothing else is left running.
+        catch (DesktopHostException ex) when (!force && abandoned is { Count: > 0 } && ex.Reason == "work-running"
+            && ex.FailedRecords is { Count: > 0 } failed && failed.All(abandoned.Contains))
+        {
+            await CallAsync(host, "desktop.shutdown", new { id, force = true }).ConfigureAwait(false);
+        }
         ForgetDesktop(id, expected);
         if (_activeId == id) _activeId = null;
     }
