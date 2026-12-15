@@ -81,6 +81,8 @@ import type { Execution } from '$lib/types';
   import { agentDetail } from '$lib/stores/agent-detail.svelte';
   import { liveShelfVisibility, observeVisibility } from '$lib/stores/live-shelf.svelte';
   import { followsAfterResize } from '$lib/utils/live-shelf';
+  import { attachStickToBottom, STICK_THRESHOLD_PX, type StickToBottom } from '$lib/utils/stick-to-bottom';
+  import { endsWithNewBlock, startTimes } from '$lib/utils/pane-follow';
   import { onRevealLatest, revealLatestAfterLayout } from '$lib/utils/reveal-latest';
   import type { DesktopOverlayState } from '$lib/stores/desktop-overlay.svelte';
 
@@ -1649,42 +1651,115 @@ import type { Execution } from '$lib/types';
     return () => { if (spinnerTimer) { clearTimeout(spinnerTimer); spinnerTimer = null; } };
   });
 
-  // Follow new output — but only in a scroller that is already at its bottom. This effect re-runs
-  // whenever the desktop's execution list is re-derived, which several live terminals do
-  // constantly, and it used to pin every scroller to the bottom each time: with three xterms
-  // running, the history could not be scrolled up to the first one. A scroller the user moved
-  // away from stays where they put it; scrolling back to the bottom resumes following, and a new
-  // command (the list grows) follows again, as a terminal does when you press Enter.
-  const BOTTOM_SLACK_PX = 24;
-  const followsBottom = new WeakMap<HTMLElement, boolean>();
-  let lastExecCount = 0;
+  // --- Following the end of each scroller (stick-to-bottom.ts, the agent chats' rule) ---------------
+  // A pane follows its newest output until the user scrolls up, stays where they put it while output
+  // arrives, and follows again when they return to the end or a command is run in it. The rule watches
+  // SIZES: an inline terminal grows long after its block was added, with no change to the execution,
+  // and a pin made once per command left it running on under the pane's bottom edge.
+  const MAIN = 'main';
+  const sticks = new Map<HTMLElement, StickToBottom>();
+  const scrollerOf = (pane: string): HTMLElement | undefined => (pane === MAIN ? outputContainer : paneEls[pane]);
 
-  function isAtBottom(el: HTMLElement): boolean {
-    return el.scrollHeight - el.scrollTop - el.clientHeight <= BOTTOM_SLACK_PX;
-  }
-
-  function trackFollow(event: Event) {
-    const el = event.currentTarget as HTMLElement;
-    followsBottom.set(el, isAtBottom(el));
-  }
-
-  $effect(() => {
-    // Track executions array AND the output count of the last execution
-    // so we scroll on both new executions and new output within the current one
-    const execs = scopedExecutions;
-    const lastExec = execs[execs.length - 1];
-    if (lastExec) lastExec.outputs.length;
-    const newCommand = execs.length > lastExecCount;
-    lastExecCount = execs.length;
-
-    tick().then(() => {
-      for (const el of [outputContainer, ...Object.values(paneEls)]) {
-        if (!el || (!newCommand && followsBottom.get(el) === false)) continue;
-        el.scrollTop = el.scrollHeight;
-        followsBottom.set(el, true);
+  function followEnd(node: HTMLElement, pane: string) {
+    const stick = attachStickToBottom(node, ({ following }) => { if (following) settleShelf(pane); }, { watchChildren: false });
+    sticks.set(node, stick);
+    stick.jumpToEnd();
+    const measure = () => {
+      const id = coveringTerminal(node);
+      if (covering[pane] !== id) flushSync(() => { covering[pane] = id; });
+    };
+    const sizes = typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : null;
+    sizes?.observe(node);
+    coverSizes.set(node, sizes);
+    node.addEventListener('scroll', measure, { passive: true });
+    return {
+      destroy() {
+        stick.dispose();
+        sticks.delete(node);
+        sizes?.disconnect();
+        coverSizes.delete(node);
+        node.removeEventListener('scroll', measure);
       }
-    });
+    };
+  }
+
+  // A running terminal of the standard size can still be taller than a small pane: at the end of the
+  // transcript it is then all the user can see, its own header is above the fold, and a wheel or finger
+  // over it is its program's. The pane then floats "Earlier output" over it (no room taken, so no resize).
+  const covering: Record<string, string | null> = $state({});
+  const coverSizes = new Map<HTMLElement, ResizeObserver | null>();
+  function coveringTerminal(view: HTMLElement): string | null {
+    if (view.scrollTop <= 0 || view.clientHeight === 0) return null;
+    const v = view.getBoundingClientRect();
+    for (const block of view.querySelectorAll<HTMLElement>('.exec-slot:not(.parked) > .execution-block:not(.fullscreen)')) {
+      const b = block.getBoundingClientRect();
+      if (b.top < v.top && b.bottom >= v.bottom - STICK_THRESHOLD_PX)
+        return block.querySelector('.inline-pty:not(.exited)') ? block.dataset.executionId ?? null : null;
+    }
+    return null;
+  }
+
+  /** How long after a block ends its size is still followed: its last rows and lazily loaded views. */
+  const BLOCK_SETTLE_MS = 1000;
+
+  /**
+   * On an `.exec-slot` (no box of its own): its block's growth is followed while it runs. Not for the
+   * block's whole life: a finished listing the user unfolds grows too, and must not jump away from them.
+   */
+  function followBlock(node: HTMLElement, live: boolean) {
+    let release: (() => void) | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const start = () => {
+      clearTimeout(timer);
+      const host = node.closest<HTMLElement>('.pane, .output-container');
+      const block = node.firstElementChild;
+      if (release || !host || !block) return;
+      const unwatch = sticks.get(host)?.watch(block);
+      const sizes = coverSizes.get(host);
+      sizes?.observe(block);
+      release = () => { unwatch?.(); sizes?.unobserve(block); };
+    };
+    const settle = () => { timer = setTimeout(() => { release?.(); release = undefined; }, BLOCK_SETTLE_MS); };
+    // A tick later: the scroller's own action runs after its children's, and a slot may be re-parented.
+    let gone = false;
+    tick().then(() => { if (gone) return; start(); if (!live) settle(); });
+    return {
+      update(next: boolean) {
+        if (next === live) return;
+        live = next;
+        if (live) start(); else settle();
+      },
+      destroy() { gone = true; clearTimeout(timer); release?.(); }
+    };
+  }
+
+  // A command run in a pane takes that pane, and no other, back to its end. "New" is a last block the
+  // pane did not hold before (pane-follow.ts), never a longer list: at the history's cap a new block
+  // evicts the oldest and the count stays the same. Showing another process in the one scroller
+  // starts at its end too.
+  let seenBlocks = new Map<string, ReadonlySet<number>>();
+  let shownInMain: string | null = null;
+  $effect(() => {
+    const lists: [string, readonly Execution[]][] = splitActive
+      ? paneIds.map((id) => [id, paneLists.get(id) ?? []])
+      : [[MAIN, scopedExecutions]];
+    const resumed: string[] = [];
+    const next = new Map<string, ReadonlySet<number>>();
+    for (const [pane, list] of lists) {
+      const times = startTimes(list);
+      if (endsWithNewBlock(seenBlocks.get(pane), list)) resumed.push(pane);
+      next.set(pane, times);
+    }
+    if (!splitActive && shownInMain !== foregroundId && !resumed.includes(MAIN)) resumed.push(MAIN);
+    shownInMain = foregroundId;
+    seenBlocks = next;
+    if (resumed.length === 0) return;
+    tick().then(() => { for (const pane of resumed) stickOf(pane)?.jumpToEnd(); });
   });
+  function stickOf(pane: string): StickToBottom | undefined {
+    const el = scrollerOf(pane);
+    return el && sticks.get(el);
+  }
 
   // A rail click on one of this desktop's CLIs shows its latest output: its scroller (its pane's,
   // in a pane layout) to the bottom, and the inline xterms in it to theirs — once layout has
@@ -1696,24 +1771,37 @@ import type { Execution } from '$lib/types';
       cancel?.();
       cancel = revealLatestAfterLayout(
         () => (splitActive ? paneEls[processId] : null) ?? outputContainer,
-        (el) => followsBottom.set(el, true));
+        (el) => sticks.get(el)?.jumpToEnd());
     });
     return () => { off(); cancel?.(); };
   });
 
   // --- Live shelf: what is still running but out of view (LiveShelf.svelte) ---
-  // A shelf takes its height from the scroller under it, so one that follows the bottom is
-  // re-pinned whenever a shelf's height changes, or the newest output sits under the fold. A
-  // scroller the user had left that the resize put back at the bottom follows again: a shrinking
-  // shelf grows the scroller without a scroll event (followsAfterResize).
-  function repinFollowing() {
+  // A shelf takes its height from the scroller under it. One that follows the end is re-pinned by its
+  // own size change; a scroller the user had left that the resize put back at the end follows again: a
+  // shrinking shelf grows the scroller without a scroll event (followsAfterResize).
+  //
+  // The stretched agent terminal is as tall as its scroller, and scrolling changes the shelf: the
+  // terminal itself gets a stub once it is out of view. That must not resize the program, so while the
+  // pane shows something else (the user scrolled up, or a later command's output is followed) the block
+  // is drawn taller by what the shelf took since the terminal was the view (`--shelf-took`).
+  const shelfHeight: Record<string, number> = {};
+  const shelfTook: Record<string, number> = $state({});
+  const shelfAtEnd: Record<string, number> = {};
+  /** The pane's end is its agent terminal, or it has none: the shelf as it is now is the one to size by. */
+  function settleShelf(pane: string) {
+    if (agentBlocks.get(pane)?.hasLater) return;
+    shelfAtEnd[pane] = shelfHeight[pane] ?? 0;
+    if (shelfTook[pane]) shelfTook[pane] = 0;
+  }
+  function shelfChanged(pane: string, height: number) {
+    shelfHeight[pane] = height;
+    if (stickOf(pane)?.following === false || agentBlocks.get(pane)?.hasLater) shelfTook[pane] = height - (shelfAtEnd[pane] ?? 0);
+    else settleShelf(pane);
     tick().then(() => {
-      for (const el of [outputContainer, ...Object.values(paneEls)]) {
-        if (!el) continue;
-        const follow = followsAfterResize(el, followsBottom.get(el), BOTTOM_SLACK_PX);
-        followsBottom.set(el, follow);
-        if (follow) el.scrollTop = el.scrollHeight;
-      }
+      const el = scrollerOf(pane);
+      const stick = el && sticks.get(el);
+      if (stick && followsAfterResize(el, stick.following, STICK_THRESHOLD_PX)) stick.jumpToEnd();
     });
   }
   // The shelf runs only while this terminal is on screen. A background desktop is mounted with
@@ -1733,19 +1821,23 @@ import type { Execution } from '$lib/types';
   // --- The agent detail view ---------------------------------------------------------------------
   // A pane whose newest live terminal is an agent (the daemon's `agent` on its activity: claude, agy,
   // codex, copilot, ...) shows that terminal stretched to every edge of what is left of the pane, under a
-  // top carousel of what the agent posted for the user (AgentCarousel). It is the pane's default view, the
+  // top carousel of what the agent posted for the user (AgentCarousel). The terminal is as tall as the pane's
+  // scroller but stays IN the transcript: what ran before it is above it and what ran after is below, always
+  // a scroll away (it used to be laid over the pane with scrolling off, so that output could not be reached).
+  // It is the pane's default view, the
   // same for every host (the rule is the program, never the transport). Nothing else is rearranged: a
   // split keeps its boxes, Fullscreen still covers the whole view, and a terminal the user put back to the
   // standard size stays there (agent-detail.svelte.ts, kept by the desktop's daemon).
-  interface AgentBlock { executionId: string; daemonProcessId: string; stretched: boolean }
+  interface AgentBlock { executionId: string; daemonProcessId: string; stretched: boolean; hasEarlier: boolean; hasLater: boolean }
   function agentBlockOf(pane: string): AgentBlock | null {
-    let last: (typeof renderedExecutions)[number] | undefined;
-    for (const r of renderedExecutions) if (r.pane === pane && !r.parked && hasLivePty(r.execution)) last = r;
+    const shown = renderedExecutions.filter((r) => r.pane === pane && !r.parked);
+    const last = shown.findLast((r) => hasLivePty(r.execution));
     if (!last) return null;
     const owner = processById.get(last.processId);
     const daemonProcessId = liveSessionOf(last.execution.id) ?? (owner?.type === 'pty' ? owner.daemonProcessId : undefined);
     if (!daemonProcessId || !processActivity.get(daemonProcessId)?.agent) return null;
-    return { executionId: last.execution.id, daemonProcessId, stretched: agentDetail.stretched(desktopId, daemonProcessId) };
+    return { executionId: last.execution.id, daemonProcessId, stretched: agentDetail.stretched(desktopId, daemonProcessId), hasEarlier: shown[0] !== last,
+      hasLater: shown.at(-1) !== last };
   }
   /** Each pane's agent terminal, by pane (`main` when the desktop shows one process). */
   const agentBlocks = $derived.by(() => {
@@ -1768,6 +1860,27 @@ import type { Execution } from '$lib/types';
     if (!b || !desktopId) return;
     agentDetail.setStretched(desktopId, b.daemonProcessId, !b.stretched);
     ptyRefreshToken++;
+    // Stretched from part-way up the transcript: show all of it. The block is exactly one view tall.
+    if (!b.stretched) tick().then(() => blockElement(executionId)?.scrollIntoView({ block: 'nearest' }));
+  }
+  const blockElement = (executionId: string) =>
+    outputContainer?.querySelector<HTMLElement>(`[data-execution-id="${CSS.escape(executionId)}"]`);
+
+  /**
+   * "Earlier output" on a terminal: a wheel or a finger over a terminal belongs to its program, so a
+   * terminal that covers the pane needs a way up that is not a scroll over it. Goes up most of a view,
+   * keeping the terminal's top edge in sight, and gives the keyboard to the block above: PageUp and the
+   * arrows carry on from there.
+   */
+  function showEarlier(executionId: string) {
+    const block = blockElement(executionId);
+    const view = block?.closest<HTMLElement>('.pane, .output-container');
+    if (!block || !view) return;
+    const top = block.getBoundingClientRect().top - view.getBoundingClientRect().top;
+    view.scrollTop += top - view.clientHeight * 0.85;
+    const headers = blockHeaders().filter((h) => view.contains(h));
+    const at = headers.findIndex((h) => block.contains(h));
+    headers[at - 1]?.focus({ preventScroll: true });
   }
   // Blocks the full-screen terminal covers that need the user (hidden-attention.ts): its header
   // says so and leaves full screen, so a failed reattach is never hidden behind a docked terminal.
@@ -2025,7 +2138,7 @@ import type { Execution } from '$lib/types';
     {/if}
     <LiveShelf bind:this={mainShelf} rendered={renderedExecutions} pane="main" paneProcessId={foregroundId}
       foregroundProcessId={foregroundId} scroller={() => outputContainer} {liveSessionOf} {overlay}
-      active={shelfActive} onHeightChange={repinFollowing} focusFallback={focusInput} />
+      active={shelfActive} onHeightChange={(h) => shelfChanged(MAIN, h)} focusFallback={focusInput} />
   {/if}
   {#if endedForeground}
     <EndedProcessBar process={endedForeground.process} action={endedForeground.action} resume={endedForeground.resume} />
@@ -2036,8 +2149,9 @@ import type { Execution } from '$lib/types';
     class:split={splitActive}
     class:agent={agentInFront || browserInFront}
     class:stretched={!splitActive && paneStretched('main')}
+    style:--shelf-took="{shelfTook[MAIN] ?? 0}px"
     bind:this={outputContainer}
-    onscroll={trackFollow}
+    use:followEnd={MAIN}
     oncopy={handleOutputCopy}
     onkeydown={handleBlockKeyDown}
     onfocusin={(e) => { blockCursorActive = !!(e.target as HTMLElement).matches?.('[data-block-header]'); }}
@@ -2049,18 +2163,27 @@ import type { Execution } from '$lib/types';
         sessionManagerId={unverifiedProcess.sessionManagerId}
       />
     {/if}
+    {#snippet earlierFloat(pane: string)}
+      {#if covering[pane]}
+        <div class="earlier-float">
+          <button type="button" data-testid="earlier-output" onclick={() => showEarlier(covering[pane]!)}
+            title="Scroll up to the output above this terminal"><span aria-hidden="true">↑</span> Earlier output</button>
+        </div>
+      {/if}
+    {/snippet}
     {#snippet execSlot(execution: Execution, parked: boolean, fillsPane = false, ownerId = '')}
       {@const tile = desktopId && processById.get(ownerId)?.type === 'pty' ? ownerId : null}
       <!-- An inline terminal (started at a shell's prompt) gets the same controls, done to the block:
            it is the terminal the user is looking at, whatever process's transcript holds it. -->
       {@const inline = !tile && desktopId && ownerId && execution.outputs.some((o) => o.type === 'pty')
         && desktopStore.getLiveInlinePtySession(execution.id) ? ownerId : null}
-      <div class="exec-slot" class:parked use:observeVisibility={{ id: execution.id, parked }}>
+      <div class="exec-slot" class:parked use:observeVisibility={{ id: execution.id, parked }} use:followBlock={!parked && !execution.endTime}>
       <ExecutionBlock
         {execution}
         {fillsPane}
         stretched={!fillsPane && !parked && fullscreenExecutionId === null && agentBlockByExecution.get(execution.id)?.stretched === true}
         onToggleStretch={!fillsPane && agentBlockByExecution.has(execution.id) ? () => toggleStretch(execution.id) : undefined}
+        onShowEarlier={agentBlockByExecution.get(execution.id)?.hasEarlier ? () => showEarlier(execution.id) : undefined}
         isFullscreen={fullscreenExecutionId === execution.id}
         hiddenAttention={fullscreenExecutionId === execution.id ? hiddenAttention : 0}
         refreshToken={ptyRefreshToken}
@@ -2142,7 +2265,7 @@ import type { Execution } from '$lib/types';
             {/if}
             <LiveShelf bind:this={paneShelves[processId]} rendered={renderedExecutions} pane={processId} paneProcessId={processId}
               foregroundProcessId={foregroundId} scroller={() => paneEls[processId]} {liveSessionOf} {overlay}
-              active={shelfActive && mode === 'live'} onHeightChange={repinFollowing} focusFallback={focusInput} />
+              active={shelfActive && mode === 'live'} onHeightChange={(h) => shelfChanged(processId, h)} focusFallback={focusInput} />
             <!-- A glance keeps the pane's blocks MOUNTED, hidden like a parked terminal: growing or
                  focusing it shows its terminal again with no re-attach, and while hidden its WebGL
                  context goes back to the page's budget (gpu-renderer.ts). -->
@@ -2153,7 +2276,9 @@ import type { Execution } from '$lib/types';
             <!-- svelte-ignore a11y_no_static_element_interactions -->
             <div class="pane" class:focused={processId === foregroundId} class:fill={fills} class:glanced={mode !== 'live'}
               class:stretched={!fills && paneStretched(processId)}
-              data-testid={paneTestId(i)} bind:this={paneEls[processId]} onscroll={trackFollow}>
+              data-testid={paneTestId(i)} style:--shelf-took="{shelfTook[processId] ?? 0}px"
+              bind:this={paneEls[processId]} use:followEnd={processId}>
+              {@render earlierFloat(processId)}
               {#if isAgent(processId)}<AgentHost {processId} {desktopId} {overlay} />{/if}
               {#if isBrowser(processId)}<BrowserHost {processId} {desktopId} />{/if}
               {#each list as execution (execution.id)}{@render execSlot(execution, false, fills, processId)}{/each}
@@ -2176,6 +2301,7 @@ import type { Execution } from '$lib/types';
         {#each parkedList as { execution, processId } (execution.id)}{@render execSlot(execution, true, false, processId)}{/each}
       </div>
     {:else}
+      {@render earlierFloat(MAIN)}
       {#if agentInFront}<AgentHost processId={foregroundId!} {desktopId} {overlay} />{/if}
       {#if browserInFront}<BrowserHost processId={foregroundId!} {desktopId} />{/if}
       {#each renderedExecutions as { execution, parked, processId } (execution.id)}{@render execSlot(execution, parked, false, processId)}{/each}
@@ -2291,14 +2417,13 @@ import type { Execution } from '$lib/types';
   /* scrollbar-gutter: the scroller's width must not change when its scrollbar appears. A block sizes
      its terminal to the width it sees; when the output then grew past the pane the scrollbar took
      that width back, and every finished block stuck out sideways (nested scrollbars on a long git pull). */
-  .pane { flex: 1 1 0; min-width: 0; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; border: 1px solid transparent; border-radius: 4px; padding: 0 var(--spacing-xs); }
+  .pane { flex: 1 1 0; min-width: 0; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; border: 1px solid transparent; border-radius: 4px; padding: 0 var(--view-pad); --view-pad: var(--spacing-xs); }
   .pane.focused { border-color: var(--accent, var(--border-color)); }
   /* A terminal tile's pane: its block is drawn full size inside it (ExecutionBlock fillsPane). */
   .pane.fill { position: relative; overflow: hidden; padding: 0; }
   /* The agent detail view: the pane's agent terminal is drawn to every edge of what the carousel leaves
-     (ExecutionBlock stretched: absolute, inset 0, against this box). The transcript under it is not
-     scrolled to while it is: the terminal is the view. */
-  .pane.stretched, .output-container.stretched { position: relative; overflow: hidden; padding: 0; }
+     (ExecutionBlock stretched: in the flow, exactly one view tall). The pane keeps scrolling: the rest of the
+     transcript is above and below the terminal, never under it. */
   .output-container.stretched::before { display: none; }
   /* No padding-top on the scroller: a sticky element sticks to the scroller's padding edge, not its
      top, so a listing's or table's sticky header (file-listing.css, ObjectTable) stuck 16px down,
@@ -2307,7 +2432,8 @@ import type { Execution } from '$lib/types';
     flex: 1;
     overflow-y: auto;
     scrollbar-gutter: stable;
-    padding: 0 var(--spacing-md);
+    --view-pad: var(--spacing-md);
+    padding: 0 var(--view-pad);
     min-height: 0;
   }
   .output-container::before {
@@ -2315,6 +2441,34 @@ import type { Execution } from '$lib/types';
     display: block;
     flex: none;
     height: var(--spacing-md);
+  }
+
+  .earlier-float {
+    position: sticky;
+    top: 0;
+    z-index: 7;
+    height: 0;
+    text-align: center;
+  }
+
+  .earlier-float button {
+    margin-top: 6px;
+    padding: 4px 12px;
+    border: 1px solid var(--border-color);
+    border-radius: 12px;
+    background: var(--bg-tertiary);
+    color: var(--fg-primary);
+    font-size: 12px;
+    cursor: pointer;
+  }
+
+  .earlier-float button:hover {
+    background: var(--bg-hover);
+    border-color: var(--accent-blue);
+  }
+
+  @media (pointer: coarse) {
+    .earlier-float button { min-height: 36px; }
   }
 
   .command-input-slot {

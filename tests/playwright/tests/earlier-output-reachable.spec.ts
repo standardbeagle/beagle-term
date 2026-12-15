@@ -321,13 +321,12 @@ test.describe('output above a terminal stays reachable', () => {
     await print(page, 'right', 200);
     await page.keyboard.press('Control+Alt+s');
     const [left, right] = [page.getByTestId('pane-main'), page.getByTestId('pane-split')];
-    // An idle pane is drawn as a strip: drag the border so both stay live.
-    const border = (await page.getByTestId('split-handle').boundingBox())!;
-    const area = (await page.getByTestId('split-panes').boundingBox())!;
-    await page.mouse.move(border.x + border.width / 2, border.y + border.height / 2);
-    await page.mouse.down();
-    await page.mouse.move(area.x + area.width / 2, border.y + border.height / 2, { steps: 8 });
-    await page.mouse.up();
+    // An idle pane is drawn as a strip: move the border (its keys) until both are drawn live.
+    await page.getByTestId('split-handle').focus();
+    await expect(async () => {
+      await page.keyboard.press('ArrowRight');
+      expect((await left.boundingBox())?.width ?? 0).toBeGreaterThan(500);
+    }).toPass({ timeout: 30_000, intervals: [100] });
     await expect(left).toBeVisible({ timeout: 5_000 });
     await page.waitForTimeout(800);
     await scrollUp(page, right);

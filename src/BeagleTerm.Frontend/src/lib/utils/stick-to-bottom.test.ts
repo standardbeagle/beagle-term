@@ -47,6 +47,16 @@ describe('stick-to-bottom decisions', () => {
     expect(s.following).toBe(true);
   });
 
+  it('a shrink and a growth before the scroll event is delivered keep following', () => {
+    let s = onContentResize(onScroll(initialStickState(), m(800)), m(800)).state;
+    s = onScroll(s, m(780, 1600)); // clamped 20px up by the shrink, then the block grew
+    expect(s.following).toBe(true);
+    // The reader's own small step, nothing resized.
+    let r = onContentResize({ ...initialStickState(), lastScrollTop: 300 }, m(300)).state;
+    r = onScroll(r, m(280));
+    expect(r.following).toBe(false);
+  });
+
   it('once scrolled up, growth does not pin and is reported as unseen', () => {
     let s = onScroll(onScroll(initialStickState(), m(800)), m(300));
     const r = onContentResize(s, m(300, 1600));
@@ -66,6 +76,14 @@ describe('stick-to-bottom decisions', () => {
   it('a wheel up stops following at once, unless there is nothing to scroll', () => {
     expect(onUserScrollUp(initialStickState(), m(800)).following).toBe(false);
     expect(onUserScrollUp(initialStickState(), m(0, 100, 200)).following).toBe(true);
+  });
+
+  it('the first small step of a scroll up does not resume following', () => {
+    let s = onUserScrollUp(onScroll(initialStickState(), m(800)), m(800));
+    s = onScroll(s, m(790)); // a smooth scroll's first frame, still within the threshold
+    expect(s.following).toBe(false);
+    s = onScroll(s, m(795)); // back down, near the end
+    expect(s.following).toBe(true);
   });
 
   it('jumping to the end resumes following', () => {
@@ -128,6 +146,14 @@ describe('attachStickToBottom', () => {
     expect(el.scrollTop).toBe(1800);
     expect(changes.at(-1)).toEqual({ following: true, unseen: false });
     stick.dispose();
+  });
+
+  it('a wheel up that a terminal inside took is not the reader leaving', () => {
+    stubObservers();
+    const el = fakeEl();
+    const stick = attachStickToBottom(el as unknown as HTMLElement, () => {});
+    el.fire('wheel', { deltaY: -100, defaultPrevented: true });
+    expect(stick.following).toBe(true);
   });
 
   it('restore keeps a scrolled-up position and does not follow', () => {
