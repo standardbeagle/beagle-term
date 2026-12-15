@@ -19,6 +19,9 @@
 //   "Reply with exactly: X"            -> streams X
 //   "Run the shell command: echo X"    -> tool call that asks permission; allow -> output X; deny -> failed
 //   "Run the shell command: sleep N"   -> asks permission, then N seconds of SILENCE before it answers (long turn)
+//   "Write the file: PATH"             -> writes it. Default mode asks first; accept-edits mode writes without asking,
+//                                         CI files and .bashrc included, except in .git and .vscode (measured with 1.5.30)
+//   "Which mode"                       -> answers its current mode
 //   "Count ..."                        -> streams numbers until session/cancel (or 200)
 //   "What was the word"                -> answers the last X it was asked to reply with (resume proof)
 //
@@ -146,6 +149,30 @@ async function runTool(id, s, step, command) {
   return output;
 }
 
+// A write as agy 1.5.30 asks for one (agy-permission-requests.json, write_file).
+async function writeFile(id, s, target) {
+  const toolCallId = 'call_' + crypto.randomBytes(6).toString('hex');
+  const args = { Content: 'echo hi\n', Path: target };
+  const call = { toolCallId, name: 'write_file', args, kind: 'edit', title: 'File ' + path.basename(target), locations: [{ path: target }], rawInput: args };
+  update(id, { sessionUpdate: 'tool_call', ...call, status: 'pending' });
+  let allowed = s.mode === 'accept-edits' && !/[\\/]\.(git|vscode)[\\/]/.test(target);
+  if (!allowed) {
+    const answer = await ask('session/request_permission', {
+      sessionId: id, toolCall: { sessionUpdate: 'tool_call', ...call, status: 'pending', content: [{ type: 'diff', path: target, newText: args.Content }] },
+      options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }, { optionId: 'deny', name: 'Deny', kind: 'reject_once' }],
+      _meta: { antigravity: { autoReview: { decision: 'escalated', mode: s.mode, trigger: { type: 'default_fallback' } } } },
+    });
+    const picked = answer && answer.result && answer.result.outcome;
+    allowed = !!picked && picked.outcome === 'selected' && picked.optionId === 'allow';
+  }
+  if (allowed) {
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, args.Content);
+  }
+  update(id, { sessionUpdate: 'tool_call_update', ...call, status: allowed ? 'completed' : 'failed' });
+  return allowed ? 'written' : 'not allowed';
+}
+
 async function prompt(rpcId, params) {
   const id = params.sessionId;
   const s = sessions.get(id);
@@ -158,7 +185,14 @@ async function prompt(rpcId, params) {
   let stopReason = 'end_turn';
   const replyM = /Reply with exactly(?: the word)?:\s*(\S+)/i.exec(said);
   const cmdM = /Run the shell command:\s*([^.]+?)(?:\.|$)/i.exec(said);
-  if (cmdM) {
+  const writeM = /^Write the file: (.+)$/.exec(said);
+  if (writeM) {
+    answer = await writeFile(id, s, writeM[1]);
+    await streamText(id, s, step, [answer]);
+  } else if (/^Which mode/.test(said)) {
+    answer = s.mode;
+    await streamText(id, s, step, [answer]);
+  } else if (cmdM) {
     const out = await runTool(id, s, step, cmdM[1].trim());
     if (out === 'cancelled') stopReason = 'cancelled';
     else {

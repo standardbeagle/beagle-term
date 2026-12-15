@@ -615,7 +615,9 @@ can move a verdict towards allow; a POSIX line is read by the bash parser AND a 
 question; paths are walked through links the way the kernel does. A project command (`npm test`) is allowed only while
 the files that DEFINE what it runs match the last commit. `fs/*` calls BeagleTerm itself serves are reviewed too,
 because no request announces them. Accept edits uses the same paths: it answers only for ordinary files of the project,
-because an agent in its own accept-edits mode asks about exactly the others. A standing answer is made from the request the daemon holds, covers exactly it, and
+because an agent in its own accept-edits mode asks about exactly the others. agy does not (it changes CI files and creates a
+`.bashrc` unasked), so Accept edits keeps it in its Default mode, where it asks, and BeagleTerm's answer does the whole job
+(`AcpAgentDefinition.OwnAcceptEditsGoesTooFar`; a new agent like it sets that flag, never a second list of files). A standing answer is made from the request the daemon holds, covers exactly it, and
 only the desktop window may add or remove one. Every way round a rule gets a row in `ActionReviewerTests` and the list
 in `docs/features/acp-review.md` is checked against the code.
 

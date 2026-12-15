@@ -36,6 +36,13 @@ public sealed record AcpAgentDefinition(
     public string[] AllowAllFlags { get; init; } = [];
 
     /// <summary>
+    /// This agent's own accept-edits mode also changes files Accept edits leaves to the user (agy 1.5.30: CI files, a new
+    /// <c>.bashrc</c>), without asking. So Accept edits keeps it in the mode where it asks, and BeagleTerm answers the
+    /// ordinary edits (<see cref="AcpPermissionPolicy.ModeFor"/>).
+    /// </summary>
+    public bool OwnAcceptEditsGoesTooFar { get; init; }
+
+    /// <summary>
     /// What a user runs in a terminal to sign this agent in (D9), shown on the chat's signed-out card. Only a
     /// command checked against the vendor's own docs is recorded; null means "not verified", and the card falls
     /// back to the agent's own <c>authMethods</c> descriptions (<see cref="AcpSignIn"/>). The P1 login terminal
@@ -92,6 +99,8 @@ public static class AcpAgentRegistry
             Offered: true)
         {
             AllowAllFlags = ["--dangerously-skip-permissions"],
+            // Measured with 1.5.30: docs/features/acp-review.md.
+            OwnAcceptEditsGoesTooFar = true,
             // Verified: antigravity.google/docs/cli/install — there is no `agy login` subcommand; the first launch of
             // `agy` runs the Google sign-in (a browser, or a printed URL over SSH).
             LoginCommand = "agy",

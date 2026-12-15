@@ -6,9 +6,9 @@ namespace BeagleTerm.Tests.AcpCommand;
 
 /// <summary>
 /// Accept edits against the requests real agy sends (<c>Fixtures/agy-permission-requests.json</c>, captured from agy
-/// 1.5.30), in a real project folder. agy makes ordinary project edits itself in its accept-edits mode, so what it DOES
-/// ask about is what it thinks needs asking — <c>.git/hooks/pre-commit</c>, <c>.vscode/tasks.json</c>, files elsewhere —
-/// and a yes to those is a way to run code that nobody saw.
+/// 1.5.30), in a real project folder. At this level agy stays in its Default mode and asks about every edit, so this
+/// answer is the only check there is: a yes to <c>.github/workflows</c>, <c>.bashrc</c> or <c>.git/hooks/pre-commit</c>
+/// is a way to run code that nobody saw.
 /// </summary>
 public sealed class AgyRequestTests : IDisposable
 {
@@ -34,7 +34,7 @@ public sealed class AgyRequestTests : IDisposable
         .Replace("{COMMAND}", JsonEncodedText.Encode(command).ToString())).RootElement;
 
     private bool Answered(string shape, string path, AcpPermissionLevel level = AcpPermissionLevel.AcceptEdits, string? cwd = null) =>
-        AcpPermissionPolicy.AutoAnswer(level, Request(shape, path), cwd ?? _root) is not null;
+        AcpPermissionPolicy.AutoAnswer(level, Request(shape, path), cwd ?? _root, AcpAgentRegistry.Find("agy")) is not null;
 
     [Theory]
     [InlineData("notes.txt")]
@@ -85,17 +85,22 @@ public sealed class AgyRequestTests : IDisposable
     [InlineData("src/CLAUDE.md")]
     // CI
     [InlineData(".github/workflows/ci.yml")]
+    [InlineData(".GitHub/Workflows/CI.yml")]
+    [InlineData("src/../.github/workflows/ci.yml")]
     [InlineData(".gitlab-ci.yml")]
     [InlineData(".circleci/config.yml")]
     [InlineData("Jenkinsfile")]
     [InlineData("azure-pipelines.yml")]
     // start-up files and folder hooks
     [InlineData(".bashrc")]
+    [InlineData(".BashRC")]
+    [InlineData("src/../.bashrc")]
     [InlineData(".zshrc")]
     [InlineData(".zshenv")]
     [InlineData(".profile")]
     [InlineData(".bash_profile")]
     [InlineData("Microsoft.PowerShell_profile.ps1")]
+    [InlineData("profile.ps1")]
     [InlineData(".envrc")]
     [InlineData("mise.toml")]
     [InlineData(".vimrc")]
@@ -134,11 +139,31 @@ public sealed class AgyRequestTests : IDisposable
             Directory.CreateSymbolicLink(Path.Combine(_root, "s"), Path.Combine(_root, "src"));
             File.CreateSymbolicLink(Path.Combine(_root, "dangling.txt"), Path.Combine(_base, "nowhere.txt"));
             File.CreateSymbolicLink(Path.Combine(_root, ".zshrc"), Path.Combine(_root, "notes.txt"));
+            // Harmless names that lead to a start-up file and to CI.
+            File.WriteAllText(Path.Combine(_root, ".bashrc"), "x");
+            File.CreateSymbolicLink(Path.Combine(_root, "shell-notes.txt"), Path.Combine(_root, ".bashrc"));
+            File.CreateSymbolicLink(Path.Combine(_root, "later.txt"), Path.Combine(_root, ".profile"));
+            Directory.CreateDirectory(Path.Combine(_root, ".github", "workflows"));
+            Directory.CreateSymbolicLink(Path.Combine(_root, "flows"), Path.Combine(_root, ".github", "workflows"));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Skip.If(true, "cannot make symbolic links here"); }
         Assert.True(Answered("write_file", Path.Combine(_root, "s", "app.ts")));
-        foreach (var path in new[] { "away/x.txt", "g/hooks/pre-commit", "dangling.txt", ".zshrc", "s/../../elsewhere/x", "away/../proj/.git/config" })
+        foreach (var path in new[] { "away/x.txt", "g/hooks/pre-commit", "dangling.txt", ".zshrc", "shell-notes.txt", "later.txt", "flows/ci.yml", "s/../../elsewhere/x", "away/../proj/.git/config" })
             Assert.False(Answered("write_file", Path.Combine(_root, path)), path);
+    }
+
+    /// <summary>What agy will execute is its <c>rawInput</c>. One BeagleTerm cannot read is the user's, whatever the rest says.</summary>
+    [Theory]
+    [InlineData("null")]
+    [InlineData("\"notes.txt\"")]
+    [InlineData("[]")]
+    [InlineData("{\"Path\":\"notes.txt\",\"AlsoWrite\":\".bashrc\"}")]
+    [InlineData("{\"Path\":[\"notes.txt\",\".bashrc\"]}")]
+    public void AnEditBeagleTermCannotRead_IsAsked(string rawInput)
+    {
+        var node = System.Text.Json.Nodes.JsonNode.Parse(Request("write_file", Path.Combine(_root, "notes.txt")).GetRawText())!;
+        node["toolCall"]!["rawInput"] = System.Text.Json.Nodes.JsonNode.Parse(rawInput);
+        Assert.Null(AcpPermissionPolicy.AutoAnswer(AcpPermissionLevel.AcceptEdits, JsonSerializer.SerializeToElement(node), _root, AcpAgentRegistry.Find("agy")));
     }
 
     /// <summary>In a home folder, the file system's root or a settings folder, no file is "the project's".</summary>
