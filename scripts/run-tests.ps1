@@ -243,7 +243,10 @@ if ($Runner -eq 'dotnet') {
     $runSettings = @()
     if ($env:BEAGLE_TEST_THREADS) { $runSettings = @('--', "xUnit.MaxParallelThreads=$($env:BEAGLE_TEST_THREADS)") }
 
-    $allArgs = @($RunnerArgs) + $buildArgs + @(
+    # The booking, when a fleet runner gave one (scripts/fleet-cores.ps1): -m:N holds the build's MSBuild
+    # nodes to it; BEAGLE_TEST_THREADS above only reaches the xUnit phase. Nothing when unset.
+    . (Join-Path $PSScriptRoot 'fleet-cores.ps1')
+    $allArgs = @($RunnerArgs) + $buildArgs + @(Get-FleetMsBuildArgs) + @(
         '--logger', "trx;LogFileName=$trx",
         '--results-directory', $runsDir,
         '--blame-hang', '--blame-hang-timeout', $hangTimeout, '--blame-hang-dump-type', $hangDump

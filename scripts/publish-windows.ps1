@@ -35,6 +35,7 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $repo = Split-Path $PSScriptRoot -Parent
+. (Join-Path $PSScriptRoot 'fleet-cores.ps1')   # Get-FleetMsBuildArgs: -m:N under a fleet booking, else nothing
 Set-Location $repo
 
 # Content hash of a deployed payload — the value stale-server detection compares against.
@@ -155,7 +156,7 @@ if (-not $env:BEAGLE_COMMIT_DATE) {
     $commitDate = git -C $repo log -1 --format=%cI 2>$null
     if ($LASTEXITCODE -eq 0 -and $commitDate) { $env:BEAGLE_COMMIT_DATE = "$commitDate".Trim() }
 }
-dotnet publish $project -c $Configuration -r $rid -o $publishDir @versionArgs
+dotnet publish $project -c $Configuration -r $rid -o $publishDir @versionArgs @(Get-FleetMsBuildArgs)
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed ($LASTEXITCODE)" }
 
 # --- re-sync wwwroot ---------------------------------------------------------------
@@ -248,7 +249,7 @@ $serverProj  = Join-Path $repo 'src\BeagleTerm.SessionServer\BeagleTerm.SessionS
 
 Write-Host "==> Publishing local session server (win-x64)" -ForegroundColor Cyan
 if (Test-Path $serverStage) { Remove-Item -Recurse -Force $serverStage }
-dotnet publish $serverProj -c $Configuration -r $rid -p:SkipSessionServer=true -p:SkipFrontend=true -o $serverStage --nologo -v:q @versionArgs
+dotnet publish $serverProj -c $Configuration -r $rid -p:SkipSessionServer=true -p:SkipFrontend=true -o $serverStage --nologo -v:q @versionArgs @(Get-FleetMsBuildArgs)
 if ($LASTEXITCODE -ne 0) { throw "local session server publish failed ($LASTEXITCODE)" }
 
 $copied = 0
@@ -275,7 +276,7 @@ if (-not $NoWeb) {
     $webProj  = Join-Path $repo 'src\BeagleTerm.Web\BeagleTerm.Web.csproj'
     Write-Host "==> Publishing web host add-on (beagle-web)" -ForegroundColor Cyan
     if (Test-Path $webStage) { Remove-Item -Recurse -Force $webStage }
-    dotnet publish $webProj -c $Configuration -r $rid -p:SkipSessionServer=true -p:SkipFrontend=true -o $webStage --nologo -v:q @versionArgs
+    dotnet publish $webProj -c $Configuration -r $rid -p:SkipSessionServer=true -p:SkipFrontend=true -o $webStage --nologo -v:q @versionArgs @(Get-FleetMsBuildArgs)
     if ($LASTEXITCODE -ne 0) { throw "web host add-on publish failed ($LASTEXITCODE); -NoWeb leaves it out" }
     $webCopied = 0
     foreach ($f in Get-ChildItem $webStage -File -Recurse) {
