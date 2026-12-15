@@ -62,6 +62,9 @@ public class NativeExeAliasesTests : IClassFixture<SharedPowerShellHostFixture>
     {
         Skip.If(OperatingSystem.IsWindows(), "curl.exe exists on Windows; the alias is for hosts without it");
         Skip.If(NativeExeAliases.FindOnProcessPath("curl") is null, "no curl on this host");
+        // A real curl.exe answers first and the alias rightly stands aside: a WSL host with Windows interop has Windows'
+        // own on its PATH (/mnt/c/Windows/System32), and that curl cannot read this test's file:// path.
+        Skip.If(NativeExeAliases.FindOnProcessPath("curl.exe") is not null, "a curl.exe is on PATH (Windows interop); the alias does not apply");
 
         var output = new List<string>();
         var errors = new List<string>();
@@ -87,12 +90,20 @@ public class NativeExeAliasesTests : IClassFixture<SharedPowerShellHostFixture>
         }
     }
 
+    /// <summary>
+    /// A <c>.exe</c> outside the allowlist that no file answers to is still "not recognized". The name is one no machine
+    /// has: it was <c>find.exe</c>, which a WSL host with Windows interop does have (Windows' own find, on its PATH),
+    /// so the test failed there by running it. That <c>find.exe</c> never stands for Unix <c>find</c> is
+    /// <see cref="OtherNames_AreLeftAlone"/>'s to say, and says without a machine.
+    /// </summary>
     [SkippableFact]
     public async Task AnUnknownExe_IsStillNotFound()
     {
         Skip.If(OperatingSystem.IsWindows(), "Unix-only behaviour");
+        var name = $"bt-no-such-program-{Guid.NewGuid():N}.exe";
+        Assert.Null(NativeExeAliases.BareNameFor(name, isWindows: false));
         var errors = new List<string>();
-        await _host.ExecuteAsync("find.exe .", _ => { }, _ => { }, errors.Add).WaitAsync(TestTimeouts.Hang);
-        Assert.Contains(errors, e => e.Contains("find.exe"));
+        await _host.ExecuteAsync($"{name} .", _ => { }, _ => { }, errors.Add).WaitAsync(TestTimeouts.Hang);
+        Assert.Contains(errors, e => e.Contains(name));
     }
 }

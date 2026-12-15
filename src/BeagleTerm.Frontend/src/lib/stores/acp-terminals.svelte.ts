@@ -12,29 +12,9 @@
  * rendered as one.
  */
 
-export interface AcpTerminalState {
-  terminalId: string;
-  state: 'running' | 'exited';
-  /** The command as one line, as the daemon shows it. */
-  command?: string;
-  cwd?: string;
-  /** The session manager the process runs under on the chat's host; routes the block's attach. */
-  sessionManagerId?: string;
-  exitCode?: number | null;
-  /** The signal that ended it when BeagleTerm ended it (Stop, the agent's kill or release). */
-  signal?: string | null;
-  /** Its last screen as plain text, sent with the exit: what a block that was not watching shows. */
-  screen?: string | null;
-}
+import { foldTerminal, MAX_ACP_TERMINALS, type AcpTerminalState } from '$lib/utils/acp-terminal';
 
-/** The most terminals one chat remembers; the oldest ended ones go first. */
-export const MAX_ACP_TERMINALS = 200;
-
-type Wire = Partial<AcpTerminalState> & { terminalId?: unknown; state?: unknown };
-
-function str(v: unknown): string | undefined {
-  return typeof v === 'string' && v.length > 0 ? v : undefined;
-}
+export { describeExit, MAX_ACP_TERMINALS, type AcpTerminalState } from '$lib/utils/acp-terminal';
 
 export function createAcpTerminals() {
   let byId = $state<Record<string, AcpTerminalState>>({});
@@ -55,22 +35,9 @@ export function createAcpTerminals() {
   }
 
   /** One `acp:terminal` (live or replayed). An exit is final: a replayed start never revives it. */
-  function apply(payload: Wire) {
-    const terminalId = str(payload.terminalId);
-    if (!terminalId) return;
-    const known = byId[terminalId];
-    const state = payload.state === 'exited' ? 'exited' : 'running';
-    if (known?.state === 'exited' && state === 'running') return;
-    put({
-      terminalId,
-      state,
-      command: str(payload.command) ?? known?.command,
-      cwd: str(payload.cwd) ?? known?.cwd,
-      sessionManagerId: str(payload.sessionManagerId) ?? known?.sessionManagerId,
-      exitCode: typeof payload.exitCode === 'number' ? payload.exitCode : known?.exitCode ?? null,
-      signal: str(payload.signal) ?? known?.signal ?? null,
-      screen: typeof payload.screen === 'string' ? payload.screen : known?.screen ?? null
-    });
+  function apply(payload: unknown) {
+    const next = foldTerminal((id) => byId[id], payload);
+    if (next) put(next);
   }
 
   /**
@@ -81,11 +48,10 @@ export function createAcpTerminals() {
     if (!Array.isArray(list)) return;
     const listed = new Set<string>();
     for (const item of list) {
-      if (!item || typeof item !== 'object') continue;
-      const id = str((item as Wire).terminalId);
-      if (!id) continue;
+      const id = (item as { terminalId?: unknown } | null)?.terminalId;
+      if (typeof id !== 'string' || !id) continue;
       listed.add(id);
-      apply(item as Wire);
+      apply(item);
     }
     for (const id of order) {
       const t = byId[id];
@@ -117,10 +83,3 @@ export function createAcpTerminals() {
 }
 
 export type AcpTerminals = ReturnType<typeof createAcpTerminals>;
-
-/** How a terminal ended, in a few words: "exit 0", "exit 2", "stopped (SIGHUP)", "ended". */
-export function describeExit(t: Pick<AcpTerminalState, 'exitCode' | 'signal'>): string {
-  if (t.signal) return `stopped (${t.signal})`;
-  if (typeof t.exitCode === 'number') return `exit ${t.exitCode}`;
-  return 'ended';
-}

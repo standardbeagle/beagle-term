@@ -85,6 +85,8 @@ internal sealed class AgentChatHandler : IMessageHandler, IDisposable
         register("chat:cancel", HandleCancelAsync);
         register("chat:answer", HandleAnswerAsync);
         register("chat:setOption", HandleSetOptionAsync);
+        register("chat:terminalRead", HandleTerminalReadAsync);
+        register("chat:terminalStop", HandleTerminalStopAsync);
         register("chat:start", HandleStartAsync);
         register("chat:resume", HandleResumeAsync);
     }
@@ -343,6 +345,41 @@ internal sealed class AgentChatHandler : IMessageHandler, IDisposable
         }
         await RelayAsync(scope, sessionManagerId, "acp.setConfigOption",
             Window.Into(new Dictionary<string, object?> { ["sessionId"] = chatId, ["optionId"] = optionId, ["value"] = value }), chatId);
+    }
+
+    /// <summary>The end of the screen of one of the chat's own terminals, as text (<c>acp.terminalRead</c>).</summary>
+    private async Task HandleTerminalReadAsync(JsonElement payload)
+    {
+        var (sessionManagerId, scope) = Begin("chat:terminalRead", payload);
+        if (TerminalArgs(payload, scope) is not { } args) return;
+        var reply = await _pipeline.SendAsync(sessionManagerId, "acp.terminalRead", args, scope);
+        if (Refused(reply, scope, "acp.terminalRead")) return;
+        if (!reply.TryGetResult(out var result) || result.ValueKind != JsonValueKind.Object)
+        {
+            scope.Error(BridgeRefusals.NoResult("acp.terminalRead"));
+            return;
+        }
+        scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["chatId"] = args["sessionId"],
+            ["terminal"] = result.Clone(),
+        });
+    }
+
+    /// <summary>Stop on one of the chat's terminals: the agent reads the output and how the command ended.</summary>
+    private async Task HandleTerminalStopAsync(JsonElement payload)
+    {
+        var (sessionManagerId, scope) = Begin("chat:terminalStop", payload);
+        if (TerminalArgs(payload, scope) is not { } args) return;
+        await RelayAsync(scope, sessionManagerId, "acp.terminalKill", args, (string)args["sessionId"]!);
+    }
+
+    private Dictionary<string, object?>? TerminalArgs(JsonElement payload, ReplyScope scope)
+    {
+        if (ChatId(payload) is { } chatId && Str(payload, "terminalId") is { } terminalId)
+            return Window.Into(new Dictionary<string, object?> { ["sessionId"] = chatId, ["terminalId"] = terminalId });
+        scope.Error("Missing 'chatId' or 'terminalId'", "bad-request");
+        return null;
     }
 
     private async Task HandleStartAsync(JsonElement payload)

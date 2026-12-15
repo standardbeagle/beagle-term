@@ -117,6 +117,13 @@ internal sealed partial class ProcessRpcHandler
         if (handed.EndWithParentLabel is { } label) _endWithParent[id] = label;
         _processIndex[id] = managed;
         WireIndexed(managed);
+        // A /claude chat came across still running: its queue's facts are read again, and the queue the previous daemon
+        // left (read back paused, as after a restart) drains again — this chat had no restart.
+        if (IsClaudeChat(managed))
+        {
+            WireChatQueue(managed, midStream: true);
+            _chatQueue.Post(q => q.ContinueAfterHandoverAsync(id));
+        }
         _operations?.Begin("process", id, managed.Model.SessionManagerId, managed.Model.Command);
         managed.AttachAndStartReading(null);
         ServerLog.Log($"process.adopt: id={id} pid={handed.Pid} sm={managed.Model.SessionManagerId} (live upgrade)");
