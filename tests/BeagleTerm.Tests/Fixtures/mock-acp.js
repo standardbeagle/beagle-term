@@ -616,6 +616,31 @@ function handle(msg) {
 
 let terminalProbeCount = 0;
 
+// AcpTerminalCommandLine.Display, character for character: the command as one line, each argument quoted
+// when a shell would read it specially, and controls shown by code. A title that differs from it is not
+// the command the user was shown, and approves no terminal.
+function displayCommand(command, args) {
+  if (!args.length) return visibleText(command);
+  return [command].concat(args).map((a) => visibleText(quoteArg(a))).join(' ');
+}
+
+function quoteArg(arg) {
+  // char.IsLetterOrDigit is per UTF-16 unit: a surrogate is neither, so an astral letter is quoted too.
+  const plain = arg.length > 0 && Array.from({ length: arg.length }, (_, i) => arg[i]).every((c) =>
+    !/[\uD800-\uDFFF]/.test(c) && (/[\p{L}\p{Nd}]/u.test(c) || '_-./:=@%+,'.includes(c)));
+  return plain ? arg : "'" + arg.replace(/'/g, "'\\''") + "'";
+}
+
+function visibleText(text) {
+  let out = '';
+  for (const ch of text) {
+    if (ch === '\n') out += '\u23CE';
+    else if (/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(ch)) out += '<U+' + ch.codePointAt(0).toString(16).toUpperCase().padStart(4, '0') + '>';
+    else out += ch;
+  }
+  return out;
+}
+
 async function runTerminalProbe(id, sessionId, specText) {
   const say = (t) => notify('session/update', {
     sessionId,
@@ -627,10 +652,13 @@ async function runTerminalProbe(id, sessionId, specText) {
   try { spec = JSON.parse(specText || '{}'); } catch (e) { say('TERMINAL: bad spec'); end(); return; }
 
   const toolCallId = 'tc-term-' + (++terminalProbeCount);
-  const commandLine = [spec.command].concat(spec.args || []).join(' ');
+  const args = spec.args || [];
   const update = (u) => notify('session/update', { sessionId, update: Object.assign({ toolCallId }, u) });
+  // By default the request names exactly what the terminal runs — the same program and arguments, titled
+  // the way the client shows them — so the one approval covers it (AcpTerminalGrants).
   // `ask: {title?, rawInput?}`: what the permission request says, when a test has it differ from what the terminal runs.
-  const asked = Object.assign({ title: commandLine, rawInput: { command: commandLine } }, spec.ask);
+  const named = args.length ? { command: spec.command, args } : { command: spec.command };
+  const asked = Object.assign({ title: displayCommand(spec.command, args), rawInput: named }, spec.ask);
   update(Object.assign({ sessionUpdate: 'tool_call', kind: 'execute', status: 'pending' }, asked));
 
   if (!spec.skipPermission) {
