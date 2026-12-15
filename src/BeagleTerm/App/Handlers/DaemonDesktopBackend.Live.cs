@@ -173,7 +173,7 @@ internal sealed partial class DaemonDesktopBackend : IDisposable
                     _ = RelayResolvedAsync("desktop:placeRequested", p.Clone(), host);
                     break;
                 case "desktop.forwardRequested" when e.Params is { ValueKind: JsonValueKind.Object } p:
-                    _ = PerformForwardAsync(bridge, p.Clone());
+                    _ = PerformForwardAsync(host, bridge, p.Clone());
                     break;
                 case "events.event" or "events.gap" when e.Params is { ValueKind: JsonValueKind.Object } p
                         && p.TryGetProperty("subscriptionId", out var sub) && sub.GetString() == UnplacedSubscriptionId:
@@ -345,7 +345,14 @@ internal sealed partial class DaemonDesktopBackend : IDisposable
 
     // -- Forwarding -------------------------------------------------------------------------------
 
-    private async Task PerformForwardAsync(ISessionBridge from, JsonElement p)
+    /// <summary>
+    /// Shuts a desktop down for the daemon that owns it: (ok, reason, the records still running). Set by the
+    /// router to the window's own shutdown (<see cref="LayoutHandler.ShutdownForwardedAsync"/>), which ends
+    /// the work on every host the window reaches; null in a backend with no window behind it.
+    /// </summary>
+    internal Func<string, string?, Task<(bool Ok, string? Reason, object? Result)>>? ShutdownForwarded { get; set; }
+
+    private async Task PerformForwardAsync(string? host, ISessionBridge from, JsonElement p)
     {
         var forwardId = p.TryGetProperty("forwardId", out var f) ? f.GetString() : null;
         if (string.IsNullOrEmpty(forwardId)) return;
@@ -355,7 +362,9 @@ internal sealed partial class DaemonDesktopBackend : IDisposable
             // Not this window's edit, though this backend makes it: the echo must not read as one
             // (the frontend skips its own edits, and `self` with no request id means "ours").
             DesktopOrigin.RequestId.Value = "forward:" + forwardId;
-            answer = await ForwardAsync(p).ConfigureAwait(false);
+            answer = Str(p, "method") == "desktop.shutdown"
+                ? await ForwardShutdownAsync(host, p).ConfigureAwait(false)
+                : await ForwardAsync(p).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -485,6 +494,17 @@ internal sealed partial class DaemonDesktopBackend : IDisposable
             catch (DesktopHostException) { /* unreachable: its desktops are simply not candidates */ }
         }
         return all;
+    }
+
+    /// <summary>Only the daemon that owns the desktop may have it shut down here, and only by its id.</summary>
+    private async Task<object> ForwardShutdownAsync(string? host, JsonElement p)
+    {
+        host = Normalize(host);
+        if (ShutdownForwarded is not { } shutdown) return new { ok = false, reason = "unsupported" };
+        if (Str(p, "desktop") is not { Length: > 0 } id || (await ListAsync(host).ConfigureAwait(false)).All(d => d.Id != id))
+            return new { ok = false, reason = "not-found" };
+        var (ok, reason, result) = await shutdown(id, host).ConfigureAwait(false);
+        return new { ok, reason, result };
     }
 
     private sealed record ProcessAt(string? Host, DesktopSnapshot Desktop, ProcessSnapshot Process);

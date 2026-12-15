@@ -303,7 +303,7 @@ public sealed class MessageRouter : IDisposable
         // window.call's typed desktop reference is resolved by the one rule, over every host.
         _browserHub.Windows.ResolveDesktop = desktopBackend.ResolveDesktopRefAsync;
         // sm:disconnect names what a process ends from the desktop's layout record (DesktopStopNames).
-        _smHandler.FindDesktop = desktopBackend.FindDesktopAsync;
+        _smHandler.FindDesktop = id => desktopBackend.FindDesktopAsync(id);
         _terminalHandler = new TerminalExecutionHandler(
             _dispatcher.Sender, _sessionManager, _services.SessionContextManager,
             _services.BackgroundManager, _services.PtySessionManager, _services.NotificationService,
@@ -313,6 +313,13 @@ public sealed class MessageRouter : IDisposable
                 _smHandler.WireIfNeeded(bridge);
                 _processHandler.WireIfNeeded(bridge);
             });
+
+        var layoutHandler = new LayoutHandler(_dispatcher.Sender, desktopBackend,
+            stopDesktop: new DesktopShutdown(_services.LocalBridgeManager, transportResolver,
+                _sessionTransportRegistry,
+                id => DesktopShutdown.StopRawPtyAsync(_services.PtySessionManager, id)).StopAsync);
+        // A shutdown a CLI asked its own daemon for, whose desktop has work on hosts only this window reaches.
+        desktopBackend.ShutdownForwarded = layoutHandler.ShutdownForwardedAsync;
 
         IMessageHandler?[] domainHandlers =
         [
@@ -360,10 +367,7 @@ public sealed class MessageRouter : IDisposable
                     (bridge, sessionManagerId) => _smHandler.WireIfNeeded(bridge, sessionManagerId),
                     nameof(CheckMessageHandler)),
                 () => _sessionTransportRegistry.DefaultSessionManagerId),
-            new LayoutHandler(_dispatcher.Sender, desktopBackend,
-                stopDesktop: new DesktopShutdown(_services.LocalBridgeManager, transportResolver,
-                    _sessionTransportRegistry,
-                    id => DesktopShutdown.StopRawPtyAsync(_services.PtySessionManager, id)).StopAsync),
+            layoutHandler,
             new UiPreferencesHandler(_dispatcher.Sender, _services.SessionStore),
             new ObjectStyleHandler(_dispatcher.Sender),
 

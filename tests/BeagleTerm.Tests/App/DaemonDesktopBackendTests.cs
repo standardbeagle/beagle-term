@@ -1,6 +1,7 @@
 using System.Text.Json;
 using BeagleTerm.App;
 using BeagleTerm.App.Handlers;
+using BeagleTerm.Layout;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.Terminal;
 using Xunit;
@@ -252,5 +253,137 @@ public sealed class DaemonDesktopBackendTests
 
         Assert.Equal(2, local.Calls.Count(c => c.Method == "desktop.shutdown"));
         Assert.DoesNotContain(local.Calls, c => c.Method.Contains("clear", StringComparison.OrdinalIgnoreCase));
+    }
+
+    // ── Shutting down a desktop this window never opened ───────────────────────────────────────
+
+    private const string Host = "workspace://me@host:22";
+
+    private static (Func<string, Task<JsonElement>> Ask, List<(IReadOnlySet<string> Forget, DesktopWorkOwner? Owner)> Stops) Handler(
+        DaemonDesktopBackend backend, Func<DesktopSnapshot, Task<DesktopStopOutcome>>? stop = null)
+    {
+        var transport = new CreateSessionDispatchTests.RecordingTransport();
+        var handlers = new Dictionary<string, Func<JsonElement, Task>>();
+        var stops = new List<(IReadOnlySet<string>, DesktopWorkOwner?)>();
+        new LayoutHandler(new MessageSender(transport, new JsonSerializerOptions(JsonSerializerDefaults.Web)), backend,
+            stopDesktop: (desktop, _, owner, forget) =>
+            {
+                stops.Add((forget, owner));
+                return stop?.Invoke(desktop) ?? Task.FromResult(new DesktopStopOutcome([], desktop.Processes.Select(p => p.Id).ToList(), () => Task.CompletedTask));
+            }).Register((type, h) => handlers[type] = h);
+        return (async request =>
+        {
+            var root = J(request);
+            await handlers[root.GetProperty("type").GetString()!](root);
+            return J(transport.Snapshot()[^1]);
+        }, stops);
+    }
+
+    /// <summary>
+    /// The window listed it from its host; this backend may never have met it (it restarted since). Without
+    /// the host it asked this computer's daemon, which has no such desktop, and reported it shut down.
+    /// </summary>
+    [Fact]
+    public async Task ANeverOpenedRemoteDesktop_IsPreviewedAndShutDownOnItsOwnHost()
+    {
+        var (backend, local, remote) = Make();
+        remote.DesktopsJson = $"[{Desktop("far", detached: true)}]";
+        var (ask, stops) = Handler(backend);
+
+        var preview = (await ask($$"""{"type":"desktop:shutdownPreview","id":"far","host":"{{Host}}","correlationId":"c1"}""")).GetProperty("payload");
+        Assert.True(preview.GetProperty("known").GetBoolean());
+        Assert.True(preview.GetProperty("detached").GetBoolean());
+        Assert.Equal("p-far", Assert.Single(preview.GetProperty("work").EnumerateArray()).GetProperty("id").GetString());
+
+        var reply = await ask($$"""{"type":"desktop:shutdown","id":"far","host":"{{Host}}","seen":["p-far"],"correlationId":"c2"}""");
+        Assert.Equal("desktop:shutdown:result", reply.GetProperty("type").GetString());
+        Assert.Equal(Host, Assert.Single(stops).Owner?.Host);
+        var sent = remote.Calls.Single(c => c.Method == "desktop.shutdown").Args;
+        Assert.Equal("far", sent.GetProperty("id").GetString());
+        Assert.Equal("p-far", Assert.Single(sent.GetProperty("onOwnerHost").EnumerateArray()).GetString());
+        Assert.Empty(local.Calls);
+    }
+
+    [Fact]
+    public async Task AnUnreachableHost_IsNamedInTheRefusal_WithNoInternals_AndForgetGoesToTheDaemon()
+    {
+        var (backend, local, _) = Make();
+        local.DesktopsJson = $"[{Desktop("mixed")}]";
+        var config = new WslTransportConfig { Distro = "beagle-x" };
+        var fail = true;
+        var (ask, stops) = Handler(backend, _ => fail
+            ? throw new DesktopStopException([new("p-mixed", "pty", config, new IOException("10.0.0.9 secret-detail"))])
+            : Task.FromResult(DesktopStopOutcome.None));
+
+        var refused = await ask("""{"type":"desktop:shutdown","id":"mixed","correlationId":"c1"}""");
+        Assert.Equal("desktop:shutdown:error", refused.GetProperty("type").GetString());
+        Assert.DoesNotContain("secret-detail", refused.ToString());
+        var said = refused.GetProperty("payload");
+        Assert.Equal("c1", said.GetProperty("correlationId").GetString());
+        Assert.Equal("work-running", said.GetProperty("code").GetString());
+        var failure = Assert.Single(said.GetProperty("failures").EnumerateArray());
+        Assert.True(failure.GetProperty("unreachable").GetBoolean());
+        Assert.Equal("terminal", failure.GetProperty("kind").GetString());
+        Assert.Equal("beagle-x", failure.GetProperty("host").GetProperty("label").GetString());
+        Assert.DoesNotContain(local.Calls, c => c.Method == "desktop.shutdown");
+
+        fail = false;
+        var done = await ask("""{"type":"desktop:shutdown","id":"mixed","forget":["p-mixed"],"correlationId":"c2"}""");
+        Assert.Equal("desktop:shutdown:result", done.GetProperty("type").GetString());
+        Assert.Equal(["p-mixed"], stops[^1].Forget);
+        var sent = local.Calls.Single(c => c.Method == "desktop.shutdown").Args;
+        Assert.Equal("p-mixed", Assert.Single(sent.GetProperty("abandoned").EnumerateArray()).GetString());
+        Assert.False(sent.GetProperty("force").GetBoolean());
+    }
+
+    /// <summary>The user was shown no terminals; one has appeared since. Nothing is stopped.</summary>
+    [Fact]
+    public async Task ADesktopHoldingMoreThanTheUserWasShown_IsKept()
+    {
+        var (backend, local, _) = Make();
+        local.DesktopsJson = $"[{Desktop("grew")}]";
+        var (ask, stops) = Handler(backend);
+
+        var reply = await ask("""{"type":"desktop:shutdown","id":"grew","seen":[],"correlationId":"c1"}""");
+
+        Assert.Equal("changed", reply.GetProperty("payload").GetProperty("code").GetString());
+        Assert.Empty(stops);
+        Assert.DoesNotContain(local.Calls, c => c.Method == "desktop.shutdown");
+    }
+
+    [Fact]
+    public async Task AnOwnerThatCannotBeAsked_IsItsOwnAnswer()
+    {
+        var (backend, _, _) = Make();
+        var (ask, stops) = Handler(backend);
+        var reply = await ask("""{"type":"desktop:shutdown","id":"x","host":"wsl://down","correlationId":"c1"}""");
+        Assert.Equal("owner-unreachable", reply.GetProperty("payload").GetProperty("code").GetString());
+        Assert.Empty(stops);
+    }
+
+    /// <summary>
+    /// A daemon from before <c>abandoned</c> ends what it can and refuses over the record the user agreed to
+    /// leave. Its rows are then forgotten, and only then: a refusal over anything else stands.
+    /// </summary>
+    [Theory]
+    [InlineData("p-old", true)]
+    [InlineData("something-else", false)]
+    public async Task AnOlderDaemon_ForgetsOnlyWhenExactlyTheAbandonedRecordsAreLeft(string failed, bool forgets)
+    {
+        var (backend, local, _) = Make();
+        local.DesktopsJson = $"[{Desktop("old")}]";
+        var refusals = 0;
+        local.Reply = m => m == "desktop.shutdown" && refusals++ == 0
+            ? new JsonRpcResponse(1, null, new JsonRpcError(-32602, "kept",
+                J($$"""{"reason":"work-running","failures":[{"id":"{{failed}}","kind":"pty","reason":"x"}]}""")))
+            : null;
+
+        var shutdown = backend.ShutdownAsync("old", null, abandoned: ["p-old"]);
+        if (forgets) await shutdown;
+        else await Assert.ThrowsAsync<DesktopHostException>(() => shutdown);
+
+        var calls = local.Calls.Where(c => c.Method == "desktop.shutdown").ToList();
+        Assert.Equal(forgets ? 2 : 1, calls.Count);
+        if (forgets) Assert.True(calls[1].Args.GetProperty("force").GetBoolean());
     }
 }

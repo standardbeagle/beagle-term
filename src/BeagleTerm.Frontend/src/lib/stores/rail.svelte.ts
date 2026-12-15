@@ -12,6 +12,7 @@ import { flushSync } from 'svelte';
 import { connectRailGraph, createRailGraph, type RailGraph, type RailGraphSources } from './rail-graph.svelte';
 import { railSources } from './rail-sources';
 import { desktopStore } from './desktop.svelte';
+import { onDesktopEdit } from './desktop-edits';
 import { sessionManagerStore } from './session-manager.svelte';
 import { connectionStore, processConnectionKey } from './connection.svelte';
 import { taskStore } from './tasks.svelte';
@@ -134,6 +135,8 @@ function createRailStore() {
   let toastSeq = 0;
   /** The last rail act that Ctrl+Z can take back. */
   let lastUndo: (() => void) | null = null;
+  /** The desktop the last close named, while Undo can still reopen it. */
+  let lastClosed: { id: string; undo: () => void } | null = null;
   /** Keys whose "does nothing here" notice was already given this session (§5.1). */
   const announcedKeys = new Set<string>();
   /** Where Ctrl+Shift+B returns to when it leaves the rail. Not state: nothing renders it. */
@@ -189,7 +192,16 @@ function createRailStore() {
       void desktopStore.reattachDesktop(note.id);
     };
     lastUndo = undo;
+    lastClosed = { id: note.id, undo };
     showToast({ kind: 'close', text: closeToastText(note.name, note.summary), undo });
+    flushSync();
+  });
+  // Shut down since: there is nothing left to bring back.
+  onDesktopEdit((edit) => {
+    if (edit.kind !== 'gone' || edit.id !== lastClosed?.id) return;
+    if (toast?.undo === lastClosed.undo) dismissToast();
+    if (lastUndo === lastClosed.undo) lastUndo = null;
+    lastClosed = null;
     flushSync();
   });
 

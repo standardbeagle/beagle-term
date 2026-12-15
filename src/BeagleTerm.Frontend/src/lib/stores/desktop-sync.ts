@@ -37,6 +37,8 @@ import { applyWindowCommand } from './window-commands';
 import { sessionManagerStore } from './session-manager.svelte';
 import { readonlyTerminals } from './readonly-terminals.svelte';
 import { unplacedStore } from './unplaced.svelte';
+import { hostDesktopsStore } from './host-desktops.svelte';
+import { isGone, noteDesktopEdit } from './desktop-edits';
 import type { Desktop, DesktopProcess } from '$lib/types/desktop';
 
 interface Row {
@@ -114,6 +116,8 @@ export interface PlaceRequested extends Resolved {
 /** What desktop-sync needs from the rest of the app — the stores by default, fakes in tests. */
 export interface DesktopSyncDeps {
   desktops(): readonly Desktop[];
+  /** Closed here, with the host each is known to be on. */
+  detached?(): readonly { id: string; host?: string | null }[];
   activeDesktopId(): string | null;
   windowHasFocus(): boolean;
   remote: typeof desktopStore.remote;
@@ -122,6 +126,8 @@ export interface DesktopSyncDeps {
   applyDockColumns(desktopId: string, columns: unknown): void;
   light(desktopId: string, reason: string, desktopName: string): void;
   list(host: string | null): Promise<Row[] | null>;
+  /** The host's listing on the rail follows every write, this window's own included. */
+  listing?: { applyChange(c: DesktopChanged): void; relistHost(host: string | null): void };
   split(req: SplitRequested): string | undefined;
   /** Shows a terminal no desktop shows on `desktopId`; a reason when it could not. */
   place(desktopId: string, req: PlaceRequested): string | undefined;
@@ -134,6 +140,30 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
   const seen = new Map<string, { instance: string; rev: number }>();
   /** Hosts with a re-list in flight; a second gap waits for it rather than racing it. */
   const relisting = new Map<string, Promise<void>>();
+
+  /** Which host each desktop was last heard of on: what a fresh listing of that host can prove gone. */
+  const heardOn = new Map<string, string>();
+
+  /** The desktops known to be on a host now. Read before asking it: one made while it answers is not missing. */
+  function knownOn(host: string | null): Set<string> {
+    const key = hostKey(host);
+    return new Set([
+      ...[...heardOn].filter(([, h]) => h === key).map(([id]) => id),
+      ...(deps.detached?.() ?? []).filter((d) => d.host !== undefined && hostKey(d.host) === key).map((d) => d.id)
+    ]);
+  }
+
+  /** A host's full listing no longer has these: shut down while this window was not told. */
+  function dropVanished(host: string | null, known: ReadonlySet<string>, rows: readonly Row[]) {
+    const here = new Set(rows.map((r) => r.id));
+    for (const id of known) {
+      if (here.has(id)) continue;
+      heardOn.delete(id);
+      noteDesktopEdit({ kind: 'gone', id });
+      deps.remote.dropTab(id, null);
+    }
+    for (const id of here) heardOn.set(id, hostKey(host));
+  }
 
   const isTab = (id: string) => deps.desktops().some((d) => d.id === id);
 
@@ -152,7 +182,7 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
     const rows = await deps.list(host);
     if (!rows) return;
     for (const id of ids) {
-      if (isTab(id)) continue;
+      if (isTab(id) || isGone(id)) continue;
       const row = rows.find((r) => r.id === id);
       if (!row || row.detachedAt) continue;
       deps.remote.open(id, rows);
@@ -165,9 +195,13 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
     const key = hostKey(host);
     const inFlight = relisting.get(key);
     if (inFlight) return inFlight;
+    deps.listing?.relistHost(host);
     const run = (async () => {
-      const rows = await deps.list(host);
+      const known = knownOn(host);
+      // Asked before a shutdown, it can answer after it: what is gone is not opened again.
+      const rows = (await deps.list(host))?.filter((r) => !isGone(r.id));
       if (!rows) return;
+      dropVanished(host, known, rows);
       const open: string[] = [];
       for (const row of rows) {
         if (row.detachedAt) {
@@ -216,6 +250,9 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
 
   async function onChanged(c: DesktopChanged): Promise<void> {
     const host = c.host ?? null;
+    deps.listing?.applyChange(c);
+    for (const r of c.desktops ?? []) heardOn.set(r.id, hostKey(host));
+    for (const id of c.removed ?? []) heardOn.delete(id);
     if (!inSequence(c)) {
       await relist(host);
       return;
@@ -240,7 +277,10 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
         break;
       }
       case 'shutdown':
-        for (const id of c.removed ?? []) deps.remote.dropTab(id, null);
+        for (const id of c.removed ?? []) {
+          noteDesktopEdit({ kind: 'gone', id });
+          deps.remote.dropTab(id, null);
+        }
         break;
       case 'moveProcess':
         // Both desktops are tabs here: the same process, shown on the other tab. Otherwise the
@@ -325,6 +365,7 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
 export function startDesktopSync(): () => void {
   const sync = createDesktopSync({
     desktops: () => desktopStore.desktops,
+    detached: () => desktopStore.detachedDesktops,
     activeDesktopId: () => desktopStore.activeDesktopId,
     windowHasFocus: () => typeof document !== 'undefined' && document.hasFocus(),
     remote: {
@@ -346,6 +387,7 @@ export function startDesktopSync(): () => void {
       });
       return outcome.ok && outcome.value.status === 'ok' ? outcome.value.desktops ?? [] : null;
     },
+    listing: hostDesktopsStore,
     split: (r) =>
       applyWindowCommand(
         { cmd: 'split', process: r.processId ?? r.process, desktop: r.desktop ? r.desktopId : undefined, off: r.off },

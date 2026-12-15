@@ -13,6 +13,7 @@ vi.mock('./messages', () => ({ on: vi.fn(() => () => {}), send: vi.fn(), discard
 vi.mock('./rpc', () => ({ tryRequest: vi.fn(() => Promise.resolve({ ok: true, value: {} })) }));
 vi.mock('./session-manager.svelte', () => ({ sessionManagerStore: { getSessionManager: vi.fn() } }));
 vi.mock('./unplaced.svelte', () => ({ unplacedStore: { forget: vi.fn() } }));
+vi.mock('./host-desktops.svelte', () => ({ hostDesktopsStore: {} }));
 vi.mock('./notifications.svelte', () => ({ notificationStore: { record: () => ({}), showToast: vi.fn() } }));
 vi.mock('svelte', async () => {
   const actual = await vi.importActual<typeof import('svelte')>('svelte');
@@ -20,6 +21,7 @@ vi.mock('svelte', async () => {
 });
 
 import { createDesktopSync, type DesktopChanged, type DesktopSyncDeps } from './desktop-sync';
+import { noteDesktopEdit, resetGoneDesktops } from './desktop-edits';
 import { sendLayoutCommand, resetOwnEdits } from './layout-commands';
 import { tryRequest } from './rpc';
 import type { Desktop } from '$lib/types/desktop';
@@ -226,6 +228,24 @@ describe('desktop-sync', () => {
     sync.onPlaceRequested({ process: 'ro1', desktop: 'x', desktopId: 'x', sessionManagerId: 'sm1' });
     sync.onPlaceRequested({ process: 'p1', desktop: 'Main', desktopId: 'main', processId: 'p1', processDesktopId: 'main' });
     expect(calls.placed).toEqual([]);
+  });
+
+  it('a listing that no longer has a desktop drops it, and one shut down meanwhile is not opened again', async () => {
+    const dropped: string[] = [];
+    const opened: string[] = [];
+    const rows = [{ id: 'stays', name: 'stays', detachedAt: 'x' }, { id: 'raced', name: 'raced' }];
+    const sync = createDesktopSync({
+      desktops: () => [], activeDesktopId: () => null, windowHasFocus: () => true,
+      detached: () => [{ id: 'stays', host: null }, { id: 'old', host: null }, { id: 'far', host: 'wsl://x' }, { id: 'unknown' }],
+      remote: { dropTab: (id: string) => dropped.push(id), open: (id: string) => opened.push(id) } as any,
+      applyPlacement: () => {}, applyDockColumns: () => {}, light: () => {}, split: () => undefined, place: () => undefined,
+      list: async () => { noteDesktopEdit({ kind: 'gone', id: 'raced' }); return rows; }
+    });
+    await sync.relist(null);
+    // Only what is known to be on the host that answered: another host's, or an unplaced one, is not proven gone.
+    expect(dropped).toEqual(['old']);
+    expect(opened).toEqual([]);
+    resetGoneDesktops();
   });
 
   it('a resubscription after missed changes re-lists; the first one does not', () => {
