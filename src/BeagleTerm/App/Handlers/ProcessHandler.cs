@@ -99,6 +99,12 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             // B11: a /claude turn began, ended, or became uncertain — the daemon's whole turn state,
             // plus the ring sequence of the output that held the turn's result line (outputSeq).
             ["process.turn"] = "process:turn",
+            // A /claude chat's prompt queue changed (design §6.1): the queue as it stands, and the prompt the daemon
+            // just handed to Claude (`sent`), which the window shows as the user's message.
+            ["process.queue"] = "process:queue",
+            // A /claude chat handed over to a terminal or came back (design §4.5, D8): the daemon's handover state,
+            // including whether Back to chat may run now (`canReturn`).
+            ["process.handover"] = "process:handover",
             // Where a /claude chat works changed (a turn's end, a git state that moved): §6.3.
             ["process.placeChanged"] = "process:placeChanged",
         }, registry: registry);
@@ -134,6 +140,8 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         register("process:look", HandleLookAsync);
         register("process:listActivity", HandleListActivityAsync);
         register("process:press-badge", HandlePressBadgeAsync);
+        register("process:queue", HandleQueueAsync);
+        register("process:handover", HandleHandoverAsync);
         register("process:place", HandlePlaceAsync);
     }
 
@@ -299,6 +307,9 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         // A restart of a terminal a stop or replace cut off: the daemon takes its ledger record and decides whether to
         // type the continuation once the agent is back at its prompt (ShutdownLedger). This hop only carries it.
         if (JsonPayload.String(payload, "continueOf") is { Length: > 0 and <= 64 } continueOf) rpcParams["continueOf"] = continueOf;
+        // A restart of a recovered /claude chat takes over that chat's prompt queue; the daemon decides whether it
+        // drains (its --resume proven) or pauses. This hop only carries it.
+        if (JsonPayload.String(payload, "adoptQueueOf") is { Length: > 0 and <= 64 } adoptQueueOf) rpcParams["adoptQueueOf"] = adoptQueueOf;
         // The user's auto-continue setting, a fact: false keeps the daemon from continuing what it restarts.
         if (payload.TryGetProperty("autoContinue", out var autoContinue) && autoContinue.ValueKind == JsonValueKind.False)
             rpcParams["autoContinue"] = false;
@@ -1283,6 +1294,105 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         {
             ["processId"] = processId, ["key"] = key, ["delivered"] = true,
         });
+    }
+
+    /// <summary>Allowlisted <c>process:queue:error</c> text for a queue op the host did not answer.</summary>
+    internal const string QueueFailedError = "The queue could not be changed.";
+
+    /// <summary>The longest prompt relayed; the daemon holds the real bound (<c>ChatQueueService.MaxTextChars</c>).</summary>
+    private const int MaxQueueTextChars = 100_000;
+
+    /// <summary>
+    /// One op on a <c>/claude</c> chat's prompt queue — the window passes the fact (<c>op</c>, <c>text</c>, <c>itemId</c>),
+    /// the daemon decides what is sent and when (design §6.1). Answered <c>process:queue:result</c> with the queue, or
+    /// <c>process:queue:error</c>; later changes arrive as <c>process:queue</c> notifications.
+    /// </summary>
+    private async Task HandleQueueAsync(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var sessionManagerId = SessionManagerIdOf(ids);
+        var scope = ReplyScope.ForMethod(_sender, "process:queue", ids);
+        var processId = ProcessIdOf(payload);
+        var op = JsonPayload.String(payload, "op") is { Length: > 0 and <= 32 } o ? o : null;
+        if (processId is null || op is null)
+        {
+            scope.Error("process:queue needs a processId and an op", "bad-request");
+            return;
+        }
+        var args = new Dictionary<string, object?> { ["processId"] = processId, ["op"] = op };
+        if (JsonPayload.String(payload, "text") is { } text)
+        {
+            if (text.Length > MaxQueueTextChars)
+            {
+                scope.Error($"A queued prompt is limited to {MaxQueueTextChars} characters.", "bad-request");
+                return;
+            }
+            args["text"] = text;
+        }
+        if (JsonPayload.String(payload, "itemId") is { Length: > 0 and <= 64 } itemId) args["itemId"] = itemId;
+
+        var reply = await _pipeline.SendAsync(sessionManagerId, "process.queue", args, scope);
+        if (reply.Answered) return;
+        if (reply.IsRefused)
+        {
+            // The daemon's refusal is composed for the user (ChatQueueRefusedException, allowlisted there); a host
+            // that predates the queue does not know the method.
+            scope.Error(reply.Refusal!.Code == -32601 ? "This host does not keep a prompt queue yet"
+                : reply.Refusal.Message ?? QueueFailedError);
+            return;
+        }
+        var fields = new Dictionary<string, object?>(StringComparer.Ordinal) { ["processId"] = processId };
+        if (reply.TryGetResult(out var result) && result.ValueKind == JsonValueKind.Object
+            && result.TryGetProperty("queue", out var queue))
+            fields["queue"] = queue.Clone();
+        scope.Result(fields);
+    }
+
+    /// <summary>Allowlisted <c>process:handover:error</c> text for a handover the host did not answer.</summary>
+    internal const string HandoverFailedError = "The chat could not be handed over.";
+
+    /// <summary>
+    /// A <c>/claude</c> chat to a terminal and back (design §4.5, D8): the window passes the intent (<c>to</c>, and
+    /// <c>confirmStop</c> once the user confirmed stopping a running turn); the daemon runs the whole sequence and decides
+    /// what may happen. Answered <c>process:handover:result</c> with the handover (and, coming back, the new chat's
+    /// process), or <c>process:handover:error</c> carrying the daemon's reason as <c>code</c>.
+    /// </summary>
+    private async Task HandleHandoverAsync(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var sessionManagerId = SessionManagerIdOf(ids);
+        var scope = ReplyScope.ForMethod(_sender, "process:handover", ids);
+        var processId = ProcessIdOf(payload);
+        var to = JsonPayload.String(payload, "to") is "terminal" or "chat" ? JsonPayload.String(payload, "to") : null;
+        if (processId is null || to is null)
+        {
+            scope.Error("process:handover needs a processId and to: terminal or chat", "bad-request");
+            return;
+        }
+        var args = new Dictionary<string, object?> { ["processId"] = processId, ["to"] = to };
+        if (payload.TryGetProperty("confirmStop", out var confirm) && confirm.ValueKind == JsonValueKind.True) args["confirmStop"] = true;
+        if (IntOf(payload, "cols") is { } cols) args["cols"] = cols;
+        if (IntOf(payload, "rows") is { } rows) args["rows"] = rows;
+
+        var reply = await _pipeline.SendAsync(sessionManagerId, "process.handover", args, scope);
+        if (reply.Answered) return;
+        if (reply.IsRefused)
+        {
+            // The daemon's refusals are composed for the user (ProcessRpcHandler.ClaudeTerminal); its reason is what the
+            // window acts on (a running turn asks to confirm the Stop). A host that predates D8 does not know the method.
+            scope.Error(reply.Refusal!.Code == -32601 ? "This host cannot hand a chat over to a terminal yet"
+                : reply.Refusal.Message ?? HandoverFailedError, BridgeRefusals.DataString(reply.Refusal, "reason"));
+            return;
+        }
+        if (!reply.TryGetResult(out var result) || result.ValueKind != JsonValueKind.Object)
+        {
+            scope.Error(BridgeRefusals.NoResult("process.handover"));
+            return;
+        }
+        var fields = new Dictionary<string, object?>(StringComparer.Ordinal) { ["processId"] = processId, ["sessionManagerId"] = sessionManagerId };
+        foreach (var name in new[] { "handover", "chatProcessId", "sessionId", "cwd" })
+            if (result.TryGetProperty(name, out var value)) fields[name] = value.Clone();
+        scope.Result(fields);
     }
 
     private static Dictionary<string, object?> Fields(params (string Name, object? Value)[] fields)

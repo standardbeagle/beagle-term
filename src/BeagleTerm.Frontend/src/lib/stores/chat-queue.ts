@@ -3,8 +3,11 @@
  *
  * The queue is the session daemon's: it decides when an item is sent (one per turn that ends normally),
  * when the queue pauses, and when a pending upgrade holds it. The window only passes facts — the user's
- * ops — and renders the state it is sent (`acp:queue` notifications, and `queue` on `acp:attached`).
- * Nothing here decides what is sent.
+ * ops — and renders the state it is sent. Nothing here decides what is sent.
+ *
+ * One store for both adapters. An ACP chat's queue is addressed by its session id (`acp:queue`, its state on
+ * `acp:attached` and `acp:queue` notifications); a `/claude` chat's by its process id (`process:queue`, its state
+ * on `process:attached` / `process:transcript` and `process:queue` notifications). Only the target differs.
  */
 import { tryRequest, type RpcOutcome } from '$lib/stores/rpc';
 
@@ -85,12 +88,31 @@ export type ChatQueueOp =
   | { op: 'sendNow' | 'remove' | 'resend' | 'discard'; itemId: string }
   | { op: 'resume' };
 
-/** Sends one op to the daemon (`acp:queue`); the reply carries the queue after it. */
+/** Which chat's queue an op is for: an ACP session, or a `/claude` chat's process on its session manager. */
+export type ChatQueueTarget =
+  | { kind: 'acp'; sessionId: string }
+  | { kind: 'process'; processId: string; sessionManagerId?: string };
+
+/** Sends one op to the daemon (`acp:queue` / `process:queue`); the reply carries the queue after it. */
 export function sendQueueOp(
-  sessionId: string,
+  target: ChatQueueTarget,
   op: ChatQueueOp
-): Promise<RpcOutcome<{ sessionId?: string; queue?: unknown }>> {
-  return tryRequest<{ sessionId?: string; queue?: unknown }>('acp:queue', { sessionId, ...op });
+): Promise<RpcOutcome<{ queue?: unknown }>> {
+  if (target.kind === 'acp') {
+    return tryRequest<{ queue?: unknown }>('acp:queue', { sessionId: target.sessionId, ...op });
+  }
+  return tryRequest<{ queue?: unknown }>('process:queue', {
+    processId: target.processId,
+    ...(target.sessionManagerId ? { sessionManagerId: target.sessionManagerId } : {}),
+    ...op
+  });
+}
+
+/** Two targets name the same chat. */
+export function sameQueueTarget(a: ChatQueueTarget, b: ChatQueueTarget): boolean {
+  if (a.kind === 'acp' && b.kind === 'acp') return a.sessionId === b.sessionId;
+  if (a.kind === 'process' && b.kind === 'process') return a.processId === b.processId;
+  return false;
 }
 
 /** A short label for a chip: the first line, trimmed to `max` characters. */

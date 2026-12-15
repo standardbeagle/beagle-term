@@ -32,6 +32,10 @@ internal sealed class AcpTerminalHost : IAcpTerminalHost
     internal const int MaxExitScreenLines = 400;
     internal const int MaxExitScreenChars = 64 * 1024;
 
+    /// <summary>The most of a terminal's screen one read carries (<see cref="Read"/>): a phone asks every second.</summary>
+    internal const int MaxReadLines = 100;
+    internal const int MaxReadChars = 8 * 1024;
+
     /// <summary>How long a kill waits for the exit to be recorded, so the agent's next read sees it.</summary>
     internal static readonly TimeSpan KillSettle = TimeSpan.FromSeconds(5);
 
@@ -176,6 +180,24 @@ internal sealed class AcpTerminalHost : IAcpTerminalHost
                 signal = exit?.Signal,
             };
         }).ToList();
+
+    /// <summary>
+    /// One of the chat's terminals as it stands, with the end of its screen while it runs (an ended one's last screen
+    /// went out with its exit); null when the chat has no such terminal.
+    /// </summary>
+    internal object? Read(string chatId, string terminalId)
+    {
+        if (!_terminals.TryGetValue(terminalId, out var t) || t.ChatId != chatId) return null;
+        var exit = t.Exit.Task.IsCompletedSuccessfully ? t.Exit.Task.Result : null;
+        return new
+        {
+            terminalId = t.Id,
+            state = exit is null ? "running" : "exited",
+            exitCode = exit?.ExitCode,
+            signal = exit?.Signal,
+            screen = exit is null ? _processes.AgentTerminalScreen(t.Id, MaxReadLines, MaxReadChars) : null,
+        };
+    }
 
     /// <summary>Ends the command if it still runs, and waits (bounded) for its exit to be recorded.</summary>
     private async Task EndAsync(Terminal t)

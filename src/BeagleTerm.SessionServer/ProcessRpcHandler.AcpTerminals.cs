@@ -62,6 +62,10 @@ internal sealed partial class ProcessRpcHandler
         return await managed.TerminateAsync().ConfigureAwait(false);
     }
 
+    /// <summary>The end of a live agent terminal's screen as text; null when it is not live.</summary>
+    internal string? AgentTerminalScreen(string processId, int maxLines, int maxChars) =>
+        TryGetLiveProcess(processId, out var managed) ? managed.Pump.TryScreenTail(maxLines, maxChars) : null;
+
     /// <summary>The exit half: called from <see cref="OnProcessExited"/> (with its code) and the backstop (without).</summary>
     private void ReportAgentTerminalExit(string processId, int? exitCode, ManagedProcess? exiting)
     {
