@@ -137,8 +137,9 @@ jobs:
     # The job's limit is higher because its clock starts before the work does: a self-hosted runner's
     # job-started hook first waits for room in the machine's shared build queue, inside the job. On
     # 2026-12-13 that wait alone was 24m for one job and over 30m for another, and both ended
-    # "cancelled" at 30m with nothing wrong. So: 30m for the work, 60m for the queue.
-    timeout-minutes: 90
+    # "cancelled" at 30m with nothing wrong. So: 30m for the work, 95m for the queue (the hook stops
+    # waiting at 95m; 79m has happened).
+    timeout-minutes: 125
     strategy:
       fail-fast: false
       # Built by the changes job: Windows unless deferred, macOS while the repository is public.

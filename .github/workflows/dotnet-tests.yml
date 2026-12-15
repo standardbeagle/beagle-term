@@ -138,8 +138,12 @@ jobs:
     defaults:
       run:
         shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
-    # A hang ceiling, not a speed limit: gate plus suite take ~10 minutes on an idle runner.
-    timeout-minutes: 60
+    # 60m for the work, 95m for the queue. The job's clock starts before the work does: a self-hosted
+    # runner's job-started hook ("Set up runner") first waits for room in the machine's shared build queue,
+    # up to 90m, then books anyway (it gives up at 95m). At 60m for both, a job that only waited ended
+    # "cancelled" with no step run and no log (run 49515024723, 2026-12-15); the longest wait recorded is 79m.
+    # A hang is bounded by the two test steps' own limits, which start when the work does.
+    timeout-minutes: 155
 
     steps:
       - uses: actions/checkout@v4
@@ -197,7 +201,9 @@ jobs:
       # one step here and the rest of the suite runs only after the gate passes.
       # The gate filter is the `tman gate` alias's (.tman.kdl): change both together. The second
       # step's filter is exactly the rest of `tman test` (its complement within Category!=Live&Perf).
+      # Slowest of ~55 runs: gate 20m, the rest 14m. --blame-hang-timeout names a hung test long before these.
       - name: Run fast gate
+        timeout-minutes: 30
         run: >
           dotnet test tests/BeagleTerm.Tests/BeagleTerm.Tests.csproj
           -c Debug
@@ -208,6 +214,7 @@ jobs:
           --results-directory ${{ github.workspace }}/test-results
 
       - name: Run the rest of the suite
+        timeout-minutes: 25
         run: >
           dotnet test tests/BeagleTerm.Tests/BeagleTerm.Tests.csproj
           -c Debug
