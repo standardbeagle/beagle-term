@@ -50,7 +50,7 @@ async function request<T>(page: Page, type: string, payload: Record<string, unkn
 async function openAway(page: Page): Promise<void> {
   const heading = page.locator('[data-testid="hosts-away"] .away-header');
   await expect(heading).toBeVisible({ timeout: 10_000 });
-  if (await heading.getAttribute('aria-expanded') === 'false') await heading.click();
+  if (await heading.getAttribute('aria-expanded', { timeout: 5_000 }) === 'false') await heading.click({ timeout: 5_000 });
 }
 
 async function removeOurProfiles(page: Page): Promise<void> {
@@ -144,6 +144,7 @@ test('a configured host connected under another name is one host, and connected'
   await expect(popover.locator(`[data-testid="host-row"][data-connection-key="${byAddress}"]`)).toHaveCount(0, { timeout: 15_000 });
   await shoot(popover, 'pinned-host-one-entry');
   await page.keyboard.press('Escape');
-  if (await page.locator('[data-testid="hosts-away"]').isVisible()) await openAway(page);
+  // The heading goes when the last host it listed connects, so it may be gone by the time it is opened.
+  if (await page.locator('[data-testid="hosts-away"]').isVisible()) await openAway(page).catch(() => undefined);
   await expect(awayRow).toHaveCount(0);
 });
