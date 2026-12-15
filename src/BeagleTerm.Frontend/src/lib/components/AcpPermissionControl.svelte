@@ -1,0 +1,145 @@
+<script lang="ts">
+  /**
+   * An `/acp` chat's permission level — Ask, Accept edits or Allow all — in the chat header beside the agent's own
+   * settings. Always shows the level the HOST reports (`acp:created`, `acp:attached`, `acp:permissionLevel`), never the
+   * one just asked for: the host decides, and may refuse (Allow all is set only by the user). Allow all is marked with
+   * a badge that stays in the header while it holds, so a chat that approves everything never looks like one that asks.
+   *
+   * Choosing Allow all asks once, in place, before it is sent: it is the one choice that hands the agent every
+   * command, and a stray click on a phone-sized header is the case it guards.
+   */
+  import { ACP_PERMISSION_LEVELS, ACP_PERMISSION_WORDS, type AcpPermissionLevel } from '$lib/stores/acp-permission.svelte';
+
+  interface Props {
+    /** The level the host reports; null until the chat is bound (or for a host too old to report one). */
+    level: AcpPermissionLevel | null;
+    disabled: boolean;
+    onchange: (level: AcpPermissionLevel) => void;
+  }
+
+  let { level, disabled, onchange }: Props = $props();
+
+  /** Allow all chosen and waiting for its confirmation. */
+  let confirming = $state(false);
+
+  function choose(next: AcpPermissionLevel, select: HTMLSelectElement): void {
+    if (next === level) return;
+    if (next === 'allow-all') {
+      confirming = true;
+      return;
+    }
+    confirming = false;
+    // Back to the host's level until the host reports the new one: a refused change must not look made.
+    if (level) select.value = level;
+    onchange(next);
+  }
+
+  function confirm(): void {
+    confirming = false;
+    onchange('allow-all');
+  }
+</script>
+
+{#if level}
+  <span class="acp-level-control" data-testid="acp-level-control" data-level={level}>
+    {#if level === 'allow-all'}
+      <span class="acp-allow-all-badge" data-testid="acp-allow-all-badge" title={ACP_PERMISSION_WORDS['allow-all'].hint}>
+        Allow all
+      </span>
+    {/if}
+    <label class="acp-level" title={ACP_PERMISSION_WORDS[level].hint}>
+      <span class="acp-level-label">Permissions</span>
+      <select
+        aria-label="Permissions"
+        data-testid="acp-permission-select"
+        value={confirming ? 'allow-all' : level}
+        {disabled}
+        onchange={(e) => { const select = e.currentTarget as HTMLSelectElement; choose(select.value as AcpPermissionLevel, select); }}
+      >
+        {#each ACP_PERMISSION_LEVELS as option (option)}
+          <option value={option} title={ACP_PERMISSION_WORDS[option].hint}>{ACP_PERMISSION_WORDS[option].label}</option>
+        {/each}
+      </select>
+    </label>
+    {#if confirming}
+      <span class="acp-level-confirm" role="alertdialog" aria-label="Allow all?" data-testid="acp-allow-all-confirm">
+        <span>Approve every request without asking?</span>
+        <button type="button" class="danger" data-testid="acp-allow-all-yes" onclick={confirm}>Allow all</button>
+        <button type="button" data-testid="acp-allow-all-no" onclick={() => (confirming = false)}>Cancel</button>
+      </span>
+    {/if}
+  </span>
+{/if}
+
+<style>
+  .acp-level-control {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    flex-wrap: wrap;
+  }
+
+  .acp-level {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    font-size: 0.75rem;
+    color: var(--text-muted);
+  }
+
+  .acp-level-label {
+    opacity: 0.7;
+  }
+
+  .acp-level select {
+    background: var(--bg-tertiary);
+    color: var(--text-primary);
+    border: 1px solid var(--border-color);
+    border-radius: 3px;
+    padding: 0.1rem 0.2rem;
+    font-size: 0.75rem;
+  }
+
+  .acp-level-control[data-level='allow-all'] .acp-level select {
+    border-color: var(--intent-warning);
+  }
+
+  .acp-level select:disabled {
+    opacity: 0.5;
+  }
+
+  .acp-allow-all-badge {
+    padding: 0.05rem 0.4rem;
+    border-radius: 999px;
+    font-size: 0.7rem;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    color: var(--bg-primary);
+    background: var(--intent-warning);
+  }
+
+  .acp-level-confirm {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    font-size: 0.75rem;
+    color: var(--fg-secondary);
+  }
+
+  .acp-level-confirm button {
+    padding: 0.1rem 0.45rem;
+    font-size: 0.75rem;
+    border-radius: 3px;
+    border: 1px solid var(--border-color);
+    background: var(--bg-tertiary);
+    color: var(--text-primary);
+    cursor: pointer;
+  }
+
+  .acp-level-confirm button.danger {
+    background: var(--intent-warning);
+    border-color: var(--intent-warning);
+    color: var(--bg-primary);
+    font-weight: 600;
+  }
+</style>

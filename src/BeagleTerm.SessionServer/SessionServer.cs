@@ -566,6 +566,9 @@ public sealed partial class SessionServer : IAsyncDisposable
         _processHandler.UserNamedOnDesktops = _desktopHandler.UserNamedDaemonProcesses;
         _processHandler.RowsRenamed = _desktopHandler.NameRowsOf;
         _processHandler.NameMemory = new TerminalNameMemory(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "terminal-names.json"));
+        // The permission level the user last chose per agent and project (AcpPermissionMemory), beside it.
+        _acpHandler.PermissionMemory = new AcpPermissionMemory(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "acp-permissions.json"));
+        _acpHandler.ChatLevels = new AcpPermissionMemory(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "acp-chat-permissions.json"));
         _desktopHandler.Window.HolderOf = _processHandler.HolderClientIdOf;
         _browserWatchHandler = new BrowserWatchRpcHandler(_desktopHandler.Window);
         _smHandler = new SmRpcHandler(_managerRegistry, _transcripts, _clients)
@@ -681,6 +684,9 @@ public sealed partial class SessionServer : IAsyncDisposable
         _processHandler.UserNamedOnDesktops = _desktopHandler.UserNamedDaemonProcesses;
         _processHandler.RowsRenamed = _desktopHandler.NameRowsOf;
         _processHandler.NameMemory = new TerminalNameMemory(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "terminal-names.json"));
+        // The permission level the user last chose per agent and project (AcpPermissionMemory), beside it.
+        _acpHandler.PermissionMemory = new AcpPermissionMemory(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "acp-permissions.json"));
+        _acpHandler.ChatLevels = new AcpPermissionMemory(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "acp-chat-permissions.json"));
         _desktopHandler.Window.HolderOf = _processHandler.HolderClientIdOf;
         _browserWatchHandler = new BrowserWatchRpcHandler(_desktopHandler.Window);
         _smHandler = new SmRpcHandler(_managerRegistry, _transcripts, _clients)
@@ -924,6 +930,9 @@ public sealed partial class SessionServer : IAsyncDisposable
         // A plan lives only in its daemon's memory: a shutdown notice an earlier daemon left behind is about one that is over.
         _hostNotices.ClearStale();
         _shutdownHandler = new Shutdown.ShutdownRpcHandler(_shutdown);
+        // A pending upgrade (or any shutdown plan) holds every chat's prompt queue at turn end, so a busy queue
+        // never starves it; the queue drains when the plan is cancelled. Read through the field: tests swap it.
+        _acpHandler.UpgradeHolds = () => _shutdown?.HasPlan == true;
         _processHandler.Bus = _events;
         _operationHandler.Bus = _events;
         _messageHandler.Bus = _events;

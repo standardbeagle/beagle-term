@@ -4,6 +4,9 @@
    * or two, which is not worth a word; what is said is that it takes longer (so a silent terminal is explained), and
    * that it did not come back, with the one thing to press. A tab on this computer has no reconnect banner of its own:
    * that one is about a remote host.
+   *
+   * And one that is there and does not answer (`local-server.svelte.ts`): what still runs, what a restart ends, and
+   * the button. It says both because the press costs something.
    */
   import { connectionStore, LOCAL_CONNECTION_KEY } from '$lib/stores/connection.svelte';
   import { localHolder } from '$lib/stores/local-holder.svelte';
@@ -72,6 +75,21 @@
       <span class="summary">{cs.error || "BeagleTerm's background process on this computer did not start."}</span>
       <button type="button" disabled={asking} aria-busy={asking} data-testid="local-server-start" onclick={() => void startAgain()}>
         {asking ? 'Starting…' : 'Start it again'}
+      </button>
+    </div>
+  {:else if localServer.notAnswering && !coming}
+    <div class="server-bar failed" role="alert" data-testid="local-server-bar">
+      <span class="icon" aria-hidden="true">!</span>
+      <span class="summary">
+        BeagleTerm's background process isn't answering.
+        {localServer.keepsTerminals
+          ? 'Programs in your terminals are still running, and keep running if you restart it. PowerShell tabs lose their variables, and agent chats stop.'
+          : 'Restarting it ends your terminals, PowerShell tabs and agent chats.'}
+        {#if localServer.error}<span class="error" data-testid="local-server-error">{localServer.error}</span>{/if}
+      </span>
+      <button type="button" disabled={localServer.restarting} aria-busy={localServer.restarting}
+        data-testid="local-server-restart" onclick={() => void localServer.restart()}>
+        {localServer.restarting ? 'Restarting…' : 'Restart it'}
       </button>
     </div>
   {:else if coming && late}

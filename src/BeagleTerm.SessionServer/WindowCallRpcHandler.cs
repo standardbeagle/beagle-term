@@ -113,6 +113,23 @@ internal sealed class WindowCallRpcHandler : RpcHandlerBase
         }
 
         var prefer = callerProcessId is { } pid ? HolderOf?.Invoke(pid) : null;
+
+        // A chat's permission level is decided here, where the caller is proved (ChatOpenPermission).
+        if (domain == "chat" && cmd == "open")
+        {
+            client.TryDeclareWindow(request);
+            var (prepared, refused) = await ChatOpenPermission.PrepareAsync(args, client.IsWindow, callerProcessId,
+                prefer is not null && client.Callers?.Consent is { } consent
+                    ? (process, agent) =>
+                    {
+                        var (title, detail) = ChatOpenPermission.Question(client.Callers.NameOf?.Invoke(process), agent);
+                        return consent.AskOnceAsync(client.Id, process, "open an Allow all chat from", title, detail, ct);
+                    }
+                    : null).ConfigureAwait(false);
+            if (refused is not null) { await FailAsync(client, request, refused.Reason, refused.Detail, ct); return; }
+            args = prepared;
+        }
+
         var answer = await _calls.SendAsync("window.callRequested", callId => new
         {
             callId, domain, cmd, args, callerProcessId,
