@@ -27,6 +27,7 @@
     <strong>{agentName(chat.agent)}</strong>{#if where}<span class="where">{` · ${where}`}</span>{/if}
     <span class="doing" data-waiting={chat.waiting > 0 || undefined}>{doing}{chat.attached ? ' · open on a computer' : ''}</span>
   </span>
+  {#if chat.permission === 'allow-all'}<span class="allow-all" data-testid="mobile-chat-allow-all">Allow all</span>{/if}
   <span class="chev" aria-hidden="true">›</span>
 </button>
 
@@ -72,6 +73,16 @@
   .doing[data-waiting] {
     color: var(--text-primary);
     font-weight: 600;
+  }
+
+  .allow-all {
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--intent-warning, #b45309);
+    color: var(--bg-primary);
+    font-size: 12px;
+    font-weight: 700;
+    white-space: nowrap;
   }
 
   .chev {

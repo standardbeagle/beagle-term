@@ -27,6 +27,8 @@ import {
  * gap and skips; with it set, nothing after may skip — a chat that never answers IS the defect.
  */
 const AGENT_SHIMS = process.env.BEAGLE_E2E_AGENT_SHIMS;
+/** The stand-in by full path on Linux, where the daemon's PATH is the login shell's and a real agent may come first. */
+const shim = (name: string) => (process.platform === 'win32' ? name : `${AGENT_SHIMS}/${name}`);
 
 test.describe.configure({ mode: 'serial' });
 
@@ -50,7 +52,7 @@ test.describe('agent chat commands', () => {
     test.skip(!AGENT_SHIMS, 'agent shims not on the backend PATH (set BEAGLE_E2E_AGENT_SHIMS; see this file)');
     test.setTimeout(120_000);
 
-    await textarea(page).fill('/acp copilot');
+    await textarea(page).fill(`/acp ${shim('copilot')}`);
     await textarea(page).press('Enter');
 
     await expect(acpChat(page), 'ACP panel did not open for /acp copilot').toBeVisible({ timeout: 10_000 });
@@ -69,6 +71,36 @@ test.describe('agent chat commands', () => {
     await acpChatInput(page).fill(marker);
     await acpChatInput(page).press('Enter');
     await expect(acpChatMessages(page), 'the agent behind /acp copilot did not answer')
+      .toContainText(`Echo: ${marker}`, { timeout: 30_000 });
+
+    await acpChatCloseBtn(page).click();
+    await expect(acpChat(page)).not.toBeVisible({ timeout: 5_000 });
+  });
+
+  /**
+   * The hub, 2026-12-13: `/acp agy --dangerously-skip-permissions` launched `agy --dangerously-skip-permissions` —
+   * the flag replaced `acp` — and agy on a pipe never answered the handshake: 120s of "Starting...", then a failure.
+   * The shim, like the real agy, speaks ACP only as `agy acp [flags]`, so this chat answers only if the daemon kept
+   * `acp`. (The flag itself is now the chat's Allow all level, never an argument — acp-permission-level.spec.ts.)
+   */
+  test('/acp agy with a flag still launches agy in ACP mode', async ({ localPage: page }) => {
+    test.skip(!AGENT_SHIMS, 'agent shims not on the backend PATH (set BEAGLE_E2E_AGENT_SHIMS; see this file)');
+    test.setTimeout(120_000);
+
+    await textarea(page).fill(`/acp ${shim('agy')} --dangerously-skip-permissions`);
+    await textarea(page).press('Enter');
+
+    await expect(acpChat(page), 'ACP panel did not open for /acp agy').toBeVisible({ timeout: 10_000 });
+    await expect(
+      acpChatHeader(page),
+      'agy never completed the ACP handshake — was it launched without `acp`?'
+    ).not.toContainText('Starting...', { timeout: 30_000 });
+
+    await expect(acpChatInput(page)).toBeEnabled({ timeout: 15_000 });
+    const marker = `acp-agy-${Date.now()}`;
+    await acpChatInput(page).fill(marker);
+    await acpChatInput(page).press('Enter');
+    await expect(acpChatMessages(page), 'the agent behind /acp agy did not answer')
       .toContainText(`Echo: ${marker}`, { timeout: 30_000 });
 
     await acpChatCloseBtn(page).click();

@@ -53,6 +53,12 @@ export interface PtyRequestEvent {
   /** A directory on the session's host the agent starts in (`/acp --cwd`, `/claude --cwd`), resolved by that host. */
   cwd?: string;
   /**
+   * An `/acp` chat's requested permission level (`chat open --permission`), and whether `chat open` opened it
+   * with no Allow from the user (`openedByCaller`: never started at Allow all). The host decides.
+   */
+  permission?: string;
+  openedByCaller?: boolean;
+  /**
    * The desktop process the new chat belongs to, when the caller knows it (a legacy Copilot chat's
    * "Start an ACP chat" opens beside itself, under its own owner). Otherwise it is resolved from
    * `sessionManagerId`, then the desktop's foreground process.
@@ -71,6 +77,7 @@ const nullAiChatSession: AiChatSession = {
   providerNeedsInput: false, blockedOnUser: false, focusRequest: 0, requestFocus: () => {}, takeFocusRequest: () => null,
   recheckRequest: 0, requestRecheck: () => {}, takeRecheck: () => false,
   bridgeFailure: null,
+  turnFolds: {}, applyTurnFold: () => {}, openFolds: {}, toggleFold: () => {},
   open: () => {}, close: () => {}, background: () => {}, foreground: () => {},
   // Epoch 0, not "now": this stand-in exists only while no desktop is active, and dating it to
   // the present would claim an agent had just produced something. Nothing reads it before a real
@@ -611,7 +618,9 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
           command: event.command,
           initialPrompt: event.initialPrompt,
           sessionManagerId: event.sessionManagerId,
-          ...(event.cwd ? { cwd: event.cwd } : {})
+          ...(event.cwd ? { cwd: event.cwd } : {}),
+          ...(event.permission ? { permission: event.permission } : {}),
+          ...(event.openedByCaller ? { openedByCaller: true } : {})
         }, { ownerProcessId });
       }
       linkNewChat(desktop?.id, overlay, slot);

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using BeagleTerm.Pty.Transport;
+using BeagleTerm.App;
 
 namespace BeagleTerm.PowerShell;
 
@@ -27,22 +28,29 @@ internal sealed class BridgeAiContext : ISessionAgents
 
     public async Task CreateAcpSessionAsync(
         string sessionId, string? correlationId, string? command, string? cwd, string? initialPrompt,
-        CancellationToken ct = default, string? resumeAgentSessionId = null, bool? autoContinue = null,
+        CancellationToken ct = default, string? resumeAgentSessionId = null, string? adoptQueueOf = null, bool? autoContinue = null,
+        string? permission = null, string? defaultPermission = null, bool remoteWindow = false, bool openedByCaller = false,
         JsonElement? mcp = null)
     {
         var bridge = await _getBridge(ct);
-        var response = await bridge.SendRequestAsync("acp.create", new
+        // Only a window's backend builds this context, and it says which window it is: the daemon lets a window — the
+        // user, here or on a paired device — and never a terminal's client start a chat at Allow all (AcpPermissionAuthority).
+        var response = await bridge.SendRequestAsync("acp.create", WindowDeclaration.For(remoteWindow).Into(new Dictionary<string, object?>
         {
-            sessionId,
-            correlationId,
-            command,
-            cwd,
-            initialPrompt,
-            resumeAgentSessionId,
-            autoContinue,
-            sessionManagerId = _sessionManagerId(),
-            mcp
-        }, ct);
+            ["sessionId"] = sessionId,
+            ["correlationId"] = correlationId,
+            ["command"] = command,
+            ["cwd"] = cwd,
+            ["initialPrompt"] = initialPrompt,
+            ["resumeAgentSessionId"] = resumeAgentSessionId,
+            ["adoptQueueOf"] = adoptQueueOf,
+            ["autoContinue"] = autoContinue,
+            ["permission"] = permission,
+            ["defaultPermission"] = defaultPermission,
+            ["openedByCaller"] = openedByCaller,
+            ["sessionManagerId"] = _sessionManagerId(),
+            ["mcp"] = mcp,
+        }), ct);
 
         // The daemon's error text is already allowlisted (RpcErrorScrub, or an
         // AcpUserFacingException composed there), so it is carried as user-facing rather than
@@ -163,5 +171,16 @@ internal sealed class BridgeAiContext : ISessionAgents
 
         if (response.IsError)
             throw new BeagleTerm.Acp.AcpUserFacingException(response.Error!.Message);
+    }
+
+    public async Task<JsonElement?> AcpQueueAsync(
+        string sessionId, string op, string? text, string? itemId, CancellationToken ct = default)
+    {
+        var bridge = await _getBridge(ct);
+        var response = await bridge.SendRequestAsync("acp.queue", new { sessionId, op, text, itemId }, ct);
+        // The daemon's refusals are composed for the user ("That prompt is no longer in the queue").
+        if (response.IsError)
+            throw new BeagleTerm.Acp.AcpUserFacingException(response.Error!.Message);
+        return response.Result;
     }
 }

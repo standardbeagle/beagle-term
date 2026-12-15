@@ -634,6 +634,10 @@ public class TransferMessageHandlerTests
             Assert.Equal("copy", complete.Payload.GetProperty("method").GetString());
             Assert.Equal(dst, complete.Payload.GetProperty("targetDir").GetString());
             Assert.Equal("drop-1", complete.Payload.GetProperty("correlationId").GetString());
+            // The copy's ticks are in before the completion, which is the last word: posted to the pool, they landed
+            // after it, while this test was already reading the list.
+            Assert.Contains(msgs, m => m.Type == "transfer:progress" && m.Payload.GetProperty("bytesTransferred").GetInt64() > 0);
+            Assert.Equal("transfer:complete", msgs[^1].Type);
 
             Assert.Equal("A", File.ReadAllText(Path.Combine(dst, "proj", "a.txt")));
             Assert.Equal("BB", File.ReadAllText(Path.Combine(dst, "proj", "sub", "b.txt")));

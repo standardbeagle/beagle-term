@@ -95,7 +95,23 @@ internal sealed partial class AgentSurface
         // and the line reaches a watch that starts later through its snapshot.
         if (!recordOnly) DeliverToWatchers(sessionId, notification, seq);
         if (recordOnly || ownerId is null || !_clients.TryGetValue(ownerId, out var client)) return;
+        EnqueueWrite(sessionId, client, notification);
+    }
 
+    /// <summary>
+    /// <see cref="Send"/> WITHOUT recording it in the transcript: a statement about this moment (the prompt queue's
+    /// state), which a replay later would make a stale claim. Nobody attached: dropped — the next attach states the
+    /// current value itself. On the same per-session chain, so it keeps its place among the session's notifications.
+    /// </summary>
+    public void SendUnjournaled(string sessionId, string method, object payload)
+    {
+        var ownerId = Journal.OwnerOf(sessionId);
+        if (ownerId is null || !_clients.TryGetValue(ownerId, out var client)) return;
+        EnqueueWrite(sessionId, client, JsonRpcProtocol.SerializeNotification(method, payload));
+    }
+
+    private void EnqueueWrite(string sessionId, ServerClient client, string notification)
+    {
         // Under a lock, not AddOrUpdate: ConcurrentDictionary may run an AddOrUpdate factory more
         // than once under contention and keep only one result, and both factories here have a
         // side effect — starting a write, or scheduling one as a continuation of the previous
@@ -120,14 +136,7 @@ internal sealed partial class AgentSurface
         var notification = JsonRpcProtocol.SerializeNotification(method, payload);
         DeliverToWatchers(sessionId, notification, seq: null);
         if (Journal.OwnerOf(sessionId) is not { } ownerId || !_clients.TryGetValue(ownerId, out var client)) return;
-        lock (_sendChainLock)
-        {
-            _sendChains[sessionId] = _sendChains.TryGetValue(sessionId, out var previous)
-                ? previous.ContinueWith(
-                    _ => WriteQuietlyAsync(client, notification),
-                    CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default).Unwrap()
-                : WriteQuietlyAsync(client, notification);
-        }
+        EnqueueWrite(sessionId, client, notification);
     }
 
     private async Task WriteQuietlyAsync(ServerClient client, string notification)

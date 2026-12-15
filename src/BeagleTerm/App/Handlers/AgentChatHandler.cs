@@ -133,6 +133,8 @@ internal sealed class AgentChatHandler : IMessageHandler, IDisposable
                 ["exited"] = True(s, "exited"),
                 ["recovered"] = True(s, "recovered"),
                 ["attached"] = True(s, "attached"),
+                // How much the agent may do without asking; absent for an ended chat.
+                ["permission"] = Str(s, "permission", 32),
                 ["lastActivity"] = Str(s, "lastActivity", 64),
                 ["place"] = PlaceOf(s),
             });
