@@ -217,9 +217,7 @@ internal sealed class EventBridge : IDisposable
                         stage = e.Stage,
                         stageMessage = e.StageMessage,
                         // What the host lacks and the command that fixes it (failureReason hostsetupneeded).
-                        setup = e.Setup is { } s
-                            ? new { kind = s.Wire, reason = s.Reason, command = s.Command, advice = s.Advice, terminal = s.Terminal, psRemoteUri = s.PsRemoteUri }
-                            : null
+                        setup = e.Setup?.ForClient()
                     });
                     EmitSmStateChanged(e);
                 }

@@ -23,6 +23,8 @@ public enum PsRemoteFailure
     /// <summary>SSH reached the host but it has no <c>powershell</c> subsystem.</summary>
     SubsystemMissing,
     HostKeyRejected,
+    /// <summary>WinRM: this computer may not sign in to a host it cannot identify (TrustedHosts, or HTTPS).</summary>
+    NotTrusted,
     SshClientMissing,
     /// <summary>The disconnected session asked for is not there (ended, or another user's).</summary>
     SessionNotFound,
@@ -42,6 +44,12 @@ public sealed class PsRemoteException : Exception
 
     /// <summary>The SDK's own account of the failure, credential-redacted. Log it; never send it.</summary>
     public string? Detail { get; }
+
+    /// <summary>What has to be set up, and the exact way to do it, when that is known.</summary>
+    public HostSetupProblem? Setup { get; }
+
+    public PsRemoteException(PsRemoteFailure reason, string message, string? detail, Exception? inner, HostSetupProblem? setup)
+        : this(reason, message, detail, inner) => Setup = setup;
 
     public PsRemoteException(PsRemoteFailure reason, string message, string? detail = null, Exception? inner = null)
         : base(message, inner)
@@ -168,8 +176,49 @@ public static class PsRemoteConnector
         catch (Exception ex)
         {
             try { runspace?.Dispose(); } catch { }
-            throw Classify(ex, config, credential);
+            throw await ExplainAsync(Classify(ex, config, credential), config, credential, ct).ConfigureAwait(false);
         }
+    }
+
+    /// <summary>
+    /// Asks the host (or its port) what the failure alone does not say, and turns it into what to set up.
+    /// Anything the question cannot answer leaves <paramref name="failure"/> as it was.
+    /// </summary>
+    internal static async Task<PsRemoteException> ExplainAsync(
+        PsRemoteException failure, PsRemoteTransportConfig config, PSCredential? credential, CancellationToken ct)
+    {
+        if (ct.IsCancellationRequested) return failure;
+        HostSetupProblem? setup = null;
+        if (config.EffectiveTransport == PsRemoteTransport.Ssh)
+        {
+            if (failure.Reason is PsRemoteFailure.SubsystemMissing or PsRemoteFailure.Unknown or PsRemoteFailure.Timeout)
+                setup = PsRemoteSshProbe.Judge(await PsRemoteSshProbe.AskAsync(config, ct).ConfigureAwait(false),
+                    subsystemRefused: failure.Reason == PsRemoteFailure.SubsystemMissing
+                        || await PsRemoteSshProbe.SubsystemRefusedAsync(config, ct).ConfigureAwait(false));
+        }
+        else
+        {
+            setup = failure.Reason switch
+            {
+                PsRemoteFailure.NotTrusted => PsRemoteWinRm.AddTrustedHost(config),
+                PsRemoteFailure.EndpointUnavailable => PsRemoteWinRm.NoEndpoint(config),
+                // A prompted password is asked for again; that is the first thing to try.
+                PsRemoteFailure.AuthFailed when config.Credential != PsRemoteCredentialKind.Prompt && (credential is not null || config.Username is not null) =>
+                    PsRemoteWinRm.NoRights(config, credential?.UserName ?? config.Username!),
+                PsRemoteFailure.HostUnreachable or PsRemoteFailure.Timeout =>
+                    await PsRemoteWinRm.TryPortAsync(config.Hostname, config.EffectivePort, ct).ConfigureAwait(false) switch
+                    {
+                        PsRemoteWinRm.Port.Refused => PsRemoteWinRm.NotListening(config),
+                        PsRemoteWinRm.Port.NoAnswer => PsRemoteWinRm.Blocked(config),
+                        _ => null,
+                    },
+                _ => null,
+            };
+        }
+        if (setup is null) return failure;
+        // A terminal only for what runs in a shell on the host itself: an administrator's PowerShell is the user's to open.
+        if (setup.RunOn is null) setup = setup with { Terminal = HostTerminal.For(config, setup.Command) };
+        return new PsRemoteException(failure.Reason, setup.Sentence(config.HostLabel), failure.Detail, failure.InnerException, setup);
     }
 
     /// <summary>
@@ -308,6 +357,11 @@ public static class PsRemoteConnector
             return new(PsRemoteFailure.AuthFailed,
                 $"Windows has no credentials for the signed-in user that WinRM on {host} can use (a Microsoft " +
                 "account or Windows Hello sign-in keeps none). Use credential=prompt, or a stored secret.", detail, ex);
+        // Before the certificate and reachability texts: WinRM's sentence about TrustedHosts mentions both.
+        if (PsRemoteWinRm.IsNotTrusted(code, text))
+            return new(PsRemoteFailure.NotTrusted,
+                $"This computer cannot verify {host} (it is not in the same domain, and the connection is not HTTPS), so " +
+                "Windows will not sign in to it. Connect over HTTPS (ssl=1), or add it to TrustedHosts.", detail, ex);
         if (code == 5 || Has(text, "access is denied", "access denied", "logon failure", "the user name or password"))
             return new(PsRemoteFailure.AuthFailed,
                 $"WinRM on {host} refused the credentials for {credential?.UserName ?? config.Username ?? "the signed-in user"}" +
@@ -323,7 +377,7 @@ public static class PsRemoteConnector
             return new(PsRemoteFailure.EndpointUnavailable,
                 $"The PowerShell endpoint '{config.ConfigurationName ?? DefaultConfigurationName}' is not available on {host}, " +
                 "or this account may not use it.", detail, ex);
-        if (code is 53 or 1722 or 12029 || ex is SocketException
+        if (code is 53 or 1722 or 12029 or PsRemoteWinRm.CannotConnect or PsRemoteWinRm.NoAnswer || ex is SocketException
             || Has(text, "cannot find the computer", "cannot complete the operation", "winrm client cannot",
                 "the client cannot connect", "network path", "could not be resolved", "no such host"))
             return new(PsRemoteFailure.HostUnreachable,
