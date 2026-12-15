@@ -74,12 +74,14 @@ public class PtyScreenRobustnessTests
     /// <summary>
     /// Absurd CSI parameters. A terminal is expected to clamp these; a parser that allocated
     /// against them would let a process request gigabytes from inside the daemon.
+    /// Counted on this thread, which is where <see cref="PtyScreen.Feed"/> parses. The process's heap belongs to every
+    /// test running beside this one, and one of those holds a 100 MB string.
     /// </summary>
     [Fact]
     public void HugeCsiParameters_DoNotExhaustMemoryOrThrow()
     {
         var screen = NewScreen();
-        var before = GC.GetTotalMemory(forceFullCollection: true);
+        var before = GC.GetAllocatedBytesForCurrentThread();
 
         foreach (var seq in new[]
                  {
@@ -95,13 +97,12 @@ public class PtyScreenRobustnessTests
             screen.Feed(Encoding.UTF8.GetBytes(seq));
         }
 
-        var after = GC.GetTotalMemory(forceFullCollection: true);
-        var grewMb = (after - before) / (1024.0 * 1024.0);
-        _out.WriteLine($"memory delta after absurd CSI params: {grewMb:F1} MB");
+        var allocatedMb = (GC.GetAllocatedBytesForCurrentThread() - before) / (1024.0 * 1024.0);
+        _out.WriteLine($"allocated for absurd CSI params: {allocatedMb:F1} MB");
 
         Assert.NotNull(screen.TrySerialize());
-        Assert.True(grewMb < 64,
-            $"a process should not be able to make the daemon allocate {grewMb:F0} MB with escape sequences");
+        Assert.True(allocatedMb < 64,
+            $"a process should not be able to make the daemon allocate {allocatedMb:F0} MB with escape sequences");
     }
 
     /// <summary>
