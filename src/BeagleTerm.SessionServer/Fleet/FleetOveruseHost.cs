@@ -96,18 +96,39 @@ internal sealed class FleetOveruseHost(
         return output is null ? null : (root, FleetCaps.Parse(output));
     }
 
-    public async Task<bool> RaiseBookingAsync(string machine, string? queue, int pid, double cores, long memMb, string incident, CancellationToken ct)
+    public string Owner { get; } = OwnerName();
+
+    /// <summary>This daemon's stable name for its bookings: its machine and its instance, as plain characters.</summary>
+    private static string OwnerName()
     {
-        if (allocations.Poller(machine) is not { } poller || pid <= 0 || cores <= 0) return false;
+        var raw = Environment.MachineName + "." + BeagleTerm.Utilities.BeagleTermPaths.InstanceName;
+        return new string(raw.Select(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.' ? c : '-').ToArray());
+    }
+
+    public async Task<string?> RaiseBookingAsync(string machine, string? queue, int pid, double cores, long memMb, string incident, CancellationToken ct)
+    {
+        if (allocations.Poller(machine) is not { } poller || pid <= 0 || cores <= 0) return null;
         var args = new List<string>
         {
             "hold", "--wait", "--running", "--pid", pid.ToString(System.Globalization.CultureInfo.InvariantCulture),
             "--cores", ((int)Math.Ceiling(cores)).ToString(System.Globalization.CultureInfo.InvariantCulture),
-            "--label", "overuse=" + incident, "--label", "kind=other",
+            "--label", FleetOveruse.IncidentLabel + "=" + incident, "--label", FleetOveruse.OwnerLabel + "=" + Owner, "--label", "kind=other",
         };
         if (memMb > 0) args.AddRange(["--mem", memMb.ToString(System.Globalization.CultureInfo.InvariantCulture)]);
         if (queue is { Length: > 0 } q && TmanExec.IsPlainWord(q)) args.AddRange(["--queue", q]);
         var result = await TmanExec.RunAsync(poller.Transport, args, FleetMachinePoller.CallTimeout, ct).ConfigureAwait(false);
+        if (result.Verdict(poller.Transport.ViaSsh) != "ok" || result.ExitCode != 0) return null;
+        poller.Wake();
+        // `hold --wait` prints the hold's id and nothing else on stdout; anything else is not an id to release by.
+        var id = result.Stdout.Trim();
+        return id.Length >= 8 && TmanExec.IsPlainWord(id) && !id.Contains('/') ? id : null;
+    }
+
+    public async Task<bool> ReleaseBookingAsync(string machine, string holdId, CancellationToken ct)
+    {
+        if (allocations.Poller(machine) is not { } poller || holdId.Length < 8 || !TmanExec.IsPlainWord(holdId)) return false;
+        var result = await TmanExec.RunAsync(poller.Transport, ["release", holdId, "--reason", "over-use ended"],
+            FleetMachinePoller.CallTimeout, ct).ConfigureAwait(false);
         if (result.Verdict(poller.Transport.ViaSsh) != "ok" || result.ExitCode != 0) return false;
         poller.Wake();
         return true;

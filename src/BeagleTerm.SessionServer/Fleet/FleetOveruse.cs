@@ -26,6 +26,12 @@ internal interface IFleetOveruseHost
     /// <summary>Asks for a machine's tman to be polled now.</summary>
     void Wake(string machine);
 
+    /// <summary>
+    /// Who places this daemon's bookings, stable across restarts and distinct from any other daemon that watches the
+    /// same machines (a plain word). It labels each booking, so a restart finds its own orphans and no one else's.
+    /// </summary>
+    string Owner { get; }
+
     /// <summary>A bus event; <paramref name="processId"/> is the subject terminal, if any.</summary>
     void Emit(string type, string? processId, object data);
 
@@ -39,10 +45,17 @@ internal interface IFleetOveruseHost
     Task<bool> SendRemoteAsync(string hostKey, string processId, string text, CancellationToken ct);
 
     /// <summary>
-    /// Books the extra a run uses in its machine's queue for as long as its process lives (<c>tman hold --running
-    /// --pid</c>), so the queue stops admitting work into room it does not have. True when tman took it.
+    /// Books the extra a run uses in its machine's queue (<c>tman hold --running --pid</c>), so the queue stops admitting
+    /// work into room it does not have. Returns the new hold's id, or null when tman did not take it. The hold lasts as
+    /// long as its pid lives unless <see cref="ReleaseBookingAsync"/> ends it first — and the check always does.
     /// </summary>
-    Task<bool> RaiseBookingAsync(string machine, string? queue, int pid, double cores, long memMb, string incident, CancellationToken ct);
+    Task<string?> RaiseBookingAsync(string machine, string? queue, int pid, double cores, long memMb, string incident, CancellationToken ct);
+
+    /// <summary>
+    /// Ends one booking <see cref="RaiseBookingAsync"/> placed, by its own id (<c>tman release &lt;id&gt;</c>, which refuses
+    /// anything that is not a hold). True when tman ended it.
+    /// </summary>
+    Task<bool> ReleaseBookingAsync(string machine, string holdId, CancellationToken ct);
 
     /// <summary>
     /// The run's project scanned with fleet-caps on its machine (<see cref="FleetCaps"/>): its root and the settings
@@ -115,6 +128,15 @@ internal static class OveruseRule
 
     public static double UnattributedThreshold(double? capacityCores) =>
         Math.Max(UnattributedFloor, (capacityCores ?? 0) * UnattributedShare);
+
+    /// <summary>
+    /// Whether an extra booking adds anything tman does not already charge. tman charges a RUN the larger of its booking
+    /// and what its tree uses now (<c>Admission.ChargeOf</c>), so topping one up counts the excess twice. A HOLD has no
+    /// process of its own and the runs nested in it book nothing, so their use is charged as the host's outside load
+    /// (what the host uses less what the admitted runs account for) — when tman can measure the host. Only a hold on a
+    /// machine whose load tman cannot measure is charged its booking alone.
+    /// </summary>
+    public static bool TopUpNeeded(bool hold, bool loadMeasured) => hold && !loadMeasured;
 
     /// <summary>A running tman run (not a hold, a reservation, or an agents-queue slot).</summary>
     public static bool Eligible(FleetAllocationWire a) =>
@@ -315,6 +337,14 @@ internal sealed class FleetOveruse : IDisposable
     private readonly object _gate = new();
     private readonly Dictionary<string, OveruseMeter> _meters = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Episode> _episodes = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Booking> _bookings = new(StringComparer.Ordinal);
+    /// <summary>
+    /// Holds released, with the machine and when. A machine is polled on its own interval, so any number of ticks read the
+    /// same snapshot, which still lists a hold released since: the sweep leaves it until a snapshot polled AFTER the
+    /// release is read, and releases it again only if that one still lists it.
+    /// </summary>
+    private readonly Dictionary<string, (string Machine, DateTimeOffset At)> _released = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, DateTimeOffset> _releaseRetry = new(StringComparer.Ordinal);
     private readonly Queue<string> _ended = new();
     private readonly SemaphoreSlim _ticking = new(1, 1);
     private readonly ITimer? _timer;
@@ -331,6 +361,8 @@ internal sealed class FleetOveruse : IDisposable
         public string? Name { get; init; }
         public string? Queue { get; init; }
         public int? Pid { get; set; }
+        public bool Hold { get; init; }              // the booking judged is a hold (its work runs nested under it)
+        public bool LoadMeasured { get; set; } = true; // tman measures the host's load, so it charges what the run uses
         public double Booked { get; init; }
         public long? BookedMemMb { get; init; }
         public double Threshold { get; init; }
@@ -402,6 +434,48 @@ internal sealed class FleetOveruse : IDisposable
         catch (Exception ex) { ServerLog.Log($"fleet.overuse: tick failed: {ex.GetType().Name}"); }
     }
 
+    /// <summary>Readings in a row that must agree on a new size before a booking follows the excess to it.</summary>
+    internal const int ResizeAfter = 3;
+    /// <summary>A booking's memory is resized only past this much difference (cores change in whole cores).</summary>
+    internal const long ResizeMemStepMb = 512;
+    /// <summary>How long a machine may stay unreachable before its bookings are given up here (the sweep ends them once it answers).</summary>
+    internal static readonly TimeSpan UnreachableGrace = TimeSpan.FromMinutes(3);
+    /// <summary>How long a placed hold may be missing from the snapshot (the next poll) before it is taken as gone.</summary>
+    internal static readonly TimeSpan SnapshotLag = TimeSpan.FromMinutes(3);
+    /// <summary>The wait before a failed release is tried again.</summary>
+    internal static readonly TimeSpan ReleaseRetry = TimeSpan.FromSeconds(30);
+    /// <summary>The label that names a booking's incident; <see cref="OwnerLabel"/> names the daemon that placed it.</summary>
+    internal const string IncidentLabel = "overuse";
+    internal const string OwnerLabel = "overuse-by";
+
+    /// <summary>
+    /// The extra booking one over-use incident placed: the tman hold's id, its size, and the streak that decides a
+    /// resize. It belongs to the incident's run, not to its episode — the episode ending is what ends it.
+    /// </summary>
+    internal sealed class Booking
+    {
+        public required string Key { get; init; }
+        public required string Incident { get; init; }
+        public required string Machine { get; init; }
+        public required string RunId { get; init; }
+        public string? Queue { get; init; }
+        public int Pid { get; init; }
+        public string? HoldId { get; set; }
+        public bool Placing { get; set; } = true;
+        public double Cores { get; set; }
+        public long MemMb { get; set; }
+        public DateTimeOffset PlacedAt { get; set; }
+        public DateTimeOffset? CountedAt { get; set; }
+        public (int Cores, long MemMb)? Pending { get; set; }
+        public int Streak { get; set; }
+        public DateTimeOffset? UnreachableSince { get; set; }
+        public string? ReleaseWhy { get; set; }
+        public DateTimeOffset? RetryAt { get; set; }
+    }
+
+    /// <summary>Test seam: the bookings placed and not yet ended.</summary>
+    internal IReadOnlyList<Booking> Bookings { get { lock (_gate) return _bookings.Values.ToList(); } }
+
     /// <summary>Test seam: the open episodes.</summary>
     internal IReadOnlyList<Episode> Episodes { get { lock (_gate) return _episodes.Values.ToList(); } }
 
@@ -425,6 +499,7 @@ internal sealed class FleetOveruse : IDisposable
             List<Episode> open;
             lock (_gate) open = _episodes.Values.ToList();
             foreach (var ep in open) await AdvanceAsync(ep, snap, now, ct).ConfigureAwait(false);
+            await ManageBookingsAsync(snap, now, ct).ConfigureAwait(false);
         }
         finally { _ticking.Release(); }
     }
@@ -461,7 +536,7 @@ internal sealed class FleetOveruse : IDisposable
                     {
                         Key = key, Incident = NewIncident(), Machine = machine.Name, RunId = run.Id, Name = run.Name ?? run.Program ?? run.Id,
                         Queue = run.Queue, Booked = booked, BookedMemMb = run.MemMb, Threshold = threshold, Since = now,
-                        AdmittedAt = run.AdmittedAt, Nested = subject.Nested,
+                        AdmittedAt = run.AdmittedAt, Nested = subject.Nested, Hold = run.Hold,
                     };
                     _episodes[key] = ep;
                     started.Add(ep);
@@ -478,6 +553,7 @@ internal sealed class FleetOveruse : IDisposable
                     ep.MemMb = meter.MemMb ?? ep.MemMb;
                     if (meter.CoresOver || meter.MemOver) (ep.CoresOver, ep.MemOver) = (meter.CoresOver, meter.MemOver);
                     ep.Pid = run.Pid ?? ep.Pid;
+                    ep.LoadMeasured = machine.Queues.Any(q => q.Unattributed is not null);
                     ep.Nested = Math.Max(ep.Nested, subject.Nested);
                     var waiting = machine.Queues.FirstOrDefault(q => string.Equals(q.Name, run.Queue ?? "default", StringComparison.Ordinal))?.WaitingCount ?? 0;
                     var severe = OveruseRule.RisksOom(ep.MemMb, run.MemMb, machine.Capacity?.MemMb) ? "oom-risk"
@@ -707,7 +783,7 @@ internal sealed class FleetOveruse : IDisposable
                 (CancelChoice, "Kill it now", "danger"),
                 (LeaveChoice, "Let it finish", "default"),
             };
-            if (ep.Pid is not null) choices.Add((RaiseChoice, $"Raise its booking to {RaiseTo(ep).Cores} cores" + (RaiseTo(ep).MemMb is { } rm ? $" / {Mem(rm)}" : ""), "default"));
+            if (CanTopUp(ep)) choices.Add((RaiseChoice, $"Raise its booking to {RaiseTo(ep).Cores} cores" + (RaiseTo(ep).MemMb is { } rm ? $" / {Mem(rm)}" : ""), "default"));
             question = new OveruseQuestion(id, owner, $"A run is using more than it booked on {ep.Machine}",
                 UserNote(ep, snap, now),
                 choices.Select(c => c.Id == ep.Recommended
@@ -735,8 +811,11 @@ internal sealed class FleetOveruse : IDisposable
     internal static string RecommendationOf(Episode ep) =>
         ep.Severe ? CancelChoice
         : ep.Reply?.Action is Finishing or FixedFuture or Restarting ? LeaveChoice
-        : ep.Pid is not null ? RaiseChoice
+        : CanTopUp(ep) ? RaiseChoice
         : CancelChoice;
+
+    /// <summary>A raised booking is offered only when the run's process is known and tman does not already charge its use (<see cref="OveruseRule.TopUpNeeded"/>).</summary>
+    internal static bool CanTopUp(Episode ep) => ep.Pid is not null && ep.RunId is not null && OveruseRule.TopUpNeeded(ep.Hold, ep.LoadMeasured);
 
     /// <summary>What a raised booking adds: the cores it uses over its booking (rounded up), and the memory likewise.</summary>
     internal static (int Cores, long? MemMb) RaiseTo(Episode ep)
@@ -757,7 +836,7 @@ internal sealed class FleetOveruse : IDisposable
             if (ep is null || ep.Decision is not null) return false;
             if (choice is not (null or CancelChoice or LeaveChoice or RaiseChoice or OkChoice)) return false;
             if (choice is CancelChoice or RaiseChoice && ep.RunId is null) return false;
-            if (choice == RaiseChoice && ep.Pid is null) return false;
+            if (choice == RaiseChoice && !CanTopUp(ep)) return false;
             ep.Decision = choice is CancelChoice or RaiseChoice ? choice : LeaveChoice;
         }
         _host.Withdraw(ownerProcessId, questionId);
@@ -780,12 +859,209 @@ internal sealed class FleetOveruse : IDisposable
     private async Task RaiseAsync(Episode ep)
     {
         var (cores, mem) = RaiseTo(ep);
-        bool ok;
-        try { ok = await _host.RaiseBookingAsync(ep.Machine, ep.Queue, ep.Pid!.Value, cores, mem ?? 0, ep.Incident, CancellationToken.None).ConfigureAwait(false); }
-        catch (Exception ex) { ServerLog.Log($"fleet.overuse: raise failed: {ex.GetType().Name}"); ok = false; }
-        ServerLog.Log($"fleet.overuse: {ep.Incident} raised {ep.Machine}/{ep.RunId} by {cores} cores/{Mem(mem)} {(ok ? "booked" : "failed")}");
-        Announce(ep, ok ? "raised" : "raise-failed", new { cores, memMb = mem });
+        var booking = new Booking
+        {
+            Key = ep.Key, Incident = ep.Incident, Machine = ep.Machine, RunId = ep.RunId!, Queue = ep.Queue, Pid = ep.Pid!.Value,
+            Cores = cores, MemMb = mem ?? 0,
+        };
+        lock (_gate)
+        {
+            // One booking per run: the one standing is resized, never doubled.
+            if (!_bookings.TryAdd(ep.Key, booking))
+            {
+                ServerLog.Log($"fleet.overuse: {ep.Incident} raise of {ep.Machine}/{ep.RunId} refused: it already has a booking");
+                Announce(ep, "raise-failed", new { cores, memMb = mem });
+                return;
+            }
+        }
+        string? id = null;
+        try { id = await _host.RaiseBookingAsync(ep.Machine, ep.Queue, ep.Pid!.Value, cores, mem ?? 0, ep.Incident, CancellationToken.None).ConfigureAwait(false); }
+        catch (Exception ex) { ServerLog.Log($"fleet.overuse: raise failed: {ex.GetType().Name}"); }
+        lock (_gate)
+        {
+            if (id is null) _bookings.Remove(ep.Key);
+            else (booking.HoldId, booking.Placing, booking.PlacedAt) = (id, false, _time.GetUtcNow());
+        }
+        ServerLog.Log($"fleet.overuse: {ep.Incident} raised {ep.Machine}/{ep.RunId} by {cores} cores/{Mem(mem)} {(id is not null ? "booked as " + id : "failed")}");
+        Announce(ep, id is not null ? "raised" : "raise-failed", new { cores, memMb = mem, holdId = id });
     }
+
+    // ---- the booking's life -------------------------------------------------------------------------
+
+    /// <summary>
+    /// What ends or resizes each standing booking, once a tick, then the sweep for any this daemon placed that nothing
+    /// tracks. A booking ends when its episode does (the excess dropped under the threshold for
+    /// <see cref="OveruseRule.EndAfter"/> readings in a row, or the run went), or when its run is no longer there. It follows
+    /// the excess to a new size only once <see cref="ResizeAfter"/> readings in a row agree on the same one, placing the
+    /// new hold before ending the old so the queue is never short. A machine that stays unreachable past
+    /// <see cref="UnreachableGrace"/> is given up on here; the sweep ends the hold when it answers again.
+    /// </summary>
+    private async Task ManageBookingsAsync(FleetSnapshotWire snap, DateTimeOffset now, CancellationToken ct)
+    {
+        List<Booking> standing;
+        lock (_gate) standing = _bookings.Values.Where(b => !b.Placing).ToList();
+        foreach (var b in standing)
+        {
+            try { await ManageAsync(b, snap, now, ct).ConfigureAwait(false); }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (Exception ex) { ServerLog.Log($"fleet.overuse: booking {b.HoldId} step failed: {ex.GetType().Name}"); }
+        }
+        try { await SweepAsync(snap, now, ct).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex) { ServerLog.Log($"fleet.overuse: booking sweep failed: {ex.GetType().Name}"); }
+    }
+
+    private static bool SameMachine(string? a, string? b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+
+    private async Task ManageAsync(Booking b, FleetSnapshotWire snap, DateTimeOffset now, CancellationToken ct)
+    {
+        var machine = snap.Machines.FirstOrDefault(m => SameMachine(m.Name, b.Machine));
+        if (machine is null || machine.State != "ok")
+        {
+            b.UnreachableSince ??= now;
+            if (now - b.UnreachableSince.Value >= UnreachableGrace) Forget(b, "machine-unreachable");
+            return;
+        }
+        b.UnreachableSince = null;
+
+        var hold = snap.Allocations.FirstOrDefault(a => a.Source == "tman" && SameMachine(a.Machine, b.Machine) && (a.TmanId ?? a.Id) == b.HoldId);
+        if (hold is not null && (!hold.Hold || hold.Labels.GetValueOrDefault(IncidentLabel) != b.Incident || hold.Labels.GetValueOrDefault(OwnerLabel) != _host.Owner))
+        {
+            Forget(b, "not-ours"); // an id that is not our hold any more is never released
+            return;
+        }
+        if (hold is null ? now - b.PlacedAt >= SnapshotLag : hold.State is "exited")
+        {
+            Forget(b, "already-ended");
+            return;
+        }
+
+        var run = snap.Allocations.FirstOrDefault(a => a.Source == "tman" && a.Id == b.RunId && SameMachine(a.Machine, b.Machine));
+        Episode? ep;
+        OveruseMeter? meter;
+        lock (_gate)
+        {
+            _episodes.TryGetValue(b.Key, out ep);
+            _meters.TryGetValue(b.Key, out meter);
+        }
+        if (b.ReleaseWhy is null)
+        {
+            if (run is null || !(run.State == "running" || (run.Hold && run.State == "held"))) b.ReleaseWhy = "run-ended";
+            else if (ep is null || ep.Incident != b.Incident) b.ReleaseWhy = "excess-ended";
+        }
+        if (b.ReleaseWhy is not null)
+        {
+            if (b.RetryAt is { } at && now < at) return;
+            if (await _host.ReleaseBookingAsync(b.Machine, b.HoldId!, ct).ConfigureAwait(false))
+            {
+                lock (_gate) { _bookings.Remove(b.Key); NoteReleased(b.Machine, b.HoldId!); }
+                ServerLog.Log($"fleet.overuse: {b.Incident} released {b.Machine}/{b.HoldId} ({b.ReleaseWhy})");
+                AnnounceBooking(b, "released", b.ReleaseWhy);
+                _host.Wake(b.Machine);
+            }
+            else
+            {
+                b.RetryAt = now + ReleaseRetry;
+                ServerLog.Log($"fleet.overuse: {b.Incident} release of {b.Machine}/{b.HoldId} failed ({b.ReleaseWhy}); will retry");
+            }
+            return;
+        }
+        await FollowExcessAsync(b, ep!, meter, ct).ConfigureAwait(false);
+    }
+
+    private async Task FollowExcessAsync(Booking b, Episode ep, OveruseMeter? meter, CancellationToken ct)
+    {
+        var (cores, memOpt) = RaiseTo(ep);
+        var mem = memOpt ?? 0;
+        if (cores == (int)b.Cores && Math.Abs(mem - b.MemMb) < ResizeMemStepMb)
+        {
+            b.Streak = 0;
+            b.Pending = null;
+            return;
+        }
+        // One count per reading, never per tick: the machine is polled less often than the daemon ticks.
+        if (meter?.LastAt is not { } read || b.CountedAt == read) return;
+        b.CountedAt = read;
+        if (b.Pending == (cores, mem)) b.Streak++;
+        else (b.Pending, b.Streak) = ((cores, mem), 1);
+        if (b.Streak < ResizeAfter) return;
+
+        var oldId = b.HoldId!;
+        var id = await _host.RaiseBookingAsync(b.Machine, b.Queue, b.Pid, cores, mem, b.Incident, ct).ConfigureAwait(false);
+        b.Streak = 0;
+        b.Pending = null;
+        if (id is null)
+        {
+            ServerLog.Log($"fleet.overuse: {b.Incident} resize of {b.Machine}/{oldId} to {cores} cores failed; keeping it");
+            return;
+        }
+        var (was, wasMem) = (b.Cores, b.MemMb);
+        (b.HoldId, b.Cores, b.MemMb, b.PlacedAt) = (id, cores, mem, _time.GetUtcNow());
+        ServerLog.Log($"fleet.overuse: {b.Incident} resized {b.Machine}/{oldId} ({was} cores/{wasMem} MB) to {id} ({cores} cores/{mem} MB)");
+        AnnounceBooking(b, "resized", null);
+        // The old one by its own id; if tman does not answer, the sweep ends it (same incident, an id nothing tracks).
+        if (await _host.ReleaseBookingAsync(b.Machine, oldId, ct).ConfigureAwait(false)) lock (_gate) NoteReleased(b.Machine, oldId);
+        else ServerLog.Log($"fleet.overuse: {b.Incident} release of replaced {oldId} failed; the sweep will end it");
+        _host.Wake(b.Machine);
+    }
+
+    // Under _gate.
+    private void NoteReleased(string machine, string holdId)
+    {
+        if (_released.Count < 256) _released[holdId] = (machine, _time.GetUtcNow());
+    }
+
+    private void Forget(Booking b, string why)
+    {
+        lock (_gate) _bookings.Remove(b.Key);
+        ServerLog.Log($"fleet.overuse: {b.Incident} no longer tracks {b.Machine}/{b.HoldId} ({why})");
+        AnnounceBooking(b, "forgotten", why);
+    }
+
+    /// <summary>
+    /// Ends every hold this daemon placed that nothing tracks: one left by a daemon that restarted, one a machine
+    /// that was out of reach could not release, one a resize replaced. Found by its labels (the incident and this
+    /// daemon's <see cref="IFleetOveruseHost.Owner"/>), released by its own id; any other hold is left alone.
+    /// </summary>
+    private async Task SweepAsync(FleetSnapshotWire snap, DateTimeOffset now, CancellationToken ct)
+    {
+        lock (_gate)
+        {
+            // A hold a fresh snapshot no longer lists is done with.
+            foreach (var (id, (machine, at)) in _released.ToList())
+                if (PolledAfter(snap, machine, at) && !snap.Allocations.Any(a => SameMachine(a.Machine, machine) && (a.TmanId ?? a.Id) == id))
+                    _released.Remove(id);
+        }
+        foreach (var a in snap.Allocations)
+        {
+            if (a.Source != "tman" || !a.Hold || a.State == "exited") continue;
+            if (!a.Labels.TryGetValue(IncidentLabel, out var incident) || !incident.StartsWith(IncidentPrefix, StringComparison.Ordinal)) continue;
+            if (a.Labels.GetValueOrDefault(OwnerLabel) != _host.Owner) continue;
+            if (snap.Machines.FirstOrDefault(m => SameMachine(m.Name, a.Machine)) is not { State: "ok" }) continue;
+            var id = a.TmanId ?? a.Id;
+            lock (_gate)
+            {
+                if (_bookings.Values.Any(b => SameMachine(b.Machine, a.Machine) && b.Incident == incident && (b.Placing || b.HoldId == id))) continue;
+                if (_released.TryGetValue(id, out var was) && !PolledAfter(snap, was.Machine, was.At)) continue;
+                if (_releaseRetry.TryGetValue(id, out var at) && now < at) continue;
+            }
+            var ok = await _host.ReleaseBookingAsync(a.Machine, id, ct).ConfigureAwait(false);
+            lock (_gate)
+            {
+                if (ok) { _releaseRetry.Remove(id); NoteReleased(a.Machine, id); }
+                else if (_releaseRetry.Count < 256) _releaseRetry[id] = now + ReleaseRetry;
+            }
+            ServerLog.Log($"fleet.overuse: {incident} sweep of {a.Machine}/{id} {(ok ? "released it" : "failed; will retry")}");
+            if (ok) _host.Emit(EventType, null, new { state = "swept", incident, machine = a.Machine, holdId = id });
+        }
+    }
+
+    /// <summary>Whether the machine's snapshot was polled strictly after <paramref name="at"/>.</summary>
+    private static bool PolledAfter(FleetSnapshotWire snap, string machine, DateTimeOffset at) =>
+        snap.Machines.FirstOrDefault(m => SameMachine(m.Name, machine))?.PolledAt is { } ms && DateTimeOffset.FromUnixTimeMilliseconds(ms) > at;
+
+    private void AnnounceBooking(Booking b, string state, string? why) =>
+        _host.Emit(EventType, null, new { state, incident = b.Incident, machine = b.Machine, runId = b.RunId, holdId = b.HoldId, cores = b.Cores, memMb = b.MemMb, why });
 
     // ---- the agent's answer -------------------------------------------------------------------------
 
@@ -916,7 +1192,7 @@ internal sealed class FleetOveruse : IDisposable
                 + $"workers by the machine, first `{Md(ep.CapFindings[0].Split(':')[0])}`; its agent was told which.");
         if (Unattributed(snap, ep.Machine) is { } un && un.Cores >= OveruseRule.UnattributedThreshold(un.Capacity))
             lines.Add($"Also on {Md(ep.Machine)}: {Cores(un.Cores)} cores busy outside any tman run.");
-        lines.Add(ep.Pid is null
+        lines.Add(!CanTopUp(ep)
             ? "Kill it now, or let it finish."
             : $"Kill it now, let it finish, or raise its booking by what it uses over ({RaiseTo(ep).Cores} cores{(RaiseTo(ep).MemMb is { } rm ? $", {Mem(rm)}" : "")}) so the queue stops admitting work into room it does not have.");
         return string.Join("\n\n", lines);
@@ -1007,5 +1283,16 @@ internal sealed class FleetOveruse : IDisposable
     public void Dispose()
     {
         _timer?.Dispose();
+        // A daemon that stops takes its bookings with it: ended by their own ids, bounded. What this misses (a crash, a
+        // machine out of reach) the next daemon's sweep ends by the owner label.
+        List<Booking> standing;
+        lock (_gate) standing = _bookings.Values.Where(b => b.HoldId is not null).ToList();
+        if (standing.Count == 0) return;
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            Task.WhenAll(standing.Select(b => _host.ReleaseBookingAsync(b.Machine, b.HoldId!, cts.Token))).Wait(TimeSpan.FromSeconds(6));
+        }
+        catch (Exception ex) { ServerLog.Log($"fleet.overuse: releasing bookings at shutdown failed: {ex.GetType().Name}"); }
     }
 }
