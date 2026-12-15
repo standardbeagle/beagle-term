@@ -252,6 +252,14 @@ internal sealed class PtyHostClient : IAsyncDisposable
         if (detach && Has(PtyHostProtocol.Features.Detach)) SendControl(new JsonObject { ["op"] = "detach", ["session"] = session });
     }
 
+    /// <summary>Undoes an attach this client stopped waiting for. The host ignores it when another client holds the session.</summary>
+    internal void LetGo(uint session)
+    {
+        if (!Has(PtyHostProtocol.Features.Detach)) return;
+        try { SendControl(new JsonObject { ["op"] = "detach", ["session"] = session }); }
+        catch (IOException) { /* the connection is gone, and what it held with it */ }
+    }
+
     private void Enqueue(byte[] frame)
     {
         if (!_outbound.Writer.TryWrite(frame)) throw new IOException("the PTY host connection is closed");

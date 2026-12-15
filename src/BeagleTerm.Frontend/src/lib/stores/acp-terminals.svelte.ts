@@ -83,12 +83,3 @@ export function createAcpTerminals() {
 }
 
 export type AcpTerminals = ReturnType<typeof createAcpTerminals>;
-
-/** The distinct terminal ids a tool call's content names, in order (an agent may repeat the item on each update). */
-export function terminalIdsOf(content: { type?: string; terminalId?: string }[]): string[] {
-  const seen: string[] = [];
-  for (const c of content) {
-    if (c.type === 'terminal' && typeof c.terminalId === 'string' && !seen.includes(c.terminalId)) seen.push(c.terminalId);
-  }
-  return seen;
-}

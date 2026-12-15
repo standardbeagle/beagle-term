@@ -320,6 +320,40 @@ public sealed class LocalSessionBridgeManagerReconnectTests
         Assert.NotNull(await manager.GetOrCreateBridgeAsync(new LocalTransportConfig()));
     }
 
+    /// <summary>
+    /// Only a server the window was CONNECTED to and lost counts. One that was slow to start, or that the window stopped
+    /// waiting for, is not a crash: a single crash on a slow machine must not end with BeagleTerm stopped.
+    /// </summary>
+    [Fact]
+    public async Task ServersThatAreSlowToStart_DoNotCountAsStopping()
+    {
+        var attempts = 0;
+        var answers = false;
+        var bridge = new FakeBridge();
+        using var manager = NewManager(_ =>
+        {
+            Interlocked.Increment(ref attempts);
+            return Volatile.Read(ref answers) ? Task.FromResult<ISessionBridge?>(bridge)
+                : Task.FromException<ISessionBridge?>(LocalServerUnavailableException.StillStarting());
+        });
+        var first = new FakeBridge();
+        Volatile.Write(ref answers, true);
+        bridge = first;
+        Assert.True(await manager.TryInitializeAsync());
+        Volatile.Write(ref answers, false);
+        first.RaiseDisconnected();
+        for (var i = 0; i < 2 * LocalSessionBridgeManager.MaxRestarts; i++) Assert.False(await manager.TryInitializeAsync());
+
+        Assert.False(manager.KeepsStopping);
+        var said = await Assert.ThrowsAsync<LocalServerUnavailableException>(() => manager.GetOrCreateBridgeAsync(new LocalTransportConfig()));
+        Assert.Contains("still starting", said.Message);
+        Assert.Contains("left running", said.Message);
+
+        bridge = new FakeBridge();
+        Volatile.Write(ref answers, true);
+        Assert.True(await manager.TryInitializeAsync(), "and it connects when the server answers");
+    }
+
     [Fact]
     public async Task LossesFarApart_AreNotALoop()
     {

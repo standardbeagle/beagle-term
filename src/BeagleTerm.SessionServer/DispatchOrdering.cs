@@ -351,7 +351,7 @@ internal static class DispatchOrdering
         // Agent conversations.
         Add(Conversation("acp"),
             "acp.create", "acp.input", "acp.close", "acp.abort", "acp.permissionResponse",
-            "acp.setConfigOption", "acp.list", "acp.attach", "acp.detach", "acp.watch", "acp.terminalKill");
+            "acp.setConfigOption", "acp.queue", "acp.list", "acp.attach", "acp.detach", "acp.watch", "acp.terminalKill");
         // Ending a watch (AgentSurface.Watch) touches only the surface's thread-safe watch table, and names no session.
         Add(Unordered, "acp.unwatch");
         // A read of one agent terminal's screen, under that screen's own lock: polled, and never queued behind a turn.

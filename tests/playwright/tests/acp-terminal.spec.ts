@@ -117,7 +117,7 @@ test.describe('/acp client terminals', () => {
       // The agent's own report first: it separates a kill that never landed from a block that missed it.
       await expect(acpChatMessages(page), 'the agent never learned the command ended')
         .toContainText(/TERMINAL: exit=/, { timeout: 15_000 });
-      // Ended: the block loses its Stop (and, its call finished, folds into the turn's done bar).
+      // Ended: the block loses its Stop (and, its call finished, folds into the turn's work line).
       await expect(acpChat(page).getByTestId('acp-terminal-stop'),
         'Stop did not end the command; page errors: ' + JSON.stringify(pageErrors.slice(-5)))
         .toHaveCount(0, { timeout: 15_000 });

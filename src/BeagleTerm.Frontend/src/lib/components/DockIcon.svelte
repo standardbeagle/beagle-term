@@ -32,7 +32,7 @@
   import { chatNeedsClock } from '$lib/stores/ai-chat.svelte';
   import { activityClock } from '$lib/stores/activity-clock.svelte';
   import { createHoverCard } from '$lib/utils/hover-card.svelte';
-  import { dockBadges, dockStatusMark } from '$lib/utils/dock-tile';
+  import { dockBadges, dockRingAlert, dockStatusMark } from '$lib/utils/dock-tile';
   import StateRing from './StateRing.svelte';
   import DockHoverCard from './DockHoverCard.svelte';
   import ContextMenu, { type ContextMenuItem } from './ContextMenu.svelte';
@@ -94,6 +94,8 @@
     surfaces.forProcess(process.id, undefined, process.daemonProcessId).filter((s) => isInterview(s)).length
       + askingPostsOf(posts.all, [process.daemonProcessId]).length
   );
+
+  const ringAlert = $derived(dockRingAlert({ asks, status: status?.key }));
 
   const badges = $derived(dockBadges({
     asks,
@@ -164,7 +166,7 @@
   onpointerdown={() => hover.cancel()}
 >
   <div class="icon-face">
-    <StateRing state={ringState} announce={false} tooltip={false} />
+    <StateRing state={ringState} alert={ringAlert} announce={false} tooltip={false} />
     <span class="icon-mark" data-testid="dock-mark" data-mark={identity.mark} aria-hidden="true"></span>
     {#if status}
       <span class="icon-status" data-testid="dock-icon-status" data-tone={status.tone} aria-hidden="true">{status.icon}</span>
