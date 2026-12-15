@@ -10,7 +10,7 @@ namespace BeagleTerm.Tests.Fleet;
 /// a run, how the owner is told (typed when idle; mailbox now and one typed nudge when it next goes idle),
 /// and when the user is asked. Driven tick by tick on a fake clock against a fake host.
 /// </summary>
-public sealed class FleetOveruseTests
+public sealed partial class FleetOveruseTests
 {
     private static readonly DateTimeOffset T0 = DateTimeOffset.Parse("2026-12-03T10:00:00Z", System.Globalization.CultureInfo.InvariantCulture);
     private const string Hub = "hub";
@@ -39,6 +39,9 @@ public sealed class FleetOveruseTests
         public string? Parent;           // tman's parentId: the run this one is nested in
     }
 
+    /// <summary>A tman hold in the rig's machine: ours (labelled with an incident and an owner) or anyone's.</summary>
+    private sealed record RigHold(string Id, string Machine, string? Incident, string? Owner);
+
     private sealed class FakeHost(Rig rig) : IFleetOveruseHost
     {
         public FleetSnapshotWire Snapshot() => rig.Snap();
@@ -65,9 +68,23 @@ public sealed class FleetOveruseTests
             rig.SentRemote.Add((hostKey + "/" + processId, text));
             return Task.FromResult(rig.RemoteReachable);
         }
-        public Task<bool> RaiseBookingAsync(string machine, string? queue, int pid, double cores, long memMb, string incident, CancellationToken ct)
+        public string Owner => Rig.OwnerName;
+        public Task<string?> RaiseBookingAsync(string machine, string? queue, int pid, double cores, long memMb, string incident, CancellationToken ct)
         {
             rig.Raised.Add((machine, pid, cores, memMb, incident));
+            rig.Log.Add("raise:" + cores);
+            if (!rig.RaiseWorks) return Task.FromResult<string?>(null);
+            var id = "holdid" + (++rig.HoldSeq).ToString("D4", System.Globalization.CultureInfo.InvariantCulture);
+            rig.Holds.Add(new RigHold(id, machine, incident, Rig.OwnerName));
+            return Task.FromResult<string?>(id);
+        }
+        public Task<bool> ReleaseBookingAsync(string machine, string holdId, CancellationToken ct)
+        {
+            rig.ReleaseAttempts.Add(machine + "/" + holdId);
+            rig.Log.Add("release:" + holdId);
+            if (!rig.ReleaseWorks) return Task.FromResult(false);
+            rig.Released.Add(machine + "/" + holdId);
+            rig.Holds.RemoveAll(h => h.Id == holdId && h.Machine == machine);
             return Task.FromResult(true);
         }
         public Task<(string Root, IReadOnlyList<string> Findings)?> ScanCapsAsync(string machine, string runId, CancellationToken ct)
@@ -99,10 +116,22 @@ public sealed class FleetOveruseTests
         public int Waiting;
         public double Unattributed;
         public bool Reachable = true;
+        public const string OwnerName = "test-owner";
+        public bool HostMeasured = true;   // tman reports the host's outside load (queue.unattributed)
+        public bool RaiseWorks = true;
+        public bool ReleaseWorks = true;
+        public int HoldSeq;
+        public readonly List<RigHold> Holds = [];
+        public readonly List<string> Released = [];
+        public readonly List<string> ReleaseAttempts = [];
+        public readonly List<string> Log = [];
         public readonly FleetOveruse Check;
         private DateTimeOffset _polled = T0;
 
-        public Rig() => Check = new FleetOveruse(new FakeHost(this), Time, startTimer: false);
+        public Rig() => Check = NewCheck();
+
+        /// <summary>A second check over the same machines: what a restarted daemon is.</summary>
+        public FleetOveruse NewCheck() => new(new FakeHost(this), Time, startTimer: false);
 
         public FleetSnapshotWire Snap()
         {
@@ -110,13 +139,23 @@ public sealed class FleetOveruseTests
             FleetMachineWire Machine(string name, string reach) => new(name, "runner", reach, Reachable || name == Hub ? "ok" : "unreachable", null, at,
                 name, "linux", "native", null, null, new FleetCostWire(12, 32768), null,
                 [new FleetQueueWire("default", new FleetCostWire(12, 32768), new FleetCostWire(2, 0), new FleetCostWire(10, 0),
-                    new FleetCostWire(name == Box ? Unattributed : 0, 0), false, 1, name == Box ? Waiting : 0)], null);
+                    HostMeasured ? new FleetCostWire(name == Box ? Unattributed : 0, 0) : null, false, 1, name == Box ? Waiting : 0)], null);
             var allocs = Runs.Select(r => new FleetAllocationWire(r.Id, r.Machine, r.Queue, r.Kind, r.State, "dotnet-test", "dotnet",
                 new Dictionary<string, string>(r.Labels), r.AgentSession, r.Labels.GetValueOrDefault("agent"), null, null,
                 r.Booked, r.BookedMem, null, null, null, null, null, null, r.Hold, false, false, r.Source, TmanId: r.Id,
                 CurrentCores: r.CoresNow, CpuSeconds: r.Cpu, Origin: r.Origin, Pid: r.Pid, CurrentMemMb: r.MemNow,
                 TmanParentId: r.Parent)).ToList();
+            allocs.AddRange(Holds.Select(h => new FleetAllocationWire(h.Id, h.Machine, "default", "other", "running", "hold", null,
+                HoldLabels(h), null, null, null, null, 5, 1024, null, null, null, null, null, null, true, false, false, "tman", TmanId: h.Id)));
             return new FleetSnapshotWire(1, at, "inst", [], [Machine(Hub, "local"), Machine(Box, "ssh")], allocs, Agents.ToList());
+        }
+
+        private static Dictionary<string, string> HoldLabels(RigHold h)
+        {
+            var labels = new Dictionary<string, string>(StringComparer.Ordinal);
+            if (h.Incident is not null) labels["overuse"] = h.Incident;
+            if (h.Owner is not null) labels["overuse-by"] = h.Owner;
+            return labels;
         }
 
         /// <summary>One poll <paramref name="every"/> later (the runs burn their cores meanwhile), then a tick.</summary>
@@ -426,7 +465,8 @@ public sealed class FleetOveruseTests
         await rig.PollForAsync(TimeSpan.FromMinutes(1));
         var q = Assert.Single(rig.Asked);
         Assert.Equal(Agent, q.OwnerProcessId);
-        Assert.Equal(new[] { "cancel", "leave", "raise" }, q.Choices.Select(c => c.Id));
+        // tman charges an ordinary run what its tree uses (Admission.ChargeOf), so a raised booking is not offered for one.
+        Assert.Equal(new[] { "cancel", "leave" }, q.Choices.Select(c => c.Id));
         Assert.Contains("basebox", q.Markdown);
         Assert.Contains("was told", q.Markdown);
         Assert.Equal("no-reply", rig.Check.Episodes[0].Escalated);
@@ -672,7 +712,7 @@ public sealed class FleetOveruseTests
     [Fact]
     public async Task NeedsUser_AsksTheUserOnTheNextTick_RecommendingARaisedBooking()
     {
-        var rig = await OffendingAsync(ActivityClassifier.Idle);
+        var rig = await OffendingHoldAsync(hostMeasured: false, ownerActivity: ActivityClassifier.Idle);
         var ep = rig.Check.Episodes[0];
         Assert.True(rig.Check.Reply(ep.Incident, FleetOveruse.NeedsUser, "cannot tell if it is nearly done", null).Ok);
         await rig.TickOnlyAsync(FleetOveruse.TickEvery);
@@ -727,20 +767,6 @@ public sealed class FleetOveruseTests
         var long_ = new string('x', 2000) + "\u001b[2J";
         Assert.True(rig.Check.Reply(incident, FleetOveruse.Finishing, long_, null).Ok);
         Assert.Equal(FleetOveruse.MaxNoteChars, rig.Check.Episodes[0].Reply!.Note!.Length);
-    }
-
-    [Fact]
-    public async Task RaiseItsBooking_HoldsWhatItUsesOverForTheRunsLife()
-    {
-        var rig = await OffendingAsync(ownerActivity: null, r => { r.BookedMem = 1024; r.MemNow = 3000; });
-        var q = rig.Asked[0];
-        Assert.True(rig.Check.TryAnswer(q.OwnerProcessId, q.Id, FleetOveruse.RaiseChoice));
-        await Task.Yield();
-        var raised = Assert.Single(rig.Raised);
-        Assert.Equal((Box, 4242, 5.0, 2048L), (raised.Machine, raised.Pid, raised.Cores, raised.MemMb));
-        Assert.Equal(rig.Check.Episodes[0].Incident, raised.Incident);
-        Assert.Contains("raised", rig.Events);
-        Assert.Equal("raised", rig.Check.Episodes[0].Stage);
     }
 
     [Fact]
