@@ -649,6 +649,12 @@ public sealed class WorkspaceConnectionManager
     public Func<CredentialHost, Func<string, CancellationToken, Task<string>>>? PasswordProviderFor { get; set; }
 
     /// <summary>
+    /// The per-host prompt that can offer "Remember this password" (<see cref="SshLoginPasswords"/>).
+    /// Set beside <see cref="PasswordProviderFor"/> by the window; null offers nothing to remember.
+    /// </summary>
+    internal Func<CredentialHost, Func<CredentialQuestion, CancellationToken, Task<CredentialAnswer>>>? QuestionProviderFor { get; set; }
+
+    /// <summary>
     /// Fired when a connection is re-established after a transient drop.
     /// </summary>
     public event EventHandler<WorkspaceReconnectedEventArgs>? Reconnected;
@@ -687,6 +693,7 @@ public sealed class WorkspaceConnectionManager
                 }
                 return await provider(host, ct).ConfigureAwait(false);
             };
+        connection.QuestionProvider = QuestionProviderFor?.Invoke(new CredentialHost(key, config.HostLabel));
         connection.Disconnected += OnConnectionDisconnected;
 
         if (BeagleTrace.IsEnabled(BeagleTrace.Category.Transport))

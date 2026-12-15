@@ -77,6 +77,8 @@ export interface HostSetup {
   runOn?: string | null;
   /** What `command` opens up, when it widens who may connect or what is trusted. */
   opens?: string | null;
+  /** With kind `windowshost`: the same computer over PowerShell remoting; `terminal` is then plain `ssh` to it. */
+  psRemoteUri?: string | null;
 }
 
 export interface ConnectionState {

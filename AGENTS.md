@@ -593,6 +593,14 @@ it is a lifetime switch — it is what made a local `/acp` die on reload while t
 one lived. `AcpMessageHandler.ResolveChannel` takes the bridge whenever the session has a context;
 `LocalAcpChannel` in the GUI is the no-bridge fallback, not the local path.
 
+**An `/acp` chat's permission level is the daemon's, and Allow all is the user's.** Ask / Accept edits / Allow all
+(`AcpPermissionPolicy`, `AcpPermissionAuthority`) are applied by the daemon answering `session/request_permission`
+with the agent's allow-ONCE option, each journaled as `acp.permissionAutoApproved` — never by launching the agent with
+its own skip flag, which would send no requests and leave no record. A typed flag (`AcpAgentDefinition.AllowAllFlags`)
+is taken off the launch line and becomes the level. Only a window sets Allow all; a chat that `chat open` opened
+without the user's Allow says `openedByCaller` and never starts there, whether the level was asked for, typed in
+`agent`, remembered or the default. A resume continues at the conversation's own recorded level and never raises it.
+
 **`ai.*` has no production caller.** `AiSessionManager` / `AiRpcHandler` drive an agent over
 plain stdio pipes, and nothing in the app uses them: `/acp` goes through `AcpRpcHandler`, and
 `/claude` needs a terminal so it goes through `process.spawn` (`ClaudeChat.svelte` speaks
@@ -716,6 +724,10 @@ host's own output goes to the log whole (`HostSetup.Diagnose` reads a crash the 
 foresee). The window says "needs setup", never "unreachable"; "Install it for me" opens a visible
 terminal after showing the command, and nothing else ever runs `sudo`. `HostSetupWatch` then asks the
 host again with an attach-only connect, which uploads nothing, and the window reconnects once it can.
+A Windows computer is told apart by the FIRST command of a connection (`HostPreflight.WindowsQuestion`, one line
+cmd, PowerShell and `sh` all accept): cmd runs the pieces of a POSIX script sent to it, and a Windows sshd answers
+later commands of a connection with the first one's result. Never put an exec before it. It is never watched:
+the window offers `ssh` in a terminal of this computer and PowerShell remoting instead.
 What a host merely goes without (ICU, CA certificates, time zones) is a row in the doctor.
 
 PowerShell remoting answers in the same vocabulary. `PsRemoteConnector.ExplainAsync` asks after a
@@ -981,6 +993,16 @@ stateless must return null so it is not queued behind an unrelated stream. Raisi
 deadline only moves the cliff either way. If you add a long-running RPC, the heartbeat already
 covers it; if you add a *new wire*, carry the heartbeat across it.
 
+**A Windows shell on a WSL host is a command name the daemon resolves** (`windows:pwsh`,
+`WindowsShellHost`; docs/features/windows-shells.md). The name is what a tile, an attachment and a restart
+keep, so every start finds the program, checks its rights and maps the folder again; never record the
+resolved path. Three rules, each measured: it starts through the distro init's `/run/WSL/1_interop`, never
+an inherited `WSL_INTEROP` (a program started through a `wsl.exe`'s own socket dies with that `wsl.exe`, so
+closing the window killed the shell); it is refused at High integrity (interop runs programs as whoever
+started the distro, and a distro started by a highest-privileges task makes every one an administrator's
+with no prompt); and `WSLENV` is cut to what the daemon itself was started with, because it is the only way
+a token or secret could cross.
+
 **The frontend↔GUI hop has one request/response layer: `lib/stores/rpc.ts`.** The bus underneath it
 (`messages.ts`) is fire-and-forget pub/sub, which is right for output streams and wrong for the
 majority of traffic, which is requests expecting exactly one answer. Every feature used to
@@ -1070,6 +1092,30 @@ has answered (`DesktopStopOutcome.RetireAsync`). PowerShell managers are still a
 never created through `sm.connect`, and a stopped manager remains indexed if transcript deletion is
 rejected, so the caller can retry. Bridge acquisition can still start a missing daemon under the
 transport's existing bootstrap policy.
+
+**A shutdown's question is made of fresh facts, and forgetting names its records.** The window asks
+`desktop:shutdownPreview` first (`DesktopWorkFacts`, read from the desktop's owner), never its own
+listing, and sends back what it showed (`seen`), so a desktop that gained work is kept. A host that
+cannot be reached is named in the question that offers "Forget it anyway": at once when the connection
+state already says it is down, else after the connect failed. That answer is `forget: [recordId]` →
+`abandoned` on `desktop.shutdown`: only those records may be left, and everything else is still ended.
+`force` stops nothing, which is why the window no longer sends it: one dead host used to leave the
+desktop's reachable terminals running with nothing pointing at them. The words and the sequence are
+`utils/desktop-shutdown.ts` for every place that offers it; a group is cleared out with one question
+and never forgets anything.
+
+**A record is this host's only when `OwnHostProof` proves it**: an instance id of this data directory's
+daemons (`daemon-instances.json`), a transcript kept here under the record's key, or this host's own
+interface address with this user on ssh's port. A host NAME never proves it, and a wrong yes forgets
+another host's work. A desktop closed before a daemon replacement used to be refused forever. What is
+left unproven, or is on another host, the daemon hands to an open window when a CLI or agent asked
+(`ShutdownThroughWindowAsync`): the window stops it there and asks the daemon for the same shutdown. A
+window's own request is never handed back, and nothing is forgotten on a CLI's behalf.
+
+**A host's listing follows its daemon** (`hostDesktopsStore.applyChange`, from `desktop-sync`), and this
+window's own shutdown, close and rename apply to it at once (`stores/desktop-edits.ts`). A desktop that
+was shut down stays gone for the life of the page (`isGone`): a listing asked for before the shutdown can
+answer after it. A new copy of a host's desktops subscribes there.
 
 **A manager stop ends what its caller names, never what it does not** (`SessionManagerStopRule`, the
 one owner — `sm.stop` and `sm.disconnect` both ask it). One manager can hold terminals several

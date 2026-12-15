@@ -40,9 +40,10 @@ internal static class TerminalNaming
     /// <param name="Folder">The folder label of a terminal in no project, or null.</param>
     /// <param name="Command">The program it was spawned with.</param>
     /// <param name="Args">Its arguments.</param>
+    /// <param name="ShellTitle">A Windows shell's name with its computer, as the start resolved it; null for any other.</param>
     internal sealed record Facts(
         string? Given, string? Title, string? RememberedTitle, string? Agent, string? Project, string? Folder,
-        string? Command, IReadOnlyList<string>? Args);
+        string? Command, IReadOnlyList<string>? Args, string? ShellTitle = null);
 
     /// <param name="Name">What the terminal is called.</param>
     /// <param name="Source">Where the name came from: one of the <c>Source*</c> constants.</param>
@@ -102,6 +103,9 @@ internal static class TerminalNaming
             return new(Cap(where is null ? agentName : $"{agentName} · {where}"), SourceAgent, commandLine);
         }
 
+        // A Windows shell on a WSL host says so and names the computer: "PowerShell" alone reads as the distro's own pwsh.
+        if ((f.ShellTitle ?? WindowsShells.WindowsShellCommand.TitleOf(f.Command)) is { } windowsShell)
+            return new(Cap(windowsShell), SourceShell, commandLine);
         if (program.Length > 0 && Shells.TryGetValue(program, out var shell) && (f.Args is null || f.Args.Count == 0 || IsLoginShellArgs(f.Args)))
             return new(shell, SourceShell, commandLine);
         if (program.Length == 0) return new("shell", SourceShell, commandLine);

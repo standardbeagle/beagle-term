@@ -57,9 +57,11 @@
   import KeybindingsHelp from '$lib/components/KeybindingsHelp.svelte';
   import CredentialPromptHost from '$lib/components/CredentialPromptHost.svelte';
   import ConfirmReplaceServerDialog from '$lib/components/ConfirmReplaceServerDialog.svelte';
+  import ShutdownDesktopDialog from '$lib/components/ShutdownDesktopDialog.svelte';
   import ReplaceServerChoiceDialog from '$lib/components/ReplaceServerChoiceDialog.svelte';
   import { replaceChoice } from '$lib/stores/replace-choice.svelte';
   import { localHolder } from '$lib/stores/local-holder.svelte';
+  import { localServer } from '$lib/stores/local-server.svelte';
   import { liveUpgradeStore } from '$lib/stores/live-upgrade.svelte';
   import SecretConsentDialog from '$lib/components/SecretConsentDialog.svelte';
   import WebDeviceApprovalDialog from '$lib/components/WebDeviceApprovalDialog.svelte';
@@ -99,7 +101,7 @@
   import { POWER_ACTIONS, type PowerActionId } from '$lib/utils/power-actions';
   import AppMenu from '$lib/components/AppMenu.svelte';
   import { DOCS_URL, type AppMenuActId } from '$lib/utils/app-menu';
-  import { confirmShutdownDesktop } from '$lib/utils/desktop-shutdown';
+  import { desktopShutdowns } from '$lib/stores/desktop-shutdowns.svelte';
   import { defaultOpenTarget } from '$lib/stores/browser-preferences.svelte';
   import { preferences } from '$lib/stores/preferences.svelte';
   import FileTree from '$lib/components/FileTree.svelte';
@@ -135,6 +137,8 @@
   import { startWindowCalls } from '$lib/stores/window-call-wiring';
   import { startDesktopSync } from '$lib/stores/desktop-sync';
   import { connectionKindFromString } from '$lib/utils/connection';
+  import type { ConnectionEntry } from '$lib/utils/connection-autocomplete';
+  import { connectedShellHosts, openWindowsShell } from '$lib/stores/windows-shells';
 
   // --- Panel toggles (the right rail's visibility is dockStore's) ---
   let showEnvVars = $state(false);
@@ -231,12 +235,7 @@
       // The rail row's own Close and Shut down, for the desktop on screen.
       case 'desktop-close': if (desktop) desktopStore.closeDesktop(desktop.id); break;
       case 'desktop-shutdown':
-        if (desktop) {
-          void confirmShutdownDesktop(
-            { id: desktop.id, name: desktop.name, processCount: desktop.processes.length },
-            { confirm: (m) => confirm(m), shutdown: (d, force) => desktopStore.shutdownDesktop(d, force) }
-          );
-        }
+        if (desktop) void desktopShutdowns.one(desktop);
         break;
       case 'reload': case 'exit': case 'close-all': runPowerAction(id); break;
     }
@@ -297,10 +296,14 @@
   let terminalRef = $derived(overlayManager.activeOverlay?.terminalRef);
 
   // --- Connection handling ---
-  function handleSelectConnection(connection: { kind: string; name: string; uri?: string }) {
+  function handleSelectConnection(connection: ConnectionEntry) {
     const desktopId = desktopStore.activeDesktopId;
     if (!desktopId) return;
     showConnectionPopup = false;
+    if (connection.shell) {
+      openWindowsShell(desktopId, connection.shell);
+      return;
+    }
 
     const kind = connectionKindFromString(connection.kind);
     if (kind === 'local') {
@@ -758,6 +761,7 @@
     const stopReplaceFlows = replaceFlows.initialize();
     // This computer's session socket held by a daemon the window will not use (elevated / another session): say so.
     const stopLocalHolder = localHolder.initialize();
+    const stopLocalServer = localServer.initialize();
     // A host's session server upgraded live with nothing cut off: a status on its badge, never a message.
     const stopLiveUpgrades = liveUpgradeStore.initialize();
     // Terminals raise attention like the agent chats do: `claude` typed at the command bar asks
@@ -955,6 +959,7 @@
       stopSlotWaits();
       stopReplaceFlows();
       stopLocalHolder();
+      stopLocalServer();
       stopLiveUpgrades();
       stopProcessLook();
       stopProcessPlaces();
@@ -1239,6 +1244,7 @@
       onSelectConnection={handleSelectConnection}
       onRunCommand={handleRunCommand}
       onClose={() => { showConnectionPopup = false; }}
+      shellHosts={connectedShellHosts()}
     />
   {/if}
   {#if showGoto}
@@ -1293,6 +1299,12 @@
       onChoose={(c) => replaceChoice.choose(c)}
       onClose={() => replaceChoice.close()}
     />
+  {/if}
+  <!-- What shutting down one desktop, or a group of closed ones, would end (desktop-shutdowns). -->
+  {#if desktopShutdowns.question}
+    {#key desktopShutdowns.question}
+      <ShutdownDesktopDialog question={desktopShutdowns.question} onAnswer={(yes) => desktopShutdowns.answer(yes)} />
+    {/key}
   {/if}
   <!-- Secrets reaching a host only through hosts:* (SPEC §6.2). Subscribes its own store. -->
   <SecretConsentDialog />

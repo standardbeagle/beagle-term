@@ -146,9 +146,9 @@ async function expectOutput(page: Page, text: string): Promise<void> {
 async function shutdownDesktop(page: Page, id: string): Promise<void> {
   await page.evaluate(async (id) => {
     const ds = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as {
-      desktopStore: { shutdownDesktop(id: string, force?: boolean): Promise<boolean> };
+      desktopStore: { shutdownDesktop(id: string, options?: { force?: boolean }): Promise<unknown> };
     };
-    await ds.desktopStore.shutdownDesktop(id, true);
+    await ds.desktopStore.shutdownDesktop(id, { force: true });
   }, id).catch(() => undefined);
 }
 

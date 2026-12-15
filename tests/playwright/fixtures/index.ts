@@ -291,6 +291,17 @@ export async function statusMenu(page: Page, item: StatusMenuItem): Promise<void
 }
 
 /**
+ * Answers the shutdown question (ShutdownDesktopDialog). Every shutdown of a desktop that holds
+ * something asks it; an empty one goes unasked, so a spec must know which it has.
+ */
+export async function answerShutdown(page: Page, answer: "confirm" | "keep" = "confirm"): Promise<void> {
+  const dialog = page.getByTestId("shutdown-desktop-dialog");
+  await expect(dialog).toBeVisible({ timeout: 15_000 });
+  await dialog.getByTestId(`shutdown-desktop-${answer}`).click();
+  await expect(dialog).toHaveCount(0, { timeout: 5_000 });
+}
+
+/**
  * The app menu (≡, top left of the rail; AppMenu.svelte): Settings, shortcuts, help, the active
  * desktop's Close and Shut down, the update row, Report a problem, Send feedback, and Reload / Exit /
  * Close all. Opens it and picks the item by its test id (`app-menu-settings`, `app-reload`, ...).
@@ -1035,7 +1046,6 @@ async function shutdownDetachedDesktops(page: Page): Promise<void> {
   for (let i = 0; i < 50; i++) {
     const count = await items.count();
     if (count === 0) return;
-    page.once("dialog", (dialog) => dialog.accept().catch(() => {}));
     const clicked = await items
       .first()
       .locator(".detached-action.shutdown")
@@ -1043,11 +1053,14 @@ async function shutdownDetachedDesktops(page: Page): Promise<void> {
       .then(() => true)
       .catch(() => false);
     if (!clicked) return;
-    const shrank = await expect(items)
-      .toHaveCount(count - 1, { timeout: 5_000 })
-      .then(() => true)
-      .catch(() => false);
-    if (!shrank) return;
+    // It asks unless the desktop is empty, and asks again about a host that cannot be reached.
+    const confirm = page.getByTestId("shutdown-desktop-confirm");
+    const deadline = Date.now() + 15_000;
+    while ((await items.count()) >= count) {
+      if (Date.now() > deadline) return;
+      if (await confirm.isVisible().catch(() => false)) await confirm.click({ timeout: 2_000 }).catch(() => {});
+      else await page.waitForTimeout(100);
+    }
   }
 }
 
@@ -1145,7 +1158,7 @@ export async function resetAppState(page: Page): Promise<void> {
   // to the sidebar's Detached list, and that list is persisted in the E2E instance's own
   // sessions.db. Left alone it grows by one per run of every spec that closes a tab, so a test
   // that asserts on the Detached list sees ten strangers with the same name. Shutdown is the
-  // deliberate act (it asks via confirm(), which is accepted here) — the fixture is the one
+  // deliberate act (it asks, and is answered here) — the fixture is the one
   // place that legitimately ends work another test left running.
   await shutdownDetachedDesktops(page);
 
@@ -1593,6 +1606,35 @@ export async function readXtermContent(page: Page): Promise<string> {
     }
     return rows.join('\n').trimEnd();
   });
+}
+
+/**
+ * The text of the ONE terminal inside `scope` (a block, a pane), where {@link readXtermContent} reads
+ * whichever xterm comes first on the desktop. '' while `scope` has no terminal yet.
+ */
+export async function readXtermContentIn(scope: Locator): Promise<string> {
+  const xterm = scope.locator('.xterm').first();
+  if ((await xterm.count()) === 0) return '';
+  return xterm.evaluate((el) => {
+    const terminal = (el as HTMLElement & {
+      __beagleXterm?: { buffer: { active: { length: number; getLine(i: number): { translateToString(trimRight?: boolean): string } | undefined } } };
+    }).__beagleXterm;
+    if (!terminal) return '';
+    const buffer = terminal.buffer.active;
+    const rows: string[] = [];
+    for (let i = 0; i < buffer.length; i++) rows.push(buffer.getLine(i)?.translateToString(true) ?? '');
+    return rows.join('\n').trimEnd();
+  });
+}
+
+/** Types into the ONE terminal inside `scope` (see {@link readXtermContentIn}), then Enter unless told not to. */
+export async function typeInXtermIn(page: Page, scope: Locator, text: string, pressEnter = true): Promise<void> {
+  const xterm = scope.locator('.xterm').first();
+  // Near the top-left, where the rows are (see focusXterm).
+  await xterm.click({ position: { x: 20, y: 6 } });
+  await xterm.locator('.xterm-helper-textarea').focus();
+  await page.keyboard.type(text);
+  if (pressEnter) await page.keyboard.press('Enter');
 }
 
 /**

@@ -29,6 +29,8 @@ public enum HostSetupKind
     SshSubsystem,
     /// <summary>PowerShell remoting over WinRM: something on the target or on this computer stops it.</summary>
     WinRm,
+    /// <summary>The host is a Windows computer; the session server runs on Linux.</summary>
+    WindowsHost,
 }
 
 /// <summary>
@@ -53,10 +55,13 @@ public sealed record HostSetupProblem(HostSetupKind Kind, string Reason, string?
     /// <summary>What the command opens up, for one that widens who may connect or what is trusted.</summary>
     public string? Opens { get; init; }
 
+    /// <summary>For <see cref="HostSetupKind.WindowsHost"/>: the same computer over PowerShell remoting.</summary>
+    public string? PsRemoteUri { get; init; }
+
     public string Wire => Kind.ToString().ToLowerInvariant();
 
     /// <summary>As the window receives it, on every path (a connection's state, a failed connect, the doctor).</summary>
-    public object ForClient() => new { kind = Wire, reason = Reason, command = Command, advice = Advice, terminal = Terminal, runOn = RunOn, opens = Opens };
+    public object ForClient() => new { kind = Wire, reason = Reason, command = Command, advice = Advice, terminal = Terminal, runOn = RunOn, opens = Opens, psRemoteUri = PsRemoteUri };
 
     /// <summary>The whole instruction: the reason, then the command or the advice.</summary>
     public string Sentence(string host) =>
@@ -136,12 +141,7 @@ internal static class HostTerminal
                     ? ["wsl.exe", "-d", distro, "-e", "sh", "-c", script]
                     : ["wsl.exe", "-e", "sh", "-c", script];
             case WorkspaceTransportConfig ssh:
-                // The alias by itself when there is one: OpenSSH then reads its port, user and keys as the user's own `ssh box` does.
-                var to = ssh.HostAlias ?? (ssh.Username is { Length: > 0 } user ? $"{user}@{ssh.Hostname}" : ssh.Hostname);
-                if (to.StartsWith('-')) return null;
-                return ssh.HostAlias is not null || ssh.PortIsDefaulted
-                    ? ["ssh", "-t", to, script]
-                    : ["ssh", "-t", "-p", ssh.Port.ToString(System.Globalization.CultureInfo.InvariantCulture), to, script];
+                return Ssh(ssh) is { } to ? [.. to, script] : null;
             case PsRemoteTransportConfig { EffectiveTransport: PsRemoteTransport.Ssh } remoting:
             {
                 var host = remoting.Username is { Length: > 0 } name ? $"{name}@{remoting.Hostname}" : remoting.Hostname;
@@ -153,6 +153,20 @@ internal static class HostTerminal
             default:
                 return null;
         }
+    }
+
+    /// <summary>The host's own login shell in a terminal of this computer: <c>ssh -t box</c>.</summary>
+    internal static IReadOnlyList<string>? Plain(TransportConfig? config) =>
+        config is WorkspaceTransportConfig ssh ? Ssh(ssh) : null;
+
+    private static IReadOnlyList<string>? Ssh(WorkspaceTransportConfig ssh)
+    {
+        // The alias by itself when there is one: OpenSSH then reads its port, user and keys as the user's own `ssh box` does.
+        var to = ssh.HostAlias ?? (ssh.Username is { Length: > 0 } user ? $"{user}@{ssh.Hostname}" : ssh.Hostname);
+        if (to.StartsWith('-')) return null;
+        return ssh.HostAlias is not null || ssh.PortIsDefaulted
+            ? ["ssh", "-t", to]
+            : ["ssh", "-t", "-p", ssh.Port.ToString(System.Globalization.CultureInfo.InvariantCulture), to];
     }
 }
 
@@ -286,6 +300,20 @@ internal static partial class HostSetup
     internal static readonly HostSetupProblem NoSocketDirectory = new(HostSetupKind.NoSocketDirectory,
         "there is no directory the session server can put its socket in", null,
         "Make /tmp writable on that host, or name a writable directory as `runtime` in ~/.config/beagleterm/paths.conf there.");
+
+    /// <summary>
+    /// A Windows computer: what works there instead. Its shells are also reachable, with a session server, through a
+    /// WSL distro of it that runs an SSH server of its own (docs/features/windows-shells.md).
+    /// </summary>
+    internal static HostSetupProblem Windows(TransportConfig? config) => new(HostSetupKind.WindowsHost,
+        "it is a Windows computer, and the session server runs on Linux", null,
+        "Open a plain SSH terminal or use PowerShell remoting. For terminals that survive a disconnect, connect to a WSL distro on that computer that runs its own SSH server.")
+    {
+        Terminal = HostTerminal.Plain(config),
+        PsRemoteUri = config is WorkspaceTransportConfig ssh
+            ? $"psremote://{(string.IsNullOrEmpty(ssh.Username) ? "" : Uri.EscapeDataString(ssh.Username) + "@")}{(ssh.Hostname.Contains(':') ? $"[{ssh.Hostname}]" : ssh.Hostname)}"
+            : null,
+    };
 
     internal static HostSetupProblem DiskFull(string shortfall) => new(HostSetupKind.DiskFull, shortfall, null,
         "Free some space on that host.");

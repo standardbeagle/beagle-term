@@ -6,17 +6,22 @@ const createDesktop = vi.fn(() => 'new-id');
 const sessionManagers = vi.hoisted(() => new Map<string, any>());
 
 vi.mock('./rpc', () => ({ tryRequest: (...a: unknown[]) => tryRequest(...a) }));
+const openTabs = vi.hoisted(() => ({ list: [] as { id: string }[] }));
 vi.mock('./desktop.svelte', () => ({
   desktopStore: {
+    get desktops() { return openTabs.list; },
     attachOwnedDesktop: (...a: unknown[]) => attachOwnedDesktop(...a),
     createDesktop: (...a: unknown[]) => createDesktop(...(a as []))
   }
 }));
 vi.mock('./session-manager.svelte', () => ({ sessionManagerStore: { sessionManagers } }));
 const hostStates = vi.hoisted(() => new Map<string, { state: string }>());
+const pinned = vi.hoisted(() => ({ list: [] as { key: string; uri: string; label: string | null; order: number; source: string }[] }));
+vi.mock('./pinned-hosts.svelte', () => ({ pinnedHosts: { list: () => pinned.list, connections: () => {} } }));
 vi.mock('./connection.svelte', () => ({ connectionStore: { getConnectionState: (k: string) => hostStates.get(k) } }));
 
-import { hostDesktopsStore, connectedHosts, connectedHostUris, toHostDesktop, lastSeenText } from './host-desktops.svelte';
+import { noteDesktopEdit, resetGoneDesktops } from './desktop-edits';
+import { knownConnections, hostDesktopsStore, connectedHosts, connectedHostUris, toHostDesktop, lastSeenText } from './host-desktops.svelte';
 
 const HOST = 'workspace://me@box:22';
 const KEY = 'me@box:22';
@@ -28,6 +33,9 @@ beforeEach(() => {
   attachOwnedDesktop.mockReset();
   sessionManagers.clear();
   hostStates.clear();
+  pinned.list = [];
+  openTabs.list = [];
+  resetGoneDesktops();
   hostDesktopsStore.reset();
 });
 
@@ -94,6 +102,20 @@ describe('connectedHosts (a host that is down)', () => {
     await hostDesktopsStore.refreshConnected();
     expect(tryRequest).toHaveBeenCalledTimes(1);
     expect(hostDesktopsStore.listings[KEY]?.stale).toBe(true);
+  });
+});
+
+describe('knownConnections', () => {
+  it('names every SSH host by the key it is reported under, with or without a reported state', () => {
+    const sm = (key: string, state: string) => ({ connectionKind: 'ssh', connectionUri: `workspace://${key.split(':')[0]}`, connectionKey: key, state });
+    expect(knownConnections(
+      [sm('me@10.0.0.1:22', 'connected'), sm('me@10.0.0.2:22', 'connected'), { connectionKind: 'wsl', connectionUri: 'wsl://Ubuntu', connectionKey: 'Ubuntu', state: 'connected' }],
+      [['me@10.0.0.2:22', { state: 'disconnected' }], ['me@10.0.0.3:22', { state: 'failed' }], ['local', { state: 'connected' }]]
+    )).toEqual([
+      { key: 'me@10.0.0.1:22', uri: 'workspace://me@10.0.0.1', connected: true },
+      { key: 'me@10.0.0.2:22', uri: 'workspace://me@10.0.0.2', connected: false },
+      { key: 'me@10.0.0.3:22', uri: 'workspace://me@10.0.0.3:22', connected: false }
+    ]);
   });
 });
 
@@ -233,5 +255,92 @@ describe('hostDesktopsStore', () => {
       vi.clearAllTimers();
       vi.useRealTimers();
     }
+  });
+});
+
+describe('a configured host (always show)', () => {
+  it('is live once its connection is up, with no session manager on it, so Connect\'s listing does not go stale', async () => {
+    pinned.list = [{ key: KEY, uri: HOST, label: 'box', order: 0, source: 'profiles' }];
+    expect(hostDesktopsStore.liveHosts()).toEqual([]);
+    hostStates.set(KEY, { state: 'connected' });
+    expect(hostDesktopsStore.liveHosts()).toEqual([{ key: KEY, uri: HOST, label: 'box' }]);
+    tryRequest.mockResolvedValue({ ok: true, value: { status: 'ok', desktops: [rec('d1')] } });
+    await hostDesktopsStore.refreshConnected();
+    expect(hostDesktopsStore.listingFor(KEY)).toMatchObject({ status: 'ok', stale: false });
+  });
+
+  it('is never asked while it is not connected: nothing connects it but the user', async () => {
+    pinned.list = [{ key: KEY, uri: HOST, label: 'box', order: 0, source: 'profiles' }];
+    await hostDesktopsStore.refreshConnected();
+    expect(tryRequest).not.toHaveBeenCalled();
+  });
+});
+
+describe('a listing follows its daemon', () => {
+  const ok = (...desktops: unknown[]) => ({ ok: true, value: { status: 'ok', desktops } });
+  const ids = () => hostDesktopsStore.listings[KEY].desktops.map((d) => d.id);
+  const list = async (...desktops: unknown[]) => {
+    sessionManagers.set('sm', { connectionKind: 'ssh', connectionUri: HOST, connectionKey: KEY, state: 'connected' });
+    tryRequest.mockResolvedValue(ok(...desktops));
+    await hostDesktopsStore.refresh(KEY, AT);
+  };
+
+  it('drops a desktop another client shut down, and renames and closes one', async () => {
+    await list(rec('a'), rec('b'));
+    hostDesktopsStore.applyChange({ host: HOST, op: 'shutdown', removed: ['a'] });
+    expect(ids()).toEqual(['b']);
+    hostDesktopsStore.applyChange({ host: HOST, op: 'rename', desktops: [{ id: 'b', name: 'B2', processes: [] }] });
+    hostDesktopsStore.applyChange({ host: HOST, op: 'detach', desktops: [{ id: 'b', name: 'B2', detachedAt: '2026-12-14', processes: [] }] });
+    expect(hostDesktopsStore.listings[KEY].desktops[0]).toMatchObject({ name: 'B2', detachedAt: '2026-12-14', processCount: 0, empty: true });
+  });
+
+  it("applies this window's own shutdown, close and rename at once", async () => {
+    await list(rec('a'), rec('b'));
+    noteDesktopEdit({ kind: 'renamed', id: 'b', name: 'mine' });
+    noteDesktopEdit({ kind: 'closed', id: 'b', at: '2026-12-14' });
+    noteDesktopEdit({ kind: 'gone', id: 'a' });
+    expect(hostDesktopsStore.listings[KEY].desktops).toMatchObject([{ id: 'b', name: 'mine', detachedAt: '2026-12-14' }]);
+  });
+
+  it('never brings back a desktop that was shut down while the host was being listed', async () => {
+    await list(rec('a'), rec('b'));
+    let answer!: (v: unknown) => void;
+    tryRequest.mockImplementationOnce(() => new Promise((r) => { answer = r; }));
+    const listing = hostDesktopsStore.refresh(KEY);
+    noteDesktopEdit({ kind: 'gone', id: 'a' });
+    answer(ok(rec('a'), rec('b')));
+    await listing;
+    expect(ids()).toEqual(['b']);
+  });
+
+  it('reads the host again for a desktop it has not listed, once for a burst, and not once it is down', async () => {
+    vi.useFakeTimers();
+    try {
+      await list(rec('a'));
+      tryRequest.mockClear();
+      tryRequest.mockResolvedValue(ok(rec('a'), rec('new')));
+      const made = { host: HOST, op: 'create', desktopId: 'new', desktops: [{ id: 'new', name: 'new', processes: [] }] };
+      hostDesktopsStore.applyChange(made);
+      hostDesktopsStore.applyChange({ ...made, op: 'addProcess' });
+      await vi.advanceTimersByTimeAsync(500);
+      expect(tryRequest).toHaveBeenCalledTimes(1);
+      expect(ids()).toEqual(['a', 'new']);
+
+      hostDesktopsStore.applyChange({ host: HOST, op: 'create', desktopId: 'x', desktops: [{ id: 'x', name: 'x' }] });
+      hostStates.set(KEY, { state: 'disconnected' });
+      await vi.advanceTimersByTimeAsync(500);
+      expect(tryRequest).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('calls a desktop empty only when nothing on it would be ended or lost', () => {
+    const of = (over: object) => toHostDesktop({ id: 'x', processes: [], attachments: [], ...over }).empty;
+    expect(of({})).toBe(true);
+    expect(of({ processes: [{ type: 'browser' }], attachments: [{ kind: 'widget' }] })).toBe(true);
+    expect(of({ processes: [{ type: 'powershell', state: 'running' }] })).toBe(false);
+    expect(of({ attachments: [{ kind: 'acp' }] })).toBe(false);
+    expect(of({ attachments: [{ kind: 'editor' }] })).toBe(false);
   });
 });

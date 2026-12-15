@@ -77,6 +77,22 @@ afterEach(() => {
   document.querySelectorAll('[data-testid="dock-hover"]').forEach((n) => n.remove());
 });
 
+describe('NodeRow status badges', () => {
+  it('shows what this terminal\'s program set, inert inside the treeitem and named in its label', async () => {
+    render({ badges: [{ key: 'post', value: 'crossing-out', processId: 'd2' }, { key: 'mode', value: 'split', processId: 'd2' }] });
+    await settle();
+    expect([...row().querySelectorAll('[data-testid="activity-badge"]')].map((b) => b.textContent)).toEqual(['post=crossing-out', 'mode=split']);
+    expect(row().querySelector('[data-testid="activity-badges"] button')).toBeNull();
+    expect(row().getAttribute('aria-label')).toContain('post=crossing-out, mode=split');
+  });
+
+  it('has no badge line without any', async () => {
+    render();
+    await settle();
+    expect(row().querySelector('[data-testid="activity-badges"]')).toBeNull();
+  });
+});
+
 describe('NodeRow identity', () => {
   it('leads an agent row with its mark, the project and branch · task, instead of the path', async () => {
     h.activity.set('d2', { state: 'idle', agent: 'claude', title: 'claude-task' });

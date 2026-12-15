@@ -14,7 +14,8 @@ import {
 import type { PendingAgentRestore } from './desktop-shared';
 import { desktopStore } from './desktop.svelte';
 import { centerFocus } from './center-focus.svelte';
-import { send } from './messages';
+import { on, send } from './messages';
+import { hostKeyOfSessionManager } from './host-recovery.svelte';
 import { sendLayoutCommand } from './layout-commands';
 import { editRounds } from './edit-rounds.svelte';
 import { railSources } from './rail-sources';
@@ -52,6 +53,12 @@ export interface PtyRequestEvent {
   /** A directory on the session's host the agent starts in (`/acp --cwd`, `/claude --cwd`), resolved by that host. */
   cwd?: string;
   /**
+   * An `/acp` chat's requested permission level (`chat open --permission`), and whether `chat open` opened it
+   * with no Allow from the user (`openedByCaller`: never started at Allow all). The host decides.
+   */
+  permission?: string;
+  openedByCaller?: boolean;
+  /**
    * The desktop process the new chat belongs to, when the caller knows it (a legacy Copilot chat's
    * "Start an ACP chat" opens beside itself, under its own owner). Otherwise it is resolved from
    * `sessionManagerId`, then the desktop's foreground process.
@@ -64,12 +71,13 @@ const nullAiChatSession: AiChatSession = {
   active: false, backgrounded: false, status: '', lastResponse: '',
   init: null, isForeground: false,
   messages: [], sessionId: null, correlationId: '', inputValue: '',
-  isConnected: false, isProcessing: false, initialPromptSent: false, pendingStart: null, daemonRestarted: null,
+  isConnected: false, isProcessing: false, backgroundWork: 0, initialPromptSent: false, pendingStart: null, daemonRestarted: null,
   providerState: null, scrollTop: 0, agentCwd: null, totalCost: 0, stats: new AgentStats(),
   pendingPermission: null, pendingQuestion: null, pendingInputRequest: null,
   providerNeedsInput: false, blockedOnUser: false, focusRequest: 0, requestFocus: () => {}, takeFocusRequest: () => null,
   recheckRequest: 0, requestRecheck: () => {}, takeRecheck: () => false,
   bridgeFailure: null,
+  turnFolds: {}, applyTurnFold: () => {}, openFolds: {}, toggleFold: () => {},
   open: () => {}, close: () => {}, background: () => {}, foreground: () => {},
   // Epoch 0, not "now": this stand-in exists only while no desktop is active, and dating it to
   // the present would claim an agent had just produced something. Nothing reads it before a real
@@ -223,6 +231,18 @@ export function overlaysToRelease(
   const out: string[] = [];
   for (const id of overlayIds) if (detachedIds.has(id) && !attachedIds.has(id)) out.push(id);
   return out;
+}
+
+/** The open chats on a host that show a live agent no other path re-verifies: ACP ones (see the caller). */
+export function chatsToRecheck(
+  open: readonly AgentChatSlot[], connectionKey: string, hostOf: (sessionManagerId: string | undefined) => string | undefined
+): AgentChatSlot[] {
+  return open.filter((slot) => {
+    if (slot.kind !== 'acp' || !slot.session.isConnected) return false;
+    const sm = slot.session.init?.sessionManagerId;
+    // A manager the page no longer knows was retired with the daemon that had it: this computer's unless named.
+    return (hostOf(typeof sm === 'string' ? sm : undefined) ?? 'local') === connectionKey;
+  });
 }
 
 /**
@@ -393,6 +413,22 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
       ? overlay.editorContent : undefined;
     recordOverlay(desktopId, 'editor', path, draft);
   }));
+
+  /**
+   * A host's daemon was replaced while this page stayed up (a crash, a restart, a live upgrade). Its agents went with it
+   * (an upgrade hands over terminals, never an ACP agent), and an open chat has no other way to hear of it: it kept
+   * showing "Ready" over nothing. Each chat on that host asks the new daemon; one whose agent is there after all only
+   * re-attaches. /claude chats are processes and get their verdict from the process store's reconcile.
+   */
+  $effect(() => {
+    const unsubs = ['connection:daemonRestarted', 'connection:daemonUpgraded'].map((event) =>
+      on<{ connectionKey?: string }>(event, (payload) => {
+        if (!payload?.connectionKey) return;
+        const open = [...overlayStates.values()].flatMap((o) => [...o.allChats()]);
+        for (const slot of chatsToRecheck(open, payload.connectionKey, hostKeyOfSessionManager)) slot.session.requestRecheck();
+      }));
+    return () => unsubs.forEach((u) => u());
+  });
 
   function hostKeyFor(desktopId: string | undefined, pid: string | null): string | null {
     if (pid == null) return null;
@@ -582,7 +618,9 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
           command: event.command,
           initialPrompt: event.initialPrompt,
           sessionManagerId: event.sessionManagerId,
-          ...(event.cwd ? { cwd: event.cwd } : {})
+          ...(event.cwd ? { cwd: event.cwd } : {}),
+          ...(event.permission ? { permission: event.permission } : {}),
+          ...(event.openedByCaller ? { openedByCaller: true } : {})
         }, { ownerProcessId });
       }
       linkNewChat(desktop?.id, overlay, slot);

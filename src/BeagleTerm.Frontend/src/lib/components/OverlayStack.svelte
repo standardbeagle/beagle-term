@@ -27,6 +27,7 @@
   import ChatPaneSlot from './ChatPaneSlot.svelte';
   import type { ChatPaneControls } from './chat-pane-context';
   import { desktopStore } from '$lib/stores/desktop.svelte';
+  import { connectedShellHosts } from '$lib/stores/windows-shells';
   import { dockStore } from '$lib/stores/dock.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { provideDesktopLifecycle } from '$lib/utils/desktop-lifecycle';
@@ -475,6 +476,7 @@
     onSelectConnection={onSelectConnection}
     onRunCommand={onRunCommand}
     onClose={() => {}}
+    shellHosts={connectedShellHosts()}
   />
 {:else}
   <div class="overlay-layer terminal-layer" class:hidden={hasOverlay} bind:this={terminalLayerEl}>
@@ -751,6 +753,22 @@
             onClose={() => overlay.closeChat('claude', slot.id)}
             onBackground={() => controlsFor(slot).dock()}
             onInsertCommand={(command) => insertCommand(slot, command)}
+            onOpenTerminal={(terminalProcessId, info) => {
+              // D8: the terminal the daemon started for this chat, as an inline block in the chat's owner's transcript —
+              // same desktop, same owner — shown beside the chat (a split with the owner), so both stay in view.
+              if (!slot.ownerProcessId) return;
+              desktopStore.attachInlineTerminal(slot.ownerProcessId, 'claude (continued from chat)', {
+                attachSessionId: terminalProcessId,
+                ...(info.sessionManagerId ? { sessionManagerId: info.sessionManagerId } : {}),
+                ...(info.cwd ? { cwd: info.cwd } : {})
+              });
+              const controls = controlsFor(slot);
+              if (!controls.split) controls.toggleSplit();
+              // Pinned half and half. Left to follow focus, the owner's pane (unfocused, and ready while claude waits
+              // at its prompt) was drawn as a 200px strip — no terminal at all, so the conversation the user was
+              // sent to continue was nowhere on screen.
+              if (desktopId && controls.split) desktopStore.setSplitRatio(desktopId, 0.5);
+            }}
           />
           </ChatPaneSlot>
         {/if}
@@ -799,6 +817,8 @@
             attachSessionId={slot.session.init?.attachSessionId as string | undefined}
             resumeAgentSessionId={slot.session.init?.resumeAgentSessionId as string | undefined}
             cwd={slot.session.init?.cwd as string | undefined}
+            permission={slot.session.init?.permission as string | undefined}
+            openedByCaller={slot.session.init?.openedByCaller as boolean | undefined}
             onRestart={(init) => void overlay.restartChat('acp', slot.id, {
               ...init,
               sessionManagerId: slot.session.init?.sessionManagerId

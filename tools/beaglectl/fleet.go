@@ -165,6 +165,12 @@ func (f *fleetCLI) callThroughBlips(method string, params map[string]any, deadli
 	}
 }
 
+func init() {
+	declareTargets("fleet", map[string]int{"lease": 1, "renew": 1, "release": 1, "unreserve": 1, "cancel": 1,
+		"overuse": 2}) // overuse reply <incident>
+	declareTargetIDs("lease_id", "allocation_id") // left out, some tools act on all of the terminal's
+}
+
 func cmdFleet(args []string) {
 	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" || args[0] == "help" {
 		io.WriteString(os.Stderr, fleetUsage+"\n")

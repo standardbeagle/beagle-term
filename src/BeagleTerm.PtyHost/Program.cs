@@ -13,6 +13,13 @@ string? Arg(string name)
     return null;
 }
 
+// Each terminal keeps a pool thread for as long as it is quiet: a Windows pseudoconsole's output is read from a pipe that
+// has no asynchronous read. The pool hands out one thread per core at once and more only after a delay that other work can
+// put off for good, so with more terminals than cores the host left a session server's requests unanswered for tens of
+// seconds. Threads are still made only when asked for.
+ThreadPool.GetMinThreads(out var minWorkers, out var minIo);
+ThreadPool.SetMinThreads(Math.Max(minWorkers, 512), minIo);
+
 var pipe = Arg("--pipe");
 if (string.IsNullOrEmpty(pipe))
 {

@@ -6,7 +6,9 @@
 //   - session/new            -> { sessionId } (handshake step 2; REQUIRED or create fails)
 //   - session/prompt         -> streams one agent_message_chunk ("Echo: <text>")
 //                               then replies to end the turn (this fires SessionIdle)
-//   - session/cancel (notif) -> ignored (from AcpService.Abort)
+//   - session/cancel (notif) -> ends a `/slow` turn early with stopReason "cancelled"; else ignored
+//   - prompt "/slow <ms>"    -> streams "Slow: start", holds the turn for <ms> (opt-in; the prompt
+//                               queue tests need a turn that is still running), then "Slow: done"
 //   - "/stream <n> <ms>"     -> streams n chunks <ms> apart (a long, scrolling reply)
 //
 // Signed-out mode (D9), for the sign-in card:
@@ -52,10 +54,17 @@ function refuseAuth(id) {
 }
 
 let sessionCounter = 0;
+// The `/slow` turn in flight, if any: { cancel() }.
+let slowTurn = null;
 // What the client said it can do at initialize; `/question` asks only a client that can answer.
 let clientCaps = null;
 let fastMode = false;
 let mockModel = 'mock/model-a';
+// MOCK_ACP_MODES=agy (or the argument --modes=agy): report the mode setting real agy 1.5.30 reports at session/new (probed 2026-12-13) — `default`
+// ("Ask before edits and commands"), `accept-edits` and `plan` — so a client's permission level can be seen to map
+// onto it. `/mode` echoes the current one. Off by default: other tests count this mock's options.
+const agyModes = process.env.MOCK_ACP_MODES === 'agy' || process.argv.includes('--modes=agy');
+let mockMode = 'default';
 
 // The settings the mock reports: a model picker (opencode's shape, trimmed) and, for a client that
 // said it renders booleans, codex-acp's "fast mode" toggle — an agent must not send a boolean
@@ -74,6 +83,16 @@ function mockConfigOptions() {
       ],
     },
   ];
+  if (agyModes) {
+    options.push({
+      id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: mockMode,
+      options: [
+        { value: 'default', name: 'Default', description: 'Ask before edits and commands, per your permission settings' },
+        { value: 'accept-edits', name: 'Accept edits', description: 'Edit files without asking' },
+        { value: 'plan', name: 'Plan', description: 'Plan before making changes' },
+      ],
+    });
+  }
   const session = clientCaps && clientCaps.session;
   if (session && session.configOptions && session.configOptions.boolean) {
     options.push({ id: 'fast-mode', name: 'Fast mode', category: 'model_config', type: 'boolean', currentValue: fastMode });
@@ -225,8 +244,12 @@ function handle(msg) {
     return;
   }
 
-  // Notifications (no id) — e.g. session/cancel from Abort(). Nothing to reply.
-  if (id === undefined || id === null) return;
+  // Notifications (no id) — e.g. session/cancel from Abort(). Nothing to reply; a `/slow` turn
+  // in flight ends now, the way ACP says a cancelled prompt must: stopReason "cancelled".
+  if (id === undefined || id === null) {
+    if (method === 'session/cancel' && slowTurn) slowTurn.cancel();
+    return;
+  }
 
   switch (method) {
     case 'test/close-output':
@@ -294,6 +317,7 @@ function handle(msg) {
     case 'session/set_config_option':
       if (params && params.configId === 'fast-mode') fastMode = params.value === true;
       if (params && params.configId === 'model' && typeof params.value === 'string') mockModel = params.value;
+      if (agyModes && params && params.configId === 'mode' && typeof params.value === 'string') mockMode = params.value;
       reply(id, { configOptions: mockConfigOptions() });
       break;
     case 'session/prompt': {
@@ -357,6 +381,31 @@ function handle(msg) {
           update: { sessionUpdate: 'tool_call_update', toolCallId: 'tc-mock-1', status: 'completed' },
         });
         reply(id, { stopReason: 'end_turn' });
+        break;
+      }
+
+      const slow = /^\/slow\s+(\d+)\s*$/.exec(text.trim());
+      if (slow) {
+        notify('session/update', {
+          sessionId,
+          update: { sessionUpdate: 'agent_message_chunk', content: { text: 'Slow: start' } },
+        });
+        let done = false;
+        const finish = (stopReason) => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          slowTurn = null;
+          if (stopReason === 'end_turn') {
+            notify('session/update', {
+              sessionId,
+              update: { sessionUpdate: 'agent_message_chunk', content: { text: 'Slow: done' } },
+            });
+          }
+          reply(id, { stopReason });
+        };
+        const timer = setTimeout(() => finish('end_turn'), Number(slow[1]));
+        slowTurn = { cancel: () => finish('cancelled') };
         break;
       }
 
@@ -451,6 +500,54 @@ function handle(msg) {
         break;
       }
 
+      // `/edit` and `/run` are test probes: a permission request the way real agents send one — a tool call with a
+      // `kind` (edit / execute) and options with ACP kinds — answered back as `PERMISSION <kind>: <outcome>:<optionId>`,
+      // so a test can see which option the client chose and that the turn went on.
+      if (text.trim() === '/edit' || text.startsWith('/edit ') || text.trim() === '/run') {
+        const kind = text.trim() === '/run' ? 'execute' : 'edit';
+        const editPath = text.trim().slice(5).trim() || 'notes.txt';
+        request('session/request_permission', {
+          sessionId,
+          options: [
+            { optionId: 'allow-once', name: 'Allow', kind: 'allow_once' },
+            { optionId: 'allow-always', name: 'Always allow', kind: 'allow_always' },
+            { optionId: 'reject-once', name: 'Reject', kind: 'reject_once' },
+          ],
+          toolCall: {
+            toolCallId: 'tc-' + kind, title: kind === 'edit' ? 'Edit notes.txt' : 'Run npm test', kind,
+            // `/edit` is a file of the project; `/edit <path>` names another, as agy does when it asks to write elsewhere.
+            ...(kind === 'edit' ? { rawInput: { Path: editPath, Content: 'x' }, locations: [{ path: editPath }] } : {}),
+          },
+        }).then((answer) => {
+          const o = answer.outcome === 'ok' && answer.result ? answer.result.outcome : null;
+          const said = o ? o.outcome + ':' + (o.optionId || '') : answer.outcome;
+          notify('session/update', {
+            sessionId,
+            update: { sessionUpdate: 'agent_message_chunk', content: { text: 'PERMISSION ' + kind + ': ' + said } },
+          });
+          reply(id, { stopReason: 'end_turn' });
+        });
+        break;
+      }
+
+      if (text.trim() === '/mode') {
+        notify('session/update', { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { text: 'MODE: ' + mockMode } } });
+        reply(id, { stopReason: 'end_turn' });
+        break;
+      }
+
+      // `/term <json>` is a test probe for ACP client terminals: run a command through the CLIENT's
+      // terminal (terminal/create), the way an agent that uses the capability does — a tool call,
+      // the permission request a real agent asks first (unless `skipPermission`), the terminal named
+      // in the call's content, then wait_for_exit, output, and release. Reports what it read as
+      // `TERMINAL: exit=<code> signal=<sig> truncated=<bool> output=<json>`. Spec fields:
+      // {command, args?, cwd?, env?: [{name,value}], outputByteLimit?, skipPermission?, kill?: ms}
+      // (`kill` calls terminal/kill after that many ms, as an agent's own timeout would).
+      if (text.trim().startsWith('/term')) {
+        runTerminalProbe(id, sessionId, text.trim().slice(5).trim());
+        break;
+      }
+
       if (text.trim() === '/permission') {
         request('session/request_permission', {
           sessionId,
@@ -486,6 +583,71 @@ function handle(msg) {
       // Unknown method: reply empty so the handshake never stalls.
       reply(id, {});
   }
+}
+
+let terminalProbeCount = 0;
+
+async function runTerminalProbe(id, sessionId, specText) {
+  const say = (t) => notify('session/update', {
+    sessionId,
+    update: { sessionUpdate: 'agent_message_chunk', content: { text: t } },
+  });
+  const end = () => reply(id, { stopReason: 'end_turn' });
+  if (!(clientCaps && clientCaps.terminal === true)) { say('TERMINAL: no capability'); end(); return; }
+  let spec;
+  try { spec = JSON.parse(specText || '{}'); } catch (e) { say('TERMINAL: bad spec'); end(); return; }
+
+  const toolCallId = 'tc-term-' + (++terminalProbeCount);
+  const commandLine = [spec.command].concat(spec.args || []).join(' ');
+  const update = (u) => notify('session/update', { sessionId, update: Object.assign({ toolCallId }, u) });
+  update({ sessionUpdate: 'tool_call', title: commandLine, kind: 'execute', status: 'pending', rawInput: { command: commandLine } });
+
+  if (!spec.skipPermission) {
+    const answer = await request('session/request_permission', {
+      sessionId,
+      toolCall: { toolCallId, title: commandLine, kind: 'execute', rawInput: { command: commandLine } },
+      options: [
+        { optionId: 'allow-once', name: 'Allow', kind: 'allow_once' },
+        { optionId: 'reject-once', name: 'Reject', kind: 'reject_once' },
+      ],
+    });
+    const chosen = answer.outcome === 'ok' && answer.result && answer.result.outcome;
+    if (!chosen || chosen.outcome !== 'selected' || chosen.optionId !== 'allow-once') {
+      update({ sessionUpdate: 'tool_call_update', status: 'failed' });
+      say('TERMINAL: not allowed');
+      end();
+      return;
+    }
+  }
+
+  const createParams = { sessionId, command: spec.command };
+  if (spec.args) createParams.args = spec.args;
+  if (spec.cwd) createParams.cwd = spec.cwd;
+  if (spec.env) createParams.env = spec.env;
+  if (spec.outputByteLimit !== undefined) createParams.outputByteLimit = spec.outputByteLimit;
+  const created = await request('terminal/create', createParams);
+  if (created.outcome !== 'ok') {
+    update({ sessionUpdate: 'tool_call_update', status: 'failed' });
+    say('TERMINAL: create failed ' + JSON.stringify(created.error && created.error.message));
+    end();
+    return;
+  }
+  const terminalId = created.result.terminalId;
+  update({ sessionUpdate: 'tool_call_update', status: 'in_progress', content: [{ type: 'terminal', terminalId }] });
+  say('TERMINAL: created ' + terminalId + '\n');
+
+  if (typeof spec.kill === 'number') {
+    setTimeout(() => { request('terminal/kill', { sessionId, terminalId }); }, spec.kill);
+  }
+  const waited = await request('terminal/wait_for_exit', { sessionId, terminalId });
+  const output = await request('terminal/output', { sessionId, terminalId });
+  const exit = waited.outcome === 'ok' ? waited.result : {};
+  const out = output.outcome === 'ok' ? output.result : {};
+  update({ sessionUpdate: 'tool_call_update', status: exit.exitCode === 0 ? 'completed' : 'failed' });
+  if (!spec.keep) await request('terminal/release', { sessionId, terminalId });
+  say('TERMINAL: exit=' + exit.exitCode + ' signal=' + exit.signal + ' truncated=' + out.truncated
+    + ' status=' + (out.exitStatus ? 'yes' : 'no') + ' output=' + JSON.stringify(out.output));
+  end();
 }
 
 let buf = '';

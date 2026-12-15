@@ -37,9 +37,13 @@
   let done = $state(false);
   let error = $state<string | null>(null);
   let fixingAction = $state<string | null>(null);
+  /** What the last fix step reported, kept above the re-run that follows it. */
+  let lastFix = $state<{ status: string; message: string } | null>(null);
 
   const stageLabels: Record<string, string> = {
-    'ssh': 'SSH Connectivity',
+    'reach': 'Reachable',
+    'hostkey': 'Host key',
+    'ssh': 'Log in',
     'arch': 'Architecture',
     'dotnet': '.NET Runtime',
     'host': 'Host Setup',
@@ -164,6 +168,8 @@
       }>('workspace:doctor:fix:result', (payload) => {
         if (payload.host !== host) return;
         fixingAction = null;
+        // What the step did stays on screen above the fresh run, which shows the next step.
+        lastFix = { status: payload.status, message: payload.message };
         // Re-run doctor to refresh all checks
         startDiagnostics();
       })
@@ -190,6 +196,18 @@
     send('workspace:doctor:fix', { host, fixAction, correlationId: waitCorrelationId });
   }
 
+  /**
+   * The button says what it does: "Trust" for a host key the person has been shown, "Create key"
+   * and "Add key" for the two steps of key login (each writes something, so each is its own click),
+   * "Fix" for a repair.
+   */
+  function fixLabel(fixAction: string): string {
+    if (fixAction.startsWith('trust-host-key:')) return 'Trust';
+    if (fixAction === 'key-login:create') return 'Create key';
+    if (fixAction.startsWith('key-login:install:')) return 'Add key';
+    return 'Fix';
+  }
+
   function handleRerun() {
     startDiagnostics();
   }
@@ -203,6 +221,13 @@
       <button type="button" class="close-btn" onclick={onClose}>&times;</button>
     {/if}
   </div>
+
+  {#if lastFix}
+    <div class="last-fix" class:check-ok={lastFix.status === 'ok'} class:check-warning={lastFix.status === 'warning'}
+      class:check-error={lastFix.status === 'error'} data-testid="doctor-last-fix">
+      {lastFix.message}
+    </div>
+  {/if}
 
   <div class="doctor-checks">
     {#each checks as check (check.stage)}
@@ -222,7 +247,7 @@
                 disabled={fixingAction !== null}
                 onclick={() => handleFix(check.fixAction!)}
               >
-                {fixingAction === check.fixAction ? 'Fixing...' : 'Fix'}
+                {fixingAction === check.fixAction ? 'Fixing...' : fixLabel(check.fixAction!)}
               </button>
             </div>
           {:else if check.fix}
@@ -265,6 +290,14 @@
 </div>
 
 <style>
+  .last-fix {
+    margin: 0 0 8px;
+    padding: 6px 8px;
+    border-radius: 4px;
+    font-size: 0.9em;
+    background: var(--bg-secondary);
+  }
+
   .fix-command {
     font-family: var(--font-mono, monospace);
     user-select: text;

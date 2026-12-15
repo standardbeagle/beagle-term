@@ -35,12 +35,36 @@ internal sealed class SocketInUseException(string socketPath) : IOException(
 internal static class LocalSocketGuard
 {
     /// <summary>
-    /// How long the liveness probe waits for a connect. A Unix socket connect to a listening peer
-    /// completes locally and immediately; anything slower is treated as "not listening" rather
-    /// than blocking startup, because the false negative (unlinking a socket whose owner is
-    /// wedged) is recoverable and a hung daemon boot is not.
+    /// How long the liveness probe waits for a connect. A path with nobody behind it refuses at once, so one that
+    /// neither connects nor refuses by then is a live daemon on a machine too busy to say so. It counts as alive: calling
+    /// it stale unlinks the socket of the server that holds the user's terminals and starts a second one beside it.
     /// </summary>
     internal static readonly TimeSpan ProbeTimeout = TimeSpan.FromSeconds(2);
+
+    /// <summary>How long a server waits for another that is between its probe and its bind.</summary>
+    internal static readonly TimeSpan BindLockTimeout = TimeSpan.FromSeconds(10);
+
+    /// <summary>Connects a server lets wait: after a crash it owns the socket for seconds before it accepts, and a full queue reads as "nobody there".</summary>
+    internal const int Backlog = 128;
+
+    /// <summary>
+    /// Held from before the probe until the socket is bound. Without it two servers starting together can both find a dead
+    /// one's file: the first removes it and binds, and the second then removes the FIRST one's socket. A crash always leaves
+    /// that file, and a window closed and reopened during a slow start makes two servers.
+    /// Null where the lock cannot work (an unwritable directory): the bind says why.
+    /// </summary>
+    /// <exception cref="SocketInUseException">Another server held it throughout: it is starting, so this one is not needed.</exception>
+    public static async Task<IDisposable?> LockForBindAsync(string socketPath, TimeSpan timeout, CancellationToken ct)
+    {
+        var until = Environment.TickCount64 + (long)timeout.TotalMilliseconds;
+        while (true)
+        {
+            try { return new FileStream(socketPath + ".bind", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, bufferSize: 1); }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or DirectoryNotFoundException or PathTooLongException) { return null; }
+            catch (IOException) when (Environment.TickCount64 < until) { await Task.Delay(50, ct).ConfigureAwait(false); }
+            catch (IOException) { throw new SocketInUseException(socketPath); }
+        }
+    }
 
     /// <summary>
     /// Removes <paramref name="socketPath"/> iff nothing is listening on it.
@@ -90,7 +114,8 @@ internal static class LocalSocketGuard
         }
         catch (OperationCanceledException)
         {
-            return false;
+            cancellationToken.ThrowIfCancellationRequested();
+            return true;
         }
         catch (Exception ex)
         {

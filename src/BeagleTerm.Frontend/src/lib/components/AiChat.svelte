@@ -22,6 +22,9 @@
   import { startPendingAttempt } from '$lib/stores/agent-attempt';
   import type { Snippet } from 'svelte';
   import AgentCarousel from './surfaces/AgentCarousel.svelte';
+  import { composerSendAction } from '$lib/stores/chat-queue';
+  import TurnFold from './ai/TurnFold.svelte';
+  import { layoutTranscript, type FoldRowDetail } from '$lib/stores/chat-turn-fold';
   import ChatPlaceChip from './ChatPlaceChip.svelte';
   import { chatPlaces } from '$lib/stores/chat-places.svelte';
 
@@ -63,6 +66,19 @@
     onStopSettled?: () => void;
     /** Whether the input should be enabled during processing (an agent asking a question mid-turn). */
     inputEnabledDuringProcessing?: boolean;
+    /**
+     * Opts the provider into the daemon's prompt queue (design §6.1): the composer stays open while a turn
+     * runs, Enter then QUEUES the prompt and Ctrl+Enter is Interrupt & send. The shell only says which; the
+     * provider passes it to the daemon, which decides when it is sent and shows it as the user's message then.
+     * The composer has been cleared; a provider whose request is refused puts the text back. Providers that
+     * omit it keep the old behaviour (the composer is closed while a turn runs).
+     */
+    onQueueMessage?: (session: AiChatSession, content: string, interrupt: boolean) => void;
+    /**
+     * How many prompts wait in the daemon's queue for this chat (design §6.1). Shown beside the title so a
+     * collapsed or scrolled chat still says work is waiting; 0 (or omitted) shows nothing.
+     */
+    queuedCount?: number;
     /** Placeholder override when processing. */
     processingPlaceholder?: string;
     onClose?: () => void;
@@ -73,11 +89,6 @@
      * is a desktop, so a chat that does not know its desktop cannot ask for attention.
      */
     desktopId?: string;
-    /**
-     * Renders a run of tool calls inline in the transcript, for messages with role `tools`.
-     * Providers that do not report tool calls simply never create such messages.
-     */
-    toolBatch?: Snippet<[string]>;
     /**
      * The daemon process the agent runs as, when the chat has one (/claude): what that agent posts —
      * an interview round, a plan to approve — is drawn above the transcript, as above a terminal.
@@ -91,6 +102,8 @@
     messagesExtra?: Snippet;
     /** Extra content between messages and input (reasoning toggle). */
     belowMessages?: Snippet;
+    /** What this provider shows under a work-fold row (an ACP agent's terminals). */
+    foldRowDetail?: FoldRowDetail;
     /** Extra overlays (permission/question dialogs). */
     overlays?: Snippet;
     /**
@@ -127,15 +140,17 @@
        */
       onRestart?: () => void;
       restartLabel?: string;
+      /** Why the restart cannot run yet (the host's verdict); the button is shown disabled with this as its reason. */
+      restartDisabledReason?: string | null;
     } | null;
   }
 
   let {
     session, surfaceOwner = null, provider, onSetup, onSendMessage, onAbortRequest, onStopSettled,
-    inputEnabledDuringProcessing = false, processingPlaceholder,
+    inputEnabledDuringProcessing = false, onQueueMessage, queuedCount = 0, processingPlaceholder,
     desktopId,
     onClose, onBackground, onInsertCommand,
-    headerExtra, headerRightExtra, messagesExtra, belowMessages, overlays, toolBatch,
+    headerExtra, headerRightExtra, messagesExtra, belowMessages, foldRowDetail, overlays,
     slashCommands = [], reattachFailure = null, recoveredNotice = null
   }: Props = $props();
 
@@ -149,6 +164,9 @@
   let messagesRef: HTMLDivElement;
 
   let activeTool: { name: string; args: string } | null = $state(null);
+
+  /** The transcript laid out around the daemon's turn folds (chat-turn-fold.ts). */
+  const transcript = $derived(layoutTranscript(session.messages, session.turnFolds));
 
   const helpers: AiChatHelpers = {
     setActiveTool: (tool) => { activeTool = tool; },
@@ -403,10 +421,19 @@
     void sendMessage();
   }
 
-  async function sendMessage() {
+  /** @param modifier Ctrl/Cmd held: Interrupt & send, for a provider with a queue. */
+  async function sendMessage(modifier = false) {
     const content = session.inputValue.trim();
     if (content && runLocalCommand(content)) return;
     if (!content || !session.sessionId) return;
+    if (onQueueMessage) {
+      const action = composerSendAction(session.isProcessing, modifier);
+      if (action !== 'send') {
+        session.inputValue = '';
+        onQueueMessage(session, content, action === 'interrupt');
+        return;
+      }
+    }
     if (session.isProcessing && !inputEnabledDuringProcessing) return;
     const oneShot = expandOneShot(content, slashCommands);
     if (oneShot?.kind === 'empty') {
@@ -435,7 +462,7 @@
   function handleKeyDownInner(event: KeyboardEvent) {
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
-      sendMessage();
+      sendMessage(event.ctrlKey || event.metaKey);
     }
     if (event.key === 'Escape') {
       // resolveChatEscapeAction: abort > background > close. A processing turn with no
@@ -602,14 +629,19 @@
     };
   });
 
+  /** The composer stays open during a turn: the provider takes input then (Copilot's requests, a queue). */
+  const openDuringTurn = $derived(inputEnabledDuringProcessing || onQueueMessage != null);
+
   const inputDisabled = $derived(
-    !session.isConnected || (session.isProcessing && !inputEnabledDuringProcessing)
+    !session.isConnected || (session.isProcessing && !openDuringTurn)
   );
 
   const placeholder = $derived(
-    session.isProcessing && !inputEnabledDuringProcessing
+    session.isProcessing && !openDuringTurn
       ? (processingPlaceholder ?? 'Waiting for response...')
-      : `Type a message...`
+      : session.isProcessing && onQueueMessage
+        ? 'Enter queues · Ctrl+Enter interrupts and sends'
+        : `Type a message...`
   );
 
   const sendDisabled = $derived(
@@ -676,11 +708,15 @@
   onfocusin={() => (userInChat = true)}
   onfocusout={(e) => { if (!(e.relatedTarget instanceof Node && rootRef?.contains(e.relatedTarget))) userInChat = false; }}
   data-asking={highlightsQuestion(panelState, userInChat) ? '' : undefined}>
-  <StateRing state={panelState} seen={!highlightsQuestion(panelState, userInChat)} />
+  <StateRing state={panelState} still seen={!highlightsQuestion(panelState, userInChat)} />
   <div class="chat-header">
     <div class="header-left">
       <span class="provider-icon">{provider.icon}</span>
       <span class="title">{provider.title}</span>
+      {#if queuedCount > 0}
+        <span class="queued-count" data-testid="chat-queued-count"
+          title="{queuedCount} prompt{queuedCount === 1 ? '' : 's'} queued">{queuedCount} queued</span>
+      {/if}
       {#if place}
         <ChatPlaceChip
           {place}
@@ -768,14 +804,22 @@
   {#if surfaceOwner}<AgentCarousel owners={[surfaceOwner]} {desktopId} />{/if}
 
   <div class="messages" bind:this={messagesRef}>
-    {#each session.messages as message (message.id)}
-      {#if message.role === 'tools'}
-        <!-- A place-holder in the timeline, rendered by the provider. No header or bubble:
-             it is part of the flow between two passages of text, not a message of its own. -->
-        {#if toolBatch && message.toolBatchId}
-          <div class="message tool-batch">{@render toolBatch(message.toolBatchId)}</div>
-        {/if}
+    <!-- Laid out around each turn's work fold (design §4.6, D17: your message, the work, the answer).
+         The daemon reduced the turns; layoutTranscript only places what it sent. -->
+    {#each transcript as item (item.kind === 'fold' ? 'fold:' + item.key : item.message.id)}
+      {#if item.kind === 'fold'}
+        <div class="message turn-fold-slot">
+          <TurnFold
+            fold={item.fold}
+            folded={item.folded}
+            open={!!session.openFolds[item.key]}
+            onToggle={() => session.toggleFold(item.key)}
+            live={session.isProcessing}
+            rowDetail={foldRowDetail}
+          />
+        </div>
       {:else}
+      {@const message = item.message}
       <div class="message {message.role}" class:streaming={message.isStreaming}>
         <div class="message-header">
           <span class="role">
@@ -870,6 +914,8 @@
           type="button"
           class="reattach-retry"
           data-testid="restart-recovered"
+          disabled={!!recoveredNotice.restartDisabledReason}
+          title={recoveredNotice.restartDisabledReason ?? undefined}
           onclick={recoveredNotice.onRestart}
         >{recoveredNotice.restartLabel ?? 'Restart'}</button>
       {/if}
@@ -918,11 +964,11 @@
     <button
       type="button"
       class="send-btn"
-      onclick={sendMessage}
+      onclick={() => sendMessage()}
       disabled={sendDisabled}
-      title="Send (Enter)"
+      title={session.isProcessing && onQueueMessage ? 'Queue (Enter) · Interrupt and send (Ctrl+Enter)' : 'Send (Enter)'}
     >
-      {#if session.isProcessing && !inputEnabledDuringProcessing}
+      {#if session.isProcessing && !openDuringTurn}
         <span class="spinner"></span>
       {:else}
         &#10148;
@@ -936,6 +982,15 @@
 </div>
 
 <style>
+  .queued-count {
+    font-size: 11px;
+    padding: 0 6px;
+    border-radius: 8px;
+    border: 1px solid var(--provider-accent);
+    color: var(--text-primary);
+    white-space: nowrap;
+  }
+
   .slash-popover {
     margin: 0 0.5rem;
     max-height: 14rem;
@@ -1423,9 +1478,8 @@
     border-top-color: var(--intent-warning);
   }
 
-  /* A batch marker is part of the flow, not a message: no bubble, no avatar column, and the
-     provider's own rail supplies the visual link to the text above it. */
-  .message.tool-batch {
+  /* A turn's work fold is part of the flow, not a message: no bubble, no avatar column. */
+  .message.turn-fold-slot {
     background: none;
     padding: 0;
     margin: 0.15rem 0;
@@ -1506,6 +1560,11 @@
     padding: 2px 10px;
     cursor: pointer;
     font: inherit;
+  }
+
+  .reattach-retry:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
   }
 
   .recovered-notice {

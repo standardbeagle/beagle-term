@@ -210,7 +210,7 @@
   ondrop={(e) => attachFrom(droppedFiles(e.dataTransfer).files, e)}>
   <header class="head">
     <button type="button" class="back" onclick={onclose} data-testid="terminal-back" aria-label="Back to the inbox">‹</button>
-    {#if ring}<StateRing state={ring} announce={false} />{/if}
+    {#if ring}<StateRing state={ring} still announce={false} />{/if}
     <h2 class="name">{name}</h2>
     {#if !view.screen?.exited}
       <button type="button" class="files" onclick={() => openFiles()} data-testid="terminal-files" aria-label="Files">Files</button>

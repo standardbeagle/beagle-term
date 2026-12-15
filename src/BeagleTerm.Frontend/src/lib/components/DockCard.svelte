@@ -497,7 +497,7 @@
 
   <!--
     A bar only when it says something the ring does not: a percentage, or an error. "Busy, no
-    percentage" is what the ring's working pulse already shows, and a sliding bar on top of it was
+    percentage" is what the ring's running light already shows, and a sliding bar on top of it was
     motion for nothing on every busy card. A static bar never moves; only its width changes.
   -->
   {#if showPreview && progressState && progressState !== 'clear' && (progress !== undefined || progressState === 'error')}

@@ -4,6 +4,7 @@ import { randomUUID, createHash } from 'node:crypto';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import {
+  answerShutdown,
   addDesktop, checkSshFixture, cmContent, desktopSidebar, editorCloseBtn,
   editorSaveBtn, executionOutput, fileEditor, resetAppState, runCommand, tabs,
   textarea, xtermContainer, statusMenu} from '../fixtures';
@@ -59,8 +60,8 @@ for (const host of ['local', 'SSH'] as const) {
       // Detach must keep it alive; only the following Shut down may stop it.
       await runCommand(page, `Write-Output ('detached-alive=' + [bool](Get-Process -Id $reviewChildPid -ErrorAction SilentlyContinue))`);
       await expect(executionOutput(page).last()).toContainText('detached-alive=True');
-      page.once('dialog', dialog => dialog.accept());
       await detached.getByRole('button', { name: /^Shut down / }).click();
+      await answerShutdown(page);
       await expect(detached).toHaveCount(0, { timeout: 30_000 });
       await expect.poll(async () => {
         await runCommand(page, `Write-Output ('child-alive=' + [bool](Get-Process -Id $reviewChildPid -ErrorAction SilentlyContinue))`);

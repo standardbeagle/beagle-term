@@ -23,7 +23,7 @@ internal readonly record struct AgentAttachView(string SessionId, string? Correl
 /// hand-written attach sequence that answered a retried attach differently.
 /// </para>
 /// </summary>
-internal sealed class AgentSurface
+internal sealed partial class AgentSurface
 {
     private readonly ConcurrentDictionary<string, ServerClient> _clients;
     private readonly string _exitedMethod;
@@ -43,7 +43,7 @@ internal sealed class AgentSurface
     /// agent dies in its handshake, and carries the create's correlation id for that case).
     /// </para>
     /// </summary>
-    private readonly Dictionary<string, List<(string Method, object Payload, bool RecordOnly)>> _pending = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, List<(string Method, object Payload, (string Method, object Payload)? Live)>> _pending = new(StringComparer.Ordinal);
     private readonly HashSet<string> _announced = new(StringComparer.Ordinal);
     private readonly HashSet<string> _draining = new(StringComparer.Ordinal);
     private readonly object _gateLock = new();
@@ -84,14 +84,39 @@ internal sealed class AgentSurface
     /// if any, on the session's ordered chain. NOT gated: for what is sent once the session is
     /// announced, or is itself the announcement.
     /// </summary>
-    public void Send(string sessionId, string method, object payload) => Send(sessionId, method, payload, recordOnly: false);
+    public void Send(string sessionId, string method, object payload) => Send(sessionId, method, payload, live: null);
 
-    private void Send(string sessionId, string method, object payload, bool recordOnly)
+    /// <summary>
+    /// <paramref name="live"/>, when given, is what the windows showing the chat are sent in place of the recorded
+    /// line. It IS that line as far as delivery goes — sent under its sequence number, to the owner the recording
+    /// resolved — so a window attaching or starting a watch at that moment has it from its replay or live, never both
+    /// and never neither.
+    /// </summary>
+    private void Send(string sessionId, string method, object payload, (string Method, object Payload)? live)
     {
         var notification = JsonRpcProtocol.SerializeNotification(method, payload);
-        var ownerId = Journal.RecordAndResolveOwner(sessionId, notification);
-        if (recordOnly || ownerId is null || !_clients.TryGetValue(ownerId, out var client)) return;
+        var ownerId = Journal.RecordAndResolveOwner(sessionId, notification, out var seq);
+        if (live is { } l) notification = JsonRpcProtocol.SerializeNotification(l.Method, l.Payload);
+        // A chat's watchers (acp.watch) hear what its holder hears, each on its own ordered chain.
+        DeliverToWatchers(sessionId, notification, seq);
+        if (ownerId is null || !_clients.TryGetValue(ownerId, out var client)) return;
+        EnqueueWrite(sessionId, client, notification);
+    }
 
+    /// <summary>
+    /// <see cref="Send"/> WITHOUT recording it in the transcript: a statement about this moment (the prompt queue's
+    /// state), which a replay later would make a stale claim. Nobody attached: dropped — the next attach states the
+    /// current value itself. On the same per-session chain, so it keeps its place among the session's notifications.
+    /// </summary>
+    public void SendUnjournaled(string sessionId, string method, object payload)
+    {
+        var ownerId = Journal.OwnerOf(sessionId);
+        if (ownerId is null || !_clients.TryGetValue(ownerId, out var client)) return;
+        EnqueueWrite(sessionId, client, JsonRpcProtocol.SerializeNotification(method, payload));
+    }
+
+    private void EnqueueWrite(string sessionId, ServerClient client, string notification)
+    {
         // Under a lock, not AddOrUpdate: ConcurrentDictionary may run an AddOrUpdate factory more
         // than once under contention and keep only one result, and both factories here have a
         // side effect — starting a write, or scheduling one as a continuation of the previous
@@ -106,6 +131,19 @@ internal sealed class AgentSurface
         }
     }
 
+    /// <summary>
+    /// Delivers a notification that describes THIS moment — not history — to the session's holder and its watchers,
+    /// in order with everything else on its chain, without recording it in the transcript (a later attach would replay
+    /// it as if it were happening again): a prompt another client sent, a permission request answered elsewhere.
+    /// </summary>
+    public void Announce(string sessionId, string method, object payload)
+    {
+        var notification = JsonRpcProtocol.SerializeNotification(method, payload);
+        DeliverToWatchers(sessionId, notification, seq: null);
+        if (Journal.OwnerOf(sessionId) is not { } ownerId || !_clients.TryGetValue(ownerId, out var client)) return;
+        EnqueueWrite(sessionId, client, notification);
+    }
+
     private async Task WriteQuietlyAsync(ServerClient client, string notification)
     {
         try { await client.WriteLineAsync(notification, CancellationToken.None).ConfigureAwait(false); }
@@ -117,22 +155,23 @@ internal sealed class AgentSurface
     /// gone out yet (see <see cref="_pending"/>). Dropped for an unknown or recovered session —
     /// late output of an agent nobody can reach any more.
     /// </summary>
-    public void SendGated(string sessionId, string method, object payload) => Gate(sessionId, method, payload, recordOnly: false);
+    public void SendGated(string sessionId, string method, object payload) => Gate(sessionId, method, payload, live: null);
 
     /// <summary>
-    /// Records a notification in the transcript, in order with <see cref="SendGated"/>, WITHOUT
-    /// delivering it live: for what the attached client already shows because it produced it (the
-    /// prompt its user typed). A later attach replays it like the rest.
+    /// <see cref="SendGated"/> for a line whose live form differs from its recorded one: the user's prompt, which the
+    /// transcript keeps as a <c>user_message_chunk</c> and the windows hear as <c>acp.prompted</c> (its sender knows
+    /// its own by the id).
     /// </summary>
-    public void RecordGated(string sessionId, string method, object payload) => Gate(sessionId, method, payload, recordOnly: true);
+    public void SendGated(string sessionId, string method, object payload, string liveMethod, object livePayload)
+        => Gate(sessionId, method, payload, (liveMethod, livePayload));
 
-    private void Gate(string sessionId, string method, object payload, bool recordOnly)
+    private void Gate(string sessionId, string method, object payload, (string Method, object Payload)? live)
     {
         lock (_gateLock)
         {
             if (!Journal.TryGet(sessionId, out var entry) || entry.Recovered) return;
             if (!_pending.TryGetValue(sessionId, out var held)) _pending[sessionId] = held = [];
-            held.Add((method, payload, recordOnly));
+            held.Add((method, payload, live));
             // Process exit can precede the stdout reader's final buffered notifications.
             // Only this entry's exit opens that path; a new reservation starts gated again.
             if ((method != _exitedMethod && !_announced.Contains(sessionId) && !entry.Summarize().Exited)
@@ -171,7 +210,7 @@ internal sealed class AgentSurface
         var exited = Journal.TryGet(sessionId, out var entry) && entry.Summarize().Exited;
         while (true)
         {
-            List<(string Method, object Payload, bool RecordOnly)>? held;
+            List<(string Method, object Payload, (string Method, object Payload)? Live)>? held;
             lock (_gateLock)
             {
                 if (!_pending.Remove(sessionId, out held))
@@ -187,9 +226,9 @@ internal sealed class AgentSurface
             }
             // No lock across journal callbacks or socket writes. Reentrant producers enqueue
             // behind this entire batch, and only this drainer may deliver them.
-            foreach (var (method, payload, recordOnly) in held)
+            foreach (var (method, payload, live) in held)
             {
-                Send(sessionId, method, payload, recordOnly);
+                Send(sessionId, method, payload, live);
                 exited |= method == _exitedMethod;
             }
         }

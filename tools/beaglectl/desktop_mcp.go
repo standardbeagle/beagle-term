@@ -83,7 +83,7 @@ func desktopMCPTools() []mcpTool {
 		},
 		{
 			Name:        "desktop_shutdown",
-			Description: "End a desktop and everything running in it. Only a desktop this host owns.",
+			Description: "End a desktop and everything running in it. Only a desktop this host owns; terminals it has on other hosts are ended through the open window.",
 			InputSchema: schema(map[string]map[string]any{"desktop": desktop, "host": host}, "desktop"),
 			Annotations: destructive,
 			handler:     run("shutdown", need("desktop")),

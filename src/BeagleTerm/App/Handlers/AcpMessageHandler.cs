@@ -39,6 +39,9 @@ namespace BeagleTerm.App.Handlers;
 /// </summary>
 internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
 {
+    /// <summary>Which window this backend is (the desktop's, or the web host's): declared on the chats it creates.</summary>
+    public WindowDeclaration Window { get; init; } = WindowDeclaration.Local;
+
     private readonly MessageSender _sender;
     private readonly AcpService _acpService;
     private readonly SessionContextManager _contextManager;
@@ -137,8 +140,10 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
         register("acp:input", HandleInputAsync);
         register("acp:close", HandleCloseAsync);
         register("acp:abort", HandleAbortAsync);
+        register("acp:terminalKill", HandleTerminalKillAsync);
         register("acp:permissionResponse", HandlePermissionResponseAsync);
         register("acp:setConfigOption", HandleSetConfigOptionAsync);
+        register("acp:queue", HandleQueueAsync);
         register("acp:list", HandleListAsync);
         register("acp:attach", HandleAttachAsync);
         register("acp:place", HandlePlaceAsync);
@@ -287,8 +292,15 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
             // A restart of a recovered chat names the agent's own session id so the agent can
             // pick the conversation up (session/load) where the daemon restart cut it.
             ResumeAgentSessionId = JsonPayload.String(payload, "resumeAgentSessionId"),
+            // ...and takes over that chat's prompt queue (the daemon moves it to the new session).
+            AdoptQueueOf = JsonPayload.String(payload, "adoptQueueOf"),
             AutoContinue = payload.TryGetProperty("autoContinue", out var autoContinue)
                 && autoContinue.ValueKind is JsonValueKind.True or JsonValueKind.False ? autoContinue.GetBoolean() : null,
+            // The level asked for (a chat opened with --permission) and the user's default; the host decides.
+            Permission = JsonPayload.String(payload, "permission"),
+            DefaultPermission = JsonPayload.String(payload, "defaultPermission"),
+            RemoteWindow = Window.IsRemote,
+            OpenedByCaller = payload.TryGetProperty("openedByCaller", out var byCaller) && byCaller.ValueKind == JsonValueKind.True,
             // Passed through as facts: the daemon validates them and decides what the agent is offered.
             Mcp = payload.TryGetProperty("mcp", out var mcp) && mcp.ValueKind == JsonValueKind.Object ? mcp.Clone() : null,
         };
@@ -553,6 +565,39 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
         }
     }
 
+    /// <summary>
+    /// <c>acp:terminalKill {sessionId, terminalId}</c> — Stop on an agent terminal's block. Answered with
+    /// <c>acp:terminalKill:result</c> or <c>acp:terminalKill:error</c> naming why, never silence.
+    /// </summary>
+    private async Task HandleTerminalKillAsync(JsonElement payload)
+    {
+        const string method = "acp:terminalKill";
+        var ids = RequestIds.From(payload);
+        var sessionId = JsonPayload.String(payload, "sessionId");
+        var terminalId = JsonPayload.String(payload, "terminalId");
+        if (string.IsNullOrEmpty(sessionId) || string.IsNullOrEmpty(terminalId))
+        {
+            _sender.ReplyError(method, ids, "Which terminal to stop was not named");
+            return;
+        }
+        if (ChannelFor(sessionId) is not { } channel)
+        {
+            _sender.ReplyError(method, ids, "This chat is not connected here");
+            return;
+        }
+
+        try
+        {
+            await channel.KillTerminalAsync(sessionId, terminalId);
+            _sender.Reply(method, ids, new Dictionary<string, object?> { ["sessionId"] = sessionId, ["terminalId"] = terminalId });
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"acp:terminalKill failed for {sessionId}/{terminalId}: {ex.Message}");
+            _sender.ReplyError(method, ids, $"Could not stop the terminal: {ErrorSanitizer.ForClient(ex)}");
+        }
+    }
+
     private async Task HandlePermissionResponseAsync(JsonElement payload)
     {
         if (RequireSessionId(payload, "acp:permissionResponse") is not { } sessionId) return;
@@ -630,6 +675,52 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
             _sender.ReplyErrorAs("acp:error", RequestIds.From(payload),
                 $"Failed to set {optionId}: {ErrorSanitizer.ForClient(ex)}");
         }
+    }
+
+    /// <summary>Allowlisted <c>acp:queue:error</c> text for a queue op the host did not answer.</summary>
+    internal const string QueueFailedError = "The queue could not be changed.";
+
+    /// <summary>
+    /// One op on a chat's prompt queue — the window passes the fact (<c>op</c>, <c>text</c>, <c>itemId</c>), the
+    /// daemon decides what is sent and when (design §6.1). Answered <c>acp:queue:result</c> with the queue, or
+    /// <c>acp:queue:error</c>; later changes arrive as <c>acp:queue</c> notifications.
+    /// </summary>
+    private async Task HandleQueueAsync(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var sessionId = JsonPayload.String(payload, "sessionId");
+        var op = JsonPayload.String(payload, "op");
+        if (string.IsNullOrEmpty(sessionId) || string.IsNullOrEmpty(op))
+        {
+            _sender.ReplyError("acp:queue", ids, "acp:queue needs a sessionId and an op");
+            return;
+        }
+        if (ChannelFor(sessionId) is not { } channel)
+        {
+            _sender.ReplyError("acp:queue", ids, UnboundSessionError);
+            return;
+        }
+
+        JsonElement? result;
+        try
+        {
+            result = await channel.QueueAsync(sessionId, op,
+                JsonPayload.String(payload, "text"), JsonPayload.String(payload, "itemId"));
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"acp:queue failed for {sessionId}: {ex.GetType().Name}: {ex.Message}");
+            // A refusal composed for the user (the daemon's, or a channel with no queue) goes as written; anything
+            // else is the fixed text.
+            _sender.ReplyError("acp:queue", ids,
+                ErrorSanitizer.IsUserFacing(ex) ? ErrorSanitizer.ForClient(ex) : QueueFailedError);
+            return;
+        }
+
+        var fields = new Dictionary<string, object?> { ["sessionId"] = sessionId };
+        if (result is { ValueKind: JsonValueKind.Object } r && r.TryGetProperty("queue", out var queue))
+            fields["queue"] = queue.Clone();
+        _sender.Reply("acp:queue", ids, fields);
     }
 
     /// <summary>Allowlisted <c>acp:place:error</c> text for a place the host could not read.</summary>

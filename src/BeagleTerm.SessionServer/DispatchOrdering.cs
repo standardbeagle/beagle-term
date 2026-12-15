@@ -232,7 +232,11 @@ internal static class DispatchOrdering
         Add(Process,
             "process.transcript", "process.kill", "process.input", "process.resize",
             "process.background", "process.foreground", "process.detach", "process.attach",
-            "process.resume");
+            "process.resume",
+            // A /claude chat's prompt queue (§6.1): its conversation IS the process's stream.
+            "process.queue",
+            // ...and its handover to a terminal and back (D8), in order against the chat's input and queue.
+            "process.handover");
         // The fake tmux's panes (ProcessRpcHandler.Panes). A split creates a terminal and a list reads
         // the registry: neither owns a stream. Changes to one pane stay in order against each other.
         // new-window creates a terminal too, and list-windows reads. Layout commands, break, join and
@@ -242,6 +246,8 @@ internal static class DispatchOrdering
         Add(Unordered, "process.spawnInProject");
         // Agent templates: reads files on this host; no stream, no per-client state.
         Add(Unordered, "template.list");
+        // The host's Windows shells: a probe of the host, no stream, no per-client state.
+        Add(Unordered, "shell.list");
         Add((r, _) => Scoped("pane", r.GetStringParam("target")), "pane.respawn", "pane.kill", "pane.setTitle",
             "pane.break", "pane.join", "pane.layout", "pane.renameWindow");
         // Operation records (OperationRpcHandler). A wait owns no stream and can last an hour, so none of
@@ -349,7 +355,11 @@ internal static class DispatchOrdering
         // Agent conversations.
         Add(Conversation("acp"),
             "acp.create", "acp.input", "acp.close", "acp.abort", "acp.permissionResponse",
-            "acp.setConfigOption", "acp.list", "acp.attach", "acp.detach");
+            "acp.setConfigOption", "acp.setPermission", "acp.queue", "acp.list", "acp.attach", "acp.detach", "acp.watch", "acp.terminalKill");
+        // Ending a watch (AgentSurface.Watch) touches only the surface's thread-safe watch table, and names no session.
+        Add(Unordered, "acp.unwatch");
+        // A read of one agent terminal's screen, under that screen's own lock: polled, and never queued behind a turn.
+        Add(Unordered, "acp.terminalRead");
         // A chat's place (ChatPlaces): reads the journaled cwd or a process's directory and runs a bounded git status
         // in that tree. No stream, no per-client state — and never queued behind a turn, a create or a replay.
         Add(Unordered, "acp.place", "process.place");
@@ -376,7 +386,7 @@ internal static class DispatchOrdering
         // Reads own no stream. None is cancellable — every write is a mutation.
         Add((_, _) => "secret-vault", "secret.put", "secret.update", "secret.delete", "secret.leasesFor");
         Add((_, _) => "secret-lease", "secret.lease", "secret.revoke");
-        Add(Unordered, "secret.list", "secret.status", "secret.resolve", "secret.usage");
+        Add(Unordered, "secret.list", "secret.status", "secret.resolve", "secret.usage", "secret.credential");
         // secret.store on a host without a vault waits minutes for the user's answer in the window;
         // the window's take/answer must never queue behind it.
         Add(Unordered, "secret.store", "secret.takeStore", "secret.answerStore");
