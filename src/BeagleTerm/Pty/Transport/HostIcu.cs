@@ -16,7 +16,7 @@ internal static class HostIcu
     internal const string UnusableMarkerFile = ".icu-unusable";
 
     /// <summary>What .NET prints when it finds no ICU (System.Private.CoreLib, <c>LoadICU</c>).</summary>
-    internal const string MissingMessage = "valid ICU package";
+    internal const string MissingMessage = GlobalizationFallback.MissingIcuMessage;
 
     /// <summary>
     /// Defines <c>_icu</c>: succeeds when a 64-bit <c>libicuuc.so.N</c> is where the loader looks.

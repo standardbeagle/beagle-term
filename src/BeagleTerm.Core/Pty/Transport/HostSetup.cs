@@ -23,6 +23,12 @@ public enum HostSetupKind
     NoSocketDirectory,
     /// <summary>Not enough free space for the server.</summary>
     DiskFull,
+    /// <summary>PowerShell remoting over SSH: the host has no PowerShell.</summary>
+    PowerShellMissing,
+    /// <summary>PowerShell remoting over SSH: sshd has no working <c>powershell</c> subsystem.</summary>
+    SshSubsystem,
+    /// <summary>PowerShell remoting over WinRM: something on the target or on this computer stops it.</summary>
+    WinRm,
     /// <summary>The host is a Windows computer; the session server runs on Linux.</summary>
     WindowsHost,
 }
@@ -43,15 +49,24 @@ public sealed record HostSetupProblem(HostSetupKind Kind, string Reason, string?
     /// </summary>
     public IReadOnlyList<string>? Terminal { get; init; }
 
+    /// <summary>Where <see cref="Command"/> runs when that is not the host itself ("this computer").</summary>
+    public string? RunOn { get; init; }
+
+    /// <summary>What the command opens up, for one that widens who may connect or what is trusted.</summary>
+    public string? Opens { get; init; }
+
     /// <summary>For <see cref="HostSetupKind.WindowsHost"/>: the same computer over PowerShell remoting.</summary>
     public string? PsRemoteUri { get; init; }
 
     public string Wire => Kind.ToString().ToLowerInvariant();
 
+    /// <summary>As the window receives it, on every path (a connection's state, a failed connect, the doctor).</summary>
+    public object ForClient() => new { kind = Wire, reason = Reason, command = Command, advice = Advice, terminal = Terminal, runOn = RunOn, opens = Opens, psRemoteUri = PsRemoteUri };
+
     /// <summary>The whole instruction: the reason, then the command or the advice.</summary>
     public string Sentence(string host) =>
         $"{host} needs setup: {Reason}. " +
-        (Command is null ? Advice : $"Run this on {host}, then try again: {Command}");
+        (Command is null ? Advice : $"Run this on {RunOn ?? host}, then try again: {Command}" + (Opens is null ? "" : $" ({Opens})"));
 }
 
 /// <summary>The distribution as <c>/etc/os-release</c> names it, reduced to tokens that are safe to show.</summary>
@@ -127,6 +142,14 @@ internal static class HostTerminal
                     : ["wsl.exe", "-e", "sh", "-c", script];
             case WorkspaceTransportConfig ssh:
                 return Ssh(ssh) is { } to ? [.. to, script] : null;
+            case PsRemoteTransportConfig { EffectiveTransport: PsRemoteTransport.Ssh } remoting:
+            {
+                var host = remoting.Username is { Length: > 0 } name ? $"{name}@{remoting.Hostname}" : remoting.Hostname;
+                if (host.StartsWith('-')) return null;
+                var argv = new List<string> { "ssh", "-t", "-p", remoting.EffectivePort.ToString(System.Globalization.CultureInfo.InvariantCulture) };
+                if (remoting.KeyFile is { Length: > 0 } key) argv.AddRange(["-i", key]);
+                return [.. argv, host, script];
+            }
             default:
                 return null;
         }
@@ -243,7 +266,7 @@ internal static partial class HostSetup
             || output.Contains("cannot open shared object file", StringComparison.Ordinal))
             return Library().Match(output) is { Success: true } lib ? Missing(lib.Groups[1].Value, null, os) : null;
         if (output.Contains("No usable version of libssl", StringComparison.Ordinal)) return Missing("libssl", null, os);
-        if (output.Contains(HostIcu.MissingMessage, StringComparison.Ordinal)) return Missing("libicu", null, os);
+        if (output.Contains(Utilities.GlobalizationFallback.MissingIcuMessage, StringComparison.Ordinal)) return Missing("libicu", null, os);
         if (output.Contains("Permission denied", StringComparison.Ordinal))
             return NoExec;
         return null;
