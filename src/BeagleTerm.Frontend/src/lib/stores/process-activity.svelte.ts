@@ -19,6 +19,31 @@ import { terminalPlaces, type TerminalPlace } from './terminal-places.svelte';
 
 export type DaemonActivity = 'needs-input' | 'working' | 'idle' | 'unknown';
 
+/** The daemon's `inferred` (StateSummary): a model's guess from the screen. */
+export interface InferredStatus {
+  state: 'needs-input' | 'working' | 'idle' | 'done';
+  title: string;
+  /** Epoch ms of the screen it was read from. */
+  at: number;
+  model: string;
+}
+
+const INFERRED_STATES = new Set(['needs-input', 'working', 'idle', 'done']);
+
+/** The wire's `inferred`, re-checked: a known state and a bounded, non-empty title; anything else is none. */
+export function readInferred(raw: unknown): InferredStatus | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.state !== 'string' || !INFERRED_STATES.has(r.state)) return undefined;
+  if (typeof r.title !== 'string' || !r.title.trim()) return undefined;
+  return {
+    state: r.state as InferredStatus['state'],
+    title: r.title.trim().slice(0, 120),
+    at: typeof r.at === 'number' ? r.at : 0,
+    model: typeof r.model === 'string' ? r.model.slice(0, 64) : ''
+  };
+}
+
 export interface ProcessActivity {
   state: DaemonActivity;
   /**
@@ -62,6 +87,12 @@ export interface ProcessActivity {
    * keeps them: display text, re-checked here (program-status.ts). The state above already reflects them.
    */
   programStatus?: ProgramStatusRecord[];
+  /**
+   * A cheap model's guess at what the terminal is doing, read from its screen by the daemon's optional state
+   * summarizer — sent only while the program has said nothing newer of itself, so its own word always wins.
+   * Display text marked as a guess; never the state above, never acted on.
+   */
+  inferred?: InferredStatus;
   /**
    * The project the process was started in, as the daemon names it from its launch directory
    * (`process.listActivity` only — a push does not carry it, so it is kept across pushes). The
@@ -133,6 +164,7 @@ interface ActivityPayload {
   userVars?: unknown;
   badges?: unknown;
   programStatus?: unknown;
+  inferred?: unknown;
   project?: { key?: string | null; name?: string | null; branch?: string | null } | null;
   folder?: string | null;
   name?: string | null;
@@ -220,7 +252,8 @@ function sameTelemetry(a: TelemetryCell, b: TelemetryCell): boolean {
     && a.agent === b.agent && a.turnStartedAt === b.turnStartedAt && a.project?.key === b.project?.key
     && sameBackground(a.background, b.background) && a.outcome?.at === b.outcome?.at
     && sameUserVars(a.userVars, b.userVars) && sameBadges(a.badges, b.badges)
-    && sameProgramStatus(a.programStatus, b.programStatus);
+    && sameProgramStatus(a.programStatus, b.programStatus)
+    && a.inferred?.at === b.inferred?.at && a.inferred?.title === b.inferred?.title && a.inferred?.state === b.inferred?.state;
 }
 
 /** Told of every change, in order — for a consumer that reacts to transitions, not to the latest value. */
@@ -365,6 +398,7 @@ function createProcessActivityStore() {
       userVars,
       badges,
       programStatus,
+      inferred: readInferred(payload.inferred),
       // A listing says it; a push does not, and keeps what the listing said.
       project: projectOf(payload) ?? byProcess[id]?.project,
       ...(typeof payload.turnStartedAt === 'number' && payload.turnStartedAt > 0 ? { turnStartedAt: payload.turnStartedAt } : {})

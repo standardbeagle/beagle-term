@@ -1121,6 +1121,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             Bus = _events,
             Ledger = _projectSummaryHandler.Activity,
             ReadOnArrival = (pid, outcome) => _inboxFollow?.ReadsAsItAppears(pid, outcome) ?? false,
+            Summarizer = _stateSummarizer,
         };
         _processHandler.TurnStartedAt = _activityPublisher.TurnStartedAt;
         _activityPublisher.Start();
@@ -1519,6 +1520,25 @@ public sealed partial class SessionServer : IAsyncDisposable
         _spareHosts = pool;
         _smHandler.SpareHosts = pool;
     }
+
+    private StateSummary.ScreenStateSummarizer? _stateSummarizer;
+
+    /// <summary>
+    /// Turns on the optional state summarizer (docs/features/state-summarizer.md) when this host has a model for it —
+    /// the user's <c>claude</c> CLI — and <c>BEAGLE_STATE_SUMMARIZER</c> is not <c>off</c>. Production only, for the
+    /// reason <see cref="EnableSpareHosts"/> is: a test server must never call a model. Finding the CLI may ask the
+    /// user's shell for its PATH, so it runs off the start path; until it answers there is simply no summarizer.
+    /// </summary>
+    internal void EnableStateSummarizer() => _ = Task.Run(() =>
+    {
+        try
+        {
+            if (StateSummary.ScreenStateSummarizer.Create() is not { } summarizer) return;
+            _stateSummarizer = summarizer;
+            if (_activityPublisher is { } publisher) publisher.Summarizer = summarizer;
+        }
+        catch (Exception ex) { ServerLog.Log($"state summary: could not start ({ex.GetType().Name})"); }
+    });
 
     /// <summary>
     /// Ends this daemon on request: saves state, tells every attached client (in parallel, each

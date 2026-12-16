@@ -109,6 +109,10 @@ internal sealed class ActivityPublisher : IDisposable
     /// <summary>The daemon's event bus, once wired; null emits nothing.</summary>
     internal Events.EventBus? Bus { get; set; }
 
+    /// <summary>The optional state summarizer (<see cref="StateSummary.ScreenStateSummarizer"/>); null when it is off.</summary>
+    internal StateSummary.ScreenStateSummarizer? Summarizer { get => Volatile.Read(ref _summarizer); set => Volatile.Write(ref _summarizer, value); }
+    private StateSummary.ScreenStateSummarizer? _summarizer;
+
     // processId -> (state, outcome) last EMITTED as an event. Independent of owners: an event is about the
     // process, and is raised once per change whether or not any window is attached.
     private readonly Dictionary<string, (string State, TurnOutcome? Outcome)> _emitted = new();
@@ -252,6 +256,9 @@ internal sealed class ActivityPublisher : IDisposable
                     outcome = null;
                 }
                 EmitChanges(process, verdict, outcome);
+                // A terminal whose own word is missing or stale may get a model's guess from its screen (off the tick).
+                try { Summarizer?.Observe(process, verdict, now); }
+                catch (Exception ex) { ServerLog.Log($"state summary observe failed: {ex.GetType().Name}"); }
                 // A linked child that started waiting on someone tells its parent (once per wait).
                 _processes.ObserveLinkedActivity(process, verdict, surface, now);
                 // An agent that became idle with mail owed is told so (MailboxPing). Never throws into the tick.
@@ -342,6 +349,8 @@ internal sealed class ActivityPublisher : IDisposable
                     // The program's own status records (OSC 7501 and its aliases; ProgramStatus.cs): the documented
                     // public shape, root first. Untrusted display text — never markup.
                     programStatus = ProgramStatusActivity.Wire(surface.ProgramStatus),
+                    // A model's guess from the screen, marked inferred; absent whenever the program's own word is newer.
+                    inferred = surface.Inferred?.Wire(),
                     background = BackgroundPayload(verdict.Background),
                     outcome = outcome is null ? null : new
                     {
@@ -363,6 +372,7 @@ internal sealed class ActivityPublisher : IDisposable
             // heard it is told so (the owner hears process.exited; this covers everyone else).
             foreach (var id in _sent.Keys.Where(k => !seen.Contains(k)).ToList())
             {
+                Summarizer?.Forget(id);
                 var gone = JsonRpcProtocol.SerializeNotification("process.activity", new { processId = id, state = ActivityClassifier.Unknown, gone = true, held = ProcessHolding.None });
                 foreach (var c in _processes.WindowClients())
                     if (_sent[id].Heard.Contains(c.Id)) _ = c.WriteLineAsync(gone, CancellationToken.None);

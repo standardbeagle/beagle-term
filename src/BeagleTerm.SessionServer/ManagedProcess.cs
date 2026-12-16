@@ -1088,17 +1088,62 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// The program's status records (OSC 7501 and its aliases, <see cref="ProgramStatusSet"/>); null when none.
     /// Immutable and replaced only on change, so two surfaces of unchanged records are equal.
     /// </param>
+    /// <param name="Inferred">A model's guess from the screen (<see cref="StateSummary.ScreenStateSummarizer"/>), only while
+    /// nothing the program said is newer: its own word always wins.</param>
     internal sealed record Surface(string? Status, string? ProgressState, int? Progress, string? Title = null,
         IReadOnlyDictionary<string, string>? UserVars = null, IReadOnlyList<ProcessBadge>? Badges = null,
-        IReadOnlyList<ProgramStatusView>? ProgramStatus = null);
+        IReadOnlyList<ProgramStatusView>? ProgramStatus = null, StateSummary.InferredStatus? Inferred = null);
 
     /// <summary>The program's own status line, progress, title, user variables and badges, as last stated.</summary>
     internal Surface CurrentSurface()
     {
         lock (_activityLock)
             return new Surface(_status, _progress?.State, _progress?.Percent, _title, _userVars.Snapshot,
-                _badges.IsEmpty ? null : _badges, _programStatus.Count == 0 ? null : _programStatus.Snapshot);
+                _badges.IsEmpty ? null : _badges, _programStatus.Count == 0 ? null : _programStatus.Snapshot,
+                CurrentInferredLocked());
     }
+
+    // The summarizer's last guess (StateSummary). Kept until replaced; shown only while it is the newest word.
+    private StateSummary.InferredStatus? _inferred;
+
+    /// <summary>
+    /// When the program last said what it is doing — its newest program-status record, RPC report or lifecycle hook —
+    /// or null when it never has. What the summarizer measures "missing or stale" by, and what hides a guess.
+    /// </summary>
+    internal DateTime? OwnWordAt
+    {
+        get { lock (_activityLock) return OwnWordAtLocked(); }
+    }
+
+    private DateTime? OwnWordAtLocked()
+    {
+        DateTime? at = null;
+        static DateTime? Max(DateTime? a, DateTime? b) => a is null ? b : b is null ? a : a > b ? a : b;
+        foreach (var v in _programStatus.Snapshot) at = Max(at, v.Record.UpdatedAt);
+        at = Max(at, _reported?.At);
+        at = Max(at, _lifecycle?.At);
+        return at;
+    }
+
+    /// <summary>The guess, while nothing the program said is newer than the screen it was made from.</summary>
+    private StateSummary.InferredStatus? CurrentInferredLocked() =>
+        _inferred is { } g && (OwnWordAtLocked() is not { } said || g.At > said) ? g : null;
+
+    /// <summary>Takes a guess for this terminal. False (and nothing kept) once it has exited.</summary>
+    internal bool SetInferredStatus(StateSummary.InferredStatus guess)
+    {
+        if (Model.State == ProcessModelState.Exited) return false;
+        lock (_activityLock) _inferred = guess;
+        NudgeActivity();
+        return true;
+    }
+
+    /// <summary>Whether this terminal has a screen the summarizer can read (a PTY; not a pipe, not a read-only feed).</summary>
+    internal bool HasScreenForSummary => _pump.HasScreen && !IsReadOnly;
+
+    /// <summary>The visible screen's last <paramref name="lines"/> rows as text, or null; unredacted — the caller redacts.</summary>
+    internal string? ScreenTextForSummary(int lines) =>
+        _pump.HasScreen ? _pump.TryScreenTailAndCursor(lines, StateSummary.ScreenRedactor.MaxChars * 2).Tail : null;
 
     /// <summary>The status badges the program set, in order; empty when none.</summary>
     internal IReadOnlyList<ProcessBadge> Badges

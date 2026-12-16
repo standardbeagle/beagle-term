@@ -1281,6 +1281,15 @@ needs-input, `working` to working, and `idle`/`done`/`error` to idle. `OSC 9;4` 
 that ranks records, an RPC report and the screen classifier. Never add a second place to read a
 program's self-report; add an alias that maps onto the records instead.
 
+**A model may guess a terminal's state, but never decides it.** The optional state summarizer
+(`StateSummary/`, docs/features/state-summarizer.md) asks a cheap model (`claude -p --model
+claude-haiku-5-5`, the user's own CLI; a held `ANTHROPIC_API_KEY` is its credential, `--bare`) to read a
+redacted screen when a terminal's own word is missing or stale, after the screen changed and went quiet,
+rate-limited per terminal and per hour. The guess rides beside the verdict as `inferred` and is never
+the verdict: it is sent only while nothing the program said is newer, and attention, the Inbox and
+auto-continue never read it. No CLI on the host, or `BEAGLE_STATE_SUMMARIZER=off`, and it is off. Test
+servers never enable it (`EnableStateSummarizer` is production-only, like the spare host).
+
 **The agent chats are one shell, so the state lives in the shell.** `/acp` and `/claude` are two
 protocols behind `AiChat.svelte` (as is the read-only legacy Copilot transcript), which owns the ring
 and the attention escalation for all of them. The shared `AiChatSession` carries what the states are made of —
