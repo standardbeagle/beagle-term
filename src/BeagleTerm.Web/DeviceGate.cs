@@ -178,7 +178,7 @@ internal static partial class DeviceGate
     /// device may not hold the chats scope). A chat WATCH is routed by its watch instead (DeviceSocketHub).
     /// </summary>
     public static bool IsPrivateReply(string type) =>
-        type.StartsWith("files:", StringComparison.Ordinal) || type.StartsWith("screen:commands", StringComparison.Ordinal)
+        type.StartsWith("files:", StringComparison.Ordinal) || type.StartsWith("process:messages", StringComparison.Ordinal) || type.StartsWith("screen:commands", StringComparison.Ordinal)
         || (type.StartsWith("chat:", StringComparison.Ordinal)
             && !type.StartsWith("chat:watch", StringComparison.Ordinal) && !type.StartsWith("chat:event", StringComparison.Ordinal));
 
@@ -196,6 +196,8 @@ internal static partial class DeviceGate
             "process:preview",
             "process:look",
             "process:listActivity",
+            // What waits unread in a terminal's mailbox, to look at; it cannot take one (the daemon's msg.waiting).
+            "process:messages",
             "surface:list", "surface:listArchive", "surface:getArchived",
             "notice:list", "notice:get", "post:list", "post:get", "project:list",
             // The project view's data (each host's project.summary), for the mobile project screen.

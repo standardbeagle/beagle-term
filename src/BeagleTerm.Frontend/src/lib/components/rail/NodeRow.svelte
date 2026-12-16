@@ -48,6 +48,11 @@
   import { createHoverCard } from '$lib/utils/hover-card.svelte';
   import DockHoverCard from '../DockHoverCard.svelte';
   import { settleHeight } from '$lib/actions/settle-height';
+  import CountMark from '../marks/CountMark.svelte';
+  import { markHoverRows } from '$lib/utils/dock-tile';
+  import { processMessages } from '$lib/stores/process-messages.svelte';
+  import { openMessages } from '$lib/stores/terminal-marks';
+  import { unreadWords } from '$lib/utils/unread-messages';
 
   /**
    * How long a row keeps a line for the place the daemon has not named yet, while that place is still on its way (a
@@ -171,8 +176,10 @@
     if (dragOffset || renaming) hover.cancel();
   });
   const ringState = $derived(who && process ? processRingState(process, { chat, executing }) : 'ready');
+  /** Messages this terminal's agent has not read (the daemon's count). */
+  const unread = $derived(processMessages.unread('activityId' in node ? node.activityId : null));
   const hoverRows = $derived(
-    hover.open && who && process ? processHoverRows(process, { identity: who, state: ringState, chat, desktopName }) : []
+    hover.open && who && process ? [...processHoverRows(process, { identity: who, state: ringState, chat, desktopName }), ...markHoverRows({ unread })] : []
   );
   function onFocusIn(e: FocusEvent) {
     // Keyboard focus only (the tree's arrows): a click focuses the row too.
@@ -257,7 +264,7 @@
     if (crumb) out.push({ key: 'crumb', text: crumb, title: crumb });
     return out;
   });
-  const badgeWords = $derived(badges.map((b) => `, ${badgeText(b)}`).join(''));
+  const badgeWords = $derived(badges.map((b) => `, ${badgeText(b)}`).join('') + (unread ? `, ${unreadWords(unread)}` : ''));
   // A quiet row with nothing to add is one line; a host tag or a failure earns the second.
   // An ended row always says so: "ended" is the whole difference from a quiet one.
   const isEnded = $derived(node.status === 'exited' || node.status === 'lost');
@@ -340,6 +347,11 @@
         />
       {:else}
         <span class="t" data-testid={who ? 'rail-lead' : undefined} title={node.title}>{title}</span>
+      {/if}
+      {#if unread && 'activityId' in node && node.activityId}
+        {@const id = node.activityId}
+        <CountMark kind="message" size="small" inert count={unread} label={unreadWords(unread)}
+          onopen={(el) => { hover.cancel(); openMessages([id], title, el); }} />
       {/if}
       {#if age}<span class="age">{age}</span>{/if}
     </span>
@@ -541,4 +553,8 @@
     color: var(--text-muted);
     font-variant-numeric: tabular-nums;
   }
+
+  /* At the line's end, before the age: the title gives way, and nothing else moves when it comes or goes. */
+  .l1 :global(.count-mark) { margin: -1px 0 -1px auto; }
+  .l1 :global(.count-mark + .age) { margin-left: 0; }
 </style>

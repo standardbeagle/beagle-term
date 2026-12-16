@@ -385,6 +385,7 @@ public sealed class DeviceGateTests
     [InlineData("notice:list")]
     [InlineData("desktop:list")]
     [InlineData("process:listActivity")]
+    [InlineData("process:messages")]
     [InlineData("notice:answer")]
     [InlineData("post:answer")]
     [InlineData("screen:watch")]

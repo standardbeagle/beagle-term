@@ -519,8 +519,9 @@ public sealed class AcpService : IAsyncDisposable
         if (session.ConfigOptions.Count > 0)
             ConfigOptionsReceived?.Invoke(sessionId, session.ConfigOptions);
 
-        // Accept edits is the agent's own mode as well; at any other level an agent whose own settings start it in a mode
-        // that skips questions is asked to leave it, or the level would promise questions nobody asks.
+        // Accept edits is the agent's own mode as well, where that can be relied on; otherwise an agent whose own settings,
+        // or the conversation it just resumed, start it in a mode that skips questions is asked to leave it, or the level
+        // would promise questions nobody asks. Written before this returns, so ahead of the first prompt.
         _ = ApplyModeAsync(session, permission);
 
         // A load replays the conversation as deltas and then simply returns: no turn ended, so
@@ -758,6 +759,12 @@ public sealed class AcpService : IAsyncDisposable
     public AcpPermissionLevel? PermissionOf(string sessionId)
         => _sessions.TryGetValue(sessionId, out var s) ? s.Permission : null;
 
+    /// <summary>The agent's current mode by name when it skips questions the session's level promises, else null.</summary>
+    public string? SkipsQuestionsOf(string sessionId, IReadOnlyList<AcpConfigOption> options)
+        => _sessions.TryGetValue(sessionId, out var s)
+            ? AcpPermissionPolicy.SkipsQuestions(s.Permission, options, s.Agent)
+            : AcpPermissionPolicy.SkipsQuestions(AcpPermissionLevel.Ask, options);
+
     /// <summary>
     /// Changes the session's permission level, mid-turn included. Requests already waiting on the user that the new
     /// level approves are answered now (each raising <see cref="PermissionAutoAnswered"/>), so choosing Allow all on a
@@ -780,7 +787,7 @@ public sealed class AcpService : IAsyncDisposable
     private async Task<(AcpPermissionOptionChoice? Choice, ReviewVerdict? Verdict)> DecideAsync(
         AcpSession s, AcpPermissionLevel level, string requestId, JsonElement? prm)
     {
-        if (level != AcpPermissionLevel.Review) return (AcpPermissionPolicy.AutoAnswer(level, prm, s.Cwd), null);
+        if (level != AcpPermissionLevel.Review) return (AcpPermissionPolicy.AutoAnswer(level, prm, s.Cwd, s.Agent), null);
         var verdict = await ReviewAsync(s, AcpReviewAdapter.From(prm, s.Cwd)).ConfigureAwait(false);
         s.KeepReview(requestId, verdict);
         // Allowed, but the agent offers no allow option that can be told apart: the user's after all.
@@ -815,12 +822,12 @@ public sealed class AcpService : IAsyncDisposable
     }
 
     /// <summary>
-    /// Puts the agent in the mode <paramref name="level"/> maps to, if any. A refusal is logged and left: the level
-    /// still holds, because BeagleTerm's own answers do not depend on the agent's mode.
+    /// Puts the agent in the mode <paramref name="level"/> maps to, if any. A refusal is logged and left: BeagleTerm's own
+    /// answers do not depend on the agent's mode, and a mode that skips questions is named in the chat (<see cref="SkipsQuestionsOf"/>).
     /// </summary>
     private async Task ApplyModeAsync(AcpSession s, AcpPermissionLevel level, CancellationToken ct = default)
     {
-        if (AcpPermissionPolicy.ModeFor(level, s.ConfigOptions) is not { } change) return;
+        if (AcpPermissionPolicy.ModeFor(level, s.ConfigOptions, s.Agent) is not { } change) return;
         try { await SetConfigOptionAsync(s.Id, change.OptionId, change.Value, ct).ConfigureAwait(false); }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {

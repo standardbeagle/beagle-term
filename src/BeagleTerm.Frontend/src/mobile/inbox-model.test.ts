@@ -10,6 +10,7 @@ import {
   postNeedsYou,
   postIsNotice,
   projectMessageRows,
+  splitMessageRows,
   unreadNotices,
   terminalName,
   ago,
@@ -298,6 +299,17 @@ describe('a project’s messages (the project sheet)', () => {
     expect(rows.map((r) => `${r.section}:${r.key}`)).toEqual(['needs:post:a1', 'notice:post:s1', 'notice:post:s2', 'notice:post:a2']);
     // Only the unread notices are what looking at it reads: never a call to act (its "Got it" is the user's).
     expect(unreadNotices(rows).map((p) => p.id)).toEqual(['s1']);
+  });
+
+  it('lists what is unread or needs the user; read posts are Earlier, but not from under the reader', () => {
+    const all = [status('s1'), status('s2', { readAt: iso(5_000) }), post({ id: 'a2', kind: 'action', readAt: iso(1_000) })];
+    const rows = projectMessageRows(buildMobileInbox({ posts: all, activity: [], hosts: [], now: NOW }), all, 'repo:demo', 'local');
+    const split = (held: string[]) => {
+      const s = splitMessageRows(rows, new Set(held));
+      return [s.current.map((r) => r.key).sort(), s.earlier.map((r) => r.key)];
+    };
+    expect(split([])).toEqual([['post:a2', 'post:s1'], ['post:s2']]);
+    expect(split(['post:s2'])).toEqual([['post:a2', 'post:s1', 'post:s2'], []]);
   });
 
   it('a notice read anywhere is read here: its row follows readAt, nothing else', () => {

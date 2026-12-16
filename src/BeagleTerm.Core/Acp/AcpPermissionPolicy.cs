@@ -11,8 +11,9 @@ public enum AcpPermissionLevel
     /// <summary>Every permission request is shown to the user. The agent runs in its own default mode.</summary>
     Ask = 0,
     /// <summary>
-    /// Edits to the project's own files go ahead: in the agent's own accept-edits mode where it has one, and BeagleTerm
-    /// answers an edit's request with the agent's allow option either way. A file outside the project, a secret, or one
+    /// Edits to the project's own files go ahead: in the agent's own accept-edits mode where it has one that can be
+    /// relied on (<see cref="AcpAgentDefinition.OwnAcceptEditsGoesTooFar"/>), and BeagleTerm answers an edit's request
+    /// with the agent's allow option either way. A file outside the project, a secret, or one
     /// that steers git, an editor or an agent is still asked, and so are deletes, moves and commands.
     /// </summary>
     AcceptEdits = 1,
@@ -40,9 +41,10 @@ public enum AcpPermissionLevel
 /// line (<see cref="TakeAllowAllFlags"/>) and becomes the chat's level instead.
 /// </para>
 /// <para>
-/// <b>Accept edits maps to the agent's own mode where it has one</b> (agy's <c>accept-edits</c>), found by name
+/// <b>Accept edits maps to the agent's own mode where it has one</b> (Claude Code's <c>acceptEdits</c>), found by name
 /// (<see cref="ModeFor"/>), and is backed by an auto-answer for edits to the project's own files, so an agent without such
-/// a mode gets the same behaviour.
+/// a mode gets the same behaviour. agy is kept out of its own: it changes CI and start-up files there without asking
+/// (<see cref="AcpAgentDefinition.OwnAcceptEditsGoesTooFar"/>), so it asks and the auto-answer does the whole job.
 /// </para>
 /// </summary>
 public static class AcpPermissionPolicy
@@ -109,8 +111,9 @@ public static class AcpPermissionPolicy
 
     /// <summary>
     /// Whether Accept edits answers this request: an edit, every file of which is an ordinary one inside the project.
-    /// An agent in its own accept-edits mode has already made the edits it makes without asking; what it DOES ask about
-    /// is mostly the rest — agy asks before it writes outside the project — and answering that with a yes would undo it.
+    /// The files are judged by the reviewer's own rules (<see cref="BeagleTerm.Review.ReviewPaths.WriteProblem"/>): there
+    /// is no second list of risky files. An agent in its own accept-edits mode asks mostly about what those rules leave to
+    /// the user, and answering that with a yes would undo it.
     /// </summary>
     private static bool IsProjectEdit(JsonElement request, string? cwd)
     {
@@ -126,13 +129,19 @@ public static class AcpPermissionPolicy
     /// the user is asked. Always the agent's own ALLOW-ONCE option (an <c>allow_always</c> would have the agent stop
     /// asking, so lowering the level later would not take effect); a request that offers no allow option is asked.
     /// </summary>
-    public static AcpPermissionOptionChoice? AutoAnswer(AcpPermissionLevel level, JsonElement? request, string? cwd = null)
+    public static AcpPermissionOptionChoice? AutoAnswer(AcpPermissionLevel level, JsonElement? request, string? cwd = null, AcpAgentDefinition? agent = null)
     {
         // Review is decided by the reviewer (AcpService), which needs the project and not only the request.
         if (level is AcpPermissionLevel.Ask or AcpPermissionLevel.Review || request is not { ValueKind: JsonValueKind.Object } r) return null;
         if (level == AcpPermissionLevel.AcceptEdits && !IsProjectEdit(r, cwd)) return null;
+        // This answer is all that stands between such an agent and the file: what it will execute must be readable.
+        if (level == AcpPermissionLevel.AcceptEdits && agent is { OwnAcceptEditsGoesTooFar: true } && !HasReadableInput(r)) return null;
         return AllowOnceOption(r);
     }
+
+    private static bool HasReadableInput(JsonElement request) =>
+        request.TryGetProperty("toolCall", out var call) && call.ValueKind == JsonValueKind.Object
+        && call.TryGetProperty("rawInput", out var raw) && raw.ValueKind == JsonValueKind.Object;
 
     /// <summary>The tool call's <c>kind</c>, or null.</summary>
     public static string? ToolKindOf(JsonElement request) =>
@@ -159,23 +168,23 @@ public static class AcpPermissionPolicy
 
     /// <summary>
     /// The mode change <paramref name="level"/> asks of the agent, or null for none: its accept-edits mode for Accept
-    /// edits, and otherwise the mode in which it ASKS — but only out of a mode that skips questions, so a user's own
-    /// <c>plan</c> is never undone.
+    /// edits (unless that mode goes too far, <see cref="AcpAgentDefinition.OwnAcceptEditsGoesTooFar"/>), and otherwise the
+    /// mode in which it ASKS — but only out of a mode that skips questions, so a user's own <c>plan</c> is never undone.
     ///
     /// <para>
     /// Never a bypass mode, not even for Allow all: an agent in one sends no requests, so BeagleTerm could record
     /// nothing, and lowering the level would depend on the agent agreeing to leave it.
     /// </para>
     /// </summary>
-    public static (string OptionId, string Value)? ModeFor(AcpPermissionLevel level, IReadOnlyList<AcpConfigOption> options)
+    public static (string OptionId, string Value)? ModeFor(AcpPermissionLevel level, IReadOnlyList<AcpConfigOption> options, AcpAgentDefinition? agent = null)
     {
         if (ModeOf(options) is not { } mode) return null;
         var current = mode.Options.FirstOrDefault(c => c.Value == mode.CurrentValue);
         var acceptEdits = mode.Options.FirstOrDefault(IsAcceptEditsMode);
         AcpConfigOptionChoice? target;
-        if (level == AcpPermissionLevel.AcceptEdits && acceptEdits is not null && (current is null || IsBypassMode(current) || IsAcceptEditsMode(current) || IsAskingMode(current)))
+        if (level == AcpPermissionLevel.AcceptEdits && acceptEdits is not null && agent is not { OwnAcceptEditsGoesTooFar: true } && (current is null || IsBypassMode(current) || IsAcceptEditsMode(current) || IsAskingMode(current)))
             target = acceptEdits;
-        else if (current is not null && Skips(level, current)) target = AskingModes.Select(n => mode.Options.FirstOrDefault(c => Is(c, n))).FirstOrDefault(c => c is not null);
+        else if (current is not null && Skips(level, current, agent)) target = AskingModes.Select(n => mode.Options.FirstOrDefault(c => Is(c, n))).FirstOrDefault(c => c is not null);
         else return null;
         return target is null || target.Value == mode.CurrentValue ? null : (mode.Id, target.Value);
     }
@@ -184,8 +193,8 @@ public static class AcpPermissionPolicy
     /// The agent's mode, by the name it shows, when it is one in which the agent acts without asking what
     /// <paramref name="level"/> promises to ask: the chat says so, because the level alone would mislead.
     /// </summary>
-    public static string? SkipsQuestions(AcpPermissionLevel level, IReadOnlyList<AcpConfigOption> options) =>
-        ModeOf(options) is { } mode && mode.Options.FirstOrDefault(c => c.Value == mode.CurrentValue) is { } current && Skips(level, current)
+    public static string? SkipsQuestions(AcpPermissionLevel level, IReadOnlyList<AcpConfigOption> options, AcpAgentDefinition? agent = null) =>
+        ModeOf(options) is { } mode && mode.Options.FirstOrDefault(c => c.Value == mode.CurrentValue) is { } current && Skips(level, current, agent)
             ? current.Name ?? current.Value : null;
 
     /// <summary>Whether setting <paramref name="value"/> puts the agent in a mode that skips questions: the user's to choose,
@@ -196,8 +205,13 @@ public static class AcpPermissionPolicy
 
     private static AcpConfigOption? ModeOf(IReadOnlyList<AcpConfigOption> options) => options.FirstOrDefault(o => o.Category == "mode" && o.Options.Count > 0);
 
-    private static bool Skips(AcpPermissionLevel level, AcpConfigOptionChoice mode) =>
-        IsBypassMode(mode) || (level is not (AcpPermissionLevel.AcceptEdits or AcpPermissionLevel.AllowAll) && IsAcceptEditsMode(mode));
+    private static bool Skips(AcpPermissionLevel level, AcpConfigOptionChoice mode, AcpAgentDefinition? agent = null) =>
+        IsBypassMode(mode) || (IsAcceptEditsMode(mode) && level switch
+        {
+            AcpPermissionLevel.AllowAll => false,
+            AcpPermissionLevel.AcceptEdits => agent is { OwnAcceptEditsGoesTooFar: true },
+            _ => true,
+        });
 
     /// <summary>Modes in which an agent asks, best first. <c>read-only</c> is codex's; <c>agent</c> is Cursor's and Copilot's.</summary>
     private static readonly string[] AskingModes = ["default", "normal", "agent", "build", "readonly"];

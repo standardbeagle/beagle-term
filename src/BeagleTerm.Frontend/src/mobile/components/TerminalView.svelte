@@ -22,6 +22,8 @@
   import { quickReplies } from '../quick-replies.svelte';
   import QuickReplies from './QuickReplies.svelte';
   import MicButton from './MicButton.svelte';
+  import CountMark from '$lib/components/marks/CountMark.svelte';
+  import { unreadWords } from '$lib/utils/unread-messages';
   import FilesSheet from './FilesSheet.svelte';
   import { createFileTransfer } from '../file-transfer.svelte';
   import { commandText, filterCommands, type AgentCommand } from '../commands-model';
@@ -35,9 +37,12 @@
     /** The device's scopes (`terminal` = Full terminal). */
     scopes: readonly string[];
     onclose: () => void;
+    /** Messages its agent has not read, and how to show them. */
+    unread?: number;
+    onmessages?: () => void;
   }
 
-  let { transport, target, name, scopes, onclose }: Props = $props();
+  let { transport, target, name, scopes, onclose, unread = 0, onmessages }: Props = $props();
 
   // One view per opened terminal: the parent keys this component on the process id.
   // svelte-ignore state_referenced_locally
@@ -212,6 +217,7 @@
     <button type="button" class="back" onclick={onclose} data-testid="terminal-back" aria-label="Back to the inbox">‹</button>
     {#if ring}<StateRing state={ring} still announce={false} />{/if}
     <h2 class="name">{name}</h2>
+    <CountMark kind="message" size="touch" count={unread} label={unreadWords(unread)} onopen={() => onmessages?.()} />
     {#if !view.screen?.exited}
       <button type="button" class="files" onclick={() => openFiles()} data-testid="terminal-files" aria-label="Files">Files</button>
     {/if}

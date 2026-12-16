@@ -19,8 +19,8 @@ import { e2eTmpdir } from '../fixtures/temp';
  * (fixtures/agent-shims/agy — it reports agy's real modes: default, accept-edits, plan):
  *
  *   - Ask: every permission request is shown and waits for the user;
- *   - Accept edits: the agent is put in its accept-edits mode, file edits are approved by BeagleTerm and recorded,
- *     a command is still asked;
+ *   - Accept edits: agy stays in its Default mode, ordinary file edits are approved by BeagleTerm and recorded,
+ *     a CI file, a start-up file and a command are still asked;
  *   - Allow all — here from the typed `--dangerously-skip-permissions`, which must never replace agy's `acp`
  *     argument: every request is approved automatically, each recorded in the chat, and the header badges it.
  *
@@ -128,7 +128,7 @@ test.describe('/acp permission level', () => {
     await closeChat(page);
   });
 
-  test('Accept edits selects the agent’s mode, approves edits in the project, and asks for commands and other files', async ({ localPage: page }) => {
+  test('Accept edits keeps agy in Default, approves edits in the project, and asks for CI files, start-up files, commands and other files', async ({ localPage: page }) => {
     test.setTimeout(150_000);
     const project = makeProject();
     try {
@@ -136,11 +136,19 @@ test.describe('/acp permission level', () => {
       await setLevel(page, 'accept-edits');
 
       await say(page, '/mode');
-      await expect(acpChatMessages(page), 'agy was not put in its accept-edits mode').toContainText('MODE: accept-edits', { timeout: 15_000 });
+      await expect(acpChatMessages(page), 'agy was taken out of the mode where it asks').toContainText('MODE: default', { timeout: 15_000 });
 
       await say(page, '/edit');
       await expect(acpChatMessages(page)).toContainText('PERMISSION edit: selected:allow-once', { timeout: 15_000 });
       await expect(acpChatMessages(page)).toContainText('Approved automatically (Accept edits): Edit notes.txt');
+
+      // What runs by itself is the user's, although it is inside the project.
+      for (const risky of ['.github/workflows/ci.yml', '.bashrc']) {
+        await say(page, `/edit ${risky}`);
+        await expect(promptAllow(page), `Accept edits approved ${risky}`).toBeVisible({ timeout: 15_000 });
+        await promptAllow(page).click();
+        await expect(promptAllow(page)).toHaveCount(0, { timeout: 15_000 });
+      }
 
       // A file outside the project: agy asks before it writes one, and the question must reach the user.
       await say(page, `/edit ${join(e2eTmpdir(), 'bt-outside.txt')}`);

@@ -1,6 +1,6 @@
 import { test, expect } from '../fixtures/shared';
 import type { Page } from '@playwright/test';
-import { resetAppState, textarea, statusMenu } from '../fixtures/index';
+import { clearBackgroundWork, resetAppState, textarea, statusMenu } from '../fixtures/index';
 
 /**
  * The dock's columns: a desktop's dock is a row of columns beside its tiles, each a preview
@@ -138,45 +138,51 @@ test.describe('Dock columns', () => {
     await page.screenshot({ path: test.info().outputPath('dock-columns-two-previews.png') });
   });
 
-  test('background work arriving and ending never moves the dock: the Background column is the user\'s', async ({ localPage: page }) => {
-    // "When a process goes back to the cli flow the background column drops back in": it was drawn only
-    // while it held something. Now it is a strip with a count until the user opens it.
+  test('the Background column takes 0 px until work stays in it, and hides like any other column', async ({ localPage: page }) => {
     test.setTimeout(150_000);
     await addProcess(page);
     await dockOne(page);
     const background = dock(page).getByTestId('dock-background');
-    await expect(background).toHaveAttribute('data-mode', /collapsed|shown|hidden/);
-    // Start from the strip, as a new window has it.
-    if ((await background.getAttribute('data-mode')) !== 'collapsed') {
-      await page.evaluate(async () => {
-        const m = (await import('/src/lib/stores/dock.svelte.ts' as string)) as { dockStore: { setBackgroundColumn(m: string): void } };
-        m.dockStore.setBackgroundColumn('collapsed');
-      });
-    }
-    await expect(background).toHaveAttribute('data-mode', 'collapsed');
+    await clearBackgroundWork(page);
     const widths = async () => ({
       dock: Math.round((await dock(page).boundingBox())!.width),
-      columns: await dock(page).locator('.dock-column').evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().width)))
+      content: await page.locator('.desktop-content:not(.hidden)').first().evaluate((el) => Math.round(el.getBoundingClientRect().width)),
+      background: await background.evaluate((el) => Math.round(el.getBoundingClientRect().width))
     });
-    const before = await widths();
+    const empty = await widths();
+    expect(empty.background).toBe(0);
+    const column0 = await column(page, 0).evaluate((el) => el.getBoundingClientRect().width);
+    // The dock is its one column and its own edge, nothing else; and one column has one bar.
+    expect(empty.dock - Math.round(column0)).toBeLessThanOrEqual(1);
+    await expect(column(page, 0).locator('.dock-column-head')).toHaveCount(0);
 
-    await textarea(page).fill('Start-Job { Start-Sleep 8 } | Out-Null');
+    await textarea(page).fill('Start-Job { Start-Sleep 120 } | Out-Null');
     await textarea(page).press('Enter');
-    await expect(background.getByTestId('dock-background-badge')).toBeVisible({ timeout: 15_000 });
-    expect(await widths()).toEqual(before);
+    await expect(background.getByTestId('dock-background-badge')).toHaveText('1', { timeout: 15_000 });
+    await expect.poll(widths).toEqual({ dock: empty.dock + 40, content: empty.content - 40, background: 40 });
+    await page.screenshot({ path: test.info().outputPath('dock-background-strip.png') });
 
-    await textarea(page).fill('Get-Job | Wait-Job | Remove-Job');
+    // Hidden like a docked column: 0 px, counted in the same line, one click back.
+    await background.getByTestId('dock-background-hide').click();
+    await expect.poll(widths).toEqual(empty);
+    const hidden = page.getByTestId('status-dock-hidden');
+    await expect(hidden).toHaveText('1 hidden in the dock');
+    await hidden.click();
+    await expect(background).toBeVisible();
+    await expect(hidden).toHaveCount(0);
+
+    await textarea(page).fill('Get-Job | Remove-Job -Force');
     await textarea(page).press('Enter');
-    await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
-    await expect(background).toHaveAttribute('data-mode', 'collapsed');
-    expect(await widths()).toEqual(before);
+    await expect(background).toBeHidden({ timeout: 30_000 });
+    expect(await widths()).toEqual(empty);
 
-    // Opened, it holds one width whatever it holds.
-    await background.getByTestId('dock-background-expand').click();
-    await expect(background).toHaveAttribute('data-mode', 'shown');
+    // Asked for from the dock's menu, it shows while empty; put back to a strip, it has nothing to show.
+    await dock(page).getByTestId('dock-view-menu').click();
+    await page.getByTestId('dock-menu-background').click();
+    await expect(background).toBeVisible();
     await page.screenshot({ path: test.info().outputPath('dock-background-shown.png') });
     await background.getByTestId('dock-background-collapse').click();
-    await expect(background).toHaveAttribute('data-mode', 'collapsed');
-    expect(await widths()).toEqual(before);
+    await expect(background).toBeHidden();
+    expect(await widths()).toEqual(empty);
   });
 });

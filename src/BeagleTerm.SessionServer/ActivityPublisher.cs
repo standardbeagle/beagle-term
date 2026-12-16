@@ -56,7 +56,7 @@ internal sealed class ActivityPublisher : IDisposable
     private static readonly ManagedProcess.Surface EmptySurface = new(null, null, null);
     // Heard: the clients that have been told this state; a client in the audience that is not in it (a
     // new window, a new owner) is told on the next tick, and a change resets it to the audience.
-    private readonly Dictionary<string, (string State, bool InBackground, ManagedProcess.Surface Surface, ActivityClassifier.BackgroundWork? Background, TurnOutcome? Outcome, string? Agent, bool Ended, TerminalNaming.Result Name, string? Holder, TerminalPlace Place, HashSet<string> Heard)> _sent = new();
+    private readonly Dictionary<string, (string State, bool InBackground, ManagedProcess.Surface Surface, ActivityClassifier.BackgroundWork? Background, TurnOutcome? Outcome, string? Agent, bool Ended, TerminalNaming.Result Name, string? Holder, TerminalPlace Place, int? Mail, HashSet<string> Heard)> _sent = new();
 
     /// <summary>
     /// A turn shorter than this is not news. The classifier reports working on ANY output, including the echo of
@@ -268,14 +268,17 @@ internal sealed class ActivityPublisher : IDisposable
                 // Where it works (project · branch, else folder), from the same read as the name. Part of the record: a
                 // shell that cd's into another repository is news, and a silent one is announced for it at all.
                 var place = _processes.PlaceWireOf(process);
+                // Unread messages in its mailbox: an arrival or a read is news whatever the program is doing.
+                var mail = _processes.UnreadMailOf?.Invoke(process);
                 var same = had && previous.State == verdict.State && previous.InBackground == verdict.InBackground && previous.Surface == surface
                     && previous.Background == verdict.Background && previous.Outcome == outcome && previous.Agent == agent
-                    && previous.Ended == ended && previous.Name == name && previous.Holder == holder && previous.Place == place;
+                    && previous.Ended == ended && previous.Name == name && previous.Holder == holder && previous.Place == place
+                    && previous.Mail == mail;
                 // A read-only terminal is announced before it draws anything: the window marks it read-only. A terminal
                 // that has said nothing is still announced once it is somewhere: a shell started after a window's listing
                 // (`/x pwsh` running a silent command) was never pushed, so the window never learned its name or project.
                 if (!had && verdict.State == ActivityClassifier.Unknown && surface == EmptySurface && agent is null && !process.IsReadOnly
-                    && place.Project is null && place.Folder is null) continue;
+                    && place.Project is null && place.Folder is null && mail is null or 0) continue;
                 List<ServerClient> targets;
                 if (same)
                 {
@@ -287,7 +290,7 @@ internal sealed class ActivityPublisher : IDisposable
                 else
                 {
                     targets = audience;
-                    _sent[id] = (verdict.State, verdict.InBackground, surface, verdict.Background, outcome, agent, ended, name, holder, place, audience.Select(c => c.Id).ToHashSet());
+                    _sent[id] = (verdict.State, verdict.InBackground, surface, verdict.Background, outcome, agent, ended, name, holder, place, mail, audience.Select(c => c.Id).ToHashSet());
                 }
                 if (targets.Count == 0) continue;
                 // One frame per way a recipient sees the holder: the rest of it is the same for all.
@@ -325,6 +328,8 @@ internal sealed class ActivityPublisher : IDisposable
                     // The agent CLI the pane runs (AgentProcessDetector), or null: what the dock card's
                     // mark names. The window keeps no list of agents; it shows this word.
                     agent,
+                    // How many messages wait unread in its mailbox (ProcessMailboxes): 0 says it has read them all.
+                    mail = ProcessRpcHandler.MailWire(mail),
                     // OSC 1337 SetUserVar, kept by the daemon (UserVarMap): display-only text.
                     userVars = surface.UserVars,
                     // A read-only terminal (process.createReadonly): input is refused, and `ended` once its

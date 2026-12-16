@@ -615,7 +615,9 @@ can move a verdict towards allow; a POSIX line is read by the bash parser AND a 
 question; paths are walked through links the way the kernel does. A project command (`npm test`) is allowed only while
 the files that DEFINE what it runs match the last commit. `fs/*` calls BeagleTerm itself serves are reviewed too,
 because no request announces them. Accept edits uses the same paths: it answers only for ordinary files of the project,
-because an agent in its own accept-edits mode asks about exactly the others. A standing answer is made from the request the daemon holds, covers exactly it, and
+because an agent in its own accept-edits mode asks about exactly the others. agy does not (it changes CI files and creates a
+`.bashrc` unasked), so Accept edits keeps it in its Default mode, where it asks, and BeagleTerm's answer does the whole job
+(`AcpAgentDefinition.OwnAcceptEditsGoesTooFar`; a new agent like it sets that flag, never a second list of files). A standing answer is made from the request the daemon holds, covers exactly it, and
 only the desktop window may add or remove one. Every way round a rule gets a row in `ActionReviewerTests` and the list
 in `docs/features/acp-review.md` is checked against the code.
 
@@ -1192,6 +1194,17 @@ was not subscribed stayed in its rows, and so in the directory it republished, f
 
 Dock placement is the daemon's too
 (`desktop.setPlacement`, `placement_json`); `dock.docked` is migrated once and kept.
+
+**What a dock draws is the window's, and never changes where a terminal is** (`DockView`, `drawnColumns` in
+`dock-columns.ts`). Columns and who sits in them are the desktop's, on its daemon. Over them a window has one view for
+every desktop — minis and icons, minis only, icons only; the last two draw every docked terminal in one column — and, per
+desktop, the columns closed with their ×. A closed column takes no room; the status bar counts what it holds, says when
+one needs the user, and shows it all again. Choosing a view shows everything too, so a view never leaves a terminal out.
+The bar over the columns is the dock's own (view, strip, hide); a column's head speaks only for that column, and with
+one column on screen the bar speaks for both. The Background column takes no room while it is empty. It appears and
+leaves only once its work has been there, or gone, for `BACKGROUND_SETTLE_MS`: a terminal between full screen and the
+CLI flow is background work for a moment, and a column that followed every such moment reflowed the desktop. Hidden, it
+is counted with the rest.
 
 **A desktop attachment is anything a desktop displays that is not one of its processes** — an
 inline PTY, an agent chat, a widget panel, an open editor or viewer overlay (the editor row also

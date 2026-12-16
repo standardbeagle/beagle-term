@@ -336,7 +336,7 @@ internal static class DispatchOrdering
             "notice.action", "notice.answer", "notice.withdraw", "notice.waitAction",
             "post.post", "post.list", "post.get", "post.read", "post.dismiss", "post.action", "post.answer", "post.withdraw", "post.wait",
             "post.roundDiff");
-        Add(Unordered, "msg.directory", "msg.recv", "msg.ack", "msg.signal", "msg.waitFor", "msg.lock", "msg.unlock");
+        Add(Unordered, "msg.directory", "msg.recv", "msg.waiting", "msg.ack", "msg.signal", "msg.waitFor", "msg.lock", "msg.unlock");
         // The cross-host bridge (MessageRpcHandler.Bridge): a relay is one enqueue, a forward result settles a
         // pending forward (it must never queue behind the window's other requests), a status read and an inbox
         // registration touch only thread-safe stores.

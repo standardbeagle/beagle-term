@@ -40,6 +40,7 @@
   import { pullToRefresh, type PullPhase } from './pull-refresh';
   import SettingsDrawer from './components/SettingsDrawer.svelte';
   import ProjectScreen from './components/ProjectScreen.svelte';
+  import MessagesSheet from './components/MessagesSheet.svelte';
   import { edgeSwipeOpen } from './edge-drawer';
   import { quickReplies } from './quick-replies.svelte';
   import type { ProjectGroup } from './terminals-model';
@@ -426,7 +427,14 @@
   {#if store && opened && transport}
     {#key opened.processId}
       <TerminalView {transport} {scopes} name={terminalName(opened)} onclose={() => store?.close()}
-        target={{ processId: opened.processId, sessionManagerId: opened.via, agent: opened.agent }} />
+        target={{ processId: opened.processId, sessionManagerId: opened.via, agent: opened.agent }}
+        unread={opened.unread ?? 0} onmessages={() => store?.showMessages(opened!.processId)} />
+    {/key}
+  {/if}
+
+  {#if store?.messagesFor}
+    {#key store.messagesFor.processId}
+      <MessagesSheet {store} activity={store.messagesFor} onclose={() => store?.showMessages(null)} />
     {/key}
   {/if}
 </div>

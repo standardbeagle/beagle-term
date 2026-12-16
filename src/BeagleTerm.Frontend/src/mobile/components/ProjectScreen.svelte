@@ -93,7 +93,7 @@
       {#if id === 'terminals'}
         {#each live.cards as card (card.processId)}
           <TerminalCard {card} now={store.now} look={store.look(card.processId)} preview={store.preview(card.processId)}
-            onopen={(pid) => { onclose(); store.open(pid); }} />
+            onopen={(pid) => { onclose(); store.open(pid); }} onmessages={(pid) => store.showMessages(pid)} />
         {:else}
           <p class="muted">Nothing is running in this project.</p>
         {/each}

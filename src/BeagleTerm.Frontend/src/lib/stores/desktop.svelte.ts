@@ -2468,6 +2468,8 @@ function createDesktopStore() {
     bindAgentChat: proc.bindAgentChat,
     canDismissProcess: proc.canDismissProcess,
     processHoldsRunningWork: proc.processHoldsRunningWork,
+    /** The daemon ids of the live terminals inside a process's transcript. */
+    liveInlineDaemonIds: proc.liveInlineDaemonIds,
     dismissProcess: proc.dismissProcess,
     endedTileResume,
     resumeEndedTile,

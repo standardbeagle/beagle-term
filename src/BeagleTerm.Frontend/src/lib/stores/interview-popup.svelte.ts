@@ -11,9 +11,9 @@
  * Held by the surface's owner and id (the same pair the To review list uses), so the popup follows
  * the surface across reconnects and re-lists; it closes itself when the surface is gone.
  */
-import type { Surface } from './surfaces.svelte';
+import { surfaceKey, type Surface } from './surfaces.svelte';
 import { INTERVIEW_APP, progress, readInterview, type InterviewStatus } from '$lib/components/surfaces/interview/interview-model';
-import type { InterviewSession } from '$lib/components/surfaces/interview/interview-state.svelte';
+import { interviewState, type InterviewSession } from '$lib/components/surfaces/interview/interview-state.svelte';
 
 /** An interview, whichever renderer draws it (native, or its page when this build cannot). */
 export function isInterview(s: Pick<Surface, 'kind' | 'data'>): boolean {
@@ -57,6 +57,25 @@ export function interviewChip(s: Pick<Surface, 'data' | 'state'>, session: Inter
     default:
       return { text: 'Questions', tone: 'quiet', status: '' };
   }
+}
+
+/** An interview's button as it stands in this window. */
+const chipOf = (s: Surface): InterviewChipView =>
+  interviewChip(s, interviewState.get(surfaceKey(s.sessionManagerId, s.ownerProcessId, s.id)));
+
+/** Whether an interview still has something to say on its terminal: it asks, or its agent is working on the answer. */
+export function interviewIsLive(s: Surface): boolean {
+  return isInterview(s) && chipOf(s).tone !== 'quiet';
+}
+
+/**
+ * Whether a surface waits for the user's answer NOW — the one rule behind every count, mark and alarm. Being an
+ * interview is not it: a finished or answered one is kept as the record, and used to be counted (and to make a dock icon
+ * throb) for good.
+ */
+export function surfaceWaits(s: Surface): boolean {
+  if (s.state === 'closed' || s.review?.state === 'submitted') return false;
+  return isInterview(s) ? chipOf(s).tone === 'needs' : s.review?.state === 'pending';
 }
 
 export interface InterviewTarget {

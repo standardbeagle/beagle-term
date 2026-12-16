@@ -93,19 +93,21 @@
      */
     fillsPane?: boolean;
     /**
-     * The agent detail view (Terminal.svelte): the block is its pane's agent terminal, drawn to every edge of
-     * what the pane's carousel leaves. Unlike `fillsPane` it keeps Fullscreen, which still covers the whole view.
+     * The agent detail view (Terminal.svelte): the block is its pane's agent terminal, as wide and as tall as
+     * what the pane's carousel leaves, in its place in the transcript (which scrolls past it). Unlike `fillsPane` it keeps Fullscreen, which still covers the whole view.
      */
     stretched?: boolean;
     /** Switches an agent terminal between stretched and the standard block size; absent for any other block. */
     onToggleStretch?: () => void;
+    /** The terminal is all its pane shows and there is output above it: scrolls the pane up to that. */
+    onShowEarlier?: () => void;
   }
 
   let {
     execution, isFullscreen, refreshToken = 0,
     onToggleFullscreen, onPtyFocus, onPtyBlur,
     onPtySessionCreated, onPtySessionExited, liveSessionId, onStop, onDock, placementControls, closeControl, endedControls, onHeaderDrag, fillsPane = false, hiddenAttention = 0,
-    stretched = false, onToggleStretch
+    stretched = false, onToggleStretch, onShowEarlier
   }: Props = $props();
 
   // Drawn full size: the user's Fullscreen, a pane the block fills, or an agent terminal stretched to its pane.
@@ -233,6 +235,7 @@
   class:fullscreen={filled}
   class:fills-pane={fillsPane}
   class:stretched={stretched && !isFullscreen}
+  class:running-terminal={hasPty && !execution.endTime}
   class:recovered={!!execution.recovered}
   data-execution-id={execution.id}
   data-session-manager-id={execution.sessionManagerId || undefined}
@@ -411,10 +414,16 @@
             {hiddenAttention === 1 ? '1 terminal needs you' : `${hiddenAttention} terminals need you`}
           </button>
         {/if}
+        {#if onShowEarlier && !isFullscreen}
+          <button type="button" class="ctrl-btn earlier-btn" data-testid="earlier-output" onclick={onShowEarlier}
+            title="Scroll up to the output above this terminal">
+            <span aria-hidden="true">↑</span> Earlier output
+          </button>
+        {/if}
         {#if onToggleStretch && !isFullscreen}
           <button type="button" class="ctrl-btn" data-action="stretch" data-stretched={stretched ? '' : undefined}
             onclick={onToggleStretch}
-            title={stretched ? 'Show this agent at the standard block size, with the transcript around it' : 'Stretch this agent to fill the pane'}>
+            title={stretched ? 'Show this agent at the standard block size, with more of the transcript around it' : 'Stretch this agent to fill the pane'}>
             {stretched ? 'Inline' : 'Stretch'}
           </button>
         {/if}
@@ -539,6 +548,36 @@
     margin: 0;
     display: flex;
     flex-direction: column;
+  }
+
+  /* One view tall and edge to edge, but in the flow: the transcript scrolls past it, above and below.
+     The scroller's side padding is undone here rather than removed there, so the blocks around keep it.
+     --shelf-took: Terminal.svelte, shelfChanged. */
+  .execution-block.fullscreen.stretched,
+  .execution-block.fullscreen.stretched:has(.command-header.has-content) {
+    position: relative;
+    inset: auto;
+    z-index: auto;
+    box-sizing: border-box;
+    height: calc(100% + var(--shelf-took, 0px));
+    margin: 0 calc(-1 * var(--view-pad, 0px));
+  }
+
+  /* A running terminal can be taller than its pane: its name, state and controls stay in sight while any
+     of it is. Above the terminal's own layers (InlinePtyTerminal's go up to 6). */
+  .running-terminal > .command-header {
+    position: sticky;
+    top: 0;
+    z-index: 7;
+    background: var(--bg-primary);
+  }
+
+  .running-terminal.fullscreen > .command-header {
+    background: var(--bg-tertiary);
+  }
+
+  .earlier-btn {
+    white-space: nowrap;
   }
 
   .content.collapsed {

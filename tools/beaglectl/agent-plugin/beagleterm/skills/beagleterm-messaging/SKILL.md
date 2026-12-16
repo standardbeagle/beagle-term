@@ -10,6 +10,8 @@ a tmux pane, by its `%N` pane id), and you are one of them (`BEAGLE_PROCESS_ID`,
 Processes can leave each other messages through the daemon. A message waits in the recipient's
 mailbox until it is read, so it survives the recipient being busy, the window closing and the GUI
 reconnecting. It does not survive a restart of the session server: mailboxes live in its memory.
+Until you read yours, the user sees an envelope with the unread count on your terminal in every view,
+and can open the messages; their looking never takes one from you.
 
 Instead of `terminal_send` / `tmux send-keys` into another agent's prompt, or asking the user to
 relay a question, send `message_send` and wait with `message_read {wait_seconds: 300}` - or

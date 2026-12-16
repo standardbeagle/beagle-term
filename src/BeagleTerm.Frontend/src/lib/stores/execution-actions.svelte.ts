@@ -1158,6 +1158,7 @@ export function createExecutionActions(ctx: DesktopContext) {
                 turnIndex.dropped(pendingId);
               } else {
                 pendingExec.id = executionId;
+                pendingExec.submittedAt = pendingExec.startTime;
                 pendingExec.startTime = new Date();
                 // The same turn, renamed: it takes the server's id and its work key here.
                 turnIndex.started(pendingId, executionId, pendingExec.startTime.getTime());
