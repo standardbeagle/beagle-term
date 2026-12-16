@@ -422,4 +422,25 @@ describe('DockCard identity and details', () => {
     await settle();
     expect(document.querySelector('[data-testid="dock-hover"]')).toBeNull();
   });
+
+  it('a card that appears under a still pointer opens nothing until the pointer moves on it', async () => {
+    vi.useFakeTimers();
+    const at = (type: string, x: number, y: number) => new PointerEvent(type, { pointerType: 'mouse', clientX: x, clientY: y, bubbles: type !== 'pointerenter' });
+    const tip = () => document.querySelector('[data-testid="dock-hover"]');
+    render({ process: pty, desktopName: 'Work' });
+    await settle();
+    const card = host!.querySelector('[data-testid="dock-card"]') as HTMLElement;
+
+    // Docked by a press at 40,40; the card is drawn there and the browser reports an enter at the same place.
+    window.dispatchEvent(at('pointermove', 40.4, 40.6));
+    card.dispatchEvent(at('pointerenter', 40, 40));
+    vi.advanceTimersByTime(2000);
+    await settle();
+    expect(tip()).toBeNull();
+
+    card.dispatchEvent(at('pointermove', 44, 40));
+    vi.advanceTimersByTime(500);
+    await settle();
+    expect(tip()).not.toBeNull();
+  });
 });

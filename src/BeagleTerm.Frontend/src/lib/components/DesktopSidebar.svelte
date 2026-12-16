@@ -210,6 +210,32 @@
   let prefsLoaded = $state(false);
 
   let contextMenu = $state<{ x: number; y: number; items: ContextMenuItem[] } | null>(null);
+  /** The row the open menu is for: the press or the key that opened it left the keyboard there. */
+  let menuOpener: HTMLElement | null = null;
+
+  function openContextMenu(menu: { x: number; y: number; items: ContextMenuItem[] }) {
+    menuOpener = document.activeElement as HTMLElement | null;
+    contextMenu = menu;
+  }
+
+  /**
+   * The keyboard goes back to the row the menu was opened on, unless the item already sent it
+   * somewhere: it was on the menu, which is gone, and was left on nothing. A focus the item asked
+   * for and that has yet to land (center-focus.svelte.ts) still lands.
+   */
+  function closeContextMenu() {
+    const back = menuOpener;
+    menuOpener = null;
+    const lost = () => {
+      const at = document.activeElement;
+      return !at || at === document.body || !!at.closest('.context-menu');
+    };
+    const giveBack = () => { if (lost() && back?.isConnected) back.focus({ preventScroll: true }); };
+    giveBack();
+    contextMenu = null;
+    // Docking can move the row in the list, and a moved element loses the focus.
+    void tick().then(giveBack);
+  }
   let renamingDesktopId = $state<string | null>(null);
   let pickerOpen = $state(false);
   let editorOpen = $state(false);
@@ -309,7 +335,7 @@
     const row = () => document.querySelector<HTMLElement>(`[data-row-key="${CSS.escape(`desktop:${desktopId}`)}"]`);
     const mail = messagesMenuItem(desktop.processes.flatMap(terminalIdsOf), desktop.name, row);
 
-    contextMenu = { x: e.clientX, y: e.clientY, items: [...mail, ...items] };
+    openContextMenu({ x: e.clientX, y: e.clientY, items: [...mail, ...items] });
   }
 
   onMount(() => {
@@ -531,7 +557,7 @@
             bind:this={projectsLens}
             {onFocusWork}
             onLeave={onLeaveRail}
-            onMenu={(x, y, items) => { contextMenu = { x, y, items }; }}
+            onMenu={(x, y, items) => openContextMenu({ x, y, items })}
           />
         </div>
       {/if}
@@ -560,7 +586,7 @@
         onDesktopMenu={handleDesktopContextMenu}
         {onFocusWork}
         onLeave={onLeaveRail}
-        onMenu={(x, y, items) => { contextMenu = { x, y, items }; }}
+        onMenu={(x, y, items) => openContextMenu({ x, y, items })}
         onDiagnose={(uri) => { doctorUri = uri; }}
         onFilter={() => void openFilter()}
       />
@@ -636,7 +662,7 @@
     items={contextMenu.items}
     x={contextMenu.x}
     y={contextMenu.y}
-    onClose={() => { contextMenu = null; }}
+    onClose={closeContextMenu}
   />
 {/if}
 

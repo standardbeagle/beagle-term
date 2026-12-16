@@ -255,6 +255,9 @@ describe('NodeRow identity', () => {
     await settle();
     expect(tip()).toBeNull();
 
+    // Away and back: the pointer comes onto the row from another place than the press was at.
+    leave(row());
+    window.dispatchEvent(new PointerEvent('pointermove', { pointerType: 'mouse', clientX: 300, clientY: 300 }));
     enter(row());
     vi.advanceTimersByTime(500);
     await settle();

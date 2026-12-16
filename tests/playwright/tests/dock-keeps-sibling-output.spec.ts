@@ -1,5 +1,5 @@
 import { test, expect } from '../fixtures/shared';
-import { resetAppState, textarea, runCommand, closeDockedProcesses } from '../fixtures/index';
+import { leaveOneShell, textarea, runCommand, closeDockedProcesses } from '../fixtures/index';
 
 /**
  * Docking a terminal takes its block out of the transcript. The blocks around it — a `git --version`
@@ -14,13 +14,15 @@ import { resetAppState, textarea, runCommand, closeDockedProcesses } from '../fi
 test.describe.configure({ mode: 'serial' });
 
 test.beforeEach(async ({ localPage }) => {
-  await resetAppState(localPage);
   // The worker page is shared: a terminal another spec left docked would be a second card here.
   await closeDockedProcesses(localPage);
+  await leaveOneShell(localPage);
 });
 
+// The terminal ends this test off the dock, as a tile: the next spec would dock it for one of its own.
 test.afterEach(async ({ localPage }) => {
   await closeDockedProcesses(localPage);
+  await leaveOneShell(localPage);
 });
 
 test('a block run before a dock still shows its output after docking, scrolling and switching tabs', async ({
@@ -68,11 +70,13 @@ test('a block run before a dock still shows its output after docking, scrolling 
 
   // Away to the docked tile and back: the tab's blocks unmount and remount. The completed git
   // block has no process to attach to, so what it shows now is the screen it kept.
-  const tabs = page.locator('.children[data-active] [data-testid="process-row"]');
-  await tabs.filter({ hasText: 'pwsh' }).click();
-  await expect(tabs.filter({ hasText: 'pwsh' })).toHaveClass(/foreground/);
-  await tabs.filter({ hasText: 'PowerShell' }).click();
-  await expect(tabs.filter({ hasText: 'PowerShell' })).toHaveClass(/foreground/);
+  // By type, not by text: a terminal running pwsh is named after it too ("PowerShell", on Windows).
+  const row = (type: 'pty' | 'powershell') =>
+    page.locator(`.children[data-active] [data-testid="process-row"][data-process-type="${type}"]`);
+  await row('pty').click();
+  await expect(row('pty')).toHaveClass(/foreground/);
+  await row('powershell').click();
+  await expect(row('powershell')).toHaveClass(/foreground/);
 
   const gitAgain = page.locator('.desktop-content:not(.hidden) .exec-slot:not(.parked) .execution-block').filter({ hasText: 'git --version' });
   await expect(gitAgain).toHaveCount(1);

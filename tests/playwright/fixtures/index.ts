@@ -162,6 +162,36 @@ export async function unfoldActiveDesktop(page: Page): Promise<void> {
   }).toPass({ timeout: 30_000 });
 }
 
+/**
+ * The active desktop with ONE shell on it, in front: resetAppState, then every other process ended.
+ * resetAppState removes the desktops a spec added but keeps the processes it added to the first one, and the
+ * worker page is shared, so a spec that counts processes or picks "the next one" found another spec's shells
+ * there. For the worker page only: on a page whose front is remote this would end the worker page's own shell.
+ */
+export async function leaveOneShell(page: Page): Promise<void> {
+  await resetAppState(page);
+  await expect(async () => {
+    const left = await page.evaluate(async () => {
+      const { desktopStore: s } = (await import("/src/lib/stores/desktop.svelte.ts" as string)) as {
+        desktopStore: {
+          activeDesktop?: { id: string; foregroundProcessId: string | null; processes: { id: string; type: string }[] };
+          foregroundProcess(desktopId: string, processId: string): void;
+          killProcess(desktopId: string, processId: string): void;
+        };
+      };
+      const d = s.activeDesktop;
+      const shells = d?.processes.filter((p) => p.type === "powershell") ?? [];
+      const keep = shells.find((p) => p.id === d!.foregroundProcessId) ?? shells[0];
+      if (!d || !keep) return "no shell on the active desktop";
+      s.foregroundProcess(d.id, keep.id);
+      for (const p of d.processes) if (p.id !== keep.id) s.killProcess(d.id, p.id);
+      return s.activeDesktop?.processes.length;
+    });
+    expect(left).toBe(1);
+  }).toPass({ timeout: 60_000 });
+  await expect(textarea(page)).toHaveAttribute("placeholder", /Enter command/, { timeout: 30_000 });
+}
+
 export const newTabButton = (page: Page): Locator =>
   page.locator(".tab-new");
 

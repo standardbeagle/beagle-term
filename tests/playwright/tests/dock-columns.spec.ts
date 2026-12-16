@@ -1,6 +1,6 @@
 import { test, expect } from '../fixtures/shared';
 import type { Page } from '@playwright/test';
-import { clearBackgroundWork, resetAppState, textarea, statusMenu } from '../fixtures/index';
+import { clearBackgroundWork, leaveOneShell, resetAppState, textarea, statusMenu } from '../fixtures/index';
 
 /**
  * The dock's columns: a desktop's dock is a row of columns beside its tiles, each a preview
@@ -82,6 +82,12 @@ test.describe('Dock columns', () => {
   // Bounded on its own: a cleanup that waits on a gone element must not fail the test it follows.
   test.afterEach(async ({ localPage }) => {
     await Promise.race([resetDock(localPage), new Promise((r) => setTimeout(r, 30_000))]).catch(() => {});
+  });
+
+  // The shells these tests add are the next spec's too: the worker page is shared.
+  test.afterAll(async ({ localPage }) => {
+    test.setTimeout(120_000);
+    await leaveOneShell(localPage);
   });
 
   test('a card moves to a compact column by its menu and by a drag, and both stay across a reload', async ({ localPage: page }) => {

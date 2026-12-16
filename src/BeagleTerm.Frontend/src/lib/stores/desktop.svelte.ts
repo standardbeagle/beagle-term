@@ -267,8 +267,9 @@ function createDesktopStore() {
    * END of the desktop's process list — the daemon's SetPlacement moves its row there too, so a
    * reload agrees — and adds no pane: whoever undocked it says where it shows (a dock card's click
    * brings it to the front; tileProcess and a tmux split lay it out). A placement applied from the
-   * daemon never touches the list or the panes: a restore row saying "pane" is every ordinary
-   * process, and the rows and the stored tree already say where each one is.
+   * daemon never touches the list or the panes here: a restore row saying "pane" is every ordinary
+   * process, and the rows and the stored tree already say where each one is. One another client just
+   * made does move in the list (`remote.settlePlacements`).
    */
   function onPlacement(desktopId: string, processId: string, kind: 'drawer' | 'pane', origin: 'local' | 'applied') {
     if (kind === 'drawer') {
@@ -276,20 +277,46 @@ function createDesktopStore() {
       // The stored tree, not the drawn one: the dock already prunes this process from what is drawn.
       const d = desktops.find((x) => x.id === desktopId);
       const shown = leaves(d?.paneLayout?.root).filter((id) => d?.processes.some((p) => p.id === id));
-      if (d?.foregroundProcessId === processId && shown.length >= 2) {
-        const at = shown.indexOf(processId);
+      const at = shown.indexOf(processId);
+      // A process shown alone, outside the tree, has no neighbour there: the ordinary rule picks.
+      if (d?.foregroundProcessId === processId && shown.length >= 2 && at >= 0) {
         const next = shown[at > 0 ? at - 1 : 1];
         if (next && next !== processId) setForeground(desktopId, next);
       }
       panes.forgetProcess(desktopId, processId);
+      // Whatever docked it here: the header, the rail's menu, a column move asked for by a window call.
+      if (origin === 'local') keepFrontOffDock(desktopId);
       return;
     }
-    if (origin !== 'local') return;
+    if (origin === 'local') moveToEnd(desktopId, processId);
+  }
+
+  /** Where a process that left the dock goes in its desktop's list; the daemon's SetPlacement does the same. */
+  function moveToEnd(desktopId: string, processId: string) {
     updateDesktop(desktopId, (d) => {
       const moving = d.processes.find((p) => p.id === processId);
       if (!moving || d.processes[d.processes.length - 1] === moving) return d;
       return { ...d, processes: [...d.processes.filter((p) => p !== moving), moving] };
     });
+  }
+
+  /**
+   * A docked process is not what its desktop shows while anything undocked is there to show: hands the
+   * front to the process that would take it if the docked one left (successorForegroundProcessId).
+   * With everything docked the front stays, so the desktop keeps something to type into.
+   *
+   * For a placement another client made, desktop-sync.ts asks once ALL the rows of a change are
+   * applied: asked row by row, the front would hop along a desktop whose processes are all docked.
+   */
+  function keepFrontOffDock(desktopId: string) {
+    const d = desktops.find((x) => x.id === desktopId);
+    const front = d?.foregroundProcessId;
+    if (!d || !front || !dockStore.isDocked(desktopId, front)) return;
+    const next = successorForegroundProcessId(d.processes, front, dockedOn(desktopId));
+    if (next === front) return;
+    setForeground(desktopId, next);
+    const shown = d.processes.find((p) => p.id === next);
+    if (shown?.sessionId) environmentStore.refresh(shown.sessionId);
   }
   const { splitWith, closeSplit, toggleSplit, splitPairFor, splitRatio, setSplitRatio } = panes;
 
@@ -303,6 +330,11 @@ function createDesktopStore() {
     if (dockStore.isDocked(desktopId, processId)) dockStore.undock(desktopId, processId);
     const now = desktops.find((x) => x.id === desktopId);
     const fg = now?.foregroundProcessId;
+    // A docked front (everything else is on the dock) is not on screen to be beside.
+    if (fg && fg !== processId && dockStore.isDocked(desktopId, fg)) {
+      setForeground(desktopId, processId);
+      return;
+    }
     if (fg === processId) {
       // Alone in front: the process that would take the front from it comes in beside it.
       const partner = successorForegroundProcessId(now!.processes, processId, dockedOn(desktopId));
@@ -512,6 +544,14 @@ function createDesktopStore() {
     }));
     sendLayoutCommand('desktop:addProcess', { desktopId: toDesktopId, process: backendProcessPayload(process) });
     if (fallback) send('desktop:setForeground', { desktopId: owner.desktopId, processId: fallback });
+    // A docked process stays docked where it goes, as its row does: shown as a pane here, it was docked
+    // again by the next reload, and an undock after the move had nothing to undo and told no one.
+    if (dockStore.isDocked(owner.desktopId, processId)) dockStore.applyPlacement(toDesktopId, processId, 'drawer');
+    // The add records what arrives as the target's front. What was in front there stays, unless it is on
+    // the dock and this is not.
+    const front = desktops.find((d) => d.id === toDesktopId)?.foregroundProcessId;
+    if (front && front !== processId) send('desktop:setForeground', { desktopId: toDesktopId, processId: front });
+    keepFrontOffDock(toDesktopId);
     return true;
   }
 
@@ -2439,6 +2479,16 @@ function createDesktopStore() {
           });
         });
         return true;
+      },
+      /**
+       * After all the placements of a change are applied: what came off the dock is last in the list,
+       * as in the daemon's, and the front is not a docked process (keepFrontOffDock).
+       */
+      settlePlacements(desktopId: string, undocked: readonly string[]) {
+        flushSync(() => {
+          for (const id of undocked) moveToEnd(desktopId, id);
+          keepFrontOffDock(desktopId);
+        });
       },
       /** Brings a desktop (and one of its processes) forward. The caller decides whether it may. */
       focus(desktopId: string, processId?: string) {

@@ -342,9 +342,7 @@
     }
     onContextMenu?.(e);
   }}
-  onpointerenter={(e) => {
-    if (e.pointerType !== 'touch') hover.enter('anchor');
-  }}
+  onpointerenter={(e) => hover.pointerEnter(e)}
   onpointerleave={() => hover.leave('anchor')}
   onpointerdown={() => hover.cancel()}
   onfocusin={onFocusIn}
