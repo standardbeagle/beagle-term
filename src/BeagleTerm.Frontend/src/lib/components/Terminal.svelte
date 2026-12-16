@@ -944,7 +944,10 @@ import type { Execution } from '$lib/types';
     const p = processById.get(processId);
     return !!p && p.type !== 'pty' && !isViewProcess(p);
   };
-  /** A pane whose process is a terminal tile: its live terminal fills the pane to every edge. */
+  /**
+   * A pane whose process is a terminal tile: its live terminal fills the pane to every edge. Only as the
+   * pane's one block — it is laid over the pane, so a second one would be drawn on top of the first.
+   */
   const fillsPane = (processId: string, execution: Execution) =>
     processById.get(processId)?.type === 'pty' && hasLivePty(execution);
   let panesEl: HTMLDivElement | undefined = $state();
@@ -1666,7 +1669,7 @@ import type { Execution } from '$lib/types';
     stick.jumpToEnd();
     const measure = () => {
       const id = coveringTerminal(node);
-      if (covering[pane] !== id) flushSync(() => { covering[pane] = id; });
+      if (covering[pane] !== id) covering[pane] = id;
     };
     const sizes = typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : null;
     sizes?.observe(node);
@@ -1684,8 +1687,8 @@ import type { Execution } from '$lib/types';
   }
 
   // A running terminal of the standard size can still be taller than a small pane: at the end of the
-  // transcript it is then all the user can see, its own header is above the fold, and a wheel or finger
-  // over it is its program's. The pane then floats "Earlier output" over it (no room taken, so no resize).
+  // transcript it is then all the user can see, and a wheel or finger over it is its program's. Its header
+  // sticks to the top of the pane (ExecutionBlock) and offers "Earlier output", as a stretched one's does.
   const covering: Record<string, string | null> = $state({});
   const coverSizes = new Map<HTMLElement, ResizeObserver | null>();
   function coveringTerminal(view: HTMLElement): string | null {
@@ -1720,9 +1723,10 @@ import type { Execution } from '$lib/types';
       release = () => { unwatch?.(); sizes?.unobserve(block); };
     };
     const settle = () => { timer = setTimeout(() => { release?.(); release = undefined; }, BLOCK_SETTLE_MS); };
-    // A tick later: the scroller's own action runs after its children's, and a slot may be re-parented.
+    // A microtask later: the scroller's own action runs after its children's. Not tick(), which flushes: that
+    // mounted a block's next state early, and a starting terminal then took the keyboard at another moment.
     let gone = false;
-    tick().then(() => { if (gone) return; start(); if (!live) settle(); });
+    queueMicrotask(() => { if (gone) return; start(); if (!live) settle(); });
     return {
       update(next: boolean) {
         if (next === live) return;
@@ -1828,6 +1832,10 @@ import type { Execution } from '$lib/types';
   // same for every host (the rule is the program, never the transport). Nothing else is rearranged: a
   // split keeps its boxes, Fullscreen still covers the whole view, and a terminal the user put back to the
   // standard size stays there (agent-detail.svelte.ts, kept by the desktop's daemon).
+  //
+  // At most one block per pane is full size: the newest live terminal, when it is an agent's. The other
+  // terminals keep the standard size above it. It does not follow the focus: that would resize two programs
+  // on every click between them.
   interface AgentBlock { executionId: string; daemonProcessId: string; stretched: boolean; hasEarlier: boolean; hasLater: boolean }
   function agentBlockOf(pane: string): AgentBlock | null {
     const shown = renderedExecutions.filter((r) => r.pane === pane && !r.parked);
@@ -2163,14 +2171,6 @@ import type { Execution } from '$lib/types';
         sessionManagerId={unverifiedProcess.sessionManagerId}
       />
     {/if}
-    {#snippet earlierFloat(pane: string)}
-      {#if covering[pane]}
-        <div class="earlier-float">
-          <button type="button" data-testid="earlier-output" onclick={() => showEarlier(covering[pane]!)}
-            title="Scroll up to the output above this terminal"><span aria-hidden="true">↑</span> Earlier output</button>
-        </div>
-      {/if}
-    {/snippet}
     {#snippet execSlot(execution: Execution, parked: boolean, fillsPane = false, ownerId = '')}
       {@const tile = desktopId && processById.get(ownerId)?.type === 'pty' ? ownerId : null}
       <!-- An inline terminal (started at a shell's prompt) gets the same controls, done to the block:
@@ -2183,7 +2183,7 @@ import type { Execution } from '$lib/types';
         {fillsPane}
         stretched={!fillsPane && !parked && fullscreenExecutionId === null && agentBlockByExecution.get(execution.id)?.stretched === true}
         onToggleStretch={!fillsPane && agentBlockByExecution.has(execution.id) ? () => toggleStretch(execution.id) : undefined}
-        onShowEarlier={agentBlockByExecution.get(execution.id)?.hasEarlier ? () => showEarlier(execution.id) : undefined}
+        onShowEarlier={agentBlockByExecution.get(execution.id)?.hasEarlier || Object.values(covering).includes(execution.id) ? () => showEarlier(execution.id) : undefined}
         isFullscreen={fullscreenExecutionId === execution.id}
         hiddenAttention={fullscreenExecutionId === execution.id ? hiddenAttention : 0}
         refreshToken={ptyRefreshToken}
@@ -2241,7 +2241,7 @@ import type { Execution } from '$lib/types';
         {#each paneIds as processId, i (processId)}
           {@const box = paneBoxes.get(processId)}
           {@const list = paneLists.get(processId) ?? []}
-          {@const fills = list.length > 0 && list.every((e) => fillsPane(processId, e))}
+          {@const fills = list.length === 1 && fillsPane(processId, list[0])}
           {@const mode = modeOf(processId)}
           {@const paneState = paneStates.get(processId)}
           <!-- The column takes the pointer, so a click on this pane's header or shelf focuses it too. -->
@@ -2278,7 +2278,6 @@ import type { Execution } from '$lib/types';
               class:stretched={!fills && paneStretched(processId)}
               data-testid={paneTestId(i)} style:--shelf-took="{shelfTook[processId] ?? 0}px"
               bind:this={paneEls[processId]} use:followEnd={processId}>
-              {@render earlierFloat(processId)}
               {#if isAgent(processId)}<AgentHost {processId} {desktopId} {overlay} />{/if}
               {#if isBrowser(processId)}<BrowserHost {processId} {desktopId} />{/if}
               {#each list as execution (execution.id)}{@render execSlot(execution, false, fills, processId)}{/each}
@@ -2301,7 +2300,6 @@ import type { Execution } from '$lib/types';
         {#each parkedList as { execution, processId } (execution.id)}{@render execSlot(execution, true, false, processId)}{/each}
       </div>
     {:else}
-      {@render earlierFloat(MAIN)}
       {#if agentInFront}<AgentHost processId={foregroundId!} {desktopId} {overlay} />{/if}
       {#if browserInFront}<BrowserHost processId={foregroundId!} {desktopId} />{/if}
       {#each renderedExecutions as { execution, parked, processId } (execution.id)}{@render execSlot(execution, parked, false, processId)}{/each}
@@ -2441,34 +2439,6 @@ import type { Execution } from '$lib/types';
     display: block;
     flex: none;
     height: var(--spacing-md);
-  }
-
-  .earlier-float {
-    position: sticky;
-    top: 0;
-    z-index: 7;
-    height: 0;
-    text-align: center;
-  }
-
-  .earlier-float button {
-    margin-top: 6px;
-    padding: 4px 12px;
-    border: 1px solid var(--border-color);
-    border-radius: 12px;
-    background: var(--bg-tertiary);
-    color: var(--fg-primary);
-    font-size: 12px;
-    cursor: pointer;
-  }
-
-  .earlier-float button:hover {
-    background: var(--bg-hover);
-    border-color: var(--accent-blue);
-  }
-
-  @media (pointer: coarse) {
-    .earlier-float button { min-height: 36px; }
   }
 
   .command-input-slot {

@@ -99,7 +99,7 @@
     stretched?: boolean;
     /** Switches an agent terminal between stretched and the standard block size; absent for any other block. */
     onToggleStretch?: () => void;
-    /** A stretched terminal with output above it: scrolls the pane up to that output. */
+    /** The terminal is all its pane shows and there is output above it: scrolls the pane up to that. */
     onShowEarlier?: () => void;
   }
 
@@ -235,6 +235,7 @@
   class:fullscreen={filled}
   class:fills-pane={fillsPane}
   class:stretched={stretched && !isFullscreen}
+  class:running-terminal={hasPty && !execution.endTime}
   class:recovered={!!execution.recovered}
   data-execution-id={execution.id}
   data-session-manager-id={execution.sessionManagerId || undefined}
@@ -413,7 +414,7 @@
             {hiddenAttention === 1 ? '1 terminal needs you' : `${hiddenAttention} terminals need you`}
           </button>
         {/if}
-        {#if onShowEarlier && stretched && !isFullscreen}
+        {#if onShowEarlier && !isFullscreen}
           <button type="button" class="ctrl-btn earlier-btn" data-testid="earlier-output" onclick={onShowEarlier}
             title="Scroll up to the output above this terminal">
             <span aria-hidden="true">↑</span> Earlier output
@@ -560,6 +561,19 @@
     box-sizing: border-box;
     height: calc(100% + var(--shelf-took, 0px));
     margin: 0 calc(-1 * var(--view-pad, 0px));
+  }
+
+  /* A running terminal can be taller than its pane: its name, state and controls stay in sight while any
+     of it is. Above the terminal's own layers (InlinePtyTerminal's go up to 6). */
+  .running-terminal > .command-header {
+    position: sticky;
+    top: 0;
+    z-index: 7;
+    background: var(--bg-primary);
+  }
+
+  .running-terminal.fullscreen > .command-header {
+    background: var(--bg-tertiary);
   }
 
   .earlier-btn {

@@ -16,6 +16,7 @@ import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { closeAllSessions, isWindows, runCommand, textarea, waitForSession } from '../fixtures';
+import { blockProblems, DOCK_COLUMNS, expectBlocksReachable } from '../fixtures/blocks';
 import { e2eTmpdir } from '../fixtures/temp';
 
 const active = '.desktop-content:not(.hidden)';
@@ -89,6 +90,16 @@ async function wheelOver(page: Page, target: Locator, deltaY: number, times = 1)
   for (let i = 0; i < times; i++) await page.mouse.wheel(0, deltaY);
 }
 
+/**
+ * Starts a terminal at the prompt and waits until it has the keyboard: what is typed before that is
+ * typed ahead into the program (center-focus), so a next command typed at once would go to it.
+ */
+async function start(page: Page, path: string) {
+  await runCommand(page, `/x ${path}`);
+  const newest = page.locator(`${active} .exec-slot:not(.parked) .execution-block`).last();
+  await expect(newest.locator('.xterm-helper-textarea')).toBeFocused({ timeout: 30_000 });
+}
+
 async function shoot(page: Page, name: string) {
   mkdirSync(SHOTS, { recursive: true });
   await page.screenshot({ path: join(SHOTS, `${name}.png`) });
@@ -110,7 +121,7 @@ test.describe('output above a terminal stays reachable', () => {
     await open(page);
     await print(page, 'early', 200);
     await expect.poll(() => seen(page, 'early-200')).toBe(true);
-    await runCommand(page, `/x ${writeProgram('claude', 5, 20)}`);
+    await start(page, writeProgram('claude', 5, 20));
     await expect(agentBlock(page)).toHaveCount(1, { timeout: 45_000 });
     await page.waitForTimeout(1000);
     await shoot(page, 'agent-open');
@@ -163,7 +174,7 @@ test.describe('output above a terminal stays reachable', () => {
       cdp.send('Input.dispatchTouchEvent', { type: type as 'touchStart', touchPoints: x === undefined ? [] : [{ x, y: y!, id: 1 }] });
     await open(page);
     await print(page, 'early', 200);
-    await runCommand(page, `/x ${writeProgram('claude', 5, 20)}`);
+    await start(page, writeProgram('claude', 5, 20));
     await expect(agentBlock(page)).toHaveCount(1, { timeout: 45_000 });
     await expect.poll(() => offView(agentBlock(page))).toBeLessThanOrEqual(2);
     const b = (await agentBlock(page).getByTestId('earlier-output').boundingBox())!;
@@ -181,7 +192,7 @@ test.describe('output above a terminal stays reachable', () => {
   test('an ordinary inline terminal stays in view as it grows, and the output above it scrolls into view', async ({ page }) => {
     await open(page);
     await print(page, 'early', 200);
-    await runCommand(page, `/x ${writeProgram('builder', 24, 100)}`);
+    await start(page, writeProgram('builder', 24, 100));
     const block = blockOf(page, 'builder');
     await expect.poll(() => block.evaluate((el) => el.getBoundingClientRect().height), { timeout: 30_000 }).toBeGreaterThan(300);
     await page.waitForTimeout(1500);
@@ -203,7 +214,7 @@ test.describe('output above a terminal stays reachable', () => {
     await open(page, 520);
     await print(page, 'early', 200);
     const dir = mkdtempSync(join(e2eTmpdir(), 'beagle-earlier-output-'));
-    await runCommand(page, `/x ${launcher(dir, 'monitor', `"${SCROLL_TUI}" ${randomUUID().slice(0, 8)} mouse`)}`);
+    await start(page, launcher(dir, 'monitor', `"${SCROLL_TUI}" ${randomUUID().slice(0, 8)} mouse`));
     const block = blockOf(page, 'monitor');
     await expect.poll(() => block.evaluate((el) => el.getBoundingClientRect().height), { timeout: 30_000 }).toBeGreaterThan(400);
     await page.waitForTimeout(1500);
@@ -221,7 +232,7 @@ test.describe('output above a terminal stays reachable', () => {
   test('with several terminals running, the first one is still a scroll away', async ({ page }) => {
     await open(page);
     await print(page, 'early', 60);
-    for (const name of ['first', 'second', 'third']) await runCommand(page, `/x ${writeProgram(name, 24, 20)}`);
+    for (const name of ['first', 'second', 'third']) await start(page, writeProgram(name, 24, 20));
     const third = blockOf(page, 'third');
     await expect.poll(() => third.evaluate((el) => el.getBoundingClientRect().height), { timeout: 30_000 }).toBeGreaterThan(300);
     await page.waitForTimeout(1000);
@@ -262,7 +273,7 @@ test.describe('output above a terminal stays reachable', () => {
     await open(page);
     await print(page, 'early', 200);
     await scrollUp(page);
-    await runCommand(page, `/x ${writeProgram('builder', 24, 100)}`);
+    await start(page, writeProgram('builder', 24, 100));
     const block = blockOf(page, 'builder');
     await expect.poll(() => block.evaluate((el) => el.getBoundingClientRect().height), { timeout: 30_000 }).toBeGreaterThan(300);
     await page.waitForTimeout(1500);
@@ -294,7 +305,7 @@ test.describe('output above a terminal stays reachable', () => {
   test('a command run after an agent shows its output, and the pane still scrolls', async ({ page }) => {
     await open(page);
     await print(page, 'early', 200);
-    await runCommand(page, `/x ${writeProgram('claude', 5, 20)}`);
+    await start(page, writeProgram('claude', 5, 20));
     await expect(agentBlock(page)).toHaveCount(1, { timeout: 45_000 });
     await page.waitForTimeout(1000);
     const before = await size(agentBlock(page));
@@ -339,11 +350,113 @@ test.describe('output above a terminal stays reachable', () => {
     expect(await seen(page, 'late-60'), 'the new output ran on out of view').toBe(true);
     expect(await left.evaluate((el) => el.scrollTop), 'the other pane was moved').toBe(leftTop);
 
+    // Two agents in a narrow pane.
+    await start(page, writeProgram('claude', 5, 20));
+    await expect(agentBlock(page)).toHaveCount(1, { timeout: 45_000 });
     // An agent in a pane: the output above it is reachable there too.
-    await runCommand(page, `/x ${writeProgram('claude', 5, 20)}`);
+    await start(page, writeProgram('claude', 5, 20));
     await expect(agentBlock(page)).toHaveCount(1, { timeout: 45_000 });
     await expect.poll(() => offView(agentBlock(page))).toBeLessThanOrEqual(2);
-    await wheelOver(page, agentBlock(page).locator('[data-block-header]'), -300);
+    await expectBlocksReachable(page);
+    await wheelOver(page, right, 20_000);
+    // Past the first agent's block, to the end of the command above it.
+    await wheelOver(page, agentBlock(page).locator('[data-block-header]'), -700);
     await expect.poll(() => seen(page, 'late-60'), { message: 'the output above the agent cannot be scrolled to' }).toBe(true);
+  });
+
+  // ---- Several terminals in one column ("expanded to overlay each other") ----
+
+  const header = (block: Locator) => block.locator('[data-block-header]');
+  const headerInView = (block: Locator) => block.evaluate((el) => {
+    const h = el.querySelector('[data-block-header]')!.getBoundingClientRect();
+    const v = el.closest('.pane, .output-container')!.getBoundingClientRect();
+    return h.top >= v.top - 1 && h.bottom <= v.bottom + 1;
+  });
+
+  for (const [shape, width, height] of [['normal', 1400, 820], ['short', 1400, 480], ['narrow', 820, 820]] as const) {
+    test(`three terminals in one column never cover each other (${shape} window)`, async ({ page }) => {
+      await open(page, height);
+      await page.setViewportSize({ width, height });
+      await print(page, 'early', 40);
+      const dir = mkdtempSync(join(e2eTmpdir(), 'beagle-earlier-output-'));
+      await start(page, launcher(dir, 'monitor', `"${SCROLL_TUI}" ${randomUUID().slice(0, 8)} mouse`));
+      await start(page, writeProgram('claude', 5, 20));
+      await expect(agentBlock(page)).toHaveCount(1, { timeout: 45_000 });
+      await page.waitForTimeout(800);
+      await shoot(page, `two-terminals-${shape}`);
+      await expectBlocksReachable(page);
+      const first = await agentBlock(page).getAttribute('data-execution-id');
+
+      // A second agent takes the full size from the first: one at a time.
+      await start(page, writeProgram('claude', 5, 20));
+      await expect.poll(() => agentBlock(page).first().getAttribute('data-execution-id'), { timeout: 45_000 }).not.toBe(first);
+      await expect(agentBlock(page)).toHaveCount(1);
+      await page.waitForTimeout(800);
+      await shoot(page, `three-terminals-${shape}`);
+      console.log(shape, JSON.stringify(await blockProblems(page)));
+      await expectBlocksReachable(page);
+      expect(await headerInView(agentBlock(page)), 'the header of the terminal in use is out of view').toBe(true);
+      const before = await size(agentBlock(page));
+      await wheelOver(page, header(agentBlock(page)), -700);
+      await page.waitForTimeout(600);
+      await shoot(page, `three-terminals-scrolled-${shape}`);
+      expect(await size(agentBlock(page))).toBe(before);
+
+      // A program started after the agents: nothing is full size, and its own header stays in view.
+      await start(page, launcher(mkdtempSync(join(e2eTmpdir(), 'beagle-earlier-output-')), 'viewer', `"${SCROLL_TUI}" ${randomUUID().slice(0, 8)} mouse`));
+      const viewer = blockOf(page, 'viewer');
+      await expect.poll(() => viewer.evaluate((el) => el.getBoundingClientRect().height), { timeout: 30_000 }).toBeGreaterThan(400);
+      await expect(agentBlock(page)).toHaveCount(0);
+      await expectBlocksReachable(page);
+      await expect.poll(() => headerInView(viewer), { message: 'the header of the terminal in use is out of view' }).toBe(true);
+
+      // It ends: the full size goes back to the newest agent.
+      await viewer.getByTestId('execution-stop').click();
+      await expect(agentBlock(page)).toHaveCount(1, { timeout: 30_000 });
+      await expectBlocksReachable(page);
+    });
+  }
+
+  test('a terminal docked, shown from the dock and put back, and a reload, leave no terminal covered', async ({ page }) => {
+    await open(page);
+    await print(page, 'early', 40);
+    for (let i = 0; i < 3; i++) await start(page, writeProgram('claude', 5, 20));
+    await expect(agentBlock(page)).toHaveCount(1, { timeout: 45_000 });
+    await expectBlocksReachable(page);
+    const live = page.locator(`${active} .exec-slot:not(.parked) .execution-block:has(.inline-pty:not(.exited))`);
+    await expect(live).toHaveCount(3);
+    const act = (what: 'dockTerminal' | 'mergeTerminal', id: string) => page.evaluate(async ({ what, id }) => {
+      const { desktopStore } = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as { desktopStore: {
+        activeDesktopId: string; dockTerminal(id: string): { ok: boolean; reason?: string; processId?: string };
+        mergeTerminal(desktopId: string, id: string): { ok: boolean; reason?: string } } };
+      return what === 'dockTerminal' ? desktopStore.dockTerminal(id) : desktopStore.mergeTerminal(desktopStore.activeDesktopId, id);
+    }, { what, id });
+    for (const n of [2, 1]) {
+      const outcome = await act('dockTerminal', (await live.nth(n).getAttribute('data-execution-id'))!);
+      expect(outcome.ok, outcome.reason).toBe(true);
+    }
+    const cards = page.locator('aside.dock-sidebar [data-testid="dock-card"]');
+    await expect(cards).toHaveCount(2, { timeout: 15_000 });
+    await expectBlocksReachable(page, DOCK_COLUMNS);
+    await expectBlocksReachable(page);
+    await page.setViewportSize({ width: 1000, height: 420 });
+    await expectBlocksReachable(page, DOCK_COLUMNS);
+    await page.setViewportSize({ width: 1400, height: 820 });
+
+    const docked = (await cards.evaluateAll((els) => els.map((e) => e.getAttribute('data-process-id')!)));
+    for (const id of docked) {
+      const outcome = await act('mergeTerminal', id);
+      expect(outcome.ok, outcome.reason).toBe(true);
+    }
+    await expect(live).toHaveCount(3, { timeout: 30_000 });
+    await expect(agentBlock(page)).toHaveCount(1);
+    await page.waitForTimeout(800);
+    await shoot(page, 'undocked-back');
+    await expectBlocksReachable(page);
+
+    await page.goto('/');
+    await expect(live).toHaveCount(3, { timeout: 60_000 });
+    await expect(agentBlock(page)).toHaveCount(1, { timeout: 30_000 });
+    await expectBlocksReachable(page);
   });
 });
