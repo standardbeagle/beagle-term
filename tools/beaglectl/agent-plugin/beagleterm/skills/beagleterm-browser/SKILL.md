@@ -38,9 +38,11 @@ server you just started on the remote host opens on their screen. Only `http` an
      "reused":false,"forwarded":true,"desktopId":"…","title":"","notes":["Port 5173 on the host is forwarded to local port 61000."]}
 
 `url` is what the panel actually loaded: on an SSH host whose port landed on another local port it
-differs from `originalUrl`, so show the user `url`. A panel on that desktop already showing the same
-site (same origin) takes the page and reloads (`"reused":true`) instead of stacking a second one;
-`--new` always opens another. `--json` prints a result for the other targets too
+differs from `originalUrl`, so show the user `url`. The panel lands beside your terminal. Opening the
+same site again from your terminal, or from another terminal in the same project, takes the panel you
+opened before and reloads it (`"reused":true`) instead of stacking a second one — wherever the user
+has moved it; `--new` always opens another. Without a terminal identity (run outside a BeagleTerm
+terminal) the panel opens on the active desktop and `notes` says so. `--json` prints a result for the other targets too
 (`{"target":"system","originalUrl":"…","delivered":1}`). When a dev server restarts on a new port,
 point the panel you already have at it by id, forwarded the same way and answered with the same fields:
 
@@ -59,7 +61,7 @@ session server to the window, so they work from a WSL or SSH terminal too. Each 
 newest panel unless you add `--panel <id>`.
 
     beaglectl browser open https://example.com    # always a panel, whatever the setting; returns its id
-    beaglectl browser open <url> --reuse          # load it in a panel already showing that site, if any
+    beaglectl browser open <url> --new            # another panel even if one already shows that site for you
     beaglectl browser list
     beaglectl browser snapshot                    # interactive elements, each with a ref
     beaglectl browser click <ref>

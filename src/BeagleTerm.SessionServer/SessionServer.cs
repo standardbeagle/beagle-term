@@ -574,6 +574,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _acpHandler.ReviewRules = new ReviewRuleStore(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "review-rules.json"));
         _acpHandler.ChatLevels = new AcpPermissionMemory(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "acp-chat-permissions.json"));
         _desktopHandler.Window.HolderOf = _processHandler.HolderClientIdOf;
+        _desktopHandler.Window.ProjectOf = _processHandler.ProjectKeyOf;
         _browserWatchHandler = new BrowserWatchRpcHandler(_desktopHandler.Window);
         _smHandler = new SmRpcHandler(_managerRegistry, _transcripts, _clients)
         {
@@ -695,6 +696,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _acpHandler.ReviewRules = new ReviewRuleStore(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "review-rules.json"));
         _acpHandler.ChatLevels = new AcpPermissionMemory(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "acp-chat-permissions.json"));
         _desktopHandler.Window.HolderOf = _processHandler.HolderClientIdOf;
+        _desktopHandler.Window.ProjectOf = _processHandler.ProjectKeyOf;
         _browserWatchHandler = new BrowserWatchRpcHandler(_desktopHandler.Window);
         _smHandler = new SmRpcHandler(_managerRegistry, _transcripts, _clients)
         {

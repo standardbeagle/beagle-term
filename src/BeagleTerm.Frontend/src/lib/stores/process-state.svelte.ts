@@ -43,6 +43,8 @@ export interface ProcessStateDeps {
    * limit, when it stays a tab.
    */
   addPane?(desktopId: string, processId: string, targetId: string | null, opts?: SplitOptions): boolean;
+  /** Whether `processId` is one of the desktop's panes now (desktop-panes `layoutOf`). */
+  isPane?(desktopId: string, processId: string): boolean;
   /** Opens a PowerShell process's session as a correlated request (process-session.ts). */
   openSession(processId: string, request: OpenSessionRequest): void;
   /**
@@ -686,7 +688,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
   function addBrowserProcess(
     desktopId: string,
     panel: { id: string; url: string; name: string },
-    opts: { show?: boolean } = {}
+    opts: { show?: boolean; beside?: string } = {}
   ): string | null {
     const desktop = ctx.getDesktops().find((d) => d.id === desktopId);
     if (!desktop || desktop.processes.some((p) => p.id === panel.id)) return null;
@@ -707,7 +709,13 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     }
     if (previous && previous !== panel.id) {
       ctx.setForeground(desktopId, previous);
-      if (!deps.addPane?.(desktopId, panel.id, previous)) foregroundProcess(desktopId, panel.id);
+      // Beside the terminal that opened it (its pane, its column), when it is on this desktop; never
+      // beside whatever happens to be focused instead.
+      // A terminal behind another tab or on the dock is not on screen: splitting it would make a layout
+      // without the foreground, which shows nothing new, so the panel then goes beside the foreground.
+      const beside = opts.beside && opts.beside !== panel.id
+        && (opts.beside === previous || deps.isPane?.(desktopId, opts.beside)) ? opts.beside : previous;
+      if (!deps.addPane?.(desktopId, panel.id, beside)) foregroundProcess(desktopId, panel.id);
     }
     return panel.id;
   }

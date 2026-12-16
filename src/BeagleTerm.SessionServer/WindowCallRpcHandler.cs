@@ -47,6 +47,15 @@ internal sealed class WindowCallRpcHandler : RpcHandlerBase
     /// </summary>
     internal Func<string, string?>? HolderOf { get; set; }
 
+    /// <summary>
+    /// The project key a live process works in, or null — the scope a browser panel is reused in
+    /// (<see cref="BrowserPanelReuse"/>). Wired to the process handler; unwired, a terminal is its own scope.
+    /// </summary>
+    internal Func<string, string?>? ProjectOf { get; set; }
+
+    /// <summary>This daemon's host as the browser reuse key knows it (<see cref="BrowserPanelReuse.HostIdentity"/>); tests pin it.</summary>
+    internal string HostIdentity { get; set; } = BrowserPanelReuse.HostIdentity();
+
     /// <summary>Calls waiting on a window (tests).</summary>
     internal int PendingCount => _calls.PendingCount;
 
@@ -130,6 +139,20 @@ internal sealed class WindowCallRpcHandler : RpcHandlerBase
             args = prepared;
         }
 
+        // Which panel a browser open goes to, and beside whom, is decided here (BrowserPanelReuse); the
+        // window renders it.
+        BrowserPanelReuse.Decision? reuse = null;
+        if (domain == "browser" && cmd == "open")
+        {
+            var url = args is { ValueKind: JsonValueKind.Object } o && o.TryGetProperty("url", out var u) && u.ValueKind == JsonValueKind.String
+                ? u.GetString() : null;
+            bool? asked = args is { ValueKind: JsonValueKind.Object } r && r.TryGetProperty("reuse", out var re)
+                && re.ValueKind is JsonValueKind.True or JsonValueKind.False ? re.GetBoolean() : null;
+            var project = callerProcessId is { } cp ? ProjectOf?.Invoke(cp) : null;
+            reuse = BrowserPanelReuse.Decide(url, callerProcessId, project, asked, HostIdentity);
+            args = BrowserPanelReuse.Apply(args, reuse, callerProcessId);
+        }
+
         var answer = await _calls.SendAsync("window.callRequested", callId => new
         {
             callId, domain, cmd, args, callerProcessId,
@@ -145,7 +168,7 @@ internal sealed class WindowCallRpcHandler : RpcHandlerBase
             await FailAsync(client, request, reason, WindowCallContract.ScrubDetail(reason, answer.Detail), ct);
             return;
         }
-        await client.ReplyAsync(request, answer.Result, ct);
+        await client.ReplyAsync(request, reuse is null ? answer.Result : BrowserPanelReuse.WithNote(answer.Result, reuse), ct);
     }
 
     /// <summary>

@@ -107,6 +107,33 @@ public class ProcessOpenUrlRpcTests
     }
 
     [Fact]
+    public async Task APageFromATerminal_CarriesTheSameReuseDecisionAsBrowserOpen_KeyedOnItsToken()
+    {
+        var (h, window, cli, _) = Rig();
+        h.BrowserHostIdentity = "host-test";
+        var token = ProcessTokens.Issue("p1");
+        try
+        {
+            await CallAsync(h, cli, new Dictionary<string, object> { ["url"] = "http://localhost:8765/open.html", ["processId"] = "p1", [ProcessTokens.Param] = token });
+            var p = Assert.Single(Frames(window)).GetProperty("params");
+            // p1 is in no project here: the terminal is the scope.
+            Assert.Equal(BrowserPanelReuse.PanelIdFor("host-test", "terminal:p1", "http://localhost:8765"), p.GetProperty("reusePanelId").GetString());
+            Assert.Equal("p1", p.GetProperty("besideProcessId").GetString());
+        }
+        finally
+        {
+            ProcessTokens.Revoke("p1");
+        }
+
+        // A claimed processId with no token routes the address, but keys nothing.
+        window.Sink.SetLength(0);
+        await CallAsync(h, cli, new { url = "http://localhost:8765/", processId = "p1" });
+        var q = Assert.Single(Frames(window)).GetProperty("params");
+        Assert.Equal(JsonValueKind.Null, q.GetProperty("reusePanelId").ValueKind);
+        Assert.Equal(JsonValueKind.Null, q.GetProperty("besideProcessId").ValueKind);
+    }
+
+    [Fact]
     public async Task APanelTarget_IsCarriedThrough()
     {
         var (h, window, cli, _) = Rig();
