@@ -302,7 +302,12 @@ internal sealed partial class FleetRpcHandler
         var result = await TmanExec.RunAsync(poller.Transport, ["kill", id, "--reason", reason], FleetMachinePoller.CallTimeout, ct).ConfigureAwait(false);
         var verdict = result.Verdict(poller.Transport.ViaSsh);
         if (verdict != "ok") { await FailAsync(client, request, verdict, ct); return; }
-        if (result.ExitCode != 0) { await FailAsync(client, request, "not-found", ct); return; }
+        // tman says when the run had already ended (exit 3); a tree that survived the kill is a failure, not a missing run
+        switch (TmanExec.KillOutcome(result.ExitCode))
+        {
+            case TmanKillOutcome.NotLive: await FailAsync(client, request, "not-found", ct); return;
+            case TmanKillOutcome.Failed: await FailAsync(client, request, "failed", ct); return;
+        }
         poller.Wake();
         AnnounceCancel(id, machine, target.Kind, "tman", byWindow);
         await client.ReplyAsync(request, new { cancelled = target }, ct);

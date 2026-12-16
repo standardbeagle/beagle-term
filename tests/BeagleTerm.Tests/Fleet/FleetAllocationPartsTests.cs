@@ -164,6 +164,16 @@ public sealed class FleetAllocationPartsTests
             Assert.Null(TmanExec.RemoteCommandLine(["kill", bad]));
     }
 
+    [Theory]
+    [InlineData(0, nameof(TmanKillOutcome.Killed))]
+    [InlineData(3, nameof(TmanKillOutcome.NotLive))]  // the run had already ended (tman printed "no matching live runs" and exited 0 before)
+    [InlineData(1, nameof(TmanKillOutcome.Failed))]   // part of its tree survived
+    [InlineData(127, nameof(TmanKillOutcome.Failed))] // a flag this tman does not know
+    public void AKillsExit_SaysWhetherItKilled_FoundNothing_OrFailed(int exit, string expected)
+    {
+        Assert.Equal(expected, TmanExec.KillOutcome(exit).ToString());
+    }
+
     [Fact]
     public void SshTransport_BatchMode_NeverWritesKnownHosts_TargetAfterDoubleDash()
     {

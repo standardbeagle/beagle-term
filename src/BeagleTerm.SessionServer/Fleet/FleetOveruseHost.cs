@@ -49,8 +49,13 @@ internal sealed class FleetOveruseHost(
         if (allocations.Poller(machine) is not { } poller || !TmanExec.IsPlainWord(runId)) return false;
         var result = await TmanExec.RunAsync(poller.Transport, ["kill", runId, "--reason", "cancelled from BeagleTerm by user: over its booking"],
             FleetMachinePoller.CallTimeout, ct).ConfigureAwait(false);
-        if (result.Verdict(poller.Transport.ViaSsh) != "ok" || result.ExitCode != 0) return false;
+        if (result.Verdict(poller.Transport.ViaSsh) != "ok") return false;
+        var outcome = TmanExec.KillOutcome(result.ExitCode);
+        if (outcome == TmanKillOutcome.Failed) return false;
         poller.Wake();
+        // The user asked for the run to stop, and it has: it ended on its own before the kill landed. That is
+        // what an older tman's exit 0 reported too; only the cancel event, which would say the user ended it, is skipped.
+        if (outcome == TmanKillOutcome.NotLive) return true;
         bus?.Emit(EventTypes.FleetCancelled, EventSubject.None, new { allocationId = runId, machine, source = "tman", by = "user", why = "overuse" });
         return true;
     }
@@ -140,8 +145,13 @@ internal sealed class FleetOveruseHost(
         if (allocations.Poller(machine) is not { } poller || holdId.Length < 8 || !TmanExec.IsPlainWord(holdId)) return false;
         var result = await TmanExec.RunAsync(poller.Transport, ["release", holdId, "--reason", "over-use ended"],
             FleetMachinePoller.CallTimeout, ct).ConfigureAwait(false);
-        if (result.Verdict(poller.Transport.ViaSsh) != "ok" || result.ExitCode != 0) return false;
+        if (result.Verdict(poller.Transport.ViaSsh) != "ok") return false;
+        var outcome = TmanExec.KillOutcome(result.ExitCode);
+        if (outcome == TmanKillOutcome.Failed) return false;
         poller.Wake();
+        // The user asked for the run to stop, and it has: it ended on its own before the kill landed. That is
+        // what an older tman's exit 0 reported too; only the cancel event, which would say the user ended it, is skipped.
+        if (outcome == TmanKillOutcome.NotLive) return true;
         return true;
     }
 }
