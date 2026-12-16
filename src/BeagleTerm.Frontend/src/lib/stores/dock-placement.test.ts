@@ -607,6 +607,16 @@ describe('a docked process that ends', () => {
 });
 
 describe('a reload', () => {
+  it('a front docked while no window was open gives way to an undocked process', async () => {
+    await everyKind();
+    expect(front()).toBe('S1');
+    daemon.setPlacement('S1', 'drawer'); // `beaglectl desktop dock`, with nobody to hand the front on
+    await reload();
+    reconcile();
+    expect(dockStore.dockedFor('d1')).toEqual(['S1']);
+    expect(front()).toBe('S2');
+  });
+
   it.each([
     ['nothing', []], ['one', ['T1']], ['the shell that was first', ['S1']], ['all but the chat', ['S1', 'S2', 'T1', 'M1', 'B1']],
     ['everything', ['S1', 'S2', 'T1', 'M1', 'B1', 'A1']]
