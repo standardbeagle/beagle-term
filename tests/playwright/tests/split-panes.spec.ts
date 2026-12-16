@@ -4,7 +4,7 @@
  * each lands in its own pane.
  */
 import { test, expect } from '../fixtures/shared';
-import { resetAppState, textarea, runCommand } from '../fixtures';
+import { leaveOneShell, resetAppState, textarea, runCommand } from '../fixtures';
 
 /** The rail starts folded after a reload; unfold the active desktop so its process rows exist. */
 async function unfoldActiveDesktop(page: import('@playwright/test').Page) {
@@ -65,14 +65,16 @@ async function endAll(page: import('@playwright/test').Page, rows: import('@play
 // and a split across two of them. The next spec on the page then saw the other pane's blocks as
 // executions of ITS desktop (ssh-output-routing: "local desktop A should have no executions").
 // End what was added and leave one terminal, unsplit.
+// Before as well: the split is made with the desktop's NEXT process, so shells an earlier spec left on this
+// page (focus, dock-columns) took the place of the one these tests add.
+test.beforeAll(async ({ localPage: page }) => {
+  test.setTimeout(120_000);
+  await leaveOneShell(page);
+});
 test.afterAll(async ({ localPage: page }) => {
-  await resetAppState(page);
-  await unfoldActiveDesktop(page);
-  const others = page.locator('.children[data-active] [data-testid="process-row"]:not([data-foreground])');
-  // Ended through the store, as the afterEach does: a middle-click on a rail row is fragile.
-  await endAll(page, others, 60_000);
+  test.setTimeout(120_000);
+  await leaveOneShell(page);
   await expect(page.locator('.desktop-content:not(.hidden) [data-testid="split-panes"]')).toHaveCount(0, { timeout: 5_000 });
-  await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
 });
 
 async function addSecondProcess(page: import('@playwright/test').Page) {

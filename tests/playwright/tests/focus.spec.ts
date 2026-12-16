@@ -17,6 +17,7 @@ import {
   addDesktop,
   checkSshFixture,
   checkWorkspaceServer,
+  leaveOneShell,
   readXtermContent,
   resetAppState,
   runCommand,
@@ -217,6 +218,12 @@ let cliUnavailable: string | undefined;
 test.beforeAll(() => {
   test.setTimeout(240_000);
   cliUnavailable = ensureCli();
+});
+
+// The processes these tests add are the next spec's too: the worker page is shared.
+test.afterAll(async ({ localPage }) => {
+  test.setTimeout(120_000);
+  await leaveOneShell(localPage);
 });
 
 test.beforeEach(async ({ localPage }) => {
