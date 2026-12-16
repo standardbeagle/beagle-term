@@ -617,6 +617,29 @@ describe('workspace:progress process matching', () => {
     dockStore.cleanup();
   });
 
+  it('nothing leaves the dock while a dock chord acts', async () => {
+    const { dockStore } = await import('./dock.svelte');
+    const desktopId = desktopStore.desktops[0].id;
+    setupSessionManagers([
+      { id: 'sm-a', connectionKind: 'local', connectionUri: 'local://' },
+      { id: 'sm-b', connectionKind: 'local', connectionUri: 'local://' }
+    ]);
+    desktopStore.createPowerShellProcess(desktopId, 'sm-a');
+    const first = foregroundProcess()!.id;
+    desktopStore.createPowerShellProcess(desktopId, 'sm-b');
+    dockStore.dock(desktopId, first);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    dockStore.onlyDocking(() => desktopStore.foregroundProcess(desktopId, first));
+    expect(dockStore.isDocked(desktopId, first)).toBe(true);
+    expect(warn).toHaveBeenCalledOnce();
+
+    warn.mockRestore();
+    desktopStore.foregroundProcess(desktopId, first); // the user's own act still undocks
+    expect(dockStore.isDocked(desktopId, first)).toBe(false);
+    dockStore.cleanup();
+  });
+
   it('the dock chord acts on the ACTIVE desktop only', async () => {
     const { dockStore } = await import('./dock.svelte');
     const d1 = desktopStore.desktops[0].id;

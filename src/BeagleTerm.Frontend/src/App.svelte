@@ -520,7 +520,7 @@
       executionId: focusedTerminal ?? terminalRef?.frontTerminal?.() ?? null
     });
     if (outcome.docked) centerFocus.request(outcome.desktopId);
-    else notificationStore.showToast(outcome.title, outcome.detail, 'info', { demand: 'Ambient', groupKey: 'dock:send' });
+    else notificationStore.showToast(outcome.title, outcome.detail, 'info', { groupKey: 'dock:send' });
   }
 
   /**

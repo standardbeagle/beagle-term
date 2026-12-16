@@ -2478,13 +2478,13 @@ function createDesktopStore() {
     dockPtySession: proc.dockPtySession,
     foregroundPtySession: proc.foregroundPtySession,
     /** The dock chords (dock-chord.ts): docks the terminal in use, or says why nothing was docked. */
-    sendToDock: (at: DockChordTarget) => sendToDock({
+    sendToDock: (at: DockChordTarget) => dockStore.onlyDocking(() => sendToDock({
       activeDesktop: () => desktops.find((d) => d.id === activeDesktopId),
       isDocked: (desktopId, processId) => dockStore.isDocked(desktopId, processId),
       ownerOfExecution: (executionId) => ctx.getExecutionProcess(executionId),
       dockTerminal: ptyDock.dockTerminal,
       dockProcess: proc.dockProcess
-    }, at),
+    }, at)),
     killForegroundProcess: proc.killForegroundProcess,
     killAllProcesses: proc.killAllProcesses,
     execute: exec.execute,
