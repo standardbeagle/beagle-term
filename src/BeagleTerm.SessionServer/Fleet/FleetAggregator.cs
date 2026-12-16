@@ -281,7 +281,7 @@ internal static class FleetAggregator
     /// One run listed in two queues — <c>--also-queue</c> (tman 0.19) admits it in its machine queue and in a slots
     /// queue at once — is two entries with one id: its booking in its own queue, and a slot at zero cores and memory
     /// in the other. Keeping whichever queue was listed last read every five <c>test-run</c> as "booked 0 cores/0M"
-    /// (its <c>five-pg</c> slot), and the over-use check asked the user about each (build3, 2026-12-16). The run's
+    /// (its <c>five-pg</c> slot), and the over-use check asked the user about each (runner-a, 2026-12-16). The run's
     /// booking is the entry in the queue <c>tman ls</c> names (<see cref="PrimaryOf"/>); without that, the larger.
     /// </summary>
     internal static TmanEntry Booking(TmanEntry a, TmanEntry b) =>

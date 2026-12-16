@@ -13,7 +13,7 @@ public sealed partial class FleetOveruseTests
     // ---- nesting the process tree shows ------------------------------------------------------------
 
     /// <summary>
-    /// five's admit-test.sh on build3: a `test` alias that books nothing (pid 100, runner 99) starts
+    /// five's admit-test.sh on runner-a: a `test` alias that books nothing (pid 100, runner 99) starts
     /// `env -u TMAN_RUN_ID tman run --queue default --alias test-run` (runner 150, pid 200), so tman records no parent
     /// and its tree of `test` holds every core `test-run` uses.
     /// </summary>
@@ -89,7 +89,7 @@ public sealed partial class FleetOveruseTests
     [Fact]
     public void LoadNobodyBooked_IsTheSmallestQueuesFigure_NotTheFirstListed()
     {
-        // build3: rust-test admits nothing, so its "unattributed" is every core the default queue's runs use.
+        // runner-a: rust-test admits nothing, so its "unattributed" is every core the default queue's runs use.
         FleetQueueWire Q(string name, double un) => new(name, new(32, 26298), new(0, 0), new(20, 1000), new(un, 0), false, 0, 0);
         var machine = new FleetMachineWire(Box, "runner", "ssh", "ok", null, 0, Box, "linux", "native", null, null, new(32, 26298), null,
             [Q("rust-test", 10.7), Q("default", 0.4), Q("agents", 10.7)], null);

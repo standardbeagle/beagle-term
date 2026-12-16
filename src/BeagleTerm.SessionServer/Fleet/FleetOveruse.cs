@@ -138,8 +138,8 @@ internal static class OveruseRule
 
     /// <summary>
     /// The machine's load nobody booked. tman reports <c>unattributed</c> PER QUEUE — the host's load less the runs
-    /// admitted in THAT queue — so a queue with nothing admitted (build3's <c>rust-test</c>) reports every booked
-    /// core on the machine as nobody's. It was read off the first queue listed, and build3's booked test runs came
+    /// admitted in THAT queue — so a queue with nothing admitted (runner-a's <c>rust-test</c>) reports every booked
+    /// core on the machine as nobody's. It was read off the first queue listed, and runner-a's booked test runs came
     /// back as "10.7 cores busy outside any tman run" 66 times in a day. Every queue's figure is at least the
     /// machine's true one, so the smallest is the closest (exact when one queue holds every admitted run).
     /// </summary>
@@ -196,7 +196,7 @@ internal static class OveruseRule
     /// <c>admit-test.sh</c> runs under a <c>test</c> alias that books nothing and starts its real work with
     /// <c>env -u TMAN_RUN_ID tman run --queue default --alias test-run</c>, so the work queues for its own booking.
     /// tman then records no <c>parentId</c>, while its tree of <c>test</c> still holds <c>test-run</c>'s: judged on
-    /// its own, <c>test</c> was "9 cores against 0 booked" (343 questions in a day on build3 and beagle-ab).
+    /// its own, <c>test</c> was "9 cores against 0 booked" (343 questions in a day on runner-a and runner-b).
     /// <paramref name="enclosedBy"/> is the nesting the process tree shows (a run id → the run whose tree its runner
     /// was found in, <see cref="Enclosures"/>). A run so enclosed that books nothing is nested as if tman had said so;
     /// one with a booking of its own is judged against it, and its use is taken OUT of the run whose tree holds it,

@@ -328,8 +328,8 @@ whose parent tman no longer lists is judged on its own. The note to the agent sa
 `TMAN_RUN_ID`, and a script may clear it on purpose: five's `admit-test.sh` runs under a `test` alias that books
 nothing and starts the work with `env -u TMAN_RUN_ID tman run --queue default --alias test-run`, so the work
 queues for its own booking. tman records no `parentId`, yet its tree of `test` holds every core `test-run`
-uses — and `test`, judged alone, was "9 cores against 0 booked" (343 questions in a day on build3 and
-beagle-ab). So when a run on a machine turns suspect, the check reads the ancestry of every listed run's
+uses — and `test`, judged alone, was "9 cores against 0 booked" (343 questions in a day on runner-a and
+runner-b). So when a run on a machine turns suspect, the check reads the ancestry of every listed run's
 runner (`IFleetOveruseHost.AncestorsAsync`: core's `ProcChain` over the machine's tman transport, one read per
 machine, remembered for each run's life) and takes the nearest ancestor that is another listed run's process
 or runner as the run whose tree holds it (`OveruseRule.Enclosures`). Until that read is done no run on the
@@ -426,12 +426,12 @@ agent to tell"). If it turns severe afterwards it is put to the user then; a rai
 agent that was told is never handled for: its answer stands, and its silence still reaches the user.
 
 **Load nobody booked.** tman reports `unattributed` PER QUEUE: the host's load less the runs admitted in
-that queue. A queue that admits nothing (build3's `rust-test`) therefore reports every booked core as
+that queue. A queue that admits nothing (runner-a's `rust-test`) therefore reports every booked core as
 nobody's, and the check read the first queue listed. The machine's figure is now the smallest queue's
 (`OveruseRule.MachineUnattributed`: every queue's is at least the true one). It is measured the same way;
 large is `max(4, 25% of the machine)`. Sustained, it is a `fleet.overuse:` log line and a `started` /
 `ended` event — never a question, since its only answer was OK — and the run question mentions it when
-large. What it is on build3 is mostly outside any run's tree by construction: the shared Postgres container
+large. What it is on runner-a is mostly outside any run's tree by construction: the shared Postgres container
 five's tests use (a child of `containerd-shim`), CI, and services.
 
 **Observable**: a `fleet.overuse` bus event per step (`started`, `told`, `nudged`, `replied`, `asked`,

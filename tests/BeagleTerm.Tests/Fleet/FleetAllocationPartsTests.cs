@@ -247,7 +247,7 @@ public sealed class FleetAllocationPartsTests
     [Fact]
     public void Snapshot_ARunInTwoQueues_IsBookedAtItsOwnQueuesBooking_NotItsSlot()
     {
-        // build3, 2026-12-16: `--also-queue five-pg` lists five's test-run in default (3.7 cores / 8 GB) and in five-pg
+        // runner-a, 2026-12-16: `--also-queue five-pg` lists five's test-run in default (3.7 cores / 8 GB) and in five-pg
         // (a slot, 0 / 0). The queue listed last won, and the over-use check read "booked 0 cores/0M" for every one.
         var specs = FleetInventory.Parse(Fixture("fleet-machines.kdl"), "x", "linux", isMe: a => a == "basehub").Machines;
         var hub = specs.Single(m => m.Name == "basehub");
