@@ -41,6 +41,7 @@ import { restoreStatus } from './restore-status.svelte';
 import { tryRequest, silenceDeadline } from './rpc';
 import { noteDesktopEdit } from './desktop-edits';
 import type { ShutdownFailure, ShutdownOptions, ShutdownResult } from '$lib/utils/desktop-shutdown';
+import { sendToDock, type DockChordTarget } from './dock-chord';
 import { processStore, type SpawnPlacement } from './process.svelte';
 import { CONTINUED_NOTE } from '$lib/utils/replace-flow';
 import { createProcessSessions } from './process-session';
@@ -304,7 +305,7 @@ function createDesktopStore() {
     const fg = now?.foregroundProcessId;
     if (fg === processId) {
       // Alone in front: the process that would take the front from it comes in beside it.
-      const partner = successorForegroundProcessId(now!.processes, processId);
+      const partner = successorForegroundProcessId(now!.processes, processId, dockedOn(desktopId));
       if (partner && partner !== processId) splitWith(desktopId, partner);
       return;
     }
@@ -334,6 +335,9 @@ function createDesktopStore() {
     setForeground(desktopId, processId);
   }
 
+  /** Whether a process is on `desktopId`'s dock, for the rules that pick who is in front (desktop-shared). */
+  const dockedOn = (desktopId: string) => (processId: string) => dockStore.isDocked(desktopId, processId);
+
   // --- Immutable update helpers ---
 
   function updateDesktop(id: string, updater: (d: Desktop) => Desktop) {
@@ -361,7 +365,7 @@ function createDesktopStore() {
     updateDesktop(desktopId, (d) => {
       const processes = d.processes.filter((p) => p.id !== processId);
       if (d.foregroundProcessId !== processId) return { ...d, processes };
-      fallback = heir && processes.some((p) => p.id === heir) ? heir : fallbackForegroundProcessId(processes);
+      fallback = heir && processes.some((p) => p.id === heir) ? heir : fallbackForegroundProcessId(processes, dockedOn(desktopId));
       return { ...d, processes, foregroundProcessId: fallback };
     });
     panes.forgetProcess(desktopId, processId);
@@ -500,7 +504,7 @@ function createDesktopStore() {
     updateDesktop(owner.desktopId, (d) => {
       const processes = d.processes.filter((p) => p.id !== processId);
       if (d.foregroundProcessId !== processId) return { ...d, processes };
-      fallback = fallbackForegroundProcessId(processes);
+      fallback = fallbackForegroundProcessId(processes, dockedOn(owner.desktopId));
       return { ...d, processes, foregroundProcessId: fallback };
     });
     updateDesktop(toDesktopId, (d) => ({
@@ -812,6 +816,7 @@ function createDesktopStore() {
     ctx,
     createDesktopPtyTerminal: exec.createDesktopPtyTerminal,
     dock: (desktopId, processId) => dockStore.dock(desktopId, processId),
+    isDocked: (desktopId, processId) => dockStore.isDocked(desktopId, processId),
     createPtyExecution: (ownerProcessId, command, opts) => exec.createPtyExecutionForProcess(ownerProcessId, command, opts),
     foreground: (desktopId, processId) => proc.foregroundProcess(desktopId, processId),
     resume: (daemonProcessId, sessionManagerId) => { void processSuspension.resume(daemonProcessId, sessionManagerId); },
@@ -1621,7 +1626,9 @@ function createDesktopStore() {
       if (!p || p.type !== 'pty') continue;
       updateProcess(d.id, p.id, (pp) => ({ ...pp, state: 'exited' }));
       if (d.foregroundProcessId !== p.id) continue;
-      const next = successorForegroundProcessId(d.processes, p.id);
+      let next = successorForegroundProcessId(d.processes, p.id, dockedOn(d.id));
+      // Everything else is docked: an ended terminal takes no typing, so the shell is in front, docked or not.
+      if (next === p.id) next = d.processes.find((x) => x.type === 'powershell' && x.state !== 'exited')?.id ?? next;
       if (next !== p.id) setForeground(d.id, next);
     }
   }
@@ -2134,7 +2141,7 @@ function createDesktopStore() {
               updateProcess(desktop.id, p.id, (pp) => ({ ...pp, state: 'backgrounded' }));
               // Never an empty front: null left the input on "Connecting..." for good.
               const next = desktop.foregroundProcessId === p.id
-                ? successorForegroundProcessId(desktop.processes, p.id)
+                ? successorForegroundProcessId(desktop.processes, p.id, dockedOn(desktop.id))
                 : null;
               if (next && next !== p.id) setForeground(desktop.id, next);
             });
@@ -2422,7 +2429,7 @@ function createDesktopStore() {
           desktops = desktops.map((d) => {
             if (d.id === from.id) {
               const processes = d.processes.filter((p) => p.id !== processId);
-              const fg = d.foregroundProcessId === processId ? fallbackForegroundProcessId(processes) : d.foregroundProcessId;
+              const fg = d.foregroundProcessId === processId ? fallbackForegroundProcessId(processes, dockedOn(d.id)) : d.foregroundProcessId;
               return { ...d, processes, foregroundProcessId: fg };
             }
             if (d.id === to.id) {
@@ -2470,7 +2477,14 @@ function createDesktopStore() {
     renamePtySession: proc.renamePtySession,
     dockPtySession: proc.dockPtySession,
     foregroundPtySession: proc.foregroundPtySession,
-    dockForegroundProcess: proc.dockForegroundProcess,
+    /** The dock chords (dock-chord.ts): docks the terminal in use, or says why nothing was docked. */
+    sendToDock: (at: DockChordTarget) => sendToDock({
+      activeDesktop: () => desktops.find((d) => d.id === activeDesktopId),
+      isDocked: (desktopId, processId) => dockStore.isDocked(desktopId, processId),
+      ownerOfExecution: (executionId) => ctx.getExecutionProcess(executionId),
+      dockTerminal: ptyDock.dockTerminal,
+      dockProcess: proc.dockProcess
+    }, at),
     killForegroundProcess: proc.killForegroundProcess,
     killAllProcesses: proc.killAllProcesses,
     execute: exec.execute,

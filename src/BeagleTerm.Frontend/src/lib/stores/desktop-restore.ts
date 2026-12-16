@@ -646,7 +646,11 @@ export function createDesktopRestore(deps: RestoreDeps) {
         if (foregroundId && !processIds.has(foregroundId)) foregroundId = null;
         // Prefer a process that will actually connect; an unverifiable PTY tile is foreground
         // only when it is all the desktop has.
-        if (!foregroundId) foregroundId = fallbackForegroundProcessId(live);
+        if (!foregroundId) {
+          // The rows' own placement: the dock store hears of it after this render.
+          const docked = new Set((d.processes ?? []).filter((p: any) => p.placement?.kind === 'drawer').map((p: any) => p.id));
+          foregroundId = fallbackForegroundProcessId(live, (id) => docked.has(id) || dockStore.isDocked(d.id, id));
+        }
         // The chat comes back to the front once it is reopened into its row (overlay-manager).
         if (agentFront) agentProcesses.noteRestoredFront(d.id, agentFront, foregroundId);
 

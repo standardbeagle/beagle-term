@@ -379,6 +379,7 @@ describe('a dock whose tile cannot be made', () => {
       foreground: () => {},
       move: () => false,
       dock: (_d, id) => docked.push(id),
+      isDocked: (_d, id) => docked.includes(id),
       retireInlineRecord: (id) => retired.push(id)
     });
     turnIndex.bound('blk', 'process:htop', undefined, { processId: 'shell', desktopId: 'd1', command: 'htop', startedAt: 1 });

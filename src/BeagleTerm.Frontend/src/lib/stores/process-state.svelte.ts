@@ -389,7 +389,8 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     if (ctx.getDesktops().find((d) => d.id === desktopId)?.foregroundProcessId === processId) {
       // Never null: docking a tab's only process used to empty the front, and the input then
       // read "Connecting..." for good with nothing connecting (successorForegroundProcessId).
-      const nextId = successorForegroundProcessId(desktop.processes, processId);
+      const nextId = successorForegroundProcessId(desktop.processes, processId,
+        (id) => deps.isDocked?.(desktopId, id) ?? false);
       if (nextId !== processId) {
         ctx.setForeground(desktopId, nextId);
         const next = desktop.processes.find((p) => p.id === nextId);
@@ -626,20 +627,6 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
 
   // --- Convenience methods for foreground process ---
 
-  /**
-   * Ctrl+Shift+D: the active desktop's front process goes to the dock (dockProcess picks what
-   * takes the front next). Returns the desktop it acted on, so the caller can hand the keyboard to
-   * the new front, or null when there was nothing in front to dock. A process already docked (a
-   * tab's only process stays the front while docked) is not docked again.
-   */
-  function dockForegroundProcess(): string | null {
-    const desktop = ctx.getActiveDesktop();
-    const front = desktop?.foregroundProcessId;
-    if (!desktop || !front || deps.isDocked?.(desktop.id, front)) return null;
-    dockProcess(desktop.id, front);
-    return desktop.id;
-  }
-
   function killForegroundProcess() {
     const desktop = ctx.getActiveDesktop();
     if (!desktop?.foregroundProcessId) return;
@@ -774,7 +761,6 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     renamePtySession,
     dockPtySession,
     foregroundPtySession,
-    dockForegroundProcess,
     killForegroundProcess,
     killAllProcesses
   };

@@ -506,13 +506,21 @@
 
   // --- The dock from the keyboard (keybindings.svelte.ts dock:send / dock:focus / `dock`) ---
   /**
-   * Ctrl+Shift+D: the active desktop's front process goes to the dock, and the keyboard goes to
-   * whatever is in front now (its input, terminal or chat) — the docked process's own terminal
-   * just left the screen, and focus must not be left on nothing.
+   * Ctrl+Shift+D, and the prefix then D: the terminal with the keyboard goes to the dock, else the one
+   * in front (dock-chord.ts), and the keyboard goes to whatever is in front now (its input, terminal
+   * or chat) — the docked one just left the screen, and focus must not be left on nothing. Nothing to
+   * dock is said, never answered by moving something else.
    */
   function sendFrontToDock() {
-    const desktopId = desktopStore.dockForegroundProcess();
-    if (desktopId) centerFocus.request(desktopId);
+    const focused = document.activeElement;
+    const block = focused?.closest?.('.execution-block');
+    const focusedTerminal = block?.querySelector('.inline-pty:not(.exited)') ? block.getAttribute('data-execution-id') : null;
+    const outcome = desktopStore.sendToDock({
+      cardProcessId: focused?.closest?.<HTMLElement>('.dock-card')?.dataset.processId ?? null,
+      executionId: focusedTerminal ?? terminalRef?.frontTerminal?.() ?? null
+    });
+    if (outcome.docked) centerFocus.request(outcome.desktopId);
+    else notificationStore.showToast(outcome.title, outcome.detail, 'info', { demand: 'Ambient', groupKey: 'dock:send' });
   }
 
   /**

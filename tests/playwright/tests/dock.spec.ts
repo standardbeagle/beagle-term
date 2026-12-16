@@ -431,7 +431,7 @@ test.describe('Process docking', () => {
 
   // The prefix key (prefix-key.svelte.ts): Ctrl+B, then d, docks the process in front — from
   // inside a focused terminal too, where every other app chord stands down.
-  test('Ctrl+B then d docks the focused process, from inside its terminal', async ({
+  test('Ctrl+B then d docks the focused terminal, from inside it, and not the shell around it', async ({
     localPage: page
   }) => {
     test.setTimeout(120_000);
@@ -454,7 +454,8 @@ test.describe('Process docking', () => {
     await expect(page.getByTestId('prefix-indicator')).toHaveCount(0);
 
     await expect(dockCards(page)).toHaveCount(cards + 1, { timeout: 5_000 });
-    await expect(page.locator(`aside.dock-sidebar .dock-card[data-process-id="${front}"]`)).toHaveCount(1);
+    await expect(page.locator(`aside.dock-sidebar .dock-card[data-process-id="${front}"]`)).toHaveCount(0);
+    await expect(page.locator(`.children[data-active] [data-testid="process-row"][data-process-id="${front}"]`)).toHaveAttribute('data-foreground', /.*/);
   });
 });
 

@@ -577,9 +577,11 @@ describe('workspace:progress process matching', () => {
     dockStore.cleanup();
   });
 
+  const chord = () => desktopStore.sendToDock({ cardProcessId: null, executionId: null });
+
   // Ctrl+Shift+D (App sendFrontToDock): the front process goes to the dock, the next one takes
   // the front, and the caller learns which desktop to hand the keyboard to.
-  it('dockForegroundProcess docks the front process and hands the front to the next one', async () => {
+  it('the dock chord docks the front process and hands the front to the next one', async () => {
     const { dockStore } = await import('./dock.svelte');
     const desktopId = desktopStore.desktops[0].id;
     setupSessionManagers([
@@ -592,7 +594,7 @@ describe('workspace:progress process matching', () => {
     const front = foregroundProcess()!.id;
     expect(front).not.toBe(first);
 
-    expect(desktopStore.dockForegroundProcess()).toBe(desktopId);
+    expect(chord()).toEqual({ docked: true, desktopId: desktopId });
 
     expect(dockStore.isDocked(desktopId, front)).toBe(true);
     expect(dockStore.lastDockedFor(desktopId)).toBe(front);
@@ -600,22 +602,22 @@ describe('workspace:progress process matching', () => {
     dockStore.cleanup();
   });
 
-  it('dockForegroundProcess does nothing to a front process that is already docked (a tab\'s only one)', async () => {
+  it('the dock chord does nothing to a front process that is already docked (a tab\'s only one)', async () => {
     const { dockStore } = await import('./dock.svelte');
     const desktopId = desktopStore.desktops[0].id;
     setupSessionManager('sm-only', 'local', 'local://');
     desktopStore.createPowerShellProcess(desktopId, 'sm-only');
     const only = foregroundProcess()!.id;
-    expect(desktopStore.dockForegroundProcess()).toBe(desktopId);
+    expect(chord()).toEqual({ docked: true, desktopId: desktopId });
     expect(dockStore.isDocked(desktopId, only)).toBe(true);
     mockSend.mockClear();
 
-    expect(desktopStore.dockForegroundProcess()).toBeNull();
+    expect(chord()).toMatchObject({ docked: false, title: 'Already docked' });
     expect(mockSend).not.toHaveBeenCalledWith('desktop:setPlacement', expect.anything());
     dockStore.cleanup();
   });
 
-  it('dockForegroundProcess acts on the ACTIVE desktop only', async () => {
+  it('the dock chord acts on the ACTIVE desktop only', async () => {
     const { dockStore } = await import('./dock.svelte');
     const d1 = desktopStore.desktops[0].id;
     setupSessionManagers([
@@ -630,7 +632,7 @@ describe('workspace:progress process matching', () => {
     desktopStore.createPowerShellProcess(d2, 'sm-2');
     const onD2 = desktopStore.desktops.find((d) => d.id === d2)!.foregroundProcessId!;
 
-    expect(desktopStore.dockForegroundProcess()).toBe(d2);
+    expect(chord()).toEqual({ docked: true, desktopId: d2 });
 
     expect(dockStore.isDocked(d2, onD2)).toBe(true);
     expect(dockStore.isDocked(d1, onD1)).toBe(false);
