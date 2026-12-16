@@ -52,14 +52,15 @@ const state = (page: Page): Promise<State> => page.evaluate(async () => {
 async function start(page: Page, name: string): Promise<{ execution: string; terminal: string }> {
   await runCommand(page, `/x ${writeProgram(name)}`);
   await expect.poll(() => page.evaluate(() => !!document.activeElement?.closest('.xterm')), { timeout: 30_000 }).toBe(true);
-  const execution = (await page.evaluate(() =>
-    document.activeElement!.closest('.execution-block')!.getAttribute('data-execution-id')))!;
-  const terminal = await page.evaluate(async (id) => {
+  // The keyboard arrives before the daemon has answered the spawn; a terminal is docked once it runs.
+  const terminalOf = () => page.evaluate(async () => {
+    const id = document.activeElement?.closest('.execution-block')?.getAttribute('data-execution-id');
     const { desktopStore } = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as {
-      desktopStore: { getLiveInlinePtySession(id: string): string | null } };
-    return desktopStore.getLiveInlinePtySession(id)!;
-  }, execution);
-  return { execution, terminal };
+      desktopStore: { getLiveInlinePtySession(id: string): string | null | undefined } };
+    return id ? { execution: id, terminal: desktopStore.getLiveInlinePtySession(id) ?? '' } : { execution: '', terminal: '' };
+  });
+  await expect.poll(async () => (await terminalOf()).terminal, { timeout: 30_000 }).not.toBe('');
+  return terminalOf();
 }
 
 /** Starts a terminal and docks it, as its block's own Dock control does. */
@@ -135,26 +136,27 @@ test.describe('the dock chords', () => {
       await page.waitForTimeout(500);
       let now = await state(page);
       const added = now.docked.find((id) => !docked.includes(id))!;
-      expect(now.docked, 'a docked terminal left the dock').toEqual([...docked, added]);
-      expect(now.processes[added].terminal, 'something other than the terminal in front was docked').toBe(agent.terminal);
-      expect(now.front, 'the front is not the shell').toBe(shell);
-      await expect(textarea(page)).toBeFocused();
-      expect(sent).toEqual([expect.objectContaining({ processId: added, placement: 'drawer' })]);
+      expect.soft(now.docked, 'a docked terminal left the dock').toEqual([...docked, added]);
+      expect.soft(now.processes[added].terminal, 'something other than the terminal in front was docked').toBe(agent.terminal);
+      expect.soft(now.front, 'the front is not the shell').toBe(shell);
+      await expect.soft(textarea(page)).toBeFocused();
+      expect.soft(sent).toEqual([expect.objectContaining({ processId: added, placement: 'drawer' })]);
 
       // Only the shell is left: docked, it stays in front so there is something to type into.
       await press(page);
       await page.waitForTimeout(500);
       now = await state(page);
-      expect(now.docked).toEqual([...docked, added, shell]);
-      expect(now.front, 'a docked process was put in front').toBe(shell);
-      await expect(textarea(page)).toBeFocused();
+      expect.soft(now.docked).toEqual([...docked, added, shell]);
+      expect.soft(now.front, 'a docked process was put in front').toBe(shell);
+      await expect.soft(textarea(page)).toBeFocused();
 
       // Nothing left to dock: said, and nothing changes.
       await press(page);
-      await expect(toast(page, /already docked/i)).toBeVisible({ timeout: 5_000 });
+      await expect.soft(toast(page, /already docked/i)).toBeVisible({ timeout: 5_000 });
       await page.waitForTimeout(500);
-      expect(await state(page)).toEqual(now);
-      expect(sent.filter((s) => s.placement !== 'drawer'), 'a chord undocked something').toEqual([]);
+      expect.soft(await state(page)).toEqual(now);
+      expect.soft(sent.filter((s) => s.placement !== 'drawer'), 'a chord undocked something').toEqual([]);
+      console.log(name, 'placements', JSON.stringify(sent.map((s) => `${now.processes[s.processId]?.type}:${s.placement}`)));
       await runCommand(page, 'echo still-typeable');
     });
 
