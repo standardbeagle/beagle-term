@@ -131,11 +131,15 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
 
     private void OnManagerReconnected(object? sender, WorkspaceReconnectedEventArgs e)
     {
+        // The daemon the sessions were recorded under, read NOW, while the reconnect is being
+        // announced: EventBridge's handler for the same reconnect asks the new daemon who it is
+        // and records the answer in this ledger, and a read after that is the successor's id.
+        var recordedDaemon = _registry.Daemons.For(e.Key);
         _ = Task.Run(async () =>
         {
             try
             {
-                await ReconcileSessionsAsync(e.Key, e.NewConnection);
+                await ReconcileSessionsAsync(e.Key, e.NewConnection, recordedDaemon);
             }
             catch (Exception ex)
             {
@@ -789,7 +793,18 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
     /// and reconciles against our known remote sessions. Sends a session:reconciled
     /// message to the frontend with alive/lost session lists.
     /// </summary>
-    internal async Task ReconcileSessionsAsync(string connectionKey, ISessionBridge connection)
+    internal Task ReconcileSessionsAsync(string connectionKey, ISessionBridge connection)
+        => ReconcileSessionsAsync(connectionKey, connection, _registry.Daemons.For(connectionKey));
+
+    /// <param name="recordedDaemon">
+    /// The daemon the sessions were last seen under, captured when the reconnect was announced and
+    /// never read after the list is asked for: the reconnect's other handlers record the NEW daemon
+    /// while the list is in flight, and a "before" read then is the "after". A live upgrade's
+    /// successor then looked like the daemon that owned the sessions, and a manager it was still
+    /// rebuilding, unlisted for that moment, was reported as a proven exit ("Session lost").
+    /// </param>
+    internal async Task ReconcileSessionsAsync(string connectionKey, ISessionBridge connection,
+        string? recordedDaemon)
     {
         var knownSessions = _sessionContextManager.GetSessionsByConnectionKey(connectionKey);
         if (knownSessions.Count == 0)
@@ -810,8 +825,6 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
             failure = ex.Message;
         }
 
-        // The daemon these sessions were recorded under, read BEFORE this answer replaces it.
-        var recordedDaemon = _registry.Daemons.For(connectionKey);
         // Each registration is asked about under the id the DAEMON lists it by. Those are not the
         // registration ids for an attached PTY: it is registered under the GUI's local PTY id,
         // which no session.list can name, so asking about that id reported a PTY the daemon was
