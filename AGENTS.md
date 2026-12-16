@@ -1195,6 +1195,13 @@ was not subscribed stayed in its rows, and so in the directory it republished, f
 Dock placement is the daemon's too
 (`desktop.setPlacement`, `placement_json`); `dock.docked` is migrated once and kept.
 
+**What a dock draws is the window's, and never changes where a terminal is** (`DockView`, `drawnColumns` in
+`dock-columns.ts`). Columns and who sits in them are the desktop's, on its daemon. Over them a window has one view for
+every desktop — minis and icons, minis only, icons only; the last two draw every docked terminal in one column — and, per
+desktop, the columns closed with their ×. A closed column takes no room; the status bar counts what it holds, says when
+one needs the user, and shows it all again. Choosing a view shows everything too, so a view never leaves a terminal out.
+The bar over the columns is the dock's own (view, strip, hide); a column's head speaks only for that column.
+
 **A desktop attachment is anything a desktop displays that is not one of its processes** — an
 inline PTY, an agent chat, a widget panel, an open editor or viewer overlay (the editor row also
 carries the unsaved draft in its payload, so a reload hands back unsaved edits instead of

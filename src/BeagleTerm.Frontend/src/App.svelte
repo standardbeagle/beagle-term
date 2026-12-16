@@ -30,6 +30,7 @@
   import DockSidebar from '$lib/components/DockSidebar.svelte';
   import ProcessDragGhost from '$lib/components/ProcessDragGhost.svelte';
   import { dockStore } from '$lib/stores/dock.svelte';
+  import { DOCK_VIEWS, DOCK_VIEW_LABEL } from '$lib/utils/dock-columns';
   import { entrySelection } from '$lib/utils/dock-nav';
   import { prefixKey, type PrefixOutcome } from '$lib/stores/prefix-key.svelte';
   import { processTitle } from '$lib/stores/process-title';
@@ -1151,6 +1152,16 @@
       </button>
       <span class="status-separator">|</span>
       <!-- The panels the bar used to carry, one click away. Settings and leaving are on the app menu (≡, rail). -->
+      {#if dockStore.visible && dockStore.hiddenDocked.count > 0}
+        {@const h = dockStore.hiddenDocked}
+        <!-- Docked terminals in a column that is closed: how many, whether one needs you, and the way back. -->
+        <button type="button" class="status-btn dock-hidden-btn" class:needs={h.needsUser > 0} data-testid="status-dock-hidden"
+          data-count={h.count} data-needs={h.needsUser || undefined}
+          title="Docked, in a dock column you closed. Click to show the dock's columns again."
+          onclick={() => { if (desktopStore.activeDesktopId) dockStore.showColumns(desktopStore.activeDesktopId); }}
+        >{h.needsUser > 0 ? `${h.needsUser} in the dock ${h.needsUser === 1 ? 'needs' : 'need'} you` : `${h.count} hidden in the dock`}</button>
+        <span class="status-separator">|</span>
+      {/if}
       <span
         class="power-wrap"
         role="presentation"
@@ -1188,6 +1199,12 @@
               onclick={() => { showMoreMenu = false; dockStore.toggleVisible(); }}>
               {dockStore.visible ? 'Hide' : 'Show'} the dock <small>docked terminals, tasks, background work · Ctrl+Shift+F</small>
             </button>
+            {#each DOCK_VIEWS as v (v)}
+              <button type="button" role="menuitemradio" aria-checked={dockStore.view === v} data-testid={`status-menu-dock-view-${v}`}
+                onclick={() => { showMoreMenu = false; dockStore.setView(v); }}>
+                Dock: {DOCK_VIEW_LABEL[v].toLowerCase()} {#if dockStore.view === v}<small>now</small>{/if}
+              </button>
+            {/each}
             <!-- The Background column is drawn only as the user sets it (dock.svelte.ts backgroundColumn). -->
             <button type="button" role="menuitemcheckbox" class="dock-background-toggle" data-testid="status-menu-background"
               aria-checked={dockStore.visible && dockStore.backgroundColumn !== 'hidden'}
@@ -1546,6 +1563,7 @@
   .power-menu button:focus-visible { background: var(--bg-hover, rgba(255, 255, 255, 0.08)); outline: none; }
   .power-menu small { color: var(--fg-muted); font-size: 0.8em; }
   .more-btn { position: relative; }
+  .dock-hidden-btn.needs { color: var(--st-needs); font-weight: 600; }
   .more-dot {
     position: absolute;
     top: 1px;
