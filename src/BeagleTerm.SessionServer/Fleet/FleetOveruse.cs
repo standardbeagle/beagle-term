@@ -20,7 +20,7 @@ internal interface IFleetOveruseHost
     /// <summary>Takes a question down (answered, or the episode ended first).</summary>
     void Withdraw(string ownerProcessId, string questionId);
 
-    /// <summary>Cancels a tman run on a machine for the user (<c>tman kill</c>). True when tman took it.</summary>
+    /// <summary>Cancels a tman run on a machine for the user (<c>tman kill</c>). True when tman took it, or the run had already ended.</summary>
     Task<bool> CancelRunAsync(string machine, string runId, CancellationToken ct);
 
     /// <summary>Asks for a machine's tman to be polled now.</summary>

@@ -85,6 +85,10 @@ against capacity). `program` is a program NAME, never its arguments (they can ca
 `actions` (`cancel`, `unreserve`) is what the asker may do, from the daemon's rules: the window may
 cancel anything; a terminal may act on what it owns (owner process, or its Claude session). A lease's
 id is its lease id and it is cancelled with `fleet:release`.
+A tman run or hold is cancelled with `tman kill <id>` on its machine: one that ended before the kill
+landed answers `not-found` (tman exits 3 when nothing matched; an older tman exits 0 and it reads as
+cancelled), and one whose tree survived answers `failed`. The over-use cancel takes an already-ended
+run as done, without a `fleet.cancelled` event naming the user.
 
 **Recent use** (`usage {start, step, hosts, machines}`, absent from an older daemon and before the first
 poll answers). The aggregating daemon samples every poll that answered — a window reload must not empty
