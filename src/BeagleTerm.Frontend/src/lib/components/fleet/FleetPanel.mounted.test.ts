@@ -437,7 +437,8 @@ describe('FleetStats (the efficiency view)', () => {
     date, runs, kinds: { build: runs }, failures: 0, cpuHours: runs, wallHours: runs, bookedCoreHours: runs * 2,
     waited: runs, waitP50Seconds: p90 === undefined ? undefined : 0, waitP90Seconds: p90, capacityCores: 32, usedCores: 1, utilisation: 0.25
   });
-  const total = { ...day('', 30, 600), date: '' };
+  // cancelled: ended while queued; its own column, apart from the failures
+  const total = { ...day('', 30, 600), date: '', failures: 1, cancelled: 4 };
 
   it("asks the daemon for its days and draws its answer: the trend, the chart and a row per host", async () => {
     answers['fleet:stats'] = async () => ({ ok: true, value: {
@@ -455,8 +456,8 @@ describe('FleetStats (the efficiency view)', () => {
     expect(q('[data-testid="fleet-stats-chart"]').querySelectorAll('rect.bar')).toHaveLength(2);
     const rows = [...host!.querySelectorAll<HTMLElement>('[data-testid="fleet-stats-host"]')];
     expect(rows.map((r) => [...r.querySelectorAll('td')].map((td) => td.textContent))).toEqual([
-      ['buildhost3', '15', '30', '0s', '10m', '25%', '0'],
-      ['All hosts', '15', '30', '0s', '10m', '25%', '0']
+      ['buildhost3', '15', '30', '0s', '10m', '25%', '1', '4'],
+      ['All hosts', '15', '30', '0s', '10m', '25%', '1', '4']
     ]);
     expect(host!.textContent).toContain('Not read: buildhost3: tman: unknown flag --all');
   });

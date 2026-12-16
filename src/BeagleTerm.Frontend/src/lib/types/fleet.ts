@@ -333,6 +333,8 @@ export interface FleetRunDay {
   runs: number;
   kinds: Record<string, number>;
   failures: number;
+  /** Runs that ended while still queued (moved, withdrawn, caller gone): not in `runs` nor `failures`. Absent from an older daemon. */
+  cancelled?: number;
   cpuHours: number;
   wallHours: number;
   bookedCoreHours: number;

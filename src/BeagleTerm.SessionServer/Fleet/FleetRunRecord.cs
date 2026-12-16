@@ -23,7 +23,9 @@ internal sealed record TmanRunRecord(
     string? EndReason,
     bool Hold,
     bool Service,
-    bool Nested)
+    bool Nested,
+    bool Cancelled = false,
+    string? WrapperId = null)
 {
     /// <summary>The kind label as given (<c>build</c>, <c>test</c>, <c>ci</c>, …), or null.</summary>
     public string? Kind => Labels.GetValueOrDefault("kind");
@@ -41,6 +43,12 @@ internal sealed record TmanRunRecord(
         : 0;
 }
 
+/// <summary>
+/// One tman listing: its finished runs, and the wrapper ids its runs name (<c>wrapperId</c>) — live runs' too,
+/// so a wrapper that ends before the work it wraps is not counted while that work still runs.
+/// </summary>
+internal sealed record TmanRunListing(IReadOnlyList<TmanRunRecord> Finished, IReadOnlySet<string> WrappersNamedByLiveRuns);
+
 /// <summary>Reads <c>tman ls --all --json</c> (schema 1, camelCase) — and tman's own record files (Schema 2, PascalCase) alike.</summary>
 internal static class TmanRunRecords
 {
@@ -48,7 +56,10 @@ internal static class TmanRunRecords
     internal const int MaxRecords = 50_000;
 
     /// <summary>The finished runs of a listing, or null when the text is not one (an older tman, an error page).</summary>
-    public static IReadOnlyList<TmanRunRecord>? Parse(string json)
+    public static IReadOnlyList<TmanRunRecord>? Parse(string json) => ParseListing(json)?.Finished;
+
+    /// <summary>A listing's finished runs and the wrappers its live runs name, or null when the text is not one.</summary>
+    public static TmanRunListing? ParseListing(string json)
     {
         if (string.IsNullOrWhiteSpace(json)) return null;
         JsonDocument doc;
@@ -62,12 +73,15 @@ internal static class TmanRunRecords
             else if (root.ValueKind == JsonValueKind.Object && Prop(root, "runs") is { ValueKind: JsonValueKind.Array } r) runs = r;
             else return null;
             var list = new List<TmanRunRecord>();
+            var liveWrappers = new HashSet<string>(StringComparer.Ordinal);
+            var read = 0;
             foreach (var e in runs.EnumerateArray())
             {
-                if (list.Count >= MaxRecords) break;
+                if (read++ >= MaxRecords) break;
                 if (Record(e) is { } rec) list.Add(rec);
+                else if (e.ValueKind == JsonValueKind.Object && WrapperOf(e) is { } w) liveWrappers.Add(w);
             }
-            return list;
+            return new TmanRunListing(list, liveWrappers);
         }
     }
 
@@ -86,6 +100,8 @@ internal static class TmanRunRecords
             foreach (var p in ls.EnumerateObject())
                 if (p.Value.ValueKind == JsonValueKind.String && labels.Count < 32 && p.Name.Length <= 64)
                     labels[p.Name] = TmanJson.Bound(p.Value.GetString(), 256)!;
+        var endReason = TmanJson.Bound(Str(e, "endReason"), 32);
+        var exitCode = Num(e, "exitCode") is { } x && x is >= int.MinValue and <= int.MaxValue ? (int)x : (int?)null;
         return new TmanRunRecord(
             id, labels, TmanJson.Bound(Str(e, "queue"), 64),
             Time(e, "queuedAt") ?? Time(e, "queuedUtc"),
@@ -96,12 +112,28 @@ internal static class TmanRunRecords
             Num(e, "wallSeconds"),
             Num(e, "cpuSeconds") is { } cpu and >= 0 ? cpu : 0,
             Num(e, "admittedCores"),
-            Num(e, "exitCode") is { } x && x is >= int.MinValue and <= int.MaxValue ? (int)x : null,
-            TmanJson.Bound(Str(e, "endReason"), 32),
+            exitCode,
+            endReason,
             Bool(e, "hold"),
             Bool(e, "service"),
-            Bool(e, "isNested") || Str(e, "parentId") is { Length: > 0 });
+            Bool(e, "isNested") || Str(e, "parentId") is { Length: > 0 },
+            EndedBeforeItStarted(e, endReason, exitCode),
+            WrapperOf(e));
     }
+
+    /// <summary>
+    /// The run ended while still queued, before anything was started for it — withdrawn (fleet-run moving it,
+    /// <c>tman kill</c>), interrupted, or its caller or runner gone. tman 0.23 says so (<c>endReason</c>
+    /// <c>cancelled</c>); an older one said <c>killed</c>, which with no <c>startedAt</c> (a run that never had a
+    /// child; a hold reports its admission there) and no exit code is the same end. Nothing ran, so nothing failed.
+    /// </summary>
+    private static bool EndedBeforeItStarted(JsonElement e, string? endReason, int? exitCode) =>
+        endReason == "cancelled"
+        || endReason == "killed" && exitCode is null
+           && e.TryGetProperty("startedAt", out var started) && started.ValueKind == JsonValueKind.Null;
+
+    /// <summary>The run that wraps this one un-nested (tman's <c>wrapperId</c>, from <c>TMAN_WRAPPER_RUN</c>), or null.</summary>
+    private static string? WrapperOf(JsonElement e) => Str(e, "wrapperId") is { Length: > 0 and <= 128 } w ? w : null;
 
     // camelCase first (ls --json), then PascalCase (the record files).
     private static JsonElement? Prop(JsonElement o, string camel)

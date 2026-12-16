@@ -125,7 +125,7 @@ func fleetMCPTools() []mcpTool {
 		},
 		{
 			Name: "fleet_stats",
-			Description: "The fleet's builds, tests and CI over time, per host per day: runs by kind, failures, cpu-hours, booked " +
+			Description: "The fleet's builds, tests and CI over time, per host per day: runs by kind, failures, cancelled runs (ended while queued; not failures), cpu-hours, booked " +
 				"core-hours, median and p90 queue wait, utilisation of the cores, and the trend (are we doing more work at the " +
 				"same or a lower wait). The daemon reads every machine's tman records into an hourly history.",
 			InputSchema: noHost(map[string]map[string]any{
