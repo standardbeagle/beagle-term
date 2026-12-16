@@ -122,9 +122,9 @@ func TestFleetHook_OffUnlessOptedIn(t *testing.T) {
 
 const statsReply = `{"days":2,"from":"2026-12-03","to":"2026-12-04","timeZone":"UTC","at":1764849600000,
  "hosts":[{"host":"buildhost3","machines":["buildhost3"],"capacityCores":32,
-   "days":[{"date":"2026-12-03","runs":15,"kinds":{"build":10,"test":5},"failures":1,"cpuHours":96,"wallHours":4,"bookedCoreHours":120,"waited":15,"waitP50Seconds":0,"waitP90Seconds":300,"capacityCores":32,"usedCores":4,"utilisation":0.126},
+   "days":[{"date":"2026-12-03","runs":15,"kinds":{"build":10,"test":5},"failures":1,"cancelled":4,"cpuHours":96,"wallHours":4,"bookedCoreHours":120,"waited":15,"waitP50Seconds":0,"waitP90Seconds":300,"capacityCores":32,"usedCores":4,"utilisation":0.126},
            {"date":"2026-12-04","runs":0,"kinds":{},"failures":0,"cpuHours":0,"wallHours":0,"bookedCoreHours":0,"waited":0,"capacityCores":32,"usedCores":0,"utilisation":0}],
-   "total":{"date":"total","runs":15,"kinds":{"build":10,"test":5},"failures":1,"cpuHours":96,"wallHours":4,"bookedCoreHours":120,"waited":15,"waitP50Seconds":0,"waitP90Seconds":300,"utilisation":0.0833}}],
+   "total":{"date":"total","runs":15,"kinds":{"build":10,"test":5},"failures":1,"cancelled":4,"cpuHours":96,"wallHours":4,"bookedCoreHours":120,"waited":15,"waitP50Seconds":0,"waitP90Seconds":300,"utilisation":0.0833}}],
  "fleet":{"host":"fleet","machines":["buildhost3"],"capacityCores":32,"days":[],"total":{"date":"total","runs":15,"kinds":{},"failures":1,"cpuHours":96,"wallHours":4,"bookedCoreHours":120,"waited":15}},
  "trend":{"verdict":"not-enough-data","windowDays":0},
  "collection":[{"machine":"buildhost3","collectedAt":1764849000000,"attemptedAt":1764849000000,"counted":3},{"machine":"mac","attemptedAt":1764849000000,"error":"tman: unknown flag --all","counted":0}],
@@ -141,7 +141,9 @@ func TestFleetStats_PrintsEachHostsDays_TheTrend_AndWhatWasNotRead(t *testing.T)
 	}
 	s := out.String()
 	for _, want := range []string{"BUILDHOST3 (32 cores)", "2026-12-03", "build 10, test 5", "13%", "5m", "not enough history yet",
-		"2 stored hours, kept 400 days.", "mac: tman: unknown flag --all"} {
+		"2 stored hours, kept 400 days.", "mac: tman: unknown flag --all",
+		// cancelled runs (ended while queued) have their own column, apart from the failures
+		"RUNS FAIL CANCL", "2026-12-03    15    1     4", "2026-12-04     0    0     0"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("stats lacks %q:\n%s", want, s)
 		}

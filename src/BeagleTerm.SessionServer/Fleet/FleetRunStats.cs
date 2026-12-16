@@ -5,10 +5,11 @@ namespace BeagleTerm.SessionServer.Fleet;
 /// daemon's time zone. <c>waitP50/P90Seconds</c> are merged from the hours' histograms (exact to a bucket,
 /// interpolated inside it, never above <c>waitMaxSeconds</c>); null when no run queued that day.
 /// <c>usedCores</c> is cpu-hours over the hours of the day so far, <c>utilisation</c> that over
-/// <c>capacityCores</c> (0.25 = a quarter of the cores were busy with tman's runs, on average).
+/// <c>capacityCores</c> (0.25 = a quarter of the cores were busy with tman's runs, on average). <c>cancelled</c>
+/// is runs that ended while still queued (moved, withdrawn, their caller gone): not in <c>runs</c> nor <c>failures</c>.
 /// </summary>
 internal sealed record FleetRunDayWire(
-    string Date, int Runs, Dictionary<string, int> Kinds, int Failures,
+    string Date, int Runs, Dictionary<string, int> Kinds, int Failures, int Cancelled,
     double CpuHours, double WallHours, double BookedCoreHours,
     int Waited, double? WaitP50Seconds, double? WaitP90Seconds, double? WaitMaxSeconds,
     double? CapacityCores, double? UsedCores, double? Utilisation);
@@ -156,7 +157,7 @@ internal static class FleetRunStats
     /// <summary>A sum of hours (or of days).</summary>
     internal sealed class Acc
     {
-        public int Runs, Failures, Waited;
+        public int Runs, Failures, Cancelled, Waited;
         public double Cpu, Wall, Booked, WaitMax;
         public readonly int[] Hist = new int[FleetRunWaits.Buckets];
         public readonly Dictionary<string, int> Kinds = new(StringComparer.Ordinal);
@@ -168,6 +169,7 @@ internal static class FleetRunStats
         {
             Runs += r.Runs;
             Failures += r.Failures;
+            Cancelled += r.Cancelled;
             Waited += r.Waited;
             Cpu += r.CpuSeconds;
             Wall += r.WallSeconds;
@@ -182,6 +184,7 @@ internal static class FleetRunStats
         {
             Runs += a.Runs;
             Failures += a.Failures;
+            Cancelled += a.Cancelled;
             Waited += a.Waited;
             Cpu += a.Cpu;
             Wall += a.Wall;
@@ -200,7 +203,7 @@ internal static class FleetRunStats
         {
             double? used = hours > 0 ? R(Cpu / 3600 / hours) : null;
             double? util = used is { } u && Capacity is { } cap && cap > 0 ? Math.Round(u / cap, 4) : null;
-            return new FleetRunDayWire(date, Runs, new Dictionary<string, int>(Kinds, StringComparer.Ordinal), Failures,
+            return new FleetRunDayWire(date, Runs, new Dictionary<string, int>(Kinds, StringComparer.Ordinal), Failures, Cancelled,
                 R(Cpu / 3600), R(Wall / 3600), R(Booked / 3600), Waited,
                 Waited > 0 ? R(FleetRunWaits.Percentile(Hist, 50, WaitMax)) : null,
                 Waited > 0 ? R(FleetRunWaits.Percentile(Hist, 90, WaitMax)) : null,
