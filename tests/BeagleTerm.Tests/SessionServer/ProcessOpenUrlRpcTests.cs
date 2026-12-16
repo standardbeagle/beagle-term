@@ -131,8 +131,10 @@ public class ProcessOpenUrlRpcTests
         window.Sink.SetLength(0);
         await CallAsync(h, cli, new { url = "http://localhost:8765/", processId = "p1" });
         var q = Assert.Single(Frames(window)).GetProperty("params");
-        Assert.Equal(JsonValueKind.Null, q.GetProperty("reusePanelId").ValueKind);
-        Assert.Equal(JsonValueKind.Null, q.GetProperty("besideProcessId").ValueKind);
+        // (A null field is left off the wire.)
+        Assert.False(q.TryGetProperty("reusePanelId", out var r) && r.ValueKind != JsonValueKind.Null);
+        Assert.False(q.TryGetProperty("besideProcessId", out var b) && b.ValueKind != JsonValueKind.Null);
+        Assert.Equal("p1", q.GetProperty("processId").GetString());
     }
 
     [Fact]
