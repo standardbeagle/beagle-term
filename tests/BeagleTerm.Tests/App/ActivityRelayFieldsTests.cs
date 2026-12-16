@@ -18,6 +18,7 @@ public sealed class ActivityRelayFieldsTests
     [InlineData("turnStartedAt")]
     [InlineData("project")]
     [InlineData("folder")]
+    [InlineData("mail")]
     public void TheListingRelay_CarriesWhatTheCardsAreNamedFrom(string field) =>
         Assert.Contains(field, ProcessHandler.ActivityRowFields);
 }

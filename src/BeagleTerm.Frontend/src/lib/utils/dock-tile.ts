@@ -1,6 +1,6 @@
 /**
- * What a compact dock icon says about its terminal beyond the ring: one status mark and a few
- * floating badges, like a phone app's icon. Pure — the icon gathers the facts from the stores
+ * What a compact dock icon says about its terminal beyond the ring: one status mark; on its corner, what waits — on
+ * the user (questions) or on its agent (unread messages); and under it, set apart, its resource figures. Pure — the icon gathers the facts from the stores
  * (DockIcon.svelte) and this decides what to draw, so the rules are tested here.
  *
  * The status mark is the ONE most urgent thing, in the activity vocabulary's priority
@@ -9,6 +9,8 @@
  * and a mark on the resting state is decoration a user learns to ignore.
  */
 import type { ActivityState } from './activity-state';
+import type { HoverRow } from './dock-hover';
+import { unreadWords } from './unread-messages';
 
 export type DockStatusTone = 'attention' | 'error' | 'warning' | 'muted';
 
@@ -56,10 +58,6 @@ export function dockRingAlert(f: { asks: number; status?: DockStatusMark['key'] 
 }
 
 export interface DockBadgeFacts {
-  /** Questions it asks the user that are not answered yet (interviews, asking posts). */
-  asks: number;
-  /** Messages other processes sent it that reached this window (process-messages). */
-  messages: number;
   /** CPU of its process tree, percent of one core, when the daemon measured it. */
   cpuPercent?: number | null;
   /** Resident memory of its process tree, bytes, when measured. */
@@ -69,9 +67,14 @@ export interface DockBadgeFacts {
 }
 
 export interface DockBadge {
-  kind: 'asks' | 'messages' | 'cpu' | 'mem' | 'status';
+  kind: 'cpu' | 'memory' | 'status';
   text: string;
   title: string;
+}
+
+/** "2 questions for you": the question mark's words everywhere. */
+export function asksWords(n: number): string {
+  return `${n} question${n === 1 ? '' : 's'} for you`;
 }
 
 /** Compact the way an app icon's badge is: "99+", never a wide number. */
@@ -88,24 +91,31 @@ export function formatMem(bytes: number): string {
 /** At most this many program badges float on an icon; the rest are in its tooltip. */
 export const MAX_STATUS_BADGES = 2;
 
-/**
- * The badges an icon floats, most important first: what it asks the user, its messages, then its
- * own words (status badges), then resource use. A figure that was not measured is absent, never 0.
- */
-export function dockBadges(f: DockBadgeFacts): DockBadge[] {
+/** The program's own words (status badges): they say what they are themselves. */
+export function dockStatusBadges(f: Pick<DockBadgeFacts, 'status'>): DockBadge[] {
+  return (f.status ?? []).slice(0, MAX_STATUS_BADGES)
+    .map((b) => ({ kind: 'status', text: b.value ? `${b.key} ${b.value}` : b.key, title: b.value ? `${b.key}=${b.value}` : b.key }));
+}
+
+/** Its resource figures, each drawn beside its icon. One that was not measured is absent, never 0. */
+export function dockFigures(f: Pick<DockBadgeFacts, 'cpuPercent' | 'rssBytes'>): DockBadge[] {
   const out: DockBadge[] = [];
-  if (f.asks > 0) out.push({ kind: 'asks', text: badgeCount(f.asks), title: `${f.asks} question${f.asks === 1 ? '' : 's'} for you` });
-  if (f.messages > 0) out.push({ kind: 'messages', text: `✉${badgeCount(f.messages)}`, title: `${f.messages} message${f.messages === 1 ? '' : 's'} received` });
-  for (const b of (f.status ?? []).slice(0, MAX_STATUS_BADGES)) {
-    out.push({ kind: 'status', text: b.value ? `${b.key} ${b.value}` : b.key, title: b.value ? `${b.key}=${b.value}` : b.key });
-  }
   if (typeof f.cpuPercent === 'number' && Number.isFinite(f.cpuPercent)) {
     out.push({ kind: 'cpu', text: `${Math.round(f.cpuPercent)}%`, title: `CPU ${f.cpuPercent.toFixed(1)}% of a core` });
   }
   if (typeof f.rssBytes === 'number' && Number.isFinite(f.rssBytes) && f.rssBytes > 0) {
-    out.push({ kind: 'mem', text: formatMem(f.rssBytes), title: `Memory ${formatMem(f.rssBytes)}` });
+    out.push({ kind: 'memory', text: formatMem(f.rssBytes), title: `Memory ${formatMem(f.rssBytes)}` });
   }
   return out;
+}
+
+/** The marks in words, for the details card beside them. */
+export function markHoverRows(f: { asks?: number; unread?: number; figures?: readonly DockBadge[] }): HoverRow[] {
+  const rows: HoverRow[] = [];
+  if (f.asks) rows.push({ key: 'asks', label: 'Questions', value: asksWords(f.asks), attention: true });
+  if (f.unread) rows.push({ key: 'messages', label: 'Messages', value: `${unreadWords(f.unread)} — its agent has not read ${f.unread === 1 ? 'it' : 'them'}` });
+  for (const b of f.figures ?? []) if (b.kind !== 'status') rows.push({ key: b.kind, label: b.kind === 'cpu' ? 'CPU' : 'Memory', value: b.title.replace(/^(CPU|Memory) /, '') });
+  return rows;
 }
 
 /**

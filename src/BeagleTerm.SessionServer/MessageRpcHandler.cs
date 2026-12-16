@@ -56,6 +56,9 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
         _processes.ExitReported = DeliverExitReport;
         _processes.AttentionNoted = DeliverAttentionNote;
         Ping = new MailboxPing(Mailboxes, processes);
+        // Arrived or read: the count every window shows is pushed at the next (nudged) activity tick.
+        _processes.UnreadMailOf = process => Mailboxes.Waiting(AddressesOf(PeerOf(process)), 0).Unread;
+        Mailboxes.Changed = () => _processes.ActivityNudge?.Invoke();
         _processes.MailboxActivity = (process, verdict) => Ping.Observe(PeerOf(process), verdict);
         Register("msg.directory", RpcWork.Plumbing, HandleDirectory);
         Register("msg.send", RpcWork.Plumbing, HandleSend);
@@ -63,6 +66,7 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
         Feature("msg.send.whenReady");
         Register("msg.recv", RpcWork.Plumbing, HandleRecv);
         Register("msg.ack", RpcWork.Plumbing, HandleAck);
+        Register("msg.waiting", RpcWork.Plumbing, HandleWaiting);
         Register("msg.signal", RpcWork.Plumbing, HandleSignal);
         Register("msg.waitFor", RpcWork.Plumbing, HandleWaitFor);
         Register("msg.lock", RpcWork.Plumbing, HandleLock);
@@ -970,6 +974,41 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
             messages = messages.Select(MessageWire).ToArray(),
             remaining = Mailboxes.Count(peer.Address),
             context,
+        }, ct);
+    }
+
+    /// <summary>Where a process's unread mail may be held: its address now, and its process id until the next prune moves it.</summary>
+    private static string[] AddressesOf(Peer peer) => [peer.Id, peer.Address];
+
+    /// <summary>
+    /// <c>msg.waiting {processId, max?}</c> → <c>{processId, address, unread, messages}</c>: what waits unread in a
+    /// terminal's mailbox, for the user to look at. It cannot consume — there is no way to ask it to — so the user
+    /// looking never takes a message from the agent it was sent to. Any window may ask (the phone can already watch that
+    /// terminal's screen), and a terminal about itself.
+    /// </summary>
+    private async Task HandleWaiting(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (request.IsNotification) return;
+        client.TryDeclareWindow(request);
+        var caller = CallerIdentity.Of(client, request);
+        var who = request.GetStringParam("processId");
+        var peer = who is { Length: > 0 } && IsCleanToken(who, MaxAddressChars) ? Resolve(who) : null;
+        if (!client.IsWindow && (caller.ProcessId is null || caller.ProcessId != peer?.Id))
+        {
+            await RefuseAsync(client, request, new("Only the user's window, or the terminal itself, can see its messages",
+                new { reason = "not-you" }), ct);
+            return;
+        }
+        if (peer is null)
+        {
+            await RefuseAsync(client, request, new("No such live terminal", new { reason = "no-recipient" }), ct);
+            return;
+        }
+        var max = Math.Clamp(GetIntParam(request, "max") ?? DefaultRecvMax, 1, MaxRecvMax);
+        var (unread, newest) = Mailboxes.Waiting(AddressesOf(peer), max);
+        await client.WriteResponseAsync(request.Id, new
+        {
+            processId = peer.Id, address = peer.Address, unread, messages = newest.Select(MessageWire).ToArray(),
         }, ct);
     }
 

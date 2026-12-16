@@ -28,7 +28,11 @@
   import { createHoverCard } from '$lib/utils/hover-card.svelte';
   import { INTERRUPTION_LABEL, processHoverRows, processIdentity, processRingState } from '$lib/stores/process-identity';
   import { surfaces } from '$lib/stores/surfaces.svelte';
-  import { isInterview } from '$lib/stores/interview-popup.svelte';
+  import { interviewIsLive } from '$lib/stores/interview-popup.svelte';
+  import CountMark from './marks/CountMark.svelte';
+  import { openMessages, terminalIdsOf } from '$lib/stores/terminal-marks';
+  import { processMessages } from '$lib/stores/process-messages.svelte';
+  import { unreadWords } from '$lib/utils/unread-messages';
   import InterviewChip from './surfaces/interview/InterviewChip.svelte';
   import PostMarker from './posts/PostMarker.svelte';
   import { surfaceRoute } from '$lib/utils/post-open';
@@ -36,7 +40,7 @@
   import { posts } from '$lib/stores/posts.svelte';
   import ActivityBadges from './ActivityBadges.svelte';
   import ContextMenu, { type ContextMenuItem } from './ContextMenu.svelte';
-  import { previewScale } from '$lib/utils/dock-tile';
+  import { markHoverRows, previewScale } from '$lib/utils/dock-tile';
   import { recordLine, rootRecord, showsProgress, stateLabel, taskLines, type ProgramStatusState } from '$lib/terminal/program-status';
   import ChatPlaceChip from './ChatPlaceChip.svelte';
   import { chatPlaces } from '$lib/stores/chat-places.svelte';
@@ -261,12 +265,17 @@
     if (dragging) hover.cancel();
   });
 
+  /** Messages its terminals' agents have not read (the daemon's count). */
+  const mailIds = $derived(terminalIdsOf(process));
+  const unread = $derived(processMessages.unread(mailIds));
   const hoverRows = $derived(
-    hover.open ? processHoverRows(process, { identity, state: ringState, chat, desktopName }) : []
+    hover.open
+      ? [...processHoverRows(process, { identity, state: ringState, chat, desktopName }), ...markHoverRows({ unread })]
+      : []
   );
 
   const accessibleName = $derived(
-    `${identity.who}: ${identity.lead}${identity.branch ? `, ${identity.branch}` : ''} — ${ACTIVITY_STATE_LABEL[ringState]}`
+    `${identity.who}: ${identity.lead}${identity.branch ? `, ${identity.branch}` : ''} — ${ACTIVITY_STATE_LABEL[ringState]}${unread ? `, ${unreadWords(unread)}` : ''}`
   );
 
   /**
@@ -276,7 +285,7 @@
    */
   const interviews = $derived(
     surfaces.forProcess(process.id, undefined, process.daemonProcessId, { includeAnswered: true })
-      .filter((s) => isInterview(s) && surfaceRoute(s) !== 'post')
+      .filter((s) => interviewIsLive(s) && surfaceRoute(s) !== 'post')
   );
   /** What this process asks the user, as posts: a marker that opens the post column (never the post here). */
   const asksPosts = $derived(askingPostsOf(posts.all, [process.daemonProcessId]).length > 0);
@@ -342,6 +351,10 @@
   onfocusout={() => hover.leave('focus')}
 >
   <StateRing state={ringState} announce={false} tooltip={false} />
+  {#if collapsed}
+    <span class="corner"><CountMark kind="message" size="small" count={unread} label={unreadWords(unread)}
+      onopen={(el) => { hover.cancel(); openMessages(mailIds, displayName, el); }} /></span>
+  {/if}
 
   <!-- Who runs: the agent's mark in its colour, or a plain program's monogram (dock-identity.ts). -->
   <span
@@ -360,6 +373,8 @@
         {#if sourceKind !== 'local'}
           <span class="dock-host" data-testid="dock-host" data-kind={sourceKind}>{sourceKind === 'workspace' ? 'ssh' : sourceKind}</span>
         {/if}
+        <CountMark kind="message" size="small" count={unread} label={unreadWords(unread)}
+          onopen={(el) => { hover.cancel(); openMessages(mailIds, displayName, el); }} />
       </span>
       {#if chatPlace}
         <!-- An agent chat's place, as its daemon reads it (§6.3): branch and git state in one line. -->
@@ -578,6 +593,9 @@
 {/if}
 
 <style>
+  /* A collapsed card is its ring and mark: the messages mark takes the corner, over nothing that moves. */
+  .corner { position: absolute; top: 0; right: 0; z-index: 6; display: flex; }
+
   .dock-card {
     position: relative; /* StateRing anchors to this */
     display: flex;
@@ -835,6 +853,8 @@
     gap: 5px;
     min-width: 0;
   }
+
+  .dock-head :global(.count-mark) { margin: -1px 0 -1px auto; }
 
   .dock-name {
     font-size: 12px;

@@ -19,7 +19,8 @@ GUI reloads and reconnects. They are held **in memory only** and do **not** surv
 | `wait-for` channels | `src/BeagleTerm.SessionServer/WaitChannels.cs` |
 | `msg.*` RPCs (directory, send, recv, ack, channels) | `src/BeagleTerm.SessionServer/MessageRpcHandler.cs` |
 | GUI forwarding of `process.message` | `src/BeagleTerm/App/Handlers/ProcessHandler.cs` (router map) |
-| Frontend record of received messages | `src/BeagleTerm.Frontend/src/lib/stores/process-messages.svelte.ts` |
+| Unread counts in the window | `src/BeagleTerm.Frontend/src/lib/stores/process-messages.svelte.ts` |
+| The mark, and the list it opens | `src/BeagleTerm.Frontend/src/lib/components/marks/` |
 | CLI | `tools/beaglectl/msg.go` |
 | tmux extension | `tools/beaglectl/tmux_msg.go` |
 | MCP tools | `tools/beaglectl/msg_mcp.go` |
@@ -128,6 +129,15 @@ then exactly the ones in `context`, which is what the plugin's hooks ack.
 Returns `{acked, remaining}`. It removes the named messages, or all of them. `via` (`ack` by default,
 or `hook` / `socket`) says how they were taken, for `msg.status`.
 
+### `msg.waiting {processId, max?}`
+
+Returns `{processId, address, unread, messages}`: the newest `max` (default 50, at most 100) messages
+waiting in that terminal's mailbox, oldest first. It is how the user looks at them, and it **cannot
+consume**: no parameter takes a message, no receipt is written and the idle ping is untouched. Any
+window may ask, a paired phone included (it can already watch that terminal's screen), and a terminal
+may ask about itself. Anyone else is refused `not-you`. The GUI relays it as `process:messages`, and
+asks a daemon from before it the same through `msg.recv {peek: true}`.
+
 ### `msg.status {ids}`, `msg.relay {…}`, `msg.forwardResult {…}`, `msg.registerInbox {socket}`
 
 See "Across hosts" and "Delivery to an agent without typing" below. `msg.send` also takes `label` (a
@@ -143,6 +153,29 @@ These carry tmux `wait-for` semantics (see below).
 Sent to the window holding each recipient. It is forwarded to the frontend as `process:message`. The
 payload is `{messageId, thread, replyTo, mode, from, to, toProcessId, text, sentAt}`. The sender's own
 connection is never notified.
+
+## Unread, as the user sees it
+
+**The daemon owns "read".** A message is unread while it is in the mailbox. However the agent takes it
+(`recv`, `ack`, a hook, its inbox socket), it leaves the mailbox, and the count goes down. A typed
+message is on the terminal's screen and never counts.
+
+The count travels as `mail: {unread}` on every `process.activity` push and `process.listActivity` row, so
+every window and phone hears it, a page that reloads is right at once, and an arrival or a read asks the
+activity tick to run now rather than at the next second. Clients display it and decide nothing.
+
+**One mark in every view** (`CountMark`): an envelope and the count, on the dock icon, the dock card, a
+collapsed dock column, the rail rows (a folded desktop's row sums its terminals; the narrow rail too), the
+Inbox rows, the pane's title and the phone's terminal card and view. Pressing it lists who sent each
+message, when, and its text. In the rail the row's menu (Shift+F10) has the same act for the keyboard. A
+message the agent reads while the list is open stays in it, marked "Read by the agent".
+
+**Versions.** `mail` is optional. An older window ignores it and still receives `process.message`. With an
+older daemon the GUI fills a listing from `msg.directory`'s `unread`; after that, an arrival, or any
+activity of a terminal that has unread mail, asks that daemon again. A count of arrivals is never shown. A
+phone cannot read an older host's messages, and shows no count for it after its first push.
+
+Not covered: an `/acp` chat's mailbox. A chat is no process and has no activity push.
 
 ## Delivery semantics
 

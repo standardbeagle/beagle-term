@@ -17,7 +17,7 @@
   import { posts } from '$lib/stores/posts.svelte';
   import { surfaces, surfaceKey } from '$lib/stores/surfaces.svelte';
   import { agentDetail } from '$lib/stores/agent-detail.svelte';
-  import { isInterview } from '$lib/stores/interview-popup.svelte';
+  import { interviewIsLive, isInterview } from '$lib/stores/interview-popup.svelte';
   import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
   import { surfaceRoute } from '$lib/utils/post-open';
   import { noticeHeadline } from '$lib/utils/notice-acts';
@@ -49,7 +49,7 @@
   const mine = $derived(ownerIds.length ? surfaces.forProcess(null, undefined, ownerIds, { includeAnswered: true }) : []);
   const items = $derived(carouselItems(posts.all, mine, ownerIds, surfaceRoute));
   // An old host's interviews (it keeps no posts) are chips in the bar, as the strip drew them.
-  const legacyInterviews = $derived(mine.filter((s) => isInterview(s) && surfaceRoute(s) !== 'post'));
+  const legacyInterviews = $derived(mine.filter((s) => interviewIsLive(s) && surfaceRoute(s) !== 'post'));
 
   // A collapse with no desktop to remember it (a chat outside a desktop) lasts as long as the view.
   let localCollapsed = $state(false);

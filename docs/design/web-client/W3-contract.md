@@ -238,6 +238,7 @@ refused whatever the device's scopes.
 | `prompt:get` `{ promptId, sessionManagerId? }` | what a PowerShell console prompt asks (message, fields, choices, `sensitive`), for the card its host notice is drawn as; never an answer, never a masked field's default |
 | `process:look` | "the user is looking at these terminals" (settles turn outcomes; reads, never acts) |
 | `process:listActivity` `{ needsInput? }` | every live terminal's activity now (§3.4); display fields only, no pid or command line |
+| `process:messages` `{ processId }` | the messages waiting unread in a terminal's mailbox, to look at; it cannot take one. Its reply goes to the asking socket only |
 | `surface:list`, `surface:listArchive`, `surface:getArchived` | agents' surfaces |
 | `notice:list`, `notice:get`, `post:list`, `post:get`, `project:list` | the notice queue |
 | `screen:watch` `{ processId, sessionManagerId? }`, `screen:unwatch` `{ watchId }` | W5: a terminal's screen, read-only (§3.6) |
@@ -376,7 +377,7 @@ On every (re)connect a device asks for the state it shows; each of these also (r
 | --- | --- |
 | `post:list {}` | every open post (notices and agent questions), then `post:changed` / `post:removed` (§3.5) |
 | `surface:list {}` | every pinned surface (agent questions, plans, notes), then `surface:changed` / `surface:removed` |
-| `process:listActivity {}` (`{ needsInput: true }` for only what waits on the user) | `{ processes: [{ processId, sessionManagerId, name, state, phase, startedAt, lastOutputAt, evidence, background, tags, readonly, ended, badges, programStatus, agent, title, status, outcome, project, folder, pane }], daemonInstanceId }` |
+| `process:listActivity {}` (`{ needsInput: true }` for only what waits on the user) | `{ processes: [{ processId, sessionManagerId, name, state, phase, startedAt, lastOutputAt, evidence, background, tags, readonly, ended, badges, programStatus, agent, title, mail, status, outcome, project, folder, pane }], daemonInstanceId }` |
 | `project:list {}` | the host's projects, then `project:changed` / `project:removed` |
 
 The web host also makes itself a (remote) window on the daemon and subscribes to surfaces, posts and projects as

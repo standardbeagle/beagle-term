@@ -34,6 +34,8 @@
   import { dockStore } from '$lib/stores/dock.svelte';
   import DockCard from './DockCard.svelte';
   import DockIcon from './DockIcon.svelte';
+  import { processTitle } from '$lib/stores/process-title';
+  import { messagesMenuItem, terminalIdsOf } from '$lib/stores/terminal-marks';
   import ContextMenu, { type ContextMenuItem } from './ContextMenu.svelte';
   import {
     DOCK_COLUMN_COLLAPSED_WIDTH,
@@ -244,7 +246,8 @@
     const clear = clearActionFor(desktop.id, proc.id);
     if (clear) items.push({ label: clear.label, testId: 'dock-clear', action: clear.run });
     else items.push({ label: 'Shut down…', testId: 'dock-shutdown', action: () => shutDown(proc) });
-    return items;
+    const card = () => document.querySelector<HTMLElement>(`[data-testid="dock-card"][data-process-id="${CSS.escape(proc.id)}"]`);
+    return [...messagesMenuItem(terminalIdsOf(proc), processTitle(proc), card), ...items];
   }
 
   /** A column's menu: its type, its place, a new column, collapse, and removing it. */

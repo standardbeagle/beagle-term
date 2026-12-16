@@ -139,6 +139,7 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         register("shell:list", HandleShellListAsync);
         register("process:look", HandleLookAsync);
         register("process:listActivity", HandleListActivityAsync);
+        register("process:messages", HandleMessagesAsync);
         register("process:press-badge", HandlePressBadgeAsync);
         register("process:queue", HandleQueueAsync);
         register("process:handover", HandleHandoverAsync);
@@ -1213,7 +1214,8 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         var scope = ReplyScope.ForMethod(_sender, "process:listActivity", ids);
         var args = new Dictionary<string, object?>();
         if (payload.TryGetProperty("needsInput", out var n) && n.ValueKind == JsonValueKind.True) args["needsInput"] = true;
-        var reply = await _pipeline.SendAsync(sessionManagerId, "process.listActivity", args, scope);
+        if (await _pipeline.AcquireAsync(sessionManagerId, scope) is not { } bridge) return;
+        var reply = await _pipeline.CallAsync(bridge, "process.listActivity", args, scope);
         if (reply.Answered) return;
         if (reply.IsRefused || !reply.TryGetResult(out var result) || result.ValueKind != JsonValueKind.Object)
         {
@@ -1230,11 +1232,44 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
                     if (row.TryGetProperty(field, out var v) && v.ValueKind != JsonValueKind.Null) shown[field] = v.Clone();
                 rows.Add(shown);
             }
+        await FillMailAsync(rows, bridge);
         scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal)
         {
             ["processes"] = rows,
             ["daemonInstanceId"] = result.TryGetProperty("daemonInstanceId", out var d) ? d.Clone() : null,
         });
+    }
+
+    /// <summary>
+    /// A daemon from before <c>mail</c> on its activity rows still counts unread mail in <c>msg.directory</c>: its rows
+    /// are filled from there, so a page that loads shows the same true count from either. Costs nothing on a daemon that
+    /// says it, and a daemon with neither simply shows no count.
+    /// </summary>
+    private static async Task FillMailAsync(List<Dictionary<string, object?>> rows, ISessionBridge bridge)
+    {
+        if (rows.Count == 0 || rows.Any(r => r.ContainsKey("mail"))) return;
+        JsonElement list;
+        try
+        {
+            var reply = await bridge.SendRequestAsync("msg.directory", new Dictionary<string, object?>());
+            if (reply.IsError || reply.Result is not { ValueKind: JsonValueKind.Object } result
+                || !result.TryGetProperty("processes", out list) || list.ValueKind != JsonValueKind.Array) return;
+        }
+        catch (Exception ex)
+        {
+            // The listing itself was answered: it goes out without the count rather than not at all.
+            DiagnosticLog.Log($"[ProcessHandler] msg.directory for unread mail: {ex.GetType().Name}");
+            return;
+        }
+        var unread = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var row in list.EnumerateArray())
+            if (row.ValueKind == JsonValueKind.Object && ProcessIdOf(row) is { } id
+                && row.TryGetProperty("unread", out var n) && n.ValueKind == JsonValueKind.Number && n.TryGetInt32(out var count))
+                unread[id] = count;
+        foreach (var row in rows)
+            if (row.TryGetValue("processId", out var v) && v is JsonElement { ValueKind: JsonValueKind.String } e
+                && unread.TryGetValue(e.GetString()!, out var count))
+                row["mail"] = new { unread = count };
     }
 
     private const int MaxActivityRows = 500;
@@ -1247,9 +1282,54 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
     internal static readonly string[] ActivityRowFields =
         ["processId", "sessionManagerId", "name", "nameSource", "commandLine", "spawnName", "turnStartedAt", "state", "phase",
          "startedAt", "lastOutputAt", "evidence", "background", "tags", "readonly", "ended", "badges", "programStatus", "agent",
-         "title", "status", "progress", "progressState", "userVars", "outcome", "project", "folder", "pane",
+         "title", "mail", "status", "progress", "progressState", "userVars", "outcome", "project", "folder", "pane",
          // Who holds it, as THIS window sees it (the daemon's ProcessHolding): a "held in another window" card re-checks it.
          "held", "holderClientId"];
+
+    /// <summary>
+    /// <c>process:messages {processId}</c> → <c>msg.waiting</c>: the messages that wait unread in a terminal's mailbox,
+    /// for the user to look at — <c>{processId, unread, messages}</c>. Looking never takes one from the agent. A daemon
+    /// from before <c>msg.waiting</c> is asked the same of <c>msg.recv</c> with <c>peek</c>, which takes nothing either.
+    /// </summary>
+    private async Task HandleMessagesAsync(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var sessionManagerId = SessionManagerIdOf(ids);
+        var scope = ReplyScope.ForMethod(_sender, "process:messages", ids);
+        if (ProcessIdOf(payload) is not { Length: <= 128 } processId)
+        {
+            scope.Error("Missing 'processId'", "bad-request");
+            return;
+        }
+        var reply = await _pipeline.SendAsync(sessionManagerId, "msg.waiting",
+            Window.Into(new Dictionary<string, object?> { ["processId"] = processId }), scope);
+        if (reply.Answered) return;
+        var older = reply.Refusal?.Code == -32601;
+        if (older)
+        {
+            reply = await _pipeline.SendAsync(sessionManagerId, "msg.recv",
+                Window.Into(new Dictionary<string, object?> { ["as"] = processId, ["peek"] = true, ["max"] = 100 }), scope);
+            if (reply.Answered) return;
+            // It lets only the desktop window look this way, so a phone cannot: say why, not its refusal.
+            if (reply.IsRefused)
+            {
+                scope.Error("This host runs an older BeagleTerm, which cannot show its messages here", "unsupported");
+                return;
+            }
+        }
+        if (reply.IsRefused || !reply.TryGetResult(out var result) || result.ValueKind != JsonValueKind.Object)
+        {
+            scope.Error(reply.Refusal?.Message ?? "The messages could not be read");
+            return;
+        }
+        scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["processId"] = processId,
+            // A peek leaves every message in the mailbox, so what "remains" is what is unread.
+            ["unread"] = result.TryGetProperty(older ? "remaining" : "unread", out var n) ? n.Clone() : null,
+            ["messages"] = result.TryGetProperty("messages", out var m) ? m.Clone() : null,
+        });
+    }
 
     /// <summary>Longest badge key relayed; the daemon holds the real rule (<c>ProcessBadges</c>).</summary>
     private const int MaxBadgeKeyChars = 64;

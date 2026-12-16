@@ -18,7 +18,8 @@
  *  - a turn that ended and a terminal that idles are one thing: the outcome is listed, the idle is not.
  */
 import { promptIdOf } from './console-prompt';
-import { asks, type Post } from '$lib/stores/post-model';
+import { asks, isCurrent, type Post } from '$lib/stores/post-model';
+import { unreadOf } from '$lib/utils/unread-messages';
 import { STALL_AFTER_MS } from '$lib/utils/activity-state';
 
 export type DaemonState = 'needs-input' | 'working' | 'idle' | 'unknown';
@@ -80,6 +81,8 @@ export interface TerminalActivity {
   turnStartedAt?: number | null;
   /** The program's own one-line status. */
   status?: string | null;
+  /** Messages its agent has not read, as its daemon counts them; 0 from a daemon too old to push the count. */
+  unread?: number;
 }
 
 export interface InboxHost {
@@ -224,6 +227,18 @@ export function projectMessageRows(inbox: Pick<MobileInbox, 'needs' | 'done'>, p
   return [...inbox.needs.filter(mine), ...notices, ...inbox.done.filter(mine)];
 }
 
+/**
+ * A project's message rows as its sheet lists them: `current` — what needs the user, what is unread, an agent's ended
+ * turn — and `earlier`, the posts already read (the window's rule, `isCurrent`). `held` are the rows on screen when they
+ * were read: they stay until the user leaves the list, so none goes from under them.
+ */
+export function splitMessageRows(rows: readonly InboxRow[], held: ReadonlySet<string>): { current: InboxRow[]; earlier: InboxRow[] } {
+  const current: InboxRow[] = [];
+  const earlier: InboxRow[] = [];
+  for (const r of rows) (r.kind !== 'post' || r.section === 'needs' || isCurrent(r.post) || held.has(r.key) ? current : earlier).push(r);
+  return { current, earlier };
+}
+
 /** The unread notices among a project's message rows: what looking at its Messages reads (`post:read`). */
 export function unreadNotices(rows: readonly InboxRow[]): Post[] {
   return rows.flatMap((r) => (r.kind === 'post' && r.section === 'notice' && r.post.readAt === null ? [r.post] : []));
@@ -351,7 +366,8 @@ export function parseActivity(raw: unknown, now: number, prev?: TerminalActivity
     nameSource: (str(p.name) ? str(p.nameSource) : null) ?? prev?.nameSource ?? null,
     commandLine: str(p.commandLine) ?? prev?.commandLine ?? null,
     turnStartedAt: typeof p.turnStartedAt === 'number' && p.turnStartedAt > 0 ? p.turnStartedAt : state === 'working' ? prev?.turnStartedAt ?? null : null,
-    status: str(p.status)
+    status: str(p.status),
+    unread: unreadOf(p.mail) ?? 0
   };
 }
 

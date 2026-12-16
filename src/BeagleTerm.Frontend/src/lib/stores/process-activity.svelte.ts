@@ -10,6 +10,7 @@ import { flushSync } from 'svelte';
 import { SvelteMap } from 'svelte/reactivity';
 import { on } from './messages';
 import { tryRequest } from './rpc';
+import { processMessages } from './process-messages.svelte';
 import { readUserVars, sameUserVars } from '$lib/terminal/user-vars';
 import { readBadges, sameBadges, type ActivityBadge } from '$lib/terminal/activity-badges';
 import { readProgramStatus, sameProgramStatus, type ProgramStatusRecord } from '$lib/terminal/program-status';
@@ -138,6 +139,8 @@ interface ActivityPayload {
   nameSource?: string | null;
   commandLine?: string | null;
   turnStartedAt?: number | null;
+  /** Unread messages in its mailbox (`process-messages` reads it). */
+  mail?: unknown;
 }
 
 function projectOf(p: ActivityPayload): ProcessActivity['project'] {
@@ -306,12 +309,15 @@ function createProcessActivityStore() {
     seeding.add(sessionManagerId);
     listingsInFlight++;
     const asked = clock;
+    const mailAsked = processMessages.mark();
     try {
       const outcome = await tryRequest<ListActivityResult>('process:listActivity', { sessionManagerId });
       // A host whose daemon predates the listing has nothing to add; the pushes still come.
       if (!outcome.ok) return;
       for (const row of outcome.value.processes ?? []) {
         const id = row?.processId;
+        // Its unread messages, for every terminal: a count can have moved while nothing else about it did.
+        processMessages.listed(row, sessionManagerId, mailAsked);
         // The name is always the listing's to give: a known terminal's push may have come from a daemon that
         // named it before the user renamed it from another client.
         if (id && (touched.get(id) ?? 0) <= asked) noteName(id, row, true);

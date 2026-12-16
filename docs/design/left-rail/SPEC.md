@@ -1479,7 +1479,8 @@ effects the window performs only `open-file` (in the viewer, through the posting
 **The window.** `notices.svelte.ts` lists each host on `sm:connected` (subscribing to
 `notice.changed` / `notice.removed`) and merges hosts by the window's project key (`windowKeyOf`).
 A project row and a Recent row carry an unread count; the row's menu ("Show notices") or the count
-opens the project's queue at the top of the Projects lens — newest first, markdown body (sanitized
+opens the project's queue at the top of the Projects lens — what is unread or still needs the user,
+newest first, with the read ones behind "Earlier" — markdown body (sanitized
 as a surface's), an HTML page opened in the viewer (or, with no terminal of that host on screen,
 inline in a sandboxed frame), the actions, Mark read / Dismiss, and Mark all read / Dismiss all.
 Unread notices are Inbox rows: `update` and `answer` under To review; **`action` under Needs you**,

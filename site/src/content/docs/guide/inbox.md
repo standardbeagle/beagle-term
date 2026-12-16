@@ -28,9 +28,10 @@ When more than one state applies to an agent chat, docked terminal, or recognise
 
 ## Where notifications and attention show
 
-The same session-server state drives four places:
+The same session-server state drives five places:
 
 - **The dock.** Backgrounded cards show their state ring, status line, progress bar when reported, and a marker button when the process has an open question or interview.
+- **Messages.** An envelope with a count marks a terminal whose agent has messages it has not read, from another agent or from BeagleTerm itself. It shows wherever the terminal does: its dock card or icon, its sidebar row, its pane title, and its card on the phone. Select it to see who sent each message and what it says. Looking does not mark them read; the mark goes when the agent reads them.
 - **Desktop tabs and OS notifications.** A process that needs you lights its desktop tab when another tab is active or the window lacks focus. If the window lacks focus, you also get an OS notification, and on Windows the taskbar button flashes. To hear a chime whenever a tab lights, turn on **Sound when something needs you** in Settings (off by default).
 - **The Questions bar.** While any question, interview, permission prompt, host request, or terminal waiting at a prompt is open on any host, a pill at the top of the window shows how many are open and the first one's title. Click it to open the Questions dialog (oldest first, with previous/next controls).
 - **The Inbox.** The Inbox in the left sidebar groups live work into three sections:
@@ -50,6 +51,7 @@ An agent running with the [agent plugin](../agents/plugin/) can post directly to
 
 - **Notices and option cards.** An agent posts a status update, a finished report, or a single decision with options. The card opens in the notice column beside your terminals (or inside the Questions dialog) and marks the agent's recommended choice. Your selection goes back to the owning terminal, whichever tab has focus.
 - **Interviews.** When an agent needs several decisions before starting, it opens a thread with one card per decision (choices, yes/no, sliders, rankings, side-by-side mockups, or a sketch) and finishes with a summary you confirm or correct.
+- **Read notices leave the list.** A project's notices list shows what is unread and anything still waiting for your answer. Notices you have read are under **Earlier** at the bottom of the list.
 - **Hiding is not dismissing.** Pressing `Esc`, the close button, or clicking outside the Questions dialog hides it. Nothing is sent, the questions stay open, and the agent keeps waiting.
 - **Dismiss ends the request.** The **Dismiss** button on a card closes the request, and an agent waiting on it is told you dismissed it.
 

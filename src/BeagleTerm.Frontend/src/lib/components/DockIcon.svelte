@@ -5,9 +5,10 @@
    *
    * - The process's kind (its mark: the agent's, else the program's monogram) inside the activity
    *   ring (StateRing, the app's one vocabulary for "what is it doing").
-   * - Floating badges like an app's notification badge (dock-tile.ts dockBadges): questions it asks
-   *   you, messages it received, its own status badges (activity_report / OSC 7501), and CPU and
-   *   memory when the daemon measured them (project.summary's terminal figures).
+   * - On its corner, what waits, each an icon and a count (CountMark, the mark every view draws): questions it asks
+   *   you, and messages its agent has not read; pressing one opens them. Then its own status badges, in its own
+   *   words (activity_report / OSC 7501).
+   * - Under it, apart from those: CPU and memory, each beside its icon, when the daemon measured them.
    * - One status mark for the most urgent state (dockStatusMark): needs input, gone quiet, failed,
    *   lost, exited — with its words as the caption and in the tooltip.
    *
@@ -21,18 +22,19 @@
   import { processActivity } from '$lib/stores/process-activity.svelte';
   import { processSuspension } from '$lib/stores/process-suspension.svelte';
   import { interruptions } from '$lib/stores/interruptions.svelte';
+  import { interviewPopup } from '$lib/stores/interview-popup.svelte';
   import { processMessages } from '$lib/stores/process-messages.svelte';
-  import { surfaces } from '$lib/stores/surfaces.svelte';
-  import { isInterview } from '$lib/stores/interview-popup.svelte';
-  import { posts } from '$lib/stores/posts.svelte';
-  import { askingPostsOf } from '$lib/utils/post-placement';
-  import { projectSummaryStore } from '$lib/stores/project-summary.svelte';
+  import { asksWaiting, openMessages, terminalIdsOf, usageOf } from '$lib/stores/terminal-marks';
+  import { openPostInColumn } from '$lib/utils/post-open';
+  import { unreadWords } from '$lib/utils/unread-messages';
+  import CountMark from './marks/CountMark.svelte';
+  import MarkIcon from './marks/MarkIcon.svelte';
   import { INTERRUPTION_LABEL, processHoverRows, processIdentity, processListName, processRingState } from '$lib/stores/process-identity';
   import type { AgentChatSlot } from '$lib/stores/desktop-overlay.svelte';
   import { chatNeedsClock } from '$lib/stores/ai-chat.svelte';
   import { activityClock } from '$lib/stores/activity-clock.svelte';
   import { createHoverCard } from '$lib/utils/hover-card.svelte';
-  import { dockBadges, dockRingAlert, dockStatusMark } from '$lib/utils/dock-tile';
+  import { asksWords, markHoverRows, dockFigures, dockRingAlert, dockStatusBadges, dockStatusMark } from '$lib/utils/dock-tile';
   import StateRing from './StateRing.svelte';
   import DockHoverCard from './DockHoverCard.svelte';
   import ContextMenu, { type ContextMenuItem } from './ContextMenu.svelte';
@@ -78,37 +80,30 @@
     hasError
   }));
 
-  /** The terminal's own figures from its project's summary (the daemon measured its process tree). */
-  const usage = $derived.by(() => {
-    if (!process.daemonProcessId) return undefined;
-    for (const h of projectSummaryStore.hosts) {
-      for (const p of h.summary?.projects ?? []) {
-        const t = p.terminals?.find((x) => x.processId === process.daemonProcessId);
-        if (t) return t;
-      }
-    }
-    return undefined;
-  });
+  const usage = $derived(usageOf(process.daemonProcessId));
+  const waiting = $derived(asksWaiting(process));
+  const asks = $derived(waiting.count);
+  const mailIds = $derived(terminalIdsOf(process));
+  const unread = $derived(processMessages.unread(mailIds));
 
-  const asks = $derived(
-    surfaces.forProcess(process.id, undefined, process.daemonProcessId).filter((s) => isInterview(s)).length
-      + askingPostsOf(posts.all, [process.daemonProcessId]).length
-  );
+  /** The oldest question waiting, where its kind is answered: the post column, or (an old host) its popup. */
+  function openAsk(from: HTMLElement) {
+    hover.cancel();
+    if (waiting.posts[0]) void openPostInColumn(waiting.posts[0]);
+    else if (waiting.surfaces[0]) interviewPopup.open(waiting.surfaces[0], from);
+  }
 
   const ringAlert = $derived(dockRingAlert({ asks, status: status?.key }));
 
-  const badges = $derived(dockBadges({
-    asks,
-    messages: processMessages.recent(process.daemonProcessId).length,
-    cpuPercent: usage?.cpuPercent,
-    rssBytes: usage?.rssBytes,
-    status: daemon?.badges ?? []
-  }));
+  const badges = $derived(dockStatusBadges({ status: daemon?.badges ?? [] }));
+  const figures = $derived(dockFigures({ cpuPercent: usage?.cpuPercent, rssBytes: usage?.rssBytes }));
+  /** Every mark in words: the accessible name, and the menu's lines for a touch screen, which has no hover. */
+  const words = $derived([...(asks ? [asksWords(asks)] : []), ...(unread ? [unreadWords(unread)] : []), ...badges.map((b) => b.title), ...figures.map((b) => b.title)]);
 
   const caption = $derived(status?.label ?? (identity.leadKind === 'project' ? identity.lead : name));
   const accessibleName = $derived(
     `${name}${identity.leadKind === 'project' && identity.lead !== name ? `, ${identity.lead}` : ''} — ${status?.label ?? ACTIVITY_STATE_LABEL[ringState]}`
-    + (badges.length ? `; ${badges.map((b) => b.title).join(', ')}` : '')
+    + (words.length ? `; ${words.join(', ')}` : '')
   );
 
   let iconEl = $state<HTMLElement | undefined>(undefined);
@@ -116,20 +111,22 @@
   $effect(() => {
     if (dragging) hover.cancel();
   });
-  /** The status mark and badges stand out past the icon's box (up to 8px); the card is placed clear of them too. */
-  const BADGE_OVERHANG = 8;
+  /** The status mark and badges stand out past the icon's box (up to 17px); the card is placed clear of them too. */
+  const BADGE_OVERHANG = 17;
   const cardAnchor = $derived({
     top: hover.anchor.top - BADGE_OVERHANG,
     left: hover.anchor.left - BADGE_OVERHANG,
     right: hover.anchor.right + BADGE_OVERHANG,
     bottom: hover.anchor.bottom + BADGE_OVERHANG
   });
-  const hoverRows = $derived(hover.open ? processHoverRows(process, { identity, state: ringState, chat, desktopName }) : []);
+  const hoverRows = $derived(hover.open
+    ? [...processHoverRows(process, { identity, state: ringState, chat, desktopName }), ...markHoverRows({ asks, unread, figures })]
+    : []);
 
   let menu = $state<{ x: number; y: number; items: ContextMenuItem[] } | null>(null);
   function openMenu(x: number, y: number) {
     hover.cancel();
-    menu = { x, y, items: menuItems() };
+    menu = { x, y, items: [...figures.map((b) => ({ label: b.title, disabled: true, action: () => {} })), ...menuItems()] };
   }
 </script>
 
@@ -171,13 +168,6 @@
     {#if status}
       <span class="icon-status" data-testid="dock-icon-status" data-tone={status.tone} aria-hidden="true">{status.icon}</span>
     {/if}
-    {#if badges.length > 0}
-      <span class="icon-badges" aria-hidden="true">
-        {#each badges as b (b.kind + b.text)}
-          <span class="icon-badge" data-kind={b.kind} data-testid="dock-icon-badge">{b.text}</span>
-        {/each}
-      </span>
-    {/if}
     <button
       type="button"
       class="icon-menu"
@@ -191,7 +181,22 @@
       }}
     >⋯</button>
   </div>
+  <span class="icon-badges">
+    <!-- No native tooltips: the hover card says the words (its Questions and Messages rows). -->
+    <CountMark kind="question" size="small" count={asks} label={asksWords(asks)} onopen={openAsk} quiet testid="dock-icon-asks" />
+    <CountMark kind="message" size="small" count={unread} label={unreadWords(unread)} quiet
+      onopen={(el) => { hover.cancel(); openMessages(mailIds, name, el); }} />
+    {#each badges as b (b.text)}
+      <span class="icon-badge" data-kind={b.kind} data-testid="dock-icon-badge" aria-hidden="true">{b.text}</span>
+    {/each}
+  </span>
   <span class="icon-caption" data-testid="dock-icon-caption" class:status={!!status}>{caption}</span>
+  <!-- Its line is always there, so a figure arriving moves nothing. -->
+  <span class="icon-figures" data-testid="dock-icon-figures" aria-hidden="true">
+    {#each figures as f (f.kind)}
+      <span class="figure" data-kind={f.kind}><MarkIcon kind={f.kind === 'cpu' ? 'cpu' : 'memory'} size={11} />{f.text}</span>
+    {/each}
+  </span>
   <span class="sr-only" role="status">{name}: {status?.label ?? ACTIVITY_STATE_LABEL[ringState]}</span>
 </div>
 
@@ -271,8 +276,9 @@
 
   .icon-badges {
     position: absolute;
-    right: -8px;
-    top: -6px;
+    /* Out past the face, over the column's own margin: the marks must not cover who it is. */
+    right: max(1px, calc(50% - 43px));
+    top: -2px;
     display: flex;
     flex-direction: column;
     align-items: flex-end;
@@ -295,14 +301,26 @@
     color: var(--text-primary, inherit);
   }
 
-  .icon-badge[data-kind='asks'] {
-    background: var(--accent-red, #d9534f);
-    border-color: transparent;
-    color: var(--text-on-accent);
-    font-weight: 700;
+  .icon-figures {
+    display: flex;
+    justify-content: center;
+    gap: 6px;
+    max-width: 100%;
+    height: 13px;
+    overflow: hidden;
+    font-size: 10px;
+    line-height: 13px;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-muted);
   }
 
-  .icon-badge[data-kind='messages'] { background: var(--accent-blue, #4a9eff); border-color: transparent; color: var(--text-on-accent); }
+  .figure {
+    --mark-cut: var(--bg-secondary);
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    white-space: nowrap;
+  }
 
   .icon-menu {
     position: absolute;

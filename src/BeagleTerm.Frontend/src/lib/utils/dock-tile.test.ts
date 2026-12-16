@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { badgeCount, dockBadges, dockRingAlert, dockStatusMark, formatMem, previewScale, MIN_PREVIEW_SCALE, type DockStatusFacts } from './dock-tile';
+import { asksWords, badgeCount, dockFigures, dockRingAlert, dockStatusBadges, markHoverRows, dockStatusMark, formatMem, previewScale, MIN_PREVIEW_SCALE, type DockStatusFacts } from './dock-tile';
 
 const facts = (f: Partial<DockStatusFacts>): DockStatusFacts => ({ state: 'ready', exited: false, suspended: false, hasError: false, ...f });
 
@@ -21,19 +21,26 @@ describe('a compact icon\'s status mark', () => {
 });
 
 describe('a compact icon\'s badges', () => {
-  it('orders asks, messages, program badges, CPU, memory', () => {
-    const b = dockBadges({
-      asks: 1, messages: 3, cpuPercent: 42.4, rssBytes: 300 * 1024 * 1024,
+  it('keeps the program’s own words and the resource figures apart', () => {
+    const f = {
+      cpuPercent: 42.4, rssBytes: 300 * 1024 * 1024,
       status: [{ key: 'tests', value: '12/40' }, { key: 'phase', value: 'build' }, { key: 'extra', value: 'x' }]
-    });
-    expect(b.map((x) => x.kind)).toEqual(['asks', 'messages', 'status', 'status', 'cpu', 'mem']);
-    expect(b.map((x) => x.text)).toEqual(['1', '✉3', 'tests 12/40', 'phase build', '42%', '300M']);
-    expect(b[0].title).toBe('1 question for you');
+    };
+    expect(dockStatusBadges(f).map((x) => x.text)).toEqual(['tests 12/40', 'phase build']);
+    expect(dockFigures(f).map((x) => [x.kind, x.text])).toEqual([['cpu', '42%'], ['memory', '300M']]);
+  });
+
+  it('says every mark in words on the details card', () => {
+    const rows = markHoverRows({ asks: 1, unread: 2, figures: dockFigures({ cpuPercent: 5 }) });
+    expect(rows.map((r) => `${r.label}: ${r.value}`)).toEqual([
+      `Questions: ${asksWords(1)}`, 'Messages: 2 unread messages — its agent has not read them', 'CPU: 5.0% of a core'
+    ]);
+    expect(markHoverRows({ asks: 0, unread: 0, figures: [] })).toEqual([]);
   });
 
   it('leaves out what was not measured, rather than showing 0', () => {
-    expect(dockBadges({ asks: 0, messages: 0, cpuPercent: null, rssBytes: undefined })).toEqual([]);
-    expect(dockBadges({ asks: 0, messages: 0, cpuPercent: 0 }).map((b) => b.text)).toEqual(['0%']);
+    expect(dockFigures({ cpuPercent: null, rssBytes: undefined })).toEqual([]);
+    expect(dockFigures({ cpuPercent: 0 }).map((b) => b.text)).toEqual(['0%']);
   });
 
   it('keeps counts and sizes short', () => {
