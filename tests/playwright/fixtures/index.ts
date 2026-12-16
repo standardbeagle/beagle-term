@@ -1587,17 +1587,21 @@ export async function focusXterm(page: Page): Promise<void> {
   await xtermContainer(page).click({ position: { x: 20, y: 6 } });
   await page.waitForTimeout(500);
   await page.evaluate(() =>
-    (document.querySelector('.xterm-helper-textarea') as HTMLElement)?.focus()
+    (document.querySelector('.desktop-content:not(.hidden) .xterm:not(.exec-slot.parked *) .xterm-helper-textarea') as HTMLElement)?.focus()
   );
 }
 
 /**
  * Read visible xterm buffer text from the active desktop. This relies on the
  * dev/test-only __beagleXterm handle exposed by the frontend components.
+ *
+ * The first terminal ON SCREEN: another process's running terminal stays mounted in a parked slot, ahead of
+ * it in the page when its process is, and empty after a reload (its output waits until it is shown). Read
+ * instead of the one on screen, it made a working terminal look blank for a test's whole timeout.
  */
 export async function readXtermContent(page: Page): Promise<string> {
   return page.evaluate(() => {
-    const xterm = document.querySelector('.desktop-content:not(.hidden) .xterm') as
+    const xterm = document.querySelector('.desktop-content:not(.hidden) .xterm:not(.exec-slot.parked *)') as
       | (HTMLElement & {
           __beagleXterm?: {
             buffer: {
@@ -1662,7 +1666,7 @@ export async function typeInXtermIn(page: Page, scope: Locator, text: string, pr
  */
 export async function countColoredXtermCells(page: Page): Promise<number> {
   return page.evaluate(() => {
-    const xterm = document.querySelector('.desktop-content:not(.hidden) .xterm') as
+    const xterm = document.querySelector('.desktop-content:not(.hidden) .xterm:not(.exec-slot.parked *)') as
       | (HTMLElement & {
           __beagleXterm?: {
             buffer: {
@@ -1698,7 +1702,7 @@ export async function countColoredXtermCells(page: Page): Promise<number> {
 
 export async function readXtermGeometry(page: Page): Promise<{ cols: number; rows: number } | null> {
   return page.evaluate(() => {
-    const xterm = document.querySelector('.desktop-content:not(.hidden) .xterm') as
+    const xterm = document.querySelector('.desktop-content:not(.hidden) .xterm:not(.exec-slot.parked *)') as
       | (HTMLElement & { __beagleXterm?: { cols: number; rows: number } })
       | null;
     const terminal = xterm?.__beagleXterm;

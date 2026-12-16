@@ -305,6 +305,44 @@ test.describe('b. processes the user starts', () => {
     await expectOnlyIn(page, { 'after-exit': d1, 'ahead-sentinel': null, 'live-sentinel': null });
   });
 
+  test('the same beside another tab whose terminal is still running, after a reload', async ({ localPage: page }) => {
+    const processes = (): Promise<string[]> => page.evaluate(async () => {
+      const m = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as {
+        desktopStore: { activeDesktop?: { processes: { id: string }[] } } };
+      return (m.desktopStore.activeDesktop?.processes ?? []).map((p) => p.id);
+    });
+    const d1 = await activeDesktopId(page);
+    const before = await processes();
+    await startMockTui(page);
+    await page.keyboard.press('Control+Shift+Tab');
+    await page.keyboard.press('Shift+Alt+N');
+    const auto = page.locator('.autocomplete-input');
+    await expect(auto).toBeVisible({ timeout: 5_000 });
+    await auto.fill('local');
+    await auto.press('Enter');
+    await expect.poll(async () => (await processes()).length, { timeout: 30_000 }).toBe(before.length + 1);
+    await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
+    await page.reload();
+    await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 60_000 });
+    // The other tab's terminal is back, mounted and hidden, before this one is started.
+    await expect(page.locator('.desktop-content:not(.hidden) .exec-slot.parked .xterm')).toHaveCount(1, { timeout: 30_000 });
+
+    await startMockTui(page, 'beside-sentinel');
+    await expect.poll(() => focusedWhere(page)).toBe(`xterm:${d1}`);
+    await page.keyboard.type('live-beside\n');
+    await expect.poll(() => readXtermContent(page), { timeout: 15_000 }).toContain('live-beside');
+
+    // The worker page goes on without the tab added here, or either terminal.
+    await page.keyboard.type('exit\n');
+    await page.evaluate(async (keep) => {
+      const m = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as { desktopStore: { activeDesktopId: string;
+        activeDesktop: { processes: { id: string }[] }; killProcess(d: string, p: string): void; clear(): void } };
+      for (const p of m.desktopStore.activeDesktop.processes) if (!keep.includes(p.id)) m.desktopStore.killProcess(m.desktopStore.activeDesktopId, p.id);
+      m.desktopStore.clear();
+    }, before);
+    await expect.poll(async () => (await processes()).length, { timeout: 15_000 }).toBe(before.length);
+  });
+
   test('a command that opens no terminal leaves the keyboard in the input', async ({ localPage: page }) => {
     const d1 = await activeDesktopId(page);
     await runCommand(page, 'Write-Output "plain"');
