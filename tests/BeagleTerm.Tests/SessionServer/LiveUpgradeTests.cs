@@ -396,6 +396,94 @@ public sealed class LiveUpgradeTests
         }
     }
 
+    /// <summary>
+    /// Where a terminal IS survives the upgrade: a shell's own report (OSC 7 — the only fact that follows a PowerShell's
+    /// <c>Set-Location</c>) and the directory of the program in its foreground (the Claude a shell started somewhere
+    /// else). The adopter used to have neither — the report was not handed over and an adopted master had no foreground
+    /// to ask — so both terminals fell back to their shells' own directories: the wrong project on the terminal list,
+    /// the wrong start for a split beside them, and the wrong place for a restart to resume a conversation in.
+    /// </summary>
+    [SkippableFact]
+    public async Task Upgrade_KeepsWhereEachTerminalIs_ReportedAndForeground()
+    {
+        SkipUnlessLinux();
+        var root = Path.Combine(Path.GetTempPath(), "bt-upgrade-cwd-" + Guid.NewGuid().ToString("N")[..8]);
+        var shellDir = Directory.CreateDirectory(Path.Combine(root, "shell")).FullName;
+        var reportedDir = Directory.CreateDirectory(Path.Combine(root, "reported")).FullName;
+        var frontDir = Directory.CreateDirectory(Path.Combine(root, "front")).FullName;
+        var donor = Daemon.CreateIsolatedForTests();
+        await donor.StartAsync();
+        Daemon? successor = null;
+        try
+        {
+            string reporter, fronted;
+            await using (var client = await DaemonWireClient.ConnectAsync(donor))
+            {
+                var smId = Result(await client.RequestAsync("sm.connect", new { connectionKind = "local" }), "sm.connect")
+                    .GetProperty("sessionManagerId").GetString()!;
+                async Task<string> SpawnAsync(string line)
+                {
+                    var spawn = Result(await client.RequestAsync("process.spawn", new
+                    {
+                        sessionManagerId = smId, command = "bash", args = new[] { "--norc", "--noprofile" },
+                        cols = 80, rows = 24, cwd = shellDir,
+                    }), "process.spawn");
+                    var id = spawn.GetProperty("processId").GetString()!;
+                    Result(await client.RequestAsync("process.input", new { processId = id, data = Convert.ToBase64String(Encoding.UTF8.GetBytes(line)) }), "process.input");
+                    return id;
+                }
+                // Says it is somewhere its process is not (as a PowerShell's prompt does after Set-Location), then waits.
+                reporter = await SpawnAsync($"printf '\\033]7;file://localhost%s\\007' '{reportedDir}'; exec sleep 600\n");
+                // Runs a program in front of it in another directory; the shell itself stays where it started.
+                fronted = await SpawnAsync($"(cd '{frontDir}' && exec sleep 600)\n");
+
+                var donorProcesses = donor.ProcessHandlerForTests;
+                await WaitForAsync(() => donorProcesses.TryGetLiveProcess(reporter, out var m) && donorProcesses.CurrentCwdOf(m) == reportedDir,
+                    "the donor to read the reported directory");
+                await WaitForAsync(() => donorProcesses.TryGetLiveProcess(fronted, out var m) && m.LiveCwd() == frontDir,
+                    "the donor to read the foreground program's directory");
+                Result(await client.RequestAsync("process.detach", new { processId = reporter }), "process.detach");
+                Result(await client.RequestAsync("process.detach", new { processId = fronted }), "process.detach");
+            }
+
+            successor = Daemon.CreateSuccessorForTests(donor);
+            Task? adoption = null;
+            var outcome = await donor.UpgradeAsync(path => { adoption = AdoptAsync(successor, path); return 0; }, CancellationToken.None);
+            Assert.True(outcome.Upgraded, $"upgrade refused at {outcome.Stage}: {outcome.Reason}");
+            await adoption!.WaitAsync(TestTimeouts.Hang);
+            await donor.DisposeAsync();
+
+            var processes = successor.ProcessHandlerForTests;
+            Assert.True(processes.TryGetLiveProcess(reporter, out var adoptedReporter), "the reporting terminal was adopted");
+            Assert.True(processes.TryGetLiveProcess(fronted, out var adoptedFronted), "the fronted terminal was adopted");
+            Assert.Equal(reportedDir, processes.CurrentCwdOf(adoptedReporter));
+            Assert.Equal(frontDir, adoptedFronted.LiveCwd());
+            // A split opened beside either after the upgrade starts where it is.
+            Assert.Equal(reportedDir, processes.BesideCwd(reporter));
+            Assert.Equal(frontDir, processes.BesideCwd(fronted));
+
+            await using var after = await DaemonWireClient.ConnectAsync(successor);
+            await after.RequestAsync("process.kill", new { processId = reporter });
+            await after.RequestAsync("process.kill", new { processId = fronted });
+        }
+        finally
+        {
+            await donor.DisposeAsync();
+            if (successor is not null) await successor.DisposeAsync();
+            try { Directory.Delete(root, recursive: true); } catch (IOException) { }
+        }
+
+        static async Task WaitForAsync(Func<bool> done, string what)
+        {
+            var sw = Stopwatch.StartNew();
+            while (!done())
+            {
+                if (sw.Elapsed > TestTimeouts.Hang) throw new TimeoutException($"timed out waiting for {what}");
+                await Task.Delay(100);
+            }
+        }
+    }
+
     [Fact]
     public void Lineage_IsTheDonorThenItsOwnLineage_DistinctAndBounded()
     {

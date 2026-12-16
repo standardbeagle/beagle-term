@@ -93,6 +93,8 @@ export interface InlineSpawnRequest {
   respawnOf?: string;
   /** A restart of a terminal a stop or replace cut off (see the pty output's `continueOf`). */
   continueOf?: string;
+  /** A terminal opened beside another (see the pty output's `cwdOf`). */
+  cwdOf?: string;
 }
 
 /** The `code` the backend puts on a refusal from a daemon that no longer knows the manager. */
@@ -1390,7 +1392,7 @@ function createDesktopStore() {
       });
       const correlationId = processStore.spawnProcess(
         sessionManagerId, request.command, request.cols, request.rows, request.args, true, request.cwd, request.respawnOf,
-        inlineSpawnPlacement(executionId), request.continueOf);
+        inlineSpawnPlacement(executionId), request.continueOf, undefined, request.cwdOf);
       registerInlineSpawn(executionId, correlationId, request);
       for (const listener of [...(inlineSpawnResendListeners.get(executionId) ?? [])]) listener(correlationId);
       flushSync();

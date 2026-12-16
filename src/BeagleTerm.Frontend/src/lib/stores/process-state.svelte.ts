@@ -34,7 +34,7 @@ export interface ProcessStateDeps {
   createDesktopPtyTerminal(
     processId: string,
     tile: TileCommandSource,
-    opts: { sessionManagerId: string; attachSessionId?: string; cwd?: string }
+    opts: { sessionManagerId: string; attachSessionId?: string; cwd?: string; cwdOf?: string }
   ): string | null;
   /** Show `processId` beside the desktop's foreground process (desktop.svelte `splitWith`). */
   splitWith?(desktopId: string, processId: string): void;
@@ -281,6 +281,11 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
       /** The directory the shell starts in, on the tile's host. */
       cwd?: string;
       /**
+       * The daemon id of the terminal this one is opened beside (a pane's Split): the daemon starts the new shell
+       * where THAT terminal is now, and `cwd` is only the fallback when it cannot say (WorkCwd.ForSpawn).
+       */
+      cwdOf?: string;
+      /**
        * Open the tile BESIDE this process instead of in front of it: the process keeps the
        * foreground (and the keyboard) and the tile takes the split — "Terminal here" from a chat.
        */
@@ -366,7 +371,8 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     }
     deps.createDesktopPtyTerminal(resolvedProcessId, { command: process.command, args: process.args }, {
       sessionManagerId,
-      ...(options?.cwd ? { cwd: options.cwd } : {})
+      ...(options?.cwd ? { cwd: options.cwd } : {}),
+      ...(options?.cwdOf ? { cwdOf: options.cwdOf } : {})
     });
 
     return resolvedProcessId;

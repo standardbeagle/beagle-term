@@ -92,6 +92,20 @@ describe('split from a pane header', () => {
     expect(newTerminalPlaceFor({}, undefined, cwdOf)).toEqual({});
     expect(newTerminalPlaceFor(undefined, undefined, cwdOf)).toEqual({});
   });
+
+  it('a terminal tile names itself, so the daemon opens the split where that terminal is now', () => {
+    // A shell that has cd'd (or come through a live upgrade) is somewhere its session and its start directory are
+    // not: only the daemon can read it, so the tile's daemon id goes along and the page's directory is the fallback.
+    const cwdOf = () => '/home/me';
+    expect(newTerminalPlaceFor({ sessionManagerId: 'sm-tile', startCwd: '/work/start', type: 'pty', daemonProcessId: 'p-1' },
+      { connectionKind: 'local', connectionUri: null }, cwdOf)).toEqual({ cwd: '/home/me', cwdOf: 'p-1' });
+    // A PowerShell tab is its own session: its runspace's directory is where it is.
+    expect(newTerminalPlaceFor({ sessionManagerId: 'sm-tab', type: 'powershell', daemonProcessId: 'p-2' },
+      { connectionKind: 'local', connectionUri: null }, cwdOf)).toEqual({ cwd: '/home/me' });
+    // A tile not yet bound to a daemon process has nothing to name.
+    expect(newTerminalPlaceFor({ sessionManagerId: 'sm-tile', startCwd: '/work/start', type: 'pty' },
+      { connectionKind: 'local', connectionUri: null }, () => undefined)).toEqual({ cwd: '/work/start' });
+  });
 });
 
 describe('zoom from a pane header', () => {
