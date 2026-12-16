@@ -75,7 +75,7 @@ import { appendCappedOutputs } from './execution-output-cap';
 import { produce } from '$lib/utils/copy-on-write';
 import { renderableExecutions } from './desktop-executions';
 import { createDesktopPanes } from './desktop-panes';
-import { leaves, type SplitOptions } from '$lib/utils/pane-layout';
+import { hasPane, leaves, type SplitOptions } from '$lib/utils/pane-layout';
 import { railSources } from './rail-sources';
 
 // The restore pipeline lives in desktop-restore.ts; the helper stays exported from here for its
@@ -844,6 +844,10 @@ function createDesktopStore() {
     createDesktopPtyTerminal: exec.createDesktopPtyTerminal,
     splitWith,
     addPane: (desktopId, processId, targetId, opts) => panes.addPane(desktopId, processId, targetId, opts ?? { dir: 'h' }),
+    isPane: (desktopId, processId) => {
+      const d = desktops.find((x) => x.id === desktopId);
+      return !!d && hasPane(panes.layoutOf(d), processId);
+    },
     openSession: sessions.openSession,
     endInlinePtys: endProcessInlinePtys,
     dock: (desktopId, processId, opts) => dockStore.dock(desktopId, processId, opts),

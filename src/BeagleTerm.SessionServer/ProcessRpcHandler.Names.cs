@@ -51,6 +51,14 @@ internal sealed partial class ProcessRpcHandler
     /// read at most every <see cref="CwdReuse"/>), else where it was started, else what its pane last said. The one
     /// answer the listing, the push and the name read a project from.
     /// </summary>
+    /// <summary>
+    /// The project key a live terminal works in (its current directory, else where it started), or null for
+    /// one outside every project or not live here. What a browser panel's reuse is scoped to (BrowserPanelReuse).
+    /// </summary>
+    internal string? ProjectKeyOf(string processId) =>
+        TryGetLiveProcess(processId, out var managed) && ProjectOfCwd?.Invoke(CurrentCwdOf(managed)) is { } project
+            ? project.Key : null;
+
     internal string? CurrentCwdOf(ManagedProcess managed)
     {
         var box = _places.GetValue(managed, _ => new PlaceBox { ReadAt = long.MinValue });

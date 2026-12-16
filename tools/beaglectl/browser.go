@@ -35,7 +35,8 @@ var browserFields = map[string]map[string]any{
 	"submit":     flag("Press Enter after typing."),
 	"append":     flag("Add to the field's content instead of replacing it."),
 	"clear":      flag("Empty the buffer after reading it."),
-	"reuse":      flag("open only: if a panel on that desktop already shows the same site (same origin), load the page there instead of opening another panel."),
+	"reuse":      flag("open only, and the default: a panel this terminal (or another terminal in its project) opened for the same site takes the page instead of a second panel. The session server decides which panel."),
+	"new":        flag("open only: always open another panel, even if one already shows this site for your project."),
 	"as":         str("How to show the panel: modal (a large overlay over the desktop), tile (a pane beside what is in front), dock (a card in the dock drawer) or front (the desktop's foreground)."),
 	"x":          num("Horizontal scroll distance in pixels."),
 	"y":          num("Vertical scroll distance in pixels."),
@@ -44,7 +45,7 @@ var browserFields = map[string]map[string]any{
 }
 
 var browserVerbs = []browserVerb{
-	{name: "open", desc: "Open a web page in a browser panel on your terminal's desktop (else the active one), whatever the window's open-pages setting says. A localhost port of your host (WSL, SSH) is forwarded first. Returns {panelId, url (what the panel loaded, after any forward), originalUrl, reused, forwarded, desktopId}. Localhost dev servers work, including hot reload.", primary: "url", fields: []string{"url", "reuse"}, require: []string{"url"}},
+	{name: "open", desc: "Open a web page in a browser panel on your terminal's desktop (else the active one), whatever the window's open-pages setting says. A localhost port of your host (WSL, SSH) is forwarded first. Lands beside your terminal. Opening the same site again from your terminal or project navigates the panel it opened before (reused true) instead of adding one; new: true always opens another. Returns {panelId, url (what the panel loaded, after any forward), originalUrl, reused, forwarded, desktopId, notes}. Localhost dev servers work, including hot reload.", primary: "url", fields: []string{"url", "reuse", "new"}, require: []string{"url"}},
 	{name: "list", desc: "List the open browser panels with their address and title.", ro: true},
 	{name: "navigate", desc: "Load another address in a panel, by panel id (e.g. a dev server that restarted on a new port). Forwarded like open; returns the same fields as open, with reused true.", primary: "url", fields: []string{"url"}, require: []string{"url"}, panel: true},
 	{name: "close", desc: "Close a browser panel.", panel: true},
@@ -83,6 +84,7 @@ func findBrowserVerb(name string) *browserVerb {
 // (unreachable, too old to know window.call, or no window subscribed to it) — so nothing that worked
 // on the window's own machine before stops working.
 func browserCall(verb string, panelID string, args map[string]any) (json.RawMessage, error) {
+	args = openReuseArgs(verb, args)
 	reply, err := browserCallDaemon(verb, panelID, args)
 	if err == nil || !browserFallsBack(err) {
 		return reply, err
@@ -94,6 +96,27 @@ func browserCall(verb string, panelID string, args map[string]any) (json.RawMess
 		return nil, err
 	}
 	return reply, cerr
+}
+
+// openReuseArgs turns `open --new` into the session server's reuse:false; the session server decides the
+// rest (BrowserPanelReuse). Other verbs are returned as they are.
+func openReuseArgs(verb string, args map[string]any) map[string]any {
+	if verb != "open" {
+		return args
+	}
+	if fresh, ok := args["new"].(bool); ok {
+		out := map[string]any{}
+		for k, v := range args {
+			if k != "new" {
+				out[k] = v
+			}
+		}
+		if fresh {
+			out["reuse"] = false
+		}
+		return out
+	}
+	return args
 }
 
 func browserCallDaemon(verb string, panelID string, args map[string]any) (json.RawMessage, error) {

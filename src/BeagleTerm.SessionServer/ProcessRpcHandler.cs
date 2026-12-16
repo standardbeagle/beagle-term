@@ -1149,6 +1149,9 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         }
     }
 
+    /// <summary>This daemon's host as the browser reuse key knows it (<see cref="BrowserPanelReuse.HostIdentity"/>); tests pin it.</summary>
+    internal string BrowserHostIdentity { get; set; } = BrowserPanelReuse.HostIdentity();
+
     /// <summary>Longest address <c>process.openUrl</c> carries; an OAuth URL is long, a megabyte is not one.</summary>
     internal const int MaxOpenUrlChars = 8192;
 
@@ -1213,12 +1216,19 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             return;
         }
 
+        // If the window opens it in a panel, which panel and beside whom is the same decision a
+        // `browser open` gets (BrowserPanelReuse), keyed on the terminal its token proves — never the
+        // processId claimed above, which only routes the request to a window.
+        var caller = CallerIdentity.Of(client, request).ProcessId;
+        var reuse = BrowserPanelReuse.Decide(url, caller, caller is null ? null : ProjectKeyOf(caller), null, BrowserHostIdentity);
         var notification = JsonRpcProtocol.SerializeNotification("process.urlRequested", new
         {
             url,
             target,
             processId = string.IsNullOrEmpty(processId) ? null : processId,
             sessionManagerId,
+            reusePanelId = reuse.PanelId,
+            besideProcessId = caller,
         });
         var delivered = 0;
         foreach (var t in targets)

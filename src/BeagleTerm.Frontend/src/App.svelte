@@ -803,7 +803,11 @@
       ensurePort: (sessionManagerId, remotePort) =>
         request<EnsuredPort>('forward:ensure', { sessionManagerId, remotePort }, { timeoutMs: 30_000 }),
       openExternal: async (url) => { await request('browser:openExternal', { url }); },
-      openPanel: async (desktopId, url) => { await browserPanelStore.open(desktopId, url); },
+      // Which panel and beside whom is the daemon's decision; with none (an in-app link), the desktop given.
+      openPanel: async (url, where) => {
+        if (where.reusePanelId || where.besideProcessId) await browserPanelStore.show(url, where);
+        else await browserPanelStore.open(where.desktopId, url);
+      },
       defaultTarget: defaultOpenTarget,
       desktopFor: (processId) =>
         (processId ? desktopStore.locateDaemonProcess(processId)?.desktopId : undefined)
@@ -818,7 +822,7 @@
     const ensureBrowserPort = (sessionManagerId: string, remotePort: number) =>
       request<EnsuredPort>('forward:ensure', { sessionManagerId, remotePort }, { timeoutMs: 30_000 });
     const unwireBrowserPlacement = browserPanelStore.setCallerPlacement({
-      desktopOf: (processId) => desktopStore.locateDaemonProcess(processId)?.desktopId,
+      paneOf: (processId) => desktopStore.locateDaemonProcessPane(processId),
       reach: (url, processId) => reachUrl(url, desktopStore.sessionManagerOfSource(processId), ensureBrowserPort)
     });
     // Every HTML link in the window: click, modifiers, middle click, right click, Menu key.
