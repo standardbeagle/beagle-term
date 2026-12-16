@@ -44,6 +44,8 @@ export interface Expected {
   added?: Place;
   /** In front on the active desktop afterwards. Absent: the same one as before. */
   front?: string;
+  /** Docked, in a column the user closed: no card is drawn, and the status bar counts it. Absent: every card is drawn. */
+  closed?: string[];
   keyboard: Keyboard;
 }
 
@@ -239,10 +241,14 @@ export class DockBench {
     const want: Picture = { ...before, [desktop]: { front: expected.front ?? before[desktop].front, places } };
     await expect.poll(() => windowPicture(page), { message: `${why}: places and fronts in the window`, timeout: 10_000 }).toEqual(want);
     await expect.poll(() => daemonPicture(page), { message: `${why}: places and fronts in the daemon's record`, timeout: 10_000 }).toEqual(want);
-    // What is drawn says the same: one card for each docked process of this desktop, and no other.
+    // What is drawn says the same: one card for each docked process of this desktop, less what is in a closed column.
+    const closed = expected.closed ?? [];
     await expect.poll(() => page.locator('aside.dock-sidebar [data-testid="dock-card"]')
       .evaluateAll((els) => els.map((e) => (e as HTMLElement).dataset.processId).sort()), { message: `${why}: the cards` })
-      .toEqual(Object.entries(places).filter(([, p]) => p === 'drawer').map(([id]) => id).sort());
+      .toEqual(Object.entries(places).filter(([id, p]) => p === 'drawer' && !closed.includes(id)).map(([id]) => id).sort());
+    const count = page.getByTestId('status-dock-hidden');
+    if (closed.length > 0) await expect(count, `${why}: the count of hidden ones`).toHaveAttribute('data-count', String(closed.length));
+    else await expect(count, `${why}: nothing counted as hidden`).toHaveCount(0);
 
     await this.expectKeyboard(expected.keyboard, why);
     await this.expectTerminalsIntact(why);

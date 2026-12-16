@@ -57,13 +57,23 @@ test.describe('the dock with several terminals on it', () => {
     test.setTimeout(150_000);
     await closeAllSessions();
     page = await (await browser.newContext()).newPage();
+    page.setDefaultTimeout(15_000); // a step that cannot be done says which, instead of using up the test
     await installBackendSocketSeam(page);
     await page.goto('/?auto-session');
     await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
     bench = new DockBench(page, { alive });
     shell = await frontOf(page);
   });
-  test.afterEach(async () => { await page.context().close(); });
+  test.afterEach(async () => {
+    // How this window draws its dock is kept by the backend, for the next page as well.
+    await page.evaluate(async () => {
+      const { dockStore } = await import('/src/lib/stores/dock.svelte.ts' as string);
+      dockStore.setCollapsed(false);
+      dockStore.setView('both');
+    });
+    await waitForLayoutPersisted(page);
+    await page.context().close();
+  });
   test.afterAll(closeAllSessions);
 
   /** `n` terminals of their own; the last one is in front, with the keyboard. */
@@ -174,7 +184,6 @@ test.describe('the dock with several terminals on it', () => {
       await textarea(page).press('Enter');
       return bench.watchFocusedTerminal();
     };
-    page.setDefaultTimeout(10_000);
     await start();
     // The dock comes out under the pointer, which stays where the button was; the card there must not open its
     // details over the next terminal's own button.
@@ -212,6 +221,43 @@ test.describe('the dock with several terminals on it', () => {
     await expect(fullscreen.first()).toHaveClass(/fullscreen/);
     await bench.act('a fullscreen terminal\'s Dock', () => fullscreen.first().getByTestId('pane-dock').click(),
       { moved: { [c.id]: 'drawer' }, front: shell, keyboard: { prompt: true } });
+  });
+
+  test('icons only, minis only, and a closed column: the same acts move the same one terminal', async () => {
+    const [a, b, c] = await tiles(3);
+    const view = async (v: 'both' | 'icons' | 'minis') => {
+      await dock(page).getByTestId('dock-view-menu').click();
+      await page.getByTestId(`dock-view-${v}`).click();
+    };
+    const header = () => page.locator(`${active} .exec-slot:not(.parked)`).getByTestId('pane-dock').click();
+    for (const t of [a, b]) await railMenu(page, t.id, /Dock to right rail/);
+    await bench.card(b.id).getByTestId('dock-tile-menu').click();
+    await page.getByTestId('dock-move-to-new-compact').click();
+    const columnOf = (id: string) => dock(page).getByTestId('dock-column').filter({ has: page.locator(`[data-process-id="${id}"]`) });
+    const icons = (await columnOf(b.id).getAttribute('data-column-id'))!;
+
+    // The menu had the keyboard; the rail's row for c takes it back to the terminal in front.
+    await bench.act('icons only', async () => { await view('icons'); await row(page, c.id).click(); }, { keyboard: { term: c.term } });
+    await expect(bench.card(a.id)).toHaveAttribute('data-view', 'compact');
+    await bench.act('icons only: c docked', header, { moved: { [c.id]: 'drawer' }, front: shell, keyboard: { prompt: true } });
+    await bench.act('icons only: a\'s icon', () => bench.card(a.id).click(), { moved: { [a.id]: 'pane' }, front: a.id, keyboard: { term: a.term } });
+
+    await bench.act('minis only', async () => { await view('minis'); await row(page, a.id).click(); }, { keyboard: { term: a.term } });
+    await expect(bench.card(b.id)).toHaveAttribute('data-view', 'preview');
+    await bench.act('minis and icons again', async () => { await view('both'); await row(page, a.id).click(); }, { keyboard: { term: a.term } });
+    await expect(columnOf(b.id)).toHaveAttribute('data-column-id', icons);
+
+    await bench.act('the icons closed', async () => {
+      await columnOf(b.id).getByTestId('dock-column-hide').click();
+      await row(page, a.id).click();
+    }, { closed: [b.id], keyboard: { term: a.term } });
+    await bench.act('a docked beside the closed column', header,
+      { moved: { [a.id]: 'drawer' }, front: shell, closed: [b.id], keyboard: { prompt: true } });
+    await bench.act('the count brings b back', async () => {
+      await page.getByTestId('status-dock-hidden').click();
+      await textarea(page).click();
+    }, { keyboard: { prompt: true } });
+    await bench.act('b\'s icon', () => bench.card(b.id).click(), { moved: { [b.id]: 'pane' }, front: b.id, keyboard: { term: b.term } });
   });
 
   test('another client\'s dock and undock, a program that exits on the dock, and Delete', async () => {

@@ -211,6 +211,14 @@ function invariants(why: string): void {
     expect(d.foregroundProcessId, `${why}: ${d.id}'s front, window and daemon`).toBe(heldFront);
     const docked = dockStore.dockedFor(d.id);
     expect(new Set(docked).size, `${why}: a card twice`).toBe(docked.length);
+    // Each docked process is drawn once, or is in a column the user closed (what the status bar counts).
+    const drawn = dockStore.drawnFor(d.id);
+    const cards = drawn.flatMap((c) => dockStore.dockedInDrawn(d.id, c));
+    expect(new Set(cards).size, `${why}: a card drawn twice`).toBe(cards.length);
+    const closed = docked.filter((id) => !cards.includes(id));
+    if (dockStore.view !== 'both' && drawn.length > 0) expect(closed, `${why}: a view of one kind leaves nothing out`).toEqual([]);
+    const shown = new Set(drawn.flatMap((c) => c.from));
+    expect(closed.filter((id) => shown.has(dockStore.columnOf(d.id, id))), `${why}: in a drawn column, and not drawn`).toEqual([]);
     expect(panesOf(d.id).filter((id) => docked.includes(id)), `${why}: a docked process drawn as a pane`).toEqual([]);
     if (d.processes.length === 0) continue;
     expect(d.processes.map((p) => p.id), `${why}: ${d.id} has something in front`).toContain(d.foregroundProcessId);
@@ -234,6 +242,11 @@ async function act(why: string, fn: () => unknown, moved: Record<string, string 
   expect(placesInWindow(), `${why}: exactly the named processes changed place`).toEqual(expected);
   const ended = mockSend.mock.calls.map(([t]) => t).filter((t) => t === 'process:kill' || t === 'process:spawn' || t === 'sm:disconnect');
   expect(ended, `${why}: placing a process never ends or starts one`).toEqual([]);
+}
+
+/** Docked by the user's own act here: its card is one that is drawn, whatever was closed. */
+function expectDrawn(why: string, id: string, d = 'd1'): void {
+  expect(dockStore.drawnFor(d).flatMap((c) => dockStore.dockedInDrawn(d, c)), `${why}: its card is drawn`).toContain(id);
 }
 
 /** A reload: the page forgets everything, and the daemon's record is all there is. */
@@ -445,6 +458,66 @@ describe('splits', () => {
   });
 });
 
+describe('what the dock draws: minis and icons, one kind, a closed column', () => {
+  /** T1 in the first column (minis), M1 in an icon column, S1 in front, the rest free. */
+  async function twoColumns(): Promise<string> {
+    await everyKind();
+    const icons = dockStore.addColumn('d1', 'compact')!;
+    desktopStore.dockProcess('d1', 'T1');
+    dockStore.moveToColumn('d1', 'M1', icons);
+    await settle();
+    invariants('two columns');
+    return icons;
+  }
+  const inColumn = (id: string) => dockStore.columnOf('d1', id);
+
+  it('choosing a view moves nothing, and minis and icons puts each back in its own column', async () => {
+    const icons = await twoColumns();
+    for (const view of ['icons', 'minis', 'both', 'icons', 'both'] as const) await act(`view ${view}`, () => dockStore.setView(view), {});
+    expect([inColumn('T1'), inColumn('M1')]).toEqual(['main', icons]);
+  });
+
+  it.each(['icons', 'minis'] as const)('docking and undocking in a view of %s only is the same one process', async (view) => {
+    const icons = await twoColumns();
+    dockStore.setView(view);
+    await act('dock A1', () => desktopStore.dockProcess('d1', 'A1'), { A1: 'd1:drawer' });
+    expectDrawn('dock A1', 'A1');
+    await act('T1 off the dock', () => paneActions.toggleDock('d1', 'T1'), { T1: 'd1:pane' });
+    await act('B1 dropped on the one column', () => dockStore.moveToColumn('d1', 'B1', `view:${view}`, 'M1'), { B1: 'd1:drawer' });
+    expect(dockStore.dockedFor('d1')).toEqual(['B1', 'M1', 'A1']);
+    await act('both again', () => dockStore.setView('both'), {});
+    expect(inColumn('M1')).toBe(icons);
+  });
+
+  it('closing a column undocks nothing; what is in it can still leave the dock, and a new dock lands where it is seen', async () => {
+    const icons = await twoColumns();
+    await act('close the minis', () => dockStore.hideColumn('d1', 'main'), {});
+    await act('dock A1', () => desktopStore.dockProcess('d1', 'A1'), { A1: 'd1:drawer' });
+    expectDrawn('dock A1', 'A1');
+    expect(inColumn('A1')).toBe(icons);
+    await act('another window takes T1, in the closed column, off the dock', () => daemon.byAnotherClient('T1', 'pane'), { T1: 'd1:pane' });
+    await act('another window docks it again', () => daemon.byAnotherClient('T1', 'drawer'), { T1: 'd1:drawer' });
+    expect(dockStore.drawnFor('d1').map((c) => c.column.id), 'nobody here asked to see it').toEqual([icons]);
+    await act('everything shown', () => dockStore.showHidden('d1'), {});
+    expectDrawn('everything shown', 'T1');
+  });
+
+  it('with every column closed, the user\'s own dock opens the one it is in, and no other', async () => {
+    await twoColumns();
+    for (const c of [...dockStore.drawnFor('d1')]) dockStore.hideColumn('d1', c.column.id);
+    await act('dock A1', () => desktopStore.dockProcess('d1', 'A1'), { A1: 'd1:drawer' });
+    expectDrawn('dock A1', 'A1');
+    expect(dockStore.drawnFor('d1')).toHaveLength(1);
+  });
+
+  it('a column closed on one desktop is open on the other', async () => {
+    await twoColumns();
+    desktopStore.dockProcess('d2', 'S3');
+    await act('close d1\'s minis', () => dockStore.hideColumn('d1', 'main'), {});
+    expectDrawn('d2', 'S3', 'd2');
+  });
+});
+
 describe('two desktops', () => {
   it('docking on one leaves the other\'s dock and front alone', async () => {
     await everyKind();
@@ -588,13 +661,23 @@ describe('a random walk over dock, undock, focus, split, move, close', () => {
       if (all.length === 0) { tile(`N${++made}`, d); continue; }
       const p = pick(all);
       const docked = dockStore.isDocked(d, p.id);
-      const move = pick(['dock', 'header', 'foreground', 'chord', 'tile', 'unsplit', 'elsewhere', 'move', 'drop', 'column', 'columns', 'close', 'new']);
+      const move = pick(['dock', 'header', 'foreground', 'chord', 'tile', 'unsplit', 'elsewhere', 'move', 'drop', 'column', 'columns', 'view', 'hide', 'show', 'close', 'new']);
       const why = () => `seed ${seed}: ${steps.join(' > ')}`;
       const to = (place: Place, on = d) => ({ [p.id]: `${on}:${place}` });
       steps.push(`${move} ${p.id}@${d}${docked ? '(docked)' : ''}`);
 
       switch (move) {
-        case 'dock': await act(why(), () => desktopStore.dockProcess(d, p.id), to('drawer')); break;
+        case 'dock':
+          await act(why(), () => desktopStore.dockProcess(d, p.id), to('drawer'));
+          expectDrawn(why(), p.id, d);
+          break;
+        case 'view': await act(why(), () => dockStore.setView(pick(['both', 'icons', 'minis'])), {}); break;
+        case 'hide': {
+          const shown = dockStore.drawnFor(d);
+          if (shown.length > 0) await act(why(), () => dockStore.hideColumn(d, pick(shown).column.id), {});
+          break;
+        }
+        case 'show': await act(why(), () => dockStore.showHidden(d), {}); break;
         case 'header':
           await act(why(), () => paneActions.toggleDock(d, p.id),
             !docked ? to('drawer') : desktopStore.canMergeTerminal(d, p.id) ? { [p.id]: 'gone' } : to('pane'));
