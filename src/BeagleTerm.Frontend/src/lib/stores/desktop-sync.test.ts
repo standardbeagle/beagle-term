@@ -38,7 +38,9 @@ function make(initial: Desktop[], opts: { focused?: boolean; listing?: any[] } =
   const calls = {
     open: [] as string[], rename: [] as [string, string][], drop: [] as string[], relocate: [] as [string, string][],
     focus: [] as string[], light: [] as string[], list: 0, placement: [] as [string, string, string | null | undefined][],
-    placed: [] as [string, string][], columns: [] as [string, unknown][], placementColumn: [] as [string, string | null | undefined][]
+    placed: [] as [string, string][], columns: [] as [string, unknown][], placementColumn: [] as [string, string | null | undefined][],
+    /** Desktops settled, how many placements were applied by then, and what those took off the dock. */
+    settled: [] as [string, number, string[]][]
   };
   const deps: DesktopSyncDeps = {
     desktops: () => tabs,
@@ -53,9 +55,10 @@ function make(initial: Desktop[], opts: { focused?: boolean; listing?: any[] } =
         calls.relocate.push([pid, to]);
         return true;
       },
+      settlePlacements: (id: string, undocked: string[]) => { calls.settled.push([id, calls.placement.length, undocked]); },
       focus: (id: string) => { calls.focus.push(id); }
     } as any,
-    applyPlacement: (d, p, k, c) => { calls.placement.push([d, p, k]); calls.placementColumn.push([p, c]); },
+    applyPlacement: (d, p, k, c) => { calls.placement.push([d, p, k]); calls.placementColumn.push([p, c]); return k === 'pane'; },
     applyDockColumns: (d, c) => { calls.columns.push([d, c]); },
     light: (id) => { calls.light.push(id); },
     list: async () => { calls.list += 1; return opts.listing ?? []; },
@@ -164,6 +167,17 @@ describe('desktop-sync', () => {
     expect(calls.placement).toEqual([['a', 'p1', 'drawer']]);
   });
 
+  it('settles a desktop once every row of it is placed, never between two, saying what came off the dock', async () => {
+    const { sync, calls } = make([desktop('main', 'main', ['p1', 'p2'])]);
+    await sync.onChanged(change(1, {
+      op: 'setPlacement',
+      desktops: [{ id: 'main', name: 'main', processes: [
+        { id: 'p1', placement: { kind: 'drawer' } }, { id: 'p2', placement: { kind: 'pane' } }
+      ] }]
+    }));
+    expect(calls.settled).toEqual([['main', 2, ['p2']]]);
+  });
+
   it('applies a row\'s dock columns before the placements that name them (another window, a CLI)', async () => {
     const { sync, calls } = make([desktop('a', 'a', ['p1'])]);
     const columns = [{ id: 'main', type: 'preview' }, { id: 'icons', type: 'compact' }];
@@ -208,7 +222,7 @@ describe('desktop-sync', () => {
     const tabs = [desktop('a', 'buildhost2')];
     const spied = createDesktopSync({
       desktops: () => tabs, activeDesktopId: () => 'a', windowHasFocus: () => true, remote: {} as any,
-      applyPlacement: () => {}, applyDockColumns: () => {}, light: () => {}, list: async () => [], split, place: () => undefined
+      applyPlacement: () => false, applyDockColumns: () => {}, light: () => {}, list: async () => [], split, place: () => undefined
     });
     spied.onSplitRequested({ process: 'p1', desktop: 'buildhost2', ambiguous: ['desktop'] });
     expect(split).not.toHaveBeenCalled();
@@ -237,8 +251,8 @@ describe('desktop-sync', () => {
     const sync = createDesktopSync({
       desktops: () => [], activeDesktopId: () => null, windowHasFocus: () => true,
       detached: () => [{ id: 'stays', host: null }, { id: 'old', host: null }, { id: 'far', host: 'wsl://x' }, { id: 'unknown' }],
-      remote: { dropTab: (id: string) => dropped.push(id), open: (id: string) => opened.push(id) } as any,
-      applyPlacement: () => {}, applyDockColumns: () => {}, light: () => {}, split: () => undefined, place: () => undefined,
+      remote: { dropTab: (id: string) => dropped.push(id), open: (id: string) => opened.push(id), settlePlacements: () => {} } as any,
+      applyPlacement: () => false, applyDockColumns: () => {}, light: () => {}, split: () => undefined, place: () => undefined,
       list: async () => { noteDesktopEdit({ kind: 'gone', id: 'raced' }); return rows; }
     });
     await sync.relist(null);

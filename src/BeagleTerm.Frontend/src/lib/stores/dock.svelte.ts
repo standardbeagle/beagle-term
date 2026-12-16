@@ -439,16 +439,17 @@ function createDockStore() {
 
   /**
    * A placement the daemon holds (from a restore row or desktop.changed), applied without being
-   * sent back. `kind` null/undefined means "never placed": nothing to apply.
+   * sent back. `kind` null/undefined means "never placed": nothing to apply. True when it took the
+   * process off the dock.
    */
   function applyPlacement(desktopId: string, processId: string, kind: string | null | undefined,
-    column?: string | null): void {
-    if (!desktopId || !processId || (kind !== 'drawer' && kind !== 'pane')) return;
+    column?: string | null): boolean {
+    if (!desktopId || !processId || (kind !== 'drawer' && kind !== 'pane')) return false;
     // The column is kept while it is a pane too: docking it again puts it back where it was.
     if (column !== undefined) setProcessColumn(processId, column);
     const current = dockedFor(desktopId);
     const docked = current.includes(processId);
-    if ((kind === 'drawer') === docked) return;
+    if ((kind === 'drawer') === docked) return false;
     const next = new Map(byDesktop);
     // A process docked under another desktop moved: it is only ever docked where it lives.
     for (const [d, ids] of next) {
@@ -469,6 +470,7 @@ function createDockStore() {
     }
     setDocked(next);
     notifyPlacement(desktopId, processId, kind, 'applied');
+    return kind === 'pane';
   }
 
   /**

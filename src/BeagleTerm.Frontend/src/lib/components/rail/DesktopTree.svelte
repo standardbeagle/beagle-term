@@ -339,9 +339,10 @@
             const outcome = desktopStore.mergeTerminal(desktopId, processId);
             if (outcome.ok) { openNode({ to: 'process', desktopId, processId: outcome.processId }); return; }
           }
-          dockStore.toggle(desktopId, processId);
+          if (!docked) { desktopStore.dockProcess(desktopId, processId); return; }
+          dockStore.undock(desktopId, processId);
           // Restoring brings it forward too: back on the desktop but out of sight reads as nothing.
-          if (docked) openNode({ to: 'process', desktopId, processId });
+          openNode({ to: 'process', desktopId, processId });
         },
         detach: () => { if (proc.sessionManagerId) void sessionManagerStore.disconnect(proc.sessionManagerId, endingOf(desktopId, proc)); },
         clear: () => clear?.run(),

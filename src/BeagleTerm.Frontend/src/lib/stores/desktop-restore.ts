@@ -646,10 +646,17 @@ export function createDesktopRestore(deps: RestoreDeps) {
         if (foregroundId && !processIds.has(foregroundId)) foregroundId = null;
         // Prefer a process that will actually connect; an unverifiable PTY tile is foreground
         // only when it is all the desktop has.
-        if (!foregroundId) {
-          // The rows' own placement: the dock store hears of it after this render.
-          const docked = new Set((d.processes ?? []).filter((p: any) => p.placement?.kind === 'drawer').map((p: any) => p.id));
-          foregroundId = fallbackForegroundProcessId(live, (id) => docked.has(id) || dockStore.isDocked(d.id, id));
+        // Never a docked one while an undocked one can take it: a front docked with no window open
+        // (`beaglectl desktop dock`) is still the recorded front. A chat or a page is not put in front
+        // here (see above); it is noted, and takes the front when it is up.
+        // The rows' own placement: the dock store hears of it after this render.
+        const placedAs = new Map<string, string | undefined>((d.processes ?? []).map((p: any) => [p.id, p.placement?.kind]));
+        const isDocked = (id: string) => (placedAs.get(id) ? placedAs.get(id) === 'drawer' : dockStore.isDocked(d.id, id));
+        if (!foregroundId || isDocked(foregroundId)) {
+          const undocked = live.filter((p: any) => !isDocked(p.id));
+          const next = fallbackForegroundProcessId(undocked.filter((p: any) => !isViewProcess(p)), isDocked);
+          if (!next && !agentFront) agentFront = undocked[0]?.id ?? null;
+          foregroundId = next ?? foregroundId ?? fallbackForegroundProcessId(live, isDocked);
         }
         // The chat comes back to the front once it is reopened into its row (overlay-manager).
         if (agentFront) agentProcesses.noteRestoredFront(d.id, agentFront, foregroundId);

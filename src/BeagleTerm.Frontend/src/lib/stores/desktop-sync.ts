@@ -121,7 +121,7 @@ export interface DesktopSyncDeps {
   activeDesktopId(): string | null;
   windowHasFocus(): boolean;
   remote: typeof desktopStore.remote;
-  applyPlacement(desktopId: string, processId: string, kind: string | null | undefined, column?: string | null): void;
+  applyPlacement(desktopId: string, processId: string, kind: string | null | undefined, column?: string | null): boolean;
   /** The desktop's dock columns as a row carries them (a row without them changes nothing). */
   applyDockColumns(desktopId: string, columns: unknown): void;
   light(desktopId: string, reason: string, desktopName: string): void;
@@ -171,7 +171,9 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
     for (const row of rows) {
       // Columns first: a placement names one of them.
       deps.applyDockColumns(row.id, row.dockColumns);
-      for (const p of row.processes ?? []) deps.applyPlacement(row.id, p.id, p.placement?.kind, p.placement?.column ?? null);
+      const undocked = (row.processes ?? [])
+        .filter((p) => deps.applyPlacement(row.id, p.id, p.placement?.kind, p.placement?.column ?? null));
+      deps.remote.settlePlacements(row.id, undocked.map((p) => p.id));
     }
   }
 
