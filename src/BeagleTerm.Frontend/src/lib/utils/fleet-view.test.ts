@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   agentTree, ageText, allocationActions, allocationChips, allocationOrigin, barDescription, bytesText, cancelQuestion, filterAllocations, fleetSummary,
-  groupHosts, hostBar, memText, shareText, sortAllocations, statsChart, toMs, waitText
+  groupHosts, hostBar, memText, overuseText, overuseTitle, shareText, sortAllocations, statsChart, toMs, waitText
 } from './fleet-view';
 import { fixtureSnapshot, NOW } from '$lib/components/fleet/fleet-fixtures';
 import type { FleetAllocation, FleetRunDay } from '$lib/types/fleet';
@@ -83,6 +83,18 @@ describe('hostBar', () => {
     expect(bar.total).toBe(4 + 3 + 2); // booked + unattributed + what the queue still has free
     expect(barDescription(bar)).toMatch(/^Cores 9 budgeted:/);
     expect(hostBar({ name: 'b', surfaces: [fixtureSnapshot().machines[3]], standalone: true }, 'cores')).toBeNull();
+  });
+});
+
+describe('overuse handled without asking', () => {
+  const a = (overuse: FleetAllocation['overuse']) =>
+    ({ id: 'x', machine: 'm', kind: 'other', state: 'running', labels: {}, overuse }) as FleetAllocation;
+
+  it('says a booking BeagleTerm raised on its own was raised automatically, and a watched run is left running', () => {
+    expect(overuseText(a({ since: 0, booked: 4, measured: 9, stage: 'raised', auto: true }))).toBe('9/4c · booking raised automatically');
+    expect(overuseText(a({ since: 0, booked: 4, measured: 9, stage: 'raised' }))).toBe('9/4c · booking raised');
+    expect(overuseText(a({ since: 0, booked: 4, measured: 9, stage: 'watching', auto: true }))).toBe('9/4c · left running, no agent to tell');
+    expect(overuseTitle(a({ since: 0, booked: 4, measured: 9, stage: 'watching', auto: true }))).toContain('handled without asking');
   });
 });
 

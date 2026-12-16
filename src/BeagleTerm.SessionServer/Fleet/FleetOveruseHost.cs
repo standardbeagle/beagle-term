@@ -81,6 +81,17 @@ internal sealed class FleetOveruseHost(
     public Task<bool> SendRemoteAsync(string hostKey, string processId, string text, CancellationToken ct) =>
         messages.SendFromDaemonToHostAsync(hostKey, processId, FleetOveruse.SenderName, text, ct);
 
+    public async Task<IReadOnlyDictionary<int, IReadOnlyList<int>>?> AncestorsAsync(string machine, IReadOnlyList<int> pids, CancellationToken ct)
+    {
+        // Core's one reader of a host's process chains, over the machine's own tman transport (FleetProvenanceSource).
+        var chains = await new FleetProvenanceSource(allocations).ReadChainAsync(machine, pids, ct).ConfigureAwait(false);
+        if (chains is null) return null;
+        var byStart = new Dictionary<int, IReadOnlyList<int>>();
+        foreach (var chain in chains)
+            if (chain.Count > 0) byStart.TryAdd(chain[0].Pid, chain.Select(step => step.Pid).ToList());
+        return byStart;
+    }
+
     /// <summary>Test seam: runs the scan (program, arguments, stdin) and returns its stdout, or null.</summary>
     internal Func<string, IReadOnlyList<string>, string, CancellationToken, Task<string?>> RunCaps { get; set; } =
         (file, args, stdin, ct) => BeagleTerm.SessionServer.Provenance.ProcChain.RunShAsync(file, args, stdin, FleetCaps.Timeout, ct);

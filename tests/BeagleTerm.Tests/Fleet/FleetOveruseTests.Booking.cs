@@ -15,11 +15,12 @@ public sealed partial class FleetOveruseTests
 
     /// <summary>
     /// A worktrack-style step: a hold of 4 cores / 8 GB with a tman run nested in it using <paramref name="nestedCores"/>
-    /// (the hold itself measures nothing). The question is up (no agent traced: the window is asked at once).
+    /// (the hold itself measures nothing). The question is up (no agent traced, and severe: a run waits behind it, so the window is asked at once).
     /// </summary>
     private static async Task<Rig> OffendingHoldAsync(bool hostMeasured, double nestedCores = 9, string? ownerActivity = null)
     {
-        var rig = new Rig { HostMeasured = hostMeasured };
+        // With nobody to tell, only a severe run is put to the user: a run waits, so 9 of 12 cores starves the machine.
+        var rig = new Rig { HostMeasured = hostMeasured, Waiting = ownerActivity is null ? 1 : 0 };
         var hold = new Run { Id = HoldRun, Hold = true, State = "held", Booked = 4, BookedMem = 8192, CoresNow = 0, Kind = "other", Pid = 4242 };
         if (ownerActivity is not null)
         {

@@ -37,6 +37,7 @@ public sealed partial class FleetOveruseTests
         public long? MemNow;
         public FleetOriginWire? Origin;
         public string? Parent;           // tman's parentId: the run this one is nested in
+        public int? RunnerPid;           // the `tman run` that supervises it: where its ancestry is read from
     }
 
     /// <summary>A tman hold in the rig's machine: ours (labelled with an incident and an owner) or anyone's.</summary>
@@ -87,6 +88,13 @@ public sealed partial class FleetOveruseTests
             rig.Holds.RemoveAll(h => h.Id == holdId && h.Machine == machine);
             return Task.FromResult(true);
         }
+        public Task<IReadOnlyDictionary<int, IReadOnlyList<int>>?> AncestorsAsync(string machine, IReadOnlyList<int> pids, CancellationToken ct)
+        {
+            rig.AncestryReads.Add((machine, pids.ToList()));
+            if (rig.Ancestors is not { } all) return Task.FromResult<IReadOnlyDictionary<int, IReadOnlyList<int>>?>(null);
+            IReadOnlyDictionary<int, IReadOnlyList<int>> found = pids.Where(all.ContainsKey).ToDictionary(p => p, p => all[p]);
+            return Task.FromResult<IReadOnlyDictionary<int, IReadOnlyList<int>>?>(found);
+        }
         public Task<(string Root, IReadOnlyList<string> Findings)?> ScanCapsAsync(string machine, string runId, CancellationToken ct)
         {
             rig.Scanned.Add(machine + "/" + runId);
@@ -116,6 +124,10 @@ public sealed partial class FleetOveruseTests
         public int Waiting;
         public double Unattributed;
         public bool Reachable = true;
+        public long FreeMemMb = 16384;
+        /// <summary>Each start pid's chain on the machine (the pid first); null: the machine cannot be read.</summary>
+        public Dictionary<int, IReadOnlyList<int>>? Ancestors = [];
+        public readonly List<(string Machine, List<int> Pids)> AncestryReads = [];
         public const string OwnerName = "test-owner";
         public bool HostMeasured = true;   // tman reports the host's outside load (queue.unattributed)
         public bool RaiseWorks = true;
@@ -138,13 +150,13 @@ public sealed partial class FleetOveruseTests
             var at = _polled.ToUnixTimeMilliseconds();
             FleetMachineWire Machine(string name, string reach) => new(name, "runner", reach, Reachable || name == Hub ? "ok" : "unreachable", null, at,
                 name, "linux", "native", null, null, new FleetCostWire(12, 32768), null,
-                [new FleetQueueWire("default", new FleetCostWire(12, 32768), new FleetCostWire(2, 0), new FleetCostWire(10, 0),
+                [new FleetQueueWire("default", new FleetCostWire(12, 32768), new FleetCostWire(2, 0), new FleetCostWire(10, FreeMemMb),
                     HostMeasured ? new FleetCostWire(name == Box ? Unattributed : 0, 0) : null, false, 1, name == Box ? Waiting : 0)], null);
             var allocs = Runs.Select(r => new FleetAllocationWire(r.Id, r.Machine, r.Queue, r.Kind, r.State, "dotnet-test", "dotnet",
                 new Dictionary<string, string>(r.Labels), r.AgentSession, r.Labels.GetValueOrDefault("agent"), null, null,
                 r.Booked, r.BookedMem, null, null, null, null, null, null, r.Hold, false, false, r.Source, TmanId: r.Id,
                 CurrentCores: r.CoresNow, CpuSeconds: r.Cpu, Origin: r.Origin, Pid: r.Pid, CurrentMemMb: r.MemNow,
-                TmanParentId: r.Parent)).ToList();
+                TmanParentId: r.Parent, RunnerPid: r.RunnerPid)).ToList();
             allocs.AddRange(Holds.Select(h => new FleetAllocationWire(h.Id, h.Machine, "default", "other", "running", "hold", null,
                 HoldLabels(h), null, null, null, null, 5, 1024, null, null, null, null, null, null, true, false, false, "tman", TmanId: h.Id)));
             return new FleetSnapshotWire(1, at, "inst", [], [Machine(Hub, "local"), Machine(Box, "ssh")], allocs, Agents.ToList());
@@ -476,21 +488,36 @@ public sealed partial class FleetOveruseTests
     }
 
     [Fact]
-    public async Task ARunNobodyHereStarted_IsPutToTheUserAtOnce_InTheFleetPanel()
+    public async Task ARunNobodyCanBeToldAbout_IsLeftRunningAndWatched_NotPutToTheUser()
     {
+        // 395 of ~530 questions in a day were this, almost all answered "leave" or "raise" (tablet, 2026-12-16).
         var rig = await OffendingAsync(ownerActivity: null);
+        await rig.PollForAsync(TimeSpan.FromMinutes(10));
         Assert.Empty(rig.Sent);
+        Assert.Empty(rig.Asked);
+        Assert.Equal(new[] { Box + "/r1" }, rig.Traced); // provenance was asked first
+        var ep = Assert.Single(rig.Check.Episodes);
+        Assert.Equal(("watching", true, (string?)null), (ep.Stage, ep.Auto, ep.Escalated));
+        Assert.Empty(rig.Raised);                         // tman already charges an ordinary run what it uses
+        Assert.Single(rig.Events, e => e == "watching");
+        var marked = Assert.Single(rig.Check.Annotate(rig.Snap()).Allocations, a => a.Overuse is not null).Overuse!;
+        Assert.Equal(("watching", true), (marked.Stage, marked.Auto));
+    }
+
+    [Fact]
+    public async Task ARunNobodyCanBeToldAbout_ThatStarvesTheMachine_IsStillPutToTheUser()
+    {
+        var rig = await OffendingAsync(ownerActivity: null, waiting: 1); // 7 of 12 cores while a run waits
         var q = Assert.Single(rig.Asked);
         Assert.Equal(FleetOveruse.WindowOwner, q.OwnerProcessId);
-        Assert.Contains("no agent has been told", q.Markdown);
-        Assert.Equal(new[] { Box + "/r1" }, rig.Traced); // provenance was asked first
-        Assert.Equal("no-agent", rig.Check.Episodes[0].Escalated);
+        Assert.Equal(("starving", false), (rig.Check.Episodes[0].Escalated, rig.Check.Episodes[0].Auto));
+        Assert.EndsWith("(recommended)", q.Choices.Single(c => c.Id == FleetOveruse.CancelChoice).Label);
     }
 
     [Fact]
     public async Task TheUsersCancel_CancelsTheRunAndTakesTheQuestionDown_AndIsFinal()
     {
-        var rig = await OffendingAsync(ownerActivity: null);
+        var rig = await OffendingAsync(ownerActivity: null, waiting: 1);
         var q = rig.Asked[0];
         Assert.False(rig.Check.TryAnswer("someone-else", q.Id, FleetOveruse.CancelChoice));
         Assert.True(rig.Check.TryAnswer(q.OwnerProcessId, q.Id, FleetOveruse.CancelChoice));
@@ -508,7 +535,7 @@ public sealed partial class FleetOveruseTests
     {
         foreach (var choice in new[] { FleetOveruse.LeaveChoice, null })
         {
-            var rig = await OffendingAsync(ownerActivity: null);
+            var rig = await OffendingAsync(ownerActivity: null, waiting: 1);
             var q = rig.Asked[0];
             Assert.True(rig.Check.TryAnswer(q.OwnerProcessId, q.Id, choice));
             Assert.Empty(rig.Cancelled);
@@ -524,7 +551,7 @@ public sealed partial class FleetOveruseTests
     [Fact]
     public async Task AnEpisodeThatEndsWithTheQuestionStillOpen_TakesItDown()
     {
-        var rig = await OffendingAsync(ownerActivity: null);
+        var rig = await OffendingAsync(ownerActivity: null, waiting: 1);
         rig.Runs[0].CoresNow = 1;
         await rig.PollForAsync(Poll * 2);
         Assert.Empty(rig.Check.Episodes);
@@ -541,17 +568,17 @@ public sealed partial class FleetOveruseTests
     }
 
     [Fact]
-    public async Task LargeLoadNobodyBooked_IsANoteToTheUser_OncePerEpisode_WithNothingToCancel()
+    public async Task LargeLoadNobodyBooked_IsLoggedAndAnnounced_NeverAQuestion()
     {
-        var rig = new Rig { Unattributed = 2 };
-        await rig.PollForAsync(TimeSpan.FromMinutes(5));
-        Assert.Empty(rig.Asked);
-        rig.Unattributed = 9; // 12-core machine: large from max(4, 3)
+        // Its only answer was OK: 135 of them in a day, each clicked away.
+        var rig = new Rig { Unattributed = 9 }; // 12-core machine: large from max(4, 3)
         await rig.PollForAsync(TimeSpan.FromMinutes(10));
-        var q = Assert.Single(rig.Asked);
-        Assert.Equal(new[] { "ok" }, q.Choices.Select(c => c.Id));
-        Assert.False(rig.Check.TryAnswer(q.OwnerProcessId, q.Id, FleetOveruse.CancelChoice));
-        Assert.True(rig.Check.TryAnswer(q.OwnerProcessId, q.Id, FleetOveruse.OkChoice));
+        var ep = Assert.Single(rig.Check.Episodes);
+        Assert.Null(ep.RunId);
+        Assert.Contains("started", rig.Events);
+        Assert.Empty(rig.Asked);
+        Assert.Null(FleetOveruse.EscalationOf(ep, rig.Time.GetUtcNow()));
+        Assert.Null(FleetOveruse.AutoHandlingOf(ep));
     }
 
     [Fact]
@@ -772,7 +799,7 @@ public sealed partial class FleetOveruseTests
     [Fact]
     public async Task WithoutTheRunsProcess_ThereIsNoRaise_AndKillIsRecommended()
     {
-        var rig = await OffendingAsync(ownerActivity: null, r => r.Pid = null);
+        var rig = await OffendingAsync(ownerActivity: null, r => r.Pid = null, waiting: 1);
         var q = rig.Asked[0];
         Assert.Equal(new[] { "cancel", "leave" }, q.Choices.Select(c => c.Id));
         Assert.EndsWith("(recommended)", q.Choices[0].Label);
@@ -826,14 +853,14 @@ public sealed partial class FleetOveruseTests
     }
 
     [Fact]
-    public async Task AnAgentTheWindowCannotReach_IsNoAgent_AndTheUserIsAsked()
+    public async Task AnAgentTheWindowCannotReach_IsNoAgent_AndTheRunIsWatched()
     {
         var rig = new Rig { Trace = new OveruseTrace(false, "p-story", "hub", "claude", "provenance:label"), RemoteReachable = false };
         rig.Runs.Add(new Run());
-        await rig.PollForAsync(OveruseRule.SustainFor + Poll);
+        await rig.PollForAsync(OveruseRule.SustainFor + Poll + Poll);
         Assert.Single(rig.SentRemote);
-        Assert.Equal(FleetOveruse.WindowOwner, Assert.Single(rig.Asked).OwnerProcessId);
-        Assert.Equal("no-agent", rig.Check.Episodes[0].Escalated);
+        Assert.Empty(rig.Asked);
+        Assert.Equal("watching", rig.Check.Episodes[0].Stage);
     }
 
     // ---- tman's fields ----------------------------------------------------------------------------
