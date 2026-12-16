@@ -4,8 +4,8 @@
  * decisions"); this is the vocabulary, the words, and the user's default from Settings > Shell > Agent chats.
  *
  *  - `ask`: every permission request is shown (the agent's own default mode);
- *  - `accept-edits`: edits to the project's files go ahead (in the agent's accept-edits mode where it has one); the rest
- *    still asks. What the agent does without asking is its own: agy 1.5.30 writes anywhere in /tmp;
+ *  - `accept-edits`: edits to the project's files go ahead (in the agent's accept-edits mode where that can be
+ *    relied on; agy is kept in its Default mode and BeagleTerm answers its ordinary edits); the rest still asks. What the agent does without asking is its own: agy 1.5.30 writes anywhere in /tmp;
  *  - `review`: BeagleTerm allows what is clearly safe and asks about the rest, giving its reason either way;
  *  - `allow-all`: BeagleTerm approves every request with the agent's allow option and records each in the chat.
  *

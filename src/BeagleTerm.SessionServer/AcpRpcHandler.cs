@@ -395,7 +395,7 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
     {
         sessionId = sid, options,
         // Set when the agent's own mode skips questions the chat's level promises.
-        skipsQuestions = AcpPermissionPolicy.SkipsQuestions(_acp.PermissionOf(sid) ?? AcpPermissionLevel.Ask, options),
+        skipsQuestions = _acp.SkipsQuestionsOf(sid, options),
     });
 
     /// <summary>The remembered levels (<see cref="AcpPermissionMemory"/>); null in a test handler, which remembers nothing.</summary>

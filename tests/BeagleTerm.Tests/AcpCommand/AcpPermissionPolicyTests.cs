@@ -134,6 +134,39 @@ public class AcpPermissionPolicyTests
     public void AcceptEdits_SelectsTheAgentsAcceptEditsMode() =>
         Assert.Equal(("mode", "accept-edits"), AcpPermissionPolicy.ModeFor(AcpPermissionLevel.AcceptEdits, AgyModes("default")));
 
+    private static AcpAgentDefinition Agent(string id) => AcpAgentRegistry.Find(id)!;
+
+    /// <summary>
+    /// agy's accept-edits mode changes CI files and creates a .bashrc unasked, so at Accept edits agy is kept where it
+    /// asks, and brought back there (a resumed chat, one whose user chose the mode); the user's own plan is left alone.
+    /// </summary>
+    [Fact]
+    public void AcceptEdits_KeepsAgyInTheModeWhereItAsks()
+    {
+        var agy = Agent("agy");
+        Assert.Null(AcpPermissionPolicy.ModeFor(AcpPermissionLevel.AcceptEdits, AgyModes("default"), agy));
+        Assert.Equal(("mode", "default"), AcpPermissionPolicy.ModeFor(AcpPermissionLevel.AcceptEdits, AgyModes("accept-edits"), agy));
+        Assert.Null(AcpPermissionPolicy.ModeFor(AcpPermissionLevel.AcceptEdits, AgyModes("plan"), agy));
+        Assert.Equal("Accept edits", AcpPermissionPolicy.SkipsQuestions(AcpPermissionLevel.AcceptEdits, AgyModes("accept-edits"), agy));
+        Assert.Null(AcpPermissionPolicy.SkipsQuestions(AcpPermissionLevel.AcceptEdits, AgyModes("default"), agy));
+    }
+
+    /// <summary>Only agy, and only Accept edits: every other agent and level answers as it does with no agent named.</summary>
+    [Fact]
+    public void OtherAgentsAndLevels_AreAsTheyWere()
+    {
+        Assert.Equal(["agy"], AcpAgentRegistry.Agents.Where(a => a.OwnAcceptEditsGoesTooFar).Select(a => a.Id));
+        foreach (var agent in AcpAgentRegistry.Agents)
+            foreach (var level in Enum.GetValues<AcpPermissionLevel>())
+                foreach (var mode in new[] { "default", "accept-edits", "plan" })
+                {
+                    if (agent.Id == "agy" && level == AcpPermissionLevel.AcceptEdits) continue;
+                    Assert.Equal(AcpPermissionPolicy.ModeFor(level, AgyModes(mode)), AcpPermissionPolicy.ModeFor(level, AgyModes(mode), agent));
+                    Assert.Equal(AcpPermissionPolicy.SkipsQuestions(level, AgyModes(mode)), AcpPermissionPolicy.SkipsQuestions(level, AgyModes(mode), agent));
+                }
+        Assert.Equal(("mode", "accept-edits"), AcpPermissionPolicy.ModeFor(AcpPermissionLevel.AcceptEdits, AgyModes("default"), Agent("copilot")));
+    }
+
     [Fact]
     public void AModeAlreadySelected_IsNotSentAgain() =>
         Assert.Null(AcpPermissionPolicy.ModeFor(AcpPermissionLevel.AcceptEdits, AgyModes("accept-edits")));

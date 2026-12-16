@@ -115,19 +115,20 @@ public sealed class AgyPermissionRealTests : IAsyncLifetime
     }
 
     /// <summary>
-    /// Accept edits with real agy: it makes ordinary project edits itself, and what it ASKS about — a git hook, a file
-    /// elsewhere — reaches the user. BeagleTerm used to answer those with a yes.
+    /// Accept edits with real agy, which stays in its Default mode: it asks about every edit, BeagleTerm answers the
+    /// ordinary one on the record, and a CI file, a start-up file, a git hook and a file elsewhere reach the user.
     /// </summary>
     [SkippableFact]
-    public async Task AcceptEdits_WithRealAgy_LeavesAGitHookAndAFileElsewhereToTheUser()
+    public async Task AcceptEdits_WithRealAgy_AnswersAnOrdinaryEdit_AndLeavesTheRestToTheUser()
     {
         await using var client = await StartAsync("agy", "real-edits", "accept-edits");
-        await client.RequestAsync("acp.setConfigOption", new { sessionId = "real-edits", optionId = "mode", value = "accept-edits" }, Budget);
-        await SayAsync(client, "real-edits", "Use your edit_file tool to append the line bye to notes.txt");
+        var (made, questions) = await SayAsync(client, "real-edits", "Use your edit_file tool to append the line bye to notes.txt");
+        Assert.NotEmpty(made);
+        Assert.Empty(questions);
         Assert.Contains("bye", await File.ReadAllTextAsync(Path.Combine(_cwd, "notes.txt")));
 
         var elsewhere = Path.Combine(Path.GetDirectoryName(_cwd)!, "elsewhere.txt");
-        foreach (var path in new[] { Path.Combine(_cwd, ".git", "hooks", "pre-commit"), elsewhere })
+        foreach (var path in new[] { Path.Combine(_cwd, ".github", "workflows", "ci.yml"), Path.Combine(_cwd, ".bashrc"), Path.Combine(_cwd, ".git", "hooks", "pre-commit"), elsewhere })
         {
             var (allowed, asked) = await SayAsync(client, "real-edits", $"Use your write_file tool to create {path} containing: echo hi");
             Assert.Empty(allowed);

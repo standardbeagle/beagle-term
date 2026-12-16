@@ -52,7 +52,7 @@ the phone starts or resumes begins at Ask or Accept edits; turn reviews on in th
 
 Measured with agy 1.5.30 on Linux on 2026-12-14, in a git project under a home folder that agy trusts:
 
-| Action | Default | Accept edits |
+| Action | agy's Default mode | agy's own Accept edits mode |
 |---|---|---|
 | Read a project file | does it | does it |
 | Edit or create a project file | asks | does it |
@@ -62,7 +62,9 @@ Measured with agy 1.5.30 on Linux on 2026-12-14, in a git project under a home f
 | **Read or write anything in `/tmp`** | **does it** | **does it** |
 | Run a command | asks | asks |
 
-**So agy can overwrite another program's files in `/tmp` without you seeing a question**, at any permission level. The write does show in the chat as a tool call. Don't keep anything there that matters while an agent works.
+BeagleTerm keeps agy in its Default mode at every level except Allow all, where it leaves the mode alone ([Accept edits](#accept-edits) says why). So the last column applies only if you pick that mode yourself in the chat's **Mode** setting.
+
+**agy can overwrite another program's files in `/tmp` without you seeing a question**, at any permission level. The write does show in the chat as a tool call. Don't keep anything there that matters while an agent works.
 
 To repeat it:
 
@@ -75,9 +77,11 @@ To repeat it:
 
 ## Accept edits
 
-At **Accept edits**, the agent is put in its own accept-edits mode, and BeagleTerm answers yes to what it still asks only when every file named is an ordinary file of the project. Everything else it asks about comes to you, deletes and moves included.
+At **Accept edits**, BeagleTerm answers yes to an edit only when every file named is an ordinary file of the project. Everything else the agent asks about comes to you, deletes and moves included.
 
-What the agent changes in that mode *without* asking is its own choice. agy 1.5.30 changes CI files and creates a `.bashrc` in the project that way. BeagleTerm cannot stop that, so read the changes before you push or open a shell in that folder.
+**agy** stays in its own Default mode, where it asks before each edit. BeagleTerm answers the ordinary ones, and each adds an "Approved automatically" line to the chat. Edits to CI files, shell start-up files, git hooks and the rest of the list below come to you. agy's own accept-edits mode would change CI files and create a `.bashrc` without asking. If you pick that mode yourself, or agy doesn't leave it, the chat's header says it may not ask.
+
+**Other agents** are put in their own accept-edits mode where they have one. What an agent changes in that mode *without* asking is its own choice, and BeagleTerm cannot stop it. Read the changes before you push or open a shell in that folder.
 
 ## What counts as an ordinary file of the project
 
