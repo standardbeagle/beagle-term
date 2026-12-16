@@ -291,6 +291,7 @@ const OVERUSE_STAGE: Record<string, string> = {
   asked: 'asked you',
   left: 'left to finish',
   raised: 'booking raised',
+  watching: 'left running, no agent to tell',
   cancelling: 'cancelling',
 };
 
@@ -312,7 +313,8 @@ export function overuseText(a: FleetAllocation): string {
   if (!o) return '';
   const parts = [`${coresText(o.measured)}/${coresText(o.booked)}c`];
   if (o.reasons?.includes('memory') && o.memMb !== undefined) parts.push(`${memText(o.memMb)}/${memText(o.bookedMemMb)}`);
-  const stage = OVERUSE_STAGE[o.stage] ?? o.stage;
+  // `auto`: BeagleTerm handled it without asking anyone (the daemon's AutoHandlingOf); the marker says so.
+  const stage = (OVERUSE_STAGE[o.stage] ?? o.stage) + (o.auto && o.stage === 'raised' ? ' automatically' : '');
   return `${parts.join(' ')} · ${o.stage === 'replied' && o.reply ? `${stage}: ${o.reply}` : stage}`;
 }
 
@@ -327,6 +329,7 @@ export function overuseTitle(a: FleetAllocation): string {
   if (o.ownerAddress ?? o.owner) lines.push(`agent ${o.ownerAddress ?? o.owner}${o.reply ? ` answered ${o.reply}` : ''}`);
   if (o.replyNote) lines.push(`"${o.replyNote}"`);
   if (o.escalated) lines.push(`asked you: ${OVERUSE_ESCALATED[o.escalated] ?? o.escalated}`);
+  if (o.auto) lines.push('handled without asking: nobody could be told and it is not severe');
   return lines.join('\n');
 }
 

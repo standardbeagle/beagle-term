@@ -245,6 +245,32 @@ public sealed class FleetAllocationPartsTests
     // ---- the snapshot -------------------------------------------------------------------------------
 
     [Fact]
+    public void Snapshot_ARunInTwoQueues_IsBookedAtItsOwnQueuesBooking_NotItsSlot()
+    {
+        // runner-a, 2026-12-16: `--also-queue five-pg` lists five's test-run in default (3.7 cores / 8 GB) and in five-pg
+        // (a slot, 0 / 0). The queue listed last won, and the over-use check read "booked 0 cores/0M" for every one.
+        var specs = FleetInventory.Parse(Fixture("fleet-machines.kdl"), "x", "linux", isMe: a => a == "basehub").Machines;
+        var hub = specs.Single(m => m.Name == "basehub");
+        const string entry = "\"id\":\"tr1\",\"name\":\"test-run\",\"command\":\"/usr/bin/sh\",\"pid\":200,\"runnerPid\":150,\"state\":\"running\"";
+        var report = TmanJson.ParseQueue("{\"schema\":2,\"host\":{\"cores\":32,\"memMb\":26298},\"queues\":["
+            + "{\"name\":\"default\",\"budget\":{\"cores\":31,\"memMb\":26298},\"admitted\":[{" + entry + ",\"cores\":3.7,\"memMb\":8192,\"slots\":0}]},"
+            + "{\"name\":\"five-pg\",\"budget\":{\"cores\":31,\"memMb\":27172,\"slots\":2},\"admitted\":[{" + entry + ",\"cores\":0,\"memMb\":0,\"slots\":1}]}]}")!;
+        var ls = TmanJson.ParseLs("{\"schema\":1,\"runs\":[{" + entry + ",\"queue\":\"default\",\"admittedCores\":3.7,\"admittedMemMb\":8192,\"currentCores\":9}]}")!;
+        var now = DateTimeOffset.Parse("2026-12-16T12:00:00Z");
+        var machines = specs.Select(s => (s, s == hub
+            ? new MachinePoll("ok", null, now, report, ls, TmanCaps.From(report, true, true))
+            : new MachinePoll("unreachable", null, now, null, null, TmanCaps.Unknown))).ToList();
+        var snap = FleetAggregator.Build(new FleetFacts("inst", now, "basehub", machines, [], [], [], [], new Dictionary<string, string>()), 1);
+
+        var run = Assert.Single(snap.Allocations, a => a.Id == "tr1");
+        Assert.Equal(("default", 3.7, 8192L, 150), (run.Queue, run.Cores!.Value, run.MemMb!.Value, run.RunnerPid!.Value));
+
+        // Without ls naming its queue, the larger booking of the two still wins.
+        Assert.Equal(3.7, FleetAggregator.Booking(report.Queues[1].Entries[0], report.Queues[0].Entries[0]).Cores);
+        Assert.Equal(3.7, FleetAggregator.Booking(report.Queues[0].Entries[0], report.Queues[1].Entries[0]).Cores);
+    }
+
+    [Fact]
     public void Snapshot_MergesTmanAndOurHolds_GroupsHosts_AndBuildsTheAgentTree()
     {
         var specs = FleetInventory.Parse(Fixture("fleet-machines.kdl"), "x", "linux", isMe: a => a == "basehub").Machines;

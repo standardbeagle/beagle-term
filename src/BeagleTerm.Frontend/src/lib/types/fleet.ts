@@ -250,7 +250,8 @@ export interface FleetOveruse {
   measured: number;
   /**
    * started | told (its agent was messaged) | replied (its agent answered: `reply`) | asked (escalated to the user:
-   * `escalated` says why) | left | raised (its booking was raised) | cancelling
+   * `escalated` says why) | left | raised (its booking was raised) | watching (nobody to tell, not severe: left
+   * running) | cancelling
    */
   stage: string;
   owner?: string;
@@ -269,6 +270,8 @@ export interface FleetOveruse {
   escalated?: string;
   /** The told agent's message address on another host (`<hostKey>/<processId>`). */
   ownerAddress?: string;
+  /** BeagleTerm handled it without asking (nobody to tell, not severe): `raised` its booking, or `watching` it. */
+  auto?: boolean;
 }
 
 /** The owner of the over-use questions no terminal carries; the Fleet panel shows them. */

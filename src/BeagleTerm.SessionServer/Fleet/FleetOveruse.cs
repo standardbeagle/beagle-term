@@ -62,6 +62,13 @@ internal interface IFleetOveruseHost
     /// found that size workers by the host. Null when it could not be scanned (no root, no scanner, unreachable).
     /// </summary>
     Task<(string Root, IReadOnlyList<string> Findings)?> ScanCapsAsync(string machine, string runId, CancellationToken ct);
+
+    /// <summary>
+    /// The ancestors of <paramref name="pids"/> on <paramref name="machine"/>, nearest first, the pid itself first
+    /// (core's <c>ProcChain</c> over the machine's tman transport). A pid that is gone is absent.
+    /// Null when the machine's processes cannot be read (Windows, unreachable).
+    /// </summary>
+    Task<IReadOnlyDictionary<int, IReadOnlyList<int>>?> AncestorsAsync(string machine, IReadOnlyList<int> pids, CancellationToken ct);
 }
 
 /// <summary>
@@ -130,6 +137,27 @@ internal static class OveruseRule
         Math.Max(UnattributedFloor, (capacityCores ?? 0) * UnattributedShare);
 
     /// <summary>
+    /// The machine's load nobody booked. tman reports <c>unattributed</c> PER QUEUE — the host's load less the runs
+    /// admitted in THAT queue — so a queue with nothing admitted (runner-a's <c>rust-test</c>) reports every booked
+    /// core on the machine as nobody's. It was read off the first queue listed, and runner-a's booked test runs came
+    /// back as "10.7 cores busy outside any tman run" 66 times in a day. Every queue's figure is at least the
+    /// machine's true one, so the smallest is the closest (exact when one queue holds every admitted run).
+    /// </summary>
+    public static FleetCostWire? MachineUnattributed(FleetMachineWire machine) =>
+        machine.Queues.Select(q => q.Unattributed).Where(u => u is not null).MinBy(u => u!.Cores);
+
+    /// <summary>
+    /// Room on the machine for a raised booking of <paramref name="cores"/> and <paramref name="memMb"/>: nothing
+    /// waits in the run's queue and its free cores and memory hold the raise. Raising into a queue others wait in
+    /// would book their room for this run; that is the user's call.
+    /// </summary>
+    public static bool HasRoom(FleetMachineWire machine, string? queue, double cores, long? memMb)
+    {
+        var q = machine.Queues.FirstOrDefault(x => string.Equals(x.Name, queue ?? "default", StringComparison.Ordinal));
+        return q is not null && q.WaitingCount == 0 && q.Free.Cores >= cores && q.Free.MemMb >= (memMb ?? 0);
+    }
+
+    /// <summary>
     /// Whether an extra booking adds anything tman does not already charge. tman charges a RUN the larger of its booking
     /// and what its tree uses now (<c>Admission.ChargeOf</c>), so topping one up counts the excess twice. A HOLD has no
     /// process of its own and the runs nested in it book nothing, so their use is charged as the host's outside load
@@ -145,6 +173,10 @@ internal static class OveruseRule
     private static bool AgentSlot(FleetAllocationWire a) =>
         string.Equals(a.Queue, FleetAllocations.AgentsQueue, StringComparison.Ordinal) || a.Kind is "agent" or "subagent";
 
+    /// <summary>A run that holds a booking of its own: admitted in a queue, or a hold, or costing anything.</summary>
+    public static bool Books(FleetAllocationWire a) =>
+        a.Hold || (a.Queue is not null && a.AdmittedAt is not null) || a.Cores is > 0 || a.MemMb is > 0;
+
     /// <summary>How far up a chain of nested runs is followed (a chain longer than this is not a real one).</summary>
     internal const int MaxNesting = 16;
 
@@ -159,44 +191,97 @@ internal static class OveruseRule
     /// run, or an admitted hold that has a nested run running in it (a <c>fleet-run hold</c>; tman measures nothing
     /// for a hold itself). A nested run under an agent's slot is that slot's, which this check does not judge; one
     /// whose parent is not listed (it exited, or is another machine's) is judged on its own.
+    ///
+    /// <para>tman knows a run is nested only from <c>TMAN_RUN_ID</c>, and a script may clear it on purpose: five's
+    /// <c>admit-test.sh</c> runs under a <c>test</c> alias that books nothing and starts its real work with
+    /// <c>env -u TMAN_RUN_ID tman run --queue default --alias test-run</c>, so the work queues for its own booking.
+    /// tman then records no <c>parentId</c>, while its tree of <c>test</c> still holds <c>test-run</c>'s: judged on
+    /// its own, <c>test</c> was "9 cores against 0 booked" (343 questions in a day on runner-a and runner-b).
+    /// <paramref name="enclosedBy"/> is the nesting the process tree shows (a run id → the run whose tree its runner
+    /// was found in, <see cref="Enclosures"/>). A run so enclosed that books nothing is nested as if tman had said so;
+    /// one with a booking of its own is judged against it, and its use is taken OUT of the run whose tree holds it,
+    /// so that run is judged on what is left — never the same cores twice.</para>
     /// </summary>
-    public static IReadOnlyList<OveruseSubject> Subjects(IEnumerable<FleetAllocationWire> machineAllocations)
+    public static IReadOnlyList<OveruseSubject> Subjects(IEnumerable<FleetAllocationWire> machineAllocations,
+        IReadOnlyDictionary<string, string>? enclosedBy = null)
     {
         var tman = machineAllocations.Where(a => a.Source == "tman").ToList();
         var byId = new Dictionary<string, FleetAllocationWire>(StringComparer.Ordinal);
-        foreach (var a in tman) byId.TryAdd(a.TmanId ?? a.Id, a);
+        foreach (var a in tman) byId.TryAdd(IdOf(a), a);
+        string? ParentOf(FleetAllocationWire a) =>
+            a.TmanParentId is { } p && byId.ContainsKey(p) ? p
+            : enclosedBy?.GetValueOrDefault(IdOf(a)) is { } e && byId.ContainsKey(e) && !Books(a) ? e
+            : null;
+        FleetAllocationWire RootOf(FleetAllocationWire a)
+        {
+            var at = a;
+            var seen = new HashSet<string>(StringComparer.Ordinal) { IdOf(a) };
+            for (var i = 0; i < MaxNesting && ParentOf(at) is { } p && seen.Add(p); i++) at = byId[p];
+            return at;
+        }
         var nestedOf = new Dictionary<string, List<FleetAllocationWire>>(StringComparer.Ordinal);
         var roots = new List<FleetAllocationWire>();
         foreach (var a in tman)
         {
-            var root = RootOf(a, byId);
+            var root = RootOf(a);
             if (ReferenceEquals(root, a)) { roots.Add(a); continue; }
             if (a.State != "running") continue;
-            var key = root.TmanId ?? root.Id;
-            (nestedOf.TryGetValue(key, out var l) ? l : nestedOf[key] = []).Add(a);
+            (nestedOf.TryGetValue(IdOf(root), out var l) ? l : nestedOf[IdOf(root)] = []).Add(a);
         }
-        var subjects = new List<OveruseSubject>();
+        var use = new Dictionary<string, (FleetAllocationWire Run, int Nested, double? Cpu, double? Cores, long? Mem)>(StringComparer.Ordinal);
         foreach (var root in roots)
         {
-            var nested = nestedOf.GetValueOrDefault(root.TmanId ?? root.Id) ?? [];
+            var nested = nestedOf.GetValueOrDefault(IdOf(root)) ?? [];
             var judged = Eligible(root) || (root.Hold && root.State == "held" && nested.Count > 0 && !AgentSlot(root));
             if (!judged) continue;
-            subjects.Add(new OveruseSubject(root, nested.Count,
+            use[IdOf(root)] = (root, nested.Count,
                 Larger(root.CpuSeconds, Sum(nested.Select(n => n.CpuSeconds))),
                 Larger(root.CurrentCores, Sum(nested.Select(n => n.CurrentCores))),
-                Larger(root.CurrentMemMb, Sum(nested.Select(n => n.CurrentMemMb)))));
+                Larger(root.CurrentMemMb, Sum(nested.Select(n => n.CurrentMemMb))));
         }
-        return subjects;
+        // A booked run inside another run's tree: what it uses is not the enclosing run's to answer for.
+        var carved = use.ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal);
+        foreach (var (id, inner) in use)
+        {
+            if (enclosedBy?.GetValueOrDefault(id) is not { } e || !byId.TryGetValue(e, out var encloser)) continue;
+            var outer = IdOf(RootOf(encloser));
+            if (outer == id || !carved.TryGetValue(outer, out var o)) continue;
+            carved[outer] = o with { Cpu = Less(o.Cpu, inner.Cpu), Cores = Less(o.Cores, inner.Cores), Mem = Less(o.Mem, inner.Mem) };
+        }
+        return carved.Values.Select(v => new OveruseSubject(v.Run, v.Nested, v.Cpu, v.Cores, v.Mem)).ToList();
     }
 
-    private static FleetAllocationWire RootOf(FleetAllocationWire a, Dictionary<string, FleetAllocationWire> byId)
+    private static string IdOf(FleetAllocationWire a) => a.TmanId ?? a.Id;
+
+    /// <summary>
+    /// Which listed run's process tree each run was started in: the nearest ancestor of its runner (else its own
+    /// process) that is another run's process or runner. <paramref name="ancestors"/> is each start pid's chain,
+    /// nearest first, as <see cref="IFleetOveruseHost.AncestorsAsync"/> reads it. A run found in no other's tree is
+    /// absent.
+    /// </summary>
+    public static Dictionary<string, string> Enclosures(IReadOnlyList<FleetAllocationWire> runs, IReadOnlyDictionary<int, IReadOnlyList<int>> ancestors)
     {
-        var at = a;
-        var seen = new HashSet<string>(StringComparer.Ordinal) { a.TmanId ?? a.Id };
-        for (var i = 0; i < MaxNesting && at.TmanParentId is { } p && byId.TryGetValue(p, out var parent) && seen.Add(p); i++)
-            at = parent;
-        return at;
+        var ownerOf = new Dictionary<int, string>();
+        foreach (var r in runs)
+        {
+            if (r.Pid is > 0 and var p) ownerOf.TryAdd(p, IdOf(r));
+            if (r.RunnerPid is > 0 and var rp) ownerOf.TryAdd(rp, IdOf(r));
+        }
+        var found = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var r in runs)
+        {
+            if (StartPid(r) is not { } start || !ancestors.TryGetValue(start, out var chain)) continue;
+            foreach (var pid in chain)
+                if (ownerOf.TryGetValue(pid, out var owner) && owner != IdOf(r)) { found[IdOf(r)] = owner; break; }
+        }
+        return found;
     }
+
+    /// <summary>Where a run's ancestry is read from: its runner (the `tman run` its starter ran), else its process.</summary>
+    public static int? StartPid(FleetAllocationWire r) => r.RunnerPid is > 0 ? r.RunnerPid : r.Pid is > 0 ? r.Pid : null;
+
+    private static double? Less(double? a, double? b) => a is { } x ? Math.Max(0, x - (b ?? 0)) : null;
+    private static long? Less(long? a, long? b) => a is { } x ? Math.Max(0, x - (b ?? 0)) : null;
 
     private static double? Sum(IEnumerable<double?> xs)
     {
@@ -290,12 +375,12 @@ internal sealed class OveruseMeter
 /// found by the run's labels, else traced through core's provenance (<see cref="IFleetOveruseHost.TraceAsync"/>),
 /// on this daemon or another host — with what it booked and uses, the options (kill it, let it finish, fix the
 /// booking for future runs, restart it fixed) and how to answer (<c>beaglectl fleet overuse reply</c>). The user
-/// is asked only when the incident merits it: the agent answers <c>needs-user</c>, nobody can be told, nobody
-/// answers within <see cref="EscalateAfter"/> while it stays over, an agent that said it killed the run has not,
-/// or it is severe (<see cref="OveruseRule.StarvesMachine"/>, <see cref="OveruseRule.RisksOom"/>). One incident
-/// is one question, with a recommended choice; it is taken down when the run ends or drops back under. Load
-/// nobody booked (tman's <c>unattributed</c>) has no one to tell, so a large, sustained amount of it is a note to
-/// the user, once per episode.
+/// is asked only when the incident merits it: the agent answers <c>needs-user</c>, nobody answers within
+/// <see cref="EscalateAfter"/> while it stays over, an agent that said it killed the run has not, or it is severe
+/// (<see cref="OveruseRule.StarvesMachine"/>, <see cref="OveruseRule.RisksOom"/>). One incident is one question,
+/// with a recommended choice; it is taken down when the run ends or drops back under. A run nobody can be told
+/// about is handled without asking unless it is severe (<see cref="AutoHandlingOf"/>). Load nobody booked (tman's
+/// <c>unattributed</c>) has no one to tell and nothing to decide: it is logged and announced, never asked about.
 /// </summary>
 internal sealed class FleetOveruse : IDisposable
 {
@@ -337,6 +422,8 @@ internal sealed class FleetOveruse : IDisposable
     private readonly object _gate = new();
     private readonly Dictionary<string, OveruseMeter> _meters = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Episode> _episodes = new(StringComparer.Ordinal);
+    /// <summary>machine/run → the run whose process tree holds it ("" for none), read once per run (<see cref="ResolveAsync"/>).</summary>
+    private readonly Dictionary<string, string> _enclosure = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Booking> _bookings = new(StringComparer.Ordinal);
     /// <summary>
     /// Holds released, with the machine and when. A machine is polled on its own interval, so any number of ticks read the
@@ -397,6 +484,11 @@ internal sealed class FleetOveruse : IDisposable
         public bool CapsScanned { get; set; }
         public string? CapsRoot { get; set; }        // the run's project on its machine, as fleet-caps scanned it
         public IReadOnlyList<string> CapFindings { get; set; } = [];
+        /// <summary>BeagleTerm decided without asking (<see cref="AutoHandlingOf"/>): raised, or left running and watched.</summary>
+        public bool Auto { get; set; }
+        public bool Watching { get; set; }
+        /// <summary>Room on the machine for its raise, as of the latest reading (<see cref="OveruseRule.HasRoom"/>).</summary>
+        public bool Room { get; set; }
 
         public bool HasAgent => Owner is not null || RemoteOwner is not null;
         public string? OwnerAddress => RemoteOwner is { } r ? RemoteHost + "/" + r : Owner;
@@ -406,7 +498,7 @@ internal sealed class FleetOveruse : IDisposable
             CancelChoice => "cancelling",
             LeaveChoice => "left",
             RaiseChoice => "raised",
-            _ => Asked ? "asked" : Reply is not null ? "replied" : Told ? "told" : "started",
+            _ => Asked ? "asked" : Reply is not null ? "replied" : Watching ? "watching" : Told ? "told" : "started",
         };
 
         public List<string> Reasons
@@ -492,8 +584,10 @@ internal sealed class FleetOveruse : IDisposable
             var started = new List<Episode>();
             var ended = new List<Episode>();
             var wake = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            lock (_gate) Observe(snap, now, started, ended, wake);
+            var resolve = new Dictionary<string, List<FleetAllocationWire>>(StringComparer.OrdinalIgnoreCase);
+            lock (_gate) Observe(snap, now, started, ended, wake, resolve);
             foreach (var m in wake) _host.Wake(m);
+            foreach (var (machine, runs) in resolve) await ResolveAsync(snap, machine, runs, ct).ConfigureAwait(false);
             foreach (var ep in ended) End(ep);
             foreach (var ep in started) Begin(ep, snap);
             List<Episode> open;
@@ -505,9 +599,11 @@ internal sealed class FleetOveruse : IDisposable
     }
 
     // Under _gate.
-    private void Observe(FleetSnapshotWire snap, DateTimeOffset now, List<Episode> started, List<Episode> ended, HashSet<string> wake)
+    private void Observe(FleetSnapshotWire snap, DateTimeOffset now, List<Episode> started, List<Episode> ended, HashSet<string> wake,
+        Dictionary<string, List<FleetAllocationWire>> resolve)
     {
         var seen = new HashSet<string>(StringComparer.Ordinal);
+        var listed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var machine in snap.Machines)
         {
             // A machine that did not answer says nothing about its runs: keep what is known.
@@ -519,7 +615,18 @@ internal sealed class FleetOveruse : IDisposable
             }
             var at = DateTimeOffset.FromUnixTimeMilliseconds(polledMs);
             var suspect = false;
-            foreach (var subject in OveruseRule.Subjects(snap.Allocations.Where(a => string.Equals(a.Machine, machine.Name, StringComparison.OrdinalIgnoreCase))))
+            var onMachine = snap.Allocations.Where(a => a.Source == "tman" && string.Equals(a.Machine, machine.Name, StringComparison.OrdinalIgnoreCase)).ToList();
+            // The nesting the process tree shows, as far as it has been read (ResolveAsync).
+            var enclosedBy = new Dictionary<string, string>(StringComparer.Ordinal);
+            var unread = new List<FleetAllocationWire>();
+            foreach (var a in onMachine.Where(a => a.State is "running" or "held"))
+            {
+                var rk = machine.Name + "/" + a.Id;
+                listed.Add(rk);
+                if (!_enclosure.TryGetValue(rk, out var enc)) { if (OveruseRule.StartPid(a) is not null) unread.Add(a); }
+                else if (enc.Length > 0) enclosedBy[a.TmanId ?? a.Id] = enc;
+            }
+            foreach (var subject in OveruseRule.Subjects(onMachine, enclosedBy))
             {
                 var run = subject.Run;
                 var key = machine.Name + "/" + run.Id;
@@ -530,6 +637,10 @@ internal sealed class FleetOveruse : IDisposable
                 _episodes.TryGetValue(key, out var ep);
                 var change = meter.Observe(at, subject.CpuSeconds, subject.CurrentCores, threshold, ep is not null,
                     subject.CurrentMemMb, OveruseRule.MemThreshold(run.MemMb));
+                // A suspect is worth the read; until it is done no run here starts an incident: judging one before
+                // knowing whose tree it runs in is how a wrapper was asked about its child's cores.
+                if (meter.Suspect && unread.Count > 0) resolve[machine.Name] = unread;
+                if (change == OveruseMeter.Change.Start && unread.Count > 0) change = OveruseMeter.Change.None;
                 if (change == OveruseMeter.Change.Start)
                 {
                     ep = new Episode
@@ -559,12 +670,14 @@ internal sealed class FleetOveruse : IDisposable
                     var severe = OveruseRule.RisksOom(ep.MemMb, run.MemMb, machine.Capacity?.MemMb) ? "oom-risk"
                         : OveruseRule.StarvesMachine(ep.Measured, machine.Capacity?.Cores, waiting) ? "starving" : null;
                     if (severe is not null && !ep.Severe) (ep.Severe, ep.SevereWhy) = (true, severe);
+                    var raise = RaiseTo(ep);
+                    ep.Room = OveruseRule.HasRoom(machine, run.Queue, raise.Cores, raise.MemMb);
                 }
                 suspect |= meter.Suspect || _episodes.ContainsKey(key);
             }
 
-            // Load nobody booked: machine-wide, the same on every queue.
-            if (machine.Queues.FirstOrDefault(q => q.Unattributed is not null)?.Unattributed is { } un)
+            // Load nobody booked, machine-wide.
+            if (OveruseRule.MachineUnattributed(machine) is { } un)
             {
                 var key = "machine:" + machine.Name;
                 seen.Add(key);
@@ -594,11 +707,42 @@ internal sealed class FleetOveruse : IDisposable
             _meters.Remove(key);
             if (_episodes.Remove(key, out var ep)) ended.Add(ep);
         }
+        // Whose tree a run is in goes with the run; an unreachable machine's are kept, as its meters are.
+        var answered = snap.Machines.Where(m => m.State == "ok" && m.PolledAt is not null).Select(m => m.Name + "/").ToList();
+        foreach (var key in _enclosure.Keys.Where(k => !listed.Contains(k) && answered.Any(m => k.StartsWith(m, StringComparison.OrdinalIgnoreCase))).ToList())
+            _enclosure.Remove(key);
         foreach (var ep in ended)
         {
             _ended.Enqueue(ep.Incident);
             while (_ended.Count > EndedKept) _ended.Dequeue();
         }
+    }
+
+    /// <summary>How many runs' ancestry one read asks for.</summary>
+    internal const int MaxAncestryReads = 64;
+
+    /// <summary>
+    /// Reads which run's tree each of <paramref name="runs"/> was started in (one read of the machine's process table)
+    /// and remembers it for the run's life. A machine that cannot be read records "none" for each, and the check goes
+    /// on with tman's own nesting alone, as before.
+    /// </summary>
+    private async Task ResolveAsync(FleetSnapshotWire snap, string machine, List<FleetAllocationWire> runs, CancellationToken ct)
+    {
+        var batch = runs.Take(MaxAncestryReads).ToList();
+        var pids = batch.Select(r => OveruseRule.StartPid(r)!.Value).Distinct().ToList();
+        IReadOnlyDictionary<int, IReadOnlyList<int>>? ancestors = null;
+        try { ancestors = await _host.AncestorsAsync(machine, pids, ct).ConfigureAwait(false); }
+        catch (Exception ex) when (ex is not OperationCanceledException) { ServerLog.Log($"fleet.overuse: ancestry read on {machine} failed: {ex.GetType().Name}"); }
+        // Every run listed there may be the one whose tree holds it, not only the unread ones.
+        var all = snap.Allocations.Where(a => a.Source == "tman" && string.Equals(a.Machine, machine, StringComparison.OrdinalIgnoreCase)).ToList();
+        var found = ancestors is null ? [] : OveruseRule.Enclosures(all, ancestors);
+        lock (_gate)
+            foreach (var r in batch)
+            {
+                var enc = found.GetValueOrDefault(r.TmanId ?? r.Id) ?? "";
+                _enclosure[machine + "/" + r.Id] = enc;
+                if (enc.Length > 0) ServerLog.Log($"fleet.overuse: {machine}/{r.Id} ({r.Name}) runs in {machine}/{enc}'s process tree");
+            }
     }
 
     /// <summary>An incident id: unguessable, because naming it is what lets a reply through.</summary>
@@ -637,7 +781,8 @@ internal sealed class FleetOveruse : IDisposable
     /// <summary>One episode's next step: find its agent, tell it, nudge it once it is idle, or ask the user.</summary>
     private async Task AdvanceAsync(Episode ep, FleetSnapshotWire snap, DateTimeOffset now, CancellationToken ct)
     {
-        if (ep.Decision is not null || ep.Busy) return;
+        // Decided — unless BeagleTerm decided it and it has since turned severe, which is the user's to decide.
+        if (ep.Busy || (ep.Decision is not null && !(ep.Auto && ep.Severe && !ep.Asked))) return;
         ep.Busy = true;
         try
         {
@@ -706,20 +851,61 @@ internal sealed class FleetOveruse : IDisposable
                     ep.RemoteOwner = ep.RemoteHost = null;
                 }
             }
-            if (!ep.Asked && EscalationOf(ep, now) is { } why) Ask(ep, snap, now, why);
+            if (!ep.Asked && EscalationOf(ep, now) is { } why)
+            {
+                ep.Decision = null; // a booking raised automatically stays (and keeps following the excess); the rest is the user's
+                Ask(ep, snap, now, why);
+            }
+            else if (!ep.Asked && ep.Decision is null && AutoHandlingOf(ep) is { } auto) await HandleAsync(ep, auto).ConfigureAwait(false);
         }
         finally { ep.Busy = false; }
     }
 
     /// <summary>
-    /// Why the user must be asked now, or null while the agent has it in hand: nobody to tell; the agent asked
-    /// for the user; severe; no answer within <see cref="EscalateAfter"/>; or "killed" and the run still over
+    /// What BeagleTerm does on its own, or null while somebody else decides. Only for a run nobody can be told about —
+    /// a told agent answers, or the user is asked when it does not — and never a severe one, which is put to the user.
+    /// <list type="bullet">
+    /// <item><c>raise</c>: where a raised booking adds anything (<see cref="CanTopUp"/>) and the machine has room for it
+    /// (<see cref="Episode.Room"/>), it is placed — what the user answered nearly every time they were asked — and
+    /// then follows the excess and ends with it like any raise.</item>
+    /// <item><c>leave</c>: otherwise it is left running and watched. For an ordinary run there is nothing to book: tman
+    /// already charges it what its tree uses. A hold whose raise has no room yet is raised once there is.</item>
+    /// </list>
+    /// Load nobody booked has nothing to decide.
+    /// </summary>
+    internal static string? AutoHandlingOf(Episode ep) =>
+        ep.RunId is null || ep.HasAgent || ep.Severe || !ep.Traced ? null
+        : CanTopUp(ep) && ep.Room ? RaiseChoice
+        : ep.Watching ? null
+        : LeaveChoice;
+
+    private async Task HandleAsync(Episode ep, string auto)
+    {
+        ep.Auto = true;
+        if (auto == RaiseChoice)
+        {
+            ep.Decision = RaiseChoice;
+            ServerLog.Log($"fleet.overuse: {ep.Incident} nobody to tell and room on {ep.Machine}: raising {ep.Machine}/{ep.RunId}'s booking without asking");
+            await RaiseAsync(ep).ConfigureAwait(false);
+            return;
+        }
+        ep.Watching = true;
+        var why = CanTopUp(ep) ? "no room to raise its booking into yet" : "tman already charges it what it uses";
+        ServerLog.Log($"fleet.overuse: {ep.Incident} nobody to tell and not severe: {ep.Machine}/{ep.RunId} left running and watched ({why})");
+        Announce(ep, "watching", new { auto = true, why });
+    }
+
+    /// <summary>
+    /// Why the user must be asked now, or null while the agent has it in hand (or, with nobody to tell, while
+    /// <see cref="AutoHandlingOf"/> does): the agent asked for the user; severe, with or without an agent;
+    /// no answer within <see cref="EscalateAfter"/>; or "killed" and the run still over
     /// <see cref="EscalateAfter"/> after saying so. Any other answer (finishing, fixed for future runs,
     /// restarting) is the agent handling it, and the user is not asked.
     /// </summary>
     internal static string? EscalationOf(Episode ep, DateTimeOffset now)
     {
-        if (!ep.HasAgent) return ep.RunId is null ? "unattributed" : "no-agent";
+        if (ep.RunId is null) return null;   // load nobody booked: nobody to ask, nothing to decide
+        if (!ep.HasAgent) return ep.Severe && ep.Traced ? ep.SevereWhy ?? "severe" : null;
         if (ep.Reply?.Action == NeedsUser) return "needs-user";
         if (ep.Severe) return ep.SevereWhy ?? "severe";
         if (ep.Reply is null) return ep.ToldAt is { } told && now - told >= EscalateAfter ? "no-reply" : null;
@@ -772,10 +958,6 @@ internal sealed class FleetOveruse : IDisposable
         var owner = ep.Owner ?? WindowOwner;
         ep.Escalated = why;
         OveruseQuestion question;
-        if (ep.RunId is null)
-            question = new OveruseQuestion(id, owner, $"{Cores(ep.Measured)} cores busy on {ep.Machine} outside any booking",
-                MachineNote(ep, now), [new(OkChoice, "OK", "primary")]);
-        else
         {
             ep.Recommended = RecommendationOf(ep);
             var choices = new List<(string Id, string Label, string Style)>
@@ -1205,14 +1387,10 @@ internal sealed class FleetOveruse : IDisposable
         _ => "it is hurting the machine",
     };
 
-    internal static string MachineNote(Episode ep, DateTimeOffset now) =>
-        $"**{Md(ep.Machine)}** has had **{Cores(ep.Measured)} cores** busy outside any tman run for {Minutes(ep, now)} "
-        + "(processes started without fleet-run or tman). No agent can be told about these; look on the machine itself (top, or Task Manager).";
-
     private static (double Cores, double? Capacity)? Unattributed(FleetSnapshotWire snap, string machine)
     {
         var m = snap.Machines.FirstOrDefault(x => string.Equals(x.Name, machine, StringComparison.OrdinalIgnoreCase));
-        return m?.Queues.FirstOrDefault(q => q.Unattributed is not null)?.Unattributed is { } u ? (u.Cores, m.Capacity?.Cores) : null;
+        return m is not null && OveruseRule.MachineUnattributed(m) is { } u ? (u.Cores, m.Capacity?.Cores) : null;
     }
 
     /// <summary>How long it has been over: the sustain window before the episode began, and the episode since.</summary>
@@ -1254,6 +1432,7 @@ internal sealed class FleetOveruse : IDisposable
             ownerHow = ep.OwnerHow,
             reply = ep.Reply?.Action,
             escalated = ep.Escalated,
+            auto = ep.Auto,
             questionId = ep.QuestionId,
             capFindings = ep.CapFindings.Count,
             detail = extra,
@@ -1269,7 +1448,7 @@ internal sealed class FleetOveruse : IDisposable
             marks = _episodes.Values.Where(e => e.RunId is not null).ToDictionary(
                 e => e.Key, e => new FleetOveruseWire(e.Since.ToUnixTimeMilliseconds(), e.Booked, e.Measured, e.Stage, e.Owner,
                     e.Incident, e.Reasons, e.BookedMemMb, e.MemMb, e.Severe, e.Reply?.Action, e.Reply?.Note, e.Escalated,
-                    e.RemoteOwner is null ? null : e.OwnerAddress),
+                    e.RemoteOwner is null ? null : e.OwnerAddress, e.Auto),
                 StringComparer.OrdinalIgnoreCase);
         }
         if (marks.Count == 0) return snap;

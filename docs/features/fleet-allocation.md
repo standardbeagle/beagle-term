@@ -324,6 +324,26 @@ be an admitted hold (`fleet-run hold -- <cmd>`): tman measures nothing for a hol
 only once a run is nested in it. A run nested in an agent's slot belongs to that slot and is not judged; one
 whose parent tman no longer lists is judged on its own. The note to the agent says how many runs were nested.
 
+**A run tman does not know is nested is found by its process tree.** tman learns a parent only from
+`TMAN_RUN_ID`, and a script may clear it on purpose: five's `admit-test.sh` runs under a `test` alias that books
+nothing and starts the work with `env -u TMAN_RUN_ID tman run --queue default --alias test-run`, so the work
+queues for its own booking. tman records no `parentId`, yet its tree of `test` holds every core `test-run`
+uses — and `test`, judged alone, was "9 cores against 0 booked" (343 questions in a day on runner-a and
+runner-b). So when a run on a machine turns suspect, the check reads the ancestry of every listed run's
+runner (`IFleetOveruseHost.AncestorsAsync`: core's `ProcChain` over the machine's tman transport, one read per
+machine, remembered for each run's life) and takes the nearest ancestor that is another listed run's process
+or runner as the run whose tree holds it (`OveruseRule.Enclosures`). Until that read is done no run on the
+machine starts an incident. A run so held that books nothing is nested exactly as if tman had said so; one with
+a booking of its own is judged against it, and its use (cores, `cpuSeconds`, memory) is taken OUT of the
+run whose tree holds it, which is judged on what is left. A machine whose processes cannot be read (Windows,
+out of reach) is judged on tman's nesting alone.
+
+**A run in two queues is booked at its own queue's booking.** `--also-queue` admits a run in its machine
+queue and in a slots queue at once, so `tman queue --json` lists it twice under one id: its booking (`default`,
+3.7 cores / 8 GB) and its slot (`five-pg`, 0 / 0). The snapshot kept whichever queue was listed last and read
+every five `test-run` as "booked 0 cores/0M"; it now takes the entry in the queue `tman ls` names, else the
+larger (`FleetAggregator.Booking`).
+
 An episode (an **incident**, id `ov-<12 hex>`) starts when every reading has been over for at least
 **60 s** across at least 2 polls, and ends after 2 readings in a row under both, or when tman stops listing
 the run (an unreachable machine ends nothing). One incident per offence; it re-arms once it ends. A machine
@@ -375,11 +395,10 @@ through; a reply to an incident that has ended is accepted and changes nothing.
 
 | why (`escalated`) | when |
 |---|---|
-| `no-agent` | nothing traces the run to a terminal BeagleTerm can reach, or the told terminal went / could not be reached |
 | `needs-user` | the agent answered `needs-user` |
 | `no-reply` | no answer 5 minutes after it was told, and still over |
 | `not-killed` | the agent answered `killed`, and 5 minutes later it is still running and over |
-| `starving` / `oom-risk` | severe: asked as soon as the agent has been told, whatever it answers |
+| `starving` / `oom-risk` | severe: asked as soon as the agent has been told, whatever it answers — or at once when there is no agent |
 
 `finishing`, `fixed-future` and `restarting` are the agent handling it: the user is not asked (unless severe).
 One question per incident — a daemon-owned markdown surface (consent carrier) under the Inbox's To review, on
@@ -391,14 +410,34 @@ recommended: kill a severe run; let a run finish whose agent said finishing / fi
 otherwise raise its booking (kill when its process is unknown). The answer is final for the incident; an
 incident that ends first takes its question down.
 
-**Load nobody booked.** tman's machine-wide `unattributed` cores is measured the same way; large is
-`max(4, 25% of the machine)`. Sustained, it is one note to the user per episode (OK only — there is
-no one to tell and nothing to cancel), and the run question mentions it when large.
+**Handled without asking** (`FleetOveruse.AutoHandlingOf`, the one rule). A run nothing traces to a terminal
+BeagleTerm can reach — or whose told terminal went or could not be reached — is no longer a question unless it
+is severe. Before this it was 395 of ~530 questions in a day, nearly all answered "leave" or "raise":
+
+- **Raised** when a raised booking adds anything (a hold on a machine tman cannot measure, as for the Raise
+  choice) and its machine has room: nothing waits in its queue, and the queue's free cores and memory hold the
+  raise (`OveruseRule.HasRoom`). The booking then follows the excess and ends with it like any raise.
+- **Watched** otherwise: left running, stage `watching`. For an ordinary run there is nothing to book — tman
+  already charges it what its tree uses — and a hold whose raise has no room yet is raised once there is.
+
+Either way it is logged (`fleet.overuse: … without asking` / `… left running and watched`), announced, and
+marked on the run in the Fleet panel with `auto: true` ("booking raised automatically", "left running, no
+agent to tell"). If it turns severe afterwards it is put to the user then; a raise already placed stays. An
+agent that was told is never handled for: its answer stands, and its silence still reaches the user.
+
+**Load nobody booked.** tman reports `unattributed` PER QUEUE: the host's load less the runs admitted in
+that queue. A queue that admits nothing (runner-a's `rust-test`) therefore reports every booked core as
+nobody's, and the check read the first queue listed. The machine's figure is now the smallest queue's
+(`OveruseRule.MachineUnattributed`: every queue's is at least the true one). It is measured the same way;
+large is `max(4, 25% of the machine)`. Sustained, it is a `fleet.overuse:` log line and a `started` /
+`ended` event — never a question, since its only answer was OK — and the run question mentions it when
+large. What it is on runner-a is mostly outside any run's tree by construction: the shared Postgres container
+five's tests use (a child of `containerd-shim`), CI, and services.
 
 **Observable**: a `fleet.overuse` bus event per step (`started`, `told`, `nudged`, `replied`, `asked`,
-`left`, `raised`, `cancelled`, `ended`; [events.md](events.md)), a `fleet.overuse:` daemon log line per
+`left`, `watching`, `raised`, `cancelled`, `ended`; [events.md](events.md)), a `fleet.overuse:` daemon log line per
 step, and `overuse {since, booked, measured, stage, owner, incident, reasons, bookedMemMb, memMb, severe,
-reply, replyNote, escalated, ownerAddress}` on the run in the snapshot, drawn as a marker on its row that
+reply, replyNote, escalated, ownerAddress, auto}` on the run in the snapshot, drawn as a marker on its row that
 follows the incident: `over booking: 11/1c · agent notified` → `· agent replied: finishing` → `· asked you`.
 
 ## Holds
