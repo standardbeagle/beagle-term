@@ -408,6 +408,11 @@
         <span class="dock-detail">exited{process.exitCode !== undefined ? ` (${process.exitCode})` : ''}</span>
       {:else if status}
         <span class="dock-detail status" title={status}>{status}</span>
+      {:else if daemonActivity?.inferred}
+        <!-- A model's guess from the screen (the daemon's state summarizer): marked as one, never the state. -->
+        <span class="dock-detail inferred" data-testid="dock-inferred"
+          title={`Inferred from the screen by ${daemonActivity.inferred.model || 'a model'} — not the program's own report`}
+        >≈ {daemonActivity.inferred.title}<span class="inferred-mark"> · inferred</span></span>
       {:else if process.source?.cwd && identity.leadKind !== 'project'}
         <span class="dock-detail">{process.source.cwd}</span>
       {/if}
@@ -666,6 +671,16 @@
 
   .dock-detail.status {
     opacity: 0.85;
+  }
+
+  /* A guess, not the program's word: quieter and slanted, and says so in words (the mark), not only in style. */
+  .dock-detail.inferred {
+    opacity: 0.7;
+    font-style: italic;
+  }
+
+  .dock-detail.inferred .inferred-mark {
+    opacity: 0.8;
   }
 
   .dock-tasks {

@@ -1293,6 +1293,15 @@ as that background (`phase: background`), not as a busy turn: it was what let a 
 behind a spinner. A mailbox ping the agent titled itself from is never a terminal's name
 (`MailboxPing.IsPingTitle`, `TerminalNaming.CleanTitle`); the name keeps the title from before it.
 
+**A model may guess a terminal's state, but never decides it.** The optional state summarizer
+(`StateSummary/`, docs/features/state-summarizer.md) asks a cheap model (`claude -p --model
+claude-haiku-5-5`, the user's own CLI; a held `ANTHROPIC_API_KEY` is its credential, `--bare`) to read a
+redacted screen when a terminal's own word is missing or stale, after the screen changed and went quiet,
+rate-limited per terminal and per hour. The guess rides beside the verdict as `inferred` and is never
+the verdict: it is sent only while nothing the program said is newer, and attention, the Inbox and
+auto-continue never read it. No CLI on the host, or `BEAGLE_STATE_SUMMARIZER=off`, and it is off. Test
+servers never enable it (`EnableStateSummarizer` is production-only, like the spare host).
+
 **The agent chats are one shell, so the state lives in the shell.** `/acp` and `/claude` are two
 protocols behind `AiChat.svelte` (as is the read-only legacy Copilot transcript), which owns the ring
 and the attention escalation for all of them. The shared `AiChatSession` carries what the states are made of —

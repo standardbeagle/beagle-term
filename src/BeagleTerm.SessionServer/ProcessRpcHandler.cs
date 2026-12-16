@@ -882,6 +882,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             progress = surface.Progress,
             progressState = surface.ProgressState,
             userVars = surface.UserVars,
+            // A model's guess from the screen (StateSummary), marked inferred; absent when the program's own word is newer.
+            inferred = surface.Inferred?.Wire(),
             outcome = outcome is null ? null : new
             {
                 at = new DateTimeOffset(DateTime.SpecifyKind(outcome.At, DateTimeKind.Utc)).ToUnixTimeMilliseconds(),

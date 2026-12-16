@@ -235,6 +235,10 @@ holds until the next one; the daemon log names the hook behind each change (`act
 -> idle (hook:Stop)`). Other agents report with `beaglectl activity status` / `report`; the screen is
 read only for a program that says nothing.
 
+If you say nothing about your state, BeagleTerm may show a model's guess from your screen on your
+dock card, marked "inferred". Your own report (`beaglectl activity status`, `activity report`, the
+hooks) always replaces it, so the way to correct a wrong guess is to say what you are doing.
+
 An agent whose turn is over while background agents, shells or monitors it started still run is
 `working` with `phase: background` ("waiting on 2 subagents, 1 shell"), not idle: each of them will
 wake it. This plugin's Stop and SubagentStop hooks report that work for Claude Code
