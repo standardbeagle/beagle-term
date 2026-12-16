@@ -111,18 +111,20 @@ public class ProcessOpenUrlRpcTests
     {
         var (h, window, cli, _) = Rig();
         h.BrowserHostIdentity = "host-test";
-        var token = ProcessTokens.Issue("p1");
+        // The token proves its own terminal; the claimed processId only routes the address to p1's window.
+        var token = ProcessTokens.Issue("p-openurl-caller");
         try
         {
             await CallAsync(h, cli, new Dictionary<string, object> { ["url"] = "http://localhost:8765/open.html", ["processId"] = "p1", [ProcessTokens.Param] = token });
             var p = Assert.Single(Frames(window)).GetProperty("params");
-            // p1 is in no project here: the terminal is the scope.
-            Assert.Equal(BrowserPanelReuse.PanelIdFor("host-test", "terminal:p1", "http://localhost:8765"), p.GetProperty("reusePanelId").GetString());
-            Assert.Equal("p1", p.GetProperty("besideProcessId").GetString());
+            // The caller is in no project here: the terminal is the scope.
+            Assert.Equal(BrowserPanelReuse.PanelIdFor("host-test", "terminal:p-openurl-caller", "http://localhost:8765"),
+                p.GetProperty("reusePanelId").GetString());
+            Assert.Equal("p-openurl-caller", p.GetProperty("besideProcessId").GetString());
         }
         finally
         {
-            ProcessTokens.Revoke("p1");
+            ProcessTokens.Revoke("p-openurl-caller");
         }
 
         // A claimed processId with no token routes the address, but keys nothing.
