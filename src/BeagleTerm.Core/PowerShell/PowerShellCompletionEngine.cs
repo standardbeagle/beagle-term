@@ -17,6 +17,12 @@ internal sealed class PowerShellCompletionEngine
 
     private const int CompletionTimeoutMs = 2000;
 
+    /// <summary>
+    /// Replaces <see cref="CompletionTimeoutMs"/> in a test that holds a completion open and must be the only thing that
+    /// can end it (<see cref="Timeout.Infinite"/>). Process-wide: set it only in a serial collection, and put null back.
+    /// </summary>
+    internal static int? CompletionTimeoutMsForTest { get; set; }
+
     public PowerShellCompletionEngine(Runspace runspace, OutputTypeRegistry outputTypeRegistry)
     {
         _runspace = runspace ?? throw new ArgumentNullException(nameof(runspace));
@@ -232,7 +238,7 @@ internal sealed class PowerShellCompletionEngine
 
             var waitIndex = WaitHandle.WaitAny(
                 [asyncResult.AsyncWaitHandle, cancellationToken.WaitHandle],
-                CompletionTimeoutMs);
+                CompletionTimeoutMsForTest ?? CompletionTimeoutMs);
 
             if (waitIndex != 0)
             {
