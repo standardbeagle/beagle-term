@@ -781,8 +781,9 @@ internal sealed class FleetOveruse : IDisposable
     /// <summary>One episode's next step: find its agent, tell it, nudge it once it is idle, or ask the user.</summary>
     private async Task AdvanceAsync(Episode ep, FleetSnapshotWire snap, DateTimeOffset now, CancellationToken ct)
     {
-        // Decided — unless BeagleTerm decided it and it has since turned severe, which is the user's to decide.
-        if (ep.Busy || (ep.Decision is not null && !(ep.Auto && ep.Severe && !ep.Asked))) return;
+        // Decided — unless BeagleTerm decided it and the user has not been asked: a raise placed without asking
+        // still goes to the user when it turns severe or a reply asks for them (EscalationOf).
+        if (ep.Busy || (ep.Decision is not null && !(ep.Auto && !ep.Asked))) return;
         ep.Busy = true;
         try
         {
@@ -901,16 +902,22 @@ internal sealed class FleetOveruse : IDisposable
     /// no answer within <see cref="EscalateAfter"/>; or "killed" and the run still over
     /// <see cref="EscalateAfter"/> after saying so. Any other answer (finishing, fixed for future runs,
     /// restarting) is the agent handling it, and the user is not asked.
+    /// <para>
+    /// A reply counts the same whoever sent it: an incident nobody was told about (watched, or raised without
+    /// asking) can still be answered — its id is on the run in the Fleet panel and in its events — and a
+    /// needs-user, or a killed that does not happen, reaches the user exactly as for a told agent. Only the
+    /// silence rule (no-reply) needs a told agent: nobody else is expected to answer.
+    /// </para>
     /// </summary>
     internal static string? EscalationOf(Episode ep, DateTimeOffset now)
     {
         if (ep.RunId is null) return null;   // load nobody booked: nobody to ask, nothing to decide
-        if (!ep.HasAgent) return ep.Severe && ep.Traced ? ep.SevereWhy ?? "severe" : null;
         if (ep.Reply?.Action == NeedsUser) return "needs-user";
-        if (ep.Severe) return ep.SevereWhy ?? "severe";
-        if (ep.Reply is null) return ep.ToldAt is { } told && now - told >= EscalateAfter ? "no-reply" : null;
-        if (ep.Reply.Action == Killed && now - ep.Reply.At >= EscalateAfter) return "not-killed";
-        return null;
+        // A severe run nobody can be told about waits for its trace: one may yet find its agent.
+        if (ep.Severe && (ep.HasAgent || ep.Traced)) return ep.SevereWhy ?? "severe";
+        if (ep.Reply is { Action: Killed } killed) return now - killed.At >= EscalateAfter ? "not-killed" : null;
+        if (!ep.HasAgent || ep.Reply is not null) return null;
+        return ep.ToldAt is { } told && now - told >= EscalateAfter ? "no-reply" : null;
     }
 
     /// <summary>

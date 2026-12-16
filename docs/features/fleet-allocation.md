@@ -439,6 +439,10 @@ Either way it is logged (`fleet.overuse: … without asking` / `… left running
 marked on the run in the Fleet panel with `auto: true` ("booking raised automatically", "left running, no
 agent to tell"). If it turns severe afterwards it is put to the user then; a raise already placed stays. An
 agent that was told is never handled for: its answer stands, and its silence still reaches the user.
+An incident nobody was told about can still be answered (its id is on the run in the Fleet panel and in its
+events), and the answer counts as a told agent's would: `needs-user` asks the user at once, `killed` with the
+run still over 5 minutes later asks them (`not-killed`), and the other answers stand the incident down. Only
+`no-reply` needs a told agent: nobody else is expected to answer.
 
 **Load nobody booked.** tman reports `unattributed` PER QUEUE: the host's load less the runs admitted in
 that queue. A queue that admits nothing (runner-a's `rust-test`) therefore reports every booked core as
