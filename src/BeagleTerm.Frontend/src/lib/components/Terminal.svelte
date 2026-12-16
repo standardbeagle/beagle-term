@@ -1273,6 +1273,11 @@ import type { Execution } from '$lib/types';
     return { kind: 'input', connecting: !fg.sessionId && !restoreStatus.connectFailure(fg.id) };
   });
 
+  /** The live terminal block in front (its execution), or null: the prompt, a chat or a page is. */
+  export function frontTerminal(): string | null {
+    return centerSpec.kind === 'xterm' ? centerSpec.executionId : null;
+  }
+
   serveCenterFocus({
     desktopId: () => desktopId ?? desktopStore.activeDesktopId,
     isActive: () => (!desktopId || desktopId === desktopStore.activeDesktopId) && !layerHidden,

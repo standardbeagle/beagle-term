@@ -54,6 +54,7 @@
     "detached-shell-retention.spec.ts": "linux",
     "dialog-a11y.spec.ts": "windows: Linux headless rendering fails axe color-contrast (Linux tier run 2026-12-13)",
     "dock-app-surface.spec.ts": "windows: local shell or ConPTY terminal",
+    "dock-chord.spec.ts": "linux",
     "dock-columns-shown.spec.ts": "linux",
     "dock-columns.spec.ts": "linux",
     "dock-identity.spec.ts": "windows: branches on win32",
