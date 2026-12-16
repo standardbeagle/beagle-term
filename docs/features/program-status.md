@@ -80,6 +80,21 @@ All of revision 0.4 is implemented. `ProgramStatusTests` pins each rule.
   written just before exiting is applied first. RIS removes every record. DECSTR and the
   alternate-screen switches (`?1049`, `?47`) do not: the emulator raises `Terminal.FullReset` for
   RIS only.
+- **Stale-state guards (beyond the spec).** A record must not outlive the work it describes, and
+  programs do not always say when work ends. Claude Code opens a child record per background shell
+  and subagent and never closes one; such records held a terminal at "working" for days. The daemon
+  therefore also drops records in these cases:
+  - **The agent under a shell quits.** `working`, `blocked` and `idle` go, as on the terminal's own
+    exit. A shell without shell integration has no prompt mark to drop them.
+  - **An agent's task ends.** The Stop / SubagentStop hook relays Claude Code's `background_tasks`
+    with their ids. A `working` or `blocked` child record of the agent's own app (`claude-code`) goes
+    when its task is reported ended. A `working` one also goes when the report no longer lists it, if
+    every running task has an id and the report shares the records' ids (nothing runs, or a running
+    task's id is a record's id). A script's records, with an `app` of their own, are never touched
+    (`ProgramStatusSet.CloseEndedTasks`).
+  - **Age.** A `working` record nobody renewed for 12 hours expires, unless the agent's last hook
+    report lists its id as running (`ProgramStatusSet.ExpireStaleWorking`). A program whose work runs
+    longer reports again. `blocked` never expires: a question the user has not answered keeps asking.
 - **Query.** `OSC 7501 ; ? ST` is answered on the terminal's input with
   `OSC 7501 ; ? : states=idle,working,done,blocked,error : kinds=permission,question,auth ST`. The
   reply is written off the read loop, under the input write lock (so it never lands inside a
@@ -172,6 +187,13 @@ One function writes the precedence: `ProgramStatusActivity` (called from
 
 Among the records, any `blocked` outranks any `working`, and `working` outranks a fresh result. A
 worker waiting on the user is the user's turn, even while the root record says `working`.
+
+One exception keeps "busy" apart from "working in the background". When the agent's Stop hook has
+ended its turn and reported background work still running, a `working` from its records is that
+background work, not a new turn: Claude Code keeps its records at `working` while a subagent runs.
+It reads as the turn at rest, and the background hold makes it `working` with `phase: background`
+("waiting on 1 subagent"). A new turn reports itself (UserPromptSubmit, PreToolUse) and ends this.
+A `blocked` record still outranks it.
 
 ## Aliases
 

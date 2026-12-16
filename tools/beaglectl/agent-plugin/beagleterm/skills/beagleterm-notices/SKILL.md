@@ -223,6 +223,20 @@ A kind-`action` notice with no question and no buttons can only be answered in f
 something the user cannot answer in place. The reply's `hint` says so for both: repost with
 `question.options`, or several decisions as `interview_ask`.
 
+## Keep the queue true
+
+A notice is a promise like a status record: the user acts on what it says. Keep it current.
+
+- A running status gets a `key`, and you post the same key again when it changes: "Build:
+  compiling", then "Build: green" or "Build: 2 failures". Never leave "compiling" up after the
+  build ended.
+- Take back what no longer holds: `beaglectl notice withdraw --key <key>` for a status or a question that
+  events overtook (the work was cancelled, you found the answer, the user answered in the terminal).
+- A question you need answered before you can go on: post it with `wait_seconds` (or wait with
+  `notice_wait`). While you wait, your terminal shows needs-input. A question left only in your
+  reply text, with background work still running, reads as "working in background", and the user
+  cannot tell you are waiting for them.
+
 ## Read and take back
 
     beaglectl notice list                      # this project: when, kind, title, from, read/unread

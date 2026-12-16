@@ -80,6 +80,15 @@ internal sealed partial class ProcessRpcHandler
 
     private readonly ConditionalWeakTable<ManagedProcess, PlaceBox> _places = new();
 
+    /// <summary>The last title of a terminal's agent that was a name, and which agent set it.</summary>
+    private sealed class LastTitle
+    {
+        public string? Agent;
+        public string? Title;
+    }
+
+    private readonly ConditionalWeakTable<ManagedProcess, LastTitle> _lastTitles = new();
+
     private void RegisterNameMethods() => Register("process.rename", RpcWork.Plumbing, HandleRename);
 
     /// <summary>
@@ -108,7 +117,17 @@ internal sealed partial class ProcessRpcHandler
         if (agent is not null)
         {
             key = TerminalNameMemory.KeyOf(managed.CurrentResume, [m.Command, .. m.Args]);
-            remembered = NameMemory.TitleFor(key);
+            // A mailbox notice the agent titled itself from is no name (MailboxPing.IsPingTitle): the terminal keeps
+            // what it was called a moment ago, not "Claude Code · project" and not the notice.
+            var box = _lastTitles.GetValue(managed, _ => new LastTitle());
+            lock (box)
+            {
+                if (TerminalNaming.CleanTitle(title, TerminalNaming.ProgramOf(m.Command), agent) is { } clean)
+                    (box.Agent, box.Title) = (agent, clean);
+                // Only in place of a notice: a title the agent reset itself (a new conversation) is not stood in for.
+                remembered = MailboxPing.IsPingTitle(title) && box.Agent == agent ? box.Title : null;
+            }
+            remembered ??= NameMemory.TitleFor(key);
         }
         var (_, project, folder) = place is { } known ? Remember(managed, known) : PlaceOf(managed);
         var result = TerminalNaming.Resolve(new TerminalNaming.Facts(given, title, remembered, agent, project, folder, m.Command, m.Args, managed.ShellTitle));

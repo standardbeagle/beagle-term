@@ -219,6 +219,7 @@ type hookCaller interface {
 
 // backgroundTask is one entry of Claude Code's Stop / SubagentStop `background_tasks`.
 type backgroundTask struct {
+	ID          string `json:"id"`
 	Type        string `json:"type"`
 	Status      string `json:"status"`
 	Description string `json:"description"`
@@ -247,6 +248,11 @@ func backgroundReportParams(processID string, in io.Reader) (map[string]any, boo
 			break
 		}
 		task := map[string]any{"type": clipCell(t.Type, 64), "status": clipCell(t.Status, 64)}
+		// The task's id is what closes the status record the agent opened for it once it has ended
+		// (ProgramStatusSet.CloseEndedTasks); only an id the protocol could have named a record by is sent.
+		if len(t.ID) <= 128 && programStatusIDRe.MatchString(t.ID) {
+			task["id"] = t.ID
+		}
 		if d := firstNonEmpty(t.Description, t.Name); d != "" {
 			task["description"] = clipCell(d, 200)
 		}
