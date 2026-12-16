@@ -848,8 +848,10 @@
     // Reject clearly-bogus transient layout ticks; a wide monitor legitimately
     // exceeds the old 200-col ceiling, so only fence off nonsense values.
     if (dims.cols < 10 || dims.rows < 2 || dims.cols > 1000 || dims.rows > 1000) return;
+    // Cleared before the comparison: a box that shrank and came back within the delay has nothing to
+    // apply, and the pending size of its middle must not be.
+    if (resizeTimeoutId !== null) { clearTimeout(resizeTimeoutId); resizeTimeoutId = null; }
     if (dims.cols === lastCols && dims.rows === lastRows) return;
-    if (resizeTimeoutId !== null) clearTimeout(resizeTimeoutId);
     resizeTimeoutId = setTimeout(() => {
       resizeTimeoutId = null;
       if (!pty || !processId || destroyed) return;

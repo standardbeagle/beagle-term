@@ -61,6 +61,7 @@
     "dock.spec.ts": "windows: drives WSL",
     "download-tree.spec.ts": "windows: drives WSL",
     "drop-upload.spec.ts": "windows: drives WSL",
+    "earlier-output-reachable.spec.ts": "linux",
     "editor-file-safety.spec.ts": "linux",
     "error-output.spec.ts": "linux",
     "events.spec.ts": "linux",

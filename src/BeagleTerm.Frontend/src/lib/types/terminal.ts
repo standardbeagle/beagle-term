@@ -258,6 +258,8 @@ export interface Execution {
    *  workspace), and the backend defaults missing ids to the local session. */
   sessionManagerId?: string;
   startTime: Date;
+  /** When a command that waited in the queue was submitted: starting restarts `startTime` and renames the block. */
+  submittedAt?: Date;
   endTime?: Date;
   outputs: TerminalOutput[];
   exitCode?: number;

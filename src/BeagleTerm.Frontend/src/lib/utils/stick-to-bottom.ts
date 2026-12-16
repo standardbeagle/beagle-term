@@ -1,5 +1,5 @@
 /**
- * Stick-to-bottom for a scrolling transcript (the agent chats' `.messages`).
+ * Stick-to-bottom for a scrolling transcript (the agent chats' `.messages`, a terminal pane's blocks).
  *
  * While the reader is at the end, every change to the content keeps them there — a streamed chunk
  * growing the last message, a new row, a fold opening or closing, an image or markdown laying out
@@ -52,8 +52,14 @@ export function isNearBottom(m: ScrollMetrics, threshold = STICK_THRESHOLD_PX): 
 export function onScroll(state: StickState, m: ScrollMetrics): StickState {
   const movedUp = m.scrollTop < state.lastScrollTop;
   let following = state.following;
-  if (isNearBottom(m)) following = true;
-  else if (movedUp) following = false;
+  // Near the end but still moving up is the first step of a scroll away (a smooth wheel scroll starts
+  // with a few px): it must not undo `onUserScrollUp`, or the next pin takes the reader back down.
+  // Exactly at the end is the browser's clamp after the content shrank.
+  if (isNearBottom(m)) following = state.following || !movedUp || distanceFromBottom(m) <= 1;
+  // A small move up with the content resized since it was last seen is the browser's: the content shrank
+  // (a "Waiting…" line went) and grew again before this event was delivered, so it reads as a step away.
+  else if (movedUp && (m.scrollHeight === state.lastScrollHeight || state.lastScrollTop - m.scrollTop > STICK_THRESHOLD_PX))
+    following = false;
   return {
     following,
     unseen: following ? false : state.unseen,
@@ -91,7 +97,30 @@ export interface StickToBottom {
   jumpToEnd(smooth?: boolean): void;
   /** Restore a saved position (a remount); follows only if that position is at the end. */
   restore(scrollTop: number): void;
+  /** Keep pinned through this element's size changes too. Returns the release. */
+  watch(target: Element): () => void;
   dispose(): void;
+}
+
+export interface StickOptions {
+  /**
+   * Watch every direct child's size (default). False when the caller names what to watch with
+   * `watch` — a child with no box of its own (`display: contents`), or one whose growth is the
+   * reader's doing (opening a fold) and must not move the view.
+   */
+  watchChildren?: boolean;
+}
+
+/**
+ * Whether a wheel or swipe up from `target` scrolls something inside `el` rather than `el` itself: a
+ * scrollable table, say. (A terminal that takes the event calls preventDefault, checked apart.)
+ */
+function scrollsInside(target: EventTarget | null, el: HTMLElement): boolean {
+  if (typeof Element === 'undefined' || !(target instanceof Element)) return false;
+  for (let n: Element | null = target; n && n !== el; n = n.parentElement) {
+    if (n.scrollTop > 0 && /auto|scroll/.test(getComputedStyle(n).overflowY)) return true;
+  }
+  return false;
 }
 
 function prefersReducedMotion(): boolean {
@@ -105,6 +134,7 @@ function prefersReducedMotion(): boolean {
 export function attachStickToBottom(
   el: HTMLElement,
   onChange: (s: { following: boolean; unseen: boolean }) => void,
+  { watchChildren = true }: StickOptions = {},
 ): StickToBottom {
   let state = initialStickState();
   const metrics = (): ScrollMetrics => ({
@@ -135,7 +165,7 @@ export function attachStickToBottom(
     report();
   };
   const handleWheel = (e: WheelEvent) => {
-    if (e.deltaY >= 0) return;
+    if (e.deltaY >= 0 || e.defaultPrevented || scrollsInside(e.target, el)) return;
     state = onUserScrollUp(state, metrics());
     report();
   };
@@ -143,7 +173,7 @@ export function attachStickToBottom(
   const handleTouchStart = (e: TouchEvent) => { touchY = e.touches[0]?.clientY ?? null; };
   const handleTouchMove = (e: TouchEvent) => {
     const y = e.touches[0]?.clientY;
-    if (touchY !== null && y !== undefined && y > touchY) {
+    if (touchY !== null && y !== undefined && y > touchY && !e.defaultPrevented && !scrollsInside(e.target, el)) {
       state = onUserScrollUp(state, metrics());
       report();
     }
@@ -160,11 +190,11 @@ export function attachStickToBottom(
   const resize = typeof ResizeObserver === 'function' ? new ResizeObserver(contentChanged) : null;
   if (resize) {
     resize.observe(el);
-    for (const child of Array.from(el.children)) resize.observe(child);
+    if (watchChildren) for (const child of Array.from(el.children)) resize.observe(child);
   }
   const mutation = typeof MutationObserver === 'function'
     ? new MutationObserver((records) => {
-        for (const r of records) {
+        if (watchChildren) for (const r of records) {
           r.addedNodes.forEach((n) => { if (n instanceof Element) resize?.observe(n); });
           r.removedNodes.forEach((n) => { if (n instanceof Element) resize?.unobserve(n); });
         }
@@ -191,6 +221,10 @@ export function attachStickToBottom(
       const m = metrics();
       state = { ...state, following: isNearBottom(m), unseen: false, lastScrollTop: m.scrollTop, lastScrollHeight: m.scrollHeight };
       report();
+    },
+    watch(target: Element) {
+      resize?.observe(target);
+      return () => resize?.unobserve(target);
     },
     dispose() {
       resize?.disconnect();
