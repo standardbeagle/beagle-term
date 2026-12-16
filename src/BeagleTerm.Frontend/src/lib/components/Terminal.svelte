@@ -39,6 +39,10 @@
   import { composeBlockCopy, copySourcesIn } from '$lib/utils/block-copy';
   import PaneInterruptionMarker from './PaneInterruptionMarker.svelte';
   import PaneControls from './PaneControls.svelte';
+  import CountMark from './marks/CountMark.svelte';
+  import { processMessages } from '$lib/stores/process-messages.svelte';
+  import { openMessages, terminalIdsOf } from '$lib/stores/terminal-marks';
+  import { unreadWords } from '$lib/utils/unread-messages';
   import PaneCloseButton from './PaneCloseButton.svelte';
   import { processProjectName } from '$lib/stores/process-identity';
   import { closeTerminalBlockAct } from '$lib/stores/process-close';
@@ -1982,6 +1986,14 @@ import type { Execution } from '$lib/types';
          (process-drag.svelte.ts) — never the body, where a drag selects text. A shell pane's blocks
          carry no placement controls of their own (a tile's, a chat's and a page's headers do), so
          its splits are here; `lone` is the header of a shell shown alone, which has no zoom. -->
+    <!-- Messages the pane's agents have not read, at the end of its title (every view's mark: CountMark). -->
+    {#snippet mailMark(processId: string)}
+      {@const process = processById.get(processId)}
+      {@const owners = process ? terminalIdsOf(process) : []}
+      {@const unread = processMessages.unread(owners)}
+      <CountMark kind="message" size="small" count={unread} label={unreadWords(unread)}
+        onopen={(el) => openMessages(owners, process?.name ?? 'this terminal', el)} />
+    {/snippet}
     {#snippet paneHeader(processId: string, focused: boolean, lone: boolean)}
       <div class="pane-title pane-reveal-host" class:focused class:lone data-testid={lone ? 'lone-pane-title' : 'pane-title'}
         data-process-id={processId}
@@ -1990,6 +2002,7 @@ import type { Execution } from '$lib/types';
         >{#if paneProjectOf(processId)}<span class="pane-project" data-testid="pane-project"
           title={`Project: ${paneProjectOf(processId)}`}>{paneProjectOf(processId)}</span>{/if}<span
           class="pane-name">{processById.get(processId)?.name ?? ''}</span>
+        {@render mailMark(processId)}
         {#if desktopId && splitsFromTitle(processId)}
           <PaneSplitButtons {desktopId} {processId} testIdPrefix="pane-title"
             zoom={lone ? undefined : { zoomed: paneLayout?.zoomed === processId, toggle: () => desktopStore.togglePaneZoom(desktopId!, processId) }} />
@@ -2088,6 +2101,8 @@ import type { Execution } from '$lib/types';
              terminal in the new half; there is no "Show beside what is in front" (noSplit): a
              terminal's place is the main panel, and "Into the main panel" is the way back there when
              a shell on its session can hold it (inline-pty-dock.ts mergeTile). -->
+        <!-- Alone on screen a tile has no pane title: its own header carries the messages mark. -->
+        {#if !splitActive}{@render mailMark(tile!)}{/if}
         <PaneControls desktopId={desktopId!} processId={tile!} noSplit
           merge={desktopStore.canMergeTerminal(desktopId!, tile!) ? () => mergeTile(tile!) : undefined} />
       {/snippet}

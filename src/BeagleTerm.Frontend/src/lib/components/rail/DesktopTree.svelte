@@ -26,6 +26,7 @@
   import { sessionStore } from '$lib/stores/session.svelte';
   import { attentionStore } from '$lib/stores/attention.svelte';
   import { openDesktop, openNode } from '$lib/utils/rail-open';
+  import { messagesMenuItem, terminalIdsOf } from '$lib/stores/terminal-marks';
   import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
   import { keybindingsStore, type RailAction } from '$lib/stores/keybindings.svelte';
   import { desktopRowKey, hostNoteRowKey, moreRowKey, railClock, railGraph, railStore } from '$lib/stores/rail.svelte';
@@ -349,11 +350,24 @@
     );
   }
 
+  /** The keyboard's way to a row's unread messages (its mark is the pointer's): the first line of its menu. */
+  function mailItems(node: RailNode): ContextMenuItem[] {
+    const id = 'activityId' in node ? node.activityId : null;
+    return id ? messagesMenuItem([id], node.title, () => rowEl(node.key)) : [];
+  }
+
+  /** A desktop's terminals that have no row of their own on screen: folded away, or past "+ n more". */
+  function mailIdsOf(desktop: Desktop): string[] {
+    const shown = new Set((children.get(desktop.id)?.shown ?? []).map((n) => ('activityId' in n ? n.activityId : null)));
+    return desktop.processes.flatMap(terminalIdsOf).filter((id) => !shown.has(id));
+  }
+
   function openProcessMenu(desktopId: string, node: RailNode, at?: { x: number; y: number }) {
     const processId = processOf(desktopId, node);
-    if (!processId) return;
+    const items = [...mailItems(node), ...(processId ? processMenuItems(desktopId, node, processId) : [])];
+    if (items.length === 0) return;
     const r = rowEl(node.key)?.getBoundingClientRect();
-    onMenu?.(at?.x ?? (r?.left ?? 0) + 24, at?.y ?? r?.bottom ?? 0, processMenuItems(desktopId, node, processId));
+    onMenu?.(at?.x ?? (r?.left ?? 0) + 24, at?.y ?? r?.bottom ?? 0, items);
   }
 
   function renameProcess(desktopId: string, processId: string, name: string) {
@@ -526,7 +540,7 @@
     | { kind: 'process'; key: string; desktopId: string; processId: string; dy: number; target: string | null };
 
   /** A press on these is the control's own, never a drag (the row buttons are spans, §5.3). */
-  const ROW_DRAG_IGNORE = `${DRAG_INTERACTIVE}, .chev, .acts, .activity-badge.pressable`;
+  const ROW_DRAG_IGNORE = `${DRAG_INTERACTIVE}, .chev, .acts, .activity-badge.pressable, .count-mark`;
 
   let drag = $state<DragState | null>(null);
   /** The row that was just dropped: it animates home instead of jumping. */
@@ -742,6 +756,7 @@
       tabStop={tabStop === desktopRowKey(desktop.id)}
       aggregate={graph.aggregateOf(desktop.id)}
       badges={desktop.processes.length === 1 && !kids ? badgesOf(desktop.processes) : []}
+      mailIds={mailIdsOf(desktop)}
       expanded={!!kids}
       {groupId}
       posinset={idx + 1}
@@ -789,7 +804,7 @@
             executing={!!proc && desktopStore.isProcessExecuting(proc.id)}
             desktopName={desktop.name}
             foreground={!!pid && desktop.foregroundProcessId === pid}
-            onContextMenu={pid ? (e) => openProcessMenu(desktop.id, node, { x: e.clientX, y: e.clientY }) : undefined}
+            onContextMenu={pid || mailItems(node).length ? (e) => openProcessMenu(desktop.id, node, { x: e.clientX, y: e.clientY }) : undefined}
             onClose={pid ? () => closeProcess(desktop.id, pid) : undefined}
             renaming={!!pid && renamingKey === node.key}
             onRename={pid ? (name) => renameProcess(desktop.id, pid, name) : undefined}

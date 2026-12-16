@@ -8,7 +8,7 @@
   import { isTerminalEscapeChord, isTerminalFocused, shouldYieldToTerminal } from '$lib/utils/terminal-focus';
   import { attentionStore } from '$lib/stores/attention.svelte';
   import { processActivity } from '$lib/stores/process-activity.svelte';
-  // Self-starting: records process:message (beaglectl msg send) for the window's processes.
+  // Self-starting: each terminal's unread messages, as its daemon counts them.
   import '$lib/stores/process-messages.svelte';
   import { createProcessAttention } from '$lib/stores/process-attention';
   import { turnOutcomes } from '$lib/stores/turn-outcomes.svelte';
@@ -74,6 +74,7 @@
   import AttachSessionDialog from '$lib/components/AttachSessionDialog.svelte';
   import SettingsOverlay from '$lib/components/SettingsOverlay.svelte';
   import CommandFormOverlay from '$lib/components/forms/CommandFormOverlay.svelte';
+  import MessagesPopover from '$lib/components/marks/MessagesPopover.svelte';
   import InterviewPopup from '$lib/components/surfaces/interview/InterviewPopup.svelte';
   import QuestionsPill from '$lib/components/QuestionsPill.svelte';
   import QuestionQueueDialog from '$lib/components/QuestionQueueDialog.svelte';
@@ -1316,6 +1317,8 @@
   {/if}
   <!-- An interview's questions, over the window (opened from its pane's button, its dock card or the Inbox). -->
   <InterviewPopup />
+  <!-- A terminal's unread messages, from any view's mark. -->
+  <MessagesPopover />
   {#if questions.open}
     <IsolatedRegion name="questions queue"><QuestionQueueDialog onFocusWork={focusWork} /></IsolatedRegion>
   {/if}

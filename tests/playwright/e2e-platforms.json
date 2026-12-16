@@ -88,6 +88,7 @@
     "live-shelf.spec.ts": "windows: local shell or ConPTY terminal",
     "live-upgrade.spec.ts": "windows: local shell or ConPTY terminal",
     "local-session-reattach.spec.ts": "windows: local shell or ConPTY terminal",
+    "messages-every-view.spec.ts": "linux",
     "mobile-acp-chat.spec.ts": "linux",
     "mobile-auto-update.spec.ts": "windows: local shell or ConPTY terminal",
     "mobile-card-identity-fixture.spec.ts": "linux",

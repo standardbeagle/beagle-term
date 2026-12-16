@@ -766,6 +766,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     killProcess,
     canDismissProcess,
     processHoldsRunningWork,
+    liveInlineDaemonIds,
     dismissProcess,
     renameProcess,
     closePtySession,

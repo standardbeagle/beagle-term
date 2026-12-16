@@ -40,7 +40,7 @@ export interface DockHoverInput {
 
 export type HoverRowKey =
   | 'agent' | 'program' | 'project' | 'cwd' | 'host' | 'state' | 'waiting' | 'status' | 'last'
-  | 'desktop' | 'reviews' | 'vars';
+  | 'desktop' | 'reviews' | 'vars' | 'asks' | 'messages' | 'cpu' | 'memory';
 
 export interface HoverRow {
   key: HoverRowKey;

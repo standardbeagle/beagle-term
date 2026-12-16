@@ -29,6 +29,7 @@ import type { Approvals } from './approvals';
 import type { ShellListing, WindowsShell } from '$lib/utils/windows-shells';
 import { parsePrompt, promptIdOf, promptRefusalWords, type ConsolePromptEnded, type ConsolePromptWire, type PromptAnswer } from './console-prompt';
 import { keysToBase64, refusalText } from './screen-model';
+import { readMessages, type WaitingMessage } from '$lib/utils/unread-messages';
 import { hostLabelOf } from '$lib/utils/host-name';
 import { chosenName } from '$lib/utils/card-identity';
 import { cardLooks, type CardLook } from './card-facts';
@@ -205,6 +206,8 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
   let places = $state<Record<string, TerminalPlace>>({});
   /** The terminal open in the terminal view (W5), by process id; null = the inbox. */
   let opened = $state<string | null>(null);
+  /** The terminal whose unread messages are on screen. */
+  let messagesFor = $state<string | null>(null);
   /** The opened terminal as it was when opened: a terminal that leaves the listing (it ended) keeps its view. */
   let openedAs: TerminalActivity | null = null;
   let placesTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1057,6 +1060,18 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
         { timeoutMs: SUMMARY_TIMEOUT_MS });
       if (!outcome.ok) return { view: null, error: outcome.error.message };
       return summaryOf(outcome.value, project.hostKey, project.key);
+    },
+    /** What waits unread for one terminal's agent, to show (`process:messages`, the observe scope). Takes nothing. */
+    async loadMessages(a: Pick<TerminalActivity, 'processId' | 'via'>): Promise<{ ok: true; messages: WaitingMessage[] } | { ok: false; error: string }> {
+      const outcome = await transport.request<{ messages?: unknown }>('process:messages', { processId: a.processId, ...(a.via ? { sessionManagerId: a.via } : {}) });
+      return outcome.ok ? { ok: true, messages: readMessages(outcome.value.messages) } : { ok: false, error: outcome.error.message };
+    },
+    /** The terminal whose unread messages the sheet shows, as it is now; null when it is closed (or the terminal ended). */
+    get messagesFor(): TerminalActivity | null {
+      return messagesFor ? activity[messagesFor] ?? null : null;
+    },
+    showMessages(processId: string | null): void {
+      messagesFor = processId;
     },
     /** The Windows shells a project's host can open now (`shell:list`); none on a host that is not WSL, or that cannot say. */
     async windowsShells(project: Pick<HostProject, 'via'>): Promise<WindowsShell[]> {

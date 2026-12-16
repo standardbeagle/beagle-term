@@ -59,6 +59,10 @@
   import { lastOutputOf } from '$lib/stores/rail.svelte';
   import type { OrbState } from './StateOrb.svelte';
   import StateOrb from './StateOrb.svelte';
+  import CountMark from '../marks/CountMark.svelte';
+  import { processMessages } from '$lib/stores/process-messages.svelte';
+  import { openMessages } from '$lib/stores/terminal-marks';
+  import { unreadWords } from '$lib/utils/unread-messages';
   import MetaLine, { type MetaPhrase } from './MetaLine.svelte';
   import RailIcon, { type RailIconName } from './rail-icons.svelte';
   import InboxHistory from './InboxHistory.svelte';
@@ -275,6 +279,14 @@
     return entry.since !== undefined ? shortAge(entry.since, now) : null;
   }
 
+  /** The terminal a row is about, when it is about one. */
+  function terminalOf(entry: InboxEntry): string | null {
+    const it = entry.item;
+    return (it.kind === 'thread' || it.kind === 'outcome') && 'activityId' in it.node ? it.node.activityId : null;
+  }
+  /** Messages that terminal's agent has not read (the daemon's count). */
+  const unreadOf = (entry: InboxEntry): number => processMessages.unread(terminalOf(entry));
+
   function secondsLeft(entry: InboxEntry): number | null {
     return entry.deadline !== undefined ? Math.max(0, Math.ceil((entry.deadline - now) / 1000)) : null;
   }
@@ -289,11 +301,20 @@
     const card = entry.card;
     const lead = card ? [entry.title, card.context, card.host, ...entry.where].filter(Boolean) as string[] : [entry.title];
     const meta = card ? activityOf(entry).map((p) => p.text) : [...entry.phrases, ...entry.where];
-    return [...lead, ...meta, entry.status, age ? `${age} ago` : null]
+    const unread = unreadOf(entry);
+    return [...lead, ...meta, entry.status, unread ? unreadWords(unread) : null, age ? `${age} ago` : null]
       .filter(Boolean)
       .join(', ');
   }
 </script>
+
+{#snippet mailMark(entry: InboxEntry)}
+  {@const id = terminalOf(entry)}
+  {#if id}
+    <CountMark kind="message" size="small" count={unreadOf(entry)} label={unreadWords(unreadOf(entry))}
+      tabindex={entry.key === stop ? 0 : -1} onopen={(el) => openMessages([id], entry.title, el)} />
+  {/if}
+{/snippet}
 
 <div class="inbox" bind:this={listEl} data-testid="inbox-lens">
   {#if empty}
@@ -332,7 +353,7 @@
               <span class="tx">
                 <span class="l1">
                   <span class="t" title={titleOf(entry)}>{entry.title}</span>
-                  {#if ageOf(entry)}<span class="age">{ageOf(entry)}</span>{/if}
+                  {@render mailMark(entry)}{#if ageOf(entry)}<span class="age">{ageOf(entry)}</span>{/if}
                 </span>
                 {#if entry.card}<span class="ctx" data-testid="inbox-card-context"><MetaLine phrases={contextOf(entry)} />{#if entry.card.host}<span class="host-chip" title={entry.card.hostTitle} data-testid="inbox-card-host">{entry.card.host}</span>{/if}</span>{/if}
                 <MetaLine phrases={metaOf(entry)} />
@@ -445,7 +466,7 @@
     <span class="tx">
       <span class="l1">
         <span class="t" title={titleOf(entry)}>{entry.title}</span>
-        {#if ageOf(entry)}<span class="age">{ageOf(entry)}</span>{/if}
+        {@render mailMark(entry)}{#if ageOf(entry)}<span class="age">{ageOf(entry)}</span>{/if}
       </span>
       {#if entry.card}<span class="ctx" data-testid="inbox-card-context"><MetaLine phrases={contextOf(entry)} />{#if entry.card.host}<span class="host-chip" title={entry.card.hostTitle} data-testid="inbox-card-host">{entry.card.host}</span>{/if}</span>{/if}
       <MetaLine phrases={metaOf(entry)} />
@@ -742,6 +763,9 @@
     color: var(--text-muted);
     font-variant-numeric: tabular-nums;
   }
+
+  .l1 :global(.count-mark) { margin: -1px 0 -1px auto; }
+  .l1 :global(.count-mark + .age) { margin-left: 0; }
 
   .host-line {
     color: var(--text-muted);

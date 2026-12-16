@@ -4,6 +4,7 @@
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { restoreStatus } from '$lib/stores/restore-status.svelte';
+  import { messagesMenuItem, terminalIdsOf } from '$lib/stores/terminal-marks';
   import { railStore, railGraph } from '$lib/stores/rail.svelte';
   import { send } from '$lib/stores/messages';
   import { loadUiPrefs } from '$lib/stores/ui-prefs';
@@ -305,8 +306,10 @@
       }
     );
     if (!items) return;
+    const row = () => document.querySelector<HTMLElement>(`[data-row-key="${CSS.escape(`desktop:${desktopId}`)}"]`);
+    const mail = messagesMenuItem(desktop.processes.flatMap(terminalIdsOf), desktop.name, row);
 
-    contextMenu = { x: e.clientX, y: e.clientY, items };
+    contextMenu = { x: e.clientX, y: e.clientY, items: [...mail, ...items] };
   }
 
   onMount(() => {
@@ -612,6 +615,7 @@
         type="button"
         class="sidebar-btn collapse-btn"
         onclick={toggleCollapse}
+        data-testid="rail-collapse"
         aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
         title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
       ><RailIcon name={collapsed ? 'expand' : 'collapse'} /></button>

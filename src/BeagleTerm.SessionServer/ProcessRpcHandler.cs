@@ -152,6 +152,15 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     internal Action<ManagedProcess, ActivityClassifier.Verdict>? MailboxActivity { get; set; }
 
     /// <summary>
+    /// Set by <see cref="MessageRpcHandler"/>: how many messages wait unread in a process's mailbox. The daemon's word,
+    /// said on every <c>process.activity</c> and listing row (<see cref="MailWire"/>); no client counts for itself.
+    /// </summary>
+    internal Func<ManagedProcess, int>? UnreadMailOf { get; set; }
+
+    /// <summary>The <c>mail</c> field of an activity frame or row; null only where nothing keeps mailboxes.</summary>
+    internal static object? MailWire(int? unread) => unread is { } n ? new { unread = n } : null;
+
+    /// <summary>
     /// Raised once a process leaves the index, by exit (<see cref="OnProcessExited"/>) or by the
     /// backstop (<see cref="PruneExitedProcesses"/>). Set by <see cref="Surfaces.SurfaceRpcHandler"/>:
     /// its surfaces close with it.
@@ -859,6 +868,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             // knew only working and waiting terminals until each next changed (an idle agent looked like a shell).
             agent = managed.DetectedAgent,
             title = surface.Title,
+            // Messages other processes sent it that it has not read yet (process messaging).
+            mail = MailWire(UnreadMailOf?.Invoke(managed)),
             // The rest of what the push carries about the program's own words (status line, progress, OSC 1337
             // user variables): a page that reloaded, or missed the one push, fills its row from this listing and
             // would otherwise show them only after the terminal next changed state.

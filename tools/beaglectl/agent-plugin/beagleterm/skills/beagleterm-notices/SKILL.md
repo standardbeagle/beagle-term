@@ -101,6 +101,8 @@ something the user must do (add buttons or a `question`, never only words). Seve
 (default), `warning` or `error`; a category names the source, `<tool>.<kind>` lowercase (`ci.e2e`).
 The queue and the Inbox show only a row - kind, `title`, who, when - and the `summary` under it (one
 line, up to 200 characters); the user clicks it to read the body in a column beside the terminals.
+A notice the user has read leaves the list (it is kept, under "Earlier"); a question, or an `action`
+not yet acted on, stays there until it is answered, dismissed or withdrawn.
 
     notice_post {kind: "answer", title: "Why the deploy failed", body: "The lock on the host was ..."}
     notice_post {title: "Gate green", summary: "4012 passed; two known network flakes skipped.", category: "ci.e2e"}

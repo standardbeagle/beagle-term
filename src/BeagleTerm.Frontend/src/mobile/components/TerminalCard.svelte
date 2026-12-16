@@ -16,6 +16,8 @@
   import { cardFactsOf, phoneCardOf, type CardLook } from '../card-facts';
   import type { TerminalCard } from '../terminals-model';
   import CardHeader from './CardHeader.svelte';
+  import CountMark from '$lib/components/marks/CountMark.svelte';
+  import { unreadWords } from '$lib/utils/unread-messages';
 
   interface Props {
     card: TerminalCard;
@@ -28,11 +30,14 @@
     /** The list already says the host (grouped by host): the card does not repeat it. */
     hideHost?: boolean;
     onopen: (processId: string) => void;
+    /** Shows the messages its agent has not read. */
+    onmessages?: (processId: string) => void;
   }
 
-  let { card, now, look, preview, focused = false, hideHost = false, onopen }: Props = $props();
+  let { card, now, look, preview, focused = false, hideHost = false, onopen, onmessages }: Props = $props();
 
   const a = $derived(card.activity);
+  const unread = $derived(a.unread ?? 0);
   const identity = $derived<CardIdentity>(look?.identity ?? cardIdentity(cardFactsOf(a, undefined, null)));
   const tell = $derived(look?.disambiguator ?? null);
   const when = $derived(ago(card.since, now).replace(/ ago$/, ''));
@@ -50,13 +55,15 @@
   data-state={card.state}
   data-focused={focused || undefined}
   onclick={() => onopen(card.processId)}
-  aria-label={cardAccessibleName(identity, card.label, tell)}
+  aria-label={`${cardAccessibleName(identity, card.label, tell)}${unread ? `, ${unreadWords(unread)}` : ''}`}
 >
   <StateRing state={card.state} announce={false} />
   <CardHeader {identity} disambiguator={tell} {hideHost} />
   <span class="top">
     <span class="pill" data-state={card.state} data-testid="mobile-terminal-state"><span class="dot" aria-hidden="true"></span>{card.label}</span>
     <span class="when" title="Time in this state">{when}{#if lastActive} · active {lastActive}{/if}</span>
+    <!-- The card is one button, so this is a pointer's shortcut; opened, the terminal's header has it as a button. -->
+    <CountMark kind="message" size="touch" inert count={unread} label={unreadWords(unread)} onopen={() => onmessages?.(card.processId)} />
   </span>
   {#if task}<span class="task" data-testid="mobile-card-task">{task}</span>{/if}
   {#if card.state === 'needs-input' && preview?.length}
@@ -99,6 +106,10 @@
     align-items: center;
     gap: 8px;
   }
+
+  /* At the state row's end, in the pill's own height: nothing moves when it comes or goes. */
+  .top { min-height: 26px; }
+  .top :global(.count-mark) { margin-left: auto; }
 
   .pill {
     --state: var(--accent-green, #2e7d32);

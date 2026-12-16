@@ -49,6 +49,10 @@
   import RailIcon from './rail-icons.svelte';
   import ActivityBadges from '../ActivityBadges.svelte';
   import { badgeText, type OwnedBadge } from '$lib/terminal/activity-badges';
+  import CountMark from '../marks/CountMark.svelte';
+  import { processMessages } from '$lib/stores/process-messages.svelte';
+  import { openMessages } from '$lib/stores/terminal-marks';
+  import { unreadWords } from '$lib/utils/unread-messages';
 
   interface Props {
     desktop: Desktop;
@@ -81,6 +85,8 @@
      * terminal has no row of its own below to carry them: shown under the name, pressable on mousedown like the row's other buttons. Never attention — no class, no badge.
      */
     badges?: OwnedBadge[];
+    /** Its terminals with no row of their own below: their unread messages are marked here. */
+    mailIds?: readonly string[];
     expanded?: boolean;
     /** The id of the children group this row owns while expanded. */
     groupId?: string;
@@ -120,6 +126,7 @@
     tabStop = false,
     aggregate = EMPTY_AGGREGATE,
     badges = [],
+    mailIds = [],
     expanded = false,
     groupId,
     posinset,
@@ -159,6 +166,7 @@
   const badge = $derived(
     desktopBadge({ needsInput: needsInput || aggregate.needs > 0, connection: connectionIndicator, executing, failed: hasError, unseen })
   );
+  const mail = $derived(processMessages.unread(mailIds));
   const hasChildren = $derived(aggregate.total > 0);
   const counts = $derived(aggregatePhrases(aggregate));
   const unreadText = $derived(unseen && unreadCount > 0 ? `${unreadCount > 99 ? '99+' : unreadCount} unread` : '');
@@ -199,6 +207,7 @@
       badgeLabel && !((badge === 'needs' && aggregate.needs > 0) || (badge === 'working' && aggregate.working > 0)) ? badgeLabel : null,
       ...(several ? [] : counts),
       ...badges.map(badgeText),
+      mail ? unreadWords(mail) : null,
       'Enter to open',
       canClose ? 'Delete to close' : null
     ].filter(Boolean).join(', ')
@@ -301,6 +310,9 @@
     {indicator}
     {badgeLabel}
   />
+  {#if collapsed}
+    <span class="corner">{@render mailMark()}</span>
+  {/if}
 
   {#if !collapsed}
     <span class="tx">
@@ -321,6 +333,7 @@
         {:else}
           <span class="t tab-name">{desktop.name}</span>
         {/if}
+        {@render mailMark()}
       </span>
       <MetaLine {phrases} lead={host || localUpgrade ? hostLead : undefined} />
       {#if badges.length > 0}
@@ -356,6 +369,11 @@
     </span>
   {/if}
 </div>
+
+{#snippet mailMark()}
+  <CountMark kind="message" size="small" inert count={mail} label={unreadWords(mail)}
+    onopen={(el) => openMessages(mailIds, desktop.name, el)} />
+{/snippet}
 
 {#snippet hostLead()}
   {#if host}
@@ -495,6 +513,12 @@
     text-overflow: ellipsis;
     font-weight: 600;
   }
+
+  /* At the line's end: the name gives way, and nothing else moves when it comes or goes. */
+  .l1 :global(.count-mark) { margin: 0 0 0 auto; }
+  /* The narrow rail: over the tile's top corner, its state badge keeping the bottom one. */
+  .corner { position: absolute; top: 0; right: 1px; z-index: 1; display: flex; }
+  .corner :global(.count-mark) { height: 12px; padding: 0 3px; gap: 2px; font-size: 10px; }
 
   .card.active .t {
     font-weight: 700;

@@ -112,7 +112,21 @@ internal sealed class ProcessMailboxes
         lock (_lock) return _recent.TryGetValue(id, out var r) ? r : null;
     }
 
+    /// <summary>
+    /// Raised, outside the lock, whenever what some mailbox holds may have changed: a message arrived, was read
+    /// (recv, ack, hook, socket), moved or was dropped. Never by a peek. What is unread is what is still held, so this
+    /// is when the unread count a window shows is out of date (<c>mail.unread</c> on <c>process.activity</c>).
+    /// </summary>
+    internal Action? Changed { get; set; }
+
     public EnqueueResult Enqueue(Message message)
+    {
+        var result = EnqueueCore(message);
+        if (result == EnqueueResult.Ok) Changed?.Invoke();
+        return result;
+    }
+
+    private EnqueueResult EnqueueCore(Message message)
     {
         lock (_lock)
         {
@@ -142,6 +156,20 @@ internal sealed class ProcessMailboxes
     }
 
     /// <summary>
+    /// The newest <paramref name="max"/> messages still unread at any of <paramref name="addresses"/>, oldest first, and
+    /// how many are unread in all. Reads only: nothing is taken, no receipt is written, the ping gate is untouched.
+    /// </summary>
+    public (int Unread, IReadOnlyList<Message> Newest) Waiting(IReadOnlyList<string> addresses, int max)
+    {
+        lock (_lock)
+        {
+            var all = addresses.Distinct(StringComparer.Ordinal)
+                .SelectMany(a => _boxes.TryGetValue(a, out var box) ? box.Items : []).ToList();
+            return (all.Count, all.Skip(Math.Max(0, all.Count - max)).ToList());
+        }
+    }
+
+    /// <summary>
     /// Up to <paramref name="max"/> of the oldest messages; removed unless <paramref name="peek"/>.
     /// With <paramref name="wait"/>, waits for the first one to arrive (an empty list on timeout).
     /// </summary>
@@ -153,14 +181,14 @@ internal sealed class ProcessMailboxes
         while (true)
         {
             Task arrived;
+            List<Message> taken;
             lock (_lock)
             {
-                var got = TakeLocked(address, max, peek);
-                if (got.Count > 0) return got;
+                taken = TakeLocked(address, max, peek);
                 _boxes.TryGetValue(address, out var box);
                 // Woken by Prune: the address no longer names a live process. Recreating its mailbox
                 // here would bring back what Prune just dropped, so the wait ends empty.
-                if (waitedOn is not null && !ReferenceEquals(box, waitedOn)) return [];
+                if (taken.Count == 0 && waitedOn is not null && !ReferenceEquals(box, waitedOn)) return [];
                 if (box is null)
                 {
                     if (wait <= TimeSpan.Zero || _boxes.Count >= MaxMailboxes) return [];
@@ -169,6 +197,11 @@ internal sealed class ProcessMailboxes
                 }
                 waitedOn = box;
                 arrived = box.Arrived.Task;
+            }
+            if (taken.Count > 0)
+            {
+                if (!peek) Changed?.Invoke();
+                return taken;
             }
             var remaining = deadline - DateTime.UtcNow;
             if (remaining <= TimeSpan.Zero) return [];
@@ -200,6 +233,13 @@ internal sealed class ProcessMailboxes
     /// <paramref name="via"/> (<c>ack</c>, or how the reader says it took them: <c>hook</c>, <c>socket</c>).
     /// </summary>
     public int Ack(string address, IReadOnlyCollection<string>? ids, string via = "ack")
+    {
+        var removed = AckCore(address, ids, via);
+        if (removed > 0) Changed?.Invoke();
+        return removed;
+    }
+
+    private int AckCore(string address, IReadOnlyCollection<string>? ids, string via)
     {
         lock (_lock)
         {
@@ -277,6 +317,7 @@ internal sealed class ProcessMailboxes
             }
         }
         foreach (var w in wake) w.TrySetResult();
+        if (dropped > 0 || moved > 0) Changed?.Invoke();
         if (dropped > 0 || moved > 0)
             ServerLog.Log($"Mailboxes: dropped {dropped} of exited processes ({droppedMessages} unread message(s)); " +
                 $"moved {moved} to the address their process goes by now");

@@ -21,9 +21,18 @@
   let active = $state(initial ?? tabs[0]?.id ?? '');
   let track = $state<HTMLElement | null>(null);
 
+  /**
+   * The tab a tap is scrolling to. On the way the track passes the tabs between, and first the one it leaves: none of
+   * those is showing. Without this a tap showed the new tab, then the old one, then the new one again, and a panel that
+   * acts on being left (the Messages tab lets go of what was read) acted in the middle. A finger on the track ends it.
+   */
+  let heading: string | null = null;
+
   function onScroll(): void {
     if (!track) return;
     const i = tabAt(track.scrollLeft, track.clientWidth, tabs.length);
+    if (heading !== null && tabs[i]?.id !== heading) return;
+    heading = null;
     if (tabs[i] && tabs[i].id !== active) active = tabs[i].id;
   }
 
@@ -31,6 +40,7 @@
     active = id;
     const i = tabs.findIndex((t) => t.id === id);
     if (!track || i < 0) return;
+    heading = tabAt(track.scrollLeft, track.clientWidth, tabs.length) === i ? null : id;
     if (typeof track.scrollTo === 'function') track.scrollTo({ left: i * track.clientWidth, behavior: 'smooth' });
     else track.scrollLeft = i * track.clientWidth;
   }
@@ -49,7 +59,7 @@
       data-testid="{testid}-tab" onclick={() => go(t.id)}>{t.label}</button>
   {/each}
 </div>
-<div class="track" bind:this={track} onscroll={onScroll} data-testid="{testid}-track">
+<div class="track" bind:this={track} onscroll={onScroll} ontouchstart={() => { heading = null; }} onwheel={() => { heading = null; }} data-testid="{testid}-track">
   {#each tabs as t (t.id)}
     <div class="panel" role="tabpanel" aria-label={t.label} data-panel={t.id} inert={active !== t.id || undefined}>
       {@render panel(t.id, active === t.id)}

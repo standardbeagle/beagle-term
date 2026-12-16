@@ -5,7 +5,8 @@
 
 <script lang="ts">
   /**
-   * One project's notice queue (spec §6.5), at the top of the Projects lens: newest first, each a
+   * One project's notices (spec §6.5), at the top of the Projects lens: the unread ones and those still needing
+   * the user (`posts.listsFor`), newest first, with the read ones behind "Earlier"; each a
    * TL;DR row — kind, headline, the poster's summary, who and when. The rail is too narrow to read a
    * notice in, so it NEVER renders a body or a page: the row opens the notice in the desktop's notice
    * column (NoticeColumn), which is where it is read, its page opened and its actions pressed (an
@@ -31,7 +32,10 @@
 
   let { windowKey, name, focusId = null }: Props = $props();
 
-  const list = $derived(notices.forProject(windowKey));
+  const lists = $derived(notices.listsFor(windowKey));
+  const list = $derived(lists.current);
+  /** The read ones, behind one quiet line; closed each time the queue opens. */
+  let showEarlier = $state(false);
   const unread = $derived(list.filter((n) => !n.readAt));
   /** The notice the active desktop's column shows, marked on its row. */
   const shownRef = $derived(desktopStore.activeDesktopId ? noticeColumn.refOf(desktopStore.activeDesktopId) : undefined);
@@ -48,7 +52,7 @@
   $effect(() => {
     const id = focusId;
     if (!id || focused) return;
-    const n = list.find((x) => x.id === id);
+    const n = [...lists.current, ...lists.earlier].find((x) => x.id === id);
     if (!n) return;
     focused = true;
     untrack(() => {
@@ -85,7 +89,7 @@
 <section class="notices" aria-label={`Notices for ${name}`} data-testid="project-notices" bind:this={root}>
   <header>
     <span class="name">{name}</span>
-    <span class="count">{unread.length ? `${unread.length} unread` : list.length ? 'all read' : 'no notices'}</span>
+    <span class="count">{unread.length ? `${unread.length} unread` : list.length || lists.earlier.length ? 'all read' : 'no notices'}</span>
     <span class="grow"></span>
     {#if unread.length}
       <button type="button" class="link" onclick={() => void notices.markRead(list).then(report)}>Mark all read</button>
@@ -96,11 +100,22 @@
     <button type="button" class="close" aria-label="Close notices" onclick={() => notices.closePanel()}>{'×'}</button>
   </header>
   {#if error}<p class="err" role="alert">{error}</p>{/if}
-  {#if list.length === 0}
+  {#if list.length === 0 && lists.earlier.length > 0}
+    <p class="empty" data-testid="notices-none-unread">Nothing unread.</p>
+  {:else if list.length === 0}
     <p class="empty">Nothing posted for this project. Agents post here with <code>beaglectl notice post</code>.</p>
   {/if}
+  {@render rows(list)}
+  {#if lists.earlier.length > 0}
+    <button type="button" class="link earlier" aria-expanded={showEarlier} data-testid="notices-earlier"
+      onclick={() => { showEarlier = !showEarlier; }}>{showEarlier ? 'Hide earlier' : `Earlier (${lists.earlier.length})`}</button>
+    {#if showEarlier}{@render rows(lists.earlier)}{/if}
+  {/if}
+</section>
+
+{#snippet rows(items: readonly Notice[])}
   <ul>
-    {#each list as n (n.id)}
+    {#each items as n (n.id)}
       {@const headline = noticeHeadline(n)}
       {@const tldr = noticeTldr(n)}
       {@const verb = n.answerable ? 'Answer' : n.kind === 'action' ? 'Act' : 'Read'}
@@ -149,7 +164,7 @@
       </li>
     {/each}
   </ul>
-</section>
+{/snippet}
 
 <style>
   .notices {
@@ -310,6 +325,9 @@
     background: var(--bg-hover);
     color: var(--text-primary);
   }
+  .link:focus-visible {
+    outline: 2px solid var(--focus-ring);
+  }
   .link,
   .close {
     border: none;
@@ -318,6 +336,10 @@
     font: inherit;
     cursor: pointer;
     padding: 0 2px;
+  }
+  .link.earlier {
+    margin-top: 4px;
+    color: var(--text-muted);
   }
   .close {
     color: var(--text-muted);

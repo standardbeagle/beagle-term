@@ -137,6 +137,9 @@ public class WindowAuthorityInvariantTests
             (Needs.Any, "msg.send from the user's window with no terminal behind it: a phone's compose box, typed as the user's own words, under the device rules"),
         [Ss + "MessageRpcHandler.cs::&& (!client.IsLocalWindow || request.GetParam(\"device\") is { ValueKind: JsonValueKind.True });"] =
             (Needs.Any, "a remote window is always a device; the local window only when it says it relays one (a flag that only narrows)"),
+        [Ss + "MessageRpcHandler.cs::if (!client.IsWindow && (caller.ProcessId is null || caller.ProcessId != peer?.Id))"] =
+            (Needs.Any, "msg.waiting: the user looking at what waits unread in a terminal's mailbox; it only reads and cannot " +
+                        "consume, and a phone can already watch that terminal's screen"),
         [Ss + "ProcessRpcHandler.Watch.cs::if (mine >= (client.IsWindow ? MaxWatchesPerWindow : MaxWatchesPerClient)) refused = \"Too many watches on this connection\";"] =
             (Needs.Any, "process.watch: a window relays every paired device's terminal views over one connection, so its cap is larger; a watch only reads"),
         // ---- new web devices (W3) -----------------------------------------------------------------

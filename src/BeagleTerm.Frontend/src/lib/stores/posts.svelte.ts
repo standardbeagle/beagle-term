@@ -25,14 +25,15 @@ import { sessionManagerStore } from './session-manager.svelte';
 import { desktopStore } from './desktop.svelte';
 import { attentionStore } from './attention.svelte';
 import { editRounds } from './edit-rounds.svelte';
+import { noticeColumn } from './notice-column.svelte';
 import { parseRoundDiff, type RoundDiff } from '$lib/utils/post-round';
 
 export type {
   NoticeKind, NoticeSeverity, NoticeAction, PostOption, PostQuestion, PostAnswer, PostSurface, PostState, Post, Notice,
   PostAnswerInput
 } from './post-model';
-export { parsePost, inQueue, asks } from './post-model';
-import { parsePost, asks, inQueue, str, objOf, type Post, type Notice, type PostAnswerInput } from './post-model';
+export { parsePost, inQueue, asks, isCurrent, needsUser } from './post-model';
+import { parsePost, asks, inQueue, isCurrent, str, objOf, type Post, type Notice, type PostAnswerInput } from './post-model';
 
 /** Bounds what one window holds from one host (the daemon keeps 2000). */
 export const MAX_NOTICES_PER_HOST = 2000;
@@ -289,7 +290,21 @@ export function createPostsStore() {
     get unread(): Notice[] {
       return allNotices().filter((n) => !n.readAt);
     },
-    /** A project's notices (by the window's project key), newest first. */
+    /**
+     * A project's notices as its lists show them, newest first: `current` (unread, or still needing the user) and
+     * `earlier` (read). One the user is reading now — in the notice column of the desktop in front — stays current until they close
+     * it or move on, so it never goes from under them.
+     */
+    listsFor(windowKey: string, desktopId: string | null = desktopStore.activeDesktopId): { current: Notice[]; earlier: Notice[] } {
+      const current: Notice[] = [];
+      const earlier: Notice[] = [];
+      for (const n of allNotices()) {
+        if (n.windowKey !== windowKey) continue;
+        (isCurrent(n) || noticeColumn.isShown(desktopId, n) ? current : earlier).push(n);
+      }
+      return { current, earlier };
+    },
+    /** A project's notices (by the window's project key), read ones included, newest first. */
     forProject(windowKey: string): Notice[] {
       return allNotices().filter((n) => n.windowKey === windowKey);
     },
