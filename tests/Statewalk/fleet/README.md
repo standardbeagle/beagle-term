@@ -46,23 +46,6 @@ run's 800 scenarios take seconds. A daemon process has no test clock a client ca
 `FleetAllocations.UseOveruse` is the one product seam it needs: it wires an over-use check built on another
 host so that `fleet.overuseReply` reaches it; `StartOveruseCheck` uses it too.
 
-## Known disagreement (a product finding, not fixed here)
-
-`overuse.kdl` follows the documented policy, and 18 of its scenarios fail on one point: **an answer to an
-incident nobody was told about never reaches the user.** For a watched incident (no agent to tell),
-`fleet.overuseReply` with `needs-user` is accepted, the stage turns `replied`, and the user is never asked;
-`killed` followed by 5 minutes of the run still over is not escalated either. `FleetOveruse.EscalationOf`
-returns before it reads the reply when the episode has no agent. Shortest paths:
-
-```
-reset → detectOrphan → replyNeedsUser          expected Asked (escalated needs-user), observed Replied
-reset → detectOrphan → replyKilled → fiveMinutes   expected Asked (escalated not-killed), observed RepliedKilled
-```
-
-Either the reply should escalate as it does for a told agent, or an incident nobody was sent should refuse
-replies (`no-incident`); accepting it and dropping it is neither. The failures stay until the product
-decides, so the run exits 1.
-
 ## Not covered
 
 `beaglectl`'s own argument handling and the window relay (a lease or reply forwarded from another host's

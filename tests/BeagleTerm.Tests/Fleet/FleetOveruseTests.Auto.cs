@@ -165,6 +165,68 @@ public sealed partial class FleetOveruseTests
         Assert.Single(rig.Asked);
     }
 
+    // ---- a reply to an incident nobody was told about -----------------------------------------------
+
+    /// <summary>An ordinary run over its booking on a machine tman measures, nothing traced to a terminal: watched.</summary>
+    private static async Task<(Rig Rig, FleetOveruse.Episode Ep)> WatchedAsync()
+    {
+        var rig = new Rig();
+        rig.Runs.Add(new Run());
+        await rig.PollForAsync(OveruseRule.SustainFor + Poll * 2);
+        var ep = Assert.Single(rig.Check.Episodes);
+        Assert.Equal(("watching", false), (ep.Stage, ep.HasAgent));
+        Assert.Empty(rig.Asked);
+        return (rig, ep);
+    }
+
+    /// <summary>statewalk (tests/Statewalk/fleet, overuse.kdl): reset → detectOrphan → replyNeedsUser.</summary>
+    [Fact]
+    public async Task AWatchedIncident_AnsweredNeedsUser_AsksTheUserAtOnce()
+    {
+        var (rig, ep) = await WatchedAsync();
+        Assert.True(rig.Check.Reply(ep.Incident, FleetOveruse.NeedsUser, "someone should look", "relayed").Ok);
+        await rig.PollAsync();
+        var q = Assert.Single(rig.Asked);
+        Assert.Equal(FleetOveruse.WindowOwner, q.OwnerProcessId);   // no terminal to carry it: the Fleet panel
+        Assert.Equal(("asked", "needs-user"), (ep.Stage, ep.Escalated));
+    }
+
+    /// <summary>statewalk (tests/Statewalk/fleet, overuse.kdl): reset → detectOrphan → replyKilled → fiveMinutes.</summary>
+    [Fact]
+    public async Task AWatchedIncident_AnsweredKilled_ButStillOver_IsPutToTheUserAfterTheWindow()
+    {
+        var (rig, ep) = await WatchedAsync();
+        Assert.True(rig.Check.Reply(ep.Incident, FleetOveruse.Killed, null, null).Ok);
+        await rig.PollForAsync(FleetOveruse.EscalateAfter - Poll);
+        Assert.Empty(rig.Asked);
+        await rig.PollForAsync(Poll * 2);
+        Assert.Single(rig.Asked);
+        Assert.Equal(("asked", "not-killed"), (ep.Stage, ep.Escalated));
+    }
+
+    [Fact]
+    public async Task AWatchedIncident_AnsweredFinishing_IsNotPutToTheUser_AndItsSilenceIsNeverNoReply()
+    {
+        var (rig, ep) = await WatchedAsync();
+        Assert.True(rig.Check.Reply(ep.Incident, FleetOveruse.Finishing, null, null).Ok);
+        await rig.PollForAsync(FleetOveruse.EscalateAfter * 2);
+        Assert.Empty(rig.Asked);
+        Assert.Equal("replied", ep.Stage);
+    }
+
+    [Fact]
+    public async Task AnIncidentRaisedWithoutAsking_AnsweredNeedsUser_AsksTheUser_AndTheBookingStays()
+    {
+        var rig = await UnmeasuredHoldAsync(waiting: 0, nestedCores: 9);
+        Assert.Single(rig.Raised);
+        var ep = rig.Check.Episodes[0];
+        Assert.True(rig.Check.Reply(ep.Incident, FleetOveruse.NeedsUser, null, null).Ok);
+        await rig.PollAsync();
+        Assert.Single(rig.Asked);
+        Assert.Equal("needs-user", ep.Escalated);
+        Assert.Single(rig.Check.Bookings);
+    }
+
     [Fact]
     public async Task AnAgentThatWasTold_IsNeverHandledForIt_ItsSilenceStillReachesTheUser()
     {
