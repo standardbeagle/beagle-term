@@ -337,6 +337,8 @@ export type TerminalOutput =
        * daemon takes its shutdown-ledger record (and types the continuation into an agent that was working).
        */
       continueOf?: string;
+      /** Opened beside another terminal (a pane's Split): that one's daemon id. The daemon starts this one where it is now. */
+      cwdOf?: string;
       /** The repository `cwd` is in, as the daemon read it at the spawn (its reply's `repo`). In memory only. */
       repo?: RepoIdentity }
   | { type: 'ai-response'; content: string; done: boolean }

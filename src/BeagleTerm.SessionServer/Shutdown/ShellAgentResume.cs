@@ -83,6 +83,10 @@ internal static class ShellAgentResume
         return kept;
     }
 
+    /// <summary>The pid of the nearest <paramref name="agent"/> under the shell, or null: whose directory its conversation is filed under.</summary>
+    internal static int? AgentPid(int rootPid, IReadOnlyList<AgentProcessDetector.ProcInfo> table, string agent) =>
+        rootPid > 0 && table.Count > 0 ? FindAgent(rootPid, table, agent)?.Pid : null;
+
     /// <summary>The nearest process of <paramref name="agent"/> under the shell, breadth first.</summary>
     private static AgentProcessDetector.ProcInfo? FindAgent(int rootPid, IReadOnlyList<AgentProcessDetector.ProcInfo> table, string agent)
     {

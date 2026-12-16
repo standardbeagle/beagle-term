@@ -2270,12 +2270,13 @@ export function createDesktopRestore(deps: RestoreDeps) {
         restart: (sessionId, choice) => {
           const rec = mine.find((r) => r.sessionId === sessionId);
           return deps.restartInlinePty(ownerProcessId, {
-            command: rec?.command ?? '', argv: rec?.argv, cwd: rec?.cwd, continueOf: sessionId
+            command: rec?.command ?? '', argv: rec?.argv, cwd: rec?.cwd || continuable[sessionId]?.cwd, continueOf: sessionId
           }, sessionManagerId, choice);
         },
         restartNeedsCwd: (sessionId) => {
           const rec = mine.find((r) => r.sessionId === sessionId);
-          return restartNeedsChoice(rec?.cwd, recordArgv({ command: rec?.command ?? '', argv: rec?.argv }));
+          // The daemon's record of where its work was counts as recorded (its restart starts there in any case).
+          return restartNeedsChoice(rec?.cwd || continuable[sessionId]?.cwd, recordArgv({ command: rec?.command ?? '', argv: rec?.argv }));
         },
         // Resume, when the program recorded how (OSC 7577): offered by the marker in place of
         // Restart, run as given, never automatically.
@@ -2695,6 +2696,10 @@ export function createDesktopRestore(deps: RestoreDeps) {
         // OSC 7577: the command the tile's own program said it resumes with, as the daemon kept it.
         const tileResume = parseResumable(outcome.value.resumable)[daemonProcessId];
         const tileContinuable = parseContinuable(outcome.value.continuable)[daemonProcessId];
+        // Where a restart runs: the tile's recorded start, else where the daemon recorded its work at the cut. The
+        // daemon starts a restart naming `continueOf` in its record's directory regardless (WorkCwd.ForSpawn); this
+        // only spares the user a "Restart in…" question the daemon can already answer.
+        const restartCwd = p.startCwd || tileContinuable?.cwd;
         interruptions.report({
           sessionManagerId,
           sessionIds: [daemonProcessId],
@@ -2714,7 +2719,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
           // offering it) would append a second spawn block, and two processes would run in the
           // tile with only one of them ever recorded.
           // The tile's own argv, for what it names (a claude conversation the host can place).
-          restartNeedsCwd: () => restartNeedsChoice(p.startCwd, tileArgvList(p)),
+          restartNeedsCwd: () => restartNeedsChoice(restartCwd, tileArgvList(p)),
           restart: (_sessionId: string, choice?: RestartChoice): RestartResult | Promise<RestartResult> => {
             if (restarted) return { ok: true };
             // On the tile's CURRENT session manager: by the time Restart is clicked the tab has
@@ -2748,7 +2753,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
               flushSync();
               return { ok: true };
             };
-            const where = startCwdFor(p.startCwd, tileArgvList(p), currentManager(), choice, deps.restartCwd);
+            const where = startCwdFor(restartCwd, tileArgvList(p), currentManager(), choice, deps.restartCwd);
             return where instanceof Promise ? where.then(startIn) : startIn(where);
           },
           // Resume: the program's own command, run as given in this tile — no resume rule, no

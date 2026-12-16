@@ -476,6 +476,12 @@ export interface Continuable {
   continue: boolean;
   /** The reason in a word (`agent-was-working`, `not-rerunnable`, `auto-restart-off`, …). */
   why: string;
+  /**
+   * Where the terminal's work was when it was cut off, as the daemon recorded it: its restart (`continueOf`) starts
+   * there whatever directory the page sends. A fact for the marker — a terminal whose start directory the page never
+   * recorded need not ask the user where to run it.
+   */
+  cwd?: string;
 }
 
 /** The daemon's `continuable` answer (`sm:processes`, `process:interrupted`): `{ id: decision }`, malformed entries dropped. */
@@ -484,9 +490,12 @@ export function parseContinuable(wire: unknown): Record<string, Continuable> {
   if (!wire || typeof wire !== 'object' || Array.isArray(wire)) return out;
   for (const [id, value] of Object.entries(wire as Record<string, unknown>)) {
     if (!value || typeof value !== 'object') continue;
-    const v = value as { restart?: unknown; continue?: unknown; why?: unknown };
+    const v = value as { restart?: unknown; continue?: unknown; why?: unknown; cwd?: unknown };
     if (typeof v.restart !== 'boolean') continue;
-    out[id] = { restart: v.restart, continue: v.continue === true, why: typeof v.why === 'string' ? v.why : '' };
+    out[id] = {
+      restart: v.restart, continue: v.continue === true, why: typeof v.why === 'string' ? v.why : '',
+      ...(typeof v.cwd === 'string' && v.cwd.length > 0 && v.cwd.length <= 4096 ? { cwd: v.cwd } : {})
+    };
   }
   return out;
 }

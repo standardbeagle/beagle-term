@@ -308,6 +308,9 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         // A restart of a terminal a stop or replace cut off: the daemon takes its ledger record and decides whether to
         // type the continuation once the agent is back at its prompt (ShutdownLedger). This hop only carries it.
         if (JsonPayload.String(payload, "continueOf") is { Length: > 0 and <= 64 } continueOf) rpcParams["continueOf"] = continueOf;
+        // A split or new pane opened from a terminal: the daemon starts it where that terminal is now (WorkCwd), which
+        // only the daemon can see. This hop only carries it.
+        if (JsonPayload.String(payload, "cwdOf") is { Length: > 0 and <= 64 } cwdOf) rpcParams["cwdOf"] = cwdOf;
         // A restart of a recovered /claude chat takes over that chat's prompt queue; the daemon decides whether it
         // drains (its --resume proven) or pauses. This hop only carries it.
         if (JsonPayload.String(payload, "adoptQueueOf") is { Length: > 0 and <= 64 } adoptQueueOf) rpcParams["adoptQueueOf"] = adoptQueueOf;

@@ -493,6 +493,7 @@
             attachSessionId={group.attachSessionId ?? liveSessionId}
             sessionManagerId={group.sessionManagerId}
             cwd={group.cwd}
+            cwdOf={group.cwdOf}
             respawnOf={group.respawnOf}
             continueOf={group.continueOf}
             fromCommand={group.fromCommand}

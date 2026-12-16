@@ -110,6 +110,23 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         return ProcessCwd.Resolve(CwdReader, reported, Model.Pid, front);
     }
 
+    /// <summary>What the shell last reported as its directory (<c>OSC 7</c> / <c>OSC 9;9</c>), or null: handed to the next daemon in a live upgrade.</summary>
+    internal OscSignals.CwdReport? ReportedCwd
+    {
+        get { lock (_activityLock) return _reportedCwd; }
+    }
+
+    /// <summary>
+    /// The adopter's half of <see cref="ReportedCwd"/>: what the shell said before the upgrade. Without it an adopted
+    /// PowerShell (whose <c>Set-Location</c> never moves the process's own directory) was placed back where it started
+    /// until its next prompt, and a restart of it ran there. A report the shell has made since is kept.
+    /// </summary>
+    internal void RestoreReportedCwd(string? path, string? host)
+    {
+        if (path is not { Length: > 0 }) return;
+        lock (_activityLock) _reportedCwd ??= new OscSignals.CwdReport(path, host);
+    }
+
     /// <summary>A process's directory as this host's reader says, or null.</summary>
     internal static string? ProcCwd(int? pid) => pid is > 0 ? ProcessCwd.Platform.CwdOf(pid.Value) : null;
 

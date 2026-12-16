@@ -41,7 +41,10 @@ internal sealed class DaemonShutdownHost(
             var id = managed.Model.Id;
             var known = processes.Panes.TryGet(id, out var p);
             var pane = known ? PaneRegistry.PaneId(p!.Number) : null;
-            var cwd = LiveCwd(managed.Model.Pid) ?? managed.LaunchCwd ?? (known ? p!.Cwd : null);
+            // Where its work is (the one rule, ProcessRpcHandler.WorkCwdOf): shown on the plan, and recorded for its restart.
+            string? cwd;
+            try { cwd = processes.WorkCwdOf(managed); }
+            catch (Exception) { cwd = LiveCwd(managed.Model.Pid) ?? managed.LaunchCwd ?? (known ? p!.Cwd : null); }
             string? agent;
             try { agent = managed.DetectedAgent; }
             catch (Exception) { agent = null; }
@@ -52,7 +55,7 @@ internal sealed class DaemonShutdownHost(
             rows.Add(new ShutdownTerminal(id, pane, processes.NameOf(id) ?? managed.Model.Name, state, Tilde(cwd),
                 agent, line, managed.RunOnce)
             {
-                Record = LedgerRecord(managed, state, agent, line, now),
+                Record = LedgerRecord(managed, state, agent, line, now) with { Cwd = cwd },
                 Chat = chat,
                 Resumable = chat && managed.CurrentResume is not null,
             });
