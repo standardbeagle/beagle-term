@@ -89,6 +89,11 @@
     sessionManagerId?: string;
     /** Where the process starts (an isolated task's worktree). Applies to a fresh spawn only; a reattach keeps its own. */
     cwd?: string;
+    /**
+     * A terminal opened beside another (a pane's Split): that terminal's daemon id. The daemon starts this one where
+     * that one is NOW (`process:spawn {cwdOf}`), which `cwd` — where it was first started — is not. Fresh spawn only.
+     */
+    cwdOf?: string;
     /** "Start again": the daemon spawns the request it kept under this id; command/args/cwd only label it. */
     respawnOf?: string;
     /** A restart of a terminal a stop or replace cut off: its id on the daemon that went (`process:spawn {continueOf}`). */
@@ -107,7 +112,7 @@
   }
 
   let {
-    command, args = [], psSessionId: _psSessionId, attachSessionId, sessionManagerId, cwd, respawnOf, continueOf,
+    command, args = [], psSessionId: _psSessionId, attachSessionId, sessionManagerId, cwd, cwdOf, respawnOf, continueOf,
     fromCommand = false, executionId: _executionId, isFullscreen = false, completed = false,
     refreshToken = 0,
     onSessionCreated, onSessionExited, onFocus, onBlur
@@ -1359,13 +1364,13 @@
             spawnAdopted = true;
           } else {
             spawnCorrelationId = processStore.spawnProcess(sessionManagerId!, command ?? '', lastCols, lastRows, args, true, cwd, respawnOf,
-              desktopStore.inlineSpawnPlacement(_executionId), continueOf);
+              desktopStore.inlineSpawnPlacement(_executionId), continueOf, undefined, cwdOf);
             slotCorrelationId = spawnCorrelationId;
             // With what was asked for, so the store can send it again if the daemon answers that it
             // no longer knows the session manager (see desktopStore.respawnAfterSessionManagerGone).
             desktopStore.registerInlineSpawn(_executionId, spawnCorrelationId,
               { command: command ?? '', args, cols: lastCols, rows: lastRows, cwd, ...(respawnOf ? { respawnOf } : {}),
-                ...(continueOf ? { continueOf } : {}) });
+                ...(continueOf ? { continueOf } : {}), ...(cwdOf ? { cwdOf } : {}) });
           }
         }
       }

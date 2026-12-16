@@ -122,10 +122,17 @@ anything (`Shutdown/ShutdownLedger.cs`, the daemon's decision; the window only c
   during the wait, and a stopped thing never comes back. A cancelled plan drops its records and tells each agent that was
   working to carry on. A stop with no plan (`server.shutdown {immediately}`) records at its final step.
 - **Decided by the next daemon.** Restore's `sm.reconcile` / `sm.listProcesses` (with `resumeFor`) answers
-  `continuable: { <old id>: { restart, continue, why, cut, action } }` beside `resumable`, for records stamped with another
+  `continuable: { <old id>: { restart, continue, why, cut, action, cwd } }` beside `resumable`, for records stamped with another
   daemon's instance id. `restart`: on (`BEAGLE_AUTO_RESTART`, default on) and re-runnable. `continue`: an agent that was
   not idle at the announcement - working, waiting on the user, or unknown (a stray "continue" at an idle prompt costs
   little; a stranded agent is what this exists to end).
+- **Back where the work was.** Each record keeps the directory its work was in at the cut (`WorkCwd`, decided by
+  the daemon): a terminal spawned as an agent (`claude -c`) where it started; a shell with an agent inside where that
+  agent runs; anything else where it is now (its shell's OSC 7, else its foreground program's directory, else its own).
+  A spawn naming `continueOf` starts there whatever `cwd` the window sends - the window only knows where the terminal
+  was first STARTED, and `claude --continue` / `agy --continue` pick the newest conversation of the directory they start
+  in. A directory that no longer exists falls back to the window's `cwd`. `cwd` on `continuable` spares the user the
+  "Restart in..." question when the window recorded no start directory.
 - **Re-run by default.** Builds, test runs, lints and checks start over. Not re-run: a spawn with `once`
   (`beaglectl op start --once`), and command lines matching `RerunPolicy` (`git push`, `gh pr merge`, `gh release create`,
   `tman push-win`, `tman install-win`, `npm`/`pnpm`/`cargo publish`, `dotnet nuget push`, `docker push`, plus

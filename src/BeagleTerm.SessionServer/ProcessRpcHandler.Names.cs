@@ -80,6 +80,46 @@ internal sealed partial class ProcessRpcHandler
 
     private readonly ConditionalWeakTable<ManagedProcess, PlaceBox> _places = new();
 
+    /// <summary>
+    /// Where a terminal's WORK is: the directory a restart of it must start in, and the one rule for it
+    /// (<see cref="WorkCwd"/>). Read uncached — it is asked once, when a stop or replace records the terminal.
+    /// </summary>
+    internal string? WorkCwdOf(ManagedProcess managed)
+    {
+        string? agent;
+        try { agent = managed.DetectedAgent; }
+        catch (Exception) { agent = null; }
+        var command = managed.Model.Command;
+        var spawnedAsAgent = ClaudeResumeArgv.IsClaude(command)
+            || (agent is not null && string.Equals(ActivityClassifier.ProgramName(command), agent, StringComparison.OrdinalIgnoreCase));
+        string? agentCwd = null;
+        if (agent is not null && !spawnedAsAgent && managed.Model.Pid is int root && root > 0)
+        {
+            try
+            {
+                if (Shutdown.ShellAgentResume.AgentPid(root, managed.ProcessTable(), agent) is { } agentPid)
+                    agentCwd = managed.CwdReader.CwdOf(agentPid);
+            }
+            catch (Exception ex) { ServerLog.Log($"work cwd: {managed.Id}: the agent's directory was not read ({ex.GetType().Name})"); }
+        }
+        string? live = null;
+        try { live = managed.LiveCwd(); }
+        catch (Exception) { live = null; }
+        var pane = _panes.TryGet(managed.Model.Id, out var p) ? p.Cwd : null;
+        return WorkCwd.Of(spawnedAsAgent, agentCwd, live, managed.LaunchCwd, pane);
+    }
+
+    /// <summary>
+    /// Where the live terminal <paramref name="processId"/> is now (<see cref="CurrentCwdOf"/>), for a terminal opened
+    /// beside it (<c>process.spawn {cwdOf}</c>); null when it is not a live terminal of this daemon.
+    /// </summary>
+    internal string? BesideCwd(string? processId)
+    {
+        if (processId is not { Length: > 0 and <= 64 } || !TryGetLiveProcess(processId, out var managed)) return null;
+        try { return CurrentCwdOf(managed); }
+        catch (Exception) { return null; }
+    }
+
     private void RegisterNameMethods() => Register("process.rename", RpcWork.Plumbing, HandleRename);
 
     /// <summary>

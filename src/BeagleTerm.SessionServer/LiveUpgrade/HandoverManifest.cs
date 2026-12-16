@@ -101,6 +101,13 @@ internal sealed record HandedProcess
     public int? PaneWindow { get; init; }
     public string? PaneTitle { get; init; }
     public string? PaneCwd { get; init; }
+    /// <summary>
+    /// What the terminal's shell last reported as its directory (<c>OSC 7</c> / <c>OSC 9;9</c>) and the host it named:
+    /// where it is now, which a PowerShell's own process directory never says. Absent when it reported none, and from an
+    /// older donor.
+    /// </summary>
+    public string? ReportedCwd { get; init; }
+    public string? ReportedCwdHost { get; init; }
     /// <summary>The name someone chose for the terminal (<c>process.rename</c>): what it is called on every surface.</summary>
     public string? GivenName { get; init; }
     public List<string>? Tags { get; init; }
