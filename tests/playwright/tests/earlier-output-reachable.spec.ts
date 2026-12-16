@@ -269,6 +269,20 @@ test.describe('output above a terminal stays reachable', () => {
     expect(await scroller(page).evaluate((el) => el.scrollTop), 'output pulled the view back down').toBe(top);
   });
 
+  test('a queued command that starts does not move a user who scrolled up after submitting it', async ({ page }) => {
+    await open(page);
+    await print(page, 'early', 200);
+    const submit = async (command: string) => { await textarea(page).fill(command); await textarea(page).press('Enter'); };
+    await submit('Start-Sleep -Seconds 4; "first-done"');
+    await expect(page.locator(`${active} .execution-block`)).toHaveCount(2);
+    await submit(slowly('queued', 60));
+    await expect(page.locator(`${active} .execution-block`)).toHaveCount(3);
+    await scrollUp(page);
+    const top = await scroller(page).evaluate((el) => el.scrollTop);
+    await expect(scroller(page)).toContainText('queued-60', { timeout: 30_000 });
+    expect(await scroller(page).evaluate((el) => el.scrollTop), 'the queued command pulled the view down').toBe(top);
+  });
+
   test('scrolled up, a new inline terminal is followed as it grows', async ({ page }) => {
     await open(page);
     await print(page, 'early', 200);

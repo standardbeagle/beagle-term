@@ -82,7 +82,7 @@ import type { Execution } from '$lib/types';
   import { liveShelfVisibility, observeVisibility } from '$lib/stores/live-shelf.svelte';
   import { followsAfterResize } from '$lib/utils/live-shelf';
   import { attachStickToBottom, STICK_THRESHOLD_PX, type StickToBottom } from '$lib/utils/stick-to-bottom';
-  import { endsWithNewBlock, startTimes } from '$lib/utils/pane-follow';
+  import { endsWithNewBlock, submitTimes } from '$lib/utils/pane-follow';
   import { onRevealLatest, revealLatestAfterLayout } from '$lib/utils/reveal-latest';
   import type { DesktopOverlayState } from '$lib/stores/desktop-overlay.svelte';
 
@@ -1750,7 +1750,7 @@ import type { Execution } from '$lib/types';
     const resumed: string[] = [];
     const next = new Map<string, ReadonlySet<number>>();
     for (const [pane, list] of lists) {
-      const times = startTimes(list);
+      const times = submitTimes(list);
       if (endsWithNewBlock(seenBlocks.get(pane), list)) resumed.push(pane);
       next.set(pane, times);
     }
