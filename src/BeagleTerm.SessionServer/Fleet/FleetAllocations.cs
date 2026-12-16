@@ -100,8 +100,18 @@ internal sealed partial class FleetAllocations : IDisposable
     {
         if (!Aggregates || !FleetOveruse.EnabledByEnvironment || _overuse is not null) return;
         var overuse = new FleetOveruse(new FleetOveruseHost(this, processes, messages, surfaces.Store, bus));
-        AddAnnotation(overuse.Annotate);
         _overuseQuestions = surfaces.RegisterDaemonQuestions(FleetOveruse.QuestionIdPrefix, overuse.TryAnswer);
+        UseOveruse(overuse);
+    }
+
+    /// <summary>
+    /// Makes <paramref name="overuse"/> this daemon's over-use check: it marks the snapshot, and agents' replies
+    /// (<c>fleet.overuseReply</c>) go to it. <see cref="StartOveruseCheck"/> builds one on the daemon's own host; the
+    /// statewalk driver (tests/Statewalk/fleet) builds one on a fake tman and a test clock.
+    /// </summary>
+    internal void UseOveruse(FleetOveruse overuse)
+    {
+        AddAnnotation(overuse.Annotate);
         _overuse = overuse;
     }
 
