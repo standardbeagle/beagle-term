@@ -40,6 +40,8 @@ export interface InlinePtyDockDeps {
     opts: { sessionManagerId: string; attachSessionId?: string; cwd?: string }
   ): string | null;
   dock(desktopId: string, processId: string): void;
+  /** On the dock now (dock.svelte `isDocked`). */
+  isDocked(desktopId: string, processId: string): boolean;
   /** An inline terminal block in `ownerProcessId`'s transcript (execution-actions createPtyExecutionForProcess). */
   createPtyExecution(
     ownerProcessId: string,
@@ -274,7 +276,7 @@ export function createInlinePtyDock(deps: InlinePtyDockDeps) {
     const desktop = ctx.getDesktops().find((d) => d.id === desktopId);
     if (!desktop || desktop.foregroundProcessId !== processId) return;
     // A LIVE successor: an exited tile beside it would take the front and leave nothing to type into.
-    const next = successorForegroundProcessId(desktop.processes, processId);
+    const next = successorForegroundProcessId(desktop.processes, processId, (id) => deps.isDocked(desktopId, id));
     if (next !== processId) ctx.setForeground(desktopId, next);
   }
 

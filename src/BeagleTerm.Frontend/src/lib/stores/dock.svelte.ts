@@ -451,6 +451,10 @@ function createDockStore() {
   function undock(desktopId: string, processId: string): void {
     const current = dockedFor(desktopId);
     if (!current.includes(processId)) return;
+    if (dockingOnly) {
+      console.warn(`[dock] a dock key tried to take ${processId} off the dock; it stays`);
+      return;
+    }
     const remaining = current.filter((id) => id !== processId);
     const next = new Map(byDesktop);
     if (remaining.length > 0) next.set(desktopId, remaining);
@@ -458,6 +462,17 @@ function createDockStore() {
     setDocked(next);
     sendLayoutCommand('desktop:setPlacement', { processId, placement: 'pane' });
     notifyPlacement(desktopId, processId, 'pane', 'local');
+  }
+
+  let dockingOnly = false;
+  /**
+   * Runs `act` with undocking refused: the dock chords (dock-chord.ts) send something TO the dock, and
+   * nothing that follows from them — a new front, a merge — may take another process off it.
+   */
+  function onlyDocking<T>(act: () => T): T {
+    const before = dockingOnly;
+    dockingOnly = true;
+    try { return act(); } finally { dockingOnly = before; }
   }
 
   /**
@@ -734,6 +749,7 @@ function createDockStore() {
     isDocked,
     dock,
     undock,
+    onlyDocking,
     reorder,
     toggle,
     applyPlacement,

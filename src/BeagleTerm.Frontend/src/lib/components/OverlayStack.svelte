@@ -338,13 +338,17 @@
     if (desktopId) centerFocus.request(desktopId);
   }
 
-  /** The process a chat steps aside for: the one it was opened from, else the desktop's fallback. */
+  /**
+   * The process a chat steps aside for: the one it was opened from, else the desktop's fallback. Not a
+   * docked one: bringing it to the front would take it off the dock, and the user acted on the chat.
+   */
   function returnTarget(slot: AgentChatSlot): string | null {
     const d = desktopOf();
     if (!d || !slot.processId) return null;
     if (slot.ownerProcessId && slot.ownerProcessId !== slot.processId
-        && d.processes.some((p) => p.id === slot.ownerProcessId)) return slot.ownerProcessId;
-    const next = successorForegroundProcessId(d.processes, slot.processId);
+        && d.processes.some((p) => p.id === slot.ownerProcessId)
+        && !dockStore.isDocked(d.id, slot.ownerProcessId)) return slot.ownerProcessId;
+    const next = successorForegroundProcessId(d.processes, slot.processId, (id) => dockStore.isDocked(d.id, id));
     return next !== slot.processId ? next : null;
   }
 
@@ -400,7 +404,8 @@
         const other = splitOther(slot);
         if (other) desktopStore.focusSplitPane(desktopId, other);
         else {
-          const target = returnTarget(slot);
+          // Nothing else is on the desktop: stepping aside is then asking for the shell, docked or not.
+          const target = returnTarget(slot) ?? slot.ownerProcessId;
           if (target) desktopStore.foregroundProcess(desktopId, target);
         }
         focusTerminalSoon();

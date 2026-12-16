@@ -209,7 +209,7 @@ const GLOBAL_BINDINGS: KeyBinding<KeybindingAction>[] = [
   // Claude Code and shells use every Alt+arrow combination (Shift+Alt included). Ctrl+Shift+D is a
   // different key event from Ctrl+D, so a terminal's EOF is untouched. Ctrl+Shift+E was passed
   // over: IBus (Linux) binds it to emoji input.
-  { keys: 'Ctrl+Shift+D', action: 'dock:send', description: 'Send to dock: the process in front goes to the dock', context: 'global', tier: 1 },
+  { keys: 'Ctrl+Shift+D', action: 'dock:send', description: 'Send to dock: the terminal you are using, else the process in front', context: 'global', tier: 1 },
   { keys: 'Ctrl+Shift+F', action: 'dock:focus', description: 'Into the dock: select the most recently docked process', context: 'global', tier: 1 },
 
   // Tier 2: Shift+Alt
@@ -349,7 +349,7 @@ const DOCK_BINDINGS: KeyBinding<DockAction>[] = [
  * is the literal pass-through (prefix-key.svelte.ts), and `?` is matched on its character.
  */
 const PREFIX_BINDINGS: KeyBinding<PrefixAction>[] = [
-  { keys: 'D', action: 'dock:send', description: 'Send to dock: the process in front goes to the dock', context: 'prefix' },
+  { keys: 'D', action: 'dock:send', description: 'Send to dock: the terminal you are using, else the process in front', context: 'prefix' },
   { keys: 'E', action: 'dock:focus', description: 'Into the dock', context: 'prefix' },
   { keys: 'Tab', action: 'dock:focus', description: 'Into the dock', context: 'prefix' },
   { keys: 'Left', action: 'pane:focus-left', description: 'Focus the pane to the left', context: 'prefix' },

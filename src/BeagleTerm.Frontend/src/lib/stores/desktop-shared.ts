@@ -123,19 +123,28 @@ export function backgroundExecution(e: Execution): void {
  * The ONE rule, for restore (a persisted foreground that did not come back) and for removing the
  * foreground process (a tile found exited, a killed process). Leaving a desktop with processes but
  * no foreground drops every typed command silently — `execute` has nowhere to send it.
+ *
+ * A docked process is out of the way by the user's own act, so it is not brought to the front while
+ * anything else is on the desktop. With everything docked the shell is in front (still docked: its
+ * card is not emptied by somebody else's exit), because there must be something to type into.
  */
 export function fallbackForegroundProcessId(
-  processes: readonly Pick<DesktopProcess, 'id' | 'type'>[]
+  processes: readonly Pick<DesktopProcess, 'id' | 'type'>[],
+  isDocked: (processId: string) => boolean
 ): string | null {
-  return (processes.find((p) => p.type === 'powershell')
-    ?? processes.find((p) => !isViewProcess(p))
-    ?? processes[0])?.id ?? null;
+  const shown = processes.filter((p) => !isDocked(p.id));
+  return (firstForFront(shown) ?? firstForFront(processes))?.id ?? null;
+}
+
+function firstForFront<P extends Pick<DesktopProcess, 'id' | 'type'>>(processes: readonly P[]): P | undefined {
+  return processes.find((p) => p.type === 'powershell') ?? processes.find((p) => !isViewProcess(p)) ?? processes[0];
 }
 
 /**
  * Who takes the front when `leavingId` stops being there but stays on the desktop — docked,
- * backgrounded, or a tile whose program exited: the fallback among the OTHER live processes, else
- * `leavingId` itself.
+ * backgrounded, or a tile whose program exited: the fallback among the OTHER live processes that are
+ * on the desktop, else `leavingId` itself. Never a docked one: docking the front used to put another
+ * docked process there, highlighted on the rail and filling the view at once.
  *
  * Never null while the desktop has processes. Docking a tab's only process, or a tile exiting with
  * nothing live beside it, used to set the front to null — and the input read "Connecting..." for
@@ -144,9 +153,10 @@ export function fallbackForegroundProcessId(
  */
 export function successorForegroundProcessId(
   processes: readonly Pick<DesktopProcess, 'id' | 'type' | 'state'>[],
-  leavingId: string
+  leavingId: string,
+  isDocked: (processId: string) => boolean
 ): string {
-  return fallbackForegroundProcessId(processes.filter((p) => p.id !== leavingId && p.state !== 'exited'))
+  return firstForFront(processes.filter((p) => p.id !== leavingId && p.state !== 'exited' && !isDocked(p.id)))?.id
     ?? leavingId;
 }
 
