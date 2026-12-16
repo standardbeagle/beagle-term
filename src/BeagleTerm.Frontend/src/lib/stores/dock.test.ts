@@ -53,6 +53,8 @@ async function completeLoad(docked: Record<string, string[]> | null = null, hidd
   await reply('dock.columnWidths', null);
   await reply('dock.collapsedColumns', null);
   await reply('dock.backgroundColumn', backgroundColumn);
+  await reply('dock.view', null);
+  await reply('dock.hiddenColumns', null);
 }
 
 function setCalls(key: string) {
@@ -237,6 +239,8 @@ describe('dockStore', () => {
     await reply('dock.columnWidths', null);
     await reply('dock.collapsedColumns', null);
     await reply('dock.backgroundColumn', null);
+    await reply('dock.view', null);
+    await reply('dock.hiddenColumns', null);
 
     dockStore.setCollapsed(true);
     expect(setCalls('dock.collapsed').length).toBeGreaterThan(0);
@@ -639,5 +643,109 @@ describe('dockStore Background column', () => {
     dockStore.initialize();
     await completeLoad(null, null, 'sideways');
     expect(dockStore.backgroundColumn).toBe('collapsed');
+  });
+});
+
+describe('what the window shows of a dock', () => {
+  const ids = (d: string) => dockStore.drawnFor(d).map((x) => x.column.id);
+  const shown = (d: string) => dockStore.drawnFor(d).map((x) => dockStore.dockedInDrawn(d, x));
+  const placements = () => mockSend.mock.calls.filter(([t]) => t === 'desktop:setPlacement').map(([, p]) => p as Record<string, unknown>);
+
+  beforeEach(() => {
+    dockStore.cleanup();
+    dockStore.applyDockColumns('d1', [{ id: 'main', type: 'preview' }, { id: 'c2', type: 'compact' }]);
+    dockStore.applyPlacement('d1', 'mini', 'drawer', 'main');
+    dockStore.applyPlacement('d1', 'icon', 'drawer', 'c2');
+    mockSend.mockClear();
+  });
+
+  it('closes one column alone, on its desktop alone, and moves or undocks nothing', () => {
+    dockStore.hideColumn('d1', 'main');
+    expect(ids('d1')).toEqual(['c2']);
+    expect(ids('d2')).toEqual(['main']);
+    expect(dockStore.dockedFor('d1')).toEqual(['mini', 'icon']);
+    expect(dockStore.columnOf('d1', 'mini')).toBe('main');
+    expect(placements()).toEqual([]);
+    dockStore.hideColumn('d1', 'c2');
+    expect(ids('d1')).toEqual([]);
+    dockStore.showColumns('d1');
+    expect(shown('d1')).toEqual([['mini'], ['icon']]);
+  });
+
+  it('icons only and minis only draw every docked terminal, and both puts each back in its column', () => {
+    dockStore.setView('icons');
+    expect(dockStore.drawnFor('d1').map((d) => d.column.type)).toEqual(['compact']);
+    expect(shown('d1')).toEqual([['mini', 'icon']]);
+    dockStore.setView('minis');
+    expect(dockStore.drawnFor('d1').map((d) => d.column.type)).toEqual(['preview']);
+    expect(shown('d1')).toEqual([['mini', 'icon']]);
+    dockStore.setView('both');
+    expect(shown('d1')).toEqual([['mini'], ['icon']]);
+    expect(placements()).toEqual([]);
+  });
+
+  it('choosing a view shows everything, whatever was closed', () => {
+    dockStore.setContentCount(2, 'd1', 2, 0);
+    dockStore.hideColumn('d1', 'main');
+    dockStore.setView('icons');
+    expect(shown('d1')).toEqual([['mini', 'icon']]);
+    dockStore.setView('both');
+    expect(shown('d1')).toEqual([['mini'], ['icon']]);
+  });
+
+  it('docks something new where it is seen', () => {
+    dockStore.hideColumn('d1', 'main');
+    dockStore.dock('d1', 'new');
+    expect(dockStore.columnOf('d1', 'new')).toBe('c2');
+    expect(placements()).toMatchObject([{ processId: 'new', placement: 'drawer', column: 'c2' }]);
+    // Every column closed: the user's dock opens the one it goes to, an agent's opens nothing.
+    dockStore.hideColumn('d1', 'c2');
+    dockStore.dock('d1', 'by-agent', { reveal: false });
+    expect(ids('d1')).toEqual([]);
+    dockStore.dock('d1', 'mine');
+    expect(ids('d1')).toEqual(['main']);
+  });
+
+  it('the keyboard goes to a card in a closed column by opening that column', () => {
+    dockStore.hideColumn('d1', 'main');
+    dockStore.hideColumn('d1', 'c2');
+    expect(dockStore.requestFocus('d1', 'icon')).toBe(true);
+    expect(ids('d1')).toEqual(['c2']);
+  });
+
+  it('a drop on a view’s column docks it, and leaves its own column its own', () => {
+    dockStore.setView('icons');
+    const view = dockStore.drawnFor('d1')[0].column.id;
+    dockStore.moveToColumn('d1', 'new', view, 'mini');
+    expect(dockStore.dockedFor('d1')).toEqual(['new', 'mini', 'icon']);
+    dockStore.moveToColumn('d1', 'icon', view, 'new');
+    expect(dockStore.columnOf('d1', 'icon')).toBe('c2');
+    expect(dockStore.dockedFor('d1')).toEqual(['icon', 'new', 'mini']);
+  });
+
+  it('comes back after a reload as this window left it, and a corrupt record shows everything', async () => {
+    vi.useFakeTimers();
+    try {
+      dockStore.initialize();
+      await completeLoad();
+      dockStore.applyDockColumns('d1', [{ id: 'main', type: 'preview' }, { id: 'c2', type: 'compact' }]);
+      dockStore.setView('icons');
+      dockStore.setView('both');
+      dockStore.hideColumn('d1', 'main');
+      const view = (setCalls('dock.view').at(-1)![1] as { value: string }).value;
+      const closed = (setCalls('dock.hiddenColumns').at(-1)![1] as { value: string }).value;
+      expect(view).toBe('both');
+
+      for (const [hidden, want] of [[closed, ['c2']], ['{"d1":7}', ['main', 'c2']], ['nope', ['main', 'c2']]] as const) {
+        dockStore.initialize();
+        await reply('dock.view', view);
+        await reply('dock.hiddenColumns', hidden);
+        dockStore.applyDockColumns('d1', [{ id: 'main', type: 'preview' }, { id: 'c2', type: 'compact' }]);
+        expect(ids('d1')).toEqual(want);
+      }
+    } finally {
+      dockStore.cleanup();
+      vi.useRealTimers();
+    }
   });
 });

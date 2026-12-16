@@ -79,6 +79,40 @@ export function findColumn(columns: readonly DockColumn[], ref: string | null | 
   return all.find((c) => c.type === ref.toLowerCase()) ?? null;
 }
 
+/**
+ * What this window shows of a dock, over the columns its desktop has:
+ *
+ * - `both` — every column as the desktop arranged it;
+ * - `icons` / `minis` — every docked terminal in ONE column of that kind, whatever column it sits in.
+ *
+ * A view only draws: no terminal's column changes, so `both` puts each back where it was. A column the user closed with
+ * its × is `hidden`: not drawn at all, and what is in it is counted. Choosing a view shows everything again, so "Icons
+ * only" never leaves a terminal out.
+ */
+export type DockView = 'both' | 'icons' | 'minis';
+export const DOCK_VIEWS: readonly DockView[] = ['both', 'minis', 'icons'];
+export const DOCK_VIEW_LABEL: Record<DockView, string> = { both: 'Minis and icons', minis: 'Minis only', icons: 'Icons only' };
+export const isDockView = (v: unknown): v is DockView => v === 'both' || v === 'icons' || v === 'minis';
+
+/** A column as drawn, and the desktop's columns whose terminals it draws. */
+export interface DrawnColumn {
+  column: DockColumn;
+  from: readonly string[];
+}
+
+const VIEW_PREFIX = 'view:';
+/** Whether a drawn column is a view's, not one of the desktop's: it can be hidden and sized, never edited or moved. */
+export const isViewColumn = (columnId: string): boolean => columnId.startsWith(VIEW_PREFIX);
+
+/** The columns drawn, in order. `hidden` are the drawn columns' ids the user closed. */
+export function drawnColumns(columns: readonly DockColumn[], view: DockView, hidden: readonly string[]): DrawnColumn[] {
+  const all = columns.length > 0 ? columns : DEFAULT_DOCK_COLUMNS;
+  const drawn: DrawnColumn[] = view === 'both'
+    ? all.map((column) => ({ column, from: [column.id] }))
+    : [{ column: { id: VIEW_PREFIX + view, type: view === 'icons' ? 'compact' : 'preview' }, from: all.map((c) => c.id) }];
+  return drawn.filter((d) => !hidden.includes(d.column.id));
+}
+
 /** A fresh column id, unique among `columns`. Short and path-safe, as the daemon requires. */
 export function newColumnId(columns: readonly DockColumn[], random: () => string = () => Math.random().toString(36).slice(2, 8)): string {
   for (;;) {
