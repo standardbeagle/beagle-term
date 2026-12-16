@@ -1281,6 +1281,18 @@ needs-input, `working` to working, and `idle`/`done`/`error` to idle. `OSC 9;4` 
 that ranks records, an RPC report and the screen classifier. Never add a second place to read a
 program's self-report; add an alias that maps onto the records instead.
 
+**A record must not outlive its work.** Programs do not always close what they open: Claude Code
+opens an OSC 7501 child record per background shell and subagent and never clears one, and a Claude
+terminal showed "working" for days on ten long-finished shells. The record set therefore has guards
+the spec does not require (docs/features/program-status.md, "Stale-state guards"): the agent under a
+shell quitting drops its transient records; the Stop hook's `background_tasks`, now relayed with
+ids, closes the agent's records of tasks that ended (`ProgramStatusSet.CloseEndedTasks`); and a
+`working` record nobody renewed for 12h expires (`ExpireStaleWorking`; `blocked` never does). And
+once the Stop hook has ended a turn with background work reported, the agent's own `working` is read
+as that background (`phase: background`), not as a busy turn: it was what let a reply sit unsent
+behind a spinner. A mailbox ping the agent titled itself from is never a terminal's name
+(`MailboxPing.IsPingTitle`, `TerminalNaming.CleanTitle`); the name keeps the title from before it.
+
 **The agent chats are one shell, so the state lives in the shell.** `/acp` and `/claude` are two
 protocols behind `AiChat.svelte` (as is the read-only legacy Copilot transcript), which owns the ring
 and the attention escalation for all of them. The shared `AiChatSession` carries what the states are made of —

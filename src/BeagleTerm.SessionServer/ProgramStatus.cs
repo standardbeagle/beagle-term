@@ -377,6 +377,67 @@ internal sealed class ProgramStatusSet
     public bool DropTransient() => RemoveWhere(r => r.State is ProgramStatusProtocol.Working or ProgramStatusProtocol.Blocked
         or ProgramStatusProtocol.Idle);
 
+    /// <summary>
+    /// How long a <c>working</c> record with no new report is believed (<see cref="ExpireStaleWorking"/>). An agent
+    /// CLI opens a child record per background shell or subagent it starts and, when the task ends, often never says
+    /// so: such records held a terminal at "working" for days. A program whose work really runs this long re-reports.
+    /// </summary>
+    public static readonly TimeSpan StaleWorkingAge = TimeSpan.FromHours(12);
+
+    /// <summary>
+    /// The age bound: removes every <c>working</c> record last reported more than <paramref name="maxAge"/> before
+    /// <paramref name="now"/>, except a child whose id <paramref name="vouched"/> names (a task the agent's own hook
+    /// last reported still running). <c>blocked</c> is never aged out: a question the user has not answered must not
+    /// quietly stop asking. True when any went.
+    /// </summary>
+    public bool ExpireStaleWorking(DateTime now, TimeSpan maxAge, IReadOnlySet<string>? vouched = null) =>
+        RemoveWhere(r => r.State == ProgramStatusProtocol.Working && now - r.UpdatedAt > maxAge
+            && !(r.Id is { } id && vouched is not null && vouched.Contains(id)));
+
+    /// <summary>
+    /// One task an agent's own hook reported (Claude Code's Stop <c>background_tasks</c>): its id, and whether it is
+    /// still running.
+    /// </summary>
+    internal readonly record struct ReportedTaskState(string? Id, bool Running);
+
+    /// <summary>
+    /// Closes the child records an agent opened for background tasks that have ended, by its own hook's account of
+    /// them (<paramref name="tasks"/>). Only <c>working</c> / <c>blocked</c> child records whose app is one of
+    /// <paramref name="agentApps"/> are touched — the agent's own, never a script's. A record goes when:
+    /// <list type="bullet">
+    /// <item>the report names its id as ended; or</item>
+    /// <item>it is <c>working</c>, the report does not name it, every running task carries an id, and the report proves it speaks the
+    ///   records' id space — nothing is running, or a running task's id is a record's id. A report whose ids match
+    ///   no record says nothing about the records, and leaves them to <see cref="ExpireStaleWorking"/>.</item>
+    /// </list>
+    /// True when any went.
+    /// </summary>
+    public bool CloseEndedTasks(IReadOnlyCollection<ReportedTaskState> tasks, IReadOnlySet<string> agentApps)
+    {
+        var running = new HashSet<string>(StringComparer.Ordinal);
+        var ended = new HashSet<string>(StringComparer.Ordinal);
+        var anonymousRunning = false;
+        foreach (var t in tasks)
+        {
+            if (t.Id is not { Length: > 0 } id) { anonymousRunning |= t.Running; continue; }
+            (t.Running ? running : ended).Add(id);
+        }
+        var candidates = _records.Values.Select(v => v.Record)
+            .Where(r => r.Id is not null && r.State is ProgramStatusProtocol.Working or ProgramStatusProtocol.Blocked
+                        && EffectiveAppOf(r) is { } app && agentApps.Contains(app))
+            .ToList();
+        if (candidates.Count == 0) return false;
+        var speaksOurIds = running.Count == 0 || candidates.Any(r => running.Contains(r.Id!));
+        // An unlisted record goes only if it says working: a blocked one may be a question the agent put up as its
+        // turn ended, which is not a task and must not vanish with the Stop that follows it.
+        var gone = candidates
+            .Where(r => !running.Contains(r.Id!) && (ended.Contains(r.Id!)
+                || (!anonymousRunning && speaksOurIds && r.State == ProgramStatusProtocol.Working)))
+            .Select(r => r.Id!)
+            .ToHashSet(StringComparer.Ordinal);
+        return gone.Count > 0 && RemoveWhere(r => r.Id is { } id && gone.Contains(id));
+    }
+
     /// <summary>Every record, oldest first: what a live upgrade hands to the next daemon (<see cref="Restore"/>).</summary>
     public List<ProgramStatusRecord> RecordsOldestFirst() =>
         _records.Values.OrderBy(v => v.Seq).Select(v => v.Record).ToList();
@@ -576,4 +637,21 @@ internal static class ProgramStatusActivity
         "indeterminate" => new(ProgramStatusProtocol.Working),
         _ => new(ProgramStatusProtocol.Working, Progress: percent),
     };
+}
+
+/// <summary>
+/// The <c>app</c> an agent CLI names itself by in its own OSC 7501 records, by the agent key its hooks report under
+/// (<see cref="ClaudeHookScope.Agent"/>): which records an agent's hook may speak for
+/// (<see cref="ProgramStatusSet.CloseEndedTasks"/>). Claude Code reports as <c>claude-code</c>.
+/// </summary>
+internal static class AgentStatusApps
+{
+    private static readonly Dictionary<string, IReadOnlySet<string>> Apps = new(StringComparer.OrdinalIgnoreCase)
+    {
+        [ClaudeHookScope.Agent] = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "claude-code", "claude" },
+    };
+
+    /// <summary>The apps <paramref name="agent"/>'s records carry, or null for an agent this build has no word for.</summary>
+    public static IReadOnlySet<string>? For(string? agent) =>
+        agent is not null && Apps.TryGetValue(agent, out var apps) ? apps : null;
 }

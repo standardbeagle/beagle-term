@@ -123,6 +123,8 @@ internal static class TerminalNaming
     public static string? CleanTitle(string? title, string program, string? agent)
     {
         if (string.IsNullOrWhiteSpace(title)) return null;
+        // A mailbox delivery notice the agent titled itself from is news about mail, not what the terminal is doing.
+        if (MailboxPing.IsPingTitle(title)) return null;
         var t = title.Trim();
         var i = 0;
         while (i < t.Length && !char.IsLetterOrDigit(t[i]) && t[i] is not ('/' or '~' or '\\')) i++;

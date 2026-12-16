@@ -376,7 +376,19 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         var found = readable ? AgentProcessDetector.Find(pid, table) : null;
         lock (_activityLock)
         {
-            if (readable) _foundAgent = found;
+            if (readable)
+            {
+                // The agent under the shell has gone (quit, killed, swapped for another): what it said it was doing
+                // went with it, as on the terminal's own exit — a shell with no shell integration shows no prompt
+                // mark to drop it, and a quit claude left its working records up for days.
+                if (_foundAgent is { } previous && !string.Equals(previous, found, StringComparison.OrdinalIgnoreCase))
+                {
+                    var dropped = _programStatus.DropTransient();
+                    _runningTaskIds = null;
+                    if (dropped) ServerLog.Log($"activity: {Model.Id} {previous} is gone: its working/blocked/idle status records dropped");
+                }
+                _foundAgent = found;
+            }
             return _foundAgent ?? Model.Command;
         }
     }
@@ -535,15 +547,49 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// screen's reading of its footer only stands in for. Null work means "nothing is running"; it is still a
     /// report, and it outranks a footer that says otherwise.
     /// </summary>
-    internal void ReportBackground(ActivityClassifier.BackgroundWork? work)
+    /// <param name="work">What still runs, as counted (<see cref="ActivityClassifier.FromReportedTasks"/>).</param>
+    /// <param name="tasks">The tasks the report listed, with their ids: what closes the child status records the agent
+    /// opened for tasks that have since ended (<see cref="ProgramStatusSet.CloseEndedTasks"/>); null when not known.</param>
+    /// <param name="agent">Whose hook reported (<c>claude</c>): whose records those are (<see cref="AgentStatusApps"/>).</param>
+    internal void ReportBackground(ActivityClassifier.BackgroundWork? work,
+        IReadOnlyList<ActivityClassifier.ReportedTask>? tasks = null, string? agent = null)
     {
+        var closed = false;
         lock (_activityLock)
         {
             _reportedBackground = work is { Any: true } ? work : null;
             _hasReportedBackground = true;
             _turnOverSinceReport = false;
+            if (tasks is not null)
+            {
+                var states = tasks.Select(t => new ProgramStatusSet.ReportedTaskState(t.Id, !ActivityClassifier.IsEndedStatus(t.Status))).ToList();
+                _runningTaskIds = states.Where(t => t.Running && t.Id is not null).Select(t => t.Id!).ToHashSet(StringComparer.Ordinal);
+                if (AgentStatusApps.For(agent) is { } apps && _programStatus.CloseEndedTasks(states, apps))
+                {
+                    closed = true;
+                    ServerLog.Log($"activity: {Model.Id} closed status records of background tasks that ended ({agent} hook)");
+                }
+            }
         }
+        if (closed) NudgeActivity();
     }
+
+    // The ids of the tasks the agent's last background report said still run: the records it opened for them are
+    // vouched for, and are not aged out (ProgramStatusSet.ExpireStaleWorking).
+    private HashSet<string>? _runningTaskIds;
+
+    /// <summary>
+    /// The agent's Stop report, when its turn is over and the same Stop said background work still runs; null
+    /// otherwise. Under <c>_activityLock</c>.
+    /// </summary>
+    private LifecycleReport? TurnEndedWithBackgroundLocked() =>
+        _lifecycle is { State: ActivityClassifier.Idle, Source: StopHookSource } stop
+        && _hasReportedBackground && _reportedBackground is { Any: true }
+            ? stop
+            : null;
+
+    /// <summary>The lifecycle source of Claude Code's Stop hook (<c>beaglectl activity hook stop</c>).</summary>
+    internal const string StopHookSource = "hook:Stop";
 
     /// <summary>Applies <see cref="ActivityClassifier.HoldForBackground"/> with this process's report and grace. Under <c>_activityLock</c>.</summary>
     private ActivityClassifier.Verdict WithBackground(ActivityClassifier.Verdict verdict, DateTime utcNow)
@@ -619,12 +665,28 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             // The program's own word: its program-status records (OSC 7501 and the aliases) and an RPC report,
             // the newest statement winning — the precedence is written once, in ProgramStatusActivity.
             if (last is { } l0) ExpireLegacyStateLocked(l0);
+            if (_programStatus.ExpireStaleWorking(utcNow, ProgramStatusSet.StaleWorkingAge, _runningTaskIds))
+                ServerLog.Log($"activity: {Model.Id} expired working status records older than {ProgramStatusSet.StaleWorkingAge.TotalHours:0}h");
             var spoken = ProgramStatusActivity.Decide(_programStatus.Snapshot, last, ReportGrace);
             var source = "osc";
+            // The agent's turn is over (its Stop hook) and it reported work still running behind it: a `working` its
+            // program says over OSC 7501 after that is the background work, not a new turn — Claude Code keeps its own
+            // records at working while a subagent runs. A new turn reports itself (UserPromptSubmit, PreToolUse), which
+            // replaces the Stop. So the program's word is read as the turn at rest, and the hold below makes it
+            // "working · background", which tells the user nothing is being done for them right now.
+            // It decides as the Stop itself would (AgentLifecycle's idle), not through the screen: a draft the user has
+            // typed and not sent is input, and must not read as a turn starting.
+            var turnAtRest = false;
+            if (spoken is { Verdict.State: ActivityClassifier.Working } busy && TurnEndedWithBackgroundLocked() is { } stop)
+            {
+                spoken = (new ActivityClassifier.Verdict(ActivityClassifier.Idle, stop.Evidence, Marked: true,
+                    Source: stop.Source, ReportedAt: stop.At), busy.At);
+                turnAtRest = true;
+            }
             if (_reported is { } r)
             {
                 if (last is { } l && l > r.At + ReportGrace) _reported = null;
-                else if (spoken is null || r.At >= spoken.Value.At) { spoken = (new ActivityClassifier.Verdict(r.State, r.Evidence), r.At); source = "report"; }
+                else if (spoken is null || r.At >= spoken.Value.At) { spoken = (new ActivityClassifier.Verdict(r.State, r.Evidence), r.At); source = "report"; turnAtRest = false; }
             }
             // The agent's lifecycle report, newer than any other statement, decides with the screen below.
             lifecycle = _lifecycle is { } lc && (spoken is null || lc.At >= spoken.Value.At) ? lc : null;
@@ -633,7 +695,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 // The program's own statement (OSC 7501 and its aliases) is stamped as such: it is the agent saying
                 // where it is, not a reading of its screen, so what acts on "at its prompt" may trust it as it trusts
                 // a lifecycle hook (ActivityClassifier.IsOwnWord) — agy has no prompt rules and says so this way.
-                var own = source == "osc" ? said.Verdict with { Source = ActivityClassifier.OwnWordOsc, ReportedAt = said.At } : said.Verdict;
+                var own = source == "osc" && !turnAtRest ? said.Verdict with { Source = ActivityClassifier.OwnWordOsc, ReportedAt = said.At } : said.Verdict;
+                if (turnAtRest) source = StopHookSource + "+background";
                 var v = OverUserWait(WithBackground(own, utcNow));
                 LogTransitionLocked(v, source);
                 return Handed(v);

@@ -1089,7 +1089,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                     new { reason = refusal.Reason }, cancellationToken);
                 return;
             }
-            managed.ReportBackground(ActivityClassifier.FromReportedTasks(ReportedTasks(reported)));
+            var tasks = ReportedTasks(reported).ToList();
+            managed.ReportBackground(ActivityClassifier.FromReportedTasks(tasks), tasks, claudeHook ? ClaudeHookScope.Agent : null);
             ActivityNudge?.Invoke();
         }
 
@@ -1150,7 +1151,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                 continue;
             }
             if (t.ValueKind != JsonValueKind.Object) continue;
-            yield return new ActivityClassifier.ReportedTask(Str(t, "type"), Str(t, "status"), Str(t, "description"), Str(t, "agentType"));
+            yield return new ActivityClassifier.ReportedTask(Str(t, "type"), Str(t, "status"), Str(t, "description"), Str(t, "agentType"),
+                Str(t, "id") is { } taskId && ProgramStatusProtocol.IsId(taskId) ? taskId : null);
         }
     }
 

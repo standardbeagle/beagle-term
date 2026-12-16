@@ -34,7 +34,7 @@ func TestBackgroundReport_RelaysEveryTask_WithoutCommands(t *testing.T) {
 	}
 	raw, _ := json.Marshal(params)
 	got := string(raw)
-	for _, want := range []string{`"processId":"p-1"`, `"type":"subagent"`, `"agentType":"general-purpose"`,
+	for _, want := range []string{`"processId":"p-1"`, `"id":"a1"`, `"id":"b1"`, `"id":"m1"`, `"type":"subagent"`, `"agentType":"general-purpose"`,
 		`"description":"Run the suites"`, `"type":"shell"`, `"status":"completed"`, `"description":"tail"`} {
 		if !strings.Contains(got, want) {
 			t.Errorf("report %s lacks %s", got, want)
@@ -176,5 +176,16 @@ func TestActivityHook_ASubagentsToolCalls_AreNotTheTerminalsTurn_ItsPermissionPr
 		io.Discard, func() (hookCaller, error) { return f, nil })
 	if p, _ := f.params.(map[string]any); p == nil || p["state"] != "needs-input" {
 		t.Fatalf("a subagent's permission prompt must still stop the terminal: %v", f.params)
+	}
+}
+
+func TestBackgroundReport_AnIdNoRecordCouldHaveIsNotSent(t *testing.T) {
+	params, ok := backgroundReportParams("p-1", strings.NewReader(`{"background_tasks":[{"id":"bad id;rm","type":"shell","status":"running"}]}`))
+	if !ok {
+		t.Fatal("the task must still be reported")
+	}
+	task := params["background"].(map[string]any)["tasks"].([]map[string]any)[0]
+	if _, has := task["id"]; has {
+		t.Fatalf("an id outside the protocol's id set was relayed: %v", task)
 	}
 }
