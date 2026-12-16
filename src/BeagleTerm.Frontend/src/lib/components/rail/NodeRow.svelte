@@ -303,7 +303,7 @@
   class:settling
   style:transform={dragOffset ? `translate(${dragOffset.x}px, ${dragOffset.y}px) scale(1.02)` : null}
   onpointerdown={(e) => { hover.cancel(); if (onPressDrag && !renaming) onPressDrag(e); }}
-  onpointerenter={who ? (e) => { if (e.pointerType !== 'touch' && !renaming) hover.enter('anchor'); } : undefined}
+  onpointerenter={who ? (e) => { if (!renaming) hover.pointerEnter(e); } : undefined}
   onpointerleave={who ? () => hover.leave('anchor') : undefined}
   onfocusin={who ? onFocusIn : undefined}
   onfocusout={who ? () => hover.leave('focus') : undefined}

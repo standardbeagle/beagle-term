@@ -167,6 +167,22 @@ test.describe('the dock with several terminals on it', () => {
       { moved: { [again]: 'pane' }, front: again, keyboard: { term } });
   });
 
+  test('two terminals docked one after the other from their blocks, the first onto an empty dock', async () => {
+    const block = page.locator(`${active} .exec-slot:not(.parked) .execution-block`).last();
+    const start = async () => {
+      await textarea(page).fill('/x bash --norc --noprofile');
+      await textarea(page).press('Enter');
+      return bench.watchFocusedTerminal();
+    };
+    page.setDefaultTimeout(10_000);
+    await start();
+    // The dock comes out under the pointer, which stays where the button was; the card there must not open its
+    // details over the next terminal's own button.
+    await bench.act('the first, onto an empty dock', () => block.getByTestId('pane-dock').click(), { added: 'drawer', keyboard: { prompt: true } });
+    await start();
+    await bench.act('the second, the pointer still on the first card', () => block.getByTestId('pane-dock').click(), { added: 'drawer', keyboard: { prompt: true } });
+  });
+
   test('from three panes and from fullscreen, with the dock put away and as a strip', async () => {
     const [a, b, c] = await tiles(3);
     await railMenu(page, c.id, /Dock to right rail/);

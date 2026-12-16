@@ -158,7 +158,7 @@
     }
   }}
   oncontextmenu={(e) => { e.preventDefault(); openMenu(e.clientX, e.clientY); }}
-  onpointerenter={(e) => { if (e.pointerType !== 'touch') hover.enter('anchor'); }}
+  onpointerenter={(e) => hover.pointerEnter(e)}
   onpointerleave={() => hover.leave('anchor')}
   onpointerdown={() => hover.cancel()}
 >
