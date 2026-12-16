@@ -102,6 +102,12 @@ test.describe('Process docking', () => {
     await emptyDock(localPage);
   });
 
+  // The worker page outlives this file, and a terminal left docked is still running: its rows and its xterm were
+  // the next spec's (focus.spec read it as its own program; split-panes counted five processes for two).
+  test.afterAll(async ({ localPage }) => {
+    await closeDockedProcesses(localPage);
+  });
+
   test('dock reduces a process to a right-rail card and restore brings it back', async ({
     localPage: page
   }) => {
