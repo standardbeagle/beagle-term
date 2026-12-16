@@ -66,8 +66,7 @@ export const sidebar = (page: Page): Locator => page.locator("aside.dock-sidebar
 
 /**
  * Brings the dock out the way a user does — the status bar's ⋯ > Show the dock — unless it is already
- * showing, and opens its Background column if it is a strip (it is a strip until the user expands it:
- * what it holds never opens it).
+ * showing, and opens its Background column, which takes no room while it holds nothing.
  */
 export async function showDock(page: Page): Promise<void> {
   const rail = sidebar(page);
@@ -78,13 +77,28 @@ export async function showDock(page: Page): Promise<void> {
   await showBackgroundColumn(page);
 }
 
-/** Opens the dock's Background column in full: its strip's ‹, or the ⋯ menu's item when it is hidden. */
+/** Opens the dock's Background column in full: its strip's ‹, or the ⋯ menu's item when it is not drawn (empty or hidden). */
 export async function showBackgroundColumn(page: Page): Promise<void> {
   const column = sidebar(page).getByTestId("dock-background");
-  const mode = await column.getAttribute("data-mode").catch(() => null);
-  if (mode === "collapsed") await column.getByTestId("dock-background-expand").click();
-  else if (mode === "hidden") await statusMenu(page, "background");
+  const strip = column.getByTestId("dock-background-expand");
+  if (await strip.isVisible().catch(() => false)) await strip.click();
+  else if (!(await column.isVisible().catch(() => false))) await statusMenu(page, "background");
   await expect(column).toHaveAttribute("data-mode", "shown", { timeout: 5_000 });
+  await expect(column).toBeVisible({ timeout: 5_000 });
+}
+
+/**
+ * Clears the background work earlier tests left (the page is the worker's) and puts the Background column back to its
+ * default, which takes no room while it is empty. The dock must be showing.
+ */
+export async function clearBackgroundWork(page: Page): Promise<void> {
+  await showBackgroundColumn(page);
+  const column = sidebar(page).getByTestId("dock-background");
+  const clear = column.getByRole("button", { name: "Clear", exact: true });
+  if (await clear.isVisible().catch(() => false)) await clear.click();
+  await expect(column).toHaveAttribute("aria-label", "Background work, 0 items", { timeout: 15_000 });
+  await column.getByTestId("dock-background-collapse").click();
+  await expect(column).toBeHidden({ timeout: 10_000 });
 }
 
 /** The desktop switcher — `<nav class="sidebar">`, the thing the prefix key then b (Ctrl+B b) collapses. */
