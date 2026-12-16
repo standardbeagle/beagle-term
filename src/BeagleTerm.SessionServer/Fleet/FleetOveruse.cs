@@ -498,7 +498,7 @@ internal sealed class FleetOveruse : IDisposable
             CancelChoice => "cancelling",
             LeaveChoice => "left",
             RaiseChoice => "raised",
-            _ => Asked ? "asked" : Reply is not null ? "replied" : Told ? "told" : Watching ? "watching" : "started",
+            _ => Asked ? "asked" : Reply is not null ? "replied" : Watching ? "watching" : Told ? "told" : "started",
         };
 
         public List<string> Reasons

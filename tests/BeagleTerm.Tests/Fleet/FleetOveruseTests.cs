@@ -559,12 +559,13 @@ public sealed partial class FleetOveruseTests
     }
 
     [Fact]
-    public async Task TheOwnersTerminalGoing_SendsTheQuestionToTheUserNow()
+    public async Task TheOwnersTerminalGoing_LeavesNobodyToAnswer_SoTheRunIsWatched()
     {
         var rig = await OffendingAsync(ActivityClassifier.Working);
         rig.Activity.Remove(Agent);
         await rig.TickOnlyAsync(TimeSpan.FromSeconds(5));
-        Assert.Equal(FleetOveruse.WindowOwner, Assert.Single(rig.Asked).OwnerProcessId);
+        Assert.Empty(rig.Asked);
+        Assert.Equal(("watching", true), (rig.Check.Episodes[0].Stage, rig.Check.Episodes[0].Auto));
     }
 
     [Fact]
