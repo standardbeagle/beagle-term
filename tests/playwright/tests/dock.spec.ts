@@ -1,7 +1,7 @@
 import { test, expect } from '../fixtures/shared';
 import type { BrowserContext, Page } from '@playwright/test';
 import {
-  resetAppState, textarea, runCommand, waitForSession, checkWslFixture, checkWslSessionServer,
+  leaveOneShell, resetAppState, textarea, runCommand, waitForSession, checkWslFixture, checkWslSessionServer,
   getDefaultWslDistro, xtermContainer, focusXterm, isWindows, statusMenu, closeDockedProcesses,
   hostLabelPattern
 } from '../fixtures/index';
@@ -96,6 +96,13 @@ async function contextMenuAction(page: Page, nth: number, label: RegExp): Promis
 }
 
 test.describe('Process docking', () => {
+  // These tests dock "the first process": a terminal an earlier spec left first goes back into its shell when its
+  // card is clicked, and is then no process at all.
+  test.beforeAll(async ({ localPage }) => {
+    test.setTimeout(120_000);
+    await leaveOneShell(localPage);
+  });
+
   test.beforeEach(async ({ localPage }) => {
     await resetAppState(localPage);
     // A process left docked would make the context menu offer "Restore from dock" instead.

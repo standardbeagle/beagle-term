@@ -19,8 +19,10 @@ test.beforeEach(async ({ localPage }) => {
   await leaveOneShell(localPage);
 });
 
+// The terminal ends this test off the dock, as a tile: the next spec would dock it for one of its own.
 test.afterEach(async ({ localPage }) => {
   await closeDockedProcesses(localPage);
+  await leaveOneShell(localPage);
 });
 
 test('a block run before a dock still shows its output after docking, scrolling and switching tabs', async ({
