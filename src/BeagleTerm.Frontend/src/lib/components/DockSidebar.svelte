@@ -234,7 +234,6 @@
       chat: p.type === 'agent' ? overlayManager?.overlayStates.get(desktop.id)?.chatForProcess(p.id) : undefined,
       executing: false
     }) === 'needs-input').length);
-  $effect(() => dockStore.setHiddenDocked(undrawn.length, undrawnNeeding));
 
   /** Every docked process, column by column: the keyboard walks them in this order. */
   const dockedProcesses = $derived(byColumn.flatMap((c) => c.processes));
@@ -322,13 +321,18 @@
         testId: `dock-view-${v}`,
         action: () => dockStore.setView(v)
       })),
-      ...(undrawn.length > 0 ? [{ label: `Show the ${undrawn.length} hidden`, testId: 'dock-show-hidden', action: () => dockStore.showColumns(desktop.id) }] : [])
+      ...(hiddenCount > 0 ? [{ label: `Show the ${hiddenCount} hidden`, testId: 'dock-show-hidden', action: () => dockStore.showHidden(desktop.id) }] : []),
+      { label: backgroundDrawn ? 'Hide the Background column' : 'Show the Background column', testId: 'dock-menu-background',
+        action: () => dockStore.setBackgroundColumn(backgroundDrawn ? 'hidden' : 'shown') }
     ];
   }
 
   function openDockMenu(e: MouseEvent) {
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    columnMenuAt = { x: r.left, y: r.bottom + 2, items: dockMenu(), label: 'What the dock shows' };
+    columnMenuAt = {
+      x: r.left, y: r.bottom + 2, label: 'What the dock shows',
+      items: [...dockMenu(), ...(sole ? columnMenu(sole.column, 0) : [])]
+    };
   }
 
   let columnMenuAt = $state<{ x: number; y: number; items: ContextMenuItem[]; label: string } | null>(null);
@@ -498,8 +502,13 @@
   const contentCount = $derived(dockedHere + taskCount + backgroundCount + unplacedCount);
   /** What the Background column holds: its strip's badge. */
   const backgroundItems = $derived(taskCount + backgroundCount + unplacedCount);
-  /** The Background column as the user set it. What it holds never changes this (dockStore.backgroundColumn). */
+  /** How the user wants the Background column; whether it takes any room is `backgroundDrawn`. */
   const backgroundMode = $derived(dockStore.backgroundColumn);
+  const backgroundDrawn = $derived(dockStore.backgroundDrawn);
+  /** Everything hidden here: docked terminals in closed columns, and what a hidden Background column holds. */
+  const hiddenCount = $derived(undrawn.length + dockStore.backgroundHiddenItems);
+  const unplacedNeeding = $derived(unplacedHosts.flatMap((h) => h.processes).filter((p) => p.state === 'needs-input').length);
+  $effect(() => dockStore.setHiddenDocked(hiddenCount, undrawnNeeding + (dockStore.backgroundHiddenItems > 0 ? unplacedNeeding : 0)));
 
   // The status bar reads the count for its indicator; the store shows the rail only for what the
   // user put there (docked processes, tasks) — never for work that comes and goes with process state.
@@ -527,6 +536,13 @@
   const dropOnly = $derived(!!drop && (!dockStore.visible || noneDrawn));
   /** Drawn as the strip: collapsed by choice, put away with docked processes, or out only for a drop. */
   const narrow = $derived(dockStore.collapsed || dropOnly);
+  /** Nothing of the dock is drawn: put away, or every column closed with no background work to show. */
+  const away = $derived((!dockStore.visible || (noneDrawn && (dockStore.collapsed || !backgroundDrawn))) && !drop);
+  /**
+   * One column on screen: its head and the dock's bar would say the same thing twice, one above the other. The bar then
+   * speaks for both — the column's name and count, one menu with both sets of lines — and the head is not drawn.
+   */
+  const sole = $derived(byColumn.length === 1 && !narrow && !dockStore.isColumnCollapsed(byColumn[0].column.id) ? byColumn[0] : null);
   /** Where a process carried in from a pane lands: a column, before one of its cards. */
   function insertAtIn(columnId: string, ids: readonly string[]): number | null {
     const target = drop?.overDock ? drop.column : null;
@@ -577,7 +593,7 @@
 <aside
   bind:this={asideEl}
   class="dock-sidebar"
-  class:hidden={(!dockStore.visible || (noneDrawn && (dockStore.collapsed || backgroundMode === 'hidden'))) && !drop}
+  class:hidden={away}
   class:collapsed={narrow}
   class:resizing
   class:drop-ready={!!drop}
@@ -586,13 +602,21 @@
   data-testid="dock-sidebar"
   data-drop-target={drop?.overDock || undefined}
   aria-label={drop ? 'Dock: release to dock this process here' : 'Dock'}
-  aria-hidden={!dockStore.visible && !drop}
+  aria-hidden={away}
 >
   {#if !dropOnly && !noneDrawn}
     <!-- The dock's own controls, over all of it: each column's head speaks only for that column. -->
-    <div class="dock-bar" class:strip={narrow} data-testid="dock-bar">
+    <div class="dock-bar" class:strip={narrow} class:tight={sole?.column.type === 'compact'} data-testid="dock-bar" data-sole={sole ? '' : undefined}>
       {#if !narrow}
-        <span class="dock-title">Dock</span>
+        {#if sole?.column.type === 'compact'}
+          <!-- An icon wide: the count alone; what it is, is in the tooltip and the menu. -->
+          <span class="dock-count bar-fill" title="{columnName(sole.column, 0)}: {sole.processes.length} docked">{sole.processes.length}</span>
+        {:else if sole}
+          <span class="dock-title">{columnName(sole.column, 0)}</span>
+          <span class="dock-count" title="{sole.processes.length} docked here">{sole.processes.length}</span>
+        {:else}
+          <span class="dock-title">Dock</span>
+        {/if}
         <button type="button" class="dock-icon-btn" data-testid="dock-view-menu" aria-haspopup="menu"
           aria-label={`What the dock shows: ${DOCK_VIEW_LABEL[dockStore.view]}`}
           title={`Shows: ${DOCK_VIEW_LABEL[dockStore.view]}`} onclick={openDockMenu}>⋯</button>
@@ -642,6 +666,7 @@
             title="Drag to resize · double-click to reset"
           ></div>
         {/if}
+        {#if !sole}
         <div class="dock-column-head">
           {#if !collapsedCol}
             <!-- A compact column is an icon wide: its name is in the tooltip and the menu, not the head. -->
@@ -665,6 +690,7 @@
               onclick={() => dockStore.hideColumn(desktop.id, column.id)}>{@render cross()}</button>
           {/if}
         </div>
+        {/if}
         <div class="dock-column-body">
           <SortableList
             items={processes}
@@ -725,15 +751,16 @@
     {/each}
 
     <!-- The Background column: work out of the way that is not a docked terminal. Mounted always
-         (the lists subscribe in onMount). How it is drawn — in full, a strip with a count, or not at
-         all — is the user's choice alone, at a fixed width: it used to appear whenever it held
-         something, so a terminal going back into the CLI flow (an Unplaced row for a moment)
-         dropped it in and out and reflowed the desktop. -->
+         (the lists subscribe in onMount). Empty, it takes no room. Holding something, it is as the user left it: in full,
+         a strip with a count, or hidden and counted in the status bar. It comes and goes only once that has settled
+         (BACKGROUND_SETTLE_MS): a terminal going back into the CLI flow is an Unplaced row for a moment, and following
+         that dropped the column in and out and reflowed the desktop. -->
     <section
       class="dock-column dock-background"
       data-testid="dock-background"
       data-mode={backgroundMode}
-      class:hidden-section={narrow || backgroundMode === 'hidden'}
+      data-drawn={backgroundDrawn && !narrow ? '' : undefined}
+      class:hidden-section={narrow || !backgroundDrawn}
       class:collapsed={backgroundMode === 'collapsed'}
       aria-label="Background work, {backgroundItems} {backgroundItems === 1 ? 'item' : 'items'}"
       style:width="{backgroundMode === 'collapsed' ? DOCK_COLUMN_COLLAPSED_WIDTH : dockStore.width}px"
@@ -746,6 +773,10 @@
           {#if backgroundItems > 0}
             <span class="dock-background-badge" data-testid="dock-background-badge" aria-hidden="true">{backgroundItems}</span>
           {/if}
+          <button type="button" class="dock-icon-btn" data-testid="dock-background-hide"
+            aria-label="Hide the Background column (the status bar brings it back)"
+            title="Hide: what runs here keeps running, and the status bar brings it back"
+            onclick={() => dockStore.setBackgroundColumn('hidden')}>{@render cross()}</button>
         {:else}
         <span class="dock-title">Background</span>
         {#if backgroundCount > 0}
@@ -865,6 +896,9 @@
     border-bottom: 1px solid var(--border-color);
   }
   .dock-bar .dock-title { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dock-bar .bar-fill { flex: 1 1 0; min-width: 0; overflow: hidden; }
+  /* An icon column may be no wider than its three buttons. */
+  .dock-bar.tight { padding: 2px; }
   .dock-bar.strip { justify-content: center; padding: 2px; }
 
   .dock-columns {

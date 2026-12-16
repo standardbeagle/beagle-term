@@ -1157,8 +1157,8 @@
         <!-- Docked terminals in a column that is closed: how many, whether one needs you, and the way back. -->
         <button type="button" class="status-btn dock-hidden-btn" class:needs={h.needsUser > 0} data-testid="status-dock-hidden"
           data-count={h.count} data-needs={h.needsUser || undefined}
-          title="Docked, in a dock column you closed. Click to show the dock's columns again."
-          onclick={() => { if (desktopStore.activeDesktopId) dockStore.showColumns(desktopStore.activeDesktopId); }}
+          title="Docked terminals and background work in dock columns you closed. Click to show them again."
+          onclick={() => { if (desktopStore.activeDesktopId) dockStore.showHidden(desktopStore.activeDesktopId); }}
         >{h.needsUser > 0 ? `${h.needsUser} in the dock ${h.needsUser === 1 ? 'needs' : 'need'} you` : `${h.count} hidden in the dock`}</button>
         <span class="status-separator">|</span>
       {/if}
@@ -1181,8 +1181,6 @@
           &#x22EF;
           {#if !dockStore.visible && dockStore.contentCount > 0}
             <span class="more-dot" data-testid="status-more-dock-dot" title="The hidden dock holds {dockStore.contentCount}"></span>
-          {:else if dockStore.visible && dockStore.backgroundColumn === 'hidden' && dockStore.backgroundItems > 0}
-            <span class="more-dot" data-testid="status-more-dock-dot" title="The hidden Background column holds {dockStore.backgroundItems}"></span>
           {/if}
         </button>
         {#if showMoreMenu}
@@ -1205,15 +1203,15 @@
                 Dock: {DOCK_VIEW_LABEL[v].toLowerCase()} {#if dockStore.view === v}<small>now</small>{/if}
               </button>
             {/each}
-            <!-- The Background column is drawn only as the user sets it (dock.svelte.ts backgroundColumn). -->
+            <!-- Empty, the Background column takes no room; this shows it anyway (dock.svelte.ts backgroundDrawn). -->
             <button type="button" role="menuitemcheckbox" class="dock-background-toggle" data-testid="status-menu-background"
-              aria-checked={dockStore.visible && dockStore.backgroundColumn !== 'hidden'}
+              aria-checked={dockStore.visible && dockStore.backgroundDrawn}
               onclick={() => {
                 showMoreMenu = false;
-                if (dockStore.visible && dockStore.backgroundColumn !== 'hidden') dockStore.setBackgroundColumn('hidden');
+                if (dockStore.visible && dockStore.backgroundDrawn) dockStore.setBackgroundColumn('hidden');
                 else { dockStore.setBackgroundColumn('shown'); if (!dockStore.visible) dockStore.open(); }
               }}>
-              {dockStore.visible && dockStore.backgroundColumn !== 'hidden' ? 'Hide' : 'Show'} the Background column
+              {dockStore.visible && dockStore.backgroundDrawn ? 'Hide' : 'Show'} the Background column
               <small>tasks, background work, unplaced terminals{dockStore.backgroundItems > 0 ? ` · ${dockStore.backgroundItems}` : ''}</small>
             </button>
             <button type="button" role="menuitemcheckbox" aria-checked={showPlugins} class="plg-btn" data-testid="status-menu-plugins"

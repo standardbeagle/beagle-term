@@ -50,7 +50,7 @@
 import { send } from '$lib/stores/messages';
 import { tryRequest } from '$lib/stores/rpc';
 import { sendLayoutCommand } from './layout-commands';
-import { flushSync } from 'svelte';
+import { flushSync, untrack } from 'svelte';
 import {
   DEFAULT_DOCK_COLUMNS,
   DOCK_COLUMN_WIDTH,
@@ -88,6 +88,13 @@ export type BackgroundColumnMode = 'shown' | 'collapsed' | 'hidden';
 function isBackgroundColumnMode(v: string): v is BackgroundColumnMode {
   return v === 'shown' || v === 'collapsed' || v === 'hidden';
 }
+
+/**
+ * How long background work must have stayed (or have been gone) before its column appears (or leaves). A terminal on its
+ * way between full screen and the CLI flow is background work for a moment, and a column that followed every such moment
+ * reflowed the whole desktop each time.
+ */
+export const BACKGROUND_SETTLE_MS = 2000;
 
 // Wide enough for the job and background-command cards, which used to live in a 350px panel.
 export const DOCK_DEFAULT_WIDTH = 300;
@@ -142,9 +149,15 @@ function createDockStore() {
   let backgroundItems = $state(0);
   /**
    * How the Background column is drawn: in full, as a strip with a count badge, or not at all. A
-   * window preference, changed only by the user; what the column holds never changes it.
+   * window preference, changed only by the user. Holding nothing, the column takes no room in any of them
+   * (`backgroundDrawn`), unless the user asked to see it.
    */
   let backgroundColumn = $state<BackgroundColumnMode>('collapsed');
+  /** It holds something, settled (BACKGROUND_SETTLE_MS): what makes the column appear and leave. */
+  let backgroundHolds = $state(false);
+  let backgroundTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The user asked to see it while it was empty. Not kept: a reload starts from what it holds. */
+  let backgroundAsked = $state(false);
   /** The user put the rail away. Only the user brings it back (`open`, `reveal`, an explicit dock). */
   let hidden = $state(false);
   /** The user asked to see the rail while it was empty. */
@@ -266,6 +279,12 @@ function createDockStore() {
   /** Every column of a desktop's dock drawn again. */
   function showColumns(desktopId: string): void {
     if (hiddenColumns[desktopId]?.length) setHiddenColumns(desktopId, []);
+  }
+
+  /** The status bar's way back: everything hidden on this desktop's dock, the Background column included. */
+  function showHidden(desktopId: string): void {
+    showColumns(desktopId);
+    if (backgroundColumn === 'hidden' && backgroundItems > 0) setBackgroundColumn('collapsed');
   }
 
   /** Makes a docked process's card one that is drawn, opening the one column it is in when that was closed. */
@@ -500,8 +519,27 @@ function createDockStore() {
     if (desktopId) scope = desktopId;
     dockedCount = held;
     backgroundItems = background;
+    settleBackground(background > 0);
     if (next === contentCount) return;
     contentCount = next;
+  }
+
+  function settleBackground(holds: boolean): void {
+    if (holds === untrack(() => backgroundHolds)) {
+      if (backgroundTimer) clearTimeout(backgroundTimer);
+      backgroundTimer = null;
+      return;
+    }
+    backgroundTimer ??= setTimeout(() => {
+      backgroundTimer = null;
+      backgroundHolds = backgroundItems > 0;
+      flushSync();
+    }, BACKGROUND_SETTLE_MS);
+  }
+
+  /** Whether the Background column takes room: it holds something, or was asked for, and was not hidden. */
+  function backgroundDrawn(): boolean {
+    return backgroundColumn !== 'hidden' && (backgroundHolds || backgroundAsked);
   }
 
   /** The user docked something: take the rail out of hiding. Collapse is left as the user set it. */
@@ -658,6 +696,8 @@ function createDockStore() {
   function setBackgroundColumn(next: BackgroundColumnMode): void {
     flushSync(() => {
       backgroundColumn = next;
+      // Opened while empty, it was asked for and stays; opened on its work, it goes when the work does.
+      backgroundAsked = next === 'shown' && !backgroundHolds;
     });
     if (loaded) send('ui:pref:set', { key: KEY_BACKGROUND_COLUMN, value: next });
   }
@@ -786,6 +826,10 @@ function createDockStore() {
     contentCount = 0;
     backgroundItems = 0;
     backgroundColumn = 'collapsed';
+    backgroundHolds = false;
+    backgroundAsked = false;
+    if (backgroundTimer) clearTimeout(backgroundTimer);
+    backgroundTimer = null;
     dockedCount = 0;
     hidden = false;
     openedEmpty = false;
@@ -815,6 +859,14 @@ function createDockStore() {
     /** How the Background column is drawn (shown, a strip, hidden): the user's, persisted per window. */
     get backgroundColumn() {
       return backgroundColumn;
+    },
+    /** Whether it takes any room now. */
+    get backgroundDrawn() {
+      return backgroundDrawn();
+    },
+    /** Hidden by the user, and holding something: counted with the hidden docked terminals. */
+    get backgroundHiddenItems() {
+      return backgroundColumn === 'hidden' && backgroundHolds ? backgroundItems : 0;
     },
     /** What the Background column holds right now (its strip's badge; the ⋯ dot when it is hidden). */
     get backgroundItems() {
@@ -865,6 +917,7 @@ function createDockStore() {
     dockedInDrawn,
     hideColumn,
     showColumns,
+    showHidden,
     /** What is docked on the desktop in front and in no drawn column (the status bar's way back). */
     get hiddenDocked() {
       return hiddenDocked;

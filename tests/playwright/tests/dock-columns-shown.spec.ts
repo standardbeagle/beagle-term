@@ -10,7 +10,7 @@
  */
 import { test, expect } from '../fixtures/shared';
 import type { Page } from '@playwright/test';
-import { addDesktop, resetAppState, sidebar as dock, statusMenu, tabs, textarea, unfoldActiveDesktop } from '../fixtures';
+import { addDesktop, clearBackgroundWork, resetAppState, sidebar as dock, statusMenu, tabs, textarea, unfoldActiveDesktop } from '../fixtures';
 
 const columns = (page: Page) => dock(page).locator('[data-testid="dock-column"]');
 const mini = (page: Page) => dock(page).locator('[data-testid="dock-column"][data-column-type="preview"]');
@@ -90,11 +90,14 @@ test.describe('what the dock shows', () => {
     await expect(columns(page)).toHaveCount(2);
     expect(await idsIn(page, mini(page))).toEqual([a]);
     expect(await idsIn(page, icon(page))).toEqual([b]);
+    await clearBackgroundWork(page);
 
     try {
       // ---- content + minis + icons --------------------------------------------------------------
       const all = { dock: await dockWidth(page), content: await contentWidth(page) };
       const miniW = await mini(page).evaluate((el) => Math.round(el.getBoundingClientRect().width));
+      // Nothing runs in the background: the dock is its two columns and its own edge.
+      expect(all.dock - miniW - await icon(page).evaluate((el) => Math.round(el.getBoundingClientRect().width))).toBeLessThanOrEqual(1);
       const iconW = await icon(page).evaluate((el) => Math.round(el.getBoundingClientRect().width));
       await expect(chip(page)).toHaveCount(0);
       await shoot('both');
@@ -130,10 +133,13 @@ test.describe('what the dock shows', () => {
       await expect(chip(page)).toHaveAttribute('data-count', '2');
       await shoot('content-and-minis');
 
-      // ---- content alone ----------------------------------------------------------------------------
-      await mini(page).getByTestId('dock-column-hide').click();
+      // ---- content alone: one column has one bar, whose menu hides it ---------------------------------
+      await expect(mini(page).locator('.dock-column-head')).toHaveCount(0);
+      await dock(page).getByTestId('dock-view-menu').click();
+      await page.getByTestId('dock-column-menu-hide').click();
       await expect(columns(page)).toHaveCount(0);
-      await expect.poll(() => contentWidth(page)).toBe(all.content + miniW + iconW);
+      await expect(dock(page), 'nothing of the dock may stay').toBeHidden();
+      await expect.poll(() => contentWidth(page)).toBe(all.content + all.dock);
       await expect(chip(page)).toHaveAttribute('data-count', '3');
       await shoot('content-only');
 

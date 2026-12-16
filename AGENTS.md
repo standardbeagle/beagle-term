@@ -1200,7 +1200,11 @@ Dock placement is the daemon's too
 every desktop — minis and icons, minis only, icons only; the last two draw every docked terminal in one column — and, per
 desktop, the columns closed with their ×. A closed column takes no room; the status bar counts what it holds, says when
 one needs the user, and shows it all again. Choosing a view shows everything too, so a view never leaves a terminal out.
-The bar over the columns is the dock's own (view, strip, hide); a column's head speaks only for that column.
+The bar over the columns is the dock's own (view, strip, hide); a column's head speaks only for that column, and with
+one column on screen the bar speaks for both. The Background column takes no room while it is empty. It appears and
+leaves only once its work has been there, or gone, for `BACKGROUND_SETTLE_MS`: a terminal between full screen and the
+CLI flow is background work for a moment, and a column that followed every such moment reflowed the desktop. Hidden, it
+is counted with the rest.
 
 **A desktop attachment is anything a desktop displays that is not one of its processes** — an
 inline PTY, an agent chat, a widget panel, an open editor or viewer overlay (the editor row also
