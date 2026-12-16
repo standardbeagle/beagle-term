@@ -358,6 +358,90 @@ public class LayoutServiceTests : IDisposable
         Assert.Equal(new[] { "p1", "p2" }, svc.GetLayout().Desktops[0].Processes.Select(p => p.Id));
     }
 
+    /// <summary>Every process's place as a fresh service reads it back: <c>desktop:process=kind</c>, in list order.</summary>
+    private string PlacesOnDisk() => string.Join(" ", new LayoutService(_store).GetLayout().Desktops
+        .SelectMany(d => d.Processes.Select(p => $"{d.Name}:{p.Id}={p.Placement?.Kind ?? ProcessPlacement.Pane}")));
+
+    [Fact]
+    public void SetPlacement_ChangesOnlyTheProcessItNames_HoweverManyAreDocked()
+    {
+        var svc = new LayoutService(_store);
+        var d = svc.GetLayout().Desktops[0].Id;
+        svc.RenameDesktop(d, "one");
+        var e = svc.CreateDesktop("two");
+        foreach (var id in new[] { "p1", "p2", "p3", "p4" }) svc.AddProcess(d, Proc(id, d));
+        svc.AddProcess(e, Proc("q1", e));
+        svc.SetForeground(d, "p4");
+
+        foreach (var id in new[] { "p1", "p2", "p3" }) svc.SetPlacement(id, ProcessPlacement.Drawer);
+        Assert.Equal("one:p1=drawer one:p2=drawer one:p3=drawer one:p4=pane two:q1=pane", PlacesOnDisk());
+
+        svc.SetPlacement("p2", ProcessPlacement.Pane);
+        Assert.Equal("one:p1=drawer one:p3=drawer one:p4=pane one:p2=pane two:q1=pane", PlacesOnDisk());
+
+        // Said twice, or about a process that is not there: nothing moves.
+        svc.SetPlacement("p1", ProcessPlacement.Drawer);
+        Assert.Null(svc.SetPlacement("nope", ProcessPlacement.Pane));
+        Assert.Equal("one:p1=drawer one:p3=drawer one:p4=pane one:p2=pane two:q1=pane", PlacesOnDisk());
+        // Where a process sits says nothing about which one is in front; the window decides that.
+        Assert.Equal("p4", new LayoutService(_store).GetLayout().Desktops.Single(x => x.Id == d).ForegroundProcessId);
+    }
+
+    [Fact]
+    public void Placement_SurvivesADetachAndReattach_ARename_AndAStateChange()
+    {
+        var svc = new LayoutService(_store);
+        var d = svc.GetLayout().Desktops[0].Id;
+        svc.RenameDesktop(d, "one");
+        svc.AddProcess(d, Proc("p1", d));
+        svc.AddProcess(d, Proc("p2", d));
+        svc.SetPlacement("p1", ProcessPlacement.Drawer);
+
+        svc.DetachDesktop(d, "stand-in", "stand-in");
+        Assert.Equal("one:p1=drawer one:p2=pane", PlacesOnDisk());
+        svc.ReattachDesktop(d);
+        svc.AddProcess(d, Proc("p1", d) with { Name = "renamed" }); // how the window re-sends a process
+        svc.UpdateProcess("p1", state: "exited");
+
+        var p1 = new LayoutService(_store).GetLayout().Desktops.Single(x => x.Id == d).Processes.Single(p => p.Id == "p1");
+        Assert.Equal(ProcessPlacement.Drawer, p1.Placement?.Kind);
+        Assert.Equal("exited", p1.State);
+    }
+
+    [Theory]
+    [InlineData(false)] // the window re-adds it on the other desktop
+    [InlineData(true)]  // `beaglectl desktop move`
+    public void ADockedProcess_MovedToAnotherDesktop_IsDockedThere_AndTheOthersStay(bool byMove)
+    {
+        var svc = new LayoutService(_store);
+        var d = svc.GetLayout().Desktops[0].Id;
+        svc.RenameDesktop(d, "one");
+        var e = svc.CreateDesktop("two");
+        foreach (var id in new[] { "p1", "p2", "p3" }) svc.AddProcess(d, Proc(id, d));
+        svc.AddProcess(e, Proc("q1", e));
+        svc.SetPlacement("p1", ProcessPlacement.Drawer);
+        svc.SetPlacement("p2", ProcessPlacement.Drawer);
+
+        if (byMove) svc.MoveProcess("p1", e);
+        else svc.AddProcess(e, Proc("p1", e));
+
+        Assert.Equal("one:p2=drawer one:p3=pane two:q1=pane two:p1=drawer", PlacesOnDisk());
+    }
+
+    [Fact]
+    public void RemovingADockedProcess_LeavesTheOtherCards()
+    {
+        var svc = new LayoutService(_store);
+        var d = svc.GetLayout().Desktops[0].Id;
+        svc.RenameDesktop(d, "one");
+        foreach (var id in new[] { "p1", "p2", "p3" }) svc.AddProcess(d, Proc(id, d));
+        foreach (var id in new[] { "p1", "p2" }) svc.SetPlacement(id, ProcessPlacement.Drawer);
+
+        svc.RemoveProcess("p1");
+
+        Assert.Equal("one:p2=drawer one:p3=pane", PlacesOnDisk());
+    }
+
     [Fact]
     public void DockColumns_DefaultToOnePreviewColumn_SoAnOlderLayoutsDockedProcessesStayInIt()
     {

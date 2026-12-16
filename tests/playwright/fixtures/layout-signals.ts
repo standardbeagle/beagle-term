@@ -57,6 +57,8 @@ export interface PersistedDesktop {
     args?: string[] | null;
     daemonProcessId?: string | null;
     isForeground?: boolean;
+    /** Where its desktop shows it: on the dock, or not. Absent: never placed, so not docked. */
+    placement?: { kind?: 'drawer' | 'pane'; column?: string | null } | null;
   }>;
   attachments?: Array<{
     id: string;
