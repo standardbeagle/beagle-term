@@ -16,6 +16,7 @@
   import { interruptions } from '$lib/stores/interruptions.svelte';
   import { hiddenNeedingAttention } from '$lib/utils/hidden-attention';
   import { processActivity } from '$lib/stores/process-activity.svelte';
+  import { restoreStatus } from '$lib/stores/restore-status.svelte';
   import { processSuspension } from '$lib/stores/process-suspension.svelte';
   import { chatActivityState } from '$lib/stores/ai-chat.svelte';
   import { activityClock } from '$lib/stores/activity-clock.svelte';
@@ -1269,7 +1270,7 @@ import type { Execution } from '$lib/types';
       return { kind: 'xterm', executionId: live[live.length - 1]?.execution.id ?? null };
     }
     if (newest && hasLivePty(newest.execution)) return { kind: 'xterm', executionId: newest.execution.id };
-    return { kind: 'input' };
+    return { kind: 'input', connecting: !fg.sessionId && !restoreStatus.connectFailure(fg.id) };
   });
 
   /** The live terminal block in front (its execution), or null: the prompt, a chat or a page is. */

@@ -208,6 +208,38 @@ describe('centerFocus requests', () => {
     expect(document.activeElement).toBe(field);
   });
 
+  it('waits as long as the session takes to connect, and gives the input what was typed meanwhile', () => {
+    let now = 1000;
+    const store = createCenterFocus({ now: () => now, doc: () => document });
+    const uninstall = store.install();
+    const root = center('d1');
+    const input = root.querySelector<HTMLTextAreaElement>('.command-input')!;
+    input.disabled = true;
+    store.request('d1');
+    const req = store.current!;
+    for (let waited = 0; waited < 6 * CENTER_FOCUS_WAIT_MS; waited += CENTER_FOCUS_WAIT_MS - 1) {
+      expect(store.attempt(req, root, { kind: 'input', connecting: true })).toBe('wait');
+      now += CENTER_FOCUS_WAIT_MS - 1;
+    }
+    for (const key of 'ls') document.body.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+    input.disabled = false;
+    expect(store.attempt(req, root, { kind: 'input', connecting: false })).toBe('done');
+    expect(input.value).toBe('ls');
+    uninstall();
+  });
+
+  it('stops waiting once a connect has failed', () => {
+    let now = 1000;
+    const store = createCenterFocus({ now: () => now, doc: () => document });
+    const root = center('d1');
+    root.querySelector<HTMLTextAreaElement>('.command-input')!.disabled = true;
+    store.request('d1');
+    const req = store.current!;
+    expect(store.attempt(req, root, { kind: 'input', connecting: true })).toBe('wait');
+    now += CENTER_FOCUS_WAIT_MS + 1;
+    expect(store.attempt(req, root, { kind: 'input', connecting: false })).toBe('dropped');
+  });
+
   it('ages out: a request older than the wait is dropped, not fulfilled later out of nowhere', () => {
     let now = 1000;
     const store = createCenterFocus({ now: () => now, doc: () => document });

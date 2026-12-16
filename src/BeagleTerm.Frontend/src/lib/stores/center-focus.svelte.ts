@@ -62,7 +62,8 @@ export interface CenterFocusRequest {
   readonly desktopId: string;
   /** Where focus was when it was asked; focus that has moved on from here is the user's. */
   readonly origin: Element | null;
-  readonly at: number;
+  /** What the wait is counted from: when it was asked, or while the front's session was last seen connecting. */
+  at: number;
   /** Coming back to the desktop: the element that last had focus there, before its front's input. */
   readonly restore: boolean;
   /** Nobody asked (an {@link CenterFocus.offer}): a user's request is never replaced by one. */
@@ -307,6 +308,9 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
     if (current !== req) return 'dropped';
     const spec = req.spec ?? frontSpec;
     const doc = deps.doc();
+    // A session on its way is worth waiting for as long as it takes (a first connect to a remote host is most
+    // of a minute): the wait is counted from when it is up, or has failed. Expiring here dropped the keys held.
+    if (!req.auto && spec.kind === 'input' && spec.connecting) req.at = deps.now();
     if (!doc || deps.now() - req.at > CENTER_FOCUS_WAIT_MS) {
       settle(req);
       return 'dropped';

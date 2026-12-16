@@ -313,6 +313,9 @@
     } else {
       desktopStore.createAndConnectProcess(desktopId, kind, connection.uri ?? '', connection.name);
     }
+    // The user chose it, so it has the keyboard from now on. Its input is disabled until the session is up; the
+    // request holds what is typed meanwhile and hands it over (center-focus), where it used to go nowhere.
+    centerFocus.request(desktopId);
   }
 
   async function handleRunCommand(command: string) {

@@ -237,7 +237,8 @@ test.describe('a. switching desktops', () => {
     await addDesktop(page);
     const d2 = await activeDesktopId(page);
     expect(d2).not.toBe(d1);
-    expect(await focusedWhere(page)).toBe(`input:${d2}`);
+    // The input takes the keyboard a frame after its session is ready; keys typed before that are the next test's.
+    await expect.poll(() => focusedWhere(page)).toBe(`input:${d2}`);
 
     // Switch and type in the same breath: nothing between the shortcut and the first key.
     await page.keyboard.press('Control+1');
@@ -251,6 +252,32 @@ test.describe('a. switching desktops', () => {
     await expectSentinelOnlyIn(page, d2, 's2-sentinel');
     await expectOnlyIn(page, { 's1-sentinel': d1, 's2-sentinel': d2 });
   });
+
+  for (const [when, pauseMs] of [['at once', 0], ['after a while in the picker', 10_500]] as const) {
+    test(`keys typed while a new desktop is still connecting land in its input only (chosen ${when})`, async ({ localPage: page }) => {
+      test.setTimeout(60_000);
+      const d1 = await activeDesktopId(page);
+      await page.keyboard.press('Control+Shift+N');
+      const picker = page.locator('.autocomplete-input');
+      await expect(picker).toBeFocused();
+      await page.keyboard.type('local');
+      // Past the focus request's own wait (CENTER_FOCUS_WAIT_MS), which the desktop switch started.
+      if (pauseMs) await page.waitForTimeout(pauseMs);
+      // Nothing waits between choosing the session and typing: its input is still disabled ("Connecting...").
+      await page.keyboard.press('Enter');
+      await page.keyboard.type('early-sentinel');
+      await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
+      const d2 = await activeDesktopId(page);
+      expect(d2).not.toBe(d1);
+      await expect.poll(() => focusedWhere(page)).toBe(`input:${d2}`);
+      await expect.poll(() => textarea(page).inputValue(), { message: 'keys typed while connecting were lost' }).toBe('early-sentinel');
+      // Not run as a command, and not in the desktop the user came from.
+      await expect(page.locator('.desktop-content:not(.hidden) .execution-block')).toHaveCount(0);
+      await page.keyboard.press('Control+1');
+      await expect.poll(() => focusedWhere(page)).toBe(`input:${d1}`);
+      expect(await textarea(page).inputValue()).not.toContain('early-sentinel');
+    });
+  }
 
   test('returns to the terminal it was in, not the input', async ({ localPage: page }) => {
     const d1 = await activeDesktopId(page);
@@ -310,6 +337,44 @@ test.describe('b. processes the user starts', () => {
     await page.keyboard.type('after-exit');
     await expectSentinelOnlyIn(page, d1, 'after-exit');
     await expectOnlyIn(page, { 'after-exit': d1, 'ahead-sentinel': null, 'live-sentinel': null });
+  });
+
+  test('the same beside another tab whose terminal is still running, after a reload', async ({ localPage: page }) => {
+    const processes = (): Promise<string[]> => page.evaluate(async () => {
+      const m = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as {
+        desktopStore: { activeDesktop?: { processes: { id: string }[] } } };
+      return (m.desktopStore.activeDesktop?.processes ?? []).map((p) => p.id);
+    });
+    const d1 = await activeDesktopId(page);
+    const before = await processes();
+    await startMockTui(page);
+    await page.keyboard.press('Control+Shift+Tab');
+    await page.keyboard.press('Shift+Alt+N');
+    const auto = page.locator('.autocomplete-input');
+    await expect(auto).toBeVisible({ timeout: 5_000 });
+    await auto.fill('local');
+    await auto.press('Enter');
+    await expect.poll(async () => (await processes()).length, { timeout: 30_000 }).toBe(before.length + 1);
+    await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
+    await page.reload();
+    await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 60_000 });
+    // The other tab's terminal is back, mounted and hidden, before this one is started.
+    await expect(page.locator('.desktop-content:not(.hidden) .exec-slot.parked .xterm')).toHaveCount(1, { timeout: 30_000 });
+
+    await startMockTui(page, 'beside-sentinel');
+    await expect.poll(() => focusedWhere(page)).toBe(`xterm:${d1}`);
+    await page.keyboard.type('live-beside\n');
+    await expect.poll(() => readXtermContent(page), { timeout: 15_000 }).toContain('live-beside');
+
+    // The worker page goes on without the tab added here, or either terminal.
+    await page.keyboard.type('exit\n');
+    await page.evaluate(async (keep) => {
+      const m = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as { desktopStore: { activeDesktopId: string;
+        activeDesktop: { processes: { id: string }[] }; killProcess(d: string, p: string): void; clear(): void } };
+      for (const p of m.desktopStore.activeDesktop.processes) if (!keep.includes(p.id)) m.desktopStore.killProcess(m.desktopStore.activeDesktopId, p.id);
+      m.desktopStore.clear();
+    }, before);
+    await expect.poll(async () => (await processes()).length, { timeout: 15_000 }).toBe(before.length);
   });
 
   test('a command that opens no terminal leaves the keyboard in the input', async ({ localPage: page }) => {
