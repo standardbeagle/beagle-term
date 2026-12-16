@@ -445,8 +445,13 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
 
         // Optional working directory, so an operation can start somewhere other than where the session
         // happens to be. Absent keeps the session's cwd (every existing caller).
-        string? cwd = null;
-        if (request.GetStringParam("cwd") is { Length: > 0 } requestedCwd)
+        // A restart of a terminal a stop or replace cut off starts where its work WAS (the ledger's record), and a split
+        // or new pane opened from a terminal starts where that terminal IS: facts the caller cannot have (WorkCwd).
+        // Either one stands in for the caller's cwd, which only says where the terminal was first started.
+        string? cwd = WorkCwd.ForSpawn(
+            ContinueOf(autoContinueAsk) is { } restartOf ? Ledger?.Peek(restartOf)?.Cwd : null,
+            BesideCwd(request.GetStringParam("cwdOf")));
+        if (cwd is null && request.GetStringParam("cwd") is { Length: > 0 } requestedCwd)
         {
             if (!Path.IsPathRooted(requestedCwd) || !Directory.Exists(requestedCwd))
             {
@@ -1086,7 +1091,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                     new { reason = refusal.Reason }, cancellationToken);
                 return;
             }
-            managed.ReportBackground(ActivityClassifier.FromReportedTasks(ReportedTasks(reported)));
+            var tasks = ReportedTasks(reported).ToList();
+            managed.ReportBackground(ActivityClassifier.FromReportedTasks(tasks), tasks, claudeHook ? ClaudeHookScope.Agent : null);
             ActivityNudge?.Invoke();
         }
 
@@ -1147,7 +1153,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                 continue;
             }
             if (t.ValueKind != JsonValueKind.Object) continue;
-            yield return new ActivityClassifier.ReportedTask(Str(t, "type"), Str(t, "status"), Str(t, "description"), Str(t, "agentType"));
+            yield return new ActivityClassifier.ReportedTask(Str(t, "type"), Str(t, "status"), Str(t, "description"), Str(t, "agentType"),
+                Str(t, "id") is { } taskId && ProgramStatusProtocol.IsId(taskId) ? taskId : null);
         }
     }
 

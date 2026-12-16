@@ -80,6 +80,55 @@ internal sealed partial class ProcessRpcHandler
 
     private readonly ConditionalWeakTable<ManagedProcess, PlaceBox> _places = new();
 
+    /// <summary>The last title of a terminal's agent that was a name, and which agent set it.</summary>
+    private sealed class LastTitle
+    {
+        public string? Agent;
+        public string? Title;
+    }
+
+    private readonly ConditionalWeakTable<ManagedProcess, LastTitle> _lastTitles = new();
+
+    /// <summary>
+    /// Where a terminal's WORK is: the directory a restart of it must start in, and the one rule for it
+    /// (<see cref="WorkCwd"/>). Read uncached — it is asked once, when a stop or replace records the terminal.
+    /// </summary>
+    internal string? WorkCwdOf(ManagedProcess managed)
+    {
+        string? agent;
+        try { agent = managed.DetectedAgent; }
+        catch (Exception) { agent = null; }
+        var command = managed.Model.Command;
+        var spawnedAsAgent = ClaudeResumeArgv.IsClaude(command)
+            || (agent is not null && string.Equals(ActivityClassifier.ProgramName(command), agent, StringComparison.OrdinalIgnoreCase));
+        string? agentCwd = null;
+        if (agent is not null && !spawnedAsAgent && managed.Model.Pid is int root && root > 0)
+        {
+            try
+            {
+                if (Shutdown.ShellAgentResume.AgentPid(root, managed.ProcessTable(), agent) is { } agentPid)
+                    agentCwd = managed.CwdReader.CwdOf(agentPid);
+            }
+            catch (Exception ex) { ServerLog.Log($"work cwd: {managed.Id}: the agent's directory was not read ({ex.GetType().Name})"); }
+        }
+        string? live = null;
+        try { live = managed.LiveCwd(); }
+        catch (Exception) { live = null; }
+        var pane = _panes.TryGet(managed.Model.Id, out var p) ? p.Cwd : null;
+        return WorkCwd.Of(spawnedAsAgent, agentCwd, live, managed.LaunchCwd, pane);
+    }
+
+    /// <summary>
+    /// Where the live terminal <paramref name="processId"/> is now (<see cref="CurrentCwdOf"/>), for a terminal opened
+    /// beside it (<c>process.spawn {cwdOf}</c>); null when it is not a live terminal of this daemon.
+    /// </summary>
+    internal string? BesideCwd(string? processId)
+    {
+        if (processId is not { Length: > 0 and <= 64 } || !TryGetLiveProcess(processId, out var managed)) return null;
+        try { return CurrentCwdOf(managed); }
+        catch (Exception) { return null; }
+    }
+
     private void RegisterNameMethods() => Register("process.rename", RpcWork.Plumbing, HandleRename);
 
     /// <summary>
@@ -108,7 +157,17 @@ internal sealed partial class ProcessRpcHandler
         if (agent is not null)
         {
             key = TerminalNameMemory.KeyOf(managed.CurrentResume, [m.Command, .. m.Args]);
-            remembered = NameMemory.TitleFor(key);
+            // A mailbox notice the agent titled itself from is no name (MailboxPing.IsPingTitle): the terminal keeps
+            // what it was called a moment ago, not "Claude Code · project" and not the notice.
+            var box = _lastTitles.GetValue(managed, _ => new LastTitle());
+            lock (box)
+            {
+                if (TerminalNaming.CleanTitle(title, TerminalNaming.ProgramOf(m.Command), agent) is { } clean)
+                    (box.Agent, box.Title) = (agent, clean);
+                // Only in place of a notice: a title the agent reset itself (a new conversation) is not stood in for.
+                remembered = MailboxPing.IsPingTitle(title) && box.Agent == agent ? box.Title : null;
+            }
+            remembered ??= NameMemory.TitleFor(key);
         }
         var (_, project, folder) = place is { } known ? Remember(managed, known) : PlaceOf(managed);
         var result = TerminalNaming.Resolve(new TerminalNaming.Facts(given, title, remembered, agent, project, folder, m.Command, m.Args, managed.ShellTitle));

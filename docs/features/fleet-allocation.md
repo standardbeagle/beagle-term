@@ -186,6 +186,21 @@ hour, plus a fixed histogram (`FleetRunWaits`: 0 / 5s / 15s / … / 2h buckets) 
 merged from. Counted: runs and holds that are work (not agent slots, services, or runs nested inside
 another tman run, whose cpu is their parent's).
 
+**Cancelled is not failed.** A run that ended while still queued, before anything started for it —
+fleet-run moving or withdrawing it with `tman kill`, its caller gone, "runner died while queued" — ran
+nothing. tman 0.23 reports it as `endReason: cancelled`; an older tman said `killed`, which with no
+`startedAt` and no exit code is read the same way (`TmanRunRecords.EndedBeforeItStarted`). It is counted
+in the hour's `cancelled` alone: not in runs, kinds, failures, cpu or waits.
+
+**One piece of work is one run.** A wrapper that starts its work as a tman run of its own, un-nested so
+it queues for its own booking (five's `./test` starts `test-run` with `env -u TMAN_RUN_ID`), leaves two
+records of one piece of work, and both used to be counted — a failing test was two failures. The inner
+run names the wrapper (`wrapperId`; the wrapper sets `TMAN_WRAPPER_RUN="$TMAN_RUN_ID"`, tman 0.23). The
+inner run is counted; a run some counted, uncancelled run names as its wrapper is not
+(`FleetRunHistory.WrappersOf`). A wrapper named only by a run still live waits for a later read, so a
+wrapper that ends before its work is not counted beside it. The wrapper is listed in the hour's ids like
+any counted run, so a re-read after tman prunes the inner record counts it nothing either.
+
 **Idempotent by run id.** Each hour lists the ids it counted while it can still gain a run; a re-read
 skips them. A record that ended more than 7 days ago (`AcceptWindow`) is never counted, and an hour
 drops its id list once it is older than that, so a tman that keeps records for weeks cannot be counted
@@ -204,7 +219,7 @@ of four busy machines is a few MB a year.
 
 `fleet.stats {days?}` (1-400, default 14; forwarded through the window from another daemon) answers
 the history summed per host per day in the daemon's time zone: `hosts [{host, machines, capacityCores,
-days [...], total}]` and the same for the whole `fleet`, each day `{date, runs, kinds, failures, cpuHours,
+days [...], total}]` and the same for the whole `fleet`, each day `{date, runs, kinds, failures, cancelled, cpuHours,
 wallHours, bookedCoreHours, waited, waitP50Seconds, waitP90Seconds, waitMaxSeconds, capacityCores,
 usedCores, utilisation}` (`usedCores` = cpu-hours over the hours of the day so far; `utilisation` = that
 over the host's cores, the largest any of its machines reported); `trend {verdict, windowDays,

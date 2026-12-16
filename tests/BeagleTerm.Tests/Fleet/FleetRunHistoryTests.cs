@@ -17,8 +17,8 @@ public sealed class FleetRunHistoryTests
 
     /// <summary>A finished run as <c>tman ls --all --json</c> prints it.</summary>
     internal static string Run(string id, DateTimeOffset ended, string kind = "build", double wait = 0, double wall = 60, double cpu = 30,
-        double cores = 2, int exit = 0, string endReason = "exit", string queue = "default", bool service = false, string? parentId = null,
-        string? extraLabels = null, string state = "exited")
+        double cores = 2, int? exit = 0, string endReason = "exit", string queue = "default", bool service = false, string? parentId = null,
+        string? extraLabels = null, string state = "exited", string? wrapperId = null, bool neverStarted = false)
     {
         var queued = ended.AddSeconds(-(wall + wait));
         var admitted = queued.AddSeconds(wait);
@@ -26,9 +26,10 @@ public sealed class FleetRunHistoryTests
         var labels = $"\"kind\":\"{kind}\",\"agent\":\"a-{id}\"" + (extraLabels is null ? "" : "," + extraLabels);
         return FormattableString.Invariant($$"""
             {"id":"{{id}}","state":"{{state}}","labels":{{{labels}}},"queue":"{{queue}}","command":"dotnet","args":["test","--token=SECRET"],
-             "queuedAt":"{{T(queued)}}","admittedAt":"{{T(admitted)}}","startedAt":"{{T(admitted)}}","endedAt":"{{T(ended)}}",
-             "queuedSeconds":{{wait}},"wallSeconds":{{wall}},"cpuSeconds":{{cpu}},"admittedCores":{{cores}},"exitCode":{{exit}},
-             "endReason":"{{endReason}}","hold":false,"service":{{(service ? "true" : "false")}},"parentId":{{(parentId is null ? "null" : $"\"{parentId}\"")}}}
+             "queuedAt":"{{T(queued)}}","admittedAt":"{{T(admitted)}}","startedAt":{{(neverStarted ? "null" : $"\"{T(admitted)}\"")}},"endedAt":"{{T(ended)}}",
+             "queuedSeconds":{{wait}},"wallSeconds":{{wall}},"cpuSeconds":{{cpu}},"admittedCores":{{cores}},"exitCode":{{(exit is { } x ? x.ToString(CultureInfo.InvariantCulture) : "null")}},
+             "endReason":"{{endReason}}","hold":false,"service":{{(service ? "true" : "false")}},"parentId":{{(parentId is null ? "null" : $"\"{parentId}\"")}},
+             "wrapperId":{{(wrapperId is null ? "null" : $"\"{wrapperId}\"")}}}
             """);
     }
 
@@ -156,6 +157,125 @@ public sealed class FleetRunHistoryTests
             Run("work", T0.AddMinutes(-5))), T0);
         Assert.Equal(1, result.Added);
         Assert.Equal(1, Only(h).Runs);
+    }
+
+    // ---- cancelled runs and wrapped runs -------------------------------------------------------------
+
+    [Fact]
+    public void ARunCancelledWhileQueued_IsCountedApart_NotAsAFailureOrARun()
+    {
+        var h = new FleetRunHistory();
+        var at = T0.AddMinutes(-20);
+        var result = h.Ingest("buildhost3", "buildhost3", 32, Records(
+            Run("work", at, kind: "test", wait: 30, cpu: 100),
+            // tman 0.23: withdrawn by fleet-run while it waited
+            Run("moved", at.AddMinutes(1), kind: "test", wait: 600, cpu: 0, exit: null, endReason: "cancelled", neverStarted: true),
+            // an older tman: "runner died while queued" reads killed, with no child and no exit code
+            Run("died", at.AddMinutes(2), kind: "build", wait: 900, cpu: 0, exit: null, endReason: "killed", neverStarted: true),
+            // a run whose child started and was killed is still a failure
+            Run("killed", at.AddMinutes(3), kind: "build", cpu: 10, exit: null, endReason: "killed")), T0);
+
+        Assert.Equal(2, result.Added);
+        Assert.Equal(2, result.Cancelled);
+        Assert.True(result.Changed);
+        var row = Only(h);
+        Assert.Equal(2, row.Runs);
+        Assert.Equal(2, row.Cancelled);
+        Assert.Equal(1, row.Failures);                      // "killed" only
+        Assert.Equal(new Dictionary<string, int> { ["test"] = 1, ["build"] = 1 }, row.Kinds);
+        Assert.Equal(2, row.Waited);                        // the cancelled runs' waits are not the queue's answer to work
+        Assert.Equal(30, row.WaitMax);
+
+        // read again: nothing counted twice
+        var again = h.Ingest("buildhost3", "buildhost3", 32, Records(
+            Run("moved", at.AddMinutes(1), exit: null, endReason: "cancelled", neverStarted: true)), T0.AddMinutes(10));
+        Assert.Equal(0, again.Cancelled);
+        Assert.Equal(1, again.AlreadyCounted);
+        Assert.Equal(2, Only(h).Cancelled);
+    }
+
+    [Fact]
+    public void AnHourOfOnlyCancelledRuns_IsKept_SoTheyAreNotCountedAgain()
+    {
+        var h = new FleetRunHistory();
+        var listing = Records(Run("moved", T0.AddMinutes(-5), exit: null, endReason: "cancelled", neverStarted: true));
+        Assert.Equal(1, h.Ingest("hub", "hub", 8, listing, T0).Cancelled);
+        var row = Only(h);
+        Assert.Equal(0, row.Runs);
+        Assert.Equal(1, row.Cancelled);
+        Assert.Equal(0, h.Ingest("hub", "hub", 8, listing, T0.AddMinutes(10)).Cancelled);
+    }
+
+    [Fact]
+    public void AWrapperNamedByItsInnerRun_IsNotCounted_TheInnerRunIs()
+    {
+        var h = new FleetRunHistory();
+        var at = T0.AddMinutes(-20);
+        // five's ./test: the wrapper "test" books nothing and starts "test-run" un-nested, which names it.
+        // Both failed; one piece of work is one failure.
+        var listing = Records(
+            Run("wrapper", at.AddMinutes(2), kind: "test", wait: 0, wall: 400, cpu: 900, cores: 0, exit: 1),
+            Run("inner", at, kind: "test", wait: 120, wall: 280, cpu: 880, cores: 4, exit: 1, wrapperId: "wrapper"));
+        var result = h.Ingest("buildhost3", "buildhost3", 32, listing, T0);
+
+        Assert.Equal(1, result.Added);
+        Assert.Equal(1, result.Wrapped);
+        var row = Only(h);
+        Assert.Equal(1, row.Runs);
+        Assert.Equal(1, row.Failures);
+        Assert.Equal(880, row.CpuSeconds);
+        Assert.Equal(120, row.WaitMax);
+
+        // tman pruned the inner record first (it ended first); the wrapper, read alone, is already accounted for
+        var later = h.Ingest("buildhost3", "buildhost3", 32, Records(
+            Run("wrapper", at.AddMinutes(2), kind: "test", exit: 1)), T0.AddHours(20));
+        Assert.Equal(0, later.Added);
+        Assert.Equal(1, later.AlreadyCounted);
+        Assert.Equal(1, Only(h).Runs);
+    }
+
+    [Fact]
+    public void AWrapperWhoseWorkIsStillRunning_WaitsForIt_AndOneThatIsNamedByNoneIsCounted()
+    {
+        var h = new FleetRunHistory();
+        var at = T0.AddMinutes(-10);
+        // the wrapper was killed while its un-nested work runs on: the live listing still names it
+        var listing = TmanRunRecords.ParseListing(Listing(
+            Run("wrapper", at, kind: "test", exit: null, endReason: "killed"),
+            Run("inner", T0, kind: "test", state: "running", wrapperId: "wrapper"),
+            Run("alone", at, kind: "build")))!;
+        Assert.Equal("wrapper", Assert.Single(listing.WrappersNamedByLiveRuns));
+        var first = h.Ingest("buildhost3", "buildhost3", 32, listing.Finished, T0, listing.WrappersNamedByLiveRuns);
+        Assert.Equal(1, first.Added);                       // "alone"
+        Assert.Equal(1, Only(h).Runs);
+
+        // the work ended: it is counted, and the wrapper is accounted for under it
+        var done = TmanRunRecords.ParseListing(Listing(
+            Run("wrapper", at, kind: "test", exit: null, endReason: "killed"),
+            Run("inner", T0.AddMinutes(5), kind: "test", wrapperId: "wrapper"),
+            Run("alone", at, kind: "build")))!;
+        var second = h.Ingest("buildhost3", "buildhost3", 32, done.Finished, T0.AddMinutes(10), done.WrappersNamedByLiveRuns);
+        Assert.Equal(1, second.Added);
+        Assert.Equal(1, second.Wrapped);
+        Assert.Equal(2, h.Rows().Sum(r => r.Runs));
+        Assert.Equal(0, h.Rows().Sum(r => r.Failures));
+    }
+
+    [Fact]
+    public void ACancelledInnerRun_LeavesItsWrapperCounted()
+    {
+        var h = new FleetRunHistory();
+        var at = T0.AddMinutes(-10);
+        var result = h.Ingest("buildhost3", "buildhost3", 32, Records(
+            Run("inner", at, kind: "test", exit: null, endReason: "cancelled", neverStarted: true, wrapperId: "wrapper"),
+            Run("wrapper", at.AddMinutes(1), kind: "test", exit: 75)), T0);
+        Assert.Equal(1, result.Added);
+        Assert.Equal(1, result.Cancelled);
+        Assert.Equal(0, result.Wrapped);
+        var row = Only(h);
+        Assert.Equal(1, row.Runs);
+        Assert.Equal(1, row.Failures);
+        Assert.Equal(1, row.Cancelled);
     }
 
     [Fact]

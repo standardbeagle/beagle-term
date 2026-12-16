@@ -318,7 +318,9 @@ function createProcessStore() {
     /** A restart of a terminal a stop or replace cut off: its id on the daemon that went (its shutdown-ledger record). */
     continueOf?: string,
     /** A restart of a recovered /claude chat: the chat whose prompt queue it takes over (the daemon moves it). */
-    adoptQueueOf?: string
+    adoptQueueOf?: string,
+    /** A terminal opened beside another: that one's daemon id. The daemon starts this one where that one is now. */
+    cwdOf?: string
   ): string {
     const correlationId = crypto.randomUUID();
     while (pendingSpawns.size >= MAX_PENDING_SPAWNS) {
@@ -342,7 +344,7 @@ function createProcessStore() {
     }));
     send('process:spawn', { sessionManagerId, command, args, cols, rows, correlationId, usePty, cwd,
       ...(respawnOf ? { respawnOf } : {}), ...(placement ? { placement } : {}), ...(continueOf ? { continueOf, ...autoContinueFields() } : {}),
-      ...(adoptQueueOf ? { adoptQueueOf } : {}), ...cellPixelFields() });
+      ...(adoptQueueOf ? { adoptQueueOf } : {}), ...(cwdOf ? { cwdOf } : {}), ...cellPixelFields() });
     return correlationId;
   }
 

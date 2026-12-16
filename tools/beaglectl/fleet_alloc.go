@@ -524,6 +524,7 @@ type fleetRunDay struct {
 	Runs            int            `json:"runs"`
 	Kinds           map[string]int `json:"kinds"`
 	Failures        int            `json:"failures"`
+	Cancelled       int            `json:"cancelled"`
 	CPUHours        float64        `json:"cpuHours"`
 	WallHours       float64        `json:"wallHours"`
 	BookedCoreHours float64        `json:"bookedCoreHours"`
@@ -648,9 +649,9 @@ func renderStatsDays(w io.Writer, title string, h fleetRunHostStats) {
 		cores = fmt.Sprintf(" (%s cores)", trimFloat(*h.CapacityCores))
 	}
 	fmt.Fprintf(w, "%s%s\n", strings.ToUpper(title), cores)
-	fmt.Fprintf(w, "  %-10s %5s %4s %8s %8s %8s %8s %6s  %s\n", "DAY", "RUNS", "FAIL", "CPU-H", "BOOKED-H", "P50", "P90", "UTIL", "KINDS")
+	fmt.Fprintf(w, "  %-10s %5s %4s %5s %8s %8s %8s %8s %6s  %s\n", "DAY", "RUNS", "FAIL", "CANCL", "CPU-H", "BOOKED-H", "P50", "P90", "UTIL", "KINDS")
 	row := func(label string, d fleetRunDay) {
-		fmt.Fprintf(w, "  %-10s %5d %4d %8s %8s %8s %8s %6s  %s\n", label, d.Runs, d.Failures,
+		fmt.Fprintf(w, "  %-10s %5d %4d %5d %8s %8s %8s %8s %6s  %s\n", label, d.Runs, d.Failures, d.Cancelled,
 			trimFloat(d.CPUHours), trimFloat(d.BookedCoreHours), statsSecs(d.WaitP50Seconds), statsSecs(d.WaitP90Seconds), statsPct(d.Utilisation), statsKinds(d.Kinds))
 	}
 	for _, d := range h.Days {

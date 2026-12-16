@@ -120,7 +120,12 @@ internal static class ActivityClassifier
     }
 
     /// <summary>One task as an agent's hook reports it (Claude Code's <c>background_tasks</c> entry).</summary>
-    internal sealed record ReportedTask(string? Type, string? Status, string? Description, string? AgentType);
+    /// <param name="Id">The task's id as the agent names it (Claude Code's shell / agent ids), or null: what closes the
+    /// child status record the agent opened for it (<see cref="ProgramStatusSet.CloseEndedTasks"/>).</param>
+    internal sealed record ReportedTask(string? Type, string? Status, string? Description, string? AgentType, string? Id = null);
+
+    /// <summary>Whether a reported task's status says it is over (<see cref="EndedStatuses"/>).</summary>
+    internal static bool IsEndedStatus(string? status) => status is { Length: > 0 } s && EndedStatuses.Contains(s.Trim());
 
     /// <summary>The most tasks one report is read for; the rest are counted as other.</summary>
     internal const int MaxReportedTasks = 256;
@@ -148,7 +153,7 @@ internal static class ActivityClassifier
         var listed = new List<Subagent>();
         foreach (var t in tasks)
         {
-            if (t.Status is { Length: > 0 } status && EndedStatuses.Contains(status.Trim())) continue;
+            if (IsEndedStatus(t.Status)) continue;
             switch ((t.Type ?? "").Trim().ToLowerInvariant())
             {
                 case "subagent" or "agent" or "local_agent":

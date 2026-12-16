@@ -671,7 +671,7 @@ export function createExecutionActions(ctx: DesktopContext) {
   function createPtyExecutionForProcess(
     processId: string,
     command: string,
-    ptyInfo: { command?: string; args: string[]; psSessionId?: string; attachSessionId?: string; sessionManagerId?: string; cwd?: string; respawnOf?: string; continueOf?: string }
+    ptyInfo: { command?: string; args: string[]; psSessionId?: string; attachSessionId?: string; sessionManagerId?: string; cwd?: string; cwdOf?: string; respawnOf?: string; continueOf?: string }
   ): string | null {
     const foregroundProcessId = processId;
     const ownerState = ctx.getProcessState(foregroundProcessId);
@@ -721,7 +721,8 @@ export function createExecutionActions(ctx: DesktopContext) {
         sessionManagerId: ptyInfo.sessionManagerId,
         cwd: ptyInfo.cwd,
         ...(ptyInfo.respawnOf ? { respawnOf: ptyInfo.respawnOf } : {}),
-        ...(ptyInfo.continueOf ? { continueOf: ptyInfo.continueOf } : {})
+        ...(ptyInfo.continueOf ? { continueOf: ptyInfo.continueOf } : {}),
+        ...(ptyInfo.cwdOf ? { cwdOf: ptyInfo.cwdOf } : {})
       }]
     };
 
@@ -764,7 +765,7 @@ export function createExecutionActions(ctx: DesktopContext) {
   function createDesktopPtyTerminal(
     processId: string,
     tile: TileCommandSource,
-    opts: { sessionManagerId: string; attachSessionId?: string; cwd?: string; continueOf?: string }
+    opts: { sessionManagerId: string; attachSessionId?: string; cwd?: string; cwdOf?: string; continueOf?: string }
   ): string | null {
     const argv = tileArgv(tile);
     return createPtyExecutionForProcess(processId, tileLabel(argv), {
@@ -773,6 +774,7 @@ export function createExecutionActions(ctx: DesktopContext) {
       sessionManagerId: opts.sessionManagerId,
       ...(opts.cwd ? { cwd: opts.cwd } : {}),
       ...(opts.continueOf ? { continueOf: opts.continueOf } : {}),
+      ...(opts.cwdOf ? { cwdOf: opts.cwdOf } : {}),
       ...(opts.attachSessionId ? { attachSessionId: opts.attachSessionId } : {})
     });
   }

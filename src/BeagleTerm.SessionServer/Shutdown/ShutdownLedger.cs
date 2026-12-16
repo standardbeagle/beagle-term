@@ -60,6 +60,13 @@ internal sealed record LedgerTerminal(string ProcessId, string State, string? Ag
     /// <summary>Why <see cref="ShellResume"/> is null for a shell that ran an agent, for the log.</summary>
     public string? ShellResumeWhy { get; init; }
 
+    /// <summary>
+    /// Where its work was at the cut (<see cref="ProcessRpcHandler.WorkCwdOf"/>): the directory its restart starts in
+    /// (<see cref="WorkCwd.ForSpawn"/>). A shell that had moved, or had an agent working somewhere else, comes back
+    /// there — not where it was first started, which is all a window records.
+    /// </summary>
+    public string? Cwd { get; init; }
+
     /// <summary>An agent chat (<c>/acp</c>, a <c>/claude</c> pipes process), never told to park: see <see cref="ShutdownLedger.Restate"/>.</summary>
     public bool Chat { get; init; }
 
@@ -84,6 +91,8 @@ internal sealed record LedgerDecision(string ProcessId, bool Restart, bool Conti
     public IReadOnlyList<string> PriorOperationIds { get; init; } = [];
     public IReadOnlyList<string>? ShellResume { get; init; }
     public string? ShellResumeWhy { get; init; }
+    /// <summary>Where its work was at the cut (<see cref="LedgerTerminal.Cwd"/>): where its restart starts.</summary>
+    public string? Cwd { get; init; }
 
     /// <summary>
     /// An idle agent chat whose conversation resumes: the window brings it back by itself, ready, with no continuation
@@ -95,9 +104,13 @@ internal sealed record LedgerDecision(string ProcessId, bool Restart, bool Conti
     /// <summary>The run a re-run of this operation is: one more than the one cut off.</summary>
     public int NextAttempt => Attempt + 1;
 
+    /// <summary>
+    /// The <c>continuable</c> entry a window reads. <c>cwd</c> is a fact for its "Restart" (it need not ask the user where
+    /// to run a terminal the daemon knows the place of); the spawn that names <c>continueOf</c> starts there regardless.
+    /// </summary>
     public object Wire() => Kind == LedgerKinds.Terminal && Relaunch is null
-        ? new { restart = Restart, @continue = Continue, why = Why, cut = Cut, action = Action, ready = Ready }
-        : new { restart = Restart, @continue = Continue, why = Why, cut = Cut, action = Action, kind = Kind, attempt = Attempt, ready = Ready };
+        ? new { restart = Restart, @continue = Continue, why = Why, cut = Cut, action = Action, ready = Ready, cwd = Cwd }
+        : new { restart = Restart, @continue = Continue, why = Why, cut = Cut, action = Action, kind = Kind, attempt = Attempt, ready = Ready, cwd = Cwd };
 }
 
 /// <summary>
@@ -231,6 +244,7 @@ internal sealed class ShutdownLedger
                     PriorOperationIds = t.PriorOperationIds is { Count: > 0 } prior ? prior.TakeLast(MaxPriorOperationIds).ToList() : null,
                     ShellResume = t.ShellResume is { Count: > 0 and <= Osc7577.MaxArgs } sr ? sr.ToList() : null,
                     ShellResumeWhy = t.ShellResumeWhy,
+                    Cwd = t.Cwd is { Length: > 0 and <= MaxCwdChars } cwd && !cwd.Any(char.IsControl) ? cwd : null,
                     Chat = t.Chat ? true : null,
                     Resumable = t.Resumable ? true : null,
                 };
@@ -412,6 +426,7 @@ internal sealed class ShutdownLedger
             PriorOperationIds = e.PriorOperationIds ?? [],
             ShellResume = e.ShellResume,
             ShellResumeWhy = e.ShellResumeWhy,
+            Cwd = e.Cwd,
             Ready = restart && agent && idle && e.Resumable == true,
         };
     }
@@ -422,6 +437,8 @@ internal sealed class ShutdownLedger
     /// <summary>The largest spawn kept for a daemon re-run (an operation's params, its task text included).</summary>
     internal const int MaxRelaunchChars = 64 * 1024;
     internal const int MaxPriorOperationIds = 8;
+    /// <summary>The longest directory kept for a restart (a path, not a document).</summary>
+    internal const int MaxCwdChars = 4096;
 
     /// <summary>
     /// Why this must not run again, or null when it may. An agent always may: it resumes its conversation. Otherwise:
@@ -584,6 +601,7 @@ internal sealed class ShutdownLedger
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public List<string>? PriorOperationIds { get; set; }
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public List<string>? ShellResume { get; set; }
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? ShellResumeWhy { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Cwd { get; set; }
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public bool? Chat { get; set; }
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public bool? Resumable { get; set; }
     }

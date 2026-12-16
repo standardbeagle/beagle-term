@@ -86,7 +86,7 @@
     {/if}
     <table class="hosts" data-testid="fleet-stats-hosts">
       <thead>
-        <tr><th>Host</th><th>Runs/day</th><th>CPU-h</th><th>p50</th><th>p90</th><th title="CPU used by tman's runs, of the host's cores">Used</th><th>Failed</th></tr>
+        <tr><th>Host</th><th>Runs/day</th><th>CPU-h</th><th>p50</th><th>p90</th><th title="CPU used by tman's runs, of the host's cores">Used</th><th>Failed</th><th title="Ended while still queued: moved, withdrawn or its caller gone. Not failures.">Cancelled</th></tr>
       </thead>
       <tbody>
         {#each [...stats.hosts, stats.fleet] as h, i (i === stats.hosts.length ? "\u0000fleet" : h.host)}
@@ -98,6 +98,7 @@
             <td>{waitText(h.total.waitP90Seconds)}</td>
             <td>{shareText(h.total.utilisation)}</td>
             <td>{h.total.failures}</td>
+            <td>{h.total.cancelled ?? 0}</td>
           </tr>
         {/each}
       </tbody>

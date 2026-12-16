@@ -168,6 +168,26 @@ public sealed class FleetLiveRunsTests
     }
 
     [Fact]
+    public void Stats_ReportCancelledRuns_InTheirOwnColumn_ApartFromRunsAndFailures()
+    {
+        var a = Hour("buildhost3", "buildhost3", Now.AddHours(-3), runs: 4, cpuHours: 2, cap: 32, failures: 1);
+        a.Cancelled = 3;
+        var b = Hour("box-wsl", "box", Now.AddHours(-2), runs: 0, cpuHours: 0, cap: 12);
+        b.Cancelled = 2;
+        var s = FleetRunStats.Build([a, b], 1, Now, TimeZoneInfo.Utc);
+
+        var b3 = s.Hosts.Single(h => h.Host == "buildhost3");
+        Assert.Equal(4, b3.Days[0].Runs);
+        Assert.Equal(1, b3.Days[0].Failures);
+        Assert.Equal(3, b3.Days[0].Cancelled);
+        Assert.Equal(3, b3.Total.Cancelled);
+        Assert.Equal(2, s.Hosts.Single(h => h.Host == "box").Total.Cancelled);
+        Assert.Equal(5, s.Fleet.Total.Cancelled);
+        Assert.Equal(1, s.Fleet.Total.Failures);
+        Assert.Equal(4, s.Fleet.Total.Runs);
+    }
+
+    [Fact]
     public void TheTrend_IsMoreEfficient_WhenMoreWorkIsDoneAtTheSameWait()
     {
         var rows = new List<FleetRunHour>();
