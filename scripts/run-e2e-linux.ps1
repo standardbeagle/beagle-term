@@ -42,7 +42,9 @@ $selected = if ($named) { $named } else { Select-E2eSpecs $all $env:BEAGLE_E2E_S
 $platforms = Read-E2ePlatforms $playwrightDir
 $tierOf = @{}; foreach ($s in $selected) { $tierOf[$s] = Get-E2eTier $platforms $s }
 $windowsOnly = @($selected | Where-Object { $tierOf[$_] -ne 'linux' })
-$specs = if ($env:BEAGLE_E2E_ANY_TIER -eq '1') { $selected } else { @($selected | Where-Object { $tierOf[$_] -eq 'linux' }) }
+# @(...) around the whole `if`: an `if` unrolls what it returns, so one selected spec was a string, and the batch's
+# $specs[0] its first letter - playwright then ran every spec starting with it.
+$specs = @(if ($env:BEAGLE_E2E_ANY_TIER -eq '1') { $selected } else { $selected | Where-Object { $tierOf[$_] -eq 'linux' } })
 if ($windowsOnly -and $env:BEAGLE_E2E_ANY_TIER -ne '1') {
     Say "$($windowsOnly.Count) selected spec(s) run only on Windows and are left out here: $($windowsOnly -join ' ')" Yellow
 }
