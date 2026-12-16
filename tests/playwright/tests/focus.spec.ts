@@ -246,21 +246,31 @@ test.describe('a. switching desktops', () => {
     await expectOnlyIn(page, { 's1-sentinel': d1, 's2-sentinel': d2 });
   });
 
-  test('keys typed while a new desktop is still connecting land in its input', async ({ localPage: page }) => {
-    const d1 = await activeDesktopId(page);
-    await page.keyboard.press('Control+Shift+N');
-    const picker = page.locator('.autocomplete-input');
-    await expect(picker).toBeFocused();
-    await page.keyboard.type('local');
-    // Nothing waits between choosing the session and typing: its input is still disabled ("Connecting...").
-    await page.keyboard.press('Enter');
-    await page.keyboard.type('early-sentinel');
-    await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
-    const d2 = await activeDesktopId(page);
-    expect(d2).not.toBe(d1);
-    await expect.poll(() => focusedWhere(page)).toBe(`input:${d2}`);
-    await expect.poll(() => textarea(page).inputValue(), { message: 'keys typed while connecting were lost' }).toBe('early-sentinel');
-  });
+  for (const [when, pauseMs] of [['at once', 0], ['after a while in the picker', 10_500]] as const) {
+    test(`keys typed while a new desktop is still connecting land in its input only (chosen ${when})`, async ({ localPage: page }) => {
+      test.setTimeout(60_000);
+      const d1 = await activeDesktopId(page);
+      await page.keyboard.press('Control+Shift+N');
+      const picker = page.locator('.autocomplete-input');
+      await expect(picker).toBeFocused();
+      await page.keyboard.type('local');
+      // Past the focus request's own wait (CENTER_FOCUS_WAIT_MS), which the desktop switch started.
+      if (pauseMs) await page.waitForTimeout(pauseMs);
+      // Nothing waits between choosing the session and typing: its input is still disabled ("Connecting...").
+      await page.keyboard.press('Enter');
+      await page.keyboard.type('early-sentinel');
+      await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
+      const d2 = await activeDesktopId(page);
+      expect(d2).not.toBe(d1);
+      await expect.poll(() => focusedWhere(page)).toBe(`input:${d2}`);
+      await expect.poll(() => textarea(page).inputValue(), { message: 'keys typed while connecting were lost' }).toBe('early-sentinel');
+      // Not run as a command, and not in the desktop the user came from.
+      await expect(page.locator('.desktop-content:not(.hidden) .execution-block')).toHaveCount(0);
+      await page.keyboard.press('Control+1');
+      await expect.poll(() => focusedWhere(page)).toBe(`input:${d1}`);
+      expect(await textarea(page).inputValue()).not.toContain('early-sentinel');
+    });
+  }
 
   test('returns to the terminal it was in, not the input', async ({ localPage: page }) => {
     const d1 = await activeDesktopId(page);
