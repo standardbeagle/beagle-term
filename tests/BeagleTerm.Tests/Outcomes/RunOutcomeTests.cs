@@ -1,0 +1,155 @@
+using System.Text.Json;
+using BeagleTerm.SessionServer;
+using BeagleTerm.SessionServer.Checks;
+using BeagleTerm.Utilities;
+
+namespace BeagleTerm.Tests.Outcomes;
+
+/// <summary>
+/// The one outcome vocabulary a terminal, an operation, a check and the fleet share: a run that executed and
+/// delivered a verdict (failing tests) is <c>failed-verdict</c> and never alerts; only the machinery's faults do.
+/// The exit-code table is the fleet's (tman / fleet-run use the same one), so a run reads the same everywhere.
+/// </summary>
+public class RunOutcomeTests
+{
+    [Theory]
+    [InlineData(0, null, "passed", null, null, false)]
+    [InlineData(1, "dotnet test", "failed-verdict", "exit-1", null, false)]
+    [InlineData(2, "npx vitest run", "failed-verdict", "exit-2", null, false)]
+    [InlineData(75, "sh admit-test.sh", "infra-failed", "tempfail", null, true)]
+    [InlineData(124, "timeout 5 make", "infra-failed", "timeout", null, true)]
+    [InlineData(126, "./not-executable", "infra-failed", "tool-missing", null, true)]
+    [InlineData(127, "nosuchtool", "infra-failed", "tool-missing", null, true)]
+    [InlineData(130, "npm test", "cancelled", "interrupted", "owner", false)]
+    [InlineData(143, "npm test", "cancelled", "interrupted", "owner", false)]
+    [InlineData(RunOutcome.WindowsControlCExit, "dotnet test", "cancelled", "interrupted", "owner", false)]
+    [InlineData(137, "dotnet test", "infra-failed", "killed-sigkill", null, true)]
+    [InlineData(134, "dotnet test", "unknown", "signal-6", null, false)]
+    [InlineData(-1073741819, "app.exe", "unknown", "exit--1073741819", null, false)]
+    [InlineData(1, "testwalk --tier unit", "failed-verdict", "tests-failed", null, false)]
+    [InlineData(4, "testwalk", "failed-verdict", "vacuous", null, false)]
+    [InlineData(2, "testwalk", "infra-failed", "harness-unreadable", null, true)]
+    [InlineData(3, "/usr/local/bin/testwalk --bad", "infra-failed", "usage", null, true)]
+    [InlineData(5, "testwalk", "infra-failed", "missing", null, true)]
+    [InlineData(6, "testwalk", "infra-failed", "host-busy", null, true)]
+    [InlineData(7, @"C:\tools\testwalk.exe", "infra-failed", "report-unreadable", null, true)]
+    public void FromExit_follows_the_fleet_table(int exit, string? program, string outcome, string? cause, string? by, bool alerts)
+    {
+        var o = RunOutcome.FromExit(exit, program);
+        Assert.Equal((outcome, cause, by, alerts), (o.Outcome, o.Cause, o.CancelledBy, o.Alerts));
+    }
+
+    [Fact]
+    public void No_exit_code_is_not_known_and_does_not_alert()
+    {
+        var o = RunOutcome.FromExit(null);
+        Assert.Equal((RunOutcome.Unknown, "exit-unknown", false), (o.Outcome, o.Cause, o.Alerts));
+    }
+
+    [Fact]
+    public void A_cancel_by_the_system_alerts_and_one_by_the_owner_or_a_relocation_does_not()
+    {
+        Assert.True(new RunOutcome(RunOutcome.Cancelled, "caller-gone", RunOutcome.BySystem).Alerts);
+        Assert.False(new RunOutcome(RunOutcome.Cancelled, "cancelled", RunOutcome.ByOwner).Alerts);
+        Assert.False(new RunOutcome(RunOutcome.Cancelled, "moved", RunOutcome.ByRelocated).Alerts);
+    }
+
+    [Theory]
+    [InlineData("testwalk", true)]
+    [InlineData("  testwalk --tier unit", true)]
+    [InlineData("\"/opt/my tools/testwalk\" run", true)]
+    [InlineData(@"C:\bin\TestWalk.exe", true)]
+    [InlineData("./test", false)]
+    [InlineData("testwalker", false)]
+    [InlineData("dotnet testwalk", false)]
+    [InlineData("", false)]
+    [InlineData(null, false)]
+    public void Testwalk_is_its_program_by_the_first_words_file_name(string? command, bool expected) =>
+        Assert.Equal(expected, RunOutcome.IsTestwalk(command));
+
+    [Fact]
+    public void The_wire_says_outcome_cause_cancelledBy_and_alerts()
+    {
+        var json = JsonSerializer.Serialize(new RunOutcome(RunOutcome.InfraFailed, "tool-missing").Wire());
+        Assert.Equal("""{"outcome":"infra-failed","cause":"tool-missing","cancelledBy":null,"alerts":true}""", json);
+    }
+
+    // ---- checks ----
+
+    [Theory]
+    [InlineData(CheckStates.Passed, 0, "dotnet", 0, 0, "passed", false)]
+    [InlineData(CheckStates.Failed, 1, "dotnet", 2, 0, "failed-verdict", false)]
+    [InlineData(CheckStates.Failed, null, "kw", 0, 3, "failed-verdict", false)]
+    [InlineData(CheckStates.Failed, 127, "eslint", 0, 0, "infra-failed", true)]
+    [InlineData(CheckStates.Failed, 2, "testwalk", 0, 0, "infra-failed", true)]
+    [InlineData(CheckStates.Failed, 134, "dotnet", 3, 0, "failed-verdict", false)]
+    [InlineData(CheckStates.Failed, 134, "dotnet", 0, 0, "unknown", false)]
+    [InlineData(CheckStates.Failed, 0, "dotnet", 0, 1, "failed-verdict", false)]
+    [InlineData(CheckStates.Cancelled, 130, "vitest", 0, 0, "cancelled", false)]
+    [InlineData(CheckStates.Cancelled, 137, "vitest", 0, 0, "infra-failed", true)]
+    [InlineData(CheckStates.Cancelled, null, "vitest", 0, 0, "cancelled", false)]
+    public void A_checks_failing_tests_are_a_verdict_and_only_the_machinery_alerts(
+        string state, int? exit, string tool, int failedTests, int errors, string outcome, bool alerts)
+    {
+        var o = CheckOutcomes.For(state, exit, tool, failedTests, errors)!;
+        Assert.Equal((outcome, alerts), (o.Outcome, o.Alerts));
+    }
+
+    [Fact]
+    public void A_running_check_has_no_outcome_and_a_finished_ones_wire_carries_it()
+    {
+        Assert.Null(CheckOutcomes.For(CheckStates.Running, null, "dotnet"));
+        var run = new CheckRun
+        {
+            Id = "c1", Kind = CheckKinds.Test, Tool = "vitest", State = CheckStates.Failed, ExitCode = 1,
+            Counts = new CheckCounts(0, 0, 9, 2, 0),
+        };
+        using var doc = JsonDocument.Parse(JsonSerializer.Serialize(run.Wire()));
+        var outcome = doc.RootElement.GetProperty("outcome");
+        Assert.Equal("failed-verdict", outcome.GetProperty("outcome").GetString());
+        Assert.Equal("tests-failed", outcome.GetProperty("cause").GetString());
+        Assert.False(outcome.GetProperty("alerts").GetBoolean());
+    }
+
+    // ---- commands, terminals, operations, background jobs ----
+
+    [Fact]
+    public void A_commands_outcome_abandoned_is_unknown_cancelled_is_the_owners_else_its_exit()
+    {
+        Assert.Equal(RunOutcome.Unknown, SmRpcHandler.ExecOutcome(-1, "Start-Sleep 99", cancelled: true, abandoned: true).Outcome);
+        Assert.Equal((RunOutcome.Cancelled, RunOutcome.ByOwner),
+            SmRpcHandler.ExecOutcome(-1, "x", cancelled: true, abandoned: false) is var c ? (c.Outcome, c.CancelledBy) : default);
+        Assert.Equal(RunOutcome.FailedVerdict, SmRpcHandler.ExecOutcome(1, "dotnet test", false, false).Outcome);
+        Assert.Equal(RunOutcome.Passed, SmRpcHandler.ExecOutcome(0, "ls", false, false).Outcome);
+    }
+
+    [Fact]
+    public void A_thrown_user_error_is_a_verdict_and_a_broken_link_or_internal_fault_alerts()
+    {
+        Assert.Equal(RunOutcome.FailedVerdict,
+            PsRpcHandler.ExecFaultOutcome(new System.Management.Automation.RuntimeException("boom")).Outcome);
+        Assert.True(PsRpcHandler.ExecFaultOutcome(
+            new System.Management.Automation.Remoting.PSRemotingTransportException("link")).Alerts);
+        Assert.True(PsRpcHandler.ExecFaultOutcome(new RunspaceBusyException()).Alerts);
+        Assert.Equal("internal", PsRpcHandler.ExecFaultOutcome(new NullReferenceException()).Cause);
+    }
+
+    [Fact]
+    public void A_terminals_exit_lost_with_its_host_alerts_an_adopted_one_is_unknown_else_its_code()
+    {
+        Assert.True(ProcessRpcHandler.ExitOutcome(-1, exitCodeKnown: true, lostWithHost: true, "bash").Alerts);
+        Assert.Equal(RunOutcome.Unknown, ProcessRpcHandler.ExitOutcome(-1, exitCodeKnown: false, lostWithHost: false, "bash").Outcome);
+        Assert.Equal(RunOutcome.FailedVerdict, ProcessRpcHandler.ExitOutcome(1, true, false, "npm test").Outcome);
+        Assert.Equal(RunOutcome.InfraFailed, ProcessRpcHandler.ExitOutcome(2, true, false, "testwalk").Outcome);
+    }
+
+    [Fact]
+    public void An_operations_outcome_follows_its_state_and_exit()
+    {
+        Assert.Null(OperationStore.OutcomeOf(OperationStore.States.Running, null, "x"));
+        Assert.Equal(RunOutcome.Cancelled, OperationStore.OutcomeOf(OperationStore.States.Cancelled, null, "x")!.Outcome);
+        Assert.Equal(RunOutcome.Unknown, OperationStore.OutcomeOf(OperationStore.States.Lost, null, "x")!.Outcome);
+        Assert.Equal(RunOutcome.FailedVerdict, OperationStore.OutcomeOf(OperationStore.States.Exited, 1, "dotnet test")!.Outcome);
+        Assert.True(OperationStore.OutcomeOf(OperationStore.States.Exited, 127, "nope")!.Alerts);
+    }
+}

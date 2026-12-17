@@ -1006,6 +1006,15 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
 
     private static string Short(string id) => id[..Math.Min(8, id.Length)];
 
+    /// <summary>
+    /// The outcome of a command that ended without throwing: abandoned (it ignored the cancel and still runs on the
+    /// host) is not known; cancelled is the owner's; otherwise its exit code decides (<see cref="RunOutcome.FromExit"/>).
+    /// </summary>
+    internal static RunOutcome ExecOutcome(int exitCode, string? command, bool cancelled, bool abandoned) =>
+        abandoned ? new(RunOutcome.Unknown, "abandoned")
+        : cancelled ? new(RunOutcome.Cancelled, "cancelled", RunOutcome.ByOwner)
+        : RunOutcome.FromExit(exitCode, command);
+
     /// <summary>How long a cancelled RUNNING command gets to stop before it is reported abandoned.</summary>
     internal TimeSpan CancelGrace { get; set; } = TimeSpan.FromSeconds(5);
 
@@ -1034,10 +1043,13 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
     /// </summary>
     private async Task SettleAsync(SessionManagerInstance sm, SmExecutionRecord record,
         string executionId, int exitCode, string? error = null, bool cancelled = false,
-        bool abandoned = false, bool refreshRepo = false)
+        bool abandoned = false, bool refreshRepo = false, RunOutcome? outcome = null)
     {
         try
         {
+            // How it ended, in the shared vocabulary (RunOutcome): decided here, rendered by the window. A command
+            // that ran and failed is the command's verdict, never the terminal's failure.
+            outcome ??= ExecOutcome(exitCode, record.Command, cancelled, abandoned);
             // The repository the session now stands in (B1), read BEFORE the report lock: it is
             // file I/O, and the lock is what output reports from the pipeline wait on. The cwd is
             // read once so the identity and the reported cwd describe the same directory, and the
@@ -1083,7 +1095,9 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                         place,
                         // Additive: an older client reads exitCode -1 as it always has.
                         cancelled,
-                        abandoned
+                        abandoned,
+                        // Additive: { outcome, cause, cancelledBy, alerts } — what the block, the dock and the tab render.
+                        outcome = outcome.Wire()
                     }));
                 }))
             {
@@ -1312,7 +1326,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 // replaced (security rule 3). The transcript gets the same text as the wire: it is
                 // replayed to clients by sm.getHistory.
                 await SettleAsync(sm, record, executionId, 1,
-                    error: PsRpcHandler.DescribeExecFault("sm.exec", ex));
+                    error: PsRpcHandler.DescribeExecFault("sm.exec", ex), outcome: PsRpcHandler.ExecFaultOutcome(ex));
             }
             finally
             {

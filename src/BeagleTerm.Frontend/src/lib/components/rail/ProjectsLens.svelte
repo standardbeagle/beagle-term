@@ -410,9 +410,12 @@
 
   /** "1 run failing, 2 running" for the project's name: what its info lines say, in a phrase. */
   function runsPhrase(g: ProjectGroup): string | null {
-    const failed = g.runs.filter((r) => r.state === 'failed').length;
+    // Failing tests are findings; "failing" is said only of runs the machinery failed.
+    const failed = g.runs.filter((r) => r.state === 'failed' && r.alerts).length;
+    const findings = g.runs.filter((r) => r.state === 'failed' && !r.alerts).length;
     const live = g.runs.filter((r) => r.state === 'running' || r.state === 'waiting').length;
-    const parts = [failed ? `${failed} ${failed === 1 ? 'run' : 'runs'} failing` : '', live ? `${live} running` : ''].filter(Boolean);
+    const parts = [failed ? `${failed} ${failed === 1 ? 'run' : 'runs'} failing` : '',
+      findings ? `${findings} with findings` : '', live ? `${live} running` : ''].filter(Boolean);
     return parts.length ? parts.join(', ') : null;
   }
 
@@ -518,7 +521,8 @@
             <!-- svelte-ignore a11y_click_events_have_key_events (keys on keydown) -->
             <div
               class="run"
-              class:failed={r.state === 'failed'}
+              class:failed={r.state === 'failed' && r.alerts}
+              class:finding={r.state === 'failed' && !r.alerts}
               class:live={r.state === 'running' || r.state === 'waiting'}
               role="treeitem"
               aria-level={2}
@@ -966,6 +970,11 @@
   .run.failed .rs,
   .run.failed .rk {
     color: var(--tx-error);
+  }
+
+  /* A verdict (failing tests): informative, never the error colour. */
+  .run.finding .rs {
+    color: var(--intent-info);
   }
 
   .run.live .rs {

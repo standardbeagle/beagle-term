@@ -24,6 +24,7 @@
   import { groupOutputs } from './output-groups';
   import { checksStore } from '$lib/stores/checks.svelte';
   import { countsLabel } from '$lib/utils/checks';
+  import { causeWords, outcomeTone } from '$lib/utils/run-outcome';
   import { openChecksPanel } from '$lib/utils/checks-open';
   import { readonlyTerminals } from '$lib/stores/readonly-terminals.svelte';
   import { processActivity } from '$lib/stores/process-activity.svelte';
@@ -304,8 +305,14 @@
     {:else if execution.endTime && execution.exitCode !== undefined}
       {#if execution.exitCode === 0}
         <span class="badge success">✓</span>
+      {:else if outcomeTone(execution.outcome) === 'alarm'}
+        <!-- The machinery failed (the daemon's outcome): a missing program, a kill, a lost link. -->
+        <span class="badge exit-code" data-testid="execution-exit" data-tone="alarm"
+          title={causeWords(execution.outcome) ?? `exit ${execution.exitCode}`}>✗ {execution.exitCode}</span>
       {:else}
-        <span class="badge exit-code">✗ {execution.exitCode}</span>
+        <!-- It ran and gave its result (failing tests, a finding): a verdict to read, not an error of the terminal. -->
+        <span class="badge exit-finding" data-testid="execution-exit" data-tone={outcomeTone(execution.outcome)}
+          title={causeWords(execution.outcome) ?? `exit ${execution.exitCode}`}>exit {execution.exitCode}</span>
       {/if}
     {:else if execution.endTime}
       <!-- Ended with no status to report (one the daemon could not learn — a terminal adopted in a
@@ -375,6 +382,7 @@
       {/if}
       {#if check}
         <button type="button" class="ctrl-btn check-chip" data-testid="execution-checks-chip" data-state={check.state}
+          data-tone={outcomeTone(check.outcome)}
           onclick={() => openChecksPanel(check)}
           title="Open the Checks panel for {check.repoRoot ?? check.cwd ?? 'this repository'}">
           <span class="check-dot" aria-hidden="true"></span>Checks{check.state === 'running' ? '' : ` · ${countsLabel(check)}`}
@@ -527,7 +535,9 @@
   .check-chip { display: inline-flex; align-items: center; gap: 5px; }
   .check-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-muted); }
   .check-chip[data-state='running'] .check-dot { background: var(--accent); }
-  .check-chip[data-state='failed'] .check-dot { background: var(--intent-error); }
+  /* Red only for the machinery's fault (the daemon's outcome); failing tests are a finding. */
+  .check-chip[data-state='failed'] .check-dot { background: var(--intent-info); }
+  .check-chip[data-tone='alarm'] .check-dot { background: var(--intent-error); }
   .check-chip[data-state='passed'] .check-dot { background: var(--intent-success); }
   .execution-block {
     margin-bottom: var(--spacing-xs);
@@ -711,6 +721,14 @@
 
   .badge.exit-unknown {
     color: var(--fg-muted);
+  }
+
+  .badge.exit-finding {
+    color: var(--fg-muted);
+  }
+
+  .badge.exit-finding[data-tone='finding'] {
+    color: var(--intent-info);
   }
 
   .badge.dismissed {

@@ -77,6 +77,7 @@ import { renderableExecutions } from './desktop-executions';
 import { createDesktopPanes } from './desktop-panes';
 import { hasPane, leaves, type SplitOptions } from '$lib/utils/pane-layout';
 import { railSources } from './rail-sources';
+import { parseRunOutcome, type RunOutcome } from '../utils/run-outcome';
 
 // The restore pipeline lives in desktop-restore.ts; the helper stays exported from here for its
 // existing importers.
@@ -1544,13 +1545,15 @@ function createDesktopStore() {
       // stayed live for good: the block never ended, its restore record was never forgotten, and
       // the remount sent `process:attach` to a dead process. The store outlives the component,
       // so the store ends the block. A mounted terminal then hears it too and finds it done.
-      on<{ processId?: string } & ExitReport>('process:exited', (payload) => {
+      on<{ processId?: string; outcome?: unknown } & ExitReport>('process:exited', (payload) => {
         if (!payload.processId) return;
         const exitCode = reportedExitCode(payload);
+        // How it ended, as the daemon classified it: failing tests are a verdict, never the terminal's failure.
+        const outcome = parseRunOutcome(payload.outcome);
         // The turn ends by its work key: an inline block's and an adopted tile's by one line.
         turnIndex.finishedByWorkKey(ptyWorkKey(payload.processId),
-          { exit: exitCode ?? undefined, reason: 'pty-exit' });
-        if (settleExitedInlinePty(payload.processId, exitCode)) flushSync();
+          { exit: exitCode ?? undefined, reason: 'pty-exit', outcome });
+        if (settleExitedInlinePty(payload.processId, exitCode, outcome)) flushSync();
       }),
       // The daemon restarted under these processes: NOT an exit, so not the path above (which
       // forgets the layout record). See inline-pty-interruption.ts.
@@ -1619,13 +1622,13 @@ function createDesktopStore() {
    * Ends every still-open block bound to `sessionId` — by its live spawn, or by the process a
    * restore made it attach to — and forgets the session's restore record. True when it found one.
    */
-  function settleExitedInlinePty(sessionId: string, exitCode: number | null): boolean {
+  function settleExitedInlinePty(sessionId: string, exitCode: number | null, outcome?: RunOutcome): boolean {
     const held = openBlocksHolding(sessionId);
     const blocks = held.map((b) => b.executionId);
     const owners = new Set(held.map((b) => b.ownerId));
     const live = runtime.isLiveSession(sessionId);
     if (blocks.length === 0 && !live) return false;
-    for (const executionId of blocks) exec.completePtyExecution(executionId, exitCode);
+    for (const executionId of blocks) exec.completePtyExecution(executionId, exitCode, 'pty-exit', outcome);
     forgetInlinePtySession(sessionId);
     // The tile is done only when nothing runs in it any more. A restart puts a new terminal in the
     // same tile, and the replaced process's exit can land after it: a server replace at startup

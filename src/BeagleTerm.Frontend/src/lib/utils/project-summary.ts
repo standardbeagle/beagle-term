@@ -37,7 +37,8 @@ function parseTiming(v: unknown): ProjectTiming {
 
 const COUNT_KEYS: Array<keyof ProjectCounts> = [
   'terminals', 'agents', 'agentsWorking', 'agentsNeedsInput', 'agentsIdle', 'agentsUnknown', 'unreadNotices',
-  'operationsRunning', 'operationsDone', 'operationsFailed', 'operationsCancelled', 'checksRunning'
+  'operationsRunning', 'operationsDone', 'operationsFailed', 'operationsCancelled', 'checksRunning',
+  'operationsWithFindings'
 ];
 
 function parseCounts(v: unknown): ProjectCounts {
@@ -300,7 +301,10 @@ export function countBadges(c: ProjectCounts): CountBadge[] {
   if (c.agents > 0) b.push({ id: 'agents', text: `${c.agentsWorking}/${c.agents}A`, label: `${c.agentsWorking} of ${c.agents} agent${c.agents === 1 ? '' : 's'} working`, tone: c.agentsWorking > 0 ? 'busy' : 'plain' });
   const running = c.operationsRunning + c.checksRunning;
   if (running > 0) b.push({ id: 'running', text: `▶${running}`, label: `${running} check${running === 1 ? '' : 's'} or operation${running === 1 ? '' : 's'} running`, tone: 'busy' });
+  // Failed is the machinery's fault only (the daemon's outcome); an operation that ran and reported failing tests
+  // delivered its result, so it is a finding in a plain tone, never the red failed badge.
   if (c.operationsFailed > 0) b.push({ id: 'failed', text: `✕${c.operationsFailed}`, label: `${c.operationsFailed} operation${c.operationsFailed === 1 ? '' : 's'} failed`, tone: 'failed' });
+  if (c.operationsWithFindings > 0) b.push({ id: 'findings', text: `◆${c.operationsWithFindings}`, label: `${c.operationsWithFindings} operation${c.operationsWithFindings === 1 ? '' : 's'} reported findings`, tone: 'plain' });
   b.push({ id: 'terminals', text: `${c.terminals}T`, label: `${c.terminals} terminal${c.terminals === 1 ? '' : 's'}`, tone: 'plain' });
   return b;
 }

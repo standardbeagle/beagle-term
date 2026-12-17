@@ -369,7 +369,7 @@ describe('row text (§5.3, §7.4)', () => {
     const n = nodes[0];
     expect(nodeAccessibleName(n, null)).toBe('npm test, shell. Enter to open.');
     const failed = { ...n, lastFailure: { exit: 1, reason: 'exit' } } as RailNode;
-    expect(nodeAccessibleName(failed, '4m')).toBe('npm test, shell, last command failed, exit 1, 4m. Enter to open.');
+    expect(nodeAccessibleName(failed, '4m')).toBe('npm test, shell, last command failed to run, exit 1, 4m. Enter to open.');
     const needs = { ...n, status: 'needs', hostLabel: 'devbox' } as RailNode;
     expect(nodeAccessibleName(needs, 'now')).toBe('npm test, shell, needs you, on devbox. Enter to open.');
   });

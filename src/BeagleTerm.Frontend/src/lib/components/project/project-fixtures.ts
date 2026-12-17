@@ -3,7 +3,7 @@ export const NOW = Date.UTC(2026, 11, 7, 12, 0, 0);
 
 const counts = (o: Record<string, number> = {}) => ({
   terminals: 0, agents: 0, agentsWorking: 0, agentsNeedsInput: 0, agentsIdle: 0, agentsUnknown: 0, unreadNotices: 0,
-  operationsRunning: 0, operationsDone: 0, operationsFailed: 0, operationsCancelled: 0, checksRunning: 0, ...o
+  operationsRunning: 0, operationsDone: 0, operationsFailed: 0, operationsCancelled: 0, checksRunning: 0, operationsWithFindings: 0, ...o
 });
 
 const timing = (o: Record<string, number | null> = {}) => ({

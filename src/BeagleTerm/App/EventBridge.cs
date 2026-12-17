@@ -160,7 +160,7 @@ internal sealed class EventBridge : IDisposable
         {
             try
             {
-                _sender.Send("background:completed", new { processId = proc.Id, exitCode = proc.ExitCode, cancelled = proc.WasCancelled });
+                _sender.Send("background:completed", new { processId = proc.Id, exitCode = proc.ExitCode, cancelled = proc.WasCancelled, outcome = proc.Outcome?.Wire() });
             }
             catch (Exception ex) { DiagnosticLog.Log($"[EventBridge] Event handler error: {ex}"); }
         };

@@ -133,6 +133,7 @@ internal sealed class BackgroundExecutionHandler : IMessageHandler
             exitCode = p.ExitCode,
             isRunning = p.IsRunning,
             wasCancelled = p.WasCancelled,
+            outcome = p.Outcome?.Wire(),
             outputCount = p.OutputCount,
             droppedOutputCount = p.DroppedOutputCount
         });

@@ -124,10 +124,33 @@ describe('terminal block header', () => {
     expect(q('.badge.exit-code')).toBeNull();
   });
 
-  it('a real -1 is still a failure with its code', async () => {
+  it('a command the machinery failed (the daemon says it alerts) is red with its code', async () => {
+    render({ liveSessionId: undefined }, {
+      endTime: new Date(), exitCode: 127, outcome: { outcome: 'infra-failed', cause: 'tool-missing', alerts: true }
+    });
+    await tick();
+    expect(q('.badge.exit-code')?.textContent).toContain('127');
+    expect(q('.badge.exit-code')?.getAttribute('title')).toBe('program not found');
+    expect(q('[data-testid="exit-unknown"]')).toBeNull();
+  });
+
+  it('failing tests are a finding: the code is shown, never a red ✗', async () => {
+    render({ liveSessionId: undefined }, {
+      endTime: new Date(), exitCode: 1, outcome: { outcome: 'failed-verdict', cause: 'tests-failed', alerts: false }
+    });
+    await tick();
+    expect(q('.badge.exit-code')).toBeNull();
+    const badge = q('.badge.exit-finding');
+    expect(badge?.textContent).toBe('exit 1');
+    expect(badge?.getAttribute('data-tone')).toBe('finding');
+    expect(badge?.getAttribute('title')).toBe('tests failed');
+  });
+
+  it('a non-zero code with no outcome from the daemon (history, an older daemon) is shown plainly, never red', async () => {
     render({ liveSessionId: undefined }, { endTime: new Date(), exitCode: -1 });
     await tick();
-    expect(q('.badge.exit-code')?.textContent).toContain('-1');
+    expect(q('.badge.exit-code')).toBeNull();
+    expect(q('.badge.exit-finding')?.getAttribute('data-tone')).toBe('muted');
     expect(q('[data-testid="exit-unknown"]')).toBeNull();
   });
 
