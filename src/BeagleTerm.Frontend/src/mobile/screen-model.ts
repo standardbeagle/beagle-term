@@ -38,7 +38,7 @@ export interface ScreenState {
    * (`drag-scroll.ts`). Null from a daemon too old to send them — then a drag sends nothing.
    */
   input: InputModes | null;
-  /** The daemon's activity state (`needs-input`, `working`, `idle`, `unknown`), once it has said one. */
+  /** The daemon's activity state (`needs-input`, `working`, `idle`, `unknown`, `suspended`), once it has said one. */
   state: string | null;
   exited: boolean;
   exitCode: number | null;

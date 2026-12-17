@@ -33,6 +33,14 @@ namespace BeagleTerm.SessionServer;
 /// </para>
 ///
 /// <para>
+/// Ctrl+C typed at a stopped program goes to bash, which holds the terminal then. It stays pending while
+/// bash is stopped and, at its default, ended bash the moment it was continued — and the program with it.
+/// So bash catches it while it waits (a caught signal, unlike an ignored one, is not inherited by a job).
+/// A wrapper started before that fix still dies of one, so the daemon does not write those keys to a
+/// stopped program at all (<see cref="WithoutSignalKeys"/>).
+/// </para>
+///
+/// <para>
 /// Linux only: detection reads <c>/proc</c>. A host without bash, Windows (ConPTY has no job control)
 /// and macOS keep the direct launch, where <see cref="ShelllessSuspend"/> still keeps Ctrl+Z from
 /// hanging the program. <c>BEAGLE_JOB_CONTROL=off</c> in the daemon's environment switches it off.
@@ -47,7 +55,7 @@ internal static class JobControlParent
     internal const string Script =
         "if [ -n \"${" + BashEnvHandOff + "+x}\" ]; then export BASH_ENV=\"$" + BashEnvHandOff + "\"; unset " + BashEnvHandOff + "; fi\n" +
         "exec 3>&2 2>/dev/null\n" +
-        "__bt_resume() { kill -STOP $$; fg >/dev/null; __bt_s=$?; if [ -n \"$(jobs -sp)\" ]; then __bt_resume; fi; }\n" +
+        "__bt_resume() { trap : INT QUIT; kill -STOP $$; trap - INT QUIT; fg >/dev/null; __bt_s=$?; if [ -n \"$(jobs -sp)\" ]; then __bt_resume; fi; }\n" +
         "\"$@\" 2>&3 3>&-\n" +
         "__bt_s=$?\n" +
         "if [ -n \"$(jobs -sp)\" ]; then __bt_resume; fi\n" +
@@ -80,7 +88,9 @@ internal static class JobControlParent
     /// <summary>
     /// Whether <paramref name="pid"/> — this daemon's own child — is stopped (state <c>T</c>). False
     /// when it cannot be read or is not our child: a pid handed in by a test double, or one reused
-    /// after the child was reaped, must never be read as ours, let alone signalled.
+    /// after the child was reaped, must never be read as ours, let alone signalled. A terminal adopted in
+    /// a live upgrade is NOT our child (its parent, the old daemon, is gone and init has it): its pidfd is
+    /// what proves it, see <see cref="IsStopped(BeagleTerm.SessionServer.LiveUpgrade.AdoptedPtyConnection)"/>.
     /// </summary>
     internal static bool IsStopped(int pid) => ReadStat(pid) is { } stat && IsStopped(stat, Environment.ProcessId);
 
@@ -90,14 +100,31 @@ internal static class JobControlParent
     /// </summary>
     internal static bool IsStopped(string stat, int parent)
     {
-        var close = stat.LastIndexOf(')');
-        if (close < 0) return false;
-        var fields = stat[(close + 1)..].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var fields = AfterComm(stat);
         return fields.Length >= 2 && fields[0] == "T"
             && int.TryParse(fields[1], System.Globalization.NumberStyles.Integer,
                 System.Globalization.CultureInfo.InvariantCulture, out var ppid)
             && ppid == parent;
     }
+
+    private static string[] AfterComm(string stat)
+    {
+        var close = stat.LastIndexOf(')');
+        return close < 0 ? [] : stat[(close + 1)..].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+    }
+
+    /// <summary>
+    /// Whether an adopted terminal's parent is stopped. Its pid is read first and its pidfd asked after:
+    /// a process that still exists after the read existed during it, so the pid had not been reissued.
+    /// </summary>
+    [System.Runtime.Versioning.SupportedOSPlatform("linux")]
+    internal static bool IsStopped(LiveUpgrade.AdoptedPtyConnection adopted) =>
+        ReadStat(adopted.Pid) is { } stat && AfterComm(stat) is ["T", ..] && adopted.SignalChild(0);
+
+    /// <summary><see cref="Resume(int)"/> for an adopted terminal, through its pidfd: never a reused pid.</summary>
+    [System.Runtime.Versioning.SupportedOSPlatform("linux")]
+    internal static bool Resume(LiveUpgrade.AdoptedPtyConnection adopted) =>
+        IsStopped(adopted) && adopted.SignalChild(LinuxSigCont);
 
     private static string? ReadStat(int pid)
     {
@@ -115,4 +142,13 @@ internal static class JobControlParent
     /// </summary>
     internal static bool Resume(int pid) => IsStopped(pid) && BeagleTerm.Utilities.UnixSignal.Send(pid, LinuxSigCont);
 
+    /// <summary>
+    /// <paramref name="input"/> without the keys the terminal turns into signals (^C, ^\, ^Z). Typed at a
+    /// stopped program they reach the parent, not the program, and one written before
+    /// <see cref="Script"/> caught them ends with it on resume.
+    /// </summary>
+    internal static byte[] WithoutSignalKeys(byte[] input) =>
+        input.AsSpan().IndexOfAny((byte)0x03, (byte)0x1A, (byte)0x1C) < 0
+            ? input
+            : Array.FindAll(input, b => b is not (0x03 or 0x1A or 0x1C));
 }

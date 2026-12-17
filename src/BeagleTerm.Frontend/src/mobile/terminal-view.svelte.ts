@@ -339,6 +339,18 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
     compose,
     scroll,
 
+    /** Continues a program Ctrl+Z stopped (the screen's state is `suspended`); the watch says when it runs again. */
+    async resume(): Promise<void> {
+      setStatus({ kind: 'sending', text: 'Resuming…' });
+      const outcome = await transport.request<{ suspended?: boolean }>('screen:resume', {
+        processId: target.processId,
+        ...routing()
+      });
+      if (!outcome.ok) refused(codeOf(outcome.error), outcome.error.message, payloadOf(outcome.error));
+      else if (outcome.value.suspended) setStatus({ kind: 'refused', text: 'It is still paused. Try again.' });
+      else setStatus(null);
+    },
+
     /** "Type anyway": repeat the refused send, naming the window that holds the terminal. */
     async typeAnyway(): Promise<void> {
       const holder = status?.holderClientId;

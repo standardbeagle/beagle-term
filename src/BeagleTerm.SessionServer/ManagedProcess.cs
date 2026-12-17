@@ -794,6 +794,11 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         Model = model;
         _connection = connection;
         _onExited = onExited;
+        if (OperatingSystem.IsLinux() && connection is LiveUpgrade.AdoptedPtyConnection adopted)
+        {
+            StoppedProbe = _ => JobControlParent.IsStopped(adopted);
+            ResumeSignal = _ => JobControlParent.Resume(adopted);
+        }
         var id = model.Id;
         _pump = new PtyOutputPump($"Process {id}", hasScreen, model.Cols, model.Rows,
             detachBufferMaxBytes, detachBufferMaxChunks,
@@ -1503,6 +1508,13 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         {
             // Under a job-control parent the stop is real; ShelllessSuspend would read the parent as
             // a shell-less leader in a cooked terminal and SIGCONT it — undoing the suspend at once.
+            var kept = JobControlParent.WithoutSignalKeys(bytes);
+            if (kept.Length != bytes.Length && StoppedProbe(_connection.Pid))
+            {
+                RefreshSuspended();
+                if (kept.Length == 0) return;
+                bytes = kept;
+            }
             if (bytes.AsSpan().IndexOf(CtrlZ) >= 0) _ = WatchForSuspendAsync();
         }
         else
@@ -1593,7 +1605,10 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <summary>Called on every change of <see cref="IsSuspended"/>, from whichever thread noticed it.</summary>
     internal Action<ManagedProcess>? SuspensionChanged { get; set; }
 
-    /// <summary>Test seams: how a stopped parent is recognised, and how it is continued.</summary>
+    /// <summary>
+    /// How a stopped parent is recognised, and how it is continued: as this daemon's child, or by its
+    /// pidfd when it was adopted (set in the constructor). Replaced by tests.
+    /// </summary>
     internal Func<int, bool> StoppedProbe { get; set; } = JobControlParent.IsStopped;
     internal Func<int, bool> ResumeSignal { get; set; } = JobControlParent.Resume;
 
@@ -1610,6 +1625,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         if (was == now) return false;
         ServerLog.Log($"Process {Id}: {(now ? "suspended (job control stop)" : "resumed")}");
         SuspensionChanged?.Invoke(this);
+        SignalActivityChange(); // a watcher's state line (ProcessRpcHandler.Watch) says suspended
         return true;
     }
 

@@ -254,6 +254,7 @@ refused whatever the device's scopes.
 | `post:answer`, `post:action`, `post:dismiss`, `post:read` | the same, under the new name |
 | `process:settle-outcome` `{ processId, sessionManagerId? }` | clear an agent's ended turn (the inbox's "Finished its turn" row): the desktop window's own read, so it leaves every window and stays gone after a reload; it changes no terminal |
 | `screen:input` `{ processId, data, force? }` | W5: keys into an **agent's** terminal (§3.6) |
+| `screen:resume` `{ processId }` | continues a program Ctrl+Z stopped (`process.resume`); the watch's state said `suspended` |
 | `msg:send` `{ processId, text, force? }` | W5: the compose box, typed into an **agent's** terminal when it is ready (§3.6) |
 
 **terminal** (Full terminal, W5) — type into plain shells too:

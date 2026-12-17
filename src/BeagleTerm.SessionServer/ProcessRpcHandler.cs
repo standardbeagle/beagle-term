@@ -1763,7 +1763,10 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             return;
         }
 
-        if (await OwnershipGuard.RefuseIfForeignAsync(
+        // Any of the user's windows may resume: it types nothing and takes nothing from the holder, and a phone
+        // that suspended a terminal the desktop shows must be able to bring it back.
+        client.TryDeclareWindow(request);
+        if (!client.IsWindow && await OwnershipGuard.RefuseIfForeignAsync(
                 client, request, managed.AttachedClientId, cancellationToken, SubjectOf(managed)))
         {
             return;

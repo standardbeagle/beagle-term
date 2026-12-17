@@ -87,7 +87,8 @@ One JSON object per line. Every line has `type`, `seq` (per watch, from 1) and `
   soft-wrap flag (or, with `--styles`, styling) changed; `wrapped: true` marks a row that continues
   the one above; `cursor`, `alt` and `input` appear only when they changed. `rev` is the
   daemon's screen revision for the terminal (monotonic per daemon).
-- `state`: the activity state moved `from` → `state`: `needs-input`, `working`, `idle`, `unknown`.
+- `state`: the activity state moved `from` → `state`: `needs-input`, `working`, `idle`, `unknown`, or
+  `suspended` while Ctrl+Z has the program stopped (`process.resume` continues it).
 - `exit`: the last line. `exitCode` is absent when the process left without one (it was torn down
   with its session manager). The final frame's delta precedes it.
 
