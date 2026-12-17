@@ -14,7 +14,7 @@
  * leaves the transcript, and a backgrounded block counts as ended there.
  */
 import type { Execution, TerminalOutput } from '$lib/types/terminal';
-import { resolveActivityState, type ActivityState } from '$lib/utils/activity-state';
+import { resolveActivityState, STALL_AFTER_MS, type ActivityState, type Quiet } from '$lib/utils/activity-state';
 import { stripAnsi } from '$lib/utils/claude-pty';
 
 /** Stubs shown before the rest collapse into "+N". */
@@ -196,33 +196,32 @@ export interface DaemonActivityHint {
   evidence?: string;
   status?: string;
   lastOutputAt?: string;
-}
-
-function parseTime(iso: string | undefined): number | undefined {
-  if (!iso) return undefined;
-  const t = Date.parse(iso);
-  return Number.isNaN(t) ? undefined : t;
+  /** Gone quiet while working, as the daemon decided it (ActivityQuiet.cs); absent when it is not. */
+  quiet?: Quiet;
 }
 
 /**
  * A running block's state in the shared vocabulary. A block is live by definition, so it is
  * connected and busy unless the daemon says its terminal is idle; it is waiting on the user only
- * when the daemon says so. Quiet is measured from the last output (the daemon's word, else the
- * preview's, else the transcript's, else the start), never from the start alone.
+ * when the daemon says so, and stalled only when the daemon says it has gone quiet (ActivityQuiet:
+ * it read the agent's hooks and the process tree before saying so). A command's own silence is
+ * never a stall here: `sleep 600`, a quiet build and a test run all print nothing for minutes, and
+ * a page holds no evidence about what runs under them. (The silence `previewLastOutputAt` and the
+ * transcript could measure is exactly the guess this used to make.)
  */
 export function executionShelfState(
-  execution: Pick<Execution, 'startTime' | 'outputs'>,
+  _execution: Pick<Execution, 'startTime' | 'outputs'>,
   daemon: DaemonActivityHint | undefined,
-  previewLastOutputAt: string | undefined,
+  _previewLastOutputAt: string | undefined,
   now: number
 ): ActivityState {
-  const last = parseTime(daemon?.lastOutputAt) ?? parseTime(previewLastOutputAt)
-    ?? lastOutputAt(execution.outputs) ?? execution.startTime.getTime();
+  const quiet = daemon?.state === 'working' ? daemon.quiet : undefined;
   return resolveActivityState({
     connected: true,
     busy: daemon?.state !== 'idle',
     blockedOnUser: daemon?.state === 'needs-input',
-    lastActivityAt: last,
+    // Stalled is the daemon's word: its quiet carries the last sign of life; with none, the block is working now.
+    lastActivityAt: quiet ? Math.min(quiet.since, now - STALL_AFTER_MS - 1) : now,
     now
   });
 }

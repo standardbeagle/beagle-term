@@ -15,6 +15,7 @@ import { readUserVars, sameUserVars } from '$lib/terminal/user-vars';
 import { readBadges, sameBadges, type ActivityBadge } from '$lib/terminal/activity-badges';
 import { readProgramStatus, sameProgramStatus, type ProgramStatusRecord } from '$lib/terminal/program-status';
 import type { PlaceDelivery } from '$lib/types/session-models';
+import type { Quiet } from '$lib/utils/activity-state';
 import { terminalPlaces, type TerminalPlace } from './terminal-places.svelte';
 
 export type DaemonActivity = 'needs-input' | 'working' | 'idle' | 'unknown';
@@ -54,7 +55,13 @@ export interface ProcessActivity {
   phase?: 'background';
   /** The screen line that justified it (the question being asked), shown so a wrong guess is visible. */
   evidence?: string;
+  /** As of the frame that carried it: frames are sent on change, so this is never "how long has it been quiet". */
   lastOutputAt?: string;
+  /**
+   * Gone quiet while working, as the daemon decided it (`ActivityQuiet.cs`): its last sign of life and what it checked
+   * before saying so. The one source of "no output for a while" for a terminal; absent when it is not quiet.
+   */
+  quiet?: Quiet;
   /** The program's own one-line status (`OSC 1337;BeagleStatus=`, or `process.reportActivity {status}`). */
   status?: string;
   /** 0-100 when the program reports determinate progress. */
@@ -155,6 +162,7 @@ interface ActivityPayload {
   phase?: string | null;
   evidence?: string | null;
   lastOutputAt?: string | null;
+  quiet?: { since?: unknown; why?: unknown } | null;
   status?: string | null;
   progress?: number | null;
   progressState?: string | null;
@@ -173,6 +181,12 @@ interface ActivityPayload {
   turnStartedAt?: number | null;
   /** Unread messages in its mailbox (`process-messages` reads it). */
   mail?: unknown;
+}
+
+function quietOfPayload(q: ActivityPayload['quiet']): Quiet | undefined {
+  if (!q || typeof q.since !== 'number' || !Number.isFinite(q.since)) return undefined;
+  const why = typeof q.why === 'string' && q.why.trim() ? q.why.trim().slice(0, 200) : undefined;
+  return { since: q.since, ...(why ? { why } : {}) };
 }
 
 function projectOf(p: ActivityPayload): ProcessActivity['project'] {
@@ -247,7 +261,8 @@ export interface StatusCell {
 export type TelemetryCell = Omit<ProcessActivity, 'state'>;
 
 function sameTelemetry(a: TelemetryCell, b: TelemetryCell): boolean {
-  return a.lastOutputAt === b.lastOutputAt && a.evidence === b.evidence && a.phase === b.phase && a.status === b.status
+  return a.lastOutputAt === b.lastOutputAt && a.quiet?.since === b.quiet?.since && a.quiet?.why === b.quiet?.why
+    && a.evidence === b.evidence && a.phase === b.phase && a.status === b.status
     && a.progress === b.progress && a.progressState === b.progressState && a.title === b.title
     && a.agent === b.agent && a.turnStartedAt === b.turnStartedAt && a.project?.key === b.project?.key
     && sameBackground(a.background, b.background) && a.outcome?.at === b.outcome?.at
@@ -388,6 +403,7 @@ function createProcessActivityStore() {
       ...(known && payload.state === 'working' && payload.phase === 'background' ? { phase: 'background' as const } : {}),
       evidence: payload.evidence ?? undefined,
       lastOutputAt: payload.lastOutputAt ?? undefined,
+      ...(known && payload.state === 'working' ? { quiet: quietOfPayload(payload.quiet) } : {}),
       status: payload.status ?? undefined,
       progress: typeof payload.progress === 'number' ? payload.progress : undefined,
       progressState: payload.progressState ?? undefined,

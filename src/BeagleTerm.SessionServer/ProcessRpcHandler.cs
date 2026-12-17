@@ -867,6 +867,9 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             evidence = verdict?.Evidence,
             background = ActivityPublisher.BackgroundPayload(verdict?.Background),
             lastOutputAt = managed.LastOutputAt?.ToString("O"),
+            // Gone quiet while working, as the daemon decides it (ActivityQuiet): when the last sign of life was and what
+            // was checked. Null when it is not quiet. A window never decides this from lastOutputAt.
+            quiet = ActivityQuiet.Wire(managed.QuietOf(verdict, ActivityClock.GetUtcNow().UtcDateTime)),
             tags = TagsOf(m.Id) is { Count: > 0 } tags ? tags : null,
             // A read-only terminal (process.createReadonly), and whether its feed has ended.
             @readonly = ReadonlyFlag(managed),
@@ -1027,11 +1030,16 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         var progressState = request.GetStringParam("progressState");
         var hasNotify = request.GetParam("notify") is { ValueKind: JsonValueKind.Object };
         var background = request.GetParam("background") is { ValueKind: JsonValueKind.Object } bg ? bg : (JsonElement?)null;
+        // `event`: which of the agent's hooks fired (beaglectl activity hook), with the tool call or subagent it names —
+        // what the daemon reads to know a tool or subagent is running (AgentWork, ActivityQuiet). An event this build
+        // does not read is ignored, not refused: a newer agent may have hooks this daemon has never heard of.
+        var hookEvent = request.GetStringParam("event") is { } ev && AgentHook.Events.Contains(ev) ? ev : null;
+        var hasEvent = request.GetStringParam("event") is not null;
         var (badgeChange, badgeError) = ProcessBadges.Read(request.GetParam("badges"), request.GetParam("clearBadges"));
         string? error = null;
         if (string.IsNullOrEmpty(processId)) error = "Missing required 'processId' parameter";
         else if (badgeError is not null) error = badgeError;
-        else if (state is null && status is null && progressState is null && !hasNotify && background is null && badgeChange is null)
+        else if (state is null && status is null && progressState is null && !hasNotify && background is null && badgeChange is null && !hasEvent)
             error = "Nothing to report: pass 'state', 'status', 'progressState', 'notify', 'background', 'badges' or 'clearBadges'";
         else if (background is { } b && !(b.TryGetProperty("tasks", out var tl) && tl.ValueKind == JsonValueKind.Array))
             error = "'background' must carry a 'tasks' array";
@@ -1062,6 +1070,24 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         {
             await client.ReplyAsync(request, new { processId, ignored = "nested-agent" }, cancellationToken);
             return;
+        }
+
+        if (hookEvent is not null)
+        {
+            // What runs behind the agent's silence decides whether it is shown as stuck, so only the terminal itself may
+            // say it (AGENTS.md §6), as for its lifecycle.
+            var caller = CallerIdentity.Of(client, request).ProcessId;
+            if (caller != processId)
+            {
+                var refusal = caller is null ? CallerIdentity.NoIdentity : CallerIdentity.NotYou;
+                await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, refusal.Message,
+                    new { reason = refusal.Reason }, cancellationToken);
+                return;
+            }
+            managed.ReportHook(new AgentHook(hookEvent, AgentHook.Id(request.GetStringParam("toolUseId")),
+                AgentHook.Id(request.GetStringParam("toolName")), AgentHook.Id(request.GetStringParam("agentId")),
+                AgentHook.Id(request.GetStringParam("agentType")), ActivityClock.GetUtcNow().UtcDateTime));
+            ActivityNudge?.Invoke();
         }
 
         if (badgeChange is not null)

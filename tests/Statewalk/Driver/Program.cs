@@ -63,6 +63,7 @@ static class Program
                                 OveruseDriver.Fixture => new OveruseDriver(),
                                 MailboxDriver.Fixture => new MailboxDriver(),
                                 ProgramStatusDriver.Fixture => new ProgramStatusDriver(),
+                                ActivityQuietDriver.Fixture => new ActivityQuietDriver(),
                                 DesktopsDriver.Fixture => new DesktopsDriver(Path.Combine(scratch, "d" + Guid.NewGuid().ToString("N")[..8])),
                                 TakeoverDriver.Fixture => new TakeoverDriver(Path.Combine(scratch, "t" + Guid.NewGuid().ToString("N")[..8])),
                                 LeaseExitDriver.Fixture => new LeaseExitDriver(),

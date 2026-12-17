@@ -748,4 +748,34 @@ public class ActivityPublisherTests
         Assert.NotNull(publisher.TrackTurn("p1", idle, T0.AddSeconds(70)));
         Assert.Null(publisher.TrackTurn("p1", new ActivityClassifier.Verdict(ActivityClassifier.NeedsInput, "Proceed?"), T0.AddSeconds(80)));
     }
+
+    /// <summary>
+    /// "No output for a while" is the daemon's word now, pushed with the activity: once when a working terminal goes
+    /// quiet and once when it comes back — never per tick, and never decided by a window from <c>lastOutputAt</c>, which
+    /// is as of the last frame (frames are sent on change, so a window's copy of it went stale the moment it arrived).
+    /// </summary>
+    [Fact]
+    public async Task GoingQuiet_IsPushedOnceWhenItBegins_AndOnceWhenItEnds()
+    {
+        var (pub, pty, sink, proc, _, _) = Rig("some-agent");
+        pty.Feed("thinking...\r\n");
+        var at = await WaitForOutputAsync(proc);
+        proc.ReportActivity("working", "on it", at);
+        pub.Poll(at + TimeSpan.FromSeconds(1));
+        for (var s = 2; s < 60; s++) pub.Poll(at + TimeSpan.FromSeconds(s));
+        var sent = await SentEventually(sink, 2);
+        Assert.Equal(2, sent.Count);
+        Assert.Equal(JsonValueKind.Null, sent[0].GetProperty("params").GetProperty("quiet").ValueKind);
+        var quiet = sent[1].GetProperty("params").GetProperty("quiet");
+        Assert.Equal(new DateTimeOffset(DateTime.SpecifyKind(at, DateTimeKind.Utc)).ToUnixTimeMilliseconds(), quiet.GetProperty("since").GetInt64());
+
+        // Output again: no longer quiet, said once.
+        pty.Feed("more\r\n");
+        var again = await WaitForOutputAfterAsync(proc, at);
+        proc.ReportActivity("working", "on it", again);
+        for (var s = 0; s < 5; s++) pub.Poll(again + TimeSpan.FromSeconds(s));
+        sent = await SentEventually(sink, 3);
+        Assert.Equal(3, sent.Count);
+        Assert.Equal(JsonValueKind.Null, sent[2].GetProperty("params").GetProperty("quiet").ValueKind);
+    }
 }

@@ -55,8 +55,8 @@
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
   import { actGoes, performInboxAct } from '$lib/utils/inbox-open';
-  import { isStalled, LEAF_TONE, shortAge, STALLED_WORD, type LeafStatus } from '$lib/utils/rail-nodes';
-  import { lastOutputOf } from '$lib/stores/rail.svelte';
+  import { isStalled, LEAF_TONE, shortAge, stalledWord, type LeafStatus, type Quiet } from '$lib/utils/rail-nodes';
+  import { quietOf } from '$lib/stores/rail.svelte';
   import type { OrbState } from './StateOrb.svelte';
   import StateOrb from './StateOrb.svelte';
   import CountMark from '../marks/CountMark.svelte';
@@ -179,8 +179,17 @@
    * threshold. Computed here rather than in `buildInbox` so output does not rebuild the lists; the
    * entry stays in Working, as the leaf stays working.
    */
-  function stalledOf(entry: InboxEntry): boolean {
-    return entry.item.kind === 'thread' && isStalled(entry.item.node.status, lastOutputOf(entry.item.node), now);
+  /** The daemon's quiet for a working thread row (ActivityQuiet), or null: never decided here from a timestamp. */
+  function stalledOf(entry: InboxEntry): Quiet | null {
+    if (entry.item.kind !== 'thread') return null;
+    const quiet = quietOf(entry.item.node, now);
+    return isStalled(entry.item.node.status, quiet) ? quiet : null;
+  }
+
+  /** "no output for 12m", with what the daemon checked before it said so ("no tool or subagent is running"). */
+  function stalledPhrase(quiet: Quiet): MetaPhrase {
+    const text = stalledWord(quiet, now);
+    return { key: 'p0', text, ...(quiet.why ? { title: `${text}, and ${quiet.why}` } : {}) };
   }
 
   function orbOf(entry: InboxEntry): OrbState {
@@ -241,7 +250,7 @@
     const out: MetaPhrase[] = [];
     const stalled = stalledOf(entry);
     const [state, ...rest] = entry.phrases;
-    if (state) out.push(stalled ? { key: 'p0', text: STALLED_WORD } : { key: 'p0', text: state, tone: toneOf(entry) });
+    if (state) out.push(stalled ? stalledPhrase(stalled) : { key: 'p0', text: state, tone: toneOf(entry) });
     if (card.said && card.said !== state) out.push({ key: 'said', text: card.said, title: card.said, elide: true });
     if (card.onTask) out.push({ key: 'task', text: card.onTask });
     rest.forEach((text, i) => {
@@ -257,7 +266,7 @@
     const out: MetaPhrase[] = [];
     const stalled = stalledOf(entry);
     entry.phrases.forEach((text, i) => {
-      if (i === 0 && stalled) out.push({ key: 'p0', text: STALLED_WORD });
+      if (i === 0 && stalled) out.push(stalledPhrase(stalled));
       else out.push({ key: `p${i}`, text, tone: i === 0 ? toneOf(entry) : undefined });
     });
     entry.where.forEach((text, i) => out.push({ key: `w${i}`, text, title: text, elide: i === 0 }));

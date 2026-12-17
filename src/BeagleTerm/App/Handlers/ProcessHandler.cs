@@ -1287,7 +1287,9 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
          "startedAt", "lastOutputAt", "evidence", "background", "tags", "readonly", "ended", "badges", "programStatus", "agent",
          "title", "mail", "status", "progress", "progressState", "userVars", "outcome", "project", "folder", "pane",
          // Who holds it, as THIS window sees it (the daemon's ProcessHolding): a "held in another window" card re-checks it.
-         "held", "holderClientId"];
+         "held", "holderClientId",
+         // Gone quiet while working, as the daemon decided it (ActivityQuiet): the window never decides it from lastOutputAt.
+         "quiet"];
 
     /// <summary>
     /// <c>process:messages {processId}</c> → <c>msg.waiting</c>: the messages that wait unread in a terminal's mailbox,

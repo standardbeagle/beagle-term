@@ -23,7 +23,8 @@ import { processActivity } from './process-activity.svelte';
 import type { DesktopProcess } from '$lib/types/desktop';
 import type { RailNode } from '$lib/utils/rail-nodes';
 import type { ChatSlotLike } from './rail-graph.svelte';
-import { closeToastText } from '$lib/utils/rail-nodes';
+import { closeToastText, type Quiet } from '$lib/utils/rail-nodes';
+import { STALL_AFTER_MS } from '$lib/utils/activity-state';
 import { createActivityClock } from './activity-clock.svelte';
 import { createAnnouncer } from '$lib/utils/rail-announcer';
 
@@ -34,24 +35,22 @@ import { createAnnouncer } from '$lib/utils/rail-announcer';
 export const railClock = createActivityClock(30_000);
 
 /**
- * When a leaf last produced output, read by the leaf itself (§2.4: "the leaf row computes stalled
- * from its last output time and the shared clock"). It is deliberately not a node field: output
- * time changes on every chunk, and a graph that carried it would rebuild for each one. A terminal
- * or process reads its telemetry cell; an agent reads its chat session's `lastActivityAt`, the
- * same value its tab ring uses. Null when nothing says.
+ * Whether a leaf has gone quiet (§2.4: stalled is drawn, not stored). A terminal or process says what its daemon decided
+ * (`process:activity {quiet}`, ActivityQuiet.cs) — the daemon reads the agent's hooks, its background work and the
+ * process tree before it calls silence a stall, and a window cannot: the output time it holds is as of the last frame.
+ * An agent chat is the one thing whose session lives in this page, so it is judged here from its own `lastActivityAt`,
+ * the same value its tab ring uses. Null when it is not quiet.
  */
-export function lastOutputOf(node: RailNode): number | null {
+export function quietOf(node: RailNode, now: number): Quiet | null {
   if (node.kind === 'agent') {
     const slot = railSources.slotsOf(node.desktopId).find((s) => s.id === node.slotId);
-    return slot ? slot.session.lastActivityAt : null;
+    if (!slot) return null;
+    const at = slot.session.lastActivityAt;
+    return now - at > STALL_AFTER_MS ? { since: at } : null;
   }
   if (node.kind === 'process' || node.kind === 'terminal') {
     const cell = node.activityId ? processActivity.telemetryCell(node.activityId) : undefined;
-    // An agent waiting on its own background work is silent by design: silence is not a stall there.
-    if (cell?.phase === 'background') return null;
-    const at = cell?.lastOutputAt;
-    const ms = at ? Date.parse(at) : NaN;
-    return Number.isFinite(ms) ? ms : null;
+    return cell?.quiet ?? null;
   }
   return null;
 }

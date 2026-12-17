@@ -164,10 +164,15 @@ func TestActivityHook_ASubagentsToolCalls_AreNotTheTerminalsTurn_ItsPermissionPr
 	t.Setenv(ProcessTokenEnv, "tok")
 	for _, event := range []string{"pre-tool-use", "post-tool-use"} {
 		f := &fakeHookCaller{}
-		activityHook([]string{event}, strings.NewReader(`{"tool_name":"Bash","agent_id":"agent-abc123","agent_type":"general-purpose"}`),
+		activityHook([]string{event}, strings.NewReader(`{"tool_name":"Bash","tool_use_id":"toolu_1","agent_id":"agent-abc123","agent_type":"general-purpose"}`),
 			io.Discard, func() (hookCaller, error) { return f, nil })
-		if f.method != "" {
-			t.Errorf("%s inside a subagent was reported as the terminal's: %v", event, f.params)
+		p, _ := f.params.(map[string]any)
+		if _, has := p["state"]; has {
+			t.Errorf("%s inside a subagent was reported as the terminal's turn: %v", event, p)
+		}
+		// It is still a sign the subagent is alive: the event goes, with the subagent it fired in (AgentWork).
+		if p == nil || p["event"] != hookEvents[event] || p["agentId"] != "agent-abc123" {
+			t.Errorf("%s inside a subagent: params = %v", event, p)
 		}
 	}
 	f := &fakeHookCaller{}
@@ -187,5 +192,51 @@ func TestBackgroundReport_AnIdNoRecordCouldHaveIsNotSent(t *testing.T) {
 	task := params["background"].(map[string]any)["tasks"].([]map[string]any)[0]
 	if _, has := task["id"]; has {
 		t.Fatalf("an id outside the protocol's id set was relayed: %v", task)
+	}
+}
+
+// The ids a hook names go to the daemon as they are, with the event, so it can tell which tool call or subagent is
+// running (AgentWork.cs) — a Bash call that prints nothing for twenty minutes is not a stalled agent.
+func TestActivityHook_RelaysTheToolCallAndSubagentItNames(t *testing.T) {
+	t.Setenv("BEAGLE_PROCESS_ID", "p-9")
+	t.Setenv(ProcessTokenEnv, "tok")
+	cases := []struct {
+		event, payload, state, evidence string
+		want                            map[string]string
+	}{
+		{"pre-tool-use", `{"tool_name":"Bash","tool_use_id":"toolu_01"}`, "working", "",
+			map[string]string{"event": "PreToolUse", "toolUseId": "toolu_01", "toolName": "Bash"}},
+		{"post-tool-use-failure", `{"tool_name":"Bash","tool_use_id":"toolu_01","error":"exit 1"}`, "working", "",
+			map[string]string{"event": "PostToolUseFailure", "toolUseId": "toolu_01"}},
+		{"subagent-start", `{"agent_id":"a-7","agent_type":"Explore"}`, "", "",
+			map[string]string{"event": "SubagentStart", "agentId": "a-7", "agentType": "Explore"}},
+		{"session-end", `{"reason":"prompt_input_exit"}`, "", "", map[string]string{"event": "SessionEnd"}},
+		{"interrupt", `{"source":"user","reason":"stop"}`, "idle", "interrupted", map[string]string{"event": "Interrupt"}},
+		{"stop-failure", `{"error":"rate_limit"}`, "idle", "the turn stopped on an error", map[string]string{"event": "StopFailure"}},
+		{"permission-request", `{"tool_name":"Bash","tool_input":{"command":"rm -rf x"}}`, "needs-input", "Permission: Bash",
+			map[string]string{"event": "PermissionRequest"}},
+	}
+	for _, c := range cases {
+		f := &fakeHookCaller{}
+		activityHook([]string{c.event}, strings.NewReader(c.payload), io.Discard, func() (hookCaller, error) { return f, nil })
+		p, _ := f.params.(map[string]any)
+		if p == nil {
+			t.Errorf("%s: nothing reported", c.event)
+			continue
+		}
+		for k, v := range c.want {
+			if p[k] != v {
+				t.Errorf("%s: %s = %v, want %q (params %v)", c.event, k, p[k], v, p)
+			}
+		}
+		state, _ := p["state"].(string)
+		evidence, _ := p["evidence"].(string)
+		if state != c.state || evidence != c.evidence {
+			t.Errorf("%s: state %q evidence %q, want %q %q", c.event, state, evidence, c.state, c.evidence)
+		}
+		// The tool's input never leaves the host's hook.
+		if raw, _ := json.Marshal(p); strings.Contains(string(raw), "rm -rf") {
+			t.Errorf("%s: params carry the tool's input: %s", c.event, raw)
+		}
 	}
 }

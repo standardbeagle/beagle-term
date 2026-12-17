@@ -23,7 +23,7 @@
   import {
     IN_BACKGROUND_WORD,
     LEAF_TONE,
-    STALLED_WORD,
+    stalledWord,
     STATUS_WORD,
     isStalled,
     lastFailurePhrases,
@@ -33,7 +33,7 @@
     nodeSince,
     shortAge
   } from '$lib/utils/rail-nodes';
-  import { inBackgroundOf, lastOutputOf } from '$lib/stores/rail.svelte';
+  import { inBackgroundOf, quietOf } from '$lib/stores/rail.svelte';
   import StateOrb from './StateOrb.svelte';
   import MetaLine, { type MetaPhrase } from './MetaLine.svelte';
   import ActivityBadges from '../ActivityBadges.svelte';
@@ -205,11 +205,12 @@
     onRenameDone?.();
   }
 
-  // Stalled is drawn, not stored (§2.4): the same rule and threshold as the tab ring.
-  const stalled = $derived(isStalled(node.status, lastOutputOf(node), now));
+  // Stalled is drawn, not stored (§2.4): the daemon decides it for a terminal (ActivityQuiet), the chat for itself.
+  const quiet = $derived(quietOf(node, now));
+  const stalled = $derived(isStalled(node.status, quiet));
   // Its turn is over and it waits on work it started: the calm orb, as the Inbox draws it.
   const inBackground = $derived(inBackgroundOf(node));
-  const orb = $derived(inBackground ? 'running' : liveLeafOrb(node.status, lastOutputOf(node), now));
+  const orb = $derived(inBackground ? 'running' : liveLeafOrb(node.status, quiet));
   const glyph = $derived<RailIconName>(
     node.kind === 'agent' ? 'agent'
       : node.kind === 'task' ? 'task'
@@ -249,8 +250,8 @@
     // and its host only when that is another computer than its desktop's (rail-nodes).
     if (who && whoLine && !failure.length) out.push({ key: 'who', text: whoLine, title: whoLine, elide: true });
     if (placeLine) out.push({ key: 'place', text: placeLine, title: placeLine, elide: true });
-    const word = inBackground ? IN_BACKGROUND_WORD : stalled ? STALLED_WORD : STATUS_WORD[node.status];
-    if (word) out.push({ key: 'state', text: word, tone: LEAF_TONE[node.status] });
+    const word = inBackground ? IN_BACKGROUND_WORD : stalled && quiet ? stalledWord(quiet, now) : STATUS_WORD[node.status];
+    if (word) out.push({ key: 'state', text: word, tone: LEAF_TONE[node.status], ...(stalled && quiet?.why ? { title: `${word}, and ${quiet.why}` } : {}) });
     const why = lostReason(node);
     if (why) out.push({ key: 'why', text: why });
     failure.forEach((text, i) => out.push({ key: `fail${i}`, text, tone: i === 0 ? 'err' : undefined }));
