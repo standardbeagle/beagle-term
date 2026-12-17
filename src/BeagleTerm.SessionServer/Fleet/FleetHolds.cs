@@ -473,8 +473,11 @@ internal sealed class FleetHolds : IDisposable
     /// <c>bthold</c> label every hold carries — the only way to learn them from a tman whose
     /// <c>hold</c> prints no JSON.
     /// </summary>
-    public void ApplyReport(string machine, TmanQueueReport report)
+    /// <param name="capturedAt">When tman printed the report (the poll's start, <see cref="MachinePoll.PolledAt"/>); now when
+    /// null. A hold admitted after that is not in it, and its absence says nothing.</param>
+    public void ApplyReport(string machine, TmanQueueReport report, DateTimeOffset? capturedAt = null)
     {
+        var captured = capturedAt ?? _time.GetUtcNow();
         // A --wait hold lives only in tman's store: when tman no longer lists it, someone ended it there.
         var listed = report.Queues.SelectMany(q => q.Entries)
             .Select(e => e.Labels.GetValueOrDefault("bthold")).OfType<string>().ToHashSet(StringComparer.Ordinal);
@@ -489,7 +492,11 @@ internal sealed class FleetHolds : IDisposable
                     && TmanExec.IsPlainWord(e.Id) && r.Asked.Add(e.Id))
                     strays.Add(e.Id);
             gone = _holds.Values.Where(h => h.Spec.Machine == machine && h.Detached && h.State == "held" && !listed.Contains(h.Label)
-                    && h.AdmittedAt is { } at && _time.GetUtcNow() - at > TimeSpan.FromSeconds(10)) // not a report older than the admission
+                    // Not a report older than the admission: measured from when tman printed it, never from when it is
+                    // applied. A poll that ran `tman queue` before the admission and spent its probes and `tman ls` past
+                    // ten seconds, or a stale report kept while the machine stopped answering, used to end a live hold
+                    // here (tman-ended) and then release its real booking as a stray.
+                    && h.AdmittedAt is { } at && captured - at > TimeSpan.FromSeconds(10))
                 .Select(h => h.Id).ToList();
         }
         if (strays.Count > 0 && _transportFor(machine) is { } strayTransport)

@@ -13,30 +13,46 @@
 // (both gitignored); each tier's reports go where testwalk puts every tier's.
 
 // The tier's own builds and scenarios, made only when it runs (a tier named without it does not pay for them):
-// the driver and the daemon it hosts, built into the driver's bin/Release; then the scenarios, cleared and
+// the driver and the daemon it hosts, built in the Statewalk configuration (the daemon's pause points; its own bin/ and obj/); then the scenarios, cleared and
 // generated from the models on every run so they never drift from a model's edit and a scenario a model no
 // longer has is not run: every transition, every pair of transitions, every refusal and every parameter class.
 // Each `gen` is one test (`gen <model>`), ahead of the checks and runs that read it.
 tier "models" {
-    build "dotnet" "build" "tests/Statewalk/Driver" "-c" "Release" "-v" "q" "--nologo"
+    build "dotnet" "build" "tests/Statewalk/Driver" "-c" "Statewalk" "-v" "q" "--nologo"
     build "rm" "-rf" ".statewalk/features"
     statewalk "gen" "tests/Statewalk/models/lease.kdl" "--out" ".statewalk/features/lease"
     statewalk "gen" "tests/Statewalk/models/overuse.kdl" "--out" ".statewalk/features/overuse"
     statewalk "gen" "tests/Statewalk/models/mailbox.kdl" "--out" ".statewalk/features/mailbox"
     statewalk "gen" "tests/Statewalk/models/program-status.kdl" "--out" ".statewalk/features/program-status"
     statewalk "gen" "tests/Statewalk/models/desktops.kdl" "--out" ".statewalk/features/desktops"
+    statewalk "gen" "tests/Statewalk/models/lease-takeover-race.kdl" "--out" ".statewalk/features/lease-takeover-race"
+    statewalk "gen" "tests/Statewalk/models/lease-exit-race.kdl" "--out" ".statewalk/features/lease-exit-race"
+    statewalk "gen" "tests/Statewalk/models/lease-waiter-race.kdl" "--out" ".statewalk/features/lease-waiter-race"
+    statewalk "gen" "tests/Statewalk/models/overuse-escalation-race.kdl" "--out" ".statewalk/features/overuse-escalation-race"
+    statewalk "gen" "tests/Statewalk/models/machine-poll-race.kdl" "--out" ".statewalk/features/machine-poll-race"
     statewalk "check" "tests/Statewalk/models/lease.kdl"
     statewalk "check" "tests/Statewalk/models/overuse.kdl"
     statewalk "check" "tests/Statewalk/models/mailbox.kdl"
     statewalk "check" "tests/Statewalk/models/program-status.kdl"
     statewalk "check" "tests/Statewalk/models/desktops.kdl"
+    statewalk "check" "tests/Statewalk/models/lease-takeover-race.kdl"
+    statewalk "check" "tests/Statewalk/models/lease-exit-race.kdl"
+    statewalk "check" "tests/Statewalk/models/lease-waiter-race.kdl"
+    statewalk "check" "tests/Statewalk/models/overuse-escalation-race.kdl"
+    statewalk "check" "tests/Statewalk/models/machine-poll-race.kdl"
+    statewalk "check" "tests/Statewalk/models/file-stage-race.kdl"
     // No --refusals: refusals.feature already tries every forbidden attempt once per reachable world, and probing
     // after every step lets one refusal that disagrees end every scenario that reaches its state.
-    statewalk "run" "tests/Statewalk/models/lease.kdl" ".statewalk/features/lease" "--driver" "dotnet tests/Statewalk/Driver/bin/Release/net10.0/BeagleTerm.Statewalk.Driver.dll" "--adapter" "rpc" "--deadline" "60"
-    statewalk "run" "tests/Statewalk/models/overuse.kdl" ".statewalk/features/overuse" "--driver" "dotnet tests/Statewalk/Driver/bin/Release/net10.0/BeagleTerm.Statewalk.Driver.dll" "--adapter" "rpc" "--deadline" "60"
-    statewalk "run" "tests/Statewalk/models/mailbox.kdl" ".statewalk/features/mailbox" "--driver" "dotnet tests/Statewalk/Driver/bin/Release/net10.0/BeagleTerm.Statewalk.Driver.dll" "--adapter" "rpc" "--deadline" "60"
-    statewalk "run" "tests/Statewalk/models/program-status.kdl" ".statewalk/features/program-status" "--driver" "dotnet tests/Statewalk/Driver/bin/Release/net10.0/BeagleTerm.Statewalk.Driver.dll" "--adapter" "rpc" "--deadline" "60"
-    statewalk "run" "tests/Statewalk/models/desktops.kdl" ".statewalk/features/desktops" "--driver" "dotnet tests/Statewalk/Driver/bin/Release/net10.0/BeagleTerm.Statewalk.Driver.dll" "--adapter" "rpc" "--deadline" "60"
+    statewalk "run" "tests/Statewalk/models/lease.kdl" ".statewalk/features/lease" "--driver" "dotnet tests/Statewalk/Driver/bin/Statewalk/net10.0/BeagleTerm.Statewalk.Driver.dll" "--adapter" "rpc" "--deadline" "60"
+    statewalk "run" "tests/Statewalk/models/overuse.kdl" ".statewalk/features/overuse" "--driver" "dotnet tests/Statewalk/Driver/bin/Statewalk/net10.0/BeagleTerm.Statewalk.Driver.dll" "--adapter" "rpc" "--deadline" "60"
+    statewalk "run" "tests/Statewalk/models/mailbox.kdl" ".statewalk/features/mailbox" "--driver" "dotnet tests/Statewalk/Driver/bin/Statewalk/net10.0/BeagleTerm.Statewalk.Driver.dll" "--adapter" "rpc" "--deadline" "60"
+    statewalk "run" "tests/Statewalk/models/program-status.kdl" ".statewalk/features/program-status" "--driver" "dotnet tests/Statewalk/Driver/bin/Statewalk/net10.0/BeagleTerm.Statewalk.Driver.dll" "--adapter" "rpc" "--deadline" "60"
+    statewalk "run" "tests/Statewalk/models/desktops.kdl" ".statewalk/features/desktops" "--driver" "dotnet tests/Statewalk/Driver/bin/Statewalk/net10.0/BeagleTerm.Statewalk.Driver.dll" "--adapter" "rpc" "--deadline" "60"
+    statewalk "run" "tests/Statewalk/models/lease-takeover-race.kdl" ".statewalk/features/lease-takeover-race" "--driver" "dotnet tests/Statewalk/Driver/bin/Statewalk/net10.0/BeagleTerm.Statewalk.Driver.dll" "--adapter" "rpc" "--deadline" "60"
+    statewalk "run" "tests/Statewalk/models/lease-exit-race.kdl" ".statewalk/features/lease-exit-race" "--driver" "dotnet tests/Statewalk/Driver/bin/Statewalk/net10.0/BeagleTerm.Statewalk.Driver.dll" "--adapter" "rpc" "--deadline" "60"
+    statewalk "run" "tests/Statewalk/models/lease-waiter-race.kdl" ".statewalk/features/lease-waiter-race" "--driver" "dotnet tests/Statewalk/Driver/bin/Statewalk/net10.0/BeagleTerm.Statewalk.Driver.dll" "--adapter" "rpc" "--deadline" "60"
+    statewalk "run" "tests/Statewalk/models/overuse-escalation-race.kdl" ".statewalk/features/overuse-escalation-race" "--driver" "dotnet tests/Statewalk/Driver/bin/Statewalk/net10.0/BeagleTerm.Statewalk.Driver.dll" "--adapter" "rpc" "--deadline" "60"
+    statewalk "run" "tests/Statewalk/models/machine-poll-race.kdl" ".statewalk/features/machine-poll-race" "--driver" "dotnet tests/Statewalk/Driver/bin/Statewalk/net10.0/BeagleTerm.Statewalk.Driver.dll" "--adapter" "rpc" "--deadline" "60"
 }
 
 // TLC in a container (statewalk tlc: --rm, --network none, labelled with the tman run testwalk puts it under).
@@ -48,4 +64,10 @@ tier "models-tlc" {
     statewalk "tlc" "tests/Statewalk/models/mailbox.kdl"
     statewalk "tlc" "tests/Statewalk/models/program-status.kdl"
     statewalk "tlc" "tests/Statewalk/models/desktops.kdl"
+    statewalk "tlc" "tests/Statewalk/models/lease-takeover-race.kdl"
+    statewalk "tlc" "tests/Statewalk/models/lease-exit-race.kdl"
+    statewalk "tlc" "tests/Statewalk/models/lease-waiter-race.kdl"
+    statewalk "tlc" "tests/Statewalk/models/overuse-escalation-race.kdl"
+    statewalk "tlc" "tests/Statewalk/models/machine-poll-race.kdl"
+    statewalk "tlc" "tests/Statewalk/models/file-stage-race.kdl"
 }

@@ -399,7 +399,7 @@ public sealed class FleetRunHistoryFileTests : IDisposable
         var file = new FleetRunHistoryFile(PathOf, _ => long.MaxValue);
         var hours = SomeHours();
         Assert.True(file.Save(hours));
-        Assert.False(File.Exists(PathOf + ".tmp"));
+        Assert.False(File.Exists(FleetFiles.StagePath(PathOf)));
         var loaded = new FleetRunHistoryFile(PathOf, _ => long.MaxValue).Load();
         Assert.Equal(2, loaded.Count);
         Assert.Equal(hours.Select(h => (h.Machine, h.Hour, h.Runs, h.WaitP90)), loaded.Select(h => (h.Machine, h.Hour, h.Runs, h.WaitP90)));
@@ -416,7 +416,22 @@ public sealed class FleetRunHistoryFileTests : IDisposable
         var low = new FleetRunHistoryFile(PathOf, _ => 1);
         Assert.False(low.Save([]));
         Assert.Equal(before, File.ReadAllText(PathOf));
-        Assert.False(File.Exists(PathOf + ".tmp"));
+        Assert.False(File.Exists(FleetFiles.StagePath(PathOf)));
+    }
+
+    [Fact]
+    public void AnotherDaemonsStage_IsNeitherTruncatedNorRenamedNorDeleted()
+    {
+        // A live upgrade: the outgoing daemon is mid-write on its stage while this one saves and loads. Every build before
+        // this one staged at <file>.tmp, so that is where an outgoing daemon of the last build writes.
+        Directory.CreateDirectory(_dir);
+        var theirs = PathOf + ".tmp";
+        File.WriteAllText(theirs, "the other daemon's half-written stage", Encoding.UTF8);
+        var file = new FleetRunHistoryFile(PathOf, _ => long.MaxValue);
+        Assert.True(file.Save(SomeHours()));
+        Assert.Equal(2, new FleetRunHistoryFile(PathOf, _ => long.MaxValue).Load().Count);
+        Assert.Equal("the other daemon's half-written stage", File.ReadAllText(theirs));
+        Assert.NotEqual(theirs, FleetFiles.StagePath(PathOf));
     }
 
     [Fact]
@@ -424,12 +439,12 @@ public sealed class FleetRunHistoryFileTests : IDisposable
     {
         Directory.CreateDirectory(_dir);
         File.WriteAllText(PathOf, "{ not json", Encoding.UTF8);
-        File.WriteAllText(PathOf + ".tmp", "left by a crash", Encoding.UTF8);
+        File.WriteAllText(FleetFiles.StagePath(PathOf), "left by a crash", Encoding.UTF8);
         var file = new FleetRunHistoryFile(PathOf, _ => long.MaxValue);
         Assert.Empty(file.Load());
         Assert.Equal("{ not json", File.ReadAllText(PathOf + ".unreadable"));
         Assert.False(File.Exists(PathOf));
-        Assert.False(File.Exists(PathOf + ".tmp"));
+        Assert.False(File.Exists(FleetFiles.StagePath(PathOf)));
     }
 
     [Fact]

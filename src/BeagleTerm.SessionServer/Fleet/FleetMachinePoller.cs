@@ -39,6 +39,13 @@ internal sealed class FleetMachinePoller : IDisposable
     private readonly SemaphoreSlim _wake = new(0, 1);
     private readonly object _gate = new();
     private MachinePoll _last = MachinePoll.Never;
+    // Polls overlap (the loop, a retry, the spawn gate, a handover's explicit poll): each is numbered when it starts,
+    // and one that finishes after a later-started one has landed is not taken as the machine's state.
+    private long _pollSeq;
+    private long _lastSeq;
+    // One capability probe at a time: a poll that finds one running waits for its answers rather than reading the
+    // flags' defaults (all false) as the machine's capabilities.
+    private readonly SemaphoreSlim _capsGate = new(1, 1);
     private DateTimeOffset _capsAt = DateTimeOffset.MinValue;
     private DateTimeOffset _diskAt = DateTimeOffset.MinValue;
     private FleetDiskReading? _disk;
@@ -109,6 +116,7 @@ internal sealed class FleetMachinePoller : IDisposable
     /// <summary>One poll: the capability probe when due, then the queue and the runs.</summary>
     internal async Task<MachinePoll> PollOnceAsync(CancellationToken ct)
     {
+        var seq = Interlocked.Increment(ref _pollSeq);
         var now = _time.GetUtcNow();
         var queue = await Run(_transport, ["queue", "--json"], CallTimeout, ct).ConfigureAwait(false);
         var verdict = queue.Verdict(_transport.ViaSsh);
@@ -139,16 +147,22 @@ internal sealed class FleetMachinePoller : IDisposable
             }
             else
             {
-                if (now - _capsAt > CapsEvery)
+                await _capsGate.WaitAsync(ct).ConfigureAwait(false);
+                try
                 {
-                    _capsAt = now;
-                    _holdJson = await HelpMentionsAsync(["help", "hold"], "--json", ct).ConfigureAwait(false);
-                    _holdWait = _holdJson && await HelpMentionsAsync(["help", "hold"], "--wait", ct).ConfigureAwait(false);
-                    _holdRunning = await HelpMentionsAsync(["help", "hold"], "--running", ct).ConfigureAwait(false);
-                    // tman hold transfer: an admitted --wait hold moves to another owner pid without leaving the queue.
-                    _holdTransfer = _holdWait && await HelpMentionsAsync(["help", "hold"], "tman hold transfer", ct).ConfigureAwait(false);
-                    _watch = !_transport.ViaSsh && await HelpMentionsAsync(["help", "watch"], "watch", ct).ConfigureAwait(false);
+                    if (now - _capsAt > CapsEvery)
+                    {
+                        _holdJson = await HelpMentionsAsync(["help", "hold"], "--json", ct).ConfigureAwait(false);
+                        _holdWait = _holdJson && await HelpMentionsAsync(["help", "hold"], "--wait", ct).ConfigureAwait(false);
+                        _holdRunning = await HelpMentionsAsync(["help", "hold"], "--running", ct).ConfigureAwait(false);
+                        // tman hold transfer: an admitted --wait hold moves to another owner pid without leaving the queue.
+                        _holdTransfer = _holdWait && await HelpMentionsAsync(["help", "hold"], "tman hold transfer", ct).ConfigureAwait(false);
+                        _watch = !_transport.ViaSsh && await HelpMentionsAsync(["help", "watch"], "watch", ct).ConfigureAwait(false);
+                        // Only once every answer is in: a poll that sees the probe done reads its answers.
+                        _capsAt = now;
+                    }
                 }
+                finally { _capsGate.Release(); }
                 var ls = await Run(_transport, ["ls", "--json"], CallTimeout, ct).ConfigureAwait(false);
                 var runs = ls.ExitCode == 0 ? TmanJson.ParseLs(ls.Stdout) : null;
                 var disk = await DiskAsync(now, ct).ConfigureAwait(false);
@@ -158,6 +172,9 @@ internal sealed class FleetMachinePoller : IDisposable
         bool changed;
         lock (_gate)
         {
+            // A poll that started before the one already applied says less than it: dropped.
+            if (seq < _lastSeq) return next;
+            _lastSeq = seq;
             changed = !SameContent(_last, next);
             _last = next;
         }
