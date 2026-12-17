@@ -129,10 +129,10 @@ sealed class PollDriver : IScenarioDriver
                 _polls[poll] = task;
                 return await _seams.UntilParkedAsync(poll, "poll.started") ? Reply.Done() : Reply.Fault($"{poll} did not reach tman");
             }
-            case var a when a.StartsWith("print", StringComparison.Ordinal):
+            case var a when a!.StartsWith("print", StringComparison.Ordinal):
                 if (!_seams.Go(poll)) return Reply.Fault($"{poll} was not parked");
                 return await _seams.UntilParkedAsync(poll, "poll.printed") ? Reply.Done() : Reply.Fault($"{poll} did not print");
-            case var a when a.StartsWith("land", StringComparison.Ordinal):
+            case var a when a!.StartsWith("land", StringComparison.Ordinal):
                 if (!_seams.Go(poll)) return Reply.Fault($"{poll} was not parked");
                 try { await _polls[poll].WaitAsync(TimeSpan.FromSeconds(20)); }
                 catch (TimeoutException) { return Reply.Fault($"{poll} did not land"); }

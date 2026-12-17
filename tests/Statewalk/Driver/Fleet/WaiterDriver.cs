@@ -36,6 +36,7 @@ sealed class WaiterDriver : IScenarioDriver
     private DateTimeOffset _renewedAt;
     private Task? _cleanup;
     private Flight? _renew;
+    private bool _sentAfterExpiry;
 
     public WaiterDriver()
     {
@@ -85,9 +86,10 @@ sealed class WaiterDriver : IScenarioDriver
                 catch (TimeoutException) { return Reply.Fault("c1's cleanup did not finish"); }
                 if (_renew is not null) await _seams.SettleAsync("r1", _renew.Reply);
                 return Reply.Done();
-            case "renewSent" or "renewBlocked":
+            case "renewSent" or "renewBlocked" or "renewTooLate":
                 if (_renew is not null) return Reply.Unsupported("r1 is one renew");
                 _renewedAt = _time.GetUtcNow();
+                _sentAfterExpiry = _table.Get(_l1) is null;
                 _renew = Flight.Send("r1", _handler, _c2, "fleet.renew", new JsonObject
                 {
                     ["leaseId"] = _l1, ["callerToken"] = _tokens["t1"], ["ttlMs"] = 120_000, ["waitMs"] = 60_000, ["whileConnected"] = true,
@@ -121,7 +123,7 @@ sealed class WaiterDriver : IScenarioDriver
                 : lease.ExpiresAt <= now + FleetRpcHandler.WaiterGoneGrace ? "Short" : "Full"),
             "Cleanup" => Reply.Ok(_cleanup is null ? "Idle" : _seams.ParkedAt("c1") is not null ? "Holding" : _cleanup.IsCompleted ? "Done" : "Running"),
             "Renew" => Reply.Ok(_renew is null ? "Unsent"
-                : _renew.Reply.IsCompleted ? _renew.Outcome == "not-found" ? "Lost" : $"Answered({_renew.Outcome})"
+                : _renew.Reply.IsCompleted ? _renew.Outcome == "not-found" ? _sentAfterExpiry ? "TooLate" : "Lost" : $"Answered({_renew.Outcome})"
                 : Renewed ? "Polling" : "Blocked"),
             _ => Reply.Fault($"no machine {machine}"),
         });
