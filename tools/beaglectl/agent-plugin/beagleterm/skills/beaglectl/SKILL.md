@@ -24,6 +24,7 @@ the Inbox or the user's phone.
 | use an API key or token | `secret_list`, `run_command` with `secrets` | beagleterm-secrets |
 | spawn a helper agent | `tmux split-window`, `terminal_split` with a template | beagleterm-agent-teams |
 | queue work for later | `backlog_add` | beagleterm-backlog |
+| catch up on an old branch, PR or worktree, or clean out stale ones | still needed? then drop or rebase, one `notice_post` question | beagleterm-catch-up |
 
 Keep normal terminal output for your own working notes. Anything the user must read, answer or act
 on goes to the window too.

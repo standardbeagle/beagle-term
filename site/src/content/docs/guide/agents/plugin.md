@@ -6,7 +6,7 @@ head:
     content: BeagleTerm MCP server and agent plugin for coding agents
 ---
 
-The `beagleterm` agent plugin gives a coding agent the BeagleTerm MCP server (`beaglectl mcp`) and 15 skills, so it can read terminals, split panes, post questions to your Inbox, open files and browsers, and run background operations. Inside a BeagleTerm terminal, Claude Code loads it without writing any config file. For Codex, opencode, Gemini CLI or Copilot CLI, run [the setup command below](#codex-opencode-gemini-cli-and-copilot-cli).
+The `beagleterm` agent plugin gives a coding agent the BeagleTerm MCP server (`beaglectl mcp`) and 16 skills, so it can read terminals, split panes, post questions to your Inbox, open files and browsers, and run background operations. Inside a BeagleTerm terminal, Claude Code loads it without writing any config file. For Codex, opencode, Gemini CLI or Copilot CLI, run [the setup command below](#codex-opencode-gemini-cli-and-copilot-cli).
 
 ## Inside a BeagleTerm terminal
 
@@ -40,7 +40,7 @@ Other `plugin` subcommands inspect or export without registering: `beaglectl plu
 
 ## Codex, opencode, Gemini CLI, and Copilot CLI
 
-`beaglectl agents setup` registers `beaglectl mcp` in each CLI's config file. When you name any agent other than `claude`, it also copies all 15 skills into `~/.agents/skills/<name>/SKILL.md` (or `./.agents/skills/` with `--scope project`), which Codex, opencode, Gemini CLI, and Copilot CLI all read.
+`beaglectl agents setup` registers `beaglectl mcp` in each CLI's config file. When you name any agent other than `claude`, it also copies all 16 skills into `~/.agents/skills/<name>/SKILL.md` (or `./.agents/skills/` with `--scope project`), which Codex, opencode, Gemini CLI, and Copilot CLI all read.
 
 ```bash
 beaglectl agents setup --agent codex
@@ -114,7 +114,7 @@ Most session-server tools accept an optional `host` (`wsl://...` or `ssh://...`)
 
 To check the connection, ask the agent to call `beagleterm_capabilities`, then `terminal_list`. MCP calls require a reachable BeagleTerm session server and `beaglectl` on `PATH`. See [beaglectl on its own](../../install/#beaglectl-on-its-own) and [Background tasks and the dock](../../features/background-and-dock/).
 
-## The 15 skills
+## The 16 skills
 
 Each skill teaches an agent to use one part of BeagleTerm instead of printing text into the terminal. See [Agents in BeagleTerm](../../features/agents-in-beagleterm/) for what these show you.
 
@@ -123,6 +123,7 @@ Each skill teaches an agent to use one part of BeagleTerm instead of printing te
 | `beaglectl` | Map from situation to window surface, plus basic terminal and operation commands. |
 | `beagleterm-agent-teams` | Built-in `tmux` support (`TMUX`, `TMUX_PANE`) opening panes as tiles and windows as desktops. |
 | `beagleterm-backlog` | Queue agent sessions (`claude` or `agy`) per project and import tracker tasks. |
+| `beagleterm-catch-up` | Get back into an old branch, PR or worktree in fifteen seconds, or clear it out: drop what is superseded, rebase what is still needed, and ask the next step as one question. |
 | `beagleterm-browser` | Open pages or sign-in flows with automatic port forwarding, and watch console/network events. |
 | `beagleterm-desktops` | Create, rename, close, reopen, and shut down desktops, move terminals between them, dock a terminal, and bring a desktop or terminal forward. |
 | `beagleterm-fleet` | Lease shared machines, reserve capacity, inspect `tman` runs, and query run provenance. |
