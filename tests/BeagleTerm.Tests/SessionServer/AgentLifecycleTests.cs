@@ -585,7 +585,8 @@ public class AgentLifecycleTests
         Assert.Equal((ActivityClassifier.Working, "hook:PreToolUse"), (rig.Proc.CurrentActivity(Later(1))!.State, rig.Proc.CurrentActivity(Later(1))!.Source));
         Assert.Equal(1, rig.Proc.AgentWorkForTest.Tools);
 
-        await HookAsync(rig, "Stop", "idle");
+        // The turn ends (its Stop, as the plugin sends it: with the event, which ends the turn's tool calls).
+        await EventAsync(rig, "Stop", "idle");
         await EventAsync(rig, "SubagentStart", agentId: "sub-1", agentType: "Explore");
         await AgentScopedAsync(rig, "PreToolUse", "sub-1", "toolu_s");
         Assert.Equal(ActivityClassifier.Idle, rig.Proc.CurrentActivity(Later(1))!.State);
