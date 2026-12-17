@@ -2097,6 +2097,15 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         return endedWithParent;
     }
 
+    /// <summary>
+    /// The outcome of a terminal's exit (<see cref="RunOutcome"/>): lost with its PTY host is the machinery's fault;
+    /// a placeholder code (a terminal adopted in a live upgrade) is not known; otherwise its exit code decides.
+    /// </summary>
+    internal static RunOutcome ExitOutcome(int exitCode, bool exitCodeKnown, bool lostWithHost, string? command) =>
+        lostWithHost ? new(RunOutcome.InfraFailed, "lost")
+        : !exitCodeKnown ? new(RunOutcome.Unknown, "exit-unknown")
+        : RunOutcome.FromExit(exitCode, command);
+
     internal void OnProcessExited(string sessionManagerId, string processId, int exitCode)
     {
         _processIndex.TryGetValue(processId, out var exiting);
@@ -2105,6 +2114,10 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         var exitCodeKnown = exiting?.ExitCodeKnown ?? true;
         var lostWithHost = exiting?.Connection is PtyHost.HostPtyConnection { HostLost: true };
         if (lostWithHost) PtyHost.LostWithHost.Note(processId);
+        // How it ended, in the shared vocabulary (RunOutcome): a program that ran and exited non-zero delivered its
+        // result (a test run's failing tests are a finding, not a failed terminal); a terminal lost with its PTY host,
+        // a missing program or a kill is the machinery's and alerts. Decided here; the window renders it.
+        var outcome = ExitOutcome(exitCode, exitCodeKnown, lostWithHost, exiting?.Model.Command);
         ServerLog.Log($"process.exited: processId={processId} exitCode={exitCode}{(lostWithHost ? " (lost with the PTY host)" : exitCodeKnown ? "" : " (unknown)")}");
         // A Windows shell that ends as it starts says why only on its own screen (interop's error, a policy's
         // refusal), which the window may never have drawn: kept in the log, and only from before anyone could type.
@@ -2126,7 +2139,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         // Watchers get the final frame and the exit while the screen can still be read.
         EndWatches(processId, exitCode);
         Bus?.Emit(Events.EventTypes.ProcessExited, subject,
-            endedWithParent is null ? (object)new { exitCode } : new { exitCode, endedWithParent });
+            endedWithParent is null ? (object)new { exitCode, outcome = outcome.Wire() } : new { exitCode, endedWithParent, outcome = outcome.Wire() });
         DeliverLastScreen(processId, exiting);
         // An agent terminal's chat learns how it ended while its screen can still be read (AcpTerminalHost).
         ReportAgentTerminalExit(processId, exitCodeKnown ? exitCode : null, exiting);
@@ -2142,7 +2155,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             sessionManagerId,
             exitCode,
             exitCodeKnown,
-            lostWith = lostWithHost ? PtyHost.LostWithHost.TerminalHost : null
+            lostWith = lostWithHost ? PtyHost.LostWithHost.TerminalHost : null,
+            outcome = outcome.Wire()
         });
 
         // Notify only the owning client; never fan out to every connection.

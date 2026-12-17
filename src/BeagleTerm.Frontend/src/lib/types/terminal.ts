@@ -1,3 +1,4 @@
+import type { RunOutcome } from '../utils/run-outcome';
 // Core terminal types: output, objects, execution, widgets, history, environment
 
 // Message protocol types
@@ -263,6 +264,12 @@ export interface Execution {
   endTime?: Date;
   outputs: TerminalOutput[];
   exitCode?: number;
+  /**
+   * How it ended, as the session daemon classified it (run-outcome.ts). A command that ran and failed is a
+   * finding (`failed-verdict`), not a failed terminal; only `alerts` turns the block, the dock and the tab red.
+   * Absent for one still running, one read back from history, or from an older daemon: then nothing alarms.
+   */
+  outcome?: RunOutcome;
   cancelled?: boolean;
   backgrounded?: boolean;
   /** Render state that survives component unmount/remount on desktop switch.

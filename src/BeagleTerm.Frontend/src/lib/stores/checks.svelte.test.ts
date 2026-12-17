@@ -86,7 +86,7 @@ describe('checks store', () => {
     changed({ sessionManagerId: 'sm-a', run: wire({ id: 't', kind: 'test', tool: 'vitest', processId: 'p9', sessionManagerId: 'other',
       state: 'failed', counts: { failed: 2 } }) });
     expect(checksStore.summaryFor(['sm-d'])).toBe('build ✓');
-    expect(checksStore.summaryFor(['sm-d'], ['p9'])).toBe('build ✓ · test 2✗');
+    expect(checksStore.summaryFor(['sm-d'], ['p9'])).toBe('build ✓ · test 2 failed');
     expect(checksStore.summaryFor([])).toBe('');
   });
 });

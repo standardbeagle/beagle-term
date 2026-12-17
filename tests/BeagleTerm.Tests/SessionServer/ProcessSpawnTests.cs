@@ -273,6 +273,24 @@ public class ProcessSpawnTests : IAsyncLifetime
         await _events.WaitForExitAsync(processId, ExitBudget);
     }
 
+    [Fact]
+    public async Task ProcessExited_CarriesTheDaemonsOutcome_AFailingExitIsAVerdictNotAnAlarm()
+    {
+        var smId = await CreateSessionManagerAsync();
+        var (command, args) = OperatingSystem.IsWindows()
+            ? ("pwsh", new[] { "-NoProfile", "-Command", "exit 3" })
+            : ("sh", new[] { "-c", "exit 3" });
+        var spawnResult = await SpawnProcessAsync(smId, command: command, args: args);
+        var processId = spawnResult.GetProperty("processId").GetString()!;
+
+        Assert.Equal(3, await _events.WaitForExitAsync(processId, ExitBudget));
+        var outcome = Assert.NotNull(_events.Outcome(processId));
+        // A program that ran and exited non-zero delivered its result: failing tests are a finding, not a failed terminal.
+        Assert.Equal("failed-verdict", outcome.GetProperty("outcome").GetString());
+        Assert.Equal("exit-3", outcome.GetProperty("cause").GetString());
+        Assert.False(outcome.GetProperty("alerts").GetBoolean());
+    }
+
     [SkippableFact]
     public async Task ProcessSpawn_InheritsEnvSnapshot()
     {

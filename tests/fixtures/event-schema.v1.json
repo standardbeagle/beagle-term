@@ -52,7 +52,8 @@
     "process.state": { "type": "object", "required": ["to"], "properties": {
       "from": { "type": ["string", "null"] }, "to": { "enum": ["needs-input", "working", "idle", "unknown"] },
       "evidence": { "type": ["string", "null"] } } },
-    "process.exited": { "type": "object", "required": ["exitCode"], "properties": { "exitCode": { "type": "integer" }, "endedWithParent": { "type": ["string", "null"] } } },
+    "process.exited": { "type": "object", "required": ["exitCode"], "properties": { "exitCode": { "type": "integer" }, "endedWithParent": { "type": ["string", "null"] },
+      "outcome": { "type": ["object", "null"], "required": ["outcome", "alerts"], "properties": { "outcome": { "enum": ["passed", "failed-verdict", "infra-failed", "cancelled", "unknown"] }, "cause": { "type": ["string", "null"] }, "cancelledBy": { "enum": ["owner", "system", "relocated", null] }, "alerts": { "type": "boolean" } } } } },
     "process.turnEnded": { "type": "object", "properties": { "said": { "type": ["string", "null"] } } },
     "process.notify": { "type": "object", "properties": {
       "title": { "type": ["string", "null"] }, "body": { "type": ["string", "null"] } } },
@@ -75,7 +76,8 @@
       "waitedMs": { "type": "integer", "minimum": 0 }, "enterPresses": { "type": ["integer", "null"] },
       "submitted": { "type": ["boolean", "null"] } } },
     "operation.finished": { "type": "object", "required": ["operationId", "state"], "properties": {
-      "operationId": { "type": "string" }, "state": { "type": "string" }, "exitCode": { "type": ["integer", "null"] } } },
+      "operationId": { "type": "string" }, "state": { "type": "string" }, "exitCode": { "type": ["integer", "null"] },
+      "outcome": { "type": ["object", "null"], "required": ["outcome", "alerts"], "properties": { "outcome": { "enum": ["passed", "failed-verdict", "infra-failed", "cancelled", "unknown"] }, "cause": { "type": ["string", "null"] }, "cancelledBy": { "enum": ["owner", "system", "relocated", null] }, "alerts": { "type": "boolean" } } } } },
     "desktop.changed": { "type": "object", "required": ["op", "rev"], "properties": {
       "op": { "type": "string" }, "rev": { "type": "integer" } } },
     "pane.opened": { "type": "object", "properties": {
@@ -108,19 +110,22 @@
       "state": { "enum": ["running", "passed", "failed", "cancelled"] }, "repoRoot": { "type": ["string", "null"] },
       "errors": { "type": "integer", "minimum": 0 }, "warnings": { "type": "integer", "minimum": 0 },
       "passed": { "type": "integer", "minimum": 0 }, "failed": { "type": "integer", "minimum": 0 },
-      "skipped": { "type": "integer", "minimum": 0 }, "durationMs": { "type": ["integer", "null"], "minimum": 0 } } },
+      "skipped": { "type": "integer", "minimum": 0 }, "durationMs": { "type": ["integer", "null"], "minimum": 0 },
+      "outcome": { "type": ["object", "null"], "required": ["outcome", "alerts"], "properties": { "outcome": { "enum": ["passed", "failed-verdict", "infra-failed", "cancelled", "unknown"] }, "cause": { "type": ["string", "null"] }, "cancelledBy": { "enum": ["owner", "system", "relocated", null] }, "alerts": { "type": "boolean" } } } } },
     "check.updated": { "type": "object", "required": ["checkId", "kind", "tool", "state"], "properties": {
       "checkId": { "type": "string" }, "kind": { "enum": ["build", "test", "lint"] }, "tool": { "type": "string" },
       "state": { "enum": ["running", "passed", "failed", "cancelled"] }, "repoRoot": { "type": ["string", "null"] },
       "errors": { "type": "integer", "minimum": 0 }, "warnings": { "type": "integer", "minimum": 0 },
       "passed": { "type": "integer", "minimum": 0 }, "failed": { "type": "integer", "minimum": 0 },
-      "skipped": { "type": "integer", "minimum": 0 }, "durationMs": { "type": ["integer", "null"], "minimum": 0 } } },
+      "skipped": { "type": "integer", "minimum": 0 }, "durationMs": { "type": ["integer", "null"], "minimum": 0 },
+      "outcome": { "type": ["object", "null"], "required": ["outcome", "alerts"], "properties": { "outcome": { "enum": ["passed", "failed-verdict", "infra-failed", "cancelled", "unknown"] }, "cause": { "type": ["string", "null"] }, "cancelledBy": { "enum": ["owner", "system", "relocated", null] }, "alerts": { "type": "boolean" } } } } },
     "check.finished": { "type": "object", "required": ["checkId", "kind", "tool", "state"], "properties": {
       "checkId": { "type": "string" }, "kind": { "enum": ["build", "test", "lint"] }, "tool": { "type": "string" },
       "state": { "enum": ["running", "passed", "failed", "cancelled"] }, "repoRoot": { "type": ["string", "null"] },
       "errors": { "type": "integer", "minimum": 0 }, "warnings": { "type": "integer", "minimum": 0 },
       "passed": { "type": "integer", "minimum": 0 }, "failed": { "type": "integer", "minimum": 0 },
-      "skipped": { "type": "integer", "minimum": 0 }, "durationMs": { "type": ["integer", "null"], "minimum": 0 } } },
+      "skipped": { "type": "integer", "minimum": 0 }, "durationMs": { "type": ["integer", "null"], "minimum": 0 },
+      "outcome": { "type": ["object", "null"], "required": ["outcome", "alerts"], "properties": { "outcome": { "enum": ["passed", "failed-verdict", "infra-failed", "cancelled", "unknown"] }, "cause": { "type": ["string", "null"] }, "cancelledBy": { "enum": ["owner", "system", "relocated", null] }, "alerts": { "type": "boolean" } } } } },
     "fleet.waiting": { "type": "object", "required": ["allocationId", "machine", "kind", "state"], "properties": {
       "allocationId": { "type": "string" }, "machine": { "type": "string" }, "kind": { "type": "string" },
       "state": { "enum": ["waiting", "held", "ended"] }, "queue": { "type": ["string", "null"] },

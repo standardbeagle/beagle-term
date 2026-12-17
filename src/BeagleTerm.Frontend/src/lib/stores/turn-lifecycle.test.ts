@@ -164,7 +164,12 @@ describe('a command\'s turn', () => {
     expect(block('x-early')?.endTime).toBeInstanceOf(Date);
   });
 
-  it.each([0, 1])('running -> backgrounded -> sm:complete (exit %i): the block shows how it ended', async (exit) => {
+  const OUTCOMES: Record<number, { outcome: string; cause?: string; alerts: boolean }> = {
+    0: { outcome: 'passed', alerts: false },
+    1: { outcome: 'failed-verdict', cause: 'exit-1', alerts: false },
+    127: { outcome: 'infra-failed', cause: 'tool-missing', alerts: true }
+  };
+  it.each([0, 1, 127])('running -> backgrounded -> sm:complete (exit %i): the block shows how it ended', async (exit) => {
     await restoreOneDesktop();
     const pendingId = submit('Start-Sleep 8');
     emit('sm:exec:started', { sessionId: 'sm-1', executionId: 'x-bg', clientExecutionId: pendingId });
@@ -177,17 +182,19 @@ describe('a command\'s turn', () => {
     expect(turnIndex.byWorkKey('cmd:d1-p0:x-bg')).toMatchObject({ backgrounded: true });
     expect(ended).toHaveLength(0);
 
-    emit('sm:complete', { sessionId: 'sm-1', executionId: 'x-bg', exitCode: exit });
+    emit('sm:complete', { sessionId: 'sm-1', executionId: 'x-bg', exitCode: exit, outcome: OUTCOMES[exit] });
 
     expect(turnIndex.all()).toEqual([]);
     expect(ended).toHaveLength(1);
-    expect(ended[0].end).toEqual({ exit, reason: 'complete' });
+    expect(ended[0].end).toMatchObject({ exit, reason: 'complete', outcome: { outcome: OUTCOMES[exit].outcome } });
     const done = block('x-bg')!;
     expect(done.backgrounded).toBe(false);
     expect(done.exitCode).toBe(exit);
     // The time it left the foreground is kept.
     expect(done.endTime).toBe(backgroundedAt);
-    expect(turnIndex.lastOutcome('d1-p0')).toEqual(exit === 0 ? undefined : { exit, reason: 'complete' });
+    expect(done.outcome?.outcome).toBe(OUTCOMES[exit].outcome);
+    // Only the machinery's fault is held as the shell's last failure; failing tests (exit 1) are a verdict.
+    expect(turnIndex.lastOutcome('d1-p0')).toEqual(OUTCOMES[exit].alerts ? { exit, reason: 'complete' } : undefined);
   });
 
   it('cls -> sm:exec:complete: ends at most once, as complete with exit 0', async () => {

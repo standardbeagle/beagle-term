@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using BeagleTerm.Utilities;
 
 namespace BeagleTerm.SessionServer;
 
@@ -33,6 +34,18 @@ internal sealed class OperationStore
         /// </summary>
         public const string Lost = "lost";
     }
+
+    /// <summary>
+    /// The outcome (<see cref="RunOutcome"/>) of an operation in <paramref name="state"/>: null while it runs; a cancel
+    /// is its owner's; a record evicted while the process may still run is not known; otherwise its exit decides.
+    /// </summary>
+    internal static RunOutcome? OutcomeOf(string state, int? exitCode, string? command) => state switch
+    {
+        States.Running => null,
+        States.Cancelled => new(RunOutcome.Cancelled, "cancelled", RunOutcome.ByOwner),
+        States.Lost => new(RunOutcome.Unknown, "record-evicted"),
+        _ => RunOutcome.FromExit(exitCode, command),
+    };
 
     /// <summary>The most characters of end-of-output kept per operation.</summary>
     internal const int MaxTailChars = 8 * 1024;
@@ -70,6 +83,13 @@ internal sealed class OperationStore
         public string? EndedWithParent { get; internal set; }
 
         public bool IsDone => State != States.Running;
+
+        /// <summary>
+        /// How it ended, in the shared vocabulary (<see cref="RunOutcome"/>), or null while it runs. A program that ran and
+        /// exited non-zero delivered its result (failing tests are a finding, not a failed operation); a cancel is its
+        /// owner's; a record evicted while the process may still run is not known.
+        /// </summary>
+        public RunOutcome? Outcome => OutcomeOf(State, ExitCode, Command);
 
         /// <summary>Which run this is: 1, or one more than the run a server replace cut off (<see cref="Shutdown.OperationRelaunch"/>).</summary>
         public int Attempt { get; internal set; } = 1;
