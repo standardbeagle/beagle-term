@@ -130,6 +130,8 @@ jobs:
         run: bash scripts/tests/install.test.sh
       - name: install-beaglectl.sh
         run: bash scripts/tests/install-beaglectl.test.sh
+      - name: push-windows.sh target lock
+        run: bash scripts/tests/push-windows-lock.test.sh
       - name: Install links in the docs
         run: bash scripts/check-install-links.sh
       # Every Playwright spec says where it runs (linux, or windows: <why>), and no linux one drives WSL:
