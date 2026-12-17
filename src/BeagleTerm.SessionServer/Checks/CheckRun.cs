@@ -47,7 +47,10 @@ internal static class CheckOutcomes
         if (exitCode is null) return new(RunOutcome.FailedVerdict, failedTests > 0 ? "tests-failed" : errors > 0 ? "errors" : "failed");
         var o = RunOutcome.FromExit(exitCode, tool);
         if (o.Outcome == RunOutcome.Passed) return new(RunOutcome.FailedVerdict, failedTests > 0 ? "tests-failed" : errors > 0 ? "errors" : "failed");
-        if (o.Outcome == RunOutcome.Unknown && (failedTests > 0 || errors > 0)) return new(RunOutcome.FailedVerdict, failedTests > 0 ? "tests-failed" : "errors");
+        // A verdict whose findings are known says what they were rather than the bare exit; an odd exit beside
+        // failed tests or errors is still the code's verdict.
+        if (o.Outcome is RunOutcome.FailedVerdict or RunOutcome.Unknown && (failedTests > 0 || errors > 0))
+            return new(RunOutcome.FailedVerdict, failedTests > 0 ? "tests-failed" : "errors");
         return o;
     }
 

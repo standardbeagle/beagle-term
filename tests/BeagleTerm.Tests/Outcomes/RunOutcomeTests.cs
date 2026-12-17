@@ -2,6 +2,7 @@ using System.Text.Json;
 using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Checks;
 using BeagleTerm.Utilities;
+using Xunit;
 
 namespace BeagleTerm.Tests.Outcomes;
 

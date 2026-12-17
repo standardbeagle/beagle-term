@@ -592,7 +592,8 @@ describe('runs as info lines under their project (§6.6)', () => {
     const run = {
       id: 'c1', kind: 'test', tool: 'vitest', state: 'failed', cwd: '/w/docs/src',
       repoRoot: '/w/docs', startedAt: new Date(Date.now() - 5 * 60_000).toISOString(), endedAt: new Date(Date.now() - 4 * 60_000).toISOString(),
-      counts: { failed: 2, passed: 10 }
+      counts: { failed: 2, passed: 10 }, exitCode: 1,
+      outcome: { outcome: 'failed-verdict', cause: 'tests-failed', alerts: false }
     };
     checksStore.changed({ sessionManagerId: 'sm1', run });
     await render();
@@ -604,7 +605,11 @@ describe('runs as info lines under their project (§6.6)', () => {
     expect(line.textContent).toContain('4m');
     expect(line.getAttribute('aria-label')).toMatch(/^test vitest, failed, 2 failed · 10 passed, .*Enter opens its checks\.$/);
     const project = host!.querySelector<HTMLElement>('[data-kind="project"]')!;
-    expect(project.getAttribute('aria-label')).toContain('1 run failing');
+    // Failing tests are a finding the run delivered, never "failing": that word is the machinery's.
+    expect(project.getAttribute('aria-label')).toContain('1 with findings');
+    expect(project.getAttribute('aria-label')).not.toContain('failing');
+    expect(line.classList).toContain('finding');
+    expect(line.classList).not.toContain('failed');
 
     line.focus();
     line.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
