@@ -21,7 +21,7 @@ the directory `WORKTRACK_TEST_REPORTS` names, when it is set. A selection must n
 `run <model>`: that would leave out the `gen` node whose scenarios the run reads, and the tier clears them first. A
 driver fault ends only its own node or scenario: the rest run, what it kept from running is listed `NOT RUN`, and
 with no product failure the tier is `unreadable`, never a verdict on the product. The `models` tier's own `build`
-nodes build the driver (into its own `bin/Release`) and its `statewalk gen` nodes generate the scenarios into
+nodes build the driver (`-c Statewalk`, into its own `bin/Statewalk`) and its `statewalk gen` nodes generate the scenarios into
 `.statewalk/features/<model>` (gitignored) on every run, so they never drift from a model's edit; both run only when
 the tier does, so `models-tlc` (and any tier added later) builds none of it. Needs dotnet, statewalk and testwalk;
 it is not part of `tman gate` or CI.
@@ -32,6 +32,12 @@ it is not part of `tman gate` or CI.
 | `overuse.kdl` | an over-use incident: told the agent; its answers (finishing, fixed-future, restarting, killed, needs-user); the user asked only for needs-user, no reply in 5 minutes, killed but still over 5 minutes later, or severe (at once, with or without an agent); watched without asking when nobody can be told; the user's Kill / Let it finish; ended. Refused: `no-incident` for an id nothing issued, `no-question` for an answer with no open question |
 | `mailbox.kdl` | a lead terminal mails a Claude Code mate: queued, read by `msg.recv` (everything waiting) or acked one at a time; `msg.waiting`'s unread count; the idle ping — typed at once when mail arrives at an idle agent, else when it next becomes idle, once per batch, owed again only after a new message or a read or ack that leaves mail unread; the agent titling itself from the ping line never renames the terminal (`msg.directory`'s name keeps the last real title). Refused: `not-you` for another terminal naming the mate's mailbox, `not-queued` (the driver's word for `msg.ack` answering `acked: 0`) for a message not waiting |
 | `program-status.kdl` | Claude Code's child status records under a shell (OSC 7501): its Stop hook closes the records of tasks that ended, and every working one when it speaks the records' ids, keeping blocked ones unless named; a working record unrenewed for 12 h goes unless the last Stop vouched for its task (blocked and done never age); the agent quitting drops working, blocked and idle records and keeps done; after a Stop with a task still running the turn reads phase `background` until a new turn. Refused: `not-you` for another terminal's hook, `no-identity` for one with no token |
+| `lease-takeover-race.kdl` | concurrent: a hub taking its lease table back after a restart, raced by the requests that waited for its address check (the holder's renew, a newcomer's lease). Every request waits for the take-over (`_taken`), so a renew of a lease the file gives back is never answered `not-found` and a newcomer never takes the machine from its restored holder |
+| `lease-exit-race.kdl` | concurrent: a terminal asking for a lease while it exits (out of the process index, then ProcessGone). The handler asks the index again after the table took the request, so no lease is ever held for a gone holder |
+| `lease-waiter-race.kdl` | concurrent: a waiter's place in line against the cleanup of the connection it redialled from. Untie-and-shorten and renew-and-tie are one lock each way, so a renewed waiter's long poll never watches its lease expire under it |
+| `overuse-escalation-race.kdl` | concurrent: the over-use tick asking the user against the agent's reply and the user's Kill. The decision and the mark are one hold of the check's lock (a reply is seen, or answered `asked`), and a question's id is on the incident before the question is broadcast |
+| `machine-poll-race.kdl` | concurrent: two overlapping polls of one machine and a hold tman admits between them. The later-started poll's picture wins, and a report printed before a hold's admission never ends it |
+| `file-stage-race.kdl` | concurrent, check and TLC only (two processes): two daemons saving one fleet file during a live upgrade. Each stages under its own name, so the file is never a half-written stage |
 | `desktops.kdl` | a daemon's desktops (`keepsAWindowTab: false`): created; closed = detached, its row kept with `detachedAt`, a repeat close or an unknown id changing nothing; reattached back as a tab; shut down, its row forgotten; closing or shutting down the last attached desktop makes nothing in its place unless the window names the replacement it drew, which is made; the row count always equals the desktops the model holds. Refused: `already-attached` and `unknown` (the driver's words for `desktop.reattach`'s `reattached: false` with `known` true or false) |
 
 ## The driver
@@ -49,6 +55,7 @@ daemon process has no test clock a client can move. The model's fixture picks th
   sets, polled every 15 s of test time.
 - `lead-and-claude-mate` (`Mailbox/MailboxDriver`): `MessageRpcHandler` over a `ProcessRpcHandler` holding two
   terminals (a bash lead, a claude mate) and the activity tick (`ActivityPublisher.Poll`) that drives the ping.
+- the concurrency models' fixtures: see "Concurrency models and the pause points" below.
 - `daemon-no-desktops` (`Desktops/DesktopsDriver`): `DesktopRpcHandler` over a `LayoutService` built as the
   daemon builds it, on a `desktops.db` in the run's temp directory.
 - `claude-under-bash` (`Status/ProgramStatusDriver`): one bash terminal whose process table, as the daemon reads
@@ -68,8 +75,44 @@ Common to all:
   what a terminal's program prints (OSC 2 titles, OSC 7501 records), the process table under a shell, and the
   pings counted on the mate's terminal.
 
-`FleetAllocations.UseOveruse` is the one product seam the fleet driver needs (it wires an over-use check built
-on another host so that `fleet.overuseReply` reaches it); the program-status driver needs the two clocks above.
+`FleetAllocations.UseOveruse` is the one product seam the sequential fleet drivers need (it wires an over-use
+check built on another host so that `fleet.overuseReply` reaches it); the program-status driver needs the two
+clocks above; the concurrency drivers need the pause points (below), which exist in the Statewalk build alone, and
+the waiter driver reads one private table by reflection (which connection a lease is tied to, which the wire does
+not show).
+
+## Concurrency models and the pause points
+
+The `*-race.kdl` models are of the daemon's protections themselves: each machine is a thread (a request on its own
+dispatch chain — every `fleet.*` RPC is `Unordered` in DispatchOrdering — the poller, the over-use tick, a client's
+cleanup, the take-over), each action one of its atomic steps (a lock held, a compare-and-swap, a stage or a rename, a
+timer firing), and each safety property an invariant. The protection is in the guards: removing it (an
+`unprotected` variant: drop the guard or the blocked state the model names in its header) makes `statewalk check`
+find the counterexample the model was written from, which is how the daemon behaved before the fix.
+
+The driver forces those interleavings in the real handlers with **pause points**: `StatewalkSeams.At("<point>")`
+calls at the steps' boundaries in the daemon (`src/BeagleTerm.SessionServer/StatewalkSeams.cs`). They exist only in
+the `Statewalk` build configuration, which defines `STATEWALK_SEAMS` (BeagleTerm.SessionServer.csproj) and which the
+models tier builds the driver with (`-c Statewalk`, so the seamed daemon has its own `bin/Statewalk` and
+`obj/Statewalk`); the type and every call are inside `#if STATEWALK_SEAMS`. Debug, Release, `tman gate`, the publish
+scripts and the payload builds compile none of it. Held to that by `StatewalkSeamsAbsentTests` (fast gate: the
+assembly the tests run has no seam type and no point's name; every mention in `src/` is inside the `#if`; only the
+Statewalk configuration defines the symbol) and by `scripts/verify-package.ps1` (no packaged
+`BeagleTerm.SessionServer.dll` names `StatewalkSeams`). The driver will not build in any other configuration.
+
+`SeamControl` (Driver/Seams.cs) parks a thread at a point armed for its actor (an AsyncLocal, so nothing else is ever
+stopped) until the scenario's next step lets it go. An actor that neither parks nor ends within 400 ms is blocked
+(on a lock, a gate, a long poll); in the daemon as the model says it stays blocked however long one looks, so a
+scenario's verdict never depends on the machine's speed. The poll model needs no product seam: its fake tman parks
+the poll inside `FleetMachinePoller.Run`.
+
+| model | fixture (driver) | pause points |
+|---|---|---|
+| `lease-takeover-race` | `hub-restarting-holding-l1` (`Fleet/TakeoverDriver`) | `fleet.own.beforeRestore`, `fleet.route.owned` |
+| `lease-exit-race` | `runner-a-free-t1` (`Fleet/LeaseExitDriver`) | `fleet.lease.proven`, `fleet.lease.inserted` |
+| `lease-waiter-race` | `runner-a-held-l1-queued-on-c1` (`Fleet/WaiterDriver`) | `fleet.waiter.untied` |
+| `overuse-escalation-race` | `runner-a-agent-told` (`Fleet/EscalationDriver`) | `fleet.overuse.escalating`, `fleet.overuse.asked` |
+| `machine-poll-race` | `runner-a-hold-waiting` (`Fleet/PollDriver`) | the fake tman's `poll.started`, `poll.printed` |
 
 ## Not covered
 

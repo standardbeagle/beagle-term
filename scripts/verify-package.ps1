@@ -106,6 +106,16 @@ if ($Rid -eq 'win-x64') {
     }
 }
 
+# No statewalk pause points (src/BeagleTerm.SessionServer/StatewalkSeams.cs): they are compiled only in the Statewalk
+# configuration the model driver builds with, and a package built from anything else carries neither the type nor a
+# call to it. A daemon that has them would let a test hook stop its threads; this is the package-side half of
+# StatewalkSeamsAbsentTests.
+$seamed = @('BeagleTerm.SessionServer.dll', 'session-server/linux-x64/BeagleTerm.SessionServer.dll', 'session-server/linux-x64-fd/BeagleTerm.SessionServer.dll') |
+    ForEach-Object { Join-Path $Path $_ } | Where-Object { Test-Path $_ } | Where-Object {
+        [System.Text.Encoding]::Latin1.GetString([System.IO.File]::ReadAllBytes($_)).Contains('StatewalkSeams')
+    }
+foreach ($dll in $seamed) { $problems += "$dll was built with the statewalk pause points (Configuration=Statewalk): rebuild it as Release" }
+
 # Remote-deploy payloads plus the hash stale-binary detection compares. Without the .hash
 # the remote silently keeps running an old server forever.
 foreach ($variant in @('linux-x64', 'linux-x64-fd')) {

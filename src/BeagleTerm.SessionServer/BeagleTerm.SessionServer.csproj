@@ -8,6 +8,19 @@
     <RuntimeIdentifiers>win-x64;linux-x64;osx-x64;osx-arm64</RuntimeIdentifiers>
   </PropertyGroup>
 
+  <!--
+    The statewalk configuration (tests/Statewalk/Driver builds with -c Statewalk): the daemon's pause points
+    (StatewalkSeams), which let the driver force one interleaving of two handlers at a time. Only this
+    configuration defines STATEWALK_SEAMS, so Debug, Release and every published package compile neither the
+    type nor a single call to it (StatewalkSeamsAbsentTests, scripts/verify-package.ps1). Its own
+    configuration name also gives it its own bin/ and obj/, so a seamed build never lands where a Release
+    build or a publish reads.
+  -->
+  <PropertyGroup Condition="'$(Configuration)' == 'Statewalk'">
+    <DefineConstants>$(DefineConstants);STATEWALK_SEAMS</DefineConstants>
+    <Optimize>true</Optimize>
+  </PropertyGroup>
+
   <ItemGroup>
     <!-- What a terminal says it is; the frontend imports the same file (TerminalIdentity.cs). -->
     <EmbeddedResource Include="..\BeagleTerm.Frontend\terminal-identity.json" LogicalName="terminal-identity.json" />

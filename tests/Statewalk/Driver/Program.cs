@@ -64,6 +64,11 @@ static class Program
                                 MailboxDriver.Fixture => new MailboxDriver(),
                                 ProgramStatusDriver.Fixture => new ProgramStatusDriver(),
                                 DesktopsDriver.Fixture => new DesktopsDriver(Path.Combine(scratch, "d" + Guid.NewGuid().ToString("N")[..8])),
+                                TakeoverDriver.Fixture => new TakeoverDriver(Path.Combine(scratch, "t" + Guid.NewGuid().ToString("N")[..8])),
+                                LeaseExitDriver.Fixture => new LeaseExitDriver(),
+                                WaiterDriver.Fixture => new WaiterDriver(),
+                                EscalationDriver.Fixture => new EscalationDriver(),
+                                PollDriver.Fixture => new PollDriver(),
                                 _ => null,
                             };
                             reply = driver is null ? Reply.Unsupported($"no fixture '{request.Fixture}'")

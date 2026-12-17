@@ -250,7 +250,7 @@ internal sealed partial class FleetAllocations : IDisposable
             },
             Changed = () =>
             {
-                if (poller!.Last.Queue is { } report) Holds?.ApplyReport(spec.Name, report);
+                if (poller!.Last is { Queue: { } report } last) Holds?.ApplyReport(spec.Name, report, last.PolledAt);
                 MarkDirty();
             },
         };
@@ -428,7 +428,7 @@ internal sealed partial class FleetAllocations : IDisposable
             {
                 if (!first && poller.Last is { Queue: { } report } last)
                 {
-                    Holds.ApplyReport(LocalMachine, report);
+                    Holds.ApplyReport(LocalMachine, report, last.PolledAt);
                     // Only a fresh report can show room: a stale one (the machine stopped answering) is kept for its place alone.
                     if (last.State == "ok" && hold.Generation == seenGeneration
                         && policy.Observe(SlotRoom.For(report, QueueOf(hold), hold.Label), _time.GetUtcNow()) is { } why)
@@ -498,7 +498,7 @@ internal sealed partial class FleetAllocations : IDisposable
         if (poller is null) return new RetryOutcome(false, "unknown", null);
         var poll = await poller.PollOnceAsync(ct).ConfigureAwait(false);
         if (poll is not { State: "ok", Queue: { } report }) return new RetryOutcome(false, "unreachable", null);
-        Holds.ApplyReport(hold.Spec.Machine, report);
+        Holds.ApplyReport(hold.Spec.Machine, report, poll.PolledAt);
         var room = SlotRoom.For(report, QueueOf(hold), hold.Label);
         if (!room.Fits) return new RetryOutcome(false, room.State == "full" ? "no-room" : room.State, room);
         var retaken = await Holds.RetakeAsync(id, "retry").ConfigureAwait(false);
