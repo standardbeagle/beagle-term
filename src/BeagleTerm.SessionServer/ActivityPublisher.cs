@@ -229,6 +229,8 @@ internal sealed class ActivityPublisher : IDisposable
         try
         {
             var seen = new HashSet<string>();
+            // Every window hears every terminal: listed once a tick, not once per terminal.
+            var windows = _processes.WindowClients().ToList();
             foreach (var process in _processes.LiveProcesses())
             {
                 var id = process.Model.Id;
@@ -273,7 +275,7 @@ internal sealed class ActivityPublisher : IDisposable
                 // An agent that became idle with mail owed is told so (MailboxPing). Never throws into the tick.
                 try { _processes.MailboxActivity?.Invoke(process, verdict); }
                 catch (Exception ex) { ServerLog.Log($"Mailbox ping observe failed: {ex.GetType().Name}"); }
-                var audience = Audience(owner);
+                var audience = Audience(windows, owner);
                 var had = _sent.TryGetValue(id, out var previous);
                 // A read-only terminal's feed ending is news even when its state was already idle.
                 var ended = process.Feed is { IsEnded: true };
@@ -288,6 +290,9 @@ internal sealed class ActivityPublisher : IDisposable
                 var mail = _processes.UnreadMailOf?.Invoke(process);
                 // Gone quiet while working, decided here (ActivityQuiet): stable while it holds, so it is news once.
                 var quiet = process.QuietOf(verdict, now);
+                // A surface that differs only in when a status record was last re-stated is the same surface (SaysTheSame):
+                // it is kept as it was, so the next comparison is against what the window was told.
+                if (had && previous.Surface != surface && SameSurface(previous.Surface, surface)) surface = previous.Surface;
                 var same = had && previous.State == verdict.State && previous.InBackground == verdict.InBackground && previous.Surface == surface
                     && previous.Background == verdict.Background && previous.Outcome == outcome && previous.Agent == agent
                     && previous.Ended == ended && previous.Name == name && previous.Holder == holder && previous.Place == place
@@ -410,15 +415,21 @@ internal sealed class ActivityPublisher : IDisposable
         }
     }
 
+    /// <summary>Two surfaces that differ at most in when their status records were last re-stated.</summary>
+    internal static bool SameSurface(ManagedProcess.Surface a, ManagedProcess.Surface b) =>
+        a with { ProgramStatus = null } == b with { ProgramStatus = null } && ProgramStatusView.SameContent(a.ProgramStatus, b.ProgramStatus);
+
     private bool HeardOutcome(string processId, TurnOutcome outcome) =>
         (_sent.TryGetValue(processId, out var sent) && sent.Outcome == outcome)
         || (_emitted.TryGetValue(processId, out var emitted) && emitted.Outcome == outcome);
 
     /// <summary>Who hears a process's activity: its owner, if any, and every window.</summary>
-    private List<ServerClient> Audience(ServerClient? owner)
+    private static List<ServerClient> Audience(List<ServerClient> windows, ServerClient? owner)
     {
-        var list = _processes.WindowClients().ToList();
-        if (owner is not null && !list.Any(c => c.Id == owner.Id)) list.Add(owner);
+        if (owner is null || windows.Any(c => c.Id == owner.Id)) return windows;
+        var list = new List<ServerClient>(windows.Count + 1);
+        list.AddRange(windows);
+        list.Add(owner);
         return list;
     }
 
@@ -468,6 +479,8 @@ internal sealed class ActivityPublisher : IDisposable
         _statusEmitted.TryGetValue(id, out var last);
         last ??= [];
         if (ReferenceEquals(last, records) || (last.Count == 0 && records.Count == 0)) return;
+        // Re-stated, not changed: renewed records are no event (SaysTheSame), and what was emitted stays the baseline.
+        if (ProgramStatusView.SameContent(last, records)) return;
         _statusEmitted[id] = records;
         if (Bus is not { } bus) return;
         var before = last.ToDictionary(v => v.Record.Id ?? "", StringComparer.Ordinal);
@@ -475,7 +488,7 @@ internal sealed class ActivityPublisher : IDisposable
         var sent = 0;
         foreach (var v in records)
         {
-            if (before.TryGetValue(v.Record.Id ?? "", out var was) && was == v) continue;
+            if (before.TryGetValue(v.Record.Id ?? "", out var was) && was.SaysTheSame(v)) continue;
             if (sent++ >= MaxStatusEventsPerTick) return;
             bus.Emit(ProgramStatusEventType, _processes.EventSubjectOf(process), ProgramStatusEventData(v));
         }

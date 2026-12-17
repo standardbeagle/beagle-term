@@ -120,13 +120,19 @@ internal static class AgentProcessDetector
     {
         lock (s_sharedLock)
         {
-            var now = Environment.TickCount64;
-            if (now - s_sharedAtMs < SharedSnapshotAge.TotalMilliseconds) return s_shared;
-            s_shared = Snapshot();
-            s_sharedAtMs = Environment.TickCount64;
+            var now = SharedClock.GetUtcNow().UtcDateTime.Ticks / TimeSpan.TicksPerMillisecond;
+            if (now - s_sharedAtMs >= 0 && now - s_sharedAtMs < SharedSnapshotAge.TotalMilliseconds) return s_shared;
+            s_shared = SnapshotSource?.Invoke() ?? Snapshot();
+            s_sharedAtMs = now;
             return s_shared;
         }
     }
+
+    /// <summary>Test seam: where the shared snapshot comes from (null: this machine's process table).</summary>
+    internal static Func<IReadOnlyList<ProcInfo>>? SnapshotSource { get; set; }
+
+    /// <summary>Test seam: the clock the shared snapshot's age is measured by.</summary>
+    internal static TimeProvider SharedClock { get; set; } = TimeProvider.System;
 
     /// <summary>A snapshot of this machine's processes, or empty where it cannot be read (macOS).</summary>
     internal static IReadOnlyList<ProcInfo> Snapshot()

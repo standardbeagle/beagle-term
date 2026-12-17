@@ -6,7 +6,7 @@
  * Absence means "unknown", never "idle": an older daemon sends nothing, and a program the
  * classifier does not recognise is not reported at all.
  */
-import { flushSync } from 'svelte';
+import { flushSync, untrack } from 'svelte';
 import { SvelteMap } from 'svelte/reactivity';
 import { on } from './messages';
 import { tryRequest } from './rpc';
@@ -279,7 +279,10 @@ export interface ProcessActivityListener {
 }
 
 function createProcessActivityStore() {
-  let byProcess = $state<Record<string, ProcessActivity>>({});
+  // Keyed reactivity (SvelteMap): an update to one process wakes the readers of THAT process. It was a record replaced
+  // whole on every push (`{ ...byProcess, [id]: next }`), which copied every process's entry and woke every reader of
+  // any process — each card, row and ring re-derived on every other terminal's push, O(terminals) per event.
+  const byProcess = new SvelteMap<string, ProcessActivity>();
   /** Each terminal's name as its daemon resolved it; replaced only when it changes, so a read wakes on a rename. */
   const names = new SvelteMap<string, TerminalNameFacts>();
 
@@ -304,7 +307,7 @@ function createProcessActivityStore() {
   let held = $state<Record<string, ProcessActivity>>({});
 
   function effective(id: string): ProcessActivity | undefined {
-    return held[id] ?? byProcess[id];
+    return held[id] ?? byProcess.get(id);
   }
   const statusCells = new SvelteMap<string, StatusCell>();
   const telemetryCells = new SvelteMap<string, TelemetryCell>();
@@ -369,7 +372,7 @@ function createProcessActivityStore() {
         // The name is always the listing's to give: a known terminal's push may have come from a daemon that
         // named it before the user renamed it from another client.
         if (id && (touched.get(id) ?? 0) <= asked) noteName(id, row, true);
-        if (!id || id in byProcess || (touched.get(id) ?? 0) > asked) continue;
+        if (!id || byProcess.has(id) || (touched.get(id) ?? 0) > asked) continue;
         apply(row);
       }
     } finally {
@@ -416,14 +419,14 @@ function createProcessActivityStore() {
       programStatus,
       inferred: readInferred(payload.inferred),
       // A listing says it; a push does not, and keeps what the listing said.
-      project: projectOf(payload) ?? byProcess[id]?.project,
+      project: projectOf(payload) ?? untrack(() => byProcess.get(id))?.project,
       ...(typeof payload.turnStartedAt === 'number' && payload.turnStartedAt > 0 ? { turnStartedAt: payload.turnStartedAt } : {})
     };
-    byProcess = { ...byProcess, [id]: next };
+    byProcess.set(id, next);
     if (id in held) return;
     writeCells(id, next, Date.now());
     flushSync();
-    for (const l of listeners) l.activity?.(id, byProcess[id]);
+    for (const l of listeners) l.activity?.(id, next);
   }
 
   function hold(id: string, evidence: string) {
@@ -440,7 +443,7 @@ function createProcessActivityStore() {
     if (!(id in held)) return;
     const { [id]: _gone, ...rest } = held;
     held = rest;
-    const daemon = byProcess[id];
+    const daemon = byProcess.get(id);
     if (daemon) writeCells(id, daemon, Date.now());
     else dropCells(id);
     flushSync();
@@ -462,9 +465,8 @@ function createProcessActivityStore() {
 
   function forget(id: string) {
     touch(id);
-    if (!(id in byProcess)) return;
-    const { [id]: _gone, ...rest } = byProcess;
-    byProcess = rest;
+    if (!byProcess.has(id)) return;
+    byProcess.delete(id);
     // Typing into the terminal does not answer a question the GUI is holding open for it.
     if (id in held) return;
     dropCells(id);
@@ -485,7 +487,7 @@ function createProcessActivityStore() {
     forget(id);
     names.delete(id);
     terminalPlaces.forget(id);
-    if (!(id in byProcess)) dropCells(id);
+    if (!byProcess.has(id)) dropCells(id);
     if (!(id in notifications)) return;
     const { [id]: _gone, ...rest } = notifications;
     notifications = rest;
@@ -569,7 +571,7 @@ function createProcessActivityStore() {
     },
     /** Test seam. */
     reset() {
-      byProcess = {};
+      byProcess.clear();
       held = {};
       notifications = {};
       statusCells.clear();
