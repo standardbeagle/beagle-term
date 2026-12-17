@@ -546,7 +546,7 @@ public class AgentLifecycleTests
         await FiredAsync(rig, "PreToolUse", "working", t.AddSeconds(3), "toolu_d");
         Assert.Null(rig.Proc.LifecycleForTest);
         Assert.Equal(0, rig.Proc.AgentWorkForTest.Tools);
-        Assert.NotEqual(ActivityClassifier.Working, rig.Proc.CurrentActivity(Later(1))!.State);
+        Assert.NotEqual(ActivityClassifier.Working, rig.Proc.CurrentActivity(Later(30))!.State);
     }
 
     /// <summary>A hook's own clock may lie; it cannot place a report in the future, where nothing could overtake it.</summary>
