@@ -10,7 +10,9 @@ internal sealed record MachinePoll(
     DateTimeOffset? PolledAt,
     TmanQueueReport? Queue,
     IReadOnlyList<TmanEntry>? Runs,
-    TmanCaps Caps)
+    TmanCaps Caps,
+    // The free space of its home filesystem, read every FleetMachinePoller.DiskEvery; null when not known.
+    FleetDiskReading? Disk = null)
 {
     public static readonly MachinePoll Never = new("unknown", null, null, null, null, TmanCaps.Unknown);
 }
@@ -27,6 +29,9 @@ internal sealed class FleetMachinePoller : IDisposable
     internal static readonly TimeSpan CallTimeout = TimeSpan.FromSeconds(TmanExec.ConnectTimeoutSeconds + 10);
     internal static readonly TimeSpan CapsEvery = TimeSpan.FromMinutes(5);
 
+    /// <summary>How often the machine's free disk is read (<see cref="FleetDisk"/>): a disk fills over minutes, not seconds.</summary>
+    internal static readonly TimeSpan DiskEvery = TimeSpan.FromMinutes(2);
+
     private readonly ITmanTransport _transport;
     private readonly TimeProvider _time;
     private readonly TimeSpan _interval;
@@ -35,6 +40,8 @@ internal sealed class FleetMachinePoller : IDisposable
     private readonly object _gate = new();
     private MachinePoll _last = MachinePoll.Never;
     private DateTimeOffset _capsAt = DateTimeOffset.MinValue;
+    private DateTimeOffset _diskAt = DateTimeOffset.MinValue;
+    private FleetDiskReading? _disk;
 
     /// <summary>Test seam: the next poll asks tman what it supports again.</summary>
     internal void ResetCapsForTests() => _capsAt = DateTimeOffset.MinValue;
@@ -55,6 +62,9 @@ internal sealed class FleetMachinePoller : IDisposable
 
     /// <summary>Test seam: how a tman command runs.</summary>
     internal Func<ITmanTransport, IReadOnlyList<string>, TimeSpan, CancellationToken, Task<TmanResult>> Run { get; set; } = TmanExec.RunAsync;
+
+    /// <summary>How the machine's free disk is read (<see cref="FleetDisk.ReaderFor"/>); null where it cannot be, and the disk is unknown.</summary>
+    internal Func<CancellationToken, Task<FleetDiskReading?>>? ReadDisk { get; set; }
 
     public string Machine => _transport.Machine;
     public ITmanTransport Transport => _transport;
@@ -141,7 +151,8 @@ internal sealed class FleetMachinePoller : IDisposable
                 }
                 var ls = await Run(_transport, ["ls", "--json"], CallTimeout, ct).ConfigureAwait(false);
                 var runs = ls.ExitCode == 0 ? TmanJson.ParseLs(ls.Stdout) : null;
-                next = new MachinePoll("ok", null, now, report, runs, TmanCaps.From(report, _holdJson, _watch, _holdWait, _holdRunning, _holdTransfer));
+                var disk = await DiskAsync(now, ct).ConfigureAwait(false);
+                next = new MachinePoll("ok", null, now, report, runs, TmanCaps.From(report, _holdJson, _watch, _holdWait, _holdRunning, _holdTransfer), disk);
             }
         }
         bool changed;
@@ -153,6 +164,20 @@ internal sealed class FleetMachinePoller : IDisposable
         Polled?.Invoke(next);
         if (changed) Changed?.Invoke();
         return next;
+    }
+
+    /// <summary>
+    /// The machine's free disk: read when due, else the last reading. A read that fails is unknown (null) until the
+    /// next one — never the reading before it, which would claim a figure nobody has.
+    /// </summary>
+    private async Task<FleetDiskReading?> DiskAsync(DateTimeOffset now, CancellationToken ct)
+    {
+        if (ReadDisk is not { } read) return null;
+        if (now - _diskAt <= DiskEvery) return _disk;
+        _diskAt = now;
+        try { _disk = await read(ct).ConfigureAwait(false); }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested) { _disk = null; }
+        return _disk;
     }
 
     private async Task<bool> HelpMentionsAsync(IReadOnlyList<string> args, string needle, CancellationToken ct)
@@ -206,7 +231,7 @@ internal sealed class FleetMachinePoller : IDisposable
 
     /// <summary>Whether two polls report the same thing (the time of the poll aside).</summary>
     private static bool SameContent(MachinePoll a, MachinePoll b) =>
-        a.State == b.State && a.Error == b.Error
+        a.State == b.State && a.Error == b.Error && a.Disk == b.Disk
         && System.Text.Json.JsonSerializer.Serialize(new { a.Queue, a.Runs }) == System.Text.Json.JsonSerializer.Serialize(new { b.Queue, b.Runs });
 
     public void Dispose()

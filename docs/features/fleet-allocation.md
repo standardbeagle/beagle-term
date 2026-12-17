@@ -76,11 +76,24 @@ pushes `fleet.allocationChanged {rev, snapshot}` at most once a second when the 
 changed. `rev` is monotonic per daemon process; `instanceId` says which process. Timestamps are epoch
 ms. Fields: `hosts [{name, cores, memMb, userReserve, surfaces, runs}]`; `machines [{name, role, reach,
 state, error, polledAt, host, os, surface, kind, fit, capacity {cores, memMb}, userReserve, queues,
-leases}]`; `allocations [{id, machine, queue, kind, state, name, program, labels, agentSession,
+leases, volumes, alerts}]`; `allocations [{id, machine, queue, kind, state, name, program, labels, agentSession,
 agentLabel, parent, owner, cores, memMb, slots, currentCores, overuse, queuedAt, admittedAt, position, source, tmanId,
 reason, actions, group, attention, repo}]`; `agents`. `host` is the physical host's name: a Windows box and its WSL distro
 are one host with two surfaces. `userReserve` is absolute (a percentage in the inventory is resolved
 against capacity). `program` is a program NAME, never its arguments (they can carry tokens).
+
+**Free disk per machine** (`volumes`, `alerts`; `Fleet/FleetDisk.cs`). tman's queue report has no disk figure,
+so the poller reads the filesystem holding the machine's home (where builds and worktrees live) itself, every
+2 minutes (`FleetMachinePoller.DiskEvery`): this host through `DriveInfo`, a POSIX machine (ssh, a WSL distro)
+with one bounded `df -Pk "$HOME"` through its tman transport's shell. `volumes` is that one `{mount, totalMb,
+freeMb, level}` and `alerts` the `disk` alert under the floor — the same `HostHealth` verdict and bars as a
+host BeagleTerm measures itself (low under 10% or 20 GB, an error under 3% or 5 GB, `BEAGLE_DISK_*` on the
+aggregating daemon). Unknown is absent, never an ok volume: a Windows machine reached over ssh (no POSIX shell
+to ask), a failed read (the figure before it is not kept) and an unreachable machine have neither field. The
+panel draws it on the machine's line (`/ 675 MB free` and the ◧ icon); where BeagleTerm's own session server
+measures the same host, its fuller `volumes` replace the fleet's figure and its verdict replaces the fleet's
+disk alert. `beaglectl fleet status` and `fleet top` print it per machine (`unknown` where it is absent) with
+the daemon's warnings.
 
 `actions` (`cancel`, `unreserve`) is what the asker may do, from the daemon's rules: the window may
 cancel anything; a terminal may act on what it owns (owner process, or its Claude session). A lease's

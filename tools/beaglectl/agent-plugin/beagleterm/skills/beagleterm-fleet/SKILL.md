@@ -47,6 +47,13 @@ they are all yours.
     beaglectl fleet status
     beaglectl fleet status --json
 
+After the leases, `fleet status` lists every fleet machine with its free disk (the filesystem holding
+its home: `675 MB free of 467.9 GB on / [error]`, `unknown` where it could not be read) and the
+daemon's warnings (`error runner-a disk: / 675 MB free (0.1%)`). A machine under the floor (under
+10% or 20 GB free is a warning, under 3% or 5 GB an error) is no place for a build: pick another or
+free space first. `--json` is the lease table only; the disk figures are in `fleet top --json` /
+`fleet_allocation` (`machines[].volumes`, `machines[].alerts`).
+
 ## Machines
 
     beaglectl fleet resources list
@@ -70,6 +77,9 @@ fleet inventory and shows one picture: the machines and their queues, every run 
 it, and the agents tree. Look before starting heavy work:
 
     beaglectl fleet top             # table; --watch to follow it, --json for the snapshot
+
+Its DISK column is each machine's free disk with the daemon's level (`[warning]`, `[error]`), and
+the daemon's alerts follow the machine table.
 
 An agent terminal (claude, codex, ...) started in BeagleTerm waits for a slot in its host's
 `agents` queue before the program starts; the tile says it is waiting and the user can cancel it.
