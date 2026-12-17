@@ -265,7 +265,11 @@ internal static class OscSignals
     /// <summary>The longest working directory a shell report is taken with (Windows' long-path limit).</summary>
     internal const int MaxCwdChars = 32767;
 
-    /// <summary><c>OSC 7;file://host/path</c>: the path percent-decoded; a Windows drive path loses the URL's leading slash.</summary>
+    /// <summary>
+    /// <c>OSC 7;file://host/path</c>: the path percent-decoded. A Windows drive path loses the URL's leading slash and
+    /// takes Windows' separator: a URL spells <c>C:\x</c> as <c>C:/x</c>, and every other place the daemon learns a
+    /// directory (the launch cwd, the OS, a ledger) spells it <c>C:\x</c>, so the two never compared equal.
+    /// </summary>
     private static Signal? ParseOsc7(string rest)
     {
         if (!rest.StartsWith("file://", StringComparison.OrdinalIgnoreCase)) return null;
@@ -277,7 +281,7 @@ internal static class OscSignals
         try { path = Uri.UnescapeDataString(afterScheme[slash..]); }
         catch (Exception) { return null; }
         // file:///C:/Users/x — the drive is the path's first segment.
-        if (path.Length >= 3 && path[0] == '/' && char.IsAsciiLetter(path[1]) && path[2] == ':') path = path[1..];
+        if (path.Length >= 3 && path[0] == '/' && char.IsAsciiLetter(path[1]) && path[2] == ':') path = path[1..].Replace('/', '\\');
         return CwdOf(path, host);
     }
 
