@@ -12,17 +12,19 @@
 // and testwalk on PATH. The driver builds into its own bin/ and the generated scenarios go under .statewalk/
 // (both gitignored); each tier's reports go where testwalk puts every tier's.
 
-// The driver, and the daemon it hosts, built once for every run.
-build "dotnet" "build" "tests/Statewalk/Driver" "-c" "Release" "-v" "q" "--nologo"
-// The scenarios, generated from the models on every run, so they never drift from a model's edit: every
-// transition, every pair of transitions, every refusal and every parameter class.
-build "statewalk" "gen" "tests/Statewalk/models/lease.kdl" "--out" ".statewalk/features/lease"
-build "statewalk" "gen" "tests/Statewalk/models/overuse.kdl" "--out" ".statewalk/features/overuse"
-build "statewalk" "gen" "tests/Statewalk/models/mailbox.kdl" "--out" ".statewalk/features/mailbox"
-build "statewalk" "gen" "tests/Statewalk/models/program-status.kdl" "--out" ".statewalk/features/program-status"
-build "statewalk" "gen" "tests/Statewalk/models/desktops.kdl" "--out" ".statewalk/features/desktops"
-
+// The tier's own builds and scenarios, made only when it runs (a tier named without it does not pay for them):
+// the driver and the daemon it hosts, built into the driver's bin/Release; then the scenarios, cleared and
+// generated from the models on every run so they never drift from a model's edit and a scenario a model no
+// longer has is not run: every transition, every pair of transitions, every refusal and every parameter class.
+// Each `gen` is one test (`gen <model>`), ahead of the checks and runs that read it.
 tier "models" {
+    build "dotnet" "build" "tests/Statewalk/Driver" "-c" "Release" "-v" "q" "--nologo"
+    build "rm" "-rf" ".statewalk/features"
+    statewalk "gen" "tests/Statewalk/models/lease.kdl" "--out" ".statewalk/features/lease"
+    statewalk "gen" "tests/Statewalk/models/overuse.kdl" "--out" ".statewalk/features/overuse"
+    statewalk "gen" "tests/Statewalk/models/mailbox.kdl" "--out" ".statewalk/features/mailbox"
+    statewalk "gen" "tests/Statewalk/models/program-status.kdl" "--out" ".statewalk/features/program-status"
+    statewalk "gen" "tests/Statewalk/models/desktops.kdl" "--out" ".statewalk/features/desktops"
     statewalk "check" "tests/Statewalk/models/lease.kdl"
     statewalk "check" "tests/Statewalk/models/overuse.kdl"
     statewalk "check" "tests/Statewalk/models/mailbox.kdl"
@@ -38,6 +40,7 @@ tier "models" {
 }
 
 // TLC in a container (statewalk tlc: --rm, --network none, labelled with the tman run testwalk puts it under).
+// It reads the models alone, so it builds nothing.
 tier "models-tlc" {
     named-only
     statewalk "tlc" "tests/Statewalk/models/lease.kdl"
