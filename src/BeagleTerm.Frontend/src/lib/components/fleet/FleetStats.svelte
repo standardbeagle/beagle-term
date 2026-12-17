@@ -101,7 +101,7 @@
             <td>{shareText(h.total.utilisation)}</td>
             <td>{ratioText(h.total.bookedOverUsedCores)}</td>
             <td class="faults" class:has-faults={(h.total.fleetFaults ?? 0) > 0} data-testid="fleet-stats-faults"
-              title={causesText(h.total.infraCauses) || undefined}>{faultsText(h.total)}{#if h.total.infraFailureRate !== undefined}<span class="rate"> ({shareText(h.total.infraFailureRate)})</span>{/if}</td>
+              title={causesText(h.total.infraCauses) || undefined}>{faultsText(h.total)}{#if h.total.infraFailureRate !== undefined}<span class="rate">{` (${shareText(h.total.infraFailureRate)})`}</span>{/if}</td>
             <td class="verdicts">{h.total.verdicts ?? '–'}</td>
             <td>{h.total.cancelled ?? 0}</td>
           </tr>
