@@ -5,7 +5,7 @@ using BeagleTerm.SessionServer.Events;
 using BeagleTerm.SessionServer.Fleet;
 using Microsoft.Extensions.Time.Testing;
 
-namespace Fleet.Statewalk;
+namespace BeagleTerm.Statewalk;
 
 /// <summary>
 /// models/lease.kdl against the lease table's owner: a FleetRpcHandler over a FleetLeaseTable with one

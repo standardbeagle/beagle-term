@@ -88,6 +88,12 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     internal void SeedOwnerForTest(string processId, string clientId) => _processOwners[processId] = clientId;
 
     /// <summary>
+    /// The clock process.listActivity reads activity at, and a process.reportActivity report is stamped with. Test
+    /// hook: a test host on a fake clock sets it (with <see cref="ManagedProcess.StatusClock"/>).
+    /// </summary>
+    internal TimeProvider ActivityClock { get; set; } = TimeProvider.System;
+
+    /// <summary>
     /// Set by the <see cref="ActivityPublisher"/>: asks it for an early tick. Every indexed process is
     /// wired to it (<see cref="ManagedProcess.ActivityNudge"/>) through a forwarder, so a process
     /// indexed before the publisher exists is still heard.
@@ -804,7 +810,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     {
         if (request.IsNotification) return;
         var onlyWaiting = request.GetParam("needsInput") is { ValueKind: JsonValueKind.True };
-        var now = DateTime.UtcNow;
+        var now = ActivityClock.GetUtcNow().UtcDateTime;
         var rows = new List<object>();
         // One project read per start directory per listing: many terminals share a checkout.
         var projects = new Dictionary<string, (string Key, string Name, string? Branch)?>(StringComparer.Ordinal);
@@ -1114,9 +1120,9 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                         new { reason = refusal.Reason }, cancellationToken);
                     return;
                 }
-                managed.ReportLifecycle(state, lifecycle, evidence, DateTime.UtcNow);
+                managed.ReportLifecycle(state, lifecycle, evidence, ActivityClock.GetUtcNow().UtcDateTime);
             }
-            else managed.ReportActivity(state, evidence, DateTime.UtcNow);
+            else managed.ReportActivity(state, evidence, ActivityClock.GetUtcNow().UtcDateTime);
             ActivityNudge?.Invoke();
         }
 

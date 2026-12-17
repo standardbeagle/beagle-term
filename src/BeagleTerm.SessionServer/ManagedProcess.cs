@@ -319,6 +319,13 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     internal Func<IReadOnlyList<AgentProcessDetector.ProcInfo>> ProcessTable { get; set; } = AgentProcessDetector.Snapshot;
 
     /// <summary>
+    /// The clock a program-status record is stamped with as its report arrives (the age bound,
+    /// <see cref="ProgramStatusSet.ExpireStaleWorking"/>, is measured from it). Test hook: a test host on a fake clock
+    /// sets it, and reads activity at that clock's time.
+    /// </summary>
+    internal TimeProvider StatusClock { get; set; } = TimeProvider.System;
+
+    /// <summary>
     /// The agent CLI this pane runs, by the same rule the classifier uses (<see cref="EffectiveProgram"/>):
     /// its spawn command when that is an agent, else the agent last found under its shell; null for
     /// anything else. Published with the activity (<c>process.activity {agent}</c>) so a window can say
@@ -385,7 +392,14 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 {
                     var dropped = _programStatus.DropTransient();
                     _runningTaskIds = null;
-                    if (dropped) ServerLog.Log($"activity: {Model.Id} {previous} is gone: its working/blocked/idle status records dropped");
+                    // So does its account of the work it left running behind its turn: kept, it held the shell at
+                    // "working · background" for as long as the terminal lived, with nothing left to run.
+                    var heldBackground = _hasReportedBackground || _heldFor is not null;
+                    _reportedBackground = null;
+                    _hasReportedBackground = false;
+                    _heldFor = null;
+                    if (dropped || heldBackground)
+                        ServerLog.Log($"activity: {Model.Id} {previous} is gone: its working/blocked/idle status records and background report dropped");
                 }
                 _foundAgent = found;
             }
@@ -1032,12 +1046,12 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 case OscSignals.Progress p:
                     _progress = p.State == "clear" ? null : (p.State, p.Percent);
                     statusChanged = _programStatus.ApplyAlias(ProgramStatusActivity.FromConEmuProgress(p.State, p.Percent),
-                        ProgramStatusProtocol.SourceOsc94, DateTime.UtcNow, carriesProgress: true);
+                        ProgramStatusProtocol.SourceOsc94, StatusClock.GetUtcNow().UtcDateTime, carriesProgress: true);
                     break;
                 case OscSignals.State s:
                     // An alias of OSC 7501 (see ProgramStatusSet): the same records, the same precedence.
                     statusChanged = _programStatus.ApplyAlias(ProgramStatusActivity.FromBeagleState(s.Value, s.Evidence),
-                        ProgramStatusProtocol.SourceBeagleState, DateTime.UtcNow, carriesProgress: false);
+                        ProgramStatusProtocol.SourceBeagleState, StatusClock.GetUtcNow().UtcDateTime, carriesProgress: false);
                     // BeagleState is what the documented agent hooks print (Claude's, Codex's notify, Gemini's): a
                     // lifecycle statement, held until the next one rather than until the program next prints.
                     if (AgentLifecycle.StateOf(s.Value) is { } lifecycleState)
@@ -1048,13 +1062,13 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                     break;
                 case OscSignals.Status st:
                     _status = st.Text.Length == 0 ? null : st.Text;
-                    statusChanged = _programStatus.ApplyStatusAlias(st.Text, DateTime.UtcNow);
+                    statusChanged = _programStatus.ApplyStatusAlias(st.Text, StatusClock.GetUtcNow().UtcDateTime);
                     break;
                 case OscSignals.ProgramStatus { Parsed: ProgramStatusProtocol.Query }:
                     ReplyToStatusQuery();
                     return;
                 case OscSignals.ProgramStatus { Parsed: ProgramStatusProtocol.Report report }:
-                    statusChanged = _programStatus.Apply(report, DateTime.UtcNow);
+                    statusChanged = _programStatus.Apply(report, StatusClock.GetUtcNow().UtcDateTime);
                     break;
                 case OscSignals.PromptStart:
                     statusChanged = _programStatus.DropTransient();
