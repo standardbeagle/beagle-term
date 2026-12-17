@@ -303,7 +303,7 @@ type hookPayload struct {
 //
 //	SessionStart (startup, resume, clear, compact) -> idle: at its prompt until the next prompt is submitted
 //	UserPromptSubmit, PreToolUse, PostToolUse,
-//	PostToolUseFailure                              -> working (not a tool call inside a subagent: agent_id)
+//	PostToolUseFailure                              -> working (with an agent_id: sent as agentState, the daemon decides)
 //	PermissionRequest                               -> needs-input (a permission dialog is up; a subagent's too)
 //	Notification permission_prompt / elicitation    -> needs-input (with Claude's message)
 //	Notification idle_prompt                        -> idle
@@ -318,14 +318,6 @@ func lifecycleState(event string, h hookPayload) (state, evidence string) {
 		}
 		return "idle", ""
 	case "user-prompt-submit", "pre-tool-use", "post-tool-use", "post-tool-use-failure":
-		// A tool call inside a subagent is the subagent's, not the terminal's turn: a background agent running
-		// tools after the main turn ended reported "working" for the terminal, which retired the Stop hook's
-		// account of the background work (the daemon reads a new turn as the end of it) and left the terminal
-		// to read as finished — or asking — once the subagent paused. Its permission prompts still report, and
-		// the event itself still goes to the daemon: it is a sign the subagent is alive (AgentWork).
-		if h.AgentID != "" {
-			return "", ""
-		}
 		return "working", ""
 	case "permission-request":
 		if t := strings.TrimSpace(h.ToolName); t != "" {
@@ -335,14 +327,8 @@ func lifecycleState(event string, h hookPayload) (state, evidence string) {
 	case "stop":
 		return "idle", ""
 	case "interrupt":
-		if h.AgentID != "" {
-			return "", ""
-		}
 		return "idle", "interrupted"
 	case "stop-failure":
-		if h.AgentID != "" {
-			return "", ""
-		}
 		return "idle", "the turn stopped on an error"
 	case "notification":
 		switch h.NotificationType {
@@ -359,6 +345,12 @@ func lifecycleState(event string, h hookPayload) (state, evidence string) {
 		}
 	}
 	return "", ""
+}
+
+// agentScopedEvents are the hooks whose lifecycle state is the turn of whoever fired them (agentState above).
+var agentScopedEvents = map[string]bool{
+	"user-prompt-submit": true, "pre-tool-use": true, "post-tool-use": true, "post-tool-use-failure": true,
+	"interrupt": true, "stop-failure": true,
 }
 
 // hookFacts are the ids a hook names, relayed as they are: what the daemon reads to know a tool call or a subagent
@@ -404,8 +396,17 @@ func activityHook(args []string, in io.Reader, errOut io.Writer, connect func() 
 	_ = json.Unmarshal(raw, &h)
 	hookFacts(params, hookName, h)
 	if state, evidence := lifecycleState(event, h); state != "" {
-		params["state"] = state
-		params["lifecycle"] = "hook:" + hookName
+		stateKey, lifecycleKey := "state", "lifecycle"
+		// A hook that fired with an agent_id may be a subagent's — whose tool calls are not the terminal's turn: one
+		// running after the turn ended reported "working" and retired the Stop's account of the background work — or
+		// the agent's own, in a session started as `claude --agent x`, which puts an agent_id on every hook. Only the
+		// daemon knows which ids SubagentStart announced, so the state goes as agentState and the daemon decides.
+		// Permission prompts are the terminal's either way: a subagent's question still stops it.
+		if h.AgentID != "" && agentScopedEvents[event] {
+			stateKey, lifecycleKey = "agentState", "agentLifecycle"
+		}
+		params[stateKey] = state
+		params[lifecycleKey] = "hook:" + hookName
 		if evidence != "" {
 			params["evidence"] = evidence
 		}

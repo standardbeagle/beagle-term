@@ -171,8 +171,10 @@ func TestActivityHook_ASubagentsToolCalls_AreNotTheTerminalsTurn_ItsPermissionPr
 		if _, has := p["state"]; has {
 			t.Errorf("%s inside a subagent was reported as the terminal's turn: %v", event, p)
 		}
-		// It is still a sign the subagent is alive: the event goes, with the subagent it fired in (AgentWork).
-		if p == nil || p["event"] != hookEvents[event] || p["agentId"] != "agent-abc123" {
+		// It is still a sign the subagent is alive: the event goes, with the subagent it fired in (AgentWork), and its
+		// state as agentState — the daemon, which knows the ids SubagentStart announced, decides whose turn it is (an
+		// agent_id is also on every hook of a `claude --agent` session's own).
+		if p == nil || p["event"] != hookEvents[event] || p["agentId"] != "agent-abc123" || p["agentState"] != "working" || p["agentLifecycle"] != "hook:"+hookEvents[event] {
 			t.Errorf("%s inside a subagent: params = %v", event, p)
 		}
 	}

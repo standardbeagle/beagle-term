@@ -561,4 +561,62 @@ public class AgentLifecycleTests
         Assert.Equal(Ms(now.AddSeconds(-5)), Ms(ProcessRpcHandler.FiredAt(Req(Ms(now.AddSeconds(-5))), now)!.Value));
         Assert.Null(ProcessRpcHandler.FiredAt(JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(1, "x", new { }))!, now));
     }
+
+    // ---- whose hook: a subagent's, or the agent's own (#7, #8 of the inbox review) -----------------------------------
+
+    private static Task<JsonElement> AgentScopedAsync(Rig rig, string hook, string agentId, string? toolUseId = null) =>
+        CallAsync(rig, new
+        {
+            processId = rig.Id, callerToken = ProcessTokens.Issue(rig.Id), hook = "claude", @event = hook,
+            agentState = "working", agentLifecycle = "hook:" + hook, agentId, toolUseId,
+        });
+
+    /// <summary>
+    /// A session started as <c>claude --agent reviewer</c> puts an agent_id on every hook of its own. Any agent_id used to
+    /// be taken for a subagent's, so such a session's tool calls never said it was working, nor that a tool ran.
+    /// </summary>
+    [Fact]
+    public async Task AnAgentSessionsOwnHooks_AreItsTurn_ASubagentsAreNot()
+    {
+        var rig = Make();
+        await ShowAsync(rig, IdleClaude, "bypass permissions");
+        await HookAsync(rig, "Stop", "idle");
+        await AgentScopedAsync(rig, "PreToolUse", "reviewer-main", "toolu_m");
+        Assert.Equal((ActivityClassifier.Working, "hook:PreToolUse"), (rig.Proc.CurrentActivity(Later(1))!.State, rig.Proc.CurrentActivity(Later(1))!.Source));
+        Assert.Equal(1, rig.Proc.AgentWorkForTest.Tools);
+
+        await HookAsync(rig, "Stop", "idle");
+        await EventAsync(rig, "SubagentStart", agentId: "sub-1", agentType: "Explore");
+        await AgentScopedAsync(rig, "PreToolUse", "sub-1", "toolu_s");
+        Assert.Equal(ActivityClassifier.Idle, rig.Proc.CurrentActivity(Later(1))!.State);
+        Assert.Equal(0, rig.Proc.AgentWorkForTest.Tools);
+    }
+
+    /// <summary>
+    /// A subagent's SubagentStop carries the background list it saw. It replaced the main Stop's account, so "2 shells
+    /// still running" became nothing running when a subagent stopped, and the terminal read as finished while its shells ran.
+    /// </summary>
+    [Fact]
+    public async Task ASubagentStopsList_NeverReplacesTheStopsAccountOfTheTurn()
+    {
+        var rig = Make();
+        await ShowAsync(rig, IdleClaude, "bypass permissions");
+        await CallAsync(rig, new
+        {
+            processId = rig.Id, callerToken = ProcessTokens.Issue(rig.Id), hook = "claude", @event = "Stop",
+            state = "idle", lifecycle = "hook:Stop",
+            background = new { tasks = new object[] { new { id = "b1", type = "shell", status = "running" }, new { id = "b2", type = "shell", status = "running" } } },
+        });
+        var v = rig.Proc.CurrentActivity(Later(1))!;
+        Assert.True(v.InBackground);
+
+        await CallAsync(rig, new
+        {
+            processId = rig.Id, callerToken = ProcessTokens.Issue(rig.Id), hook = "claude", @event = "SubagentStop", agentId = "sub-1",
+            background = new { tasks = Array.Empty<object>() },
+        });
+        v = rig.Proc.CurrentActivity(Later(2))!;
+        Assert.Equal((ActivityClassifier.Working, true), (v.State, v.InBackground));
+        Assert.Equal(2, v.Background?.Shells);
+    }
 }

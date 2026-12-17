@@ -548,14 +548,17 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         var gone = false;
         lock (_activityLock)
         {
+            // The agent's own hook, or a subagent's (IsSubagentLocked): an agent_id alone does not say, since a session
+            // started as `claude --agent x` carries one on every hook of its own.
+            var main = !IsSubagentLocked(hook.AgentId);
             switch (hook.Event)
             {
                 case "PreToolUse":
-                    if (hook.AgentId is null) _work.ToolStarted(hook.ToolUseId, hook.ToolName, hook.At);
-                    else _work.SubagentStarted(hook.AgentId, hook.AgentType, hook.At);
+                    if (main) _work.ToolStarted(hook.ToolUseId, hook.ToolName, hook.At);
+                    else _work.Heard(hook.At);
                     break;
                 case "PostToolUse" or "PostToolUseFailure":
-                    if (hook.AgentId is null) _work.ToolEnded(hook.ToolUseId, hook.At);
+                    if (main) _work.ToolEnded(hook.ToolUseId, hook.At);
                     else _work.Heard(hook.At);
                     break;
                 case "SubagentStart":
@@ -565,14 +568,14 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                     _work.SubagentEnded(hook.AgentId, hook.At);
                     break;
                 case "Stop" or "StopFailure" or "Interrupt" or "UserPromptSubmit":
-                    if (hook.AgentId is null) _work.TurnEnded(hook.At);
+                    if (main) _work.TurnEnded(hook.At);
                     else _work.Heard(hook.At);
                     break;
                 case "SessionStart":
-                    if (hook.AgentId is null) { _work.Gone(); _work.Heard(hook.At); }
+                    if (main) { _work.Gone(); _work.Heard(hook.At); }
                     break;
                 case "SessionEnd":
-                    if (hook.AgentId is null) gone = true;
+                    if (main) gone = true;
                     break;
                 default:
                     _work.Heard(hook.At);
@@ -582,6 +585,15 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         }
         SignalActivityChange();
     }
+
+    /// <summary>
+    /// Whether a hook's <c>agent_id</c> is a subagent's: one SubagentStart announced. Any other — none, or the id a
+    /// <c>claude --agent</c> session puts on every hook of its own — is the terminal's agent. Before, any agent_id was
+    /// taken for a subagent's, and an <c>--agent</c> session's own tool calls never said it was working.
+    /// </summary>
+    internal bool IsSubagent(string? agentId) { lock (_activityLock) return IsSubagentLocked(agentId); }
+
+    private bool IsSubagentLocked(string? agentId) => agentId is not null && _work.WasAnnounced(agentId);
 
     /// <summary>
     /// The agent's session ended (its SessionEnd hook: it quit, or was cleared away): nothing it said is still true. Its
@@ -734,6 +746,32 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                     closed = true;
                     ServerLog.Log($"activity: {Model.Id} closed status records of background tasks that ended ({agent} hook)");
                 }
+            }
+        }
+        if (closed) NudgeActivity();
+    }
+
+    /// <summary>
+    /// A SubagentStop's <c>background_tasks</c>: what a subagent saw when it stopped. It is not the agent's account of its
+    /// turn — that is the main Stop's (<see cref="ReportBackground"/>) — so it never replaces that account. A subagent's
+    /// empty list used to overwrite "2 shells still running" from the Stop before it, and the terminal read as finished
+    /// while its shells ran. It may only close the status records of tasks it names as ended, and stop vouching for them.
+    /// </summary>
+    internal void ReportSubagentBackground(IReadOnlyList<ActivityClassifier.ReportedTask> tasks, string? agent = null)
+    {
+        var closed = false;
+        lock (_activityLock)
+        {
+            var ended = tasks.Where(t => t.Id is not null && ActivityClassifier.IsEndedStatus(t.Status))
+                .Select(t => new ProgramStatusSet.ReportedTaskState(t.Id, false)).ToList();
+            if (ended.Count == 0) return;
+            _runningTaskIds?.ExceptWith(ended.Select(t => t.Id!));
+            // An anonymous running task keeps CloseEndedTasks to the records named as ended: it never closes the unlisted.
+            ended.Add(new ProgramStatusSet.ReportedTaskState(null, true));
+            if (AgentStatusApps.For(agent) is { } apps && _programStatus.CloseEndedTasks(ended, apps))
+            {
+                closed = true;
+                ServerLog.Log($"activity: {Model.Id} closed status records of background tasks a subagent saw end ({agent} hook)");
             }
         }
         if (closed) NudgeActivity();

@@ -29,6 +29,9 @@ internal sealed class AgentWork
     private readonly Dictionary<string, (string What, DateTime Since)> _tools = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (string What, DateTime Since)> _subagents = new(StringComparer.Ordinal);
     private readonly HashSet<string> _ended = new(StringComparer.Ordinal);
+    // Every subagent id a SubagentStart announced (bounded): what makes a hook's agent_id a subagent's.
+    private readonly HashSet<string> _announced = new(StringComparer.Ordinal);
+    private readonly Queue<string> _announcedOrder = new();
     private readonly Queue<string> _endedOrder = new();
 
     // When the last turn ended and when the agent was last gone, by the hooks' own clock: a start fired before either
@@ -64,9 +67,17 @@ internal sealed class AgentWork
         Tombstone("t:" + id);
     }
 
+    /// <summary>Whether SubagentStart announced this id (it may have ended since: its late hooks are still a subagent's).</summary>
+    public bool WasAnnounced(string id) => _announced.Contains(id);
+
     public void SubagentStarted(string? id, string? type, DateTime at)
     {
         Heard(at);
+        if (!string.IsNullOrEmpty(id) && _announced.Add(id))
+        {
+            _announcedOrder.Enqueue(id);
+            while (_announcedOrder.Count > MaxTombstones) _announced.Remove(_announcedOrder.Dequeue());
+        }
         if (string.IsNullOrEmpty(id) || _ended.Contains("a:" + id) || at < _goneAt) return;
         if (_subagents.Count >= MaxTracked && !_subagents.ContainsKey(id)) return;
         _subagents[id] = (Describe(type, "a subagent"), at);

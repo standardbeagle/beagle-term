@@ -1077,6 +1077,18 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             return;
         }
 
+        // `agentState`: the lifecycle a hook that fired with an agent_id would report (beaglectl cannot tell whose it is).
+        // A subagent's tool calls are not the terminal's turn; a `claude --agent x` session puts an agent_id on every hook
+        // of its own. The daemon knows which ids SubagentStart announced (ManagedProcess.IsSubagent): any other is the
+        // terminal's agent, and its report is the terminal's (#8 of the review).
+        var lifecycleParam = request.GetStringParam("lifecycle");
+        if (state is null && request.GetStringParam("agentState") is ActivityClassifier.NeedsInput or ActivityClassifier.Working or ActivityClassifier.Idle
+            && AgentHook.Id(request.GetStringParam("agentId")) is { } hookAgent && !managed.IsSubagent(hookAgent))
+        {
+            state = request.GetStringParam("agentState");
+            lifecycleParam = request.GetStringParam("agentLifecycle");
+        }
+
         if (hookEvent is not null)
         {
             // What runs behind the agent's silence decides whether it is shown as stuck, so only the terminal itself may
@@ -1129,7 +1141,9 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                 return;
             }
             var tasks = ReportedTasks(reported).ToList();
-            managed.ReportBackground(ActivityClassifier.FromReportedTasks(tasks), tasks, claudeHook ? ClaudeHookScope.Agent : null);
+            // A SubagentStop's list is what the subagent saw, never the agent's account of its turn (#7 of the review).
+            if (hookEvent == "SubagentStop") managed.ReportSubagentBackground(tasks, claudeHook ? ClaudeHookScope.Agent : null);
+            else managed.ReportBackground(ActivityClassifier.FromReportedTasks(tasks), tasks, claudeHook ? ClaudeHookScope.Agent : null);
             ActivityNudge?.Invoke();
         }
 
@@ -1141,7 +1155,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             // `lifecycle: "hook:<event>"`: the agent's own hook (beaglectl activity hook), which holds until its next
             // report (AgentLifecycle). Like background work it decides whether the agent is done, so only the terminal
             // itself, proven by its token, may say it.
-            if (AgentLifecycle.SourceOf(request.GetStringParam("lifecycle")) is { } lifecycle)
+            if (AgentLifecycle.SourceOf(lifecycleParam) is { } lifecycle)
             {
                 var caller = CallerIdentity.Of(client, request).ProcessId;
                 if (caller != processId)
