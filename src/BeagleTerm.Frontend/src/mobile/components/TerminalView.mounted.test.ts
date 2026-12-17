@@ -449,6 +449,15 @@ describe('the / commands sheet', () => {
     expect(host.querySelector('[data-testid="terminal-commands"]')).toBeNull();
   });
 
+  it('a program Ctrl+Z stopped offers Resume in place of the keys, until the watch says it runs', async () => {
+    const sent: string[] = [];
+    const host = await render(sent, { state: 'suspended' });
+    expect(host.querySelector('[data-testid="terminal-suspended"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="terminal-keys"]')).toBeNull();
+    button(host, 'terminal-resume').click();
+    await vi.waitFor(() => expect(payloads.find((p) => p.method === 'screen:resume')?.payload).toMatchObject({ processId: 'p-1' }));
+  });
+
   it('a plain shell has no / key', async () => {
     const sent: string[] = [];
     const t = fakeTransport(sent);

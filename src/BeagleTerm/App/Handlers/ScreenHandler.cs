@@ -108,6 +108,7 @@ internal sealed class ScreenHandler : IMessageHandler, IDisposable
         register("screen:unwatch", HandleUnwatchAsync);
         register("screen:input", p => HandleInputAsync("screen:input", p, fullTerminal: false));
         register("screen:inputAny", p => HandleInputAsync("screen:inputAny", p, fullTerminal: true));
+        register("screen:resume", HandleResumeAsync);
         register("msg:send", HandleSendAsync);
         register("screen:commands", HandleCommandsAsync);
         register("prompt:get", HandlePromptGetAsync);
@@ -310,6 +311,33 @@ internal sealed class ScreenHandler : IMessageHandler, IDisposable
         if (Refused(reply, scope, "process.unwatch")) return;
         var unwatched = reply.TryGetResult(out var r) && r.TryGetProperty("unwatched", out var u) && u.ValueKind == JsonValueKind.True;
         scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal) { ["watchId"] = watchId, ["unwatched"] = unwatched });
+    }
+
+    /// <summary>
+    /// <c>screen:resume {processId}</c> → <c>process.resume</c>: continues a program Ctrl+Z stopped. The watch's
+    /// <c>state</c> says when one is (<c>suspended</c>) and when it runs again.
+    /// </summary>
+    private async Task HandleResumeAsync(JsonElement payload)
+    {
+        var (sessionManagerId, scope) = Begin("screen:resume", payload);
+        if (Id(payload, "processId") is not { } processId)
+        {
+            scope.Error("Missing 'processId'", "bad-request");
+            return;
+        }
+        var reply = await _pipeline.SendAsync(sessionManagerId, "process.resume",
+            Window.Into(new Dictionary<string, object?> { ["processId"] = processId }), scope);
+        if (Refused(reply, scope, "process.resume", processId)) return;
+        if (!reply.TryGetResult(out var result))
+        {
+            scope.Error(BridgeRefusals.NoResult("process.resume"));
+            return;
+        }
+        scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["processId"] = processId,
+            ["suspended"] = result.TryGetProperty("suspended", out var s) && s.ValueKind == JsonValueKind.True,
+        });
     }
 
     private async Task HandleInputAsync(string method, JsonElement payload, bool fullTerminal)

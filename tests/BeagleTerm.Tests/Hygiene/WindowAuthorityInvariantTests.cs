@@ -140,6 +140,9 @@ public class WindowAuthorityInvariantTests
         [Ss + "MessageRpcHandler.cs::if (!client.IsWindow && (caller.ProcessId is null || caller.ProcessId != peer?.Id))"] =
             (Needs.Any, "msg.waiting: the user looking at what waits unread in a terminal's mailbox; it only reads and cannot " +
                         "consume, and a phone can already watch that terminal's screen"),
+        [Ss + "ProcessRpcHandler.cs::if (!client.IsWindow && await OwnershipGuard.RefuseIfForeignAsync("] =
+            (Needs.Any, "process.resume: continuing a program Ctrl+Z stopped types nothing and takes nothing from the holder, " +
+                        "and a phone that stopped one the desktop shows must be able to bring it back"),
         [Ss + "ProcessRpcHandler.Watch.cs::if (mine >= (client.IsWindow ? MaxWatchesPerWindow : MaxWatchesPerClient)) refused = \"Too many watches on this connection\";"] =
             (Needs.Any, "process.watch: a window relays every paired device's terminal views over one connection, so its cap is larger; a watch only reads"),
         // ---- new web devices (W3) -----------------------------------------------------------------

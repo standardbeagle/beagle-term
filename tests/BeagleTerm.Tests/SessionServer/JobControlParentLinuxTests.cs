@@ -110,6 +110,26 @@ public class JobControlParentLinuxTests : IAsyncLifetime
         Assert.DoesNotContain("Stopped", _events.Output(id));
     }
 
+    /// <summary>
+    /// An interrupt that reaches the stopped parent itself (it holds the terminal then) waits for the resume.
+    /// Uncaught, it ended the parent the moment it was continued, and the program with it.
+    /// </summary>
+    [SkippableFact]
+    public async Task AnInterruptWhileStopped_DoesNotEndTheProgramOnResume()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux() && JobControlParent.FindBash() is not null,
+            "Job control is Linux-only (and needs /bin/bash); run the Linux tier.");
+
+        var id = await SpawnAsync("kill -TSTP $$; printf 'two\\n'; exit 7");
+        await WaitForSuspensionAsync(1);
+        Assert.True(BeagleTerm.Utilities.UnixSignal.Send(_pid, 2));
+
+        var resume = await _bridge.SendRequestAsync("process.resume", new { processId = id });
+        Assert.True(resume.Result!.Value.GetProperty("resumed").GetBoolean());
+        Assert.Equal(7, await _events.WaitForExitAsync(id, Budget));
+        Assert.Contains("two", _events.Output(id));
+    }
+
     [SkippableFact]
     public async Task AHeadlessOperation_GetsNoParent_SoAStopIsDiscardedInsteadOfFreezingTheTree()
     {

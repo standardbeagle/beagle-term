@@ -236,6 +236,12 @@
 
   {#if view.screen?.exited}
     <p class="muted" data-testid="terminal-ended">This terminal has ended.</p>
+  {:else if view.screen?.state === 'suspended'}
+    <!-- Nothing typed reaches a stopped program, so the keys give way to the one act that helps. -->
+    <div class="status" data-kind="refused" role="status" data-testid="terminal-suspended">
+      <span>{view.status?.kind === 'refused' ? view.status.text : 'Paused by Ctrl+Z.'}</span>
+      <button type="button" class="answer" disabled={sending} onclick={() => void view.resume()} data-testid="terminal-resume">Resume</button>
+    </div>
   {:else if view.canType}
     {#if view.answers.length}
       <div class="answers" role="group" aria-label="Quick answers" data-testid="terminal-answers">

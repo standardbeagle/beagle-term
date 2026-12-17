@@ -84,9 +84,10 @@ internal static partial class DeviceGate
     /// <summary>
     /// Respond: keys and the compose box, into an AGENT's terminal (the session server refuses a shell); and the
     /// slash commands its agent offers (<c>screen:commands</c> → the daemon's <c>agentcmd.list</c>: names and one-line
-    /// descriptions read on the terminal's host, its reply to the asking socket only).
+    /// descriptions read on the terminal's host, its reply to the asking socket only). And continuing a program Ctrl+Z
+    /// stopped (<c>screen:resume</c> → <c>process.resume</c>), which a phone's own Ctrl+Z can do.
     /// </summary>
-    private static readonly string[] AgentInput = ["screen:input", "msg:send", "screen:commands"];
+    private static readonly string[] AgentInput = ["screen:input", "msg:send", "screen:commands", "screen:resume"];
 
     /// <summary>
     /// Full terminal (the <see cref="Terminal"/> scope): keys into plain shells too, and answering a console command's
