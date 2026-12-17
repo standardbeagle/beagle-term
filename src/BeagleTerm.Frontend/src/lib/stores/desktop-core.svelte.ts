@@ -17,6 +17,7 @@ import { getConnectionKind } from '$lib/utils/source';
 import type { Desktop } from '$lib/types/desktop';
 import type { ConnectionKind } from '$lib/types/session-models';
 import type { DesktopContext, DesktopCloseSummary } from './desktop-shared';
+import { outcomeAlerts } from '../utils/run-outcome';
 
 // --- Desktop construction ---
 
@@ -328,12 +329,16 @@ export function createDesktopCore(ctx: DesktopContext) {
     return !!state && state.activeExecutionIds.length > 0;
   }
 
-  /** Did this process's most recent execution fail? Per-process twin of {@link hasDesktopError}. */
+  /**
+   * Did this process's most recent execution fail in a way that is the machinery's fault? Per-process twin of
+   * {@link hasDesktopError}. The daemon decides (`outcome.alerts`): a command that ran and exited non-zero —
+   * failing tests, a lint finding — delivered its result and is never shown as the terminal's error.
+   */
   function hasProcessError(processId: string): boolean {
     const state = ctx.getProcessState(processId);
     if (!state) return false;
     const lastExec = state.executions[state.executions.length - 1];
-    return !!lastExec && lastExec.exitCode !== undefined && lastExec.exitCode !== 0;
+    return !!lastExec && outcomeAlerts(lastExec.outcome);
   }
 
   function hasDesktopError(desktopId: string): boolean {
@@ -343,7 +348,7 @@ export function createDesktopCore(ctx: DesktopContext) {
       const state = ctx.getProcessState(proc.id);
       if (!state) continue;
       const lastExec = state.executions[state.executions.length - 1];
-      if (lastExec && lastExec.exitCode !== undefined && lastExec.exitCode !== 0) return true;
+      if (lastExec && outcomeAlerts(lastExec.outcome)) return true;
     }
     return false;
   }

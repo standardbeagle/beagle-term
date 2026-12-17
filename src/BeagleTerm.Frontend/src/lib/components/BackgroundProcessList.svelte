@@ -9,6 +9,7 @@
     RichTerminalOutput
   } from '$lib/types';
   import { send, on } from '$lib/stores/messages';
+  import { causeWords, outcomeTone, parseRunOutcome } from '$lib/utils/run-outcome';
   import { startPendingAttempt } from '$lib/stores/agent-attempt';
   import OutputBlock from './OutputBlock.svelte';
   import ObjectTable from './ObjectTable.svelte';
@@ -83,7 +84,7 @@
       on<BackgroundCompletedPayload>('background:completed', (payload) => {
         processes = processes.map((p) =>
           p.id === payload.processId
-            ? { ...p, isRunning: false, exitCode: payload.exitCode, wasCancelled: payload.cancelled }
+            ? { ...p, isRunning: false, exitCode: payload.exitCode, wasCancelled: payload.cancelled, outcome: payload.outcome }
             : p
         );
       }),
@@ -202,15 +203,20 @@
   {@const isLoading = loadingOutputs.has(proc.id)}
   {@const droppedCount = processDropped.get(proc.id) ?? proc.droppedOutputCount ?? 0}
 
-  <article class="process-card" class:expanded={isExpanded} class:running={proc.isRunning} class:failed={!proc.isRunning && proc.exitCode !== 0}>
+  {@const tone = proc.isRunning ? undefined : proc.exitCode === 0 ? 'success' : outcomeTone(parseRunOutcome(proc.outcome))}
+  <!-- Red only for the machinery's fault (the outcome's `alerts`); a command that failed its tests gave a verdict. -->
+  <article class="process-card" class:expanded={isExpanded} class:running={proc.isRunning} class:failed={tone === 'alarm'}
+    class:finding={tone === 'finding'} data-tone={tone}>
     <div class="card-header" role="button" tabindex="0" onclick={() => toggleExpand(proc.id)} onkeydown={(e) => e.key === 'Enter' && toggleExpand(proc.id)}>
       <div class="status-indicator">
         {#if proc.isRunning}
           <span class="spinner"></span>
         {:else if proc.exitCode === 0}
           <span class="icon success">&#x2713;</span>
-        {:else}
+        {:else if tone === 'alarm'}
           <span class="icon error">&#x2717;</span>
+        {:else}
+          <span class="icon finding">&#x25C6;</span>
         {/if}
       </div>
 
@@ -219,7 +225,7 @@
         <div class="meta">
           <span class="duration">{formatDuration(proc.startTime, proc.endTime)}</span>
           {#if !proc.isRunning && proc.exitCode !== undefined}
-            <span class="exit-code" class:error={proc.exitCode !== 0}>
+            <span class="exit-code" class:error={tone === 'alarm'} title={causeWords(parseRunOutcome(proc.outcome)) ?? undefined}>
               exit {proc.exitCode}
             </span>
           {/if}
@@ -334,6 +340,14 @@
 
   .process-card.failed {
     border-left: 3px solid var(--accent-red);
+  }
+
+  .process-card.finding {
+    border-left: 3px solid var(--intent-info);
+  }
+
+  .icon.finding {
+    color: var(--intent-info);
   }
 
   .process-card.expanded {

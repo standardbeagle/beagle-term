@@ -17,6 +17,7 @@
     agoLabel, checkActivityState, countsLabel, durationLabel, groupDiagnostics, latestPerTool, locationLabel,
     openPathFor, parseCheckRun, relativeToRoot, samePath, type CheckRun
   } from '$lib/utils/checks';
+  import { outcomeTone } from '$lib/utils/run-outcome';
 
   interface Props {
     data: Record<string, unknown>;
@@ -65,7 +66,7 @@
     <div class="empty">No builds, tests or lints seen in this repository yet.</div>
   {/if}
   {#each rows as r (key(r))}
-    <section class="check-row" data-kind={r.kind} data-state={r.state} data-testid="check-row">
+    <section class="check-row" data-kind={r.kind} data-state={r.state} data-tone={outcomeTone(r.outcome)} data-testid="check-row">
       <header>
         <StateRing state={checkActivityState(r)} label="{r.kind} {r.state}" />
         <button class="name" type="button" onclick={() => (expanded = { ...expanded, [key(r)]: !isOpen(r) })}
@@ -132,7 +133,9 @@
   .kind { font-weight: 600; }
   .tool { color: var(--text-muted); }
   .counts { flex: 1; }
-  .check-row[data-state='failed'] .counts { color: var(--intent-error); }
+  /* Failing tests are findings (informative); red only for the machinery's fault, which the daemon names. */
+  .check-row[data-state='failed'] .counts { color: var(--intent-info); }
+  .check-row[data-tone='alarm'] .counts { color: var(--intent-error); }
   .check-row[data-state='passed'] .counts { color: var(--intent-success); }
   .meta { display: flex; gap: 8px; color: var(--text-muted); }
   .rerun { font: inherit; padding: 1px 8px; cursor: pointer; }

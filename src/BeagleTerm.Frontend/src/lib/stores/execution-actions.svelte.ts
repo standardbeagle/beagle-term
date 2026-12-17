@@ -35,6 +35,7 @@ import { consolePrompts, type ConsolePromptOutcome, type ConsolePromptWire } fro
 import type { SmXrayPayload } from '$lib/types/xray';
 import type { PlaceDelivery } from '$lib/types/session-models';
 import { terminalPlaces } from './terminal-places.svelte';
+import { parseRunOutcome, type RunOutcome } from '../utils/run-outcome';
 
 interface SmOutputPayload {
   sessionId: string;
@@ -63,6 +64,8 @@ interface SmCompletePayload {
   cwd?: string;
   /** Where `cwd` is as a project · branch, else a folder (the daemon's rule); absent from an older daemon. */
   place?: PlaceDelivery;
+  /** How it ended, as the daemon classified it (run-outcome.ts); absent from an older daemon. */
+  outcome?: unknown;
   /** Ended by a cancel (exit code -1). */
   cancelled?: boolean;
   /**
@@ -874,7 +877,7 @@ export function createExecutionActions(ctx: DesktopContext) {
    * (`lost` — a restart reported by the reconnect or the interruption path).
    */
   function completePtyExecution(
-    executionId: string, exitCode: number | null | undefined, reason: EndReason = 'pty-exit'
+    executionId: string, exitCode: number | null | undefined, reason: EndReason = 'pty-exit', outcome?: RunOutcome
   ) {
     for (const [processId] of ctx.processStateEntries()) {
       const state = ctx.getProcessState(processId);
@@ -883,7 +886,7 @@ export function createExecutionActions(ctx: DesktopContext) {
       if (exec) {
         ctx.updateProcessState(processId, (s) => {
           const e = s.executions.find(e => e.id === executionId);
-          if (e) endExecution(e, { exit: exitCode ?? undefined, reason });
+          if (e) endExecution(e, { exit: exitCode ?? undefined, reason, outcome });
         });
         return;
       }
@@ -1462,7 +1465,7 @@ export function createExecutionActions(ctx: DesktopContext) {
         // arrives before its `sm:exec:started` finds the turn still under its pending id, ends
         // nothing, and is held below; the replay after the rename ends it once.
         const reason: EndReason = payload.cancelled ? 'stopped' : 'complete';
-        const turn = turnIndex.finished(payload.executionId, { exit: payload.exitCode, reason });
+        const turn = turnIndex.finished(payload.executionId, { exit: payload.exitCode, reason, outcome: parseRunOutcome(payload.outcome) });
         // A dismissed block stays as the user left it: a late completion neither revives nor
         // re-ends it.
         if (stops.isDismissed(payload.executionId)) return;
@@ -1487,7 +1490,7 @@ export function createExecutionActions(ctx: DesktopContext) {
           const exec = state.executions.find((e) => e.id === payload.executionId);
           if (exec) {
             // Keeps an `endTime` backgrounding wrote; sets the exit and clears `backgrounded`.
-            endExecution(exec, { exit: payload.exitCode, reason });
+            endExecution(exec, { exit: payload.exitCode, reason, outcome: parseRunOutcome(payload.outcome) });
             // Distinct outcomes, rendered distinctly: a cancel that stopped it, and one it ignored.
             if (payload.cancelled) exec.cancelled = true;
             if (payload.abandoned) exec.abandoned = true;

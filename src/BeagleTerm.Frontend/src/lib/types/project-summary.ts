@@ -32,6 +32,8 @@ export interface ProjectCounts {
   operationsFailed: number;
   operationsCancelled: number;
   checksRunning: number;
+  /** Operations that ran and exited non-zero: a verdict (findings), not a failure. `operationsFailed` is the machinery's faults only. */
+  operationsWithFindings: number;
 }
 
 export interface ProjectResources {

@@ -24,6 +24,15 @@ describe('parseCheckRun', () => {
     expect(r?.counts).toEqual({ errors: 0, warnings: 0, passed: 0, failed: 2, skipped: 0 });
     expect(r?.diagnostics).toEqual([]);
     expect(r?.failedTests).toEqual([]);
+    expect(r?.outcome).toBeUndefined();
+  });
+
+  it('reads the daemon\'s outcome and ignores one it does not know', () => {
+    const r = parseCheckRun({ id: 'c1', kind: 'test', tool: 'vitest', state: 'failed', startedAt: 'x',
+      outcome: { outcome: 'failed-verdict', cause: 'tests-failed', alerts: false } });
+    expect(r?.outcome).toEqual({ outcome: 'failed-verdict', cause: 'tests-failed', cancelledBy: null, alerts: false });
+    expect(parseCheckRun({ id: 'c1', kind: 'test', tool: 'vitest', state: 'failed', startedAt: 'x', outcome: { outcome: 'bad' } })?.outcome)
+      .toBeUndefined();
   });
 
   it('refuses what is not a run', () => {
@@ -41,22 +50,34 @@ describe('parseCheckRun', () => {
 });
 
 describe('the activity state of a run', () => {
-  it('running is working, failed needs the user, passed and cancelled are ready', () => {
+  it('running is working; failing tests are a delivered verdict, ready; only the machinery\'s fault needs the user', () => {
     expect(checkActivityState({ state: 'running' })).toBe('working');
-    expect(checkActivityState({ state: 'failed' })).toBe('needs-input');
+    expect(checkActivityState({ state: 'failed', outcome: { outcome: 'failed-verdict' as const, cause: 'tests-failed', alerts: false } })).toBe('ready');
+    expect(checkActivityState({ state: 'failed', outcome: { outcome: 'infra-failed' as const, cause: 'tool-missing', alerts: true } })).toBe('needs-input');
+    // No outcome (an older daemon): never an alarm the daemon did not raise.
+    expect(checkActivityState({ state: 'failed' })).toBe('ready');
     expect(checkActivityState({ state: 'passed' })).toBe('ready');
     expect(checkActivityState({ state: 'cancelled' })).toBe('ready');
   });
 });
 
 describe('compactSummary', () => {
-  it('says build ✓ · test 2✗ · lint 3⚠', () => {
+  it('says build ✓ · test 2 failed · lint 3⚠: failing tests are findings, never a ✗', () => {
     const s = compactSummary([
       run({ kind: 'build', state: 'passed' }),
       run({ kind: 'test', tool: 'vitest', state: 'failed', counts: { errors: 0, warnings: 0, passed: 9, failed: 2, skipped: 0 } }),
       run({ kind: 'lint', tool: 'eslint', state: 'failed', counts: { errors: 0, warnings: 3, passed: 0, failed: 0, skipped: 0 } })
     ]);
-    expect(s).toBe('build ✓ · test 2✗ · lint 3⚠');
+    expect(s).toBe('build ✓ · test 2 failed · lint 3⚠');
+  });
+
+  it('keeps the ✗ for a run the machinery failed', () => {
+    expect(compactSummary([
+      run({ kind: 'test', tool: 'testwalk', state: 'failed', exitCode: 2, outcome: { outcome: 'infra-failed', cause: 'harness-unreadable', alerts: true } })
+    ])).toBe('test ✗');
+    expect(compactSummary([
+      run({ kind: 'build', state: 'failed', counts: { errors: 1, warnings: 0, passed: 0, failed: 0, skipped: 0 } })
+    ])).toBe('build 1 error');
   });
 
   it('is empty with nothing, marks a running kind, and the newest run of a tool wins', () => {
@@ -75,7 +96,7 @@ describe('compactSummary', () => {
     expect(compactSummary([
       run({ kind: 'test', tool: 'dotnet', state: 'passed' }),
       run({ kind: 'test', tool: 'vitest', state: 'failed', counts: { errors: 0, warnings: 0, passed: 0, failed: 1, skipped: 0 } })
-    ])).toBe('test 1✗');
+    ])).toBe('test 1 failed');
   });
 });
 

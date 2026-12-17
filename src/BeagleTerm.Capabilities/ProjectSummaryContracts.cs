@@ -87,7 +87,10 @@ public sealed record ProjectCounts(
     [property: JsonPropertyName("operationsDone")] int OperationsDone,
     [property: JsonPropertyName("operationsFailed")] int OperationsFailed,
     [property: JsonPropertyName("operationsCancelled")] int OperationsCancelled,
-    [property: JsonPropertyName("checksRunning")] int ChecksRunning);
+    [property: JsonPropertyName("checksRunning")] int ChecksRunning,
+    // Operations that ran and exited non-zero: a verdict about the work (failing tests, findings), not a failure.
+    // operationsFailed counts only the machinery's faults (the daemon's RunOutcome).
+    [property: JsonPropertyName("operationsWithFindings")] int OperationsWithFindings = 0);
 
 /// <summary>
 /// The project's terminals' process trees summed: CPU as percent of one core, resident memory, listening ports.

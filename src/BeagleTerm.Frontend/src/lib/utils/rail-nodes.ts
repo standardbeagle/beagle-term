@@ -694,7 +694,7 @@ const KIND_WORD: Record<RailNodeKind, string> = {
 /** "last command failed", then "exit 1" when the process said (a tile never carries this). */
 export function lastFailurePhrases(n: RailNode): string[] {
   if (n.kind !== 'process' || !n.lastFailure) return [];
-  return n.lastFailure.exit !== undefined ? ['last command failed', `exit ${n.lastFailure.exit}`] : ['last command failed'];
+  return n.lastFailure.exit !== undefined ? ['last command failed to run', `exit ${n.lastFailure.exit}`] : ['last command failed to run'];
 }
 
 /**

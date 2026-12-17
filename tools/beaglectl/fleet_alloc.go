@@ -608,6 +608,28 @@ type fleetRunDay struct {
 	CapacityCores   *float64       `json:"capacityCores"`
 	UsedCores       *float64       `json:"usedCores"`
 	Utilisation     *float64       `json:"utilisation"`
+	// Outcomes (the daemon's classification; this only prints it). FleetFaults is nil from a daemon that predates them.
+	Passed               int            `json:"passed"`
+	Verdicts             int            `json:"verdicts"`
+	InfraFailures        int            `json:"infraFailures"`
+	InfraCauses          map[string]int `json:"infraCauses"`
+	CancelledBySystem    int            `json:"cancelledBySystem"`
+	Unknown              int            `json:"unknown"`
+	FleetFaults          *int           `json:"fleetFaults"`
+	InfraFailureRate     *float64       `json:"infraFailureRate"`
+	UnclassifiedRuns     int            `json:"unclassifiedRuns"`
+	UnclassifiedFailures int            `json:"unclassifiedFailures"`
+	BookedOverUsedCores  *float64       `json:"bookedOverUsedCores"`
+	BookedOverPeakMem    *float64       `json:"bookedOverPeakMem"`
+}
+
+// faults is the fleet's own failures, and the failures it cannot split (from hours recorded before outcomes, or a
+// daemon that predates them): those are failing tests and fleet faults together, and are printed apart as "+N?".
+func (d fleetRunDay) faults() (int, int) {
+	if d.FleetFaults == nil {
+		return 0, d.Failures
+	}
+	return *d.FleetFaults, d.UnclassifiedFailures
 }
 
 type fleetRunHostStats struct {
@@ -722,15 +744,40 @@ func renderStatsDays(w io.Writer, title string, h fleetRunHostStats) {
 		cores = fmt.Sprintf(" (%s cores)", trimFloat(*h.CapacityCores))
 	}
 	fmt.Fprintf(w, "%s%s\n", strings.ToUpper(title), cores)
-	fmt.Fprintf(w, "  %-10s %5s %4s %5s %8s %8s %8s %8s %6s  %s\n", "DAY", "RUNS", "FAIL", "CANCL", "CPU-H", "BOOKED-H", "P50", "P90", "UTIL", "KINDS")
+	// INFRA is the fleet's own failures (infra + cancelled by the system); VERDICT is failing tests, lint and builds:
+	// the work's result, a success for the fleet.
+	fmt.Fprintf(w, "  %-10s %5s %7s %6s %7s %5s %8s %8s %6s %6s %8s %8s %6s  %s\n", "DAY", "RUNS", "INFRA", "INFRA%", "VERDICT", "CANCL",
+		"CPU-H", "BOOKED-H", "BK/CPU", "BK/MEM", "P50", "P90", "UTIL", "KINDS")
+	unsplit := false
 	row := func(label string, d fleetRunDay) {
-		fmt.Fprintf(w, "  %-10s %5d %4d %5d %8s %8s %8s %8s %6s  %s\n", label, d.Runs, d.Failures, d.Cancelled,
-			trimFloat(d.CPUHours), trimFloat(d.BookedCoreHours), statsSecs(d.WaitP50Seconds), statsSecs(d.WaitP90Seconds), statsPct(d.Utilisation), statsKinds(d.Kinds))
+		faults, old := d.faults()
+		infra := strconv.Itoa(faults)
+		if old > 0 {
+			infra += fmt.Sprintf("+%d?", old)
+			unsplit = true
+		}
+		fmt.Fprintf(w, "  %-10s %5d %7s %6s %7d %5d %8s %8s %6s %6s %8s %8s %6s  %s\n", label, d.Runs, infra, statsPct(d.InfraFailureRate),
+			d.Verdicts, d.Cancelled, trimFloat(d.CPUHours), trimFloat(d.BookedCoreHours), statsRatio(d.BookedOverUsedCores),
+			statsRatio(d.BookedOverPeakMem), statsSecs(d.WaitP50Seconds), statsSecs(d.WaitP90Seconds), statsPct(d.Utilisation), statsKinds(d.Kinds))
 	}
 	for _, d := range h.Days {
 		row(d.Date, d)
 	}
 	row("total", h.Total)
+	if len(h.Total.InfraCauses) > 0 {
+		fmt.Fprintf(w, "  fleet faults by cause: %s\n", statsKinds(h.Total.InfraCauses))
+	}
+	if unsplit {
+		fmt.Fprintln(w, "  +N?: failures recorded before runs were classified (failing tests and fleet faults together, not split)")
+	}
+}
+
+// statsRatio prints how many times what ran a booking was (2.1x = booked twice what was used).
+func statsRatio(v *float64) string {
+	if v == nil {
+		return "-"
+	}
+	return trimFloat(*v) + "x"
 }
 
 func statsKinds(k map[string]int) string {

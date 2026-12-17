@@ -30,7 +30,7 @@ export interface DockStatusFacts {
   /** An interruption's words (INTERRUPTION_LABEL), when one is on it. */
   interrupted?: string;
   suspended: boolean;
-  /** Its last command failed. */
+  /** Its last command failed to run: the daemon said the machinery failed (`outcome.alerts`). Failing tests do not set it. */
   hasError: boolean;
 }
 
@@ -41,7 +41,7 @@ export function dockStatusMark(f: DockStatusFacts): DockStatusMark | null {
   if (f.interrupted) return { key: 'interrupted', icon: '⚠', tone: 'warning', label: f.interrupted };
   if (f.state === 'needs-input') return { key: 'needs-input', icon: '!', tone: 'attention', label: 'needs input' };
   if (f.state === 'disconnected') return { key: 'disconnected', icon: '⌁', tone: 'muted', label: 'disconnected' };
-  if (f.hasError) return { key: 'error', icon: '✗', tone: 'error', label: 'last command failed' };
+  if (f.hasError) return { key: 'error', icon: '✗', tone: 'error', label: 'last command failed to run' };
   if (f.suspended) return { key: 'suspended', icon: 'z', tone: 'muted', label: 'suspended' };
   if (f.state === 'stalled') return { key: 'stalled', icon: '⏸', tone: 'warning', label: 'gone quiet' };
   return null;

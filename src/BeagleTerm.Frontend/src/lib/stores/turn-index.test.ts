@@ -110,17 +110,29 @@ describe('turn index', () => {
   it('lastOutcome holds the last failure until the next turn starts there', () => {
     pending('a');
     index.started('a', 'x-a', 1);
-    index.finished('x-a', { exit: 0, reason: 'complete' });
+    index.finished('x-a', { exit: 0, reason: 'complete', outcome: { outcome: 'passed', alerts: false } });
     expect(index.lastOutcome('p1')).toBeUndefined();
 
     pending('b');
     index.started('b', 'x-b', 2);
-    index.finished('x-b', { exit: 3, reason: 'complete' });
-    expect(index.lastOutcome('p1')).toEqual({ exit: 3, reason: 'complete' });
+    index.finished('x-b', { exit: 127, reason: 'complete', outcome: { outcome: 'infra-failed', cause: 'tool-missing', alerts: true } });
+    expect(index.lastOutcome('p1')).toEqual({ exit: 127, reason: 'complete' });
 
     pending('c');
-    expect(index.lastOutcome('p1')).toEqual({ exit: 3, reason: 'complete' });
+    expect(index.lastOutcome('p1')).toEqual({ exit: 127, reason: 'complete' });
     index.started('c', 'x-c', 3);
+    expect(index.lastOutcome('p1')).toBeUndefined();
+  });
+
+  it('failing tests are a delivered verdict, not a failure: nothing is held for them', () => {
+    pending('a');
+    index.started('a', 'x-a', 1);
+    index.finished('x-a', { exit: 1, reason: 'complete', outcome: { outcome: 'failed-verdict', cause: 'tests-failed', alerts: false } });
+    expect(index.lastOutcome('p1')).toBeUndefined();
+    // No outcome from the daemon (an older one): never a failure the daemon did not name.
+    pending('b');
+    index.started('b', 'x-b', 2);
+    index.finished('x-b', { exit: 3, reason: 'complete' });
     expect(index.lastOutcome('p1')).toBeUndefined();
   });
 

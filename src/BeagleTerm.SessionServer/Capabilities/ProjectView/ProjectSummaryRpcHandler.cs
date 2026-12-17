@@ -136,7 +136,7 @@ internal sealed class ProjectSummaryRpcHandler : CapabilityHandler
         var operations = new List<OperationFact>();
         foreach (var op in Operations())
             if (op.Launched && Resolve(op.Cwd) is { } where)
-                operations.Add(new OperationFact(op.Id, where.Project, op.State, op.ExitCode, op.StartedAt, op.FinishedAt));
+                operations.Add(new OperationFact(op.Id, where.Project, op.State, op.ExitCode, op.StartedAt, op.FinishedAt, op.Command));
 
         var checks = new List<CheckFact>();
         foreach (var run in CheckRuns())

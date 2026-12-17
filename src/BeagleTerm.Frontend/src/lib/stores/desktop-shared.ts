@@ -10,6 +10,7 @@ import { isViewProcess } from '$lib/types/desktop';
 import type { Execution, HistoryEntry } from '$lib/types';
 import type { EditorFileIdentity } from '$lib/utils/editor-file';
 import { turnIndex, type EndReason } from './turn-index.svelte';
+import type { RunOutcome } from '../utils/run-outcome';
 
 export type { EndReason } from './turn-index.svelte';
 
@@ -85,11 +86,13 @@ export function appendExecution(
  */
 export function endExecution(
   e: Execution,
-  end: { exit?: number; endTime?: Date; reason: EndReason; hydrating?: boolean }
+  end: { exit?: number; endTime?: Date; reason: EndReason; hydrating?: boolean; outcome?: RunOutcome }
 ): void {
-  if (!end.hydrating) turnIndex.finished(e.id, { exit: end.exit, reason: end.reason });
+  if (!end.hydrating) turnIndex.finished(e.id, { exit: end.exit, reason: end.reason, outcome: end.outcome });
   if (!e.endTime) e.endTime = end.endTime ?? new Date();
   if (end.exit !== undefined) e.exitCode = end.exit;
+  // The daemon's verdict on how it ended (run-outcome.ts): what the block, the dock and the tab render.
+  if (end.outcome) e.outcome = end.outcome;
   if (e.backgrounded && end.exit !== undefined) e.backgrounded = false;
 }
 

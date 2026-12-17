@@ -563,6 +563,27 @@ export function shareText(v: number | undefined | null): string {
   return v === undefined || v === null || !Number.isFinite(v) ? '–' : `${Math.round(v * 100)}%`;
 }
 
+/**
+ * A day's fleet faults as the daemon split them: "3", or "3+5?" when it also holds failures from before runs were
+ * classified (failing tests and fleet faults together, which nothing can split now). An older daemon that sends no
+ * `fleetFaults` has only those. This draws the daemon's numbers; it decides nothing.
+ */
+export function faultsText(d: { failures: number; fleetFaults?: number; unclassifiedFailures?: number }): string {
+  const faults = d.fleetFaults ?? 0;
+  const unsplit = d.fleetFaults === undefined ? d.failures : (d.unclassifiedFailures ?? 0);
+  return unsplit > 0 ? `${faults}+${unsplit}?` : String(faults);
+}
+
+/** The daemon's infra causes as "queue-timeout 3, lost 1", largest first. */
+export function causesText(causes: Record<string, number> | undefined): string {
+  return Object.entries(causes ?? {}).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([k, n]) => `${k} ${n}`).join(', ');
+}
+
+/** 2.14 → "2.1x" (booked over used); "–" when unknown. */
+export function ratioText(v: number | undefined | null): string {
+  return v === undefined || v === null || !Number.isFinite(v) ? '–' : `${Math.round(v * 10) / 10}x`;
+}
+
 export interface StatsChartBar {
   date: string;
   x: number;
