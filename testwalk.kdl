@@ -1,0 +1,48 @@
+// testwalk.kdl — BeagleTerm's tests as testwalk runs them (https://github.com/standardbeagle/testwalk).
+//
+// Today this file holds the state-model tiers only: the daemon's lifecycle models under tests/Statewalk/models,
+// checked by statewalk and driven against the daemon's own handlers hosted in-process on a test clock
+// (tests/Statewalk/README.md). The main gate (.NET unit tests, vitest, svelte-check) still runs through tman
+// (`tman gate`, .tman.kdl); it moves here in its own change.
+//
+//   testwalk --tier models        check every model and run its generated scenarios
+//   testwalk --tier models-tlc    TLC's second opinion on every model (docker; named only)
+//
+// Run it on a fleet runner, never on the hub: `fleet-run -- testwalk --tier models`. Needs dotnet, statewalk
+// and testwalk on PATH. The driver builds into its own bin/ and the generated scenarios go under .statewalk/
+// (both gitignored); each tier's reports go where testwalk puts every tier's.
+
+// The driver, and the daemon it hosts, built once for every run.
+build "dotnet" "build" "tests/Statewalk/Driver" "-c" "Release" "-v" "q" "--nologo"
+// The scenarios, generated from the models on every run, so they never drift from a model's edit: every
+// transition, every pair of transitions, every refusal and every parameter class.
+build "statewalk" "gen" "tests/Statewalk/models/lease.kdl" "--out" ".statewalk/features/lease"
+build "statewalk" "gen" "tests/Statewalk/models/overuse.kdl" "--out" ".statewalk/features/overuse"
+build "statewalk" "gen" "tests/Statewalk/models/mailbox.kdl" "--out" ".statewalk/features/mailbox"
+build "statewalk" "gen" "tests/Statewalk/models/program-status.kdl" "--out" ".statewalk/features/program-status"
+build "statewalk" "gen" "tests/Statewalk/models/desktops.kdl" "--out" ".statewalk/features/desktops"
+
+tier "models" {
+    statewalk "check" "tests/Statewalk/models/lease.kdl"
+    statewalk "check" "tests/Statewalk/models/overuse.kdl"
+    statewalk "check" "tests/Statewalk/models/mailbox.kdl"
+    statewalk "check" "tests/Statewalk/models/program-status.kdl"
+    statewalk "check" "tests/Statewalk/models/desktops.kdl"
+    // No --refusals: refusals.feature already tries every forbidden attempt once per reachable world, and probing
+    // after every step lets one refusal that disagrees end every scenario that reaches its state.
+    statewalk "run" "tests/Statewalk/models/lease.kdl" ".statewalk/features/lease" "--driver" "dotnet tests/Statewalk/Driver/bin/Release/net10.0/BeagleTerm.Statewalk.Driver.dll" "--adapter" "rpc" "--deadline" "60"
+    statewalk "run" "tests/Statewalk/models/overuse.kdl" ".statewalk/features/overuse" "--driver" "dotnet tests/Statewalk/Driver/bin/Release/net10.0/BeagleTerm.Statewalk.Driver.dll" "--adapter" "rpc" "--deadline" "60"
+    statewalk "run" "tests/Statewalk/models/mailbox.kdl" ".statewalk/features/mailbox" "--driver" "dotnet tests/Statewalk/Driver/bin/Release/net10.0/BeagleTerm.Statewalk.Driver.dll" "--adapter" "rpc" "--deadline" "60"
+    statewalk "run" "tests/Statewalk/models/program-status.kdl" ".statewalk/features/program-status" "--driver" "dotnet tests/Statewalk/Driver/bin/Release/net10.0/BeagleTerm.Statewalk.Driver.dll" "--adapter" "rpc" "--deadline" "60"
+    statewalk "run" "tests/Statewalk/models/desktops.kdl" ".statewalk/features/desktops" "--driver" "dotnet tests/Statewalk/Driver/bin/Release/net10.0/BeagleTerm.Statewalk.Driver.dll" "--adapter" "rpc" "--deadline" "60"
+}
+
+// TLC in a container (statewalk tlc: --rm, --network none, labelled with the tman run testwalk puts it under).
+tier "models-tlc" {
+    named-only
+    statewalk "tlc" "tests/Statewalk/models/lease.kdl"
+    statewalk "tlc" "tests/Statewalk/models/overuse.kdl"
+    statewalk "tlc" "tests/Statewalk/models/mailbox.kdl"
+    statewalk "tlc" "tests/Statewalk/models/program-status.kdl"
+    statewalk "tlc" "tests/Statewalk/models/desktops.kdl"
+}

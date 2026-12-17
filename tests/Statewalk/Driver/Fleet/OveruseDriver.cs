@@ -4,7 +4,7 @@ using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Fleet;
 using Microsoft.Extensions.Time.Testing;
 
-namespace Fleet.Statewalk;
+namespace BeagleTerm.Statewalk;
 
 /// <summary>
 /// models/overuse.kdl against the daemon's over-use check (FleetOveruse) on a test clock, its machine a fake

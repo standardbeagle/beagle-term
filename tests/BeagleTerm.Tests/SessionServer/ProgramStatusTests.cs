@@ -944,6 +944,32 @@ public class ProgramStatusProcessTests
         Assert.Equal(["d1"], Ids(rig));
     }
 
+    /// <summary>
+    /// Found by the program-status model (tests/Statewalk/models/program-status.kdl): a claude that quit with a
+    /// subagent still running took its records with it, but not its Stop hook's account of that subagent — the shell
+    /// it left read "working · background" for as long as the terminal lived.
+    /// </summary>
+    [Fact]
+    public async Task WhenTheAgentUnderTheShellIsGone_ItsBackgroundWorkIsNoLongerHeld()
+    {
+        var rig = Make("bash", "p-gone-bg-" + Guid.NewGuid().ToString("N")[..8]);
+        rig.Proc.ProcessTable = () => [new(1, 0, "bash", []), new(2, 1, "claude", [])];
+        rig.Proc.RunsAnotherAgentThan("none", DateTime.UtcNow);
+        rig.Proc.ReportLifecycle(ActivityClassifier.Idle, ManagedProcess.StopHookSource, null, DateTime.UtcNow.AddSeconds(-30));
+        var tasks = new[] { BgTask("ab53b695c688b0844", "subagent", "running") };
+        rig.Proc.ReportBackground(ActivityClassifier.FromReportedTasks(tasks), tasks, ClaudeHookScope.Agent);
+        await FeedAndSettle(rig, Osc("7501;state=working:id=ab53b695c688b0844:app=claude-code"));
+        Assert.True(rig.Proc.CurrentActivity(DateTime.UtcNow)!.InBackground);
+
+        rig.Proc.ProcessTable = () => [new(1, 0, "bash", [])];
+        rig.Proc.RunsAnotherAgentThan("none", DateTime.UtcNow);
+
+        Assert.Null(rig.Proc.DetectedAgent);
+        Assert.Empty(Ids(rig));
+        var after = rig.Proc.CurrentActivity(DateTime.UtcNow.Add(ActivityClassifier.BackgroundEndGrace).AddSeconds(1))!;
+        Assert.False(after.InBackground);
+    }
+
     private static List<JsonElement> Sent(MemoryStream sink, string method) =>
         Encoding.UTF8.GetString(sink.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries)
             .Select(l => JsonDocument.Parse(l).RootElement.Clone())

@@ -15,8 +15,8 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="BeagleTerm.Tests" />
-    <!-- The statewalk driver hosts the fleet handlers in-process on a test clock (tests/Statewalk/fleet). -->
-    <InternalsVisibleTo Include="Fleet.Statewalk.Driver" />
+    <!-- The statewalk driver hosts the daemon's handlers in-process on a test clock (tests/Statewalk). -->
+    <InternalsVisibleTo Include="BeagleTerm.Statewalk.Driver" />
   </ItemGroup>
 
   <ItemGroup>

@@ -179,7 +179,7 @@ public sealed partial class FleetOveruseTests
         return (rig, ep);
     }
 
-    /// <summary>statewalk (tests/Statewalk/fleet, overuse.kdl): reset → detectOrphan → replyNeedsUser.</summary>
+    /// <summary>statewalk (tests/Statewalk/models/overuse.kdl): reset → detectOrphan → replyNeedsUser.</summary>
     [Fact]
     public async Task AWatchedIncident_AnsweredNeedsUser_AsksTheUserAtOnce()
     {
@@ -191,7 +191,7 @@ public sealed partial class FleetOveruseTests
         Assert.Equal(("asked", "needs-user"), (ep.Stage, ep.Escalated));
     }
 
-    /// <summary>statewalk (tests/Statewalk/fleet, overuse.kdl): reset → detectOrphan → replyKilled → fiveMinutes.</summary>
+    /// <summary>statewalk (tests/Statewalk/models/overuse.kdl): reset → detectOrphan → replyKilled → fiveMinutes.</summary>
     [Fact]
     public async Task AWatchedIncident_AnsweredKilled_ButStillOver_IsPutToTheUserAfterTheWindow()
     {

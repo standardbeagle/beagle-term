@@ -4,15 +4,17 @@ using System.Text.Json.Nodes;
 using BeagleTerm.SessionServer;
 using BeagleTerm.Terminal;
 
-namespace Fleet.Statewalk;
+namespace BeagleTerm.Statewalk;
 
 /// <summary>
-/// Drives the BeagleTerm daemon's fleet manager for statewalk. It hosts the daemon's own handlers in this
-/// process (<see cref="LeaseDriver"/>: FleetRpcHandler over a lease table; <see cref="OveruseDriver"/>: the
-/// over-use check behind FleetRpcHandler) and sends them the JSON-RPC requests <c>beaglectl fleet …</c> and
-/// the MCP tools send, each reset on a fresh test clock and a fresh temp directory. Nothing here opens a
-/// socket, reads the user's configuration or reaches a running daemon, so the user's own fleet is never
-/// touched. Which driver answers is chosen by the model's fixture.
+/// Drives the BeagleTerm daemon for statewalk. It hosts the daemon's own handlers in this process
+/// (<see cref="LeaseDriver"/>: FleetRpcHandler over a lease table; <see cref="OveruseDriver"/>: the over-use
+/// check behind FleetRpcHandler; <see cref="MailboxDriver"/>: MessageRpcHandler over two terminals;
+/// <see cref="ProgramStatusDriver"/>: one terminal's program status records behind ProcessRpcHandler;
+/// <see cref="DesktopsDriver"/>: DesktopRpcHandler over a temp desktops.db) and sends
+/// them the JSON-RPC requests <c>beaglectl</c> and the MCP tools send, each reset on a fresh test clock and a
+/// fresh temp directory. Nothing here opens a socket, reads the user's configuration or reaches a running daemon,
+/// so the user's own terminals and fleet are never touched. Which driver answers is chosen by the model's fixture.
 /// </summary>
 static class Program
 {
@@ -50,7 +52,7 @@ static class Program
                     {
                         case "hello":
                             reply = request.Protocol == Protocol.Version
-                                ? new Reply { Result = "ok", Driver = "beagleterm-fleet", Adapters = ["rpc"], Capabilities = ["clock"] }
+                                ? new Reply { Result = "ok", Driver = "beagleterm-daemon", Adapters = ["rpc"], Capabilities = ["clock"] }
                                 : Reply.Fault($"this driver speaks protocol {Protocol.Version}, not {request.Protocol}");
                             break;
                         case "reset":
@@ -59,9 +61,13 @@ static class Program
                             {
                                 LeaseDriver.Fixture => new LeaseDriver(Path.Combine(scratch, "r" + Guid.NewGuid().ToString("N")[..8])),
                                 OveruseDriver.Fixture => new OveruseDriver(),
+                                MailboxDriver.Fixture => new MailboxDriver(),
+                                ProgramStatusDriver.Fixture => new ProgramStatusDriver(),
+                                DesktopsDriver.Fixture => new DesktopsDriver(Path.Combine(scratch, "d" + Guid.NewGuid().ToString("N")[..8])),
                                 _ => null,
                             };
-                            reply = driver is null ? Reply.Unsupported($"no fixture '{request.Fixture}'") : Reply.Ok();
+                            reply = driver is null ? Reply.Unsupported($"no fixture '{request.Fixture}'")
+                                : await driver.StartAsync() ?? Reply.Ok();
                             break;
                         case "perform":
                         case "advance":
@@ -98,6 +104,9 @@ static class Program
 
 interface IScenarioDriver : IDisposable
 {
+    /// <summary>Puts the hosted daemon in the fixture's state; a reply only when it could not.</summary>
+    Task<Reply?> StartAsync() => Task.FromResult<Reply?>(null);
+
     Task<Reply> PerformAsync(Request request);
     Task<Reply> ObserveAsync(string machine, string instance);
 }
@@ -111,8 +120,16 @@ sealed class Peer
     private readonly MemoryStream _sink = new();
     public ServerClient Client { get; }
 
-    public Peer() => Client = new ServerClient(new StreamReader(Stream.Null),
-        new StreamWriter(new LockedStream(_sink), new UTF8Encoding(false)) { AutoFlush = true });
+    /// <param name="clients">The daemon's client table to register in, for a handler that looks other clients up
+    /// (who holds a terminal, whether a caller is a window); null for one that does not.</param>
+    public Peer(System.Collections.Concurrent.ConcurrentDictionary<string, ServerClient>? clients = null)
+    {
+        Client = new ServerClient(new StreamReader(Stream.Null),
+            new StreamWriter(new LockedStream(_sink), new UTF8Encoding(false)) { AutoFlush = true });
+        if (clients is null) return;
+        clients[Client.Id] = Client;
+        Client.Callers = new CallerDirectory(clients);
+    }
 
     public JsonElement? Reply(int id)
     {
