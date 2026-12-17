@@ -727,9 +727,9 @@ public class ActivityPublisherTests
         // Later idle ticks keep it: nothing has read it.
         Assert.Equal(outcome, publisher.TrackTurn("p1", new ActivityClassifier.Verdict(ActivityClassifier.Idle, "x"), T0.AddMinutes(5)));
 
-        Assert.True(handler.SettleOutcome!("p1"));
+        Assert.True(handler.SettleOutcome!("p1", ActivityPublisher.WireMs(outcome!.At)));
         Assert.Null(publisher.TrackTurn("p1", new ActivityClassifier.Verdict(ActivityClassifier.Idle), T0.AddMinutes(6)));
-        Assert.False(handler.SettleOutcome!("p1"));
+        Assert.False(handler.SettleOutcome!("p1", null));
     }
 
     [Fact]

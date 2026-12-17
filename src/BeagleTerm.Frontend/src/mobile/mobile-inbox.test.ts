@@ -508,7 +508,7 @@ describe('clearing the inbox from the phone', () => {
     expect(row).toMatchObject({ kind: 'outcome', key: 'term:p-done' });
 
     expect(await store.dismiss(row)).toBeNull();
-    expect(t.sent.find((s) => s.method === 'process:settle-outcome')?.payload).toEqual({ processId: 'p-done', sessionManagerId: 'sm-1' });
+    expect(t.sent.find((s) => s.method === 'process:settle-outcome')?.payload).toEqual({ processId: 'p-done', sessionManagerId: 'sm-1', at: NOW - 10_000 });
     expect(store.inbox.done).toEqual([]);
     store.stop();
   });
@@ -537,7 +537,7 @@ describe('clearing the inbox from the phone', () => {
     expect(dismisses).toHaveLength(2);
     expect(dismisses).toContainEqual({ sessionManagerId: 'sm-1', ids: ['l-1', 'l-2'] });
     expect(dismisses).toContainEqual({ sessionManagerId: route, ids: ['r-1'] });
-    expect(t.sent.filter((s) => s.method === 'process:settle-outcome').map((s) => s.payload)).toEqual([{ processId: 'p-done', sessionManagerId: 'sm-1' }]);
+    expect(t.sent.filter((s) => s.method === 'process:settle-outcome').map((s) => s.payload)).toEqual([{ processId: 'p-done', sessionManagerId: 'sm-1', at: NOW - 10_000 }]);
     expect(store.inbox.done).toEqual([]);
     store.stop();
   });

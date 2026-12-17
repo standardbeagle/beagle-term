@@ -53,7 +53,7 @@ sealed class HookOrderDriver : IScenarioDriver
     }
 
     public async Task<Reply?> StartAsync() =>
-        await HookAsync("UserPromptSubmit", ActivityClassifier.Working, 0) is { } refused
+        await HookAsync("UserPromptSubmit", ActivityClassifier.Working, 0, null) is { } refused
             ? Reply.Fault($"the fixture's UserPromptSubmit was refused: {refused.Code}")
             : null;
 
