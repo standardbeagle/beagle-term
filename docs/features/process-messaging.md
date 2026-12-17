@@ -187,7 +187,7 @@ written to disk.
 
 **typed**: the daemon writes a single line into the target's PTY:
 
-    [from %3 lead | m12 re m9] the message text⏎
+    [from %3 lead | m12-3f9a1c re m9-3f9a1c] the message text⏎
 
 Rules for typed delivery:
 
@@ -280,7 +280,7 @@ does that for mailbox mail: the idle ping.
 When a terminal has unread mailbox messages and is, or becomes, `idle`, the daemon types one line and
 presses Enter:
 
-    [beagleterm] 1 unread message from %9 claude (m1): read it with message_read (or beaglectl msg recv)
+    [beagleterm] 1 unread message from %9 claude (m1-3f9a1c): read it with message_read (or beaglectl msg recv)
 
 Several messages name the count, up to three senders and five ids. The line carries addresses and ids,
 never a body.

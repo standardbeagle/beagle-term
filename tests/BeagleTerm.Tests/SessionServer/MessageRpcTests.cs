@@ -842,7 +842,7 @@ public partial class MessageRpcTests
         rig.Mate.ReportActivity(ActivityClassifier.Idle, null, DateTime.UtcNow);
         var d = await rig.Handler.SendFromDaemonAsync("p-mate", "BeagleTerm fleet", "cap it\nto 2 cores\u001b[0m", typed: true, CancellationToken.None);
         Assert.True(d.Delivered);
-        Assert.Matches(@"^\[BeagleTerm fleet \| m\d+\] cap it to 2 cores\[0m\r$", rig.MatePty.Typed);
+        Assert.Matches(@"^\[BeagleTerm fleet \| m\d+-[0-9a-f]{6}\] cap it to 2 cores\[0m\r$", rig.MatePty.Typed);
     }
 
     [Theory]
