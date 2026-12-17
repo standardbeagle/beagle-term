@@ -34,6 +34,8 @@ sealed class ActivityQuietDriver : IScenarioDriver
     private readonly FeedPty _pty = new(pid: 1);
     private readonly ManagedProcess _term;
     private readonly string _token;
+    // Every tool call and subagent has its own id, as Claude Code gives it: an id whose end has been heard is over for good.
+    private int _tool, _sub;
 
     public ActivityQuietDriver()
     {
@@ -74,10 +76,10 @@ sealed class ActivityQuietDriver : IScenarioDriver
         {
             "prompt" => await HookAsync("UserPromptSubmit", ActivityClassifier.Working),
             "stop" => await HookAsync("Stop", ActivityClassifier.Idle),
-            "toolStarts" => await HookAsync("PreToolUse", ActivityClassifier.Working, toolUseId: "toolu_1", toolName: "Bash"),
-            "toolEnds" => await HookAsync("PostToolUse", ActivityClassifier.Working, toolUseId: "toolu_1", toolName: "Bash"),
-            "subStarts" => await HookAsync("SubagentStart", null, agentId: "a-1", agentType: "Explore"),
-            "subEnds" => await HookAsync("SubagentStop", null, agentId: "a-1", agentType: "Explore"),
+            "toolStarts" => await HookAsync("PreToolUse", ActivityClassifier.Working, toolUseId: $"toolu_{++_tool}", toolName: "Bash"),
+            "toolEnds" => await HookAsync("PostToolUse", ActivityClassifier.Working, toolUseId: $"toolu_{_tool}", toolName: "Bash"),
+            "subStarts" => await HookAsync("SubagentStart", null, agentId: $"a-{++_sub}", agentType: "Explore"),
+            "subEnds" => await HookAsync("SubagentStop", null, agentId: $"a-{_sub}", agentType: "Explore"),
             "silenceBusy" or "silenceAtRest" or "silenceStuck" => Silence(),
             _ => Reply.Unsupported($"no binding for {r.Machine}.{r.Action}"),
         };

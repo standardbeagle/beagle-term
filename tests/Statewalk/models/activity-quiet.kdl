@@ -46,14 +46,14 @@ machine "Tool" {
     state "Running" observe="(PreToolUse landed, its PostToolUse has not)"
     instance "tool"
 
-    action "toolStarts" environment=#true description="PreToolUse toolu_1 (Bash)" {
+    action "toolStarts" environment=#true description="PreToolUse of a new tool call (Bash)" {
         move from="None" to="Running"
         roles "agent"
         requires "turn is Working" bound=#true
         effect instance="silent" from="Long" to="Fresh"
         effect instance="display" from="Quiet" to="Calm"
     }
-    action "toolEnds" environment=#true description="PostToolUse toolu_1" {
+    action "toolEnds" environment=#true description="PostToolUse of that call" {
         move from="Running" to="None"
         roles "agent"
         effect instance="silent" from="Long" to="Fresh"
@@ -66,13 +66,13 @@ machine "Sub" {
     state "Running" observe="(SubagentStart landed, its SubagentStop has not)"
     instance "sub"
 
-    action "subStarts" environment=#true description="SubagentStart a-1 (Explore)" {
+    action "subStarts" environment=#true description="SubagentStart of a new subagent (Explore)" {
         move from="None" to="Running"
         roles "agent"
         effect instance="silent" from="Long" to="Fresh"
         effect instance="display" from="Quiet" to="Calm"
     }
-    action "subEnds" environment=#true description="SubagentStop a-1" {
+    action "subEnds" environment=#true description="SubagentStop of that subagent" {
         move from="Running" to="None"
         roles "agent"
         effect instance="silent" from="Long" to="Fresh"
