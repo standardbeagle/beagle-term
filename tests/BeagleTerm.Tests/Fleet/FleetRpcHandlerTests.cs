@@ -64,7 +64,8 @@ public sealed class FleetRpcHandlerTests : IDisposable
         public EventBus Bus { get; } = new();
         public FleetLeaseTable? Table { get; }
 
-        public Rig(FleetRpcHandlerTests t, bool owner, string? file = null, FakeTimeProvider? time = null, FleetHome? home = null)
+        public Rig(FleetRpcHandlerTests t, bool owner, string? file = null, FakeTimeProvider? time = null, FleetHome? home = null,
+            Func<string, bool>? isLive = null, FleetAllocations? allocations = null)
         {
             var resources = new FleetResourceFile(file ?? Path.Combine(t._dir, "fleet-resources.json"));
             var hasTable = home?.MayOwn ?? owner;
@@ -77,7 +78,7 @@ public sealed class FleetRpcHandlerTests : IDisposable
                     Table.AddResource(new FleetResource("basebox2-win", "e2e-windows"));
                 }
             }
-            Handler = new FleetRpcHandler(Table, hasTable ? resources : null, Feed, t._live.Contains, pid => "name of " + pid, time, home: home)
+            Handler = new FleetRpcHandler(Table, hasTable ? resources : null, Feed, isLive ?? t._live.Contains, pid => "name of " + pid, time, allocations, home: home)
             {
                 Bus = Bus,
             };
@@ -342,7 +343,7 @@ public sealed class FleetRpcHandlerTests : IDisposable
             Assert.Equal("invalid", Reason(await Call(first, first.NewPeer(), "fleet.addResource", new { name = "bad name", kind = "k" })));
         }
         Assert.True(File.Exists(file));
-        Assert.False(File.Exists(file + ".tmp"));
+        Assert.False(File.Exists(FleetFiles.StagePath(file)));
         Assert.True(File.Exists(Path.Combine(_dir, "fleet-leases.json")));
 
         // A restarted owner (a live upgrade keeps the terminals): the same resources, the same leases, in the same order.
@@ -590,6 +591,80 @@ public sealed class FleetRpcHandlerTests : IDisposable
         time.Advance(FleetRpcHandler.WaiterGoneGrace + FleetRpcHandler.SweepEvery);
         Assert.NotNull(rig.Table!.Get(redialled));
         Assert.NotNull(rig.Table!.Get(parked));
+    }
+
+    [Fact]
+    public async Task ATerminalThatExitsWhileItsLeaseIsBeingGranted_HoldsNothing()
+    {
+        // The exit lands between the proof that the caller is live and the table taking its request: ProcessGone ends
+        // the holder's leases — none yet — and the lease it then got stood for its TTL, held by nobody.
+        var (pid, token) = Terminal();
+        FleetRpcHandler? handler = null;
+        bool Live(string p)
+        {
+            if (p != pid || !_live.Contains(p)) return _live.Contains(p);
+            // The first look says live; then the process leaves the index and ProcessGone runs, before the table is asked.
+            _live.Remove(p);
+            handler!.OnProcessGone(p);
+            return true;
+        }
+        using var rig = new Rig(this, owner: true, isLive: Live);
+        handler = rig.Handler;
+
+        var reply = await Call(rig, rig.NewPeer(), "fleet.lease", new { target = "basebox-win", callerToken = token });
+        Assert.Equal("no-identity", Reason(reply));
+        Assert.Empty(rig.Table!.Leases());
+        Assert.Contains("holder-exited", JsonSerializer.Serialize(
+            Assert.Single(rig.Bus.Recent(EventFilter.Everything), e => e.Type == EventTypes.FleetReleased).Data));
+    }
+
+    [Fact]
+    public async Task Elsewhere_AWaiterThatRedials_KeepsItsPlace_WhenItsOldConnectionIsCleanedUpDuringTheNewOnesLongPoll()
+    {
+        // The old connection's cleanup runs after a bounded drain, so it lands while the renew from the new connection
+        // is still long-polling the owner (25 s): it used to find the lease tied to the old connection and give the
+        // place up after the 20 s grace, under the poll.
+        var time = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        using var rig = new Rig(this, owner: false, time: time);
+        var (_, token) = Terminal();
+        var window = rig.NewWindow();
+        var broken = rig.NewPeer();
+        var leasing = Call(rig, broken, "fleet.lease", new { target = "e2e-windows", callerToken = token, whileConnected = true });
+        var req = await Requested(window, 0, leasing);
+        await Answer(rig, window, req.GetProperty("forwardId").GetString()!, new { ok = true, result = new { lease = new { id = "lease-9", state = "queued" } } });
+        await leasing.WaitAsync(Bound);
+
+        var renewing = Call(rig, rig.NewPeer(), "fleet.renew", new { leaseId = "lease-9", callerToken = token, waitMs = 25_000, whileConnected = true });
+        var renew = await Requested(window, 1, renewing);
+        rig.Handler.CleanupClient(broken.Client.Id);
+        time.Advance(FleetRpcHandler.WaiterGoneGrace + TimeSpan.FromSeconds(1));
+        await Task.Delay(200);
+        Assert.DoesNotContain(window.Frames(), f => f.TryGetProperty("method", out var m) && m.GetString() == "fleet.forwardRequested"
+            && f.GetProperty("params").GetProperty("method").GetString() == "fleet.release");
+
+        await Answer(rig, window, renew.GetProperty("forwardId").GetString()!, new { ok = true, result = new { lease = new { id = "lease-9", state = "queued" } } });
+        await renewing.WaitAsync(Bound);
+    }
+
+    [Fact]
+    public async Task Elsewhere_AReservationWhoseHolderExitsWhileItIsWithTheOwner_IsGivenUp()
+    {
+        // fleet.reserve waits on the aggregator for up to 80 s. A holder that exited meanwhile found nothing recorded to
+        // give up, and the reservation — which has no TTL — stood until the aggregator's daemon exited.
+        using var rig = new Rig(this, owner: false,
+            allocations: await FleetAllocationRpcTests.NewAllocations(new FleetAllocationRpcTests.FakeLauncher(), aggregates: false));
+        var (pid, token) = Terminal();
+        var window = rig.NewWindow();
+        var reserving = Call(rig, rig.NewPeer(), "fleet.reserve", new { machine = "builder", cores = 2, callerToken = token });
+        var req = await Requested(window, 0, reserving);
+        _live.Remove(pid);
+        rig.Handler.OnProcessGone(pid);
+        await Answer(rig, window, req.GetProperty("forwardId").GetString()!, new { ok = true, result = new { allocation = new { id = "h-1" } } });
+        await reserving.WaitAsync(Bound);
+
+        var undo = await Requested(window, 1);
+        Assert.Equal("fleet.unreserve", undo.GetProperty("method").GetString());
+        Assert.Equal(pid, undo.GetProperty("processId").GetString());
     }
 
     [Fact]

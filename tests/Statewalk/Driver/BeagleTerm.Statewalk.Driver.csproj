@@ -19,6 +19,16 @@
     <RestorePackagesWithLockFile>false</RestorePackagesWithLockFile>
   </PropertyGroup>
 
+  <!--
+    Built only as -c Statewalk (testwalk.kdl's models tier): that configuration is the one in which the daemon compiles
+    its pause points (StatewalkSeams), which the concurrency models' drivers park its threads at. The configuration
+    flows to every project this one references, so the seamed daemon builds into its own bin/Statewalk and
+    obj/Statewalk, never where a Release build or a package is made.
+  -->
+  <Target Name="StatewalkConfigurationOnly" BeforeTargets="PrepareForBuild" Condition="'$(Configuration)' != 'Statewalk'">
+    <Error Text="Build the statewalk driver with -c Statewalk: its concurrency drivers use the daemon's pause points, which only that configuration compiles." />
+  </Target>
+
   <ItemGroup>
     <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" Version="10.11.1" />
   </ItemGroup>

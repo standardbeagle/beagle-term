@@ -61,7 +61,7 @@ internal sealed class FleetLeaseFile(string path)
     {
         lock (_gate)
         {
-            var tmp = path + ".tmp";
+            var tmp = FleetFiles.StagePath(path);
             try
             {
                 Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path)!);

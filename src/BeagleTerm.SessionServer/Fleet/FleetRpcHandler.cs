@@ -225,6 +225,12 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
             _table.ReleaseHolder(new FleetHolder(FleetHolder.LocalHost, processId, null), "holder-exited");
             return;
         }
+        ForwardExit(processId);
+    }
+
+    /// <summary>Elsewhere: what <paramref name="processId"/> holds on the owner through the window is given up (each once).</summary>
+    private void ForwardExit(string processId)
+    {
         if (_forwardedReserves.TryRemove(processId, out _))
         {
             _ = Task.Run(async () =>
@@ -311,6 +317,11 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
         if (request.GetStringParam(ProcessTokens.Param) is null) client.TryDeclareWindow(request);
         if (_table is not null && await _home.OwnsAsync(ct).ConfigureAwait(false))
         {
+            // Not before the owner has taken its table on: the leases its last run held are not in it yet.
+            await _taken.Task.WaitAsync(ct).ConfigureAwait(false);
+#if STATEWALK_SEAMS
+            StatewalkSeams.At("fleet.route.owned");
+#endif
             await OwnAsync(client, request, method, needsHolder, ct).ConfigureAwait(false);
             return;
         }
@@ -332,6 +343,15 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
         var wait = method == "fleet.reserve" ? ReserveWaitOf(request, MaxForwardedReserveWait) : WaitOf(request);
         if (method == "fleet.reserve" && wait is { } w) args["waitMs"] = (long)w.TotalMilliseconds;
         var timeout = ForwardTimeout + (wait ?? TimeSpan.Zero);
+        // A waiter that asks about its lease again is its waiter from now, not from the answer: a renew long-polls
+        // the owner for up to 25 s, and the cleanup of the connection it replaced (a redial) found the lease still
+        // tied to the old one, scheduled its release after the 20 s grace, and gave the place up under the poll.
+        if (callerPid is not null && method == "fleet.renew" && WhileConnected(request)
+            && request.GetStringParam("leaseId") is { Length: > 0 and <= MaxIdChars } waitedOn)
+            TieForwardedWait(waitedOn, client.Id, callerPid);
+#if STATEWALK_SEAMS
+        StatewalkSeams.At("fleet.forward.sent");
+#endif
         var answer = await ForwardAsync(method, args, callerPid, callerPid is null ? null : _nameOf(callerPid), timeout, ct).ConfigureAwait(false);
         if (answer is null) { await FailAsync(client, request, "no-window", ct); return; }
         if (!answer.Ok && answer.Reason == "ambiguous" && method == "fleet.release" && callerPid is not null)
@@ -343,6 +363,11 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
         if (callerPid is not null) Track(callerPid, method, args, answer.Result);
         if (callerPid is not null) TrackWait(client.Id, callerPid, method, request, answer.Result);
         if (callerPid is not null && method == "fleet.reserve") _forwardedReserves[callerPid] = 0;
+        // The caller can have exited while its request was with the owner (a reservation waits up to 80 s): its exit then
+        // found nothing recorded to give up, and what the owner granted stood for nobody — a reservation, which has no
+        // TTL, until the aggregator's daemon exited. Recorded first, asked again now: an exit before this line is seen
+        // here, one after it finds the record.
+        if (callerPid is not null && method is "fleet.lease" or "fleet.reserve" && !_isLive(callerPid)) ForwardExit(callerPid);
         await client.ReplyAsync(request, answer.Result, ct).ConfigureAwait(false);
     }
 
@@ -449,8 +474,25 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
             {
                 var target = request.GetStringParam("target");
                 if (!FleetLeaseTable.IsName(target)) { await FailAsync(client, request, "bad-request", ct); return; }
+#if STATEWALK_SEAMS
+                StatewalkSeams.At("fleet.lease.proven");
+#endif
                 var (lease, error) = table.Request(holder!, target!, request.GetStringParam("reason"), TtlOf(request));
                 if (error is not null) { await FailAsync(client, request, error, ct); return; }
+#if STATEWALK_SEAMS
+                StatewalkSeams.At("fleet.lease.inserted");
+#endif
+                // The holder was proven live before the request went in, and its terminal can have exited in
+                // between: OnProcessGone then ended every lease it had — none yet — and this one would be held
+                // by nobody until its TTL ran out. A process leaves the index before OnProcessGone runs, so asking
+                // again now, after the lease is in the table, misses no exit: one before this answer is seen
+                // here, one after it ends the lease itself.
+                if (holder!.Host == FleetHolder.LocalHost && !_isLive(holder.ProcessId))
+                {
+                    table.ReleaseHolder(holder, "holder-exited");
+                    await FailAsync(client, request, "no-identity", ct);
+                    return;
+                }
                 BindWaiter(client, request, lease!);
                 await client.ReplyAsync(request, new { lease = Wire(lease!, holder) }, ct);
                 return;
@@ -459,10 +501,16 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
             {
                 var leaseId = request.GetStringParam("leaseId");
                 if (string.IsNullOrEmpty(leaseId) || leaseId.Length > MaxIdChars) { await FailAsync(client, request, "bad-request", ct); return; }
-                var (lease, error) = table.Renew(leaseId, holder!, TtlOf(request));
+                FleetLeaseView? lease;
+                string? error;
+                // Renewed and tied as one step against a waiter's untie-and-shorten (ForgetWaiter).
+                lock (_waiterGate)
+                {
+                    (lease, error) = table.Renew(leaseId, holder!, TtlOf(request));
+                    if (error is null) BindWaiter(client, request, lease!);
+                }
                 if (error is not null) { await FailAsync(client, request, error, ct); return; }
                 Persist();
-                BindWaiter(client, request, lease!);
                 if (WaitOf(request) is { } wait && lease!.State == "queued")
                 {
                     await table.WaitForGrantAsync(leaseId, wait, ct).ConfigureAwait(false);

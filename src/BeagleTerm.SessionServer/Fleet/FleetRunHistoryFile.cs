@@ -33,7 +33,9 @@ internal sealed class FleetRunHistoryFile(string path, Func<string, long?>? free
     private DiskSpaceGuard? _space;
 
     public string Path => path;
-    private string TempPath => path + ".tmp";
+    // This process's own stage: during a live upgrade the outgoing and the incoming daemon both write this file, and a
+    // shared name let one rename the other's half-written stage over it (FleetFiles.StagePath).
+    private string TempPath => FleetFiles.StagePath(path);
 
     /// <summary>The saved hours, oldest first; empty (logged) when there are none or they cannot be read.</summary>
     public IReadOnlyList<FleetRunHour> Load()

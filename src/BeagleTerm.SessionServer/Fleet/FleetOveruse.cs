@@ -435,7 +435,6 @@ internal sealed class FleetOveruse : IDisposable
     private readonly Queue<string> _ended = new();
     private readonly SemaphoreSlim _ticking = new(1, 1);
     private readonly ITimer? _timer;
-    private long _seq;
 
     internal sealed record AgentReply(string Action, string? Note, DateTimeOffset At, string? By);
 
@@ -852,9 +851,25 @@ internal sealed class FleetOveruse : IDisposable
                     ep.RemoteOwner = ep.RemoteHost = null;
                 }
             }
-            if (!ep.Asked && EscalationOf(ep, now) is { } why)
+            // Decided and marked under the lock Reply takes: an agent's answer is either seen by the decision (and a
+            // handled incident is not escalated) or answered "asked". Read outside it, a "finishing" that landed
+            // between the decision and the mark was told it stood the escalation down while the user was asked
+            // anyway, with a note saying the agent had not answered.
+            string? why = null;
+            lock (_gate)
             {
-                ep.Decision = null; // a booking raised automatically stays (and keeps following the excess); the rest is the user's
+                if (!ep.Asked && EscalationOf(ep, now) is { } escalation)
+                {
+                    why = escalation;
+                    ep.Asked = true; // once per incident, whether or not the window takes the question
+                    ep.Decision = null; // a booking raised automatically stays (and keeps following the excess); the rest is the user's
+                }
+            }
+            if (why is not null)
+            {
+#if STATEWALK_SEAMS
+                StatewalkSeams.At("fleet.overuse.escalating");
+#endif
                 Ask(ep, snap, now, why);
             }
             else if (!ep.Asked && ep.Decision is null && AutoHandlingOf(ep) is { } auto) await HandleAsync(ep, auto).ConfigureAwait(false);
@@ -961,7 +976,11 @@ internal sealed class FleetOveruse : IDisposable
 
     private void Ask(Episode ep, FleetSnapshotWire snap, DateTimeOffset now, string why)
     {
-        var id = QuestionIdPrefix + Interlocked.Increment(ref _seq).ToString(CultureInfo.InvariantCulture);
+        // Random, never a counter: a live upgrade carries a terminal's question cards to the next daemon, whose counter
+        // started again at 1, so its first question replaced a carried card of the same id and a click on that card —
+        // Kill included — was taken as the answer to a different incident, maybe another run. Not the incident id
+        // either: that is what lets a reply through, and the card is readable by more than the agent told.
+        var id = QuestionIdPrefix + Guid.NewGuid().ToString("N")[..12];
         var owner = ep.Owner ?? WindowOwner;
         ep.Escalated = why;
         OveruseQuestion question;
@@ -980,13 +999,18 @@ internal sealed class FleetOveruse : IDisposable
                     : new OveruseChoice(c.Id, c.Label, c.Style)).ToList());
         }
         ep.Asked = true; // once per incident, whether or not the window took it
+        // Answerable before it is visible: posting the question broadcasts it at once, and an answer that came
+        // back before these were set matched no incident and was refused.
+        lock (_gate) (ep.QuestionId, ep.QuestionOwner) = (id, owner);
         if (!_host.Ask(question))
         {
+            lock (_gate) (ep.QuestionId, ep.QuestionOwner) = (null, null);
             ServerLog.Log($"fleet.overuse: {ep.Incident} could not ask about {ep.Machine}/{ep.RunId ?? "unattributed"} (surface refused)");
             return;
         }
-        ep.QuestionId = id;
-        ep.QuestionOwner = owner;
+#if STATEWALK_SEAMS
+        StatewalkSeams.At("fleet.overuse.asked");
+#endif
         ServerLog.Log($"fleet.overuse: {ep.Incident} asked {id} about {ep.Machine}/{ep.RunId ?? "unattributed"} on {owner} ({why})");
         Announce(ep, "asked", new { why, recommended = ep.Recommended });
     }

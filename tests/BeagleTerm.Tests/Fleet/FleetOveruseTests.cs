@@ -53,7 +53,13 @@ public sealed partial class FleetOveruseTests
             var ok = !typed || rig.Activity.GetValueOrDefault(processId) == ActivityClassifier.Idle;
             return Task.FromResult(ok);
         }
-        public bool Ask(OveruseQuestion question) { rig.Asked.Add(question); return true; }
+        public bool Ask(OveruseQuestion question)
+        {
+            rig.Asked.Add(question);
+            // A window that answers as the question is broadcast, before Ask has returned.
+            if (rig.AnswerOnSight is { } choice) rig.AnsweredOnSight = rig.Check.TryAnswer(question.OwnerProcessId, question.Id, choice);
+            return true;
+        }
         public void Withdraw(string ownerProcessId, string questionId) => rig.Withdrawn.Add(questionId);
         public Task<bool> CancelRunAsync(string machine, string runId, CancellationToken ct) { rig.Cancelled.Add(machine + "/" + runId); return Task.FromResult(true); }
         public void Wake(string machine) => rig.Woken.Add(machine);
@@ -118,6 +124,8 @@ public sealed partial class FleetOveruseTests
         public readonly List<(string Address, string Text)> SentRemote = [];
         public readonly List<(string Machine, int Pid, double Cores, long MemMb, string Incident)> Raised = [];
         public OveruseTrace? Trace;
+        public string? AnswerOnSight;
+        public bool? AnsweredOnSight;
         public readonly List<string> Scanned = [];
         public (string Root, IReadOnlyList<string> Findings)? Caps;
         public bool RemoteReachable = true;
@@ -405,9 +413,12 @@ public sealed partial class FleetOveruseTests
 
     // ---- telling the agent, asking the user -------------------------------------------------------
 
-    private static async Task<Rig> OffendingAsync(string? ownerActivity, Action<Run>? setup = null, int waiting = 0)
+    private static Task<Rig> OffendingAsync(string? ownerActivity, Action<Run>? setup = null, int waiting = 0) =>
+        StartsOffendingAsync(new Rig(), ownerActivity, setup, waiting);
+
+    private static async Task<Rig> StartsOffendingAsync(Rig rig, string? ownerActivity, Action<Run>? setup = null, int waiting = 0)
     {
-        var rig = new Rig { Waiting = waiting };
+        rig.Waiting = waiting;
         var run = new Run { Booked = 2, CoresNow = 7 };
         if (ownerActivity is not null)
         {
@@ -528,6 +539,34 @@ public sealed partial class FleetOveruseTests
         Assert.Contains("cancelled", rig.Events);
         await rig.PollForAsync(TimeSpan.FromMinutes(10));
         Assert.Single(rig.Asked);
+    }
+
+    [Fact]
+    public async Task AQuestion_IsAnswerableTheMomentItIsPosted()
+    {
+        // Posting a question broadcasts it at once: an answer that comes back before Ask returns is the user's answer.
+        var rig = new Rig { AnswerOnSight = FleetOveruse.CancelChoice };
+        await StartsOffendingAsync(rig, ownerActivity: null, waiting: 1);
+        Assert.Single(rig.Asked);
+        Assert.True(rig.AnsweredOnSight);
+        await Task.Yield();
+        Assert.Equal(new[] { Box + "/r1" }, rig.Cancelled);
+    }
+
+    [Fact]
+    public async Task QuestionIds_AreNotACounter_SoANextDaemonsFirstQuestionIsNotAPreviousDaemonsCard()
+    {
+        // A live upgrade carries a terminal's question cards to the next daemon. With a counter its first question
+        // was beagle-overuse-1 again, replaced the carried card, and a click on the old one answered the new incident.
+        var rig = await OffendingAsync(ownerActivity: null, waiting: 1);
+        var before = Assert.Single(rig.Asked).Id;
+        var next = new Rig();
+        await StartsOffendingAsync(next, ownerActivity: null, waiting: 1);
+        var after = Assert.Single(next.Asked).Id;
+        Assert.StartsWith(FleetOveruse.QuestionIdPrefix, after);
+        Assert.NotEqual(before, after);
+        Assert.False(next.Check.TryAnswer(FleetOveruse.WindowOwner, before, FleetOveruse.CancelChoice));
+        Assert.Empty(next.Cancelled);
     }
 
     [Fact]
