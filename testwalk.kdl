@@ -30,6 +30,7 @@ tier "models" {
     statewalk "check" "tests/Statewalk/models/mailbox.kdl"
     statewalk "check" "tests/Statewalk/models/program-status.kdl"
     statewalk "check" "tests/Statewalk/models/desktops.kdl"
+    statewalk "check" "tests/Statewalk/models/mailbox-ids.kdl"
     // No --refusals: refusals.feature already tries every forbidden attempt once per reachable world, and probing
     // after every step lets one refusal that disagrees end every scenario that reaches its state.
     statewalk "run" "tests/Statewalk/models/lease.kdl" ".statewalk/features/lease" "--driver" "dotnet tests/Statewalk/Driver/bin/Release/net10.0/BeagleTerm.Statewalk.Driver.dll" "--adapter" "rpc" "--deadline" "60"
@@ -48,4 +49,5 @@ tier "models-tlc" {
     statewalk "tlc" "tests/Statewalk/models/mailbox.kdl"
     statewalk "tlc" "tests/Statewalk/models/program-status.kdl"
     statewalk "tlc" "tests/Statewalk/models/desktops.kdl"
+    statewalk "tlc" "tests/Statewalk/models/mailbox-ids.kdl"
 }

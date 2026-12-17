@@ -540,6 +540,27 @@ public partial class MessageRpcTests
     }
 
     [Fact]
+    public async Task AReplyToAMessageFromBeforeARestart_IsRefused_NeverRoutedToWhoeverSentTheNewDaemonsMessageOfTheSameNumber()
+    {
+        // The daemon before a live upgrade: the lead asks the mate something.
+        var before = NewRig();
+        var question = Result(await CallAsync(before, "msg.send", new { to = before.MatePane, text = "ready?", from = before.LeadPane }));
+        var oldId = question.GetProperty("messageId").GetString()!;
+
+        // The daemon after it (a new store, the same terminals): the mate's first message in it is about something else.
+        var after = NewRig();
+        var unrelated = Result(await CallAsync(after, after.Other, "msg.send", new { to = after.MatePane, text = "note to self", from = after.MatePane }));
+        Assert.NotEqual(oldId, unrelated.GetProperty("messageId").GetString());
+
+        // The mate answers the question it read before the upgrade, by its id alone.
+        var reply = await CallAsync(after, after.Other, "msg.send", new { replyTo = oldId, text = "yes", from = after.MatePane });
+        Assert.Equal("no-recipient", Reason(reply));
+        Assert.Equal(1, after.Handler.Mailboxes.Count(after.MatePane));   // only the note: the answer did not land on the mate
+        Assert.Equal(0, after.Handler.Mailboxes.Count(after.LeadPane));
+        Assert.Null(after.Handler.Mailboxes.Receipts(oldId));
+    }
+
+    [Fact]
     public async Task Directory_MarksTheCallersOwnRow_FromItsToken_AndNoRowForAnUnprovenCaller()
     {
         var rig = NewRig();
