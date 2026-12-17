@@ -9,7 +9,8 @@ namespace BeagleTerm.SessionServer;
 /// GUI reloading or a VPN dropping, but not the daemon restarting. Every limit is checked before
 /// anything is stored, and a full mailbox REFUSES a new message rather than dropping an old one — the
 /// sender learns its message did not land; a reader that never reads cannot silently erase what it
-/// was sent.
+/// was sent. Ids are unique across daemon lifetimes (<see cref="NextId"/>), so an id from before a
+/// restart or live upgrade is unknown afterwards rather than someone else's.
 /// </para>
 /// <para>
 /// A mailbox is keyed by the recipient's address (its pane id, else its process id). It lives as
@@ -90,7 +91,24 @@ internal sealed class ProcessMailboxes
 
     private static TaskCompletionSource NewSignal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    public string NextId() => "m" + Interlocked.Increment(ref _seq);
+    /// <summary>
+    /// This store's own mark in every id it mints, random per store: one daemon process holds one store, so ids
+    /// from different daemon lifetimes never collide. They used to be <c>m1</c>, <c>m2</c>, … from every daemon,
+    /// and a live upgrade (silent, automatic) starts a new daemon whose first message is <c>m1</c> again. An agent
+    /// answering a message it read before the upgrade (<c>replyTo: m1</c>, no <c>to</c>) was then routed to the
+    /// sender of the NEW daemon's <c>m1</c>, and <c>msg.status</c> of an old id reported a stranger's receipts.
+    /// Now an id from another lifetime is simply unknown: the reply is refused (<c>no-recipient</c>), so the
+    /// sender learns it and names its recipient, and the status is unknown.
+    /// </summary>
+    private readonly string _epoch;
+
+    public ProcessMailboxes() : this(Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(3)).ToLowerInvariant())
+    {
+    }
+
+    internal ProcessMailboxes(string epoch) => _epoch = epoch;
+
+    public string NextId() => "m" + Interlocked.Increment(ref _seq) + "-" + _epoch;
 
     /// <summary>Records a sent message's thread and sender so a reply (or a retry) can find them.</summary>
     public void Remember(string id, string thread, Sender from)
