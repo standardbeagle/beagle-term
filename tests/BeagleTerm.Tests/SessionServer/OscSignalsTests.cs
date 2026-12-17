@@ -244,7 +244,7 @@ public class OscSignalsTests
     [InlineData("9;9;\"C:\\Users\\me\\src\"", "C:\\Users\\me\\src", null)]   // ConEmu / Windows Terminal, quoted
     [InlineData("9;9;/home/me/src", "/home/me/src", null)]
     [InlineData("7;file://box/home/me/my%20src", "/home/me/my src", "box")]               // OSC 7, percent-decoded
-    [InlineData("7;file:///C:/Users/me/src", "C:/Users/me/src", "")]                      // a drive path loses the URL's slash
+    [InlineData("7;file:///C:/Users/me/src", @"C:\Users\me\src", "")]                   // a drive path loses the URL's slash, takes Windows' separator
     public void AWorkingDirectoryReport_IsACwdNeverANotification(string payload, string path, string? host)
     {
         var r = Assert.IsType<OscSignals.CwdReport>(OscSignals.Parse(payload));
