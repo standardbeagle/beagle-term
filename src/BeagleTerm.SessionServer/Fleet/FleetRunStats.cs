@@ -1,3 +1,4 @@
+using BeagleTerm.Utilities;
 namespace BeagleTerm.SessionServer.Fleet;
 
 /// <summary>

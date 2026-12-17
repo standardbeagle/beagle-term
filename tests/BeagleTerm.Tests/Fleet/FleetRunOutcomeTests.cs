@@ -1,3 +1,4 @@
+using BeagleTerm.Utilities;
 using System.Text.Json;
 using BeagleTerm.SessionServer.Fleet;
 using Xunit;
@@ -84,7 +85,7 @@ public sealed class FleetRunOutcomeTests
         var recs = Records(told, nonsense, cancelled);
         Assert.Equal(new RunOutcome(RunOutcome.InfraFailed, "lost", null), recs.Single(r => r.Id == "told").Outcome);
         Assert.Equal(RunOutcome.Passed, recs.Single(r => r.Id == "odd").Outcome.Outcome);
-        Assert.Equal(new RunOutcome(RunOutcome.Cancelled, "moved", RunOutcome.ByRelocation), recs.Single(r => r.Id == "can").Outcome);
+        Assert.Equal(new RunOutcome(RunOutcome.Cancelled, "moved", RunOutcome.ByRelocated), recs.Single(r => r.Id == "can").Outcome);
     }
 
     [Fact]

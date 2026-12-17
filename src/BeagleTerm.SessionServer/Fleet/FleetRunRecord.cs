@@ -1,3 +1,4 @@
+using BeagleTerm.Utilities;
 using System.Text.Json;
 
 namespace BeagleTerm.SessionServer.Fleet;

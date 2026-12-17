@@ -1,3 +1,5 @@
+using BeagleTerm.Utilities;
+
 namespace BeagleTerm.SessionServer.Fleet;
 
 /// <summary>
@@ -12,48 +14,14 @@ namespace BeagleTerm.SessionServer.Fleet;
 /// </list>
 /// The same rule, and the same vectors (<c>tests/fixtures/run-outcome-vectors.json</c>), live in tman (which records
 /// it on tman 0.23+, and is then believed as-is) and in dev-setup's fleet-run.
+/// The outcome type and its exit table are <see cref="RunOutcome"/> (BeagleTerm.Core), the one the terminals use too:
+/// this adds only the rules about how a tman record ended, and asks <see cref="RunOutcome.FromExit(int?, bool)"/> for an exit.
 /// </summary>
-internal sealed record RunOutcome(string Outcome, string? Cause, string? CancelledBy)
-{
-    public const string Passed = "passed";
-    public const string FailedVerdict = "failed-verdict";
-    public const string InfraFailed = "infra-failed";
-    public const string Cancelled = "cancelled";
-    public const string Unknown = "unknown";
-
-    public const string ByOwner = "owner";
-    public const string BySystem = "system";
-    public const string ByRelocation = "relocated";
-
-    internal static readonly IReadOnlySet<string> Outcomes = new HashSet<string>(StringComparer.Ordinal)
-        { Passed, FailedVerdict, InfraFailed, Cancelled, Unknown };
-
-    internal static readonly IReadOnlySet<string> CancelledBys = new HashSet<string>(StringComparer.Ordinal)
-        { ByOwner, BySystem, ByRelocation };
-
-    /// <summary>A fault of the fleet's own: what fleet health counts.</summary>
-    public bool IsFleetFault => Outcome == InfraFailed || Outcome == Cancelled && CancelledBy == BySystem;
-}
-
-/// <summary>The classifier: tman's own outcome when it recorded one, else decided here from the record's facts.</summary>
 internal static class FleetRunOutcome
 {
     private static readonly Dictionary<string, string> Limits = new(StringComparer.Ordinal)
     {
         ["mem"] = "limit-mem", ["cpu"] = "limit-cpu", ["max-time"] = "limit-max-time", ["stall"] = "limit-stall", ["culled"] = "limit-culled",
-    };
-
-    // testwalk's documented exits (docs/config.md, "Run"): 0 pass, 1 fail, 2 unreadable, 3 usage, 4 vacuous,
-    // 5 missing, 6 host busy, 7 report unreadable.
-    private static readonly Dictionary<int, RunOutcome> Testwalk = new()
-    {
-        [1] = new(RunOutcome.FailedVerdict, "tests-failed", null),
-        [4] = new(RunOutcome.FailedVerdict, "vacuous", null),
-        [2] = new(RunOutcome.InfraFailed, "harness-unreadable", null),
-        [3] = new(RunOutcome.InfraFailed, "usage", null),
-        [5] = new(RunOutcome.InfraFailed, "missing", null),
-        [6] = new(RunOutcome.InfraFailed, "host-busy", null),
-        [7] = new(RunOutcome.InfraFailed, "report-unreadable", null),
     };
 
     /// <summary>The run's outcome: the one tman recorded (a known value), else <see cref="Classify"/> of its facts.</summary>
@@ -74,7 +42,7 @@ internal static class FleetRunOutcome
         if (endReason == "cancelled" || kr.StartsWith("cancelled while queued", StringComparison.Ordinal) || endReason == "killed" && !started)
         {
             if (Has("moved to") || Has("re-queued") || Has("handed to") || Has("coordinator: scheduling"))
-                return new(RunOutcome.Cancelled, "moved", RunOutcome.ByRelocation);
+                return new(RunOutcome.Cancelled, "moved", RunOutcome.ByRelocated);
             if (Has("runner died while queued") || Has("owner pid") || Has("caller was st") || Has("caller is gone"))
                 return new(RunOutcome.Cancelled, "caller-gone", RunOutcome.BySystem);
             return new(RunOutcome.Cancelled, "cancelled", RunOutcome.ByOwner);
@@ -95,22 +63,7 @@ internal static class FleetRunOutcome
             return new(RunOutcome.Unknown, "killed", null);
         }
         // 9
-        if (exitCode is { } c)
-        {
-            if (c == 0) return new(RunOutcome.Passed, null, null);
-            if (testwalk && Testwalk.TryGetValue(c, out var tw)) return tw;
-            return c switch
-            {
-                75 => new(RunOutcome.InfraFailed, "tempfail", null),
-                124 => new(RunOutcome.InfraFailed, "timeout", null),
-                126 or 127 => new(RunOutcome.InfraFailed, "tool-missing", null),
-                130 or 143 => new(RunOutcome.Cancelled, "interrupted", RunOutcome.ByOwner),
-                137 => new(RunOutcome.InfraFailed, "killed-sigkill", null),
-                >= 128 => new(RunOutcome.Unknown, $"signal-{c - 128}", null),
-                < 0 => new(RunOutcome.Unknown, $"exit-{c}", null),
-                _ => new(RunOutcome.FailedVerdict, $"exit-{c}", null),
-            };
-        }
+        if (exitCode is { } c) return RunOutcome.FromExit(c, testwalk);
         // 10
         return new(RunOutcome.Unknown, "unrecognised", null);
     }

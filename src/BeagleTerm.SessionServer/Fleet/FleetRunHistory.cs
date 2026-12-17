@@ -1,3 +1,4 @@
+using BeagleTerm.Utilities;
 namespace BeagleTerm.SessionServer.Fleet;
 
 /// <summary>
@@ -200,8 +201,8 @@ internal sealed class FleetRunHistory
     internal static bool Counts(TmanRunRecord r) =>
         !r.Service && !r.Nested && r.Kind is not ("agent" or "subagent") && r.Queue != FleetAllocations.AgentsQueue;
 
-    /// <summary>A fault of the fleet's own (<see cref="RunOutcome.IsFleetFault"/>) — never a failing test.</summary>
-    internal static bool Failed(TmanRunRecord r) => r.Outcome.IsFleetFault;
+    /// <summary>A fault of the fleet's own (<see cref="RunOutcome.Alerts"/>) — never a failing test.</summary>
+    internal static bool Failed(TmanRunRecord r) => r.Outcome.Alerts;
 
     // One outcome into an hour's counters. A cancelled run is counted by who cancelled it whether or not it ran.
     private static void CountOutcome(FleetRunHour row, RunOutcome o)
@@ -218,12 +219,12 @@ internal sealed class FleetRunHistory
                 break;
             case RunOutcome.Cancelled:
                 if (o.CancelledBy == RunOutcome.BySystem) row.CancelledBySystem++;
-                else if (o.CancelledBy == RunOutcome.ByRelocation) row.Relocated++;
+                else if (o.CancelledBy == RunOutcome.ByRelocated) row.Relocated++;
                 else row.CancelledByOwner++;
                 break;
             default: row.Unknown++; break;
         }
-        if (o.IsFleetFault) row.Failures++;
+        if (o.Alerts) row.Failures++;
     }
 
     /// <summary>

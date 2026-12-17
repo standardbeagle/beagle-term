@@ -30,6 +30,14 @@ public sealed record RunOutcome(string Outcome, string? Cause = null, string? Ca
 
     public static RunOutcome Ok { get; } = new(Passed);
 
+    /// <summary>Every outcome value; anything else on a wire is not this vocabulary and is not trusted.</summary>
+    public static IReadOnlySet<string> Outcomes { get; } = new HashSet<string>(StringComparer.Ordinal)
+        { Passed, FailedVerdict, InfraFailed, Cancelled, Unknown };
+
+    /// <summary>Every <see cref="CancelledBy"/> value.</summary>
+    public static IReadOnlySet<string> CancelledBys { get; } = new HashSet<string>(StringComparer.Ordinal)
+        { ByOwner, BySystem, ByRelocated };
+
     /// <summary>Whether this outcome is the machinery's fault, so it alerts: an infra failure, or a cancel by the system.</summary>
     public bool Alerts => Outcome == InfraFailed || (Outcome == Cancelled && CancelledBy == BySystem);
 
@@ -44,11 +52,18 @@ public sealed record RunOutcome(string Outcome, string? Cause = null, string? Ca
     /// its command line or program path (only its first word's file name is read): a <c>testwalk</c> run is judged by
     /// testwalk's own exit table, where 1 is a verdict and 2/3/5/6/7 are the harness's or the host's.
     /// </summary>
-    public static RunOutcome FromExit(int? exitCode, string? program = null)
+    public static RunOutcome FromExit(int? exitCode, string? program = null) => FromExit(exitCode, IsTestwalk(program));
+
+    /// <summary>
+    /// <see cref="FromExit(int?, string?)"/> when whether the program is testwalk is already known (the fleet's tman
+    /// records say so without handing over a command line). The one exit table: the fleet's classifier
+    /// (<c>FleetRunOutcome</c>) adds only the rules about how a tman record ended, and asks this for the exit.
+    /// </summary>
+    public static RunOutcome FromExit(int? exitCode, bool testwalk)
     {
         if (exitCode is not { } c) return new(Unknown, "exit-unknown");
         if (c == 0) return Ok;
-        if (IsTestwalk(program))
+        if (testwalk)
         {
             switch (c)
             {
