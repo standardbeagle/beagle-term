@@ -269,8 +269,11 @@ public class ActivityPublisherTests
         pub.Poll(at + TimeSpan.FromSeconds(6));
         pub.Poll(at + TimeSpan.FromMinutes(2));
 
-        await SentEventually(sink, 1);
-        Assert.Equal(new string?[] { "working" }, States(sink));
+        await SentEventually(sink, 2);
+        // Working throughout, never needs-input. Two minutes with its spinner frozen (Claude repaints it every second
+        // while it works) and no hook is a real stall, and the second push says so (ActivityQuiet).
+        Assert.Equal(new string?[] { "working", "working" }, States(sink));
+        Assert.Equal(JsonValueKind.Object, Sent(sink)[1].GetProperty("params").GetProperty("quiet").ValueKind);
     }
 
     [Fact]
@@ -765,7 +768,7 @@ public class ActivityPublisherTests
         for (var s = 2; s < 60; s++) pub.Poll(at + TimeSpan.FromSeconds(s));
         var sent = await SentEventually(sink, 2);
         Assert.Equal(2, sent.Count);
-        Assert.Equal(JsonValueKind.Null, sent[0].GetProperty("params").GetProperty("quiet").ValueKind);
+        Assert.False(HasQuiet(sent[0]));
         var quiet = sent[1].GetProperty("params").GetProperty("quiet");
         Assert.Equal(new DateTimeOffset(DateTime.SpecifyKind(at, DateTimeKind.Utc)).ToUnixTimeMilliseconds(), quiet.GetProperty("since").GetInt64());
 
@@ -776,6 +779,9 @@ public class ActivityPublisherTests
         for (var s = 0; s < 5; s++) pub.Poll(again + TimeSpan.FromSeconds(s));
         sent = await SentEventually(sink, 3);
         Assert.Equal(3, sent.Count);
-        Assert.Equal(JsonValueKind.Null, sent[2].GetProperty("params").GetProperty("quiet").ValueKind);
+        Assert.False(HasQuiet(sent[2]));
     }
+
+    private static bool HasQuiet(JsonElement frame) =>
+        frame.GetProperty("params").TryGetProperty("quiet", out var q) && q.ValueKind == JsonValueKind.Object;
 }

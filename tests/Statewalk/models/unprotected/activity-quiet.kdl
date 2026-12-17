@@ -27,10 +27,11 @@ machine "Turn" {
     state "Rest" observe="state is not working (its Stop has landed)"
     instance "turn"
 
-    action "prompt" environment=#true description="UserPromptSubmit: a new turn" {
+    action "prompt" environment=#true description="UserPromptSubmit: a new turn; a tool of the last one is over (a cancelled one sends no end)" {
         move from="Rest" to="Working"
         move from="Working" to="Working"
         roles "agent"
+        effect instance="tool" from="Running" to="None"
         effect instance="silent" from="Long" to="Fresh"
         effect instance="display" from="Quiet" to="Calm"
     }
