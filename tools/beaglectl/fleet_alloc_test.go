@@ -142,11 +142,35 @@ func TestFleetStats_PrintsEachHostsDays_TheTrend_AndWhatWasNotRead(t *testing.T)
 	s := out.String()
 	for _, want := range []string{"BUILDHOST3 (32 cores)", "2026-12-03", "build 10, test 5", "13%", "5m", "not enough history yet",
 		"2 stored hours, kept 400 days.", "mac: tman: unknown flag --all",
-		// cancelled runs (ended while queued) have their own column, apart from the failures
-		"RUNS FAIL CANCL", "2026-12-03    15    1     4", "2026-12-04     0    0     0"} {
+		// a daemon from before outcomes: its failures cannot be split, so they print as "+N?", never as fleet faults
+		"RUNS   INFRA INFRA% VERDICT CANCL", "2026-12-03    15    0+1?      -       0     4", "+N?: failures recorded before"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("stats lacks %q:\n%s", want, s)
 		}
+	}
+}
+
+const statsOutcomeReply = `{"days":1,"from":"2026-12-04","to":"2026-12-04","timeZone":"UTC",
+ "hosts":[],
+ "fleet":{"host":"fleet","machines":["build-x"],"capacityCores":32,"days":[],"total":{"date":"total","runs":40,"kinds":{"test":40},"failures":5,"cancelled":2,
+   "cpuHours":10,"wallHours":4,"bookedCoreHours":21,"waited":15,"passed":20,"verdicts":15,"infraFailures":4,"infraCauses":{"queue-timeout":3,"lost":1},
+   "cancelledBySystem":1,"fleetFaults":5,"infraFailureRate":0.119,"unclassifiedRuns":0,"unclassifiedFailures":0,"bookedOverUsedCores":2.1,"bookedOverPeakMem":3.4}},
+ "trend":{"verdict":"steady","windowDays":3},"collection":[],"storedHours":1,"retentionDays":400}`
+
+func TestFleetStats_ShowsFleetFaultsApartFromVerdicts_AndTheirCauses(t *testing.T) {
+	f := &fakeFleet{replies: map[string][]string{"fleet.stats": {statsOutcomeReply}}}
+	cli, out, errOut := newFleetCLI(f)
+	if code := cli.run([]string{"stats"}); code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	s := out.String()
+	for _, want := range []string{"total         40       5    12%      15     2", "2.1x   3.4x", "fleet faults by cause: lost 1, queue-timeout 3"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("stats lacks %q:\n%s", want, s)
+		}
+	}
+	if strings.Contains(s, "+N?") {
+		t.Errorf("a classified day was called unsplit:\n%s", s)
 	}
 }
 

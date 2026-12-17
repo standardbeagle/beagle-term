@@ -25,8 +25,16 @@ internal sealed record TmanRunRecord(
     bool Service,
     bool Nested,
     bool Cancelled = false,
-    string? WrapperId = null)
+    string? WrapperId = null,
+    string? KillReason = null,
+    bool IsTestwalk = false,
+    RunOutcome? RecordedOutcome = null,
+    double? AdmittedMemMb = null,
+    double? PeakMemMb = null)
 {
+    /// <summary>How it ended, in the fleet's vocabulary (<see cref="FleetRunOutcome"/>).</summary>
+    public RunOutcome Outcome => FleetRunOutcome.Of(this);
+
     /// <summary>The kind label as given (<c>build</c>, <c>test</c>, <c>ci</c>, …), or null.</summary>
     public string? Kind => Labels.GetValueOrDefault("kind");
 
@@ -118,8 +126,28 @@ internal static class TmanRunRecords
             Bool(e, "service"),
             Bool(e, "isNested") || Str(e, "parentId") is { Length: > 0 },
             EndedBeforeItStarted(e, endReason, exitCode),
-            WrapperOf(e));
+            WrapperOf(e),
+            TmanJson.Bound(Str(e, "killReason"), 160),
+            IsTestwalkProgram(Str(e, "command")),
+            FleetRunOutcome.Recorded(Word(Str(e, "outcome")), Word(Str(e, "outcomeCause")), Word(Str(e, "cancelledBy"))),
+            Num(e, "admittedMemMb") is { } am and > 0 ? am : null,
+            Num(e, "peakMemMb") is { } pm and > 0 ? pm : null);
     }
+
+    /// <summary>
+    /// Whether the run's program is testwalk, whose exits carry a verdict (1 fail) apart from its own faults (2, 3,
+    /// 5-7). Only this bool leaves <see cref="Parse"/>: the command line itself never does.
+    /// </summary>
+    internal static bool IsTestwalkProgram(string? command)
+    {
+        if (string.IsNullOrEmpty(command)) return false;
+        var name = command[(Math.Max(command.LastIndexOf('/'), command.LastIndexOf('\\')) + 1)..];
+        return name is "testwalk" or "testwalk.exe";
+    }
+
+    /// <summary>A vocabulary word from tman (lower-case letters, digits, dashes; at most 40), or null.</summary>
+    private static string? Word(string? s) =>
+        s is { Length: > 0 and <= 40 } && s.All(ch => ch is >= 'a' and <= 'z' or >= '0' and <= '9' or '-') ? s : null;
 
     /// <summary>
     /// The run ended while still queued, before anything was started for it — withdrawn (fleet-run moving it,

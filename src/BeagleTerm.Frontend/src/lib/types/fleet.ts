@@ -353,6 +353,27 @@ export interface FleetRunDay {
   capacityCores?: number;
   usedCores?: number;
   utilisation?: number;
+  /**
+   * Outcomes, classified by the daemon (FleetRunOutcome.cs) — absent from an older daemon. `verdicts` are failing
+   * tests, lint or builds: the work's result, a success for the fleet. `fleetFaults` = `infraFailures` (by
+   * `infraCauses`) + `cancelledBySystem`: the fleet's own failures. `unclassifiedFailures` are from hours recorded
+   * before outcomes, which cannot be split; `failures` is the two together.
+   */
+  passed?: number;
+  verdicts?: number;
+  infraFailures?: number;
+  infraCauses?: Record<string, number>;
+  cancelledByOwner?: number;
+  cancelledBySystem?: number;
+  relocated?: number;
+  unknown?: number;
+  fleetFaults?: number;
+  infraFailureRate?: number;
+  unclassifiedRuns?: number;
+  unclassifiedFailures?: number;
+  /** Booked core-hours over cpu-hours, and booked over peak memory: how far bookings overstate use (1 = exact). */
+  bookedOverUsedCores?: number;
+  bookedOverPeakMem?: number;
 }
 
 export interface FleetRunHostStats {

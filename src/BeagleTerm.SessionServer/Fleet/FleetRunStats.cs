@@ -6,13 +6,27 @@ namespace BeagleTerm.SessionServer.Fleet;
 /// interpolated inside it, never above <c>waitMaxSeconds</c>); null when no run queued that day.
 /// <c>usedCores</c> is cpu-hours over the hours of the day so far, <c>utilisation</c> that over
 /// <c>capacityCores</c> (0.25 = a quarter of the cores were busy with tman's runs, on average). <c>cancelled</c>
-/// is runs that ended while still queued (moved, withdrawn, their caller gone): not in <c>runs</c> nor <c>failures</c>.
+/// is runs that ended while still queued (moved, withdrawn, their caller gone): not in <c>runs</c>.
+/// <para>
+/// <b>Outcomes</b> (<see cref="RunOutcome"/>): a failing test is a <c>verdicts</c> count — the work's result and a
+/// success for the fleet. Fleet health is <c>fleetFaults</c> = <c>infraFailures</c> (by <c>infraCauses</c>) +
+/// <c>cancelledBySystem</c>, and <c>infraFailureRate</c> that over the classified runs (cancelled ones included).
+/// Hours recorded before runs were classified cannot be split after the fact: their runs are <c>unclassifiedRuns</c>
+/// and their generic failures (test failures among them) <c>unclassifiedFailures</c>, never re-labelled. <c>failures</c>
+/// is the two together, for older readers. <c>bookedOverUsedCores</c> is booked core-hours over cpu-hours, and
+/// <c>bookedOverPeakMem</c> booked memory over peak memory (wall-weighted, runs reporting both): how far bookings
+/// overstate use (1 = exact).
+/// </para>
 /// </summary>
 internal sealed record FleetRunDayWire(
     string Date, int Runs, Dictionary<string, int> Kinds, int Failures, int Cancelled,
     double CpuHours, double WallHours, double BookedCoreHours,
     int Waited, double? WaitP50Seconds, double? WaitP90Seconds, double? WaitMaxSeconds,
-    double? CapacityCores, double? UsedCores, double? Utilisation);
+    double? CapacityCores, double? UsedCores, double? Utilisation,
+    int Passed = 0, int Verdicts = 0, int InfraFailures = 0, Dictionary<string, int>? InfraCauses = null,
+    int CancelledByOwner = 0, int CancelledBySystem = 0, int Relocated = 0, int Unknown = 0,
+    int FleetFaults = 0, double? InfraFailureRate = null, int UnclassifiedRuns = 0, int UnclassifiedFailures = 0,
+    double? BookedOverUsedCores = null, double? BookedOverPeakMem = null);
 
 internal sealed record FleetRunHostStatsWire(string Host, List<string> Machines, double? CapacityCores, List<FleetRunDayWire> Days, FleetRunDayWire Total);
 
@@ -158,7 +172,9 @@ internal static class FleetRunStats
     internal sealed class Acc
     {
         public int Runs, Failures, Cancelled, Waited;
-        public double Cpu, Wall, Booked, WaitMax;
+        public int Passed, Verdicts, Infra, ByOwner, BySystem, Relocated, Unknown, ClassifiedCount, UnclassifiedRuns, UnclassifiedFailures;
+        public readonly Dictionary<string, int> Causes = new(StringComparer.Ordinal);
+        public double Cpu, Wall, Booked, WaitMax, BookedMem, PeakMem;
         public readonly int[] Hist = new int[FleetRunWaits.Buckets];
         public readonly Dictionary<string, int> Kinds = new(StringComparer.Ordinal);
         public double? Capacity;
@@ -174,6 +190,25 @@ internal static class FleetRunStats
             Cpu += r.CpuSeconds;
             Wall += r.WallSeconds;
             Booked += r.BookedCoreSeconds;
+            BookedMem += r.BookedMemMbSeconds;
+            PeakMem += r.PeakMemMbSeconds;
+            if (r.OutcomeVersion >= 1)
+            {
+                Passed += r.Passed;
+                Verdicts += r.Verdicts;
+                Infra += r.InfraFailures;
+                ByOwner += r.CancelledByOwner;
+                BySystem += r.CancelledBySystem;
+                Relocated += r.Relocated;
+                Unknown += r.Unknown;
+                ClassifiedCount += r.Runs + r.Cancelled;
+                foreach (var (k, n) in r.InfraCauses) Causes[k] = Causes.GetValueOrDefault(k) + n;
+            }
+            else
+            {
+                UnclassifiedRuns += r.Runs;
+                UnclassifiedFailures += r.Failures;
+            }
             WaitMax = Math.Max(WaitMax, r.WaitMax);
             for (var i = 0; i < Hist.Length && i < r.WaitHist.Length; i++) Hist[i] += r.WaitHist[i];
             foreach (var (k, n) in r.Kinds) Kinds[k] = Kinds.GetValueOrDefault(k) + n;
@@ -189,6 +224,19 @@ internal static class FleetRunStats
             Cpu += a.Cpu;
             Wall += a.Wall;
             Booked += a.Booked;
+            BookedMem += a.BookedMem;
+            PeakMem += a.PeakMem;
+            Passed += a.Passed;
+            Verdicts += a.Verdicts;
+            Infra += a.Infra;
+            ByOwner += a.ByOwner;
+            BySystem += a.BySystem;
+            Relocated += a.Relocated;
+            Unknown += a.Unknown;
+            ClassifiedCount += a.ClassifiedCount;
+            UnclassifiedRuns += a.UnclassifiedRuns;
+            UnclassifiedFailures += a.UnclassifiedFailures;
+            foreach (var (k, n) in a.Causes) Causes[k] = Causes.GetValueOrDefault(k) + n;
             WaitMax = Math.Max(WaitMax, a.WaitMax);
             for (var i = 0; i < Hist.Length; i++) Hist[i] += a.Hist[i];
             foreach (var (k, n) in a.Kinds) Kinds[k] = Kinds.GetValueOrDefault(k) + n;
@@ -208,7 +256,13 @@ internal static class FleetRunStats
                 Waited > 0 ? R(FleetRunWaits.Percentile(Hist, 50, WaitMax)) : null,
                 Waited > 0 ? R(FleetRunWaits.Percentile(Hist, 90, WaitMax)) : null,
                 Waited > 0 ? R(WaitMax) : null,
-                Capacity, used, util);
+                Capacity, used, util,
+                Passed, Verdicts, Infra, new Dictionary<string, int>(Causes, StringComparer.Ordinal),
+                ByOwner, BySystem, Relocated, Unknown,
+                Infra + BySystem, ClassifiedCount > 0 ? Math.Round((double)(Infra + BySystem) / ClassifiedCount, 4) : null,
+                UnclassifiedRuns, UnclassifiedFailures,
+                Cpu > 0 ? R(Booked / Cpu) : null,
+                PeakMem > 0 ? R(BookedMem / PeakMem) : null);
         }
     }
 }

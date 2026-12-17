@@ -196,12 +196,27 @@ poll that answered, at most every 10 minutes per machine, the daemon reads them 
 that day, so nothing is pruned before it is read.
 
 It is rolled up per **machine per hour** (UTC, by when each run ENDED; `FleetRunHour`): runs by kind,
-failures (a nonzero exit, or an end tman imposed: `max-time`, `stall`, `mem`, `cpu`, `queue-timeout`,
-`killed`, `start-failed`), cpu-seconds, wall-seconds, booked core-seconds (booked cores × wall, against
+runs by outcome (below), cpu-seconds, wall-seconds, booked core-seconds (booked cores × wall, against
 cpu: booked vs used), the machine's cores, and the queue wait — exact nearest-rank p50/p90/max for the
 hour, plus a fixed histogram (`FleetRunWaits`: 0 / 5s / 15s / … / 2h buckets) that a day's percentiles are
 merged from. Counted: runs and holds that are work (not agent slots, services, or runs nested inside
 another tman run, whose cpu is their parent's).
+
+**Outcomes, not "failures".** Failing tests are a success for the fleet: the run executed and delivered a
+verdict. Each run is counted by one vocabulary (`FleetRunOutcome`; the same rule and the same vectors,
+`tests/fixtures/run-outcome-vectors.json`, are in tman and in dev-setup's fleet-run): `passed`;
+`failed-verdict` (the code under test failed — testwalk's exit 1 or 4, any other exit 1-125); `infra-failed`
+with a cause (`queue-timeout`, `limit-mem`/`-cpu`/`-max-time`/`-stall`/`-culled`, `lost`, `tool-missing`,
+`tempfail` (75: a wrapper that ran nothing), `timeout`, `killed-sigkill`, testwalk's `harness-unreadable`,
+`usage`, `missing`, `host-busy`, `report-unreadable`); `cancelled` by its `owner`, by the `system` (its caller
+gone while it queued) or `relocated` (moved to another runner; the work went on); and `unknown` (a crash
+signal, an exit tman never saw — never counted as a failure). A tman that records its own outcome (0.23+) is
+believed; otherwise the daemon decides from `endReason`, `startedAt`, `exitCode`, `killReason`, `hold` and
+whether the program is testwalk (a bool; the command line never leaves the parser). The hour's `failures`
+is the fleet's faults only: `infraFailures` + `cancelledBySystem`. An hour recorded before outcomes keeps
+`outcomeVersion` 0, and its generic failures are reported as `unclassifiedFailures`, never split after the
+fact. The hour also sums booked × wall and peak × wall memory for runs that report both, so a day can say
+how far memory bookings overstate use.
 
 **Cancelled is not failed.** A run that ended while still queued, before anything started for it —
 fleet-run moving or withdrawing it with `tman kill`, its caller gone, "runner died while queued" — ran
@@ -238,7 +253,11 @@ of four busy machines is a few MB a year.
 the history summed per host per day in the daemon's time zone: `hosts [{host, machines, capacityCores,
 days [...], total}]` and the same for the whole `fleet`, each day `{date, runs, kinds, failures, cancelled, cpuHours,
 wallHours, bookedCoreHours, waited, waitP50Seconds, waitP90Seconds, waitMaxSeconds, capacityCores,
-usedCores, utilisation}` (`usedCores` = cpu-hours over the hours of the day so far; `utilisation` = that
+usedCores, utilisation, passed, verdicts, infraFailures, infraCauses, cancelledByOwner, cancelledBySystem,
+relocated, unknown, fleetFaults, infraFailureRate, unclassifiedRuns, unclassifiedFailures,
+bookedOverUsedCores, bookedOverPeakMem}` (fleet health is `fleetFaults` and `infraFailureRate` — over the
+classified runs, cancelled ones included; `verdicts` are the work's result; `failures` = `fleetFaults` +
+`unclassifiedFailures`, for older readers; the two `bookedOver…` ratios are booked over used, 1 = exact) (`usedCores` = cpu-hours over the hours of the day so far; `utilisation` = that
 over the host's cores, the largest any of its machines reported); `trend {verdict, windowDays,
 runsPerDayBefore/Recent, cpuHoursPerDayBefore/Recent, waitP90Before/Recent}` — the later half of the
 complete days against the earlier: `more-efficient` (more work at the same or lower p90 wait, or the

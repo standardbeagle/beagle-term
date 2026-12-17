@@ -18,7 +18,7 @@ public sealed class FleetRunHistoryTests
     /// <summary>A finished run as <c>tman ls --all --json</c> prints it.</summary>
     internal static string Run(string id, DateTimeOffset ended, string kind = "build", double wait = 0, double wall = 60, double cpu = 30,
         double cores = 2, int? exit = 0, string endReason = "exit", string queue = "default", bool service = false, string? parentId = null,
-        string? extraLabels = null, string state = "exited", string? wrapperId = null, bool neverStarted = false)
+        string? extraLabels = null, string state = "exited", string? wrapperId = null, bool neverStarted = false, string? killReason = null)
     {
         var queued = ended.AddSeconds(-(wall + wait));
         var admitted = queued.AddSeconds(wait);
@@ -29,7 +29,7 @@ public sealed class FleetRunHistoryTests
              "queuedAt":"{{T(queued)}}","admittedAt":"{{T(admitted)}}","startedAt":{{(neverStarted ? "null" : $"\"{T(admitted)}\"")}},"endedAt":"{{T(ended)}}",
              "queuedSeconds":{{wait}},"wallSeconds":{{wall}},"cpuSeconds":{{cpu}},"admittedCores":{{cores}},"exitCode":{{(exit is { } x ? x.ToString(CultureInfo.InvariantCulture) : "null")}},
              "endReason":"{{endReason}}","hold":false,"service":{{(service ? "true" : "false")}},"parentId":{{(parentId is null ? "null" : $"\"{parentId}\"")}},
-             "wrapperId":{{(wrapperId is null ? "null" : $"\"{wrapperId}\"")}}}
+             "wrapperId":{{(wrapperId is null ? "null" : $"\"{wrapperId}\"")}},"killReason":{{(killReason is null ? "null" : $"\"{killReason}\"")}}}
             """);
     }
 
@@ -134,7 +134,13 @@ public sealed class FleetRunHistoryTests
         Assert.Equal(FleetRunHistory.HourOf(hour), row.Hour);
         Assert.Equal(5, row.Runs);
         Assert.Equal(new Dictionary<string, int> { ["build"] = 1, ["test"] = 1, ["ci"] = 2, ["lint"] = 1 }, row.Kinds);
-        Assert.Equal(2, row.Failures);                     // t1 exit 1, k1 ended by max-time
+        // t1's exit 1 is the code's verdict, a success for the fleet; k1's max-time is the fleet's fault
+        Assert.Equal(1, row.Failures);
+        Assert.Equal(1, row.Verdicts);
+        Assert.Equal(1, row.InfraFailures);
+        Assert.Equal(new Dictionary<string, int> { ["limit-max-time"] = 1 }, row.InfraCauses);
+        Assert.Equal(3, row.Passed);
+        Assert.Equal(1, row.OutcomeVersion);
         Assert.Equal(1200 + 600 + 50 + 30 + 30, row.CpuSeconds);
         Assert.Equal(600 * 4 + 300 * 2 + 100 * 1 + 60 * 2 + 60 * 2, row.BookedCoreSeconds);
         Assert.Equal(32, row.CapacityCores);
@@ -172,7 +178,7 @@ public sealed class FleetRunHistoryTests
             Run("moved", at.AddMinutes(1), kind: "test", wait: 600, cpu: 0, exit: null, endReason: "cancelled", neverStarted: true),
             // an older tman: "runner died while queued" reads killed, with no child and no exit code
             Run("died", at.AddMinutes(2), kind: "build", wait: 900, cpu: 0, exit: null, endReason: "killed", neverStarted: true),
-            // a run whose child started and was killed is still a failure
+            // a run whose child started and was killed by nobody it names proves nothing either way
             Run("killed", at.AddMinutes(3), kind: "build", cpu: 10, exit: null, endReason: "killed")), T0);
 
         Assert.Equal(2, result.Added);
@@ -181,7 +187,9 @@ public sealed class FleetRunHistoryTests
         var row = Only(h);
         Assert.Equal(2, row.Runs);
         Assert.Equal(2, row.Cancelled);
-        Assert.Equal(1, row.Failures);                      // "killed" only
+        Assert.Equal(0, row.Failures);
+        Assert.Equal(1, row.Unknown);                       // "killed"
+        Assert.Equal(2, row.CancelledByOwner);              // neither names who ended it
         Assert.Equal(new Dictionary<string, int> { ["test"] = 1, ["build"] = 1 }, row.Kinds);
         Assert.Equal(2, row.Waited);                        // the cancelled runs' waits are not the queue's answer to work
         Assert.Equal(30, row.WaitMax);
@@ -212,7 +220,7 @@ public sealed class FleetRunHistoryTests
         var h = new FleetRunHistory();
         var at = T0.AddMinutes(-20);
         // five's ./test: the wrapper "test" books nothing and starts "test-run" un-nested, which names it.
-        // Both failed; one piece of work is one failure.
+        // Both reported failing tests; one piece of work is one verdict, and a verdict is not a fleet failure.
         var listing = Records(
             Run("wrapper", at.AddMinutes(2), kind: "test", wait: 0, wall: 400, cpu: 900, cores: 0, exit: 1),
             Run("inner", at, kind: "test", wait: 120, wall: 280, cpu: 880, cores: 4, exit: 1, wrapperId: "wrapper"));
@@ -222,7 +230,8 @@ public sealed class FleetRunHistoryTests
         Assert.Equal(1, result.Wrapped);
         var row = Only(h);
         Assert.Equal(1, row.Runs);
-        Assert.Equal(1, row.Failures);
+        Assert.Equal(0, row.Failures);
+        Assert.Equal(1, row.Verdicts);
         Assert.Equal(880, row.CpuSeconds);
         Assert.Equal(120, row.WaitMax);
 
@@ -274,7 +283,8 @@ public sealed class FleetRunHistoryTests
         Assert.Equal(0, result.Wrapped);
         var row = Only(h);
         Assert.Equal(1, row.Runs);
-        Assert.Equal(1, row.Failures);
+        Assert.Equal(1, row.Failures);                      // the wrapper's 75: host busy, ran nothing
+        Assert.Equal(new Dictionary<string, int> { ["tempfail"] = 1 }, row.InfraCauses);
         Assert.Equal(1, row.Cancelled);
     }
 
