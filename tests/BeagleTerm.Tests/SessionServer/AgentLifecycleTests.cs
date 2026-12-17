@@ -484,4 +484,81 @@ public class AgentLifecycleTests
         var reply = await CallAsync(rig, new { processId = rig.Id, callerToken = ProcessTokens.Issue(rig.Id), @event = "SomeFutureHook", hook = "claude" });
         Assert.False(reply.TryGetProperty("error", out _));
     }
+
+    // ---- order: a hook that fired earlier never overwrites one that fired later --------------------------------------
+
+    /// <summary>A hook as beaglectl sends it, stamped with when it fired (<c>at</c>, unix ms).</summary>
+    private static Task<JsonElement> FiredAsync(Rig rig, string hook, string? state, DateTime fired, string? toolUseId = null) =>
+        CallAsync(rig, new
+        {
+            processId = rig.Id, callerToken = ProcessTokens.Issue(rig.Id), state,
+            lifecycle = state is null ? null : "hook:" + hook, @event = hook, hook = "claude", toolUseId,
+            at = new DateTimeOffset(DateTime.SpecifyKind(fired, DateTimeKind.Utc)).ToUnixTimeMilliseconds(),
+        });
+
+    /// <summary>
+    /// Each hook is its own beaglectl on its own connection, and process.reportActivity is unordered: a PostToolUse
+    /// whose beaglectl was slow to dial lands after the Stop it preceded. Stamped on arrival, it was the newest word and
+    /// held the terminal "working" until the next turn's Stop. Ordered by when it fired, it is older news.
+    /// </summary>
+    [Fact]
+    public async Task ALateHook_NeverOverwritesOneThatFiredAfterIt()
+    {
+        var rig = Make();
+        await ShowAsync(rig, IdleClaude, "bypass permissions");
+        var t = DateTime.UtcNow.AddSeconds(-10);
+        await FiredAsync(rig, "UserPromptSubmit", "working", t);
+        await FiredAsync(rig, "Stop", "idle", t.AddSeconds(3));
+        await FiredAsync(rig, "PostToolUse", "working", t.AddSeconds(2), "toolu_1");
+        var v = rig.Proc.CurrentActivity(Later(1))!;
+        Assert.Equal((ActivityClassifier.Idle, "hook:Stop"), (v.State, v.Source));
+        // A hook that fired after the Stop is a new turn, and lands.
+        await FiredAsync(rig, "UserPromptSubmit", "working", t.AddSeconds(4));
+        Assert.Equal(ActivityClassifier.Working, rig.Proc.CurrentActivity(Later(1))!.State);
+    }
+
+    /// <summary>A tool's start that lands after its end — or after the turn's end — starts nothing.</summary>
+    [Fact]
+    public async Task ALateToolStart_StartsNothing()
+    {
+        var rig = Make();
+        var t = DateTime.UtcNow.AddSeconds(-10);
+        await FiredAsync(rig, "UserPromptSubmit", "working", t);
+        await FiredAsync(rig, "PostToolUse", "working", t.AddSeconds(2), "toolu_a");
+        await FiredAsync(rig, "PreToolUse", "working", t.AddSeconds(1), "toolu_a");
+        Assert.Equal(0, rig.Proc.AgentWorkForTest.Tools);
+
+        await FiredAsync(rig, "Stop", "idle", t.AddSeconds(4));
+        await FiredAsync(rig, "PreToolUse", "working", t.AddSeconds(3), "toolu_b");
+        Assert.Equal(0, rig.Proc.AgentWorkForTest.Tools);
+    }
+
+    /// <summary>Nothing the agent fired before its session ended lands after it: an exited agent leaves no working record.</summary>
+    [Fact]
+    public async Task NothingThatFiredBeforeSessionEnd_LandsAfterIt()
+    {
+        var rig = Make();
+        await ShowAsync(rig, IdleClaude, "bypass permissions");
+        var t = DateTime.UtcNow.AddSeconds(-10);
+        await FiredAsync(rig, "UserPromptSubmit", "working", t);
+        await FiredAsync(rig, "SessionEnd", null, t.AddSeconds(5));
+        await FiredAsync(rig, "PostToolUse", "working", t.AddSeconds(4), "toolu_c");
+        await FiredAsync(rig, "PreToolUse", "working", t.AddSeconds(3), "toolu_d");
+        Assert.Null(rig.Proc.LifecycleForTest);
+        Assert.Equal(0, rig.Proc.AgentWorkForTest.Tools);
+        Assert.NotEqual(ActivityClassifier.Working, rig.Proc.CurrentActivity(Later(1))!.State);
+    }
+
+    /// <summary>A hook's own clock may lie; it cannot place a report in the future, where nothing could overtake it.</summary>
+    [Fact]
+    public void AFiredTime_IsBoundedToTheRecentPast()
+    {
+        var now = DateTime.UtcNow;
+        JsonRpcRequest Req(long ms) => JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(1, "process.reportActivity", new { at = ms }))!;
+        long Ms(DateTime d) => new DateTimeOffset(DateTime.SpecifyKind(d, DateTimeKind.Utc)).ToUnixTimeMilliseconds();
+        Assert.Equal(now, ProcessRpcHandler.FiredAt(Req(Ms(now.AddHours(1))), now));
+        Assert.Equal(now - ProcessRpcHandler.FiredWindow, ProcessRpcHandler.FiredAt(Req(Ms(now.AddDays(-1))), now));
+        Assert.Equal(Ms(now.AddSeconds(-5)), Ms(ProcessRpcHandler.FiredAt(Req(Ms(now.AddSeconds(-5))), now)!.Value));
+        Assert.Null(ProcessRpcHandler.FiredAt(JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(1, "x", new { }))!, now));
+    }
 }

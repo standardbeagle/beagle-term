@@ -31,6 +31,11 @@ internal sealed class AgentWork
     private readonly HashSet<string> _ended = new(StringComparer.Ordinal);
     private readonly Queue<string> _endedOrder = new();
 
+    // When the last turn ended and when the agent was last gone, by the hooks' own clock: a start fired before either
+    // and landing after it is of a turn (or a session) that is over.
+    private DateTime _turnEndedAt = DateTime.MinValue;
+    private DateTime _goneAt = DateTime.MinValue;
+
     /// <summary>When a hook of this agent (or of a subagent of it) was last heard; null when none has been.</summary>
     public DateTime? LastHeardAt { get; private set; }
 
@@ -46,7 +51,7 @@ internal sealed class AgentWork
     public void ToolStarted(string? id, string? tool, DateTime at)
     {
         Heard(at);
-        if (string.IsNullOrEmpty(id) || _ended.Contains("t:" + id)) return;
+        if (string.IsNullOrEmpty(id) || _ended.Contains("t:" + id) || at < _turnEndedAt || at < _goneAt) return;
         if (_tools.Count >= MaxTracked && !_tools.ContainsKey(id)) return;
         _tools[id] = (Describe(tool, "a tool"), at);
     }
@@ -62,7 +67,7 @@ internal sealed class AgentWork
     public void SubagentStarted(string? id, string? type, DateTime at)
     {
         Heard(at);
-        if (string.IsNullOrEmpty(id) || _ended.Contains("a:" + id)) return;
+        if (string.IsNullOrEmpty(id) || _ended.Contains("a:" + id) || at < _goneAt) return;
         if (_subagents.Count >= MaxTracked && !_subagents.ContainsKey(id)) return;
         _subagents[id] = (Describe(type, "a subagent"), at);
     }
@@ -82,12 +87,17 @@ internal sealed class AgentWork
     public void TurnEnded(DateTime at)
     {
         Heard(at);
-        _tools.Clear();
+        // A turn that ended before one already reported over (a Stop landing after the next UserPromptSubmit) clears
+        // nothing of the turn after it.
+        if (at < _turnEndedAt) return;
+        _turnEndedAt = at;
+        foreach (var id in _tools.Where(t => t.Value.Since <= at).Select(t => t.Key).ToList()) _tools.Remove(id);
     }
 
     /// <summary>The agent is gone (its session ended, or it left the process tree): nothing of it runs.</summary>
-    public void Gone()
+    public void Gone(DateTime? at = null)
     {
+        if (at is { } g && g > _goneAt) _goneAt = g;
         _tools.Clear();
         _subagents.Clear();
         LastHeardAt = null;
@@ -112,14 +122,17 @@ internal sealed class AgentWork
         _subagents.Select(kv => (kv.Key, kv.Value.What, kv.Value.Since)).ToList();
 
     internal void Restore(IEnumerable<(string Id, string What, DateTime Since)>? tools,
-        IEnumerable<(string Id, string What, DateTime Since)>? subagents, DateTime? lastHeard)
+        IEnumerable<(string Id, string What, DateTime Since)>? subagents, DateTime? lastHeard, DateTime? turnEndedAt = null)
     {
+        if (turnEndedAt is { } t0 && t0 > _turnEndedAt) _turnEndedAt = t0;
         foreach (var (id, what, since) in (tools ?? []).Take(MaxTracked))
             if (!string.IsNullOrEmpty(id)) _tools[id] = (Describe(what, "a tool"), since);
         foreach (var (id, what, since) in (subagents ?? []).Take(MaxTracked))
             if (!string.IsNullOrEmpty(id)) _subagents[id] = (Describe(what, "a subagent"), since);
         if (lastHeard is { } h) Heard(h);
     }
+
+    internal (DateTime TurnEndedAt, DateTime GoneAt) FloorsForHandover => (_turnEndedAt, _goneAt);
 
     private void Tombstone(string key)
     {

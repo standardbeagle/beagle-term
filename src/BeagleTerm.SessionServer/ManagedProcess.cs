@@ -506,16 +506,30 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// The agent's lifecycle hook says where its turn is (<c>hook:Stop</c> → idle, <c>hook:UserPromptSubmit</c> →
     /// working, <c>hook:SessionStart</c> → idle …). Holds until the next report (<see cref="AgentLifecycle"/>).
     /// </summary>
-    internal void ReportLifecycle(string state, string source, string? evidence, DateTime now)
+    /// <param name="fired">When the hook fired (its own clock), or null when the sender does not say. A report that fired
+    /// before the one in force — or before the agent's session ended — is older news and is ignored: each hook is its own
+    /// process on its own connection and process.reportActivity is unordered, so a PostToolUse whose beaglectl was slow
+    /// to dial landed after the Stop it preceded and held the terminal "working" until the next turn's Stop.</param>
+    internal void ReportLifecycle(string state, string source, string? evidence, DateTime now, DateTime? fired = null)
     {
-        lock (_activityLock) ReportLifecycleLocked(state, source, evidence, now);
+        lock (_activityLock) ReportLifecycleLocked(state, source, evidence, now, fired);
         SignalActivityChange();
     }
 
-    private void ReportLifecycleLocked(string state, string source, string? evidence, DateTime now)
+    // When the agent's session ended (its SessionEnd hook), by the hook's clock: nothing it fired before then lands.
+    private DateTime? _sessionEndedAt;
+    private int _staleReportsLogged;
+
+    private void ReportLifecycleLocked(string state, string source, string? evidence, DateTime now, DateTime? fired = null)
     {
         var had = _lifecycle;
-        _lifecycle = new LifecycleReport(state, source, evidence, now, InputCount);
+        if (fired is { } f && ((had?.Fired is { } inForce && f < inForce) || (_sessionEndedAt is { } ended && f < ended)))
+        {
+            if (_staleReportsLogged++ < 16)
+                ServerLog.Log($"activity: {Model.Id} ignored {state} ({source}): it fired before the report in force ({had?.Source ?? "session end"})");
+            return;
+        }
+        _lifecycle = new LifecycleReport(state, source, evidence, now, InputCount, fired);
         if (had?.State != state || had.Source != source)
             ServerLog.Log($"activity: {Model.Id} reported {state} ({source}{(evidence is null ? "" : ": " + Trim(evidence))})");
     }
@@ -564,7 +578,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                     _work.Heard(hook.At);
                     break;
             }
-            if (gone) AgentSessionEndedLocked();
+            if (gone) AgentSessionEndedLocked(hook.At);
         }
         SignalActivityChange();
     }
@@ -575,15 +589,16 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// running all go — as when it leaves the process tree, but at once, without waiting for the next lookup. An
     /// exited agent must leave no working record behind. Under <c>_activityLock</c>.
     /// </summary>
-    private void AgentSessionEndedLocked()
+    private void AgentSessionEndedLocked(DateTime fired)
     {
+        if (_sessionEndedAt is not { } was || fired > was) _sessionEndedAt = fired;
         _lifecycle = null;
         _reportedBackground = null;
         _hasReportedBackground = false;
         _heldFor = null;
         _runningTaskIds = null;
         _programStatus.DropTransient();
-        _work.Gone();
+        _work.Gone(fired);
         ServerLog.Log($"activity: {Model.Id} its agent's session ended: lifecycle, background report and status records dropped");
     }
 
@@ -2262,7 +2277,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             var activity = new LiveUpgrade.HandedActivity
             {
                 Lifecycle = _lifecycle is { } lc
-                    ? new LiveUpgrade.HandedLifecycle(lc.State, lc.Source, lc.Evidence, lc.At, Math.Max(0, InputCount - lc.InputMark))
+                    ? new LiveUpgrade.HandedLifecycle(lc.State, lc.Source, lc.Evidence, lc.At, Math.Max(0, InputCount - lc.InputMark), lc.Fired)
                     : null,
                 Reported = _reported is { } r ? new LiveUpgrade.HandedReport(r.State, r.Evidence, r.At) : null,
                 HasReportedBackground = _hasReportedBackground,
@@ -2273,6 +2288,11 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 UserWaits = waits.Count == 0 ? null : waits,
                 LapsedWait = _userWaitLapsed is { } lapsed ? new LiveUpgrade.HandedUserWait(lapsed.Wait.Thread, lapsed.Wait.Evidence, lapsed.At) : null,
                 LastOutputAt = lastOutput,
+                Tools = _work.ToolsForHandover() is { Count: > 0 } tools ? tools.Select(t => new LiveUpgrade.HandedWork(t.Id, t.What, t.Since)).ToList() : null,
+                Subagents = _work.SubagentsForHandover() is { Count: > 0 } subs ? subs.Select(t => new LiveUpgrade.HandedWork(t.Id, t.What, t.Since)).ToList() : null,
+                LastHookAt = _work.LastHeardAt,
+                TurnEndedAt = _work.FloorsForHandover.TurnEndedAt == DateTime.MinValue ? null : _work.FloorsForHandover.TurnEndedAt,
+                SessionEndedAt = _sessionEndedAt,
             };
             return activity.IsEmpty ? null : activity;
         }
@@ -2290,7 +2310,10 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         lock (_activityLock)
         {
             if (state.Lifecycle is { } lc && !string.IsNullOrEmpty(lc.State))
-                _lifecycle = new LifecycleReport(lc.State, lc.Source ?? "handover", Clip(lc.Evidence), lc.At, InputCount - Math.Max(0, lc.InputSinceMark));
+                _lifecycle = new LifecycleReport(lc.State, lc.Source ?? "handover", Clip(lc.Evidence), lc.At, InputCount - Math.Max(0, lc.InputSinceMark), lc.Fired);
+            _work.Restore(state.Tools?.Select(t => (t.Id, t.What, t.Since)), state.Subagents?.Select(t => (t.Id, t.What, t.Since)),
+                state.LastHookAt, state.TurnEndedAt);
+            if (state.SessionEndedAt is { } ended) _sessionEndedAt = ended;
             if (state.Reported is { } r && !string.IsNullOrEmpty(r.State)) _reported = (r.State, Clip(r.Evidence), r.At);
             _hasReportedBackground = state.HasReportedBackground;
             _reportedBackground = state.ReportedBackground is { Any: true } work ? work : null;

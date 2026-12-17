@@ -7,7 +7,9 @@ namespace BeagleTerm.SessionServer;
 /// <param name="State">idle, working or needs-input (<see cref="ActivityClassifier"/>'s vocabulary).</param>
 /// <param name="Source">Which hook said it (<c>hook:Stop</c>, <c>hook:SessionStart</c>, <c>hook:beagle-state</c>…), for the log.</param>
 /// <param name="InputMark">The terminal's input count (anyone's) when it was said: input since then is a new turn.</param>
-internal sealed record LifecycleReport(string State, string Source, string? Evidence, DateTime At, long InputMark);
+/// <param name="Fired">When the hook fired, by the hook's own clock (<c>beaglectl activity hook</c>'s <c>at</c>), or null
+/// from a sender that does not say: what orders two reports, never their arrival (<see cref="ManagedProcess.ReportLifecycle"/>).</param>
+internal sealed record LifecycleReport(string State, string Source, string? Evidence, DateTime At, long InputMark, DateTime? Fired = null);
 
 /// <summary>
 /// The one rule for a terminal whose agent reports its lifecycle (Claude Code's hooks through

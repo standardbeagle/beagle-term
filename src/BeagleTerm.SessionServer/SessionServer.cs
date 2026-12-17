@@ -415,7 +415,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     {
         var follow = new InboxFollow(_noticeHandler.Store)
         {
-            SettleOutcome = pid => _processHandler.SettleOutcome?.Invoke(pid) ?? false,
+            SettleOutcome = (pid, at) => _processHandler.SettleOutcome?.Invoke(pid, at) ?? false,
             OutcomeOf = pid => _activityPublisher?.OutcomeOf(pid),
         };
         void Acted(string pid)

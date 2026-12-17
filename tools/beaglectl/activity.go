@@ -7,6 +7,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // cmdActivity implements `beaglectl activity list|report`.
@@ -388,8 +389,12 @@ func activityHook(args []string, in io.Reader, errOut io.Writer, connect func() 
 	if process == "" || os.Getenv(ProcessTokenEnv) == "" {
 		return 0
 	}
+	// When the hook fired, by this machine's clock (the daemon's: a terminal's hooks run where its daemon does). Each
+	// hook is its own process on its own connection, so they can land out of order; the daemon orders them by this,
+	// never by arrival (AgentLifecycle, AgentWork).
+	firedAt := time.Now().UnixMilli()
 	raw, _ := io.ReadAll(io.LimitReader(in, 4<<20))
-	params := map[string]any{"processId": process}
+	params := map[string]any{"processId": process, "at": firedAt}
 	if event == "stop" || event == "subagent-stop" {
 		if bg, ok := backgroundReportParams(process, strings.NewReader(string(raw))); ok {
 			params["background"] = bg["background"]

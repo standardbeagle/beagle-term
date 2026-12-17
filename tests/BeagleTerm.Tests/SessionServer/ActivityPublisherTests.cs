@@ -784,4 +784,26 @@ public class ActivityPublisherTests
 
     private static bool HasQuiet(JsonElement frame) =>
         frame.GetProperty("params").TryGetProperty("quiet", out var q) && q.ValueKind == JsonValueKind.Object;
+    /// <summary>
+    /// A read decided in a window lands later: the phone shows turn A's outcome, the user reads it, and by the time the
+    /// settle lands the agent has finished turn B. The settle names A; B, which nobody has seen, stays in every Inbox.
+    /// Before, the settle named only the terminal and cleared B.
+    /// </summary>
+    [Fact]
+    public void ASettle_ClearsTheOutcomeItRead_NeverOneThatEndedSince()
+    {
+        var (pub, _, _, proc, _, _) = Rig("claude");
+        var t0 = DateTime.UtcNow;
+        pub.TrackTurn("p1", new ActivityClassifier.Verdict(ActivityClassifier.Working), t0);
+        var a = pub.TrackTurn("p1", new ActivityClassifier.Verdict(ActivityClassifier.Idle, "first"), t0.AddSeconds(10))!;
+        var readA = ActivityPublisher.WireMs(a.At);
+        pub.TrackTurn("p1", new ActivityClassifier.Verdict(ActivityClassifier.Working), t0.AddSeconds(20));
+        var b = pub.TrackTurn("p1", new ActivityClassifier.Verdict(ActivityClassifier.Idle, "second"), t0.AddSeconds(30))!;
+
+        Assert.False(pub.Settle("p1", readA));
+        Assert.Equal("second", pub.OutcomeOf("p1")?.Said);
+        Assert.True(pub.Settle("p1", ActivityPublisher.WireMs(b.At)));
+        Assert.Null(pub.OutcomeOf("p1"));
+        GC.KeepAlive(proc);
+    }
 }

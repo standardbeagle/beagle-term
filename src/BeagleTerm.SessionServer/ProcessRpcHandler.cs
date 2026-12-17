@@ -101,7 +101,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     internal Action? ActivityNudge { get; set; }
 
     /// <summary>Settles a process's unread ended turn (<see cref="ActivityPublisher.Settle"/>), once wired.</summary>
-    internal Func<string, bool>? SettleOutcome { get; set; }
+    internal Func<string, long?, bool>? SettleOutcome { get; set; }
 
     /// <summary>A process's unread ended turn (<see cref="ActivityPublisher.OutcomeOf"/>), once wired: listed with its row.</summary>
     internal Func<string, ActivityPublisher.TurnOutcome?>? OutcomeOf { get; set; }
@@ -1017,7 +1017,9 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                 "Missing required 'processId' parameter", cancellationToken);
             return;
         }
-        var settled = SettleOutcome?.Invoke(processId) ?? false;
+        // `at`: the outcome the reader was shown (its unix ms). Only that one is settled (ActivityPublisher.Settle).
+        long? readAt = request.GetParam("at") is { ValueKind: JsonValueKind.Number } a && a.TryGetInt64(out var ms) ? ms : null;
+        var settled = SettleOutcome?.Invoke(processId, readAt) ?? false;
         await client.ReplyAsync(request, new { processId, settled }, cancellationToken);
     }
 
@@ -1034,6 +1036,9 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         // what the daemon reads to know a tool or subagent is running (AgentWork, ActivityQuiet). An event this build
         // does not read is ignored, not refused: a newer agent may have hooks this daemon has never heard of.
         var hookEvent = request.GetStringParam("event") is { } ev && AgentHook.Events.Contains(ev) ? ev : null;
+        // `at`: when the hook fired, by its own clock (unix ms) — what orders hooks that land out of order. Bounded to the
+        // last FiredWindow up to now: a clock that lies cannot place a report in the future, where nothing could overtake it.
+        var fired = FiredAt(request, ActivityClock.GetUtcNow().UtcDateTime);
         var hasEvent = request.GetStringParam("event") is not null;
         var (badgeChange, badgeError) = ProcessBadges.Read(request.GetParam("badges"), request.GetParam("clearBadges"));
         string? error = null;
@@ -1086,7 +1091,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             }
             managed.ReportHook(new AgentHook(hookEvent, AgentHook.Id(request.GetStringParam("toolUseId")),
                 AgentHook.Id(request.GetStringParam("toolName")), AgentHook.Id(request.GetStringParam("agentId")),
-                AgentHook.Id(request.GetStringParam("agentType")), ActivityClock.GetUtcNow().UtcDateTime));
+                AgentHook.Id(request.GetStringParam("agentType")), fired ?? ActivityClock.GetUtcNow().UtcDateTime));
             ActivityNudge?.Invoke();
         }
 
@@ -1146,7 +1151,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                         new { reason = refusal.Reason }, cancellationToken);
                     return;
                 }
-                managed.ReportLifecycle(state, lifecycle, evidence, ActivityClock.GetUtcNow().UtcDateTime);
+                managed.ReportLifecycle(state, lifecycle, evidence, ActivityClock.GetUtcNow().UtcDateTime, fired);
             }
             else managed.ReportActivity(state, evidence, ActivityClock.GetUtcNow().UtcDateTime);
             ActivityNudge?.Invoke();
@@ -1169,6 +1174,20 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         await client.ReplyAsync(request, badgeChange is null
             ? new { processId, state }
             : (object)new { processId, state, badges = ProcessBadges.Wire(managed.Badges) }, cancellationToken);
+    }
+
+    /// <summary>How far back a hook's own <c>at</c> is believed: older, and it is placed at the edge of the window.</summary>
+    internal static readonly TimeSpan FiredWindow = TimeSpan.FromMinutes(2);
+
+    /// <summary>A report's <c>at</c> (unix ms) as a time within <see cref="FiredWindow"/> of <paramref name="now"/>; null when absent.</summary>
+    internal static DateTime? FiredAt(JsonRpcRequest request, DateTime now)
+    {
+        if (request.GetParam("at") is not { ValueKind: JsonValueKind.Number } a || !a.TryGetInt64(out var ms)) return null;
+        DateTime at;
+        try { at = DateTimeOffset.FromUnixTimeMilliseconds(ms).UtcDateTime; }
+        catch (ArgumentOutOfRangeException) { return null; }
+        if (at > now) return now;
+        return at < now - FiredWindow ? now - FiredWindow : at;
     }
 
     /// <summary>The tasks of a <c>process.reportActivity {background}</c>, bounded; what is past the bound counts as other work.</summary>

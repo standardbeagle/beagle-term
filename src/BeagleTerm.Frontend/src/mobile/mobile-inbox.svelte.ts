@@ -743,6 +743,8 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
         const route = terminalRoute(r.activity);
         const outcome = await transport.request('process:settle-outcome', {
           processId: r.activity.processId,
+          // The outcome this phone showed: a turn that ended since is news, and is not settled with it.
+          ...(r.activity.outcome ? { at: r.activity.outcome.at } : {}),
           ...(route ? { sessionManagerId: route } : {})
         });
         if (stoppedStore) return;
