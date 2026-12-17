@@ -244,6 +244,47 @@ func TestFleetStatus_ShowsHoldersAndTheQueue(t *testing.T) {
 	}
 }
 
+func TestFleetStatus_PrintsEveryMachinesFreeDisk_AndTheDaemonsWarning(t *testing.T) {
+	f := &fakeFleet{replies: map[string][]string{
+		"fleet.status":     {`{"owner":"desk","resources":[],"leases":[]}`},
+		"fleet.allocation": {diskSnapshot},
+	}}
+	cli, out, _ := newFleetCLI(f)
+	if code := cli.run([]string{"status"}); code != 0 {
+		t.Fatal(code)
+	}
+	s := out.String()
+	for _, want := range []string{
+		"DISK FREE",
+		"675 MB free of 467.9 GB on / [error]",
+		"600.0 GB free of 1024.0 GB on /home",
+		"error runner-a disk: / 675 MB free (0.1%)",
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("missing %q in:\n%s", want, s)
+		}
+	}
+	for _, line := range strings.Split(s, "\n") {
+		if strings.HasPrefix(line, "runner-win") && !strings.HasSuffix(strings.TrimSpace(line), "unknown") {
+			t.Errorf("a disk the daemon could not read must read unknown: %q", line)
+		}
+	}
+}
+
+func TestFleetStatus_WithoutASnapshot_StillPrintsTheLeases(t *testing.T) {
+	f := &fakeFleet{replies: map[string][]string{
+		"fleet.status":     {`{"owner":"desk","resources":[{"name":"box","kind":"e2e","capacity":1,"held":[]}],"leases":[]}`},
+		"fleet.allocation": {"!not-found"},
+	}}
+	cli, out, _ := newFleetCLI(f)
+	if code := cli.run([]string{"status"}); code != 0 {
+		t.Fatal(code)
+	}
+	if s := out.String(); !strings.Contains(s, "box") || strings.Contains(s, "DISK") {
+		t.Errorf("unexpected:\n%s", s)
+	}
+}
+
 func TestFleetResources_AddRemove(t *testing.T) {
 	f := &fakeFleet{}
 	cli, _, errOut := newFleetCLI(f)

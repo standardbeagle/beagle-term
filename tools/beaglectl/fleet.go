@@ -632,6 +632,7 @@ func (f *fleetCLI) status(args []string) int {
 	}
 	if len(s.Resources) == 0 {
 		fmt.Fprintln(f.out, "No fleet resources. Add one: beaglectl fleet resources add <name> --kind <kind>")
+		f.statusMachines()
 		return 0
 	}
 	byID := map[string]fleetLease{}
@@ -661,7 +662,34 @@ func (f *fleetCLI) status(args []string) int {
 	for _, l := range queued {
 		fmt.Fprintf(f.out, "waiting #%d for %s: %s\n", l.Position, l.Target, describeHolder(l, now))
 	}
+	f.statusMachines()
 	return 0
+}
+
+// statusMachines prints every fleet machine's free disk and the daemon's warnings, from the aggregating daemon's
+// snapshot (fleet.allocation, as `fleet top` reads it). The level and the alert are the daemon's; a disk it could
+// not read prints as unknown. Nothing is printed when the snapshot cannot be had: the leases above still stand.
+func (f *fleetCLI) statusMachines() {
+	raw, err := f.c.Call("fleet.allocation", map[string]any{})
+	if err != nil {
+		return
+	}
+	var s fleetSnapshot
+	if json.Unmarshal(raw, &s) != nil || len(s.Machines) == 0 {
+		return
+	}
+	fmt.Fprintf(f.out, "\n%-20s %-12s %s\n", "MACHINE", "STATE", "DISK FREE")
+	for _, m := range s.Machines {
+		disk := diskCell(m)
+		if v, ok := worstVolume(m); ok && v.TotalMb > 0 {
+			disk = fmt.Sprintf("%s free of %s on %s", mbText(v.FreeMb), mbText(v.TotalMb), v.Mount)
+			if v.Level == "warning" || v.Level == "error" {
+				disk += " [" + v.Level + "]"
+			}
+		}
+		fmt.Fprintf(f.out, "%-20s %-12s %s\n", m.Name, m.State, disk)
+	}
+	renderMachineAlerts(f.out, s.Machines)
 }
 
 func describeHolder(l fleetLease, now time.Time) string {

@@ -8,6 +8,7 @@
  * queues, a host with no tman has no holds, an older daemon sends no `hosts`.
  */
 import type { ActivityState } from '$lib/utils/activity-state';
+import type { HostAlert, HostVolume } from '$lib/types/host-resources';
 
 export type FleetKind = 'agent' | 'subagent' | 'build' | 'test' | 'review' | 'lint' | 'e2e' | 'other';
 export const FLEET_KINDS: readonly FleetKind[] = ['agent', 'subagent', 'build', 'test', 'review', 'lint', 'e2e', 'other'];
@@ -89,6 +90,13 @@ export interface FleetMachine {
   worktrees?: FleetWorktree[];
   /** The inventory's ssh destination for it, when it names one: what the rail connects to. */
   ssh?: string | null;
+  /**
+   * The filesystem holding its home (where builds and worktrees live) with the daemon's level for it (FleetDisk.cs);
+   * absent when the daemon could not read it — unknown, which is neither fine nor an alarm.
+   */
+  volumes?: HostVolume[] | null;
+  /** The daemon's verdict on it: a `disk` alert when that volume is under the floor; absent when none. */
+  alerts?: HostAlert[] | null;
 }
 
 /** One set of hardware and the tman surfaces on it (a WSL distro and the Windows beside it). */

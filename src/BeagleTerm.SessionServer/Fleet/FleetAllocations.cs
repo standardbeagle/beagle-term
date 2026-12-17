@@ -239,6 +239,8 @@ internal sealed partial class FleetAllocations : IDisposable
         var interval = spec.Reach != "local" ? RemoteInterval : Aggregates ? LocalInterval : IdleLocalInterval;
         poller = new FleetMachinePoller(transport, interval, _time)
         {
+            // Free disk is read by a real daemon only: a test that drives its own polls sets its own reader.
+            ReadDisk = _startPolling ? FleetDisk.ReaderFor(transport, spec) : null,
             Active = () => spec.Reach == "local" || Interested,
             Polled = p =>
             {
@@ -313,13 +315,16 @@ internal sealed partial class FleetAllocations : IDisposable
         return snap with { Rev = _rev };
     }
 
+    /// <summary>The bars a machine's free disk is held to: those of a host BeagleTerm measures itself (<c>BEAGLE_DISK_*</c>).</summary>
+    private static readonly BeagleTerm.SessionServer.Capabilities.HostHealthThresholds DiskThresholds = BeagleTerm.SessionServer.Capabilities.HostHealthThresholds.FromEnvironment();
+
     internal (FleetSnapshotWire Snapshot, string Content) Build(long rev)
     {
         var machines = _specs.Select(s => (s, _pollers.TryGetValue(s.Name, out var p) ? p.Last : Unpolled(s))).ToList();
         var agents = Agents().Select(a => a.AgentSession is null && _sessions.TryGetValue(a.ProcessId, out var s) ? a with { AgentSession = s } : a).ToList();
         var facts = new FleetFacts(SessionServer.InstanceId, _time.GetUtcNow(), LocalMachine, machines,
             Aggregates ? Leases() : [], Aggregates ? Resources() : [], Holds.List(), agents,
-            new Dictionary<string, string>(_wrapped), _inventoryProblem, Aggregates ? Usage : null);
+            new Dictionary<string, string>(_wrapped), _inventoryProblem, Aggregates ? Usage : null, DiskThresholds: DiskThresholds);
         var snap = FleetAggregator.Build(facts, rev);
         if (Annotate is { } annotate) snap = annotate(snap);
         // What changed, without the clock: the poll times and the snapshot's own time move every poll.

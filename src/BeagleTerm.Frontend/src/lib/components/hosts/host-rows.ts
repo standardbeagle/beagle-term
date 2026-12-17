@@ -140,7 +140,7 @@ export function containerGroup(c: HostContainers | null | undefined, capCores?: 
   return { runtime: c.runtime, at: c.measuredAtMs, items, totalCores: sum(items, (i) => i.cpuCores), totalMemMb: sum(items, (i) => i.memMb), uncappedCores, uncappedMemMb, flagged };
 }
 
-function alertLevel(l: string): 'warning' | 'error' {
+export function alertLevel(l: string): 'warning' | 'error' {
   return l === 'error' ? 'error' : 'warning';
 }
 
@@ -290,6 +290,24 @@ export function indicators(alerts: AlertView[]): IndicatorView[] {
 }
 
 // --- text ----------------------------------------------------------------------------------------
+
+/**
+ * A row's free disk, for its line: the volume that most needs a look (an `error` level first, then a `warning`, then
+ * the least free) as "◧ / 2.1 GB free", with its level. Undefined when the row has no volume reading — unknown is
+ * drawn as nothing, never as fine.
+ */
+export function diskFreeView(volumes: HostVolume[] | undefined): { text: string; level: 'ok' | 'warning' | 'error'; title: string } | undefined {
+  if (!volumes || volumes.length === 0) return undefined;
+  const rank = (l: string) => (l === 'error' ? 0 : l === 'warning' ? 1 : 2);
+  const v = [...volumes].sort((a, b) => rank(a.level) - rank(b.level) || a.freeMb - b.freeMb)[0];
+  const level = v.level === 'error' || v.level === 'warning' ? v.level : 'ok';
+  const pct = v.totalMb > 0 ? Math.round((1000 * v.freeMb) / v.totalMb) / 10 : 0;
+  return {
+    text: `${v.mount} ${memLabel(v.freeMb)} free`,
+    level,
+    title: `${v.mount}: ${memLabel(v.freeMb)} free of ${memLabel(v.totalMb)} (${pct}%)${level === 'ok' ? '' : level === 'error' ? ', nearly full' : ', low'}`
+  };
+}
 
 export function coresLabel(c: number | undefined): string {
   return c === undefined ? '' : String(Math.round(c * 10) / 10);

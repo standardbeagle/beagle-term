@@ -22,7 +22,11 @@ internal sealed record FleetMachineWire(
     List<FleetQueueWire> Queues, List<FleetLeaseResourceWire>? Leases, int? AgentSlots = null,
     // The inventory's ssh destination for it: what the window connects to when the user opens the
     // machine from the rail. Absent when the inventory names none.
-    string? Ssh = null);
+    string? Ssh = null,
+    // The filesystem holding its home, with HostHealth's level (FleetDisk); absent when not known — unknown, not fine.
+    List<BeagleTerm.Capabilities.HostVolume>? Volumes = null,
+    // The daemon's verdict on it: a `disk` alert (warning / error) when that volume is under the floor; absent when none.
+    List<BeagleTerm.Capabilities.HostAlert>? Alerts = null);
 
 internal sealed record FleetHostWire(string Name, double? Cores, long? MemMb, FleetCostWire? UserReserve, List<string> Surfaces,
     FleetHostRunsWire? Runs = null, FleetSplitWire? Split = null);
@@ -100,7 +104,8 @@ internal sealed record FleetFacts(
     IReadOnlyDictionary<string, string> WrappedRuns,  // btop label → this daemon's process id
     string? InventoryProblem = null,
     FleetUsageHistory? Usage = null,     // recent use per machine (FleetUsage.cs); the snapshot buckets it per minute
-    TimeSpan? StalledAfter = null);      // how long a run waits before it is `stalled` (FleetLiveRuns.StalledAfter when null)
+    TimeSpan? StalledAfter = null,       // how long a run waits before it is `stalled` (FleetLiveRuns.StalledAfter when null)
+    BeagleTerm.SessionServer.Capabilities.HostHealthThresholds? DiskThresholds = null); // a machine's free disk is judged by these (HostHealthThresholds.Default when null)
 
 /// <summary>
 /// Builds the <c>FleetSnapshot</c> from facts — a pure function, so the merge rules are tested
@@ -118,6 +123,7 @@ internal static class FleetAggregator
         var machines = new List<FleetMachineWire>();
         var allocations = new List<FleetAllocationWire>();
         var holdsById = f.Holds.ToDictionary(h => h.Id, StringComparer.Ordinal);
+        var diskBars = f.DiskThresholds ?? BeagleTerm.SessionServer.Capabilities.HostHealthThresholds.Default;
 
         foreach (var (spec, poll) in f.Machines)
         {
@@ -133,9 +139,12 @@ internal static class FleetAggregator
                     f.Leases.Where(l => l.State == "queued" && (Same(l.Resource, res.Name) || Same(l.Target, res.Name) || Same(l.Target, res.Kind)))
                         .Select(l => l.Id).ToList()))
                 .ToList();
+            var volume = poll.Disk is { } disk ? FleetDisk.Volume(disk, diskBars) : null;
+            var diskAlerts = volume is null ? null : FleetDisk.Alerts(volume, diskBars);
             machines.Add(new FleetMachineWire(spec.Name, spec.Role, spec.Reach == "wsl" ? "local" : spec.Reach, poll.State, poll.Error,
                 poll.PolledAt?.ToUnixTimeMilliseconds(), spec.Host, spec.Os, spec.Surface, spec.Kind, spec.Fit,
-                capacity, reserve, queues, leases.Count > 0 ? leases : null, spec.AgentSlots, spec.Ssh));
+                capacity, reserve, queues, leases.Count > 0 ? leases : null, spec.AgentSlots, spec.Ssh,
+                volume is null ? null : [volume], diskAlerts is { Count: > 0 } ? diskAlerts : null));
 
             // tman's runs and holds on this machine, the queue report joined with ls (which has the session and pid).
             var byId = new Dictionary<string, TmanEntry>(StringComparer.Ordinal);

@@ -111,7 +111,8 @@ func fleetMCPTools() []mcpTool {
 		},
 		{
 			Name: "fleet_allocation",
-			Description: "What every machine in the fleet is running: each machine's tman queues (budget, booked, free, waiting), " +
+			Description: "What every machine in the fleet is running: each machine's tman queues (budget, booked, free, waiting) and its free disk " +
+				"(volumes with the daemon's level, and a disk alert under the floor; absent = unknown), " +
 				"every allocation (tman runs, holds BeagleTerm took for agent terminals and subagents, reservations, leases) with its " +
 				"owner and the actions you may take on it, the agents tree, and physical hosts. Check it before starting heavy work.",
 			InputSchema: noHost(map[string]map[string]any{}),

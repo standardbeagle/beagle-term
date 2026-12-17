@@ -45,6 +45,78 @@ type fleetMachineView struct {
 	Capacity    *fleetCost       `json:"capacity"`
 	UserReserve *fleetCost       `json:"userReserve"`
 	Queues      []fleetQueueView `json:"queues"`
+	// The filesystem holding its home, with the daemon's level; absent when it could not be read (unknown).
+	Volumes []fleetVolumeView `json:"volumes"`
+	// The daemon's verdicts on it (a "disk" alert under the floor); absent when none.
+	Alerts []fleetAlertView `json:"alerts"`
+}
+
+type fleetVolumeView struct {
+	Mount   string `json:"mount"`
+	TotalMb int64  `json:"totalMb"`
+	FreeMb  int64  `json:"freeMb"`
+	Level   string `json:"level"`
+}
+
+type fleetAlertView struct {
+	Kind   string `json:"kind"`
+	Level  string `json:"level"`
+	Reason string `json:"reason"`
+}
+
+// mbText is a size the way the window writes it: MB under a gigabyte, else GB to one place.
+func mbText(mb int64) string {
+	if mb < 1024 {
+		return fmt.Sprintf("%d MB", mb)
+	}
+	return strconv.FormatFloat(float64(mb)/1024, 'f', 1, 64) + " GB"
+}
+
+// worstVolume is the machine's volume that most needs a look: an "error" level first, then a "warning", then the
+// least free. ok is false when the daemon could not read its disk.
+func worstVolume(m fleetMachineView) (fleetVolumeView, bool) {
+	if len(m.Volumes) == 0 {
+		return fleetVolumeView{}, false
+	}
+	rank := func(l string) int {
+		switch l {
+		case "error":
+			return 0
+		case "warning":
+			return 1
+		}
+		return 2
+	}
+	v := m.Volumes[0]
+	for _, x := range m.Volumes[1:] {
+		if rank(x.Level) < rank(v.Level) || (rank(x.Level) == rank(v.Level) && x.FreeMb < v.FreeMb) {
+			v = x
+		}
+	}
+	return v, true
+}
+
+// diskCell is a machine's free disk for a table, with the daemon's level when it is not ok, or "unknown" when the
+// daemon could not read it - never a blank that reads as fine.
+func diskCell(m fleetMachineView) string {
+	v, ok := worstVolume(m)
+	if !ok {
+		return "unknown"
+	}
+	cell := mbText(v.FreeMb) + " free"
+	if v.Level == "warning" || v.Level == "error" {
+		cell += " [" + v.Level + "]"
+	}
+	return cell
+}
+
+// renderMachineAlerts prints the daemon's verdicts on each machine, one line each ("warning runner-a disk: ...").
+func renderMachineAlerts(w io.Writer, machines []fleetMachineView) {
+	for _, m := range machines {
+		for _, a := range m.Alerts {
+			fmt.Fprintf(w, "%s %s %s: %s\n", a.Level, m.Name, a.Kind, a.Reason)
+		}
+	}
 }
 
 type fleetOwnerView struct {
@@ -129,7 +201,7 @@ func renderFleetTop(w io.Writer, s fleetSnapshot, now time.Time) {
 	if s.InventoryProblem != "" {
 		fmt.Fprintf(w, "inventory: %s\n", s.InventoryProblem)
 	}
-	fmt.Fprintf(w, "%-20s %-8s %-12s %-14s %s\n", "MACHINE", "ROLE", "STATE", "HOST", "QUEUES (booked/budget, waiting)")
+	fmt.Fprintf(w, "%-20s %-8s %-12s %-14s %-24s %s\n", "MACHINE", "ROLE", "STATE", "HOST", "DISK", "QUEUES (booked/budget, waiting)")
 	for _, m := range s.Machines {
 		var qs []string
 		for _, q := range m.Queues {
@@ -150,8 +222,9 @@ func renderFleetTop(w io.Writer, s fleetSnapshot, now time.Time) {
 		if m.Error != "" && m.State != "ok" {
 			state += " (" + m.Error + ")"
 		}
-		fmt.Fprintf(w, "%-20s %-8s %-12s %-14s %s\n", m.Name, m.Role, state, m.Host, strings.Join(qs, "; "))
+		fmt.Fprintf(w, "%-20s %-8s %-12s %-14s %-24s %s\n", m.Name, m.Role, state, m.Host, diskCell(m), strings.Join(qs, "; "))
 	}
+	renderMachineAlerts(w, s.Machines)
 	if len(s.Allocations) == 0 {
 		fmt.Fprintln(w, "\nNothing allocated.")
 		return

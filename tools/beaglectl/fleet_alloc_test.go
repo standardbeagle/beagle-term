@@ -164,3 +164,35 @@ func TestFleetStats_Json_IsTheDaemonsAnswer_AndABadDaysIsRefused(t *testing.T) {
 		t.Fatalf("exit %d: %s", code, errOut)
 	}
 }
+
+const diskSnapshot = `{"rev":5,"at":1764590400000,"machines":[
+ {"name":"runner-a","role":"runner","reach":"ssh","state":"ok","host":"runner-a","os":"linux","surface":"native","queues":[],
+  "volumes":[{"mount":"/","totalMb":479118,"freeMb":675,"level":"error"}],
+  "alerts":[{"kind":"disk","level":"error","reason":"/ 675 MB free (0.1%)"}]},
+ {"name":"runner-b","role":"runner","reach":"ssh","state":"ok","host":"runner-b","os":"linux","surface":"native","queues":[],
+  "volumes":[{"mount":"/home","totalMb":1048576,"freeMb":614400,"level":"ok"}]},
+ {"name":"runner-win","role":"e2e","reach":"ssh","state":"ok","host":"runner-win","os":"windows","surface":"native","queues":[]}],
+ "allocations":[]}`
+
+func TestFleetTop_ShowsEachMachinesFreeDisk_TheDaemonsWarning_AndUnknownAsUnknown(t *testing.T) {
+	f := &fakeFleet{replies: map[string][]string{"fleet.allocation": {diskSnapshot}}}
+	cli, out, errOut := newFleetCLI(f)
+	cli.now = func() time.Time { return time.UnixMilli(1764590400000) }
+	if code := cli.run([]string{"top"}); code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	s := out.String()
+	for _, want := range []string{"DISK", "675 MB free [error]", "600.0 GB free ", "error runner-a disk: / 675 MB free (0.1%)"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("top lacks %q:\n%s", want, s)
+		}
+	}
+	for _, line := range strings.Split(s, "\n") {
+		if strings.HasPrefix(line, "runner-win") && !strings.Contains(line, "unknown") {
+			t.Errorf("a disk the daemon could not read must read unknown: %q", line)
+		}
+		if strings.HasPrefix(line, "runner-b") && strings.Contains(line, "[") {
+			t.Errorf("an ok disk carries no level: %q", line)
+		}
+	}
+}

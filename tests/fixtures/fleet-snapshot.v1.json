@@ -180,7 +180,9 @@
           "waitingCount": 0
         }
       ],
-      "agentSlots": 1
+      "agentSlots": 1,
+      "volumes": [{ "mount": "C:\\", "totalMb": 488000, "freeMb": 3000, "level": "error" }],
+      "alerts": [{ "kind": "disk", "level": "error", "reason": "C:\\ 2.9 GB free (0.6%)" }]
     },
     {
       "name": "desk-wsl",
