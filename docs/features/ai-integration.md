@@ -65,6 +65,14 @@ to (`/acp my-agent --serve`). A bare `/acp` uses the `BEAGLE_ACP_COMMAND` enviro
 then the default agent (opencode). Each agent uses its own sign-in; there is no API key or model
 setting in BeagleTerm. Gemini CLI is end-of-life and replaced by Antigravity: use `/acp agy`.
 
+Claude is not an `/acp` agent. It runs through its own CLI only: the `/claude` chat, or `claude`
+in a terminal. `/acp claude`, `/acp claude-agent-acp` and `/acp claude-code-acp` (by name, path,
+or through `npx`) are refused with that message: Claude's ACP adapters bundle a second, older copy
+of Claude Code and measured about 2.6x the memory and 4x the idle CPU of the CLI. A chat recorded
+before this that ran Claude through an adapter still reopens read-only from its transcript, and
+its **Continue in /claude** button resumes the same conversation (`claude --resume`) in a
+`/claude` chat.
+
 If a built-in agent is not installed on the host that runs the session, the chat says how to
 install it and sign in. For Copilot CLI that is `npm install -g @github/copilot` (or
 `winget install GitHub.Copilot`, or `brew install --cask copilot-cli`), then running `copilot`

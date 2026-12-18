@@ -241,6 +241,57 @@ public static class AcpAgentRegistry
     public static IReadOnlyCollection<string> KnownAgents => Agents.Where(a => a.Offered).Select(a => a.Id).ToList();
 
     /// <summary>
+    /// Why <c>/acp</c> does not start Claude, for the user. Claude runs here only through its own CLI: the
+    /// <c>/claude</c> chat (stream-json over pipes) or a terminal.
+    /// </summary>
+    public const string ClaudeNotAnAcpAgent =
+        "Claude is not started through ACP in BeagleTerm. Use /claude for a Claude chat, or run claude in a terminal.";
+
+    /// <summary>The Claude ACP adapters' program and package names (<c>@zed-industries/claude-code-acp</c>, its successor).</summary>
+    private static readonly HashSet<string> ClaudeAdapterNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "claude-code-acp", "claude-agent-acp",
+    };
+
+    /// <summary>
+    /// Whether a launch would drive Claude through ACP: the Claude CLI itself (which does not speak ACP, so the chat
+    /// sat on its handshake), or one of Claude's ACP adapters — by name, by path, or as a package a runner starts
+    /// (<c>npx @agentclientprotocol/claude-agent-acp@0.84.0</c>, <c>node …/claude-agent-acp/dist/index.js</c>).
+    /// Those adapters bundle a second, older copy of Claude Code and cost several times the memory and idle CPU of
+    /// the CLI, so BeagleTerm supports Claude only through the CLI (<c>/claude</c>, or a terminal).
+    /// </summary>
+    public static bool IsClaude(string? command, IReadOnlyList<string>? args = null)
+    {
+        if (string.IsNullOrWhiteSpace(command)) return false;
+        var program = NameOf(command.Trim());
+        if (program.Equals("claude", StringComparison.OrdinalIgnoreCase) || ClaudeAdapterNames.Contains(program))
+            return true;
+        if (args is null) return false;
+        foreach (var arg in args)
+        {
+            if (string.IsNullOrEmpty(arg) || arg.StartsWith('-')) continue;
+            foreach (var segment in arg.Split('/', '\\'))
+            {
+                if (ClaudeAdapterNames.Contains(NameOf(segment))) return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>A program or package word's bare name: no directory, no <c>@version</c>, no Windows launcher extension.</summary>
+    private static string NameOf(string word)
+    {
+        var name = word[(word.LastIndexOfAny(['/', '\\']) + 1)..];
+        var at = name.IndexOf('@');
+        if (at > 0) name = name[..at];
+        foreach (var ext in (string[])[".exe", ".cmd", ".bat", ".ps1"])
+        {
+            if (name.EndsWith(ext, StringComparison.OrdinalIgnoreCase)) return name[..^ext.Length];
+        }
+        return name;
+    }
+
+    /// <summary>
     /// What to tell a user whose host has no <paramref name="command"/>: which agent it is and how to install it, or —
     /// for a command this table does not know — where it must be. Composed for the user; the command is their own text.
     /// </summary>

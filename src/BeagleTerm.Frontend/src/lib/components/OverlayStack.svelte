@@ -843,6 +843,14 @@
               ...init,
               sessionManagerId: slot.session.init?.sessionManagerId
             })}
+            onContinueInClaude={(init) => overlayManager.handlePtyRequest(overlay, {
+              type: 'claude',
+              args: [],
+              ...(typeof init.cwd === 'string' ? { cwd: init.cwd } : {}),
+              ...(Array.isArray(init.resumeArgv) ? { resumeArgv: init.resumeArgv as string[] } : {}),
+              sessionManagerId: slot.session.init?.sessionManagerId as string | undefined,
+              ownerProcessId: slot.ownerProcessId
+            })}
             onClose={() => overlay.closeChat('acp', slot.id)}
             onBackground={() => controlsFor(slot).dock()}
             onInsertCommand={(command) => insertCommand(slot, command)}

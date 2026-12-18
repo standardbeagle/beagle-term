@@ -854,6 +854,22 @@ describe('multiple agent chats of one kind per desktop', () => {
     manager.handlePtyRequest(overlay, { type: 'acp', command: agent, args: [] }, { focus: false });
     expect(overlay.chatsOf('acp').map((s) => s.session.init?.command)).toEqual([agent]);
   });
+
+  // A recovered chat that ran Claude through an ACP adapter continues in a /claude chat beside it, under the same
+  // owner, resuming the conversation with the command line the daemon built. The read-only ACP chat stays.
+  it('Continue in /claude opens a /claude chat that resumes the recorded conversation', () => {
+    const manager = createOverlayManager(() => {});
+    const overlay = manager.getOrCreateOverlay('d1');
+    manager.handlePtyRequest(overlay, { type: 'acp', command: 'claude-agent-acp', args: [] }, { focus: false });
+    const argv = ['claude', '--input-format', 'stream-json', '--resume', '3de68b43-1c2d-4e5f-8a9b-0c1d2e3f4a5b'];
+    manager.handlePtyRequest(overlay, {
+      type: 'claude', args: [], cwd: '/w', resumeArgv: argv, sessionManagerId: 'sm-1', ownerProcessId: 'p-owner'
+    }, { focus: false });
+    const [claude] = overlay.chatsOf('claude');
+    expect(claude.session.init).toMatchObject({ resumeArgv: argv, cwd: '/w', sessionManagerId: 'sm-1' });
+    expect(claude.ownerProcessId).toBe('p-owner');
+    expect(overlay.chatsOf('acp')).toHaveLength(1);
+  });
 });
 
 /**

@@ -179,4 +179,40 @@ public class AcpAgentRegistryTests
         Assert.Contains("antigravity.google/cli/install", ex.Message);
         Assert.False(service.HasSession("s-missing"));
     }
+
+    /// <summary>
+    /// Claude runs here only through its own CLI (<c>/claude</c>, or a terminal). Its ACP adapters bundle a second,
+    /// older Claude Code and cost several times the CLI's memory and idle CPU, and the CLI itself does not speak ACP —
+    /// so every spelling of either is recognised, and nothing else is.
+    /// </summary>
+    [Theory]
+    [InlineData("claude", null)]
+    [InlineData("/usr/local/bin/claude", null)]
+    [InlineData("C:\\Users\\me\\AppData\\Roaming\\npm\\claude.cmd", null)]
+    [InlineData("claude-code-acp", null)]
+    [InlineData("claude-agent-acp", null)]
+    [InlineData("Claude-Agent-ACP.exe", null)]
+    [InlineData("/home/me/.local/bin/claude-agent-acp", null)]
+    [InlineData("npx", "@zed-industries/claude-code-acp")]
+    [InlineData("npx", "-y @agentclientprotocol/claude-agent-acp@0.84.0")]
+    [InlineData("bunx", "claude-agent-acp")]
+    [InlineData("node", "/home/me/.local/share/acp-adapters/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js")]
+    public void ClaudeThroughAcp_IsRecognised(string command, string? args)
+    {
+        Assert.True(AcpAgentRegistry.IsClaude(command, args?.Split(' ') ?? []));
+        Assert.True(AcpService.LaunchesClaude(args is null ? command : $"{command} {args}"));
+    }
+
+    [Theory]
+    [InlineData("copilot")]
+    [InlineData("agy")]
+    [InlineData("opencode")]
+    [InlineData("codex")]
+    [InlineData("cursor")]
+    [InlineData("codex-acp")]
+    [InlineData("my-agent --serve")]
+    [InlineData("node /opt/mock-acp-agent.js")]
+    [InlineData("npx @agentclientprotocol/codex-acp")]
+    [InlineData("claudette")]
+    public void OtherAgents_AreNotClaude(string command) => Assert.False(AcpService.LaunchesClaude(command));
 }

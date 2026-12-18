@@ -9,7 +9,7 @@ namespace BeagleTerm.Acp;
 
 /// <summary>
 /// Manages Agent Client Protocol (ACP) chat sessions against a configurable agent
-/// command (e.g. <c>copilot --acp --stdio</c>, <c>agy acp</c> or <c>claude-code-acp</c>; see
+/// command (e.g. <c>copilot --acp --stdio</c>, <c>agy acp</c> or <c>codex-acp</c>; see
 /// <see cref="AcpAgentRegistry"/>). The frontend <c>AiChat.svelte</c> shell renders it like Claude.
 ///
 /// Lives in BeagleTerm.Core so it runs both in-GUI (local channel) and inside the
@@ -171,6 +171,21 @@ public sealed class AcpService : IAsyncDisposable
     }
 
     /// <summary>
+    /// Whether this agent command (or, when it is empty, <c>BEAGLE_ACP_COMMAND</c> or the default) would drive Claude
+    /// through ACP (<see cref="AcpAgentRegistry.IsClaude"/>), which no create starts. False for a command that does not
+    /// resolve at all: the create reports that itself.
+    /// </summary>
+    public static bool LaunchesClaude(string? overrideSpec)
+    {
+        try
+        {
+            var launch = ResolveAgent(overrideSpec);
+            return AcpAgentRegistry.IsClaude(launch.Command, launch.Args);
+        }
+        catch (AcpUserFacingException) { return false; }
+    }
+
+    /// <summary>
     /// <see cref="ResolveAgentCommand"/> with the agent it named (<see cref="AcpAgentRegistry"/>), so the launch can
     /// apply what the registry records for it — its environment today, more of the launch as it grows.
     /// </summary>
@@ -313,6 +328,8 @@ public sealed class AcpService : IAsyncDisposable
 
         var launch = ResolveAgent(command);
         var (cmd, args) = (launch.Command, launch.Args);
+        // Claude runs only through its own CLI (/claude, or a terminal), never through an ACP adapter.
+        if (AcpAgentRegistry.IsClaude(cmd, args)) throw new AcpUserFacingException(AcpAgentRegistry.ClaudeNotAnAcpAgent);
 
         // No fallback. This was the last of the four places that could invent a directory for an
         // agent (see SessionScope), and the only one whose answer was this PROCESS's cwd — for a
