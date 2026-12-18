@@ -18,6 +18,7 @@
   import ShellSettings from './settings/ShellSettings.svelte';
   import PreferenceList from './settings/PreferenceList.svelte';
   import ObjectStyleSettings from './settings/ObjectStyleSettings.svelte';
+  import StatusBarSettings from './settings/StatusBarSettings.svelte';
 
   interface Props {
     onClose: () => void;
@@ -41,6 +42,8 @@
     { id: 'shell', label: 'Shell', icon: '⌫' },
     // Grid / Styled / Text, and the Strata stylesheet styled results are drawn with.
     { id: 'objects', label: 'Object styles', icon: '▤' },
+    // Commands whose last line is shown on the status bar, each on its host (docs/features/status-items.md).
+    { id: 'statusbar', label: 'Status bar', icon: '▁' },
     // Every setting a command or widget contributes (`contributePreference`), searchable.
     { id: 'commands', label: 'Commands & widgets', icon: '⧉' },
   ];
@@ -185,6 +188,8 @@
           <ShellSettings />
         {:else if active === 'objects'}
           <ObjectStyleSettings />
+        {:else if active === 'statusbar'}
+          <StatusBarSettings />
         {:else if active === 'commands'}
           <PreferenceList bind:query={prefQuery} />
         {/if}

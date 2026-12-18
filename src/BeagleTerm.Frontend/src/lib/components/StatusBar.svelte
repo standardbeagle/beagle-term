@@ -9,6 +9,7 @@
   import { hostLabelOf, hostTitleOf } from '$lib/utils/host-name';
   import { managerConnectionKey } from '$lib/utils/connection';
   import type { ConnectionKind } from '$lib/types/session-models';
+  import StatusItems from './StatusItems.svelte';
 
   interface Props {
     rightSlot?: Snippet;
@@ -190,6 +191,9 @@
       </button>
     {/if}
   </div>
+
+  <!-- The user's own items: pushed by terminals (beaglectl status set) and configured in Settings → Status bar. -->
+  <StatusItems />
 
   <div class="right">
     {#if activePtyProcess || backgroundedCount > 0}

@@ -163,6 +163,7 @@ Usage:
   beaglectl var <name>              Read a PowerShell variable value
   beaglectl list [sessions|bg|jobs] List active resources
   beaglectl status                  Terminal status (cwd, git, running state)
+  beaglectl status set|clear|list   This terminal's status-bar items (beaglectl status help)
   beaglectl widget <id>             Get widget data by ID
   beaglectl widget publish <name> --json <doc|-> | --file <path>   Publish a live table, list or chart into the
                                 window (replaced in place on each publish); widget remove <name>, widget list

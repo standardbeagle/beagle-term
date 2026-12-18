@@ -91,7 +91,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     [
         _sessionHandler, _psHandler, _smRuntimeHandler, _smHandler, _fileHandler,
         _processHandler, _operationHandler, _checkHandler, _eventHandler, _fleetHandler, _desktopHandler, _desktopHandler.Window, _messageHandler, _surfaceHandler, _aiHandler, _copilotTranscripts, _acpHandler, _netHandler, _secretHandler, _webDeviceHandler,
-        _projectHandler, _noticeHandler, _backlogHandler,
+        _projectHandler, _noticeHandler, _backlogHandler, _statusHandler,
         _browserWatchHandler, _provenanceHandler,
         _shutdownHandler,
         _capabilities.Capabilities, _capabilities.FileTree, _capabilities.Git,
@@ -236,6 +236,8 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// <summary>Usage counts kept in memory for the window's backend to collect (<c>telemetry.drain</c>).</summary>
     private readonly TelemetryRpcHandler _telemetryHandler = new();
     private readonly BuildStatus.BuildStatusRpcHandler _buildStatusHandler = new();
+    // Status-bar items (docs/features/status-items.md): pushed by terminals, and the window's configured commands.
+    private readonly StatusItems.StatusRpcHandler _statusHandler = new();
     private Leftovers.LeftoverWatch? _leftovers;
     private Leftovers.LeftoverRpcHandler _leftoverHandler = null!;
     private readonly Surfaces.SurfaceRpcHandler _surfaceHandler;
@@ -549,6 +551,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             _surfaceHandler.OnProcessGone(pid);
             _inboxFollow?.ProcessGone(pid);
             _fleetHandler?.OnProcessGone(pid);
+            _statusHandler.OnProcessGone(pid);
         };
         // An /acp chat's identity ends with the chat (AgentChatCallers): what it asked goes as a terminal's does.
         _acpHandler.ChatCallerEnded = id => _processHandler.ProcessGone?.Invoke(id);
@@ -671,6 +674,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             _surfaceHandler.OnProcessGone(pid);
             _inboxFollow?.ProcessGone(pid);
             _fleetHandler?.OnProcessGone(pid);
+            _statusHandler.OnProcessGone(pid);
         };
         // An /acp chat's identity ends with the chat (AgentChatCallers): what it asked goes as a terminal's does.
         _acpHandler.ChatCallerEnded = id => _processHandler.ProcessGone?.Invoke(id);
@@ -2003,6 +2007,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         RunCleanupStep("project", () => _projectHandler.CleanupClient(client.Id));
         RunCleanupStep("backlog", () => _backlogHandler.CleanupClient(client.Id));
         RunCleanupStep("notice", () => _noticeHandler.CleanupClient(client.Id));
+        RunCleanupStep("status", () => _statusHandler.CleanupClient(client.Id));
         RunCleanupStep("inbox", () => _inboxFollow?.CleanupClient(client.Id));
         RunCleanupStep("secret", () => _secretHandler.CleanupClient(client.Id));
         RunCleanupStep("webdevice", () => _webDeviceHandler.CleanupClient(client.Id));
@@ -2434,6 +2439,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _autoContinueRegistration?.Dispose();
         _leftovers?.Dispose();
         _fleetHandler?.Dispose();
+        _statusHandler.Dispose();
         _idleTimer?.Dispose();
         _idleTrim?.Dispose();
         // Every way a daemon ends (SIGTERM, idle shutdown, the run loop's end) cuts off what still runs in
