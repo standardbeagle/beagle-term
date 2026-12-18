@@ -107,11 +107,45 @@ public sealed class ClaudeTerminalToChatTests
     [Fact]
     public void TheConfigDir_IsTheProcesssOwn_ElseHomeDotClaude()
     {
-        Assert.Equal("/scratch/cfg", ClaudeTerminalToChat.ConfigDirOf(
-            new Dictionary<string, string> { ["CLAUDE_CONFIG_DIR"] = "/scratch/cfg", ["HOME"] = "/home/u" }, "/fallback"));
-        Assert.Equal(Path.Combine("/home/u", ".claude"), ClaudeTerminalToChat.ConfigDirOf(
-            new Dictionary<string, string> { ["CLAUDE_CONFIG_DIR"] = "relative", ["HOME"] = "/home/u" }, "/fallback"));
-        Assert.Equal(Path.Combine("/fallback", ".claude"), ClaudeTerminalToChat.ConfigDirOf(new Dictionary<string, string>(), "/fallback"));
+        // Absolute in this host's own terms: a rooted "/x" is not fully qualified on Windows.
+        var root = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "bt-claude-cfg-paths"));
+        var cfg = Path.Combine(root, "cfg");
+        var home = Path.Combine(root, "home");
+        var fallback = Path.Combine(root, "fallback");
+        Assert.Equal(cfg, ClaudeTerminalToChat.ConfigDirOf(
+            new Dictionary<string, string> { ["CLAUDE_CONFIG_DIR"] = cfg, ["HOME"] = home }, fallback));
+        // A relative CLAUDE_CONFIG_DIR is the process's own working directory's business: never taken against ours.
+        Assert.Equal(Path.Combine(home, ".claude"), ClaudeTerminalToChat.ConfigDirOf(
+            new Dictionary<string, string> { ["CLAUDE_CONFIG_DIR"] = "relative", ["HOME"] = home }, fallback));
+        Assert.Equal(Path.Combine(fallback, ".claude"), ClaudeTerminalToChat.ConfigDirOf(new Dictionary<string, string>(), fallback));
+    }
+
+    private sealed class Inspector(bool supported) : IResumeProcessInspector
+    {
+        public bool Supported => supported;
+        public uint CurrentUid => 1000;
+        public ProcInfo? Inspect(int pid) => null; // what /proc says for every pid on a host without it
+        public string? Cwd(int pid) => null;
+    }
+
+    [Fact]
+    public void AHostThatCannotSeeTheCliExit_RefusesTheSwitch()
+    {
+        // Without this, "no such pid" from a host with no /proc read as "Claude exited", and a second CLI started on a
+        // conversation the terminal's was still running (Windows).
+        var r = ClaudeTerminalToChat.HostCheck(new Inspector(supported: false));
+        Assert.Equal(ClaudeTerminalToChat.Refusals.UnsupportedHost, r?.Reason);
+        Assert.Contains("/exit", r!.Value.Message);
+        Assert.Null(ClaudeTerminalToChat.HostCheck(new Inspector(supported: true)));
+    }
+
+    [Fact]
+    public void TheDaemonsOwnInspector_RefusesTheSwitchOnAHostWithoutProc()
+    {
+        // Windows and macOS daemons: the switch is refused before anything is signalled or spawned.
+        if (OperatingSystem.IsLinux()) return;
+        Assert.Equal(ClaudeTerminalToChat.Refusals.UnsupportedHost,
+            ClaudeTerminalToChat.HostCheck(ProcResumeInspector.Instance)?.Reason);
     }
 
     [Fact]

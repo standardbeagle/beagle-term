@@ -52,6 +52,12 @@ internal sealed partial class ProcessRpcHandler
         if (await OwnershipGuard.RefuseIfForeignAsync(client, request, terminal.AttachedClientId, ct, SubjectOf(terminal)))
             return;
 
+        if (ClaudeTerminalToChat.HostCheck(TerminalToChatInspector) is { } unsupported)
+        {
+            await RefuseHandoverAsync(client, request, unsupported.Reason, unsupported.Message, ct);
+            return;
+        }
+
         var resume = terminal.CurrentResume;
         var sessionId = resume is { Kind: ResumeKinds.Argv } ? ClaudeTurnTail.FromArgv(resume.Argv)?.SessionId : null;
         // The process to end: the one whose report named the conversation, else the terminal's own claude.

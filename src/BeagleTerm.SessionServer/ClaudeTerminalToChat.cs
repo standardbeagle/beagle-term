@@ -33,7 +33,22 @@ internal static class ClaudeTerminalToChat
         public const string BackgroundWork = "background-work";
         public const string StopTimedOut = "stop-timed-out";
         public const string Busy = "handover-busy";
+        /// <summary>This host cannot end the CLI cleanly and prove it exited (no /proc: Windows, macOS; a root daemon).</summary>
+        public const string UnsupportedHost = "unsupported-host";
     }
+
+    /// <summary>
+    /// Whether this host can do the switch at all. It must be able to see the terminal's claude and tell when it is gone,
+    /// or it would start a second CLI on a conversation the first still runs; and ending it must be the CLI's own clean
+    /// exit (SIGTERM). A Windows process has no such signal — a hard kill is the SIGKILL case, which orphans its
+    /// background work — and the inspector reads <c>/proc</c>, which says "gone" for every pid where there is none.
+    /// Null: go ahead.
+    /// </summary>
+    internal static (string Reason, string Message)? HostCheck(IResumeProcessInspector inspector) =>
+        inspector.Supported ? null
+            : (Refusals.UnsupportedHost,
+                "This host cannot end Claude in the terminal and see it exit, so it cannot open it as a chat. "
+                + "Exit Claude there (/exit), then resume the conversation with /claude --resume <session id>.");
 
     /// <summary>
     /// Whether the terminal's CLI may be ended now. Null: go ahead. <paramref name="state"/> and
@@ -109,6 +124,7 @@ internal static class ClaudeTerminalToChat
     internal static IReadOnlyDictionary<string, string> EnvironmentOf(int pid)
     {
         var env = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (!OperatingSystem.IsLinux()) return env;
         try
         {
             var raw = File.ReadAllBytes($"/proc/{pid}/environ");
