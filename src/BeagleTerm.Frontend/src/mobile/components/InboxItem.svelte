@@ -579,4 +579,12 @@
     font-size: 14px;
     color: var(--intent-error);
   }
+
+  /* The card's own action row: its button sits on the left edge like every other row's controls. */
+  .acts {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
 </style>

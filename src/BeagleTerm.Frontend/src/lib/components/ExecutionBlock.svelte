@@ -264,6 +264,8 @@
       class="collapse-toggle"
       onclick={() => { collapsed = !collapsed; }}
       title={collapsed ? 'Expand' : 'Collapse'}
+      aria-label={collapsed ? 'Expand the output' : 'Collapse the output'}
+      aria-expanded={!collapsed}
     >
       {collapsed ? '\u25B8' : '\u25BE'}
     </button>
