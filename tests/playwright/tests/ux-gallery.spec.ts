@@ -42,6 +42,7 @@ interface Report {
   frames: Record<string, FrameStats & { longTasks: LongTasks }>;
   mutationsPerSec: Record<string, number>;
   heapMb: number | null;
+  audits: Record<string, unknown>;
   domNodes: number;
   notes: string[];
 }
@@ -122,6 +123,37 @@ async function mutationRates(page: Page, ms: number): Promise<Record<string, num
   }), ms);
 }
 
+const AXE = resolve(__dirname, '../../../src/BeagleTerm.Frontend/node_modules/axe-core/axe.min.js');
+
+/** An accessibility, DOM and layer audit of what the page shows now (axe-core, plus computed styles). */
+async function audit(page: Page): Promise<Record<string, unknown>> {
+  await page.addScriptTag({ path: AXE }).catch(() => undefined);
+  return page.evaluate(async () => {
+    const out: Record<string, unknown> = {};
+    const axe = (window as unknown as { axe?: { run(ctx: Document, opts: unknown): Promise<{ violations: Array<{ id: string; impact: string; nodes: unknown[] }> }> } }).axe;
+    if (axe) {
+      const r = await axe.run(document, { resultTypes: ['violations'] });
+      const byImpact: Record<string, number> = {};
+      for (const v of r.violations) byImpact[v.impact] = (byImpact[v.impact] ?? 0) + v.nodes.length;
+      out.axe = { rules: r.violations.map((v) => `${v.id}(${v.impact}) x${v.nodes.length}`), byImpact };
+    }
+    const all = [...document.querySelectorAll('*')];
+    let depth = 0;
+    for (const el of all) { let d = 0; for (let n: Element | null = el; n; n = n.parentElement) d++; depth = Math.max(depth, d); }
+    let willChange = 0, backdrop = 0, fixed = 0, transformed = 0;
+    for (const el of all) {
+      const cs = getComputedStyle(el);
+      if (cs.willChange !== 'auto') willChange++;
+      if (cs.backdropFilter && cs.backdropFilter !== 'none') backdrop++;
+      if (cs.position === 'fixed') fixed++;
+      if (cs.transform !== 'none') transformed++;
+    }
+    out.dom = { nodes: all.length, maxDepth: depth };
+    out.layers = { willChange, backdropFilter: backdrop, fixed, transformed, runningAnimations: document.getAnimations().filter((x) => x.playState === 'running').length };
+    return out;
+  });
+}
+
 async function openPhone(browser: Browser, baseURL: string | undefined, colorScheme: 'light' | 'dark'): Promise<Page> {
   const context = await browser.newContext({ ...iphone, baseURL, colorScheme });
   const phone = await context.newPage();
@@ -140,7 +172,7 @@ test.describe('ux gallery', () => {
   test('desktop and phone in realistic states, with a perf report', async ({ browser, baseURL }, testInfo) => {
     const out = process.env.BEAGLE_E2E_GALLERY_OUT || testInfo.outputPath('gallery');
     mkdirSync(out, { recursive: true });
-    const report: Report = { terminals: 0, load: {}, frames: {}, mutationsPerSec: {}, heapMb: null, domNodes: 0, notes: [] };
+    const report: Report = { terminals: 0, load: {}, frames: {}, mutationsPerSec: {}, heapMb: null, domNodes: 0, audits: {}, notes: [] };
     const shot = async (p: Page, name: string, opts: { fullPage?: boolean; locator?: string } = {}) => {
       const path = join(out, `${name}.png`);
       try {
@@ -301,6 +333,8 @@ sleep 3600`);
       } else report.notes.push('scrollback block not found');
     } catch (e) { report.notes.push(`scroll: ${String(e).split('\n')[0]}`); }
 
+    try { report.audits.desktop = await audit(page); } catch (e) { report.notes.push(`audit desktop: ${String(e).split('\n')[0]}`); }
+
     // Reload with every terminal restored.
     const t1 = Date.now();
     await page.reload();
@@ -316,6 +350,7 @@ sleep 3600`);
         const phone = await openPhone(browser, baseURL, scheme);
         await phone.waitForTimeout(2500);
         await shot(phone, `phone-${scheme}-inbox`);
+        if (scheme === 'dark') { try { report.audits.phone = await audit(phone); } catch (e) { report.notes.push(`audit phone: ${String(e).split('\n')[0]}`); } }
         await phone.getByTestId('mobile-tab-terminals').click({ timeout: 10_000 });
         await phone.waitForTimeout(1500);
         await shot(phone, `phone-${scheme}-terminals`);
@@ -348,6 +383,7 @@ sleep 3600`);
       `scrolling a 6000-line scrollback (4s): ${f(report.frames.scrolling)}`,
       `DOM mutations/s: ${Object.entries(report.mutationsPerSec).map(([k, v]) => `${k}=${v}`).join(' ')}`,
       `JS heap: ${report.heapMb} MB; DOM nodes: ${report.domNodes}`,
+      ...Object.entries(report.audits).map(([k, v]) => `audit ${k}: ${JSON.stringify(v)}`),
       ...report.notes.map((n) => `note: ${n}`),
     ].join('\n');
     writeFileSync(join(out, 'ux-perf.json'), JSON.stringify(report, null, 2));
