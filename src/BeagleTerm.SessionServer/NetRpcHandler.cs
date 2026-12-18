@@ -22,6 +22,15 @@ internal sealed class NetRpcHandler : RpcHandlerBase
     private readonly NetworkService _network = new();
     private readonly ConcurrentDictionary<string, Lazy<Poller>> _pollers = new();
 
+    /// <summary>
+    /// The cheap half of a poll: the forwardable TCP ports, read from the kernel's own tables, or null where
+    /// they cannot be read that way (not Linux, no procfs). See <see cref="ListenerTracker"/>.
+    /// </summary>
+    internal Func<IReadOnlySet<int>?> PortProbe { get; set; } = ProbeForwardablePorts;
+
+    /// <summary>The costly half: <c>ss</c>, which names the process behind each port.</summary>
+    internal Func<CancellationToken, Task<List<ForwardablePort>>>? SnapshotOverrideForTest { get; set; }
+
     public NetRpcHandler()
     {
         Register("net.listeners", RpcWork.Plumbing, HandleListeners);
@@ -114,10 +123,12 @@ internal sealed class NetRpcHandler : RpcHandlerBase
     /// </summary>
     private async Task<List<ForwardablePort>> SnapshotAsync(CancellationToken ct)
     {
+        if (SnapshotOverrideForTest is { } fake) return await fake(ct);
         ListenerEntry[] listeners;
         try
         {
-            listeners = await _network.GetListenersAsync(ct: ct);
+            // TCP only: a forward is a TCP forward, and the UDP half was a second `ss` every poll for nothing.
+            listeners = await _network.GetTcpListenersAsync(ct);
         }
         catch
         {
@@ -127,9 +138,7 @@ internal sealed class NetRpcHandler : RpcHandlerBase
         var byPort = new Dictionary<int, ForwardablePort>();
         foreach (var l in listeners)
         {
-            if (l.Protocol is not (NetworkProtocol.Tcp or NetworkProtocol.Tcp6)) continue;
-            if (l.Port == 22) continue;
-            if (!IsForwardableAddress(l.Address)) continue;
+            if (!IsForwardable(l)) continue;
             // First entry wins; a service bound on both 0.0.0.0 and :: collapses to one.
             byPort.TryAdd(l.Port, new ForwardablePort
             {
@@ -141,6 +150,24 @@ internal sealed class NetRpcHandler : RpcHandlerBase
         }
 
         return byPort.Values.OrderBy(p => p.Port).ToList();
+    }
+
+    /// <summary>Whether a listener is one <see cref="SnapshotAsync"/> would report: the one filter both halves share.</summary>
+    internal static bool IsForwardable(ListenerEntry l) =>
+        l.Protocol is NetworkProtocol.Tcp or NetworkProtocol.Tcp6 && l.Port != 22 && IsForwardableAddress(l.Address);
+
+    private static IReadOnlySet<int>? ProbeForwardablePorts()
+    {
+        if (!OperatingSystem.IsLinux()) return null;
+        try
+        {
+            if (NetworkService.ReadKernelTcpListeners() is not { } listeners) return null;
+            return listeners.Where(IsForwardable).Select(l => l.Port).ToHashSet();
+        }
+        catch (Exception)
+        {
+            return null;
+        }
     }
 
     private static bool IsForwardableAddress(string addr)
@@ -157,6 +184,37 @@ internal sealed class NetRpcHandler : RpcHandlerBase
         public required string Protocol { get; init; }
         public string? ProcessName { get; init; }
         public string? ServiceName { get; init; }
+    }
+
+    /// <summary>
+    /// One poller's view of the listeners, read cheaply when nothing changed. <c>ss -tlnp</c> names each port's
+    /// process by walking every process's open files on the host, and ran (with a second <c>ss</c> for UDP) every
+    /// 1.5 s for every watching window: on a host running agents and builds that was more CPU than the daemon
+    /// itself spent on everything else. The set of ports is in the kernel's own table, which costs one small
+    /// read, so <c>ss</c> runs only when that set differs from the one it last reported — a port appearing or
+    /// going is exactly what a poll is for. Where the table cannot be read (<see cref="PortProbe"/> null), every
+    /// tick runs the snapshot, as before.
+    /// </summary>
+    internal sealed class ListenerTracker(
+        Func<IReadOnlySet<int>?> probe, Func<CancellationToken, Task<List<ForwardablePort>>> snapshot)
+    {
+        private HashSet<int>? _reported;
+        private List<ForwardablePort> _last = [];
+
+        /// <summary>How many times the costly snapshot ran (the regression guard counts it).</summary>
+        public int Snapshots { get; private set; }
+
+        public async Task<List<ForwardablePort>> NextAsync(CancellationToken ct)
+        {
+            var ports = probe();
+            if (ports is not null && _reported is not null && _reported.SetEquals(ports)) return _last;
+            _last = await snapshot(ct);
+            Snapshots++;
+            // Compared next time against what the snapshot SAW, not what the probe saw: a port that came or went
+            // between the two reads differs from it next tick, and the snapshot runs again.
+            _reported = ports is null ? null : _last.Select(p => p.Port).ToHashSet();
+            return _last;
+        }
     }
 
     /// <summary>
@@ -186,11 +244,12 @@ internal sealed class NetRpcHandler : RpcHandlerBase
         {
             var known = new Dictionary<int, ForwardablePort>();
             var missing = new Dictionary<int, int>();
+            var tracker = new ListenerTracker(_owner.PortProbe, _owner.SnapshotAsync);
             try
             {
                 while (!ct.IsCancellationRequested)
                 {
-                    var current = await _owner.SnapshotAsync(ct);
+                    var current = await tracker.NextAsync(ct);
                     var currentByPort = current.ToDictionary(p => p.Port);
 
                     foreach (var p in current)

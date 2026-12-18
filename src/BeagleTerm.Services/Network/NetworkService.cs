@@ -80,6 +80,21 @@ public sealed class NetworkService
     }
 
     /// <summary>
+    /// The listening TCP sockets with their processes: <see cref="GetListenersAsync"/> without the UDP half, which a
+    /// caller that only forwards TCP would otherwise pay a second <c>ss</c> for.
+    /// </summary>
+    public async Task<ListenerEntry[]> GetTcpListenersAsync(CancellationToken ct = default) =>
+        (await ListListenersAsync(ct, includeUdp: false).ConfigureAwait(false)).ToArray();
+
+    /// <summary>
+    /// The listening TCP sockets as the kernel's own tables list them (Linux), without process names; null where
+    /// the tables cannot be read. One small read and no process started: what a poller reads to tell whether
+    /// anything changed before it pays for <see cref="GetTcpListenersAsync"/>.
+    /// </summary>
+    public static IReadOnlyList<ListenerEntry>? ReadKernelTcpListeners() =>
+        OperatingSystem.IsLinux() ? ProcNetListeners.ReadTcp() : null;
+
+    /// <summary>
     /// Every listening socket: from <c>ss</c>, which also names the owning process; on Linux,
     /// from <c>/proc/net</c> when <c>ss</c> cannot run.
     ///
@@ -90,13 +105,13 @@ public sealed class NetworkService
     /// tables are always there; they cannot name the process, which is all the fallback loses.
     /// </para>
     /// </summary>
-    private static async Task<List<ListenerEntry>> ListListenersAsync(CancellationToken ct)
+    private static async Task<List<ListenerEntry>> ListListenersAsync(CancellationToken ct, bool includeUdp = true)
     {
         var listeners = new List<ListenerEntry>();
         try
         {
             var tcpTask = ProcessRunner.RunAsync("ss", "-tlnp", ct);
-            var udpTask = ProcessRunner.RunAsync("ss", "-ulnp", ct);
+            var udpTask = includeUdp ? ProcessRunner.RunAsync("ss", "-ulnp", ct) : Task.FromResult((Stdout: "", Stderr: "", ExitCode: 1));
             await Task.WhenAll(tcpTask, udpTask).ConfigureAwait(false);
 
             var (tcpOut, _, tcpExit) = tcpTask.Result;
@@ -116,6 +131,7 @@ public sealed class NetworkService
         }
 
         listeners.AddRange(ProcNetListeners.Read()
+            .Where(e => includeUdp || e.Protocol is NetworkProtocol.Tcp or NetworkProtocol.Tcp6)
             .Select(e => e with { ServiceName = GetWellKnownServiceName(e.Port) }));
         return listeners;
     }
