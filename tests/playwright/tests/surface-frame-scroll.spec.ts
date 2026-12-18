@@ -146,6 +146,10 @@ for (const program of [
         expect(frame, 'no frame in the panel').toBeTruthy();
         await expect.poll(async () => (await pageState(frame)).version, { timeout: 15_000 }).toBe('Fleet queue v1');
 
+        // An agent's terminal is stretched to its pane once the daemon names it an agent: measure after that.
+        if (program.panel === 'agent-carousel')
+          await expect(page.locator(`${active} .exec-slot:not(.parked) .execution-block.stretched`), 'the agent terminal is not stretched')
+            .toHaveCount(1, { timeout: 30_000 });
         // Let the panel and the terminal settle (the frame reports its height after it loads).
         let before = await layout(page, id);
         await expect.poll(async () => {
