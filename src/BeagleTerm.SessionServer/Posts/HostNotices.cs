@@ -18,6 +18,11 @@ internal sealed class HostNotices
     internal const string ShutdownKey = "beagleterm.server.shutdown";
     internal const string UpgradedKey = "beagleterm.server.upgraded";
     internal const string BusyKeyPrefix = "beagleterm.server.busy.";
+    internal const string LeftoversReapedKey = "beagleterm.server.leftovers.reaped";
+    internal const string LeftoversFoundKey = "beagleterm.server.leftovers.found";
+
+    internal const string ActReapLeftovers = "reap";
+    internal const string ActKeepLeftovers = "keep";
 
     internal const string ActNow = "now";
     internal const string ActIdle = "idle";
@@ -183,9 +188,50 @@ internal sealed class HostNotices
 
     private static string Trim(string s, int max) => s.Length <= max ? s : s[..(max - 1)] + "…";
 
+    /// <summary>What a button on the leftover-processes notice does (<see cref="ActReapLeftovers"/>, <see cref="ActKeepLeftovers"/>).</summary>
+    public Func<string, Task>? LeftoverChoice { get; set; }
+
+    /// <summary>
+    /// The daemon ended leftover processes of its own terminals' agents (<see cref="Leftovers.LeftoverWatch"/>): an outcome
+    /// to read, updated in place, never a question. <paramref name="lines"/> names each (pid, command, whose, why).
+    /// </summary>
+    public void LeftoversReaped(int total, long bytes, IReadOnlyList<string> lines)
+    {
+        if (total <= 0) return;
+        var mb = bytes / (1024.0 * 1024.0);
+        Write(LeftoversReapedKey, "info", "ambient", $"Cleaned up {total} leftover process{(total == 1 ? "" : "es")}",
+            $"The session server on {_hostName} ended {total} process{(total == 1 ? "" : "es")} ({mb:0.#} MB) that agents of its "
+            + "terminals left running after they ended (followers such as `tail -F` whose reader was gone). Latest:\n"
+            + string.Join("\n", lines.Take(8).Select(l => "- " + l)), []);
+    }
+
+    /// <summary>
+    /// Leftovers the daemon will not end by itself: their owner ended, but they may have been meant to outlive it (a
+    /// server, a build), or the setting is report-only. The user decides: Clean up or Keep. Withdrawn when none are left.
+    /// </summary>
+    public void LeftoversFound(int count, IReadOnlyList<string> lines)
+    {
+        if (count <= 0) { Withdraw(LeftoversFoundKey); return; }
+        Write(LeftoversFoundKey, "warning", "decide", $"{count} leftover process{(count == 1 ? "" : "es")} on {_hostName}",
+            $"Agents or terminals of this session server ended and left {(count == 1 ? "this" : "these")} running. "
+            + "Clean up ends them (SIGTERM, then SIGKILL); Keep leaves them and stops asking.\n"
+            + string.Join("\n", lines.Take(8).Select(l => "- " + l)),
+            [new PostAction(ActReapLeftovers, "Clean up", "event"), new PostAction(ActKeepLeftovers, "Keep", "event")]);
+    }
+
     /// <summary>A button on one of these notices was pressed. True when it was this daemon's own notice.</summary>
     public bool OnPressed(Post post)
     {
+        if (IsOurs(post) && post.Key == LeftoversFoundKey && post.Pressed is { } leftoverPress)
+        {
+            if (LeftoverChoice is { } decide)
+                _ = Task.Run(async () =>
+                {
+                    try { await decide(leftoverPress.ActionId).ConfigureAwait(false); }
+                    catch (Exception ex) { ServerLog.Log($"host notice: leftover choice {leftoverPress.ActionId} failed: {ex.GetType().Name}"); }
+                });
+            return true;
+        }
         if (!IsOurs(post) || post.Key != ShutdownKey || post.Pressed is not { } pressed) return false;
         ShutdownNotice? plan;
         lock (_lock) plan = _plan;

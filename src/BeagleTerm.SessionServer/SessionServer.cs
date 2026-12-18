@@ -97,7 +97,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _capabilities.Capabilities, _capabilities.FileTree, _capabilities.Git,
         _capabilities.Db, _capabilities.ProcessInfo, _capabilities.Paste, _capabilities.CodeIntel, _capabilities.Http,
         _projectSummaryHandler, _agentCommandsHandler,
-        _telemetryHandler, _buildStatusHandler,
+        _telemetryHandler, _buildStatusHandler, _leftoverHandler,
     ];
 
     /// <summary>
@@ -236,6 +236,8 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// <summary>Usage counts kept in memory for the window's backend to collect (<c>telemetry.drain</c>).</summary>
     private readonly TelemetryRpcHandler _telemetryHandler = new();
     private readonly BuildStatus.BuildStatusRpcHandler _buildStatusHandler = new();
+    private Leftovers.LeftoverWatch? _leftovers;
+    private Leftovers.LeftoverRpcHandler _leftoverHandler = null!;
     private readonly Surfaces.SurfaceRpcHandler _surfaceHandler;
     private IDisposable? _autoContinueRegistration;
     private readonly Projects.ProjectRpcHandler _projectHandler;
@@ -957,6 +959,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         WireAgentCommands();
         WireBacklog();
         WireFleet();
+        WireLeftovers();
         // Auto-continue (AutoContinue): the coordinator, its pinned note's action, and the spawn param.
         _autoContinueRegistration = _processHandler.WireAutoContinue(new AutoContinue(), _surfaceHandler);
         // Tags outlast a restart on the desktop row (docs/features/events.md): a change is mirrored
@@ -970,6 +973,32 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// daemon's private root), and <c>check.*</c> serves them. Called from <see cref="WireEvents"/>, so both
     /// constructors wire it.
     /// </summary>
+    private void WireLeftovers()
+    {
+        // The watch exists wherever /proc does, so leftover.list answers; it SWEEPS only once Program starts it on the
+        // real daemon (StartLeftoverWatch). An in-process test daemon shares the developer's host and must never judge it.
+        _leftovers = Leftovers.LinuxLeftoverHost.Create() is { } host && _isolatedStateRoot is null
+            ? new Leftovers.LeftoverWatch(host,
+                () => _processHandler.LiveProcesses().Select(p => p.Id).ToHashSet(StringComparer.Ordinal),
+                () => _processHandler.LiveProcesses().Select(p => p.Model.Pid).OfType<int>().ToHashSet(),
+                settingsPath: BeagleTermPaths.LeftoverSettingsPath, envMode: Environment.GetEnvironmentVariable(Leftovers.LeftoverWatch.EnvVar))
+            { Notices = _hostNotices }
+            : null;
+        _leftoverHandler = new Leftovers.LeftoverRpcHandler(_leftovers);
+        if (_leftovers is not { } watch) return;
+        _hostNotices.LeftoverChoice = watch.ChooseAsync;
+        // A terminal that ended: what it left is provably its leftovers, swept at once (after the backlog's observer).
+        var before = _processHandler.ExitObserved;
+        _processHandler.ExitObserved = (id, code) =>
+        {
+            before?.Invoke(id, code);
+            watch.OnTerminalEnded(id);
+        };
+    }
+
+    /// <summary>Starts the leftover-process sweep (<see cref="Leftovers.LeftoverWatch"/>). Called by Program for the real daemon only.</summary>
+    internal void StartLeftoverWatch() => _leftovers?.Start();
+
     private void WireChecks()
     {
         var file = new Checks.CheckRecordFile(_isolatedStateRoot is null
@@ -2400,6 +2429,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _activityPublisher?.Dispose();
         _inboxFollow?.Dispose();
         _autoContinueRegistration?.Dispose();
+        _leftovers?.Dispose();
         _fleetHandler?.Dispose();
         _idleTimer?.Dispose();
         _idleTrim?.Dispose();

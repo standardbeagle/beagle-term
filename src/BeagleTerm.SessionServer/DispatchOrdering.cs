@@ -199,6 +199,9 @@ internal static class DispatchOrdering
         Add(Unordered, TelemetryRpcHandler.DrainMethod);
         // A read of this daemon's build and a small file beside it: no stream, nothing to order behind.
         Add(Unordered, BuildStatus.BuildStatusRpcHandler.Method);
+        // Leftover processes: a list reads the process table; ending them and the setting keep the order they were sent in.
+        Add(Unordered, Leftovers.LeftoverRpcHandler.ListMethod);
+        Add((_, _) => "leftover", Leftovers.LeftoverRpcHandler.ReapMethod, Leftovers.LeftoverRpcHandler.ModeMethod);
         // A pending shutdown is one state: starting, joining and ending it keep the order they were sent in.
         Add((_, _) => "server:shutdown", Shutdown.ShutdownRpcHandler.Announce, Shutdown.ShutdownRpcHandler.Cancel, SessionServer.UpgradeMethod);
         Add(Unordered, Shutdown.ShutdownRpcHandler.Status, Shutdown.ShutdownRpcHandler.PreviewMethod);

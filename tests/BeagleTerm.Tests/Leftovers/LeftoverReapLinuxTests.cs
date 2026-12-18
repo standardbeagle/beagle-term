@@ -1,0 +1,94 @@
+using System.Diagnostics;
+using BeagleTerm.SessionServer;
+using BeagleTerm.SessionServer.Leftovers;
+using BeagleTerm.Tests.Helpers;
+using Xunit;
+
+namespace BeagleTerm.Tests.Leftovers;
+
+/// <summary>
+/// The real host end to end, on Linux: a fake agent (a bash that exports <c>CLAUDE_PID=$$</c>, as Claude Code does for its
+/// tools) leaves a detached <c>tail -f</c> and exits. The watch, judging this host's real <c>/proc</c>, ends that tail —
+/// and leaves an unrelated tail, a tman run's tail and another instance's tail, all left by the same dead agent, running.
+///
+/// <para>The watch is given an instance name of its own, so it cannot judge anything else on the machine running the test
+/// (every real terminal carries another instance), and its own process table read rather than the shared one.</para>
+/// </summary>
+[Trait("Category", "Integration")]
+public class LeftoverReapLinuxTests
+{
+    private static readonly string[] Scrubbed =
+        ["BEAGLE_PROCESS_ID", "BEAGLE_PROCESS_TOKEN", "BEAGLETERM_INSTANCE", "CLAUDE_PID", "CLAUDE_CODE_SESSION_ID", "CLAUDECODE", "TMAN_RUN_ID"];
+
+    /// <summary>Runs a fake agent that starts a detached <c>tail -f /dev/null</c> carrying <paramref name="exports"/> and exits; the tail's pid.</summary>
+    private static async Task<int> OrphanTailAsync(string exports)
+    {
+        var psi = new ProcessStartInfo("/bin/bash")
+        {
+            ArgumentList = { "-c", $"export CLAUDE_PID=$$ {exports}; setsid tail -f /dev/null </dev/null >/dev/null 2>&1 & echo $!" },
+            RedirectStandardOutput = true,
+            UseShellExecute = false,
+        };
+        foreach (var v in Scrubbed) psi.Environment.Remove(v);
+        using var agent = Process.Start(psi)!;
+        var line = await agent.StandardOutput.ReadLineAsync().WaitAsync(TestTimeouts.Hang);
+        await agent.WaitForExitAsync().WaitAsync(TestTimeouts.Hang);
+        return int.Parse(line!.Trim());
+    }
+
+    private static bool Alive(int pid)
+    {
+        try
+        {
+            var stat = File.ReadAllText($"/proc/{pid}/stat");
+            var state = stat[(stat.LastIndexOf(')') + 2)..][0];
+            return state is not ('Z' or 'X');
+        }
+        catch (IOException) { return false; }
+    }
+
+    [SkippableFact]
+    public async Task AFakeAgentsDetachedTail_IsReaped_AndNothingElseIs()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux() && File.Exists("/bin/bash") && File.Exists("/usr/bin/setsid"), "needs Linux /proc, bash and setsid");
+        var instance = "lefttest" + Guid.NewGuid().ToString("N")[..8];
+        var pids = new List<int>();
+        Process? unrelated = null;
+        try
+        {
+            var leftover = await OrphanTailAsync($"BEAGLE_PROCESS_ID=term-a BEAGLETERM_INSTANCE={instance}");
+            var tmanRun = await OrphanTailAsync($"BEAGLE_PROCESS_ID=term-a BEAGLETERM_INSTANCE={instance} TMAN_RUN_ID=r-test");
+            var otherInstance = await OrphanTailAsync("BEAGLE_PROCESS_ID=term-a BEAGLETERM_INSTANCE=someoneelse");
+            pids.AddRange([leftover, tmanRun, otherInstance]);
+            var psi = new ProcessStartInfo("tail") { ArgumentList = { "-f", "/dev/null" }, UseShellExecute = false };
+            foreach (var v in Scrubbed) psi.Environment.Remove(v);
+            unrelated = Process.Start(psi)!;
+
+            var host = LinuxLeftoverHost.Create(snapshot: AgentProcessDetector.Snapshot)!;
+            using var watch = new LeftoverWatch(host, () => new HashSet<string> { "term-a" }, () => new HashSet<int>(), instance: instance);
+
+            var listed = watch.List();
+            var entry = Assert.Single(listed);
+            Assert.Equal(leftover, entry.Pid);
+            Assert.Equal("clear", entry.Kind);
+            Assert.Equal("term-a", entry.Terminal);
+
+            var (reaped, _) = await watch.ReapNowAsync(null, CancellationToken.None).WaitAsync(TestTimeouts.Hang);
+            Assert.Equal(leftover, Assert.Single(reaped).Pid);
+            for (var i = 0; i < 50 && Alive(leftover); i++) await Task.Delay(100);
+
+            Assert.False(Alive(leftover), "the agent's detached tail was ended");
+            Assert.True(Alive(tmanRun), "a tman run's process is tman's");
+            Assert.True(Alive(otherInstance), "another instance's process is that instance's");
+            Assert.True(Alive(unrelated.Id), "a tail started outside BeagleTerm is not ours");
+            Assert.Empty(watch.List());
+        }
+        finally
+        {
+            foreach (var pid in pids)
+                try { Process.GetProcessById(pid).Kill(); } catch (Exception) { /* already gone */ }
+            try { unrelated?.Kill(); } catch (Exception) { /* already gone */ }
+            unrelated?.Dispose();
+        }
+    }
+}
