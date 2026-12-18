@@ -15,6 +15,7 @@
  */
 import { flushSync } from 'svelte';
 import { tryRequest } from './rpc';
+import { pageVisibility, whileVisible } from './page-visibility.svelte';
 import { on } from './messages';
 import { fleetLeaseStore } from './fleet-leases.svelte';
 import { FLEET_OVERUSE_OWNER, type FleetAllocation, type FleetAllocationChanged, type FleetReserveParams, type FleetSnapshot } from '$lib/types/fleet';
@@ -47,7 +48,7 @@ function createFleetAllocationStore() {
   let error = $state<string | null>(null);
   let loading = $state(false);
   let viewers = 0;
-  let timer: ReturnType<typeof setInterval> | undefined;
+  let stopPoll: (() => void) | undefined;
   let stopEvents: (() => void) | undefined;
   let inFlight: Promise<void> | null = null;
 
@@ -86,7 +87,7 @@ function createFleetAllocationStore() {
   }
 
   function onVisible() {
-    if (typeof document === 'undefined' || document.visibilityState === 'visible') void refresh();
+    if (pageVisibility.isVisible()) void refresh();
   }
 
   function start(): () => void {
@@ -98,19 +99,17 @@ function createFleetAllocationStore() {
         apply(typeof next.rev === 'number' ? next : { ...next, rev: p.rev });
       });
       void refresh();
-      timer = setInterval(onVisible, FLEET_ALLOCATION_POLL_MS);
-      if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisible);
+      stopPoll = whileVisible(onVisible, FLEET_ALLOCATION_POLL_MS);
     }
     let stopped = false;
     return () => {
       if (stopped) return;
       stopped = true;
       if (--viewers === 0) {
-        clearInterval(timer);
-        timer = undefined;
+        stopPoll?.();
+        stopPoll = undefined;
         stopEvents?.();
         stopEvents = undefined;
-        if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisible);
       }
     };
   }

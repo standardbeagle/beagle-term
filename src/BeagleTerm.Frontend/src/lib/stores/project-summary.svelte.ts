@@ -14,6 +14,7 @@
  */
 import { flushSync } from 'svelte';
 import { tryRequest } from './rpc';
+import { pageVisibility, whileVisible } from './page-visibility.svelte';
 import { mergeProjects, parseSummaryHosts } from '$lib/utils/project-summary';
 import type { ProjectSummaryHost, ProjectView } from '$lib/types/project-summary';
 
@@ -28,7 +29,8 @@ function createProjectSummaryStore() {
   let error = $state<string | null>(null);
   let loaded = $state(false);
   let viewers = 0;
-  let timer: ReturnType<typeof setInterval> | undefined;
+  let stopPoll: (() => void) | undefined;
+  let lastRaw = '';
   let inFlight: Promise<void> | null = null;
 
   async function refreshNow() {
@@ -39,6 +41,10 @@ function createProjectSummaryStore() {
       flushSync();
       return;
     }
+    // An unchanged answer changes nothing: no new arrays, no flush, no re-render of the sidebar every poll.
+    const raw = JSON.stringify(outcome.value);
+    if (loaded && error === null && raw === lastRaw) return;
+    lastRaw = raw;
     apply(parseSummaryHosts(outcome.value));
   }
 
@@ -56,23 +62,21 @@ function createProjectSummaryStore() {
   }
 
   function onVisible() {
-    if (typeof document === 'undefined' || document.visibilityState === 'visible') void refresh();
+    if (pageVisibility.isVisible()) void refresh();
   }
 
   function start(): () => void {
     if (viewers++ === 0) {
       void refresh();
-      timer = setInterval(onVisible, PROJECT_SUMMARY_POLL_MS);
-      if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisible);
+      stopPoll = whileVisible(onVisible, PROJECT_SUMMARY_POLL_MS);
     }
     let stopped = false;
     return () => {
       if (stopped) return;
       stopped = true;
       if (--viewers === 0) {
-        clearInterval(timer);
-        timer = undefined;
-        if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisible);
+        stopPoll?.();
+        stopPoll = undefined;
       }
     };
   }

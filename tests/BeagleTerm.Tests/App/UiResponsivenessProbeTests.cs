@@ -58,6 +58,27 @@ public sealed class UiResponsivenessProbeTests
     }
 
     [Fact]
+    public async Task Minimized_ProbesOnItsLongInterval_AndARestoreResumesAtOnce()
+    {
+        var invokes = 0;
+        var resumed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var probe = new UiResponsivenessProbe(
+            work => { if (Interlocked.Increment(ref invokes) >= 3) resumed.TrySetResult(); work(); },
+            () => "", _ => { },
+            interval: TimeSpan.FromMilliseconds(10),
+            minimizedInterval: TimeSpan.FromHours(1),
+            reportEvery: TimeSpan.FromMinutes(1));
+        probe.SetMinimized(true);
+        probe.Start();
+        // Minimized: the wait is the hour-long one, so nothing is asked of the UI thread.
+        await Task.Delay(300);
+        Assert.Equal(0, Volatile.Read(ref invokes));
+        // Restored: the hour-long wait ends now, not in an hour.
+        probe.SetMinimized(false);
+        await resumed.Task.WaitAsync(Bound);
+    }
+
+    [Fact]
     public async Task AResponsiveUiThread_LeavesNoLine()
     {
         var lines = 0;

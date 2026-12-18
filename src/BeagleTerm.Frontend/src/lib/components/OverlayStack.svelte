@@ -3,6 +3,7 @@
   import Terminal from '$lib/components/Terminal.svelte';
   // FileEditor (CodeMirror) is loaded the first time an editor opens, not at startup.
   import { loadFileEditor } from '$lib/components/lazy-components';
+  import { whileVisible } from '$lib/stores/page-visibility.svelte';
   import { describeLoadError } from '$lib/utils/lazy-module';
   import ViewerOverlay from '$lib/components/viewers/ViewerOverlay.svelte';
   import { viewerOwnerState } from '$lib/utils/viewer-owner';
@@ -275,6 +276,9 @@
   let browserLayerEl: HTMLDivElement | undefined = $state();
   const modalPanels = $derived(browserPanels.filter((p) => p.modal));
 
+  /** A pane that moves without changing size (a neighbour docked away) is caught up with this often. */
+  const BROWSER_PLACE_POLL_MS = 250;
+
   type Placement = { kind: 'park' } | { kind: 'modal' } | { kind: 'pane'; x: number; y: number; w: number; h: number };
 
   /** Where a page is drawn this frame. A host that is not on screen (zoomed out, glanced) parks it. */
@@ -302,8 +306,11 @@
 
   /**
    * Keeps one page over its pane. The pane's box moves without telling anyone (a split, a border
-   * drag, a sidebar opening), so while it is hosted the box is re-read each frame and written only
-   * when it changed; parked or modal, nothing is polled.
+   * drag, a sidebar opening), so while it is hosted the box is re-read and written only when it changed.
+   * It is re-read when the pane or the layer is resized, when the window is, and on a slow poll for a
+   * move that changes no size; parked behind an overlay or modal, nothing is polled. It used to be
+   * re-read on every animation frame, which kept the page's frame loop running at 60 Hz for as long
+   * as a browser panel was open: the renderer and the GPU process never went idle.
    */
   function browserPlaced(panel: BrowserPanelState): Attachment<HTMLElement> {
     return (el) => {
@@ -311,18 +318,26 @@
       const covered = hasOverlay;
       void panel.modal; // re-place on a modal change
       let last = '';
-      let frame = 0;
-      const tick = () => {
+      const place = () => {
         const p = placementOf(panel, host, covered);
         const key = JSON.stringify(p);
         if (key !== last) {
           last = key;
           applyPlacement(el, p);
         }
-        if (p.kind === 'pane' || (host && p.kind === 'park' && !covered)) frame = requestAnimationFrame(tick);
       };
-      tick();
-      return () => cancelAnimationFrame(frame);
+      place();
+      if (panel.modal || !host || covered) return;
+      const resized = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(place);
+      resized?.observe(host);
+      if (browserLayerEl) resized?.observe(browserLayerEl);
+      window.addEventListener('resize', place);
+      const stopPoll = whileVisible(place, BROWSER_PLACE_POLL_MS);
+      return () => {
+        resized?.disconnect();
+        window.removeEventListener('resize', place);
+        stopPoll();
+      };
     };
   }
 

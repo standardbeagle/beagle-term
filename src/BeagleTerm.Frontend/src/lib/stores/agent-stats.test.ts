@@ -93,6 +93,15 @@ describe('statItems', () => {
     expect(items.find((i) => i.key === 'quota:5h')).toMatchObject({ text: '5h 10% left resets in 2h14m', warn: true });
   });
 
+  it('coarse (an idle strip on the minute clock) says minutes, never seconds that would stand still', () => {
+    const { stats, now } = clocked();
+    stats.recordQuota({ label: '5h', remainingPct: 60, resetsAt: now() + 2 * 3600_000 + 14 * 60_000 + 37_000 });
+    const items = statItems(stats.snapshot(), now() + 12 * 60_000 + 30_000, false, true);
+    expect(items.find((i) => i.key === 'time')?.text).toMatch(/ \/ 12m$/);
+    expect(items.find((i) => i.key === 'quota:5h')?.text).toBe('5h 60% left resets in 2h02m');
+    expect(statItems(stats.snapshot(), now() + 20_000, false, true).find((i) => i.key === 'time')?.text).toMatch(/ \/ <1m$/);
+  });
+
   it('compact keeps the glanceable few', () => {
     const { stats, now } = clocked();
     stats.recordContext(10, 100);

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { whileVisible } from '$lib/stores/page-visibility.svelte';
   /**
    * One turn's work, folded into one line (design §4.6, D16): "Edited 4 files · ran 3 commands
    * (1 failed) · read 12 files · 41s". While the turn runs it counts up and names the latest call;
@@ -33,10 +34,10 @@
   const running = $derived(fold.state === 'running' && live);
 
   let now = $state(Date.now());
+  // Not while nobody can see the page (minimized included): whileVisible.
   $effect(() => {
     if (!running) return;
-    const id = setInterval(() => (now = Date.now()), 1000);
-    return () => clearInterval(id);
+    return whileVisible(() => (now = Date.now()), 1000);
   });
 
   const elapsed = $derived(formatTurnDuration(foldElapsedMs(fold, now, live)));
