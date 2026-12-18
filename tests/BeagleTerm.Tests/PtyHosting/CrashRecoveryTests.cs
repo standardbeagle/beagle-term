@@ -399,6 +399,61 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
     }
 
     /// <summary>
+    /// A terminal another session server holds is left to it — and taken over once that server lets it go. Two servers
+    /// for one instance ran on a Windows tablet: the first, unreachable once its socket was removed under it, held a
+    /// Claude terminal in the PTY host. Stopping it was the only way to retire it, and the server that served the path
+    /// had only ever looked at the host at its start: the terminal would have run on with nobody to show or end it.
+    /// </summary>
+    [SkippableFact]
+    public async Task ATerminalAnotherServerHolds_IsTakenOver_OnceThatServerLetsItGo()
+    {
+        SkipUnlessShell();
+        UseHost();
+        var first = await StartAsync(Daemon.CreateIsolatedForTests());
+        Daemon? next = null;
+        PtyHostClient? holder = null;
+        try
+        {
+            var (processId, pid, smId) = await LiveUpgradeTests.StartTickingTerminalAsync(first);
+            await first.WriteCrashNotesAsync();
+            await CrashAsync(first);
+            holder = await HoldElsewhereAsync();
+
+            next = Daemon.CreateSuccessorForTests(first);
+            next.HolderGoneWait = TimeSpan.FromMilliseconds(300);
+            next.HeldElsewhereRetryEvery = TimeSpan.FromMilliseconds(200);
+            await StartAsync(next).WaitAsync(TestTimeouts.Hang);
+            Assert.NotEmpty(next.HeldElsewhereForTests);
+
+            await holder.DisposeAsync(); // the other server goes: the host keeps the terminal, with its note
+            holder = null;
+
+            await using var client = await DaemonWireClient.ConnectAsync(next);
+            var sw = Stopwatch.StartNew();
+            string list;
+            do
+            {
+                await Task.Delay(100);
+                // "Session manager not found" until the terminal (and its manager) is taken over.
+                list = (await client.RequestAsync("process.list", new { sessionManagerId = smId })).GetRawText();
+            }
+            while (!list.Contains(processId) && sw.Elapsed < TestTimeouts.Hang);
+            Assert.True(list.Contains(processId), $"the server took over the terminal the other one let go: {list}");
+            Assert.True(LiveUpgradeTests.IsAlive(pid));
+            Assert.Empty(next.HeldElsewhereForTests);
+
+            await client.RequestAsync("process.kill", new { processId });
+            await AssertEndsAsync(pid, "process.kill reaches the child through the host session it took over");
+        }
+        finally
+        {
+            if (holder is not null) await holder.DisposeAsync();
+            await first.DisposeAsync();
+            if (next is not null) await next.DisposeAsync();
+        }
+    }
+
+    /// <summary>
     /// The server takes terminals over before it accepts a client. Building their PowerShell sessions is not part of that:
     /// it takes seconds on a cold server, the window killed servers that were doing it, and did so until the terminal was
     /// given up on.

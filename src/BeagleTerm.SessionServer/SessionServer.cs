@@ -804,6 +804,9 @@ public sealed partial class SessionServer : IAsyncDisposable
         var dir = Path.GetDirectoryName(_socketPath)!;
         BeagleTerm.Utilities.PrivateDirectory.EnsureSocketDirectory(dir);
 
+        // Not for a live upgrade's successor: the entry names its donor, which has just given the path up for it. (A donor
+        // re-binding after a failed successor is named by the entry itself, so it does not wait either.)
+        if (!AdoptsFromDonor) await LocalSocketGuard.WaitForRecordedDaemonAsync(_socketPath, m => ServerLog.Log(m), cancellationToken);
         using var bindLock = await LocalSocketGuard.LockForBindAsync(_socketPath, LocalSocketGuard.BindLockTimeout, cancellationToken);
         await LocalSocketGuard.ClearStaleOrThrowAsync(_socketPath, m => ServerLog.Log(m), cancellationToken);
 
@@ -2389,6 +2392,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _acceptCts?.Cancel();
         _abandonedSweepTimer?.Dispose();
         _crashNoteTimer?.Dispose();
+        StopHostWatches();
         _backlogHandler?.Sources?.Dispose();
         _backlogHandler?.Service.Dispose();
         _pqService?.Dispose();

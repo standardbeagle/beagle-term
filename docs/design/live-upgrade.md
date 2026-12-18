@@ -651,6 +651,25 @@ nothing is wrong (`SessionServer.CrashRecovery.cs`).
 - **Two daemons never share the terminals.** One that was stuck and wakes up finds the socket served and
   exits without touching the host. Finding the socket dead, removing it and binding are one step under
   `<socket>.bind`, and a probe nobody refuses counts as alive (`LocalSocketGuard`).
+- **A socket file removed under a running daemon is bound again** (`SessionServer.CheckEndpointAsync`, every
+  5 s). On a tablet the whole `%TEMP%\beagle-term-<user>` directory went under a running daemon: its
+  listener stayed open on a path that no longer existed, the next window found "no socket" and started a
+  second daemon, which bound the path. The first kept a Claude terminal nobody could reach; the two
+  rewrote the discovery entry over each other every few seconds; and the next install's `--live-first`
+  named the first (the entry) but reached the second (the socket), upgraded that one with `moved=0`, and
+  reported the first as left running. Now: the daemon re-binds a missing socket; a window, and a starting
+  daemon, wait for a recorded live daemon to do so before starting another; `FindAll` takes the socket's
+  answer over the entry and reports the daemon the entry named as `Unreachable` (`--stop-local` prints
+  `BEAGLE_UNREACHABLE pid=… servedBy=…` and exits 5 — it is never upgraded, stopped or killed in the
+  serving daemon's name); a daemon that finds another answering on its path is **displaced**: it stops
+  claiming the entry, deletes none of the other's files on exit, ends at once if it runs no terminal, and
+  otherwise keeps them and says so. Stopped, it leaves them in the host with their notes, and the serving
+  daemon takes them over: one that saw them held elsewhere watches for their release, and a live upgrade's
+  successor (which never looked at the host at start) looks once 30 s after it serves.
+  Note that .NET's `Socket.Dispose` deletes the file its Unix endpoint was bound to, whoever's it is by then:
+  a listener abandoned on a path someone else now holds is closed through its handle and never disposed
+  (`AbandonListener`), and a displaced daemon of an older build that is stopped gracefully deletes the
+  serving daemon's socket on its way out (the serving daemon binds it again within 5 s).
 - **The window never kills a starting daemon** (`LocalServerStart`). An attempt that stops waiting leaves
   it, and the next one waits for the same process. `LocalServerBar` shows how long it has been starting
   and after a minute offers the user another.

@@ -239,7 +239,7 @@ static async Task<int> RunDaemonAsync(string[] args)
         return 4;
     }
 
-    var server = new SessionServer { CrashRecovery = true, TakesCrashLeftovers = handover is null };
+    var server = new SessionServer { CrashRecovery = true, TakesCrashLeftovers = handover is null, AdoptsFromDonor = handover is not null };
     var runspaceHosts = ConfigureRunspaceHosts();
     if (!runspaceHosts && SpareHostPool.CreateForDaemon() is { } spareHosts) server.EnableSpareHosts(spareHosts);
     server.EnableIdleMemoryTrim();
@@ -296,6 +296,7 @@ static async Task<int> RunDaemonAsync(string[] args)
         Console.Error.WriteLine($"Received server.shutdown ({reason}), stopping...");
         shutdownCts.Cancel();
     });
+    _ = KeepEndpointAsync(server, publishDiscovery: false, shutdownCts.Token);
 
     PosixSignalRegistration? sigterm = null;
     PosixSignalRegistration? sigint = null;
@@ -349,12 +350,17 @@ static async Task<int> RunDaemonAsync(string[] args)
     return 0;
 }
 
+// The daemon looks after its endpoint (SessionServer.CheckEndpointAsync): a socket file that has gone (its directory
+// cleaned under it) is bound again, so it stays the one every client reaches and no second daemon is started beside it;
+// and a path another daemon answers on is no longer its to claim. Then, in local mode, it keeps the discovery entry
+// naming it.
+//
 // The daemon serving the local socket keeps the discovery entry naming it. The entry is how a window, the installer's
 // --stop-local and --upgrade-daemon find the daemon, and it can stop naming it while the daemon runs: a write that failed
 // (on Windows a rename over a file someone is reading fails), a donor's entry a live upgrade left behind, a file removed
 // by hand. Checked every few seconds and rewritten only when it names anything else; stops for good once this daemon no
 // longer serves the socket (handed over, stopping).
-static async Task KeepDiscoveryPublishedAsync(BeagleTerm.SessionServer.SessionServer server, CancellationToken ct)
+static async Task KeepEndpointAsync(BeagleTerm.SessionServer.SessionServer server, bool publishDiscovery, CancellationToken ct)
 {
     var reported = false;
     try
@@ -362,7 +368,9 @@ static async Task KeepDiscoveryPublishedAsync(BeagleTerm.SessionServer.SessionSe
         while (!ct.IsCancellationRequested)
         {
             await Task.Delay(TimeSpan.FromSeconds(5), ct);
-            if (server.HandedOver) return;
+            if (server.HandedOver || server.Displaced) return;
+            await server.CheckEndpointAsync(verify: server.SomeoneElseClaimsEndpoint(), ct);
+            if (!publishDiscovery) continue;
             // Between releasing the socket to a successor and knowing it serves (or taking it back), nobody's entry.
             if (!server.ServesLocalSocket) continue;
             try
@@ -455,7 +463,10 @@ static async Task<int> RunLocalAsync(string[] args)
         return 4;
     }
 
-    var server = new SessionServer(port) { CrashRecovery = port == 0, TakesCrashLeftovers = port == 0 && handover is null };
+    var server = new SessionServer(port)
+    {
+        CrashRecovery = port == 0, TakesCrashLeftovers = port == 0 && handover is null, AdoptsFromDonor = handover is not null,
+    };
     // Production only: a nonzero seed is an isolated test daemon (see SessionServer(int)), which
     // should not hold a runspace nobody asked for.
     var runspaceHosts = port == 0 && ConfigureRunspaceHosts();
@@ -573,7 +584,7 @@ static async Task<int> RunLocalAsync(string[] args)
     if (idleSeconds > 0)
         server.EnableIdleShutdown(TimeSpan.FromSeconds(idleSeconds), () => shutdownCts.Cancel());
 
-    _ = KeepDiscoveryPublishedAsync(server, shutdownCts.Token);
+    _ = KeepEndpointAsync(server, publishDiscovery: true, shutdownCts.Token);
 
     try
     {
@@ -587,8 +598,9 @@ static async Task<int> RunLocalAsync(string[] args)
     Console.Error.WriteLine("Shutting down...");
     // Remove the discovery entry so a restarted GUI doesn't try to reconnect to this
     // now-dead port (a stale entry is also guarded by the GUI's connect+health probe).
-    // Not after a live upgrade: the entry is the successor's now.
-    if (!server.HandedOver) BeagleTerm.Utilities.LocalServerDiscovery.Clear();
+    // Not after a live upgrade: the entry is the successor's now. Nor when another daemon serves the path (displaced): the
+    // entry names it, or will in a moment.
+    if (!server.HandedOver && !server.Displaced) BeagleTerm.Utilities.LocalServerDiscovery.Clear();
     await DisposeDaemonAsync(server);
     handover?.Dispose();
 
@@ -642,11 +654,18 @@ static int RunStopLocal(string[] args)
     // running and is not stopped; one that refuses (an older build, a platform without a handover yet)
     // is stopped as before — gracefully, its cut-off work recorded in the shutdown ledger.
     var upgraded = new List<string>();
+    // The daemons asked for that nothing sent to their socket reaches (another daemon serves it): reported, and the exit
+    // code says so, because "upgraded" printed for the namespace would otherwise read as "they were".
+    var unreachable = new List<BeagleTerm.Utilities.LocalServerDiscovery.Discovered>();
+    var asked = onlyPids is null ? null : new HashSet<int>(onlyPids);
+    foreach (var found in BeagleTerm.Utilities.LocalServerDiscovery.FindAll(allInstances))
+        if (found.Unreachable is { } lost && (asked is null || asked.Contains(lost.Pid))) unreachable.Add(found);
     if (Array.IndexOf(args, "--live-first") >= 0)
     {
         var remaining = new HashSet<int>();
         foreach (var found in BeagleTerm.Utilities.LocalServerDiscovery.FindAll(allInstances))
         {
+            // found.Endpoint is the daemon that ANSWERS on the socket, which is the one the upgrade reaches and the one named.
             if (onlyPids is not null && !onlyPids.Contains(found.Endpoint.Pid)) continue;
             var (code, line) = BeagleTerm.SessionServer.LiveUpgrade.LiveUpgradeClient
                 .UpgradeAtAsync(found.Endpoint.SocketPath, key: null, command: null).GetAwaiter().GetResult();
@@ -664,6 +683,17 @@ static int RunStopLocal(string[] args)
         allInstances, reason: "--stop-local", log: Console.Error.WriteLine, onlyPids: onlyPids,
         immediately: immediately, grace: grace);
     foreach (var line in upgraded) Console.WriteLine(line);
+    foreach (var u in unreachable)
+    {
+        // Machine-readable for the installer, then said for a person.
+        Console.WriteLine($"BEAGLE_UNREACHABLE pid={u.Unreachable!.Pid} servedBy={u.Endpoint.Pid}");
+        Console.Error.WriteLine($"Session daemon pid {u.Unreachable.Pid} ({u.Namespace}) no longer serves its socket: pid {u.Endpoint.Pid} " +
+            "answers on it. It was neither upgraded nor stopped — nothing sent to the socket reaches it — and it may still run " +
+            "terminals. Retire it by stopping that process; where terminals live in the PTY host (Windows), the serving daemon " +
+            "takes them over once it has gone.");
+    }
+    // 5: a daemon asked for could not be reached at all. Whatever else happened is printed above.
+    if (unreachable.Count > 0) return 5;
     if (stopped.Count == 0 && upgraded.Count > 0) return 0;
 
     if (stopped.Count == 0)

@@ -64,6 +64,9 @@ public sealed partial class SessionServer
         if (!CrashRecovery || !CrashNotes.Enabled || !PtyHostRouting.Enabled) return;
         _servingSince = Environment.TickCount64;
         _crashNoteTimer ??= new Timer(_ => _ = WriteCrashNotesAsync(skipIfRunning: true), null, CrashNotes.Interval, CrashNotes.Interval);
+        // A live upgrade's successor never looked at the host for anyone else's terminals (its donor's were handed to it):
+        // it looks once, after it serves, so a server beside it — or one that ended without a word — is not left unseen.
+        if (!TakesCrashLeftovers) ScheduleHostScan();
     }
 
     /// <summary>
@@ -179,7 +182,9 @@ public sealed partial class SessionServer
             if (held == 0) return listed;
             if (Environment.TickCount64 >= until)
             {
-                ServerLog.Log($"crash-recovery: {held} terminal(s) in the host are held by another session server; left to it");
+                ServerLog.Log($"crash-recovery: {held} terminal(s) in the host are held by another session server; left to it, " +
+                    "and taken over if it lets them go");
+                NoteHeldElsewhere(client, listed);
                 return listed;
             }
             await Task.Delay(50, ct).ConfigureAwait(false);
@@ -279,7 +284,9 @@ public sealed partial class SessionServer
         {
             try
             {
-                if (NothingLeft || Volatile.Read(ref _disposed) == 1 || Volatile.Read(ref _upgrading) == 1 || HandedOver) return;
+                var scan = _scanHost;
+                var watching = scan || !_heldElsewhere.IsEmpty;
+                if ((NothingLeft && !watching) || Volatile.Read(ref _disposed) == 1 || Volatile.Read(ref _upgrading) == 1 || HandedOver) return;
                 // AdoptHandover starts a rebuild of its own: never two at once.
                 await _handoverRebuild.ConfigureAwait(false);
                 using var budget = new CancellationTokenSource(CrashRecoveryBudget);
@@ -288,9 +295,15 @@ public sealed partial class SessionServer
                     if (!PtyHostRouting.HostRuns()) { _hostUnread = false; NoteLeft([], _left.Keys.ToList()); } // gone, with all it held
                     return;
                 }
-                var listed = await ListOnceReleasedAsync(client, budget.Token).ConfigureAwait(false);
-                var unread = _hostUnread;
-                var waiting = listed.Where(s => !s.Attached && (_left.ContainsKey(s.Session) || (unread && s.Noted))).ToList();
+                // Only watching for another server's terminals: what it holds now is the answer, not something to wait out.
+                var listed = NothingLeft
+                    ? await client.ListAsync(budget.Token).ConfigureAwait(false)
+                    : await ListOnceReleasedAsync(client, budget.Token).ConfigureAwait(false);
+                // A scan takes what nobody holds and carries a note, as a cold start does: a server that ended without a word left it.
+                var unread = _hostUnread || scan;
+                var waiting = listed.Where(s => !s.Attached
+                    && (_left.ContainsKey(s.Session) || (unread && s.Noted) || (s.Noted && _heldElsewhere.ContainsKey(s.Session)))).ToList();
+                var released = waiting.Count(s => _heldElsewhere.ContainsKey(s.Session));
                 var gone = _left.Keys.Except(waiting.Select(s => s.Session)).ToList();
                 var tried = await Task.WhenAll(waiting.Select(s => TakeOverAsync(client, s, budget.Token))).ConfigureAwait(false);
                 var taken = tried.OfType<Recovered>().ToList();
@@ -306,10 +319,14 @@ public sealed partial class SessionServer
                     using var package = PackageOf(taken);
                     AdoptHandover(package);
                     PredecessorInstanceIds = [.. lineage.Concat(PredecessorInstanceIds).Distinct(StringComparer.Ordinal)];
-                    ServerLog.Log($"crash-recovery: took over {taken.Count} terminal(s) that had not answered at start");
+                    ServerLog.Log(released > 0
+                        ? $"crash-recovery: took over {taken.Count} terminal(s); {released} of them another session server had held until it let them go"
+                        : $"crash-recovery: took over {taken.Count} terminal(s) that had not answered at start");
                     await _handoverRebuild.ConfigureAwait(false);
                 }
                 if (unread) _hostUnread = false;
+                if (scan) _scanHost = false;
+                NoteHeldElsewhere(client, listed);
                 NoteLeft(tried.OfType<Left>(), gone.Concat(tried.Where(t => t is not Left).Select(t => t.Session)));
                 // A window that asked meanwhile was told they run and left them as they were: it attaches them now by itself.
                 if (taken.Count > 0)
@@ -317,6 +334,59 @@ public sealed partial class SessionServer
                         new { processIds = taken.Select(r => r.Note.Process!.Id).ToArray() }), ShutdownNotifyBound).ConfigureAwait(false);
             }
             catch (Exception ex) { ServerLog.Log($"crash-recovery: another try failed: {ex.GetType().Name}: {ex.Message}"); }
+        }
+    }
+
+    /// <summary>
+    /// Host sessions another session server held at this server's last look. Two servers for one instance should never
+    /// run, and one that finds itself displaced keeps its terminals until it is stopped (<see cref="CheckEndpointAsync"/>):
+    /// stopped, it lets them go in the host, each with its note, and the server that serves the path takes them over
+    /// here instead of leaving them running with nobody to show or end them until the next cold start.
+    /// </summary>
+    private readonly ConcurrentDictionary<uint, byte> _heldElsewhere = new();
+    private Timer? _heldTimer;
+    private Timer? _scanTimer;
+    private volatile bool _scanHost;
+
+    /// <summary>How often the host is asked whether another server let its terminals go.</summary>
+    internal TimeSpan HeldElsewhereRetryEvery { get; set; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>How long after it serves a live upgrade's successor first looks at the host for anyone else's terminals.</summary>
+    internal TimeSpan HostScanDelay { get; set; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>Test seam: the host sessions this server is watching for another server to let go.</summary>
+    internal IReadOnlyCollection<uint> HeldElsewhereForTests => [.. _heldElsewhere.Keys];
+
+    private void NoteHeldElsewhere(PtyHostClient client, IReadOnlyList<HostSessionInfo> listed)
+    {
+        foreach (var s in listed)
+        {
+            if (s.Attached && !client.Holds(s.Session)) _heldElsewhere.TryAdd(s.Session, 0);
+            else _heldElsewhere.TryRemove(s.Session, out _);
+        }
+        var present = listed.Select(s => s.Session).ToHashSet();
+        foreach (var gone in _heldElsewhere.Keys.Where(k => !present.Contains(k)).ToList()) _heldElsewhere.TryRemove(gone, out _);
+        lock (_leftLock)
+        {
+            if (_heldElsewhere.IsEmpty || Volatile.Read(ref _disposed) == 1) { _heldTimer?.Dispose(); _heldTimer = null; }
+            else _heldTimer ??= new Timer(_ => _ = TakeOverLeftAsync(), null, HeldElsewhereRetryEvery, HeldElsewhereRetryEvery);
+        }
+    }
+
+    private void ScheduleHostScan()
+    {
+        lock (_leftLock)
+            _scanTimer ??= new Timer(_ => { _scanHost = true; _ = TakeOverLeftAsync(); }, null, HostScanDelay, Timeout.InfiniteTimeSpan);
+    }
+
+    private void StopHostWatches()
+    {
+        lock (_leftLock)
+        {
+            _heldTimer?.Dispose();
+            _heldTimer = null;
+            _scanTimer?.Dispose();
+            _scanTimer = null;
         }
     }
 
@@ -412,6 +482,7 @@ public sealed partial class SessionServer
     {
         _crashNoteTimer?.Dispose();
         lock (_leftLock) _leftTimer?.Dispose();
+        StopHostWatches();
         await ReleaseEndpointAsync().ConfigureAwait(false);
         await PtyHostRouting.DropConnectionForTestsAsync().ConfigureAwait(false);
     }
