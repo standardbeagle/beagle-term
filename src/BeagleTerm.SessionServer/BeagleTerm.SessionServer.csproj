@@ -9,6 +9,18 @@
   </PropertyGroup>
 
   <!--
+    The daemon runs for days and is mostly idle, so its GC is told to keep the heap compact: with
+    ConserveMemory the GC compacts when fragmentation is high instead of growing, and gives committed
+    memory back. Measured on Windows with a working agent terminal, three shells and one /claude panel:
+    the daemon's private bytes 156 -> 111 MB visible, 135 -> 91 MB minimized (DOTNET_GCConserveMemory=7).
+    The cost is the occasional compacting gen2 collection, at the quiet points where it happens. An
+    environment variable (DOTNET_GCConserveMemory) still overrides it.
+  -->
+  <ItemGroup>
+    <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="7" />
+  </ItemGroup>
+
+  <!--
     The statewalk configuration (tests/Statewalk/Driver builds with -c Statewalk): the daemon's pause points
     (StatewalkSeams), which let the driver force one interleaving of two handlers at a time. Only this
     configuration defines STATEWALK_SEAMS, so Debug, Release and every published package compile neither the
