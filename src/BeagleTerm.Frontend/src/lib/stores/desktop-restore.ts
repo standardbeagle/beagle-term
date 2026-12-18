@@ -42,7 +42,7 @@ import { turnIndex, commandWorkKey, ptyWorkKey } from '$lib/stores/turn-index.sv
 import type { TileCommandSource } from '$lib/utils/desktop-pty-tile';
 import { identityFromPayload } from '$lib/utils/editor-file';
 import { recordDiagnostic } from '$lib/utils/client-diagnostics';
-import type { Desktop, DesktopProcess } from '$lib/types/desktop';
+import type { Desktop, DesktopProcess, SourceKind } from '$lib/types/desktop';
 import { isViewProcess } from '$lib/types/desktop';
 import type { Execution } from '$lib/types';
 import type { ConnectionKind } from '$lib/types/session-models';
@@ -599,7 +599,10 @@ export function createDesktopRestore(deps: RestoreDeps) {
                 id: p.id, sessionId: undefined, type: 'viewer' as const,
                 name: p.name, ...(p.nameSource === 'user' || p.nameSource === 'auto' ? { nameSource: p.nameSource } : {}), command: p.command ?? '', state: 'running' as const,
                 startedAt: new Date().toISOString(),
-                ...(p.sessionKey ? { viewerOwnerProcessId: p.sessionKey as string } : {})
+                ...(p.sessionKey ? { viewerOwnerProcessId: p.sessionKey as string } : {}),
+                // The host the file is on: what the viewer reads through when its owner is gone.
+                ...(p.sourceKind && p.sourceKind !== 'local' && p.sourceUri
+                  ? { viewerHost: { kind: p.sourceKind as SourceKind, uri: p.sourceUri as string } } : {})
               } satisfies DesktopProcess;
             }
             if (p.type === 'agent') {

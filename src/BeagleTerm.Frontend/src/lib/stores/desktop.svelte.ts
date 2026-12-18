@@ -433,8 +433,9 @@ function createDesktopStore() {
       // use for, so the layout needs no column that is null for every other process.
       command: p.type === 'agent' ? p.agentKind ?? p.command : p.command,
       connectionProfileId: p.connectionProfileId,
-      sourceKind: p.source?.kind,
-      sourceUri: p.source?.uri,
+      // A viewer's source columns name the host its file is on (`viewerHost`).
+      sourceKind: p.type === 'viewer' ? p.viewerHost?.kind : p.source?.kind,
+      sourceUri: p.type === 'viewer' ? p.viewerHost?.uri : p.source?.uri,
       // A desktop-level PTY's row `cwd` is where its program started (restore reads it back as
       // `startCwd`); any other process's is its session's source directory.
       cwd: p.type === 'pty' ? (p.startCwd ?? p.source?.cwd) : p.source?.cwd,
