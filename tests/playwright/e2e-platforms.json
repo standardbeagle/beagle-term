@@ -177,6 +177,7 @@
     "ssh-pty.spec.ts": "windows: branches on win32",
     "ssh-xterm-required.spec.ts": "windows: local shell or ConPTY terminal",
     "stale-binary-upgrade.spec.ts": "windows: drives WSL",
+    "surface-frame-scroll.spec.ts": "windows: local shell or ConPTY terminal",
     "stalled-requests.spec.ts": "windows: branches on win32",
     "stock-host.spec.ts": "windows: an SSH session never binds its foreground process on a Linux backend, as sc-deployment",
     "store-reactivity.spec.ts": "linux",
