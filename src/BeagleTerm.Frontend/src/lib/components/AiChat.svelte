@@ -27,6 +27,10 @@
   import { layoutTranscript, type FoldRowDetail } from '$lib/stores/chat-turn-fold';
   import ChatPlaceChip from './ChatPlaceChip.svelte';
   import { chatPlaces } from '$lib/stores/chat-places.svelte';
+  import { chatRefresh } from '$lib/stores/chat-refresh.svelte';
+  import { createPacer } from '$lib/utils/paced-value';
+  import { pageVisibility } from '$lib/stores/page-visibility.svelte';
+  import type { ChatMessage } from '$lib/stores/ai-chat.svelte';
 
   /** Provider display configuration. */
   export interface AiChatProviderConfig {
@@ -165,8 +169,32 @@
 
   let activeTool: { name: string; args: string } | null = $state(null);
 
+  /**
+   * What the transcript shows: `session.messages`, paced (chat-refresh.svelte.ts, paced-value.ts). A streaming
+   * answer repaints at most at the user's refresh rate; any other change (a new message, the end of a turn) is
+   * shown at once; and a panel nobody can see — minimized, on a hidden desktop, scrolled off — paints nothing until
+   * it can be seen, then catches up in one paint.
+   */
+  let shownMessages = $state.raw<ChatMessage[]>(untrack(() => session.messages));
+  const pacer = createPacer<ChatMessage[]>((messages) => { shownMessages = messages; });
+  $effect(() => {
+    const messages = session.messages;
+    pacer.push(messages, !messages[messages.length - 1]?.isStreaming);
+  });
+  let onScreen = $state(true);
+  $effect(() => {
+    if (!rootRef || typeof IntersectionObserver === 'undefined') return;
+    const seen = new IntersectionObserver((entries) => { onScreen = entries[entries.length - 1]?.isIntersecting ?? true; });
+    seen.observe(rootRef);
+    return () => seen.disconnect();
+  });
+  $effect(() => {
+    pacer.configure({ intervalMs: chatRefresh.current.intervalMs, visible: onScreen && pageVisibility.visible });
+  });
+  $effect(() => () => pacer.dispose());
+
   /** The transcript laid out around the daemon's turn folds (chat-turn-fold.ts). */
-  const transcript = $derived(layoutTranscript(session.messages, session.turnFolds));
+  const transcript = $derived(layoutTranscript(shownMessages, session.turnFolds));
 
   const helpers: AiChatHelpers = {
     setActiveTool: (tool) => { activeTool = tool; },
@@ -195,7 +223,7 @@
 
   // The latest assistant message content is a pure derivation of session.messages.
   const lastResponse = $derived(
-    [...session.messages].reverse().find(m => m.role === 'assistant')?.content ?? ''
+    [...shownMessages].reverse().find(m => m.role === 'assistant')?.content ?? ''
   );
 
   // Genuine side-effect: mirror the derived preview into the shared session store,
@@ -703,7 +731,7 @@
 </script>
 
 <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
-<div class="ai-chat" style="--provider-accent: var(--{provider.accentColor})" bind:this={rootRef} tabindex="-1" role="group" aria-label="{provider.title} chat"
+<div class="ai-chat" data-low-power={chatRefresh.current.lowPower || undefined} style="--provider-accent: var(--{provider.accentColor})" bind:this={rootRef} tabindex="-1" role="group" aria-label="{provider.title} chat"
   onkeydown={handleChatKeydown}
   onfocusin={() => (userInChat = true)}
   onfocusout={(e) => { if (!(e.relatedTarget instanceof Node && rootRef?.contains(e.relatedTarget))) userInChat = false; }}
@@ -1689,5 +1717,13 @@
 
   .messages::-webkit-scrollbar-thumb:hover {
     background: var(--scrollbar-thumb-hover);
+  }
+
+  /* Low-power (Settings → Agent chats → Refresh rate): no decorative motion in the chat. */
+  .ai-chat[data-low-power] :global(*),
+  .ai-chat[data-low-power] :global(*::before),
+  .ai-chat[data-low-power] :global(*::after) {
+    animation: none !important;
+    transition: none !important;
   }
 </style>
