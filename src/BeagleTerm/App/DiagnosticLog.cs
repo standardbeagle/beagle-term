@@ -25,16 +25,31 @@ internal static class DiagnosticLog
     private static readonly Channel<string> Queue = Channel.CreateBounded<string>(
         new BoundedChannelOptions(8192)
         {
-            FullMode = BoundedChannelFullMode.DropWrite,
+            // Wait, not DropWrite: in a Drop mode TryWrite reports success for the line it drops, so
+            // a drop could not be counted. Nothing ever waits — only TryWrite is called, and with
+            // Wait it returns false when the queue is full.
+            FullMode = BoundedChannelFullMode.Wait,
             SingleReader = false,
             SingleWriter = false,
         });
 
     /// <summary>
-    /// How many past runs' logs to keep. Each process writes its OWN file, so this is a count of
-    /// runs, not a size cap; ten covers "it broke a few restarts ago" without unbounded growth.
+    /// The newest logs always kept, whatever their age. Each process writes its OWN file, so this
+    /// is a count of runs.
     /// </summary>
-    private const int RetainedLogs = 10;
+    internal const int RetainedLogs = 10;
+
+    /// <summary>
+    /// Logs younger than this are kept beyond <see cref="RetainedLogs"/>. Ten runs was the whole
+    /// rule, and a day of restarts (an update, a few relaunches) rotated out the run that froze
+    /// three days earlier — its <c>[UiProbe]</c> stall lines were the evidence, and they are small.
+    /// </summary>
+    internal static readonly TimeSpan RetainedAge = TimeSpan.FromDays(7);
+
+    /// <summary>The ceiling on what the kept logs may hold together; oldest go first past it.</summary>
+    internal const long RetainedBytes = 64L * 1024 * 1024;
+
+    private static long _dropped;
 
     /// <summary>
     /// Points the log at a directory of the caller's choosing. The test assembly sets it (from a
@@ -107,17 +122,34 @@ internal static class DiagnosticLog
     {
         try
         {
-            var stale = new DirectoryInfo(dir)
-                .GetFiles("debug-*.log")
-                .OrderByDescending(f => f.LastWriteTimeUtc)
-                .Skip(RetainedLogs);
-
-            foreach (var file in stale)
+            var files = new DirectoryInfo(dir).GetFiles("debug-*.log")
+                .Select(f => (f.FullName, f.LastWriteTimeUtc, f.Length));
+            foreach (var path in LogsToPrune(files, DateTime.UtcNow))
             {
-                try { file.Delete(); } catch { /* in use by another instance, or gone */ }
+                try { File.Delete(path); } catch { /* in use by another instance, or gone */ }
             }
         }
         catch { /* best effort — logging must never stop the app starting */ }
+    }
+
+    /// <summary>
+    /// Which logs to delete, newest first considered: the <see cref="RetainedLogs"/> newest are
+    /// always kept; past them a log is kept while it is younger than <see cref="RetainedAge"/> and
+    /// the kept set stays under <see cref="RetainedBytes"/>. Pure, so the rule is testable.
+    /// </summary>
+    internal static IEnumerable<string> LogsToPrune(
+        IEnumerable<(string Path, DateTime LastWriteUtc, long Bytes)> logs, DateTime nowUtc)
+    {
+        long kept = 0;
+        var index = 0;
+        foreach (var log in logs.OrderByDescending(l => l.LastWriteUtc))
+        {
+            var keep = index < RetainedLogs
+                || (nowUtc - log.LastWriteUtc < RetainedAge && kept + log.Bytes <= RetainedBytes);
+            index++;
+            if (keep) kept += log.Bytes;
+            else yield return log.Path;
+        }
     }
 
     /// <summary>This process's log file — what a crash report quotes and points at.</summary>
@@ -140,8 +172,9 @@ internal static class DiagnosticLog
     internal static void Log(string message, [CallerMemberName] string? caller = null)
     {
         var line = $"[{DateTime.UtcNow:HH:mm:ss.fff}] [{caller}] {message}{Environment.NewLine}";
-        // Non-blocking enqueue: returns false (drops the line) only when the queue is saturated.
-        Queue.Writer.TryWrite(line);
+        // Non-blocking enqueue: returns false (drops the line) only when the queue is saturated,
+        // and the writer then says how many went.
+        if (!Queue.Writer.TryWrite(line)) Interlocked.Increment(ref _dropped);
     }
 
     private static async Task ConsumeAsync()
@@ -157,6 +190,10 @@ internal static class DiagnosticLog
                 // under bursts (e.g. a flood of pty/workspace messages).
                 while (reader.TryRead(out var line))
                     sb.Append(line);
+
+                var dropped = Interlocked.Exchange(ref _dropped, 0);
+                if (dropped > 0)
+                    sb.Append($"[{DateTime.UtcNow:HH:mm:ss.fff}] [LogQueue] {dropped} line(s) dropped: the log could not keep up (a slow or busy disk){Environment.NewLine}");
 
                 if (sb.Length > 0)
                 {

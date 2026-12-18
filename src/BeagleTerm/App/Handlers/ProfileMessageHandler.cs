@@ -34,15 +34,18 @@ internal sealed class ProfileMessageHandler : IMessageHandler
         _store = store;
     }
 
+    // Profiles and connection history are sessions.db I/O: off the read thread, in arrival order (SerialChain).
+    private readonly SerialChain _chain = new();
+
     public void Register(Action<string, Func<JsonElement, Task>> register)
     {
-        register("profile:list", p => { HandleProfileList(p); return Task.CompletedTask; });
-        register("profile:get", p => { HandleProfileGet(p); return Task.CompletedTask; });
-        register("profile:create", p => { HandleProfileCreate(p); return Task.CompletedTask; });
-        register("profile:update", p => { HandleProfileUpdate(p); return Task.CompletedTask; });
-        register("profile:delete", p => { HandleProfileDelete(p); return Task.CompletedTask; });
-        register("profile:pin", p => { HandleProfilePin(p); return Task.CompletedTask; });
-        register("profile:import-ssh", p => { HandleProfileImportSsh(p); return Task.CompletedTask; });
+        register("profile:list", p => _chain.Enqueue(() => HandleProfileList(p)));
+        register("profile:get", p => _chain.Enqueue(() => HandleProfileGet(p)));
+        register("profile:create", p => _chain.Enqueue(() => HandleProfileCreate(p)));
+        register("profile:update", p => _chain.Enqueue(() => HandleProfileUpdate(p)));
+        register("profile:delete", p => _chain.Enqueue(() => HandleProfileDelete(p)));
+        register("profile:pin", p => _chain.Enqueue(() => HandleProfilePin(p)));
+        register("profile:import-ssh", p => _chain.Enqueue(() => HandleProfileImportSsh(p)));
         register("profile:detect-wsl", HandleDetectWslAsync);
         // Off the transport's read thread: `docker ps` waits up to 5s, and with Docker Desktop's WSL backend down it
         // does — every message behind it (keystrokes, heartbeats) waited too.
@@ -52,9 +55,9 @@ internal sealed class ProfileMessageHandler : IMessageHandler
         // desktop:* layout persistence moved to LayoutHandler / LayoutService
         // (authoritative backend ownership of desktop layout).
 
-        register("history:recent", p => { HandleHistoryRecent(p); return Task.CompletedTask; });
-        register("history:clear", p => { HandleHistoryClear(p); return Task.CompletedTask; });
-        register("history:add", p => { HandleHistoryAdd(p); return Task.CompletedTask; });
+        register("history:recent", p => _chain.Enqueue(() => HandleHistoryRecent(p)));
+        register("history:clear", p => _chain.Enqueue(() => HandleHistoryClear(p)));
+        register("history:add", p => _chain.Enqueue(() => HandleHistoryAdd(p)));
     }
 
     // -- Profile CRUD ---------------------------------------------------------

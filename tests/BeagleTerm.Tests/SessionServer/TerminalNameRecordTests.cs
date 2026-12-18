@@ -198,6 +198,8 @@ public class TerminalNameRecordTests : IDisposable
         first.SeedProcessForTest(original);
         original.OnOscForTest("0;✳ Fix the login flow");
         Assert.Equal("Fix the login flow", first.NameOf("p5"));
+        // The title is written behind the tick; a stopping daemon lands it (SessionServer.SaveState).
+        Assert.True(first.NameMemory.Flush(TimeSpan.FromSeconds(30)));
 
         // A restart: a new daemon, a new process resuming the same conversation, which titles itself only "Claude Code"
         // until the next prompt. It used to read "claude --resume …" on every surface.
