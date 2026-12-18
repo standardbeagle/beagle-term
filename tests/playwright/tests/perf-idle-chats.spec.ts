@@ -43,7 +43,7 @@ async function quiet(page: Page, cdp: CDPSession, panels: number, phase: string)
   const a = await metrics(cdp);
   await page.waitForTimeout(QUIET_MS);
   const b = await metrics(cdp);
-  const per = (k: string, scale = 1) => Math.round(((b[k] - a[k]) * scale * 1000) / QUIET_MS) / 1000;
+  const per = (k: string, scale = 1) => Math.round(((b[k] - a[k]) * scale * 1000 * 1000) / QUIET_MS) / 1000;
   return {
     panels, phase,
     perSecond: {
@@ -88,6 +88,16 @@ test("an idle Claude panel costs the page nothing between events", async ({ brow
     }
   }
 
+  // A turn still in flight but quiet (a long tool call, a background task): the panel says "working" for as long
+  // as it lasts, which is where a spinner, a ring or a clock would keep the page drawing.
+  const input = page.locator(`${active}.claude-layer .ai-chat .input-area textarea`);
+  await input.fill("/hang");
+  await input.press("Enter");
+  await page.waitForTimeout(3_000);
+  rows.push(await quiet(page, cdp, 3, "a turn in flight, quiet"));
+  await page.waitForTimeout(15_000);
+  rows.push(await quiet(page, cdp, 3, "same, 25 s on"));
+
   const lines = rows.map((r) =>
     `${r.panels} panel(s) ${r.phase.padEnd(26)} ` +
     Object.entries(r.perSecond).map(([k, v]) => `${k}/s ${v}`).join("  ") +
@@ -97,7 +107,7 @@ test("an idle Claude panel costs the page nothing between events", async ({ brow
   writeFileSync(resolve(__dirname, "..", "perf-idle-chats-report.txt"), report + "\n");
   writeFileSync(resolve(__dirname, "..", "perf-idle-chats-report.json"), JSON.stringify(rows, null, 2));
 
-  for (const r of rows.filter((x) => x.phase === "idle")) {
+  for (const r of rows.filter((x) => x.phase === "idle" || x.phase === "same, 25 s on")) {
     expect(r.animations, `${r.panels} idle panel(s): a CSS loop is still running`).toEqual([]);
   }
   await context.close();
