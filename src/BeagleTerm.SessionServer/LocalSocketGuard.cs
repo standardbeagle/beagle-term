@@ -66,6 +66,36 @@ internal static class LocalSocketGuard
         }
     }
 
+    /// <summary>How long a starting local server waits for a recorded, live daemon whose socket file has gone to bind it again.</summary>
+    internal static TimeSpan RecordedRestoreWait { get; set; } = TimeSpan.FromSeconds(12);
+
+    /// <summary>
+    /// A missing socket file is not proof that nobody serves the path: its directory can be cleaned under a running
+    /// daemon, which then binds the path again within a few seconds (<c>SessionServer.CheckEndpointAsync</c>). When the
+    /// discovery entry names a live daemon for this path, a starting server waits for that before it binds — binding
+    /// first is what made two daemons for one instance on a Windows tablet, the first unreachable with a terminal in it.
+    /// Returns once the path is back (the caller's stale check then refuses), the recorded daemon is gone, or the wait is
+    /// over (a build from before the re-bind: logged, and the server starts beside it as it always did).
+    /// </summary>
+    public static async Task WaitForRecordedDaemonAsync(string socketPath, Action<string> log, CancellationToken ct)
+    {
+        if (File.Exists(socketPath)) return;
+        if (BeagleTerm.Utilities.LocalServerDiscovery.ReadLive() is not { } recorded
+            || recorded.Pid == Environment.ProcessId
+            || !string.Equals(recorded.SocketPath, socketPath, StringComparison.OrdinalIgnoreCase))
+            return;
+        log($"The recorded daemon (pid {recorded.Pid}) is running but its socket {socketPath} has gone; " +
+            $"waiting up to {RecordedRestoreWait.TotalSeconds:0}s for it to bind the path again");
+        var until = Environment.TickCount64 + (long)RecordedRestoreWait.TotalMilliseconds;
+        while (Environment.TickCount64 < until)
+        {
+            await Task.Delay(100, ct).ConfigureAwait(false);
+            if (File.Exists(socketPath) || !BeagleTerm.Utilities.LocalServerDiscovery.IsAlive(recorded)) return;
+        }
+        log($"The recorded daemon (pid {recorded.Pid}) did not bind {socketPath} again (a build from before it could); " +
+            "starting beside it. It keeps the terminals it runs, and no new client can reach it: stop that process to retire it");
+    }
+
     /// <summary>
     /// Removes <paramref name="socketPath"/> iff nothing is listening on it.
     /// </summary>

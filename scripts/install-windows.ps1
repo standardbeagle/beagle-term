@@ -402,6 +402,8 @@ catch {
 # ends the daemons under the directory as before; the server-image daemons stay kept (they cannot hold it).
 $script:keepDaemons = -not $NoLiveUpgrade
 $script:keptDaemons = @()
+# Said again at the end of the install, where it is read: a second daemon nothing can reach (Complete-LiveUpgrade).
+$script:unreachableDaemons = @()
 function Stop-AppDirProcesses {
     $gui = Get-AppDirGui
     if ($gui -and -not $CloseGui) {
@@ -487,9 +489,15 @@ function Complete-LiveUpgrade {
     $script:keptDaemons = @()
     $newDll = Join-Path $appDir 'BeagleTerm.SessionServer.dll'
     $pidList = @($kept | ForEach-Object { $_.ProcessId })
+    # A daemon whose socket another daemon serves (BEAGLE_UNREACHABLE): two daemons for one instance. Nothing sent to the
+    # socket reaches it, so it was neither upgraded nor asked to stop, and "Replace now" in the window cannot reach it either.
+    $unreachable = @{}
     if (Test-Path -LiteralPath $newDll) {
         Write-Host "Handing the running sessions to the new version: $(Format-ProcessList $kept)" -ForegroundColor Cyan
-        & dotnet $newDll --stop-local --all-instances --live-first --only-pids ($pidList -join ',') 2>&1 | ForEach-Object { Write-Host "  $_" -ForegroundColor Gray }
+        & dotnet $newDll --stop-local --all-instances --live-first --only-pids ($pidList -join ',') 2>&1 | ForEach-Object {
+            if ("$_" -match '^BEAGLE_UNREACHABLE pid=(\d+) servedBy=(\d+)') { $unreachable[[int]$Matches[1]] = [int]$Matches[2] }
+            Write-Host "  $_" -ForegroundColor Gray
+        }
     }
     # The same process, by pid and start time: a pid alone may have been reused by the time it is looked at again.
     $stillRunning = {
@@ -508,6 +516,14 @@ function Complete-LiveUpgrade {
             # against this install's cleanup and every later swap. Stopped as before.
             Write-Host "  killing $($d.Name) (pid $($d.ProcessId)): it neither handed over nor stopped, and it runs from the retired install" -ForegroundColor Gray
             Stop-Process -Id $d.ProcessId -Force -ErrorAction SilentlyContinue
+        }
+        elseif ($unreachable.ContainsKey([int]$d.ProcessId)) {
+            $msg = "Session daemon $($d.Name) (pid $($d.ProcessId)) is a SECOND daemon for this instance: pid " +
+                "$($unreachable[[int]$d.ProcessId]) serves its socket, so nothing reaches it (no upgrade, no stop, no 'Replace now'). " +
+                "It was left running because it may hold terminals. To retire it: Stop-Process -Id $($d.ProcessId). Its terminals " +
+                "stay in the PTY host and the serving session server takes them over."
+            Write-Warning $msg
+            $script:unreachableDaemons += $msg
         }
         else {
             Write-Host ("  Left the session daemon $($d.Name) (pid $($d.ProcessId)) running on the previous version: it " +
@@ -642,6 +658,8 @@ if (-not $NoShortcut) {
 $size = '{0:N0} MB' -f ((Get-ChildItem $appDir -Recurse -File | Measure-Object Length -Sum).Sum / 1MB)
 Write-Host "Installed  $appDir ($size)" -ForegroundColor Green
 Write-Host "Launcher   $binDir\beagle-term.cmd" -ForegroundColor Green
+
+foreach ($m in $script:unreachableDaemons) { Write-Warning $m }
 
 $onPath = ($env:PATH -split ';') -contains $binDir
 if (-not $onPath) {

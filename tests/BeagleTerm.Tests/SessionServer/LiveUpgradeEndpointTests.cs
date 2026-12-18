@@ -1,0 +1,119 @@
+using System.Text.Json;
+using BeagleTerm.SessionServer;
+using BeagleTerm.Tests.Helpers;
+using Daemon = BeagleTerm.SessionServer.SessionServer;
+using Xunit;
+
+namespace BeagleTerm.Tests.Sessions;
+
+/// <summary>
+/// One daemon per instance, even when its socket file is removed under it. On a Windows tablet (2026-12-17) the runtime
+/// directory was cleaned under a running daemon; the next window found no socket and started a second daemon, which
+/// bound the path. The first kept a Claude terminal nobody could reach, the two rewrote the discovery entry over each
+/// other, and the next install's live upgrade named the first, reached the second through the socket, upgraded it
+/// (moved=0) and reported the first as "left running". These pin the daemon's side: it binds a removed socket again,
+/// and a daemon another one has displaced stops claiming the path, never deletes the other's files, and ends when it
+/// runs nothing — without ending a terminal it does run.
+/// </summary>
+[Trait("Category", "Integration")]
+[Collection("LiveUpgrade")]
+public sealed class LiveUpgradeEndpointTests
+{
+    private static async Task<JsonElement> HealthOverSocketAsync(Daemon server)
+    {
+        await using var client = await DaemonWireClient.ConnectSocketAsync(server.SocketPath);
+        var health = await client.RequestAsync("health", new { });
+        Assert.False(health.TryGetProperty("error", out var err), $"health: {err}");
+        return health.GetProperty("result");
+    }
+
+    [Fact]
+    public async Task ASocketFileRemovedUnderARunningServer_IsBoundAgain_AndTheServerStaysTheOneClientsReach()
+    {
+        var server = Daemon.CreateIsolatedForTests();
+        await server.StartAsync();
+        try
+        {
+            await using var connected = await DaemonWireClient.ConnectSocketAsync(server.SocketPath);
+            Assert.Equal(EndpointCheck.Intact, await server.CheckEndpointAsync(verify: true));
+
+            File.Delete(server.SocketPath); // the directory cleaned under it
+
+            Assert.Equal(EndpointCheck.Restored, await server.CheckEndpointAsync(verify: false));
+            Assert.True(File.Exists(server.SocketPath), "the path is bound again");
+            await HealthOverSocketAsync(server); // a NEW client reaches it: nobody needs to start a second daemon
+            var still = await connected.RequestAsync("health", new { });
+            Assert.False(still.TryGetProperty("error", out var err), $"the client connected before is still served: {err}");
+            Assert.Equal(EndpointCheck.Intact, await server.CheckEndpointAsync(verify: true));
+            Assert.False(server.Displaced);
+        }
+        finally
+        {
+            await server.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task AServerAnotherHasDisplaced_StopsClaimingThePath_LeavesTheOthersFiles_AndWithNothingRunningStops()
+    {
+        var first = Daemon.CreateIsolatedForTests();
+        await first.StartAsync();
+        var stopped = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        first.EnableRemoteShutdown(reason => stopped.TrySetResult(reason));
+        Daemon? second = null;
+        try
+        {
+            File.Delete(first.SocketPath);
+            // What the window did on the tablet: no socket, so a second daemon, which binds the free path.
+            second = Daemon.CreateSuccessorForTests(first);
+            await second.StartAsync();
+
+            Assert.Equal(EndpointCheck.Displaced, await first.CheckEndpointAsync(verify: true));
+            Assert.True(first.Displaced);
+            Assert.Equal("displaced", await stopped.Task.WaitAsync(TestTimeouts.Hang));
+            // A later check never takes the path back from the server that serves it.
+            Assert.Equal(EndpointCheck.NotServing, await first.CheckEndpointAsync(verify: true));
+
+            await first.DisposeAsync();
+            Assert.True(File.Exists(second.SocketPath), "the displaced server's exit left the serving one's socket alone");
+            await HealthOverSocketAsync(second);
+            Assert.Equal(EndpointCheck.Intact, await second.CheckEndpointAsync(verify: true));
+        }
+        finally
+        {
+            await first.DisposeAsync();
+            if (second is not null) await second.DisposeAsync();
+        }
+    }
+
+    [SkippableFact]
+    public async Task ADisplacedServerThatRunsATerminal_KeepsIt_AndIsNotStopped()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux() && File.Exists("/bin/bash"), "a ticking terminal needs Linux here");
+        var first = Daemon.CreateIsolatedForTests();
+        await first.StartAsync();
+        var stopped = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        first.EnableRemoteShutdown(reason => stopped.TrySetResult(reason));
+        Daemon? second = null;
+        try
+        {
+            await using var window = await DaemonWireClient.ConnectAsync(first);
+            var (processId, pid, _) = await LiveUpgradeTests.StartTickingTerminalAsync(first, "endpoint-displaced");
+
+            File.Delete(first.SocketPath);
+            second = Daemon.CreateSuccessorForTests(first);
+            await second.StartAsync();
+
+            Assert.Equal(EndpointCheck.Displaced, await first.CheckEndpointAsync(verify: true));
+            Assert.False(stopped.Task.IsCompleted, "a displaced server with a terminal is not stopped: that would end the terminal");
+            Assert.True(LiveUpgradeTests.IsAlive(pid), "the terminal keeps running");
+
+            await window.RequestAsync("process.kill", new { processId });
+        }
+        finally
+        {
+            await first.DisposeAsync();
+            if (second is not null) await second.DisposeAsync();
+        }
+    }
+}

@@ -408,6 +408,25 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader, ITreeD
         CancellationToken ct = default)
         => _bridge.SendNotificationAsync(method, @params, ct);
 
+    /// <summary>How long a window waits for a running, recorded daemon to bind its socket again before starting one.</summary>
+    internal static TimeSpan RecordedRestoreWait { get; set; } = TimeSpan.FromSeconds(12);
+
+    /// <summary>True once <paramref name="endpoint"/>'s socket file is back; false when the wait ends or its daemon is gone.</summary>
+    internal static async Task<bool> WaitForSocketAsync(BeagleTerm.Utilities.LocalServerDiscovery.Endpoint endpoint, TimeSpan wait, CancellationToken ct)
+    {
+        if (!BeagleTerm.Utilities.LocalServerDiscovery.IsAlive(endpoint)) return false;
+        DiagnosticLog.Log($"[LocalSessionBridge] Recorded local daemon (pid {endpoint.Pid}) runs but has no socket at {endpoint.SocketPath}; " +
+            $"waiting up to {wait.TotalSeconds:0}s for it to bind the path again");
+        var until = Environment.TickCount64 + (long)wait.TotalMilliseconds;
+        while (Environment.TickCount64 < until)
+        {
+            if (File.Exists(endpoint.SocketPath)) return true;
+            if (!BeagleTerm.Utilities.LocalServerDiscovery.IsAlive(endpoint)) return false;
+            await Task.Delay(100, ct).ConfigureAwait(false);
+        }
+        return File.Exists(endpoint.SocketPath);
+    }
+
     /// <summary>
     /// Attempts to reconnect to a local daemon recorded by a previous run. Returns the bridge
     /// on success, or null when there is no live daemon (so the caller spawns a fresh one).
@@ -437,10 +456,17 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader, ITreeD
                 $"[LocalSessionBridge] Discovery names no live daemon, but pid {endpoint.Pid} answers on {endpoint.SocketPath}; connecting to it");
         }
 
-        // A socket that is not there, or that nothing is listening on, is conclusive: whatever
-        // the recorded PID is doing, it is not serving this endpoint, and no amount of waiting
-        // changes that. Clear the entry so the caller spawns fresh instead of failing every
-        // launch until someone deletes the file by hand.
+        // A socket file that is not there while the recorded daemon runs is not conclusive any more: its directory can be
+        // cleaned under it (%TEMP% on Windows), and the daemon binds the path again within seconds
+        // (SessionServer.CheckEndpointAsync). Spawning at once is what put a second daemon beside the first on a tablet,
+        // the first unreachable with a terminal in it. So the first probe waits for it, briefly.
+        if (!File.Exists(endpoint.SocketPath) && !mayClearStaleEntry
+            && await WaitForSocketAsync(endpoint, RecordedRestoreWait, ct).ConfigureAwait(false))
+            DiagnosticLog.Log($"[LocalSessionBridge] Recorded local daemon (pid {endpoint.Pid}) bound {endpoint.SocketPath} again");
+
+        // A socket that is still not there, or that nothing is listening on, is conclusive: whatever
+        // the recorded PID is doing, it is not serving this endpoint. Clear the entry so the caller
+        // spawns fresh instead of failing every launch until someone deletes the file by hand.
         if (!File.Exists(endpoint.SocketPath))
         {
             DiagnosticLog.Log(
