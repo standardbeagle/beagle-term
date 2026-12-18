@@ -72,4 +72,14 @@ describe('StateRing motion: a running light is work, a throb is an alarm', () =>
     const spinning = [...css.matchAll(/([^{}]+)\{[^{}]*animation: ring-spin/g)].map((m) => m[1].trim());
     expect(spinning).toEqual([".state-ring[data-state='working']:not([data-still])::before"]);
   });
+
+  it('costs nothing between frames at idle: the pulse ends, and the spin is a transform', async () => {
+    const { readFileSync } = await import('node:fs');
+    const css = readFileSync('src/lib/components/StateRing.svelte', 'utf8').split('<style>')[1].replace(/\/\*[\s\S]*?\*\//g, '');
+    // A question left for an hour pulses a few times, then holds its loud end — never every frame for the hour.
+    expect(css).not.toMatch(/ring-attention[^;]*infinite/);
+    // The arc turns by transform (composited), never by an animated custom property inside a gradient (main-thread raster).
+    expect(css).not.toContain('@property');
+    expect(css).toMatch(/@keyframes ring-spin\s*\{\s*to\s*\{\s*transform:[^}]*rotate\(360deg\)/);
+  });
 });

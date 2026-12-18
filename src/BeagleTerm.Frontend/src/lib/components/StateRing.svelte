@@ -89,17 +89,27 @@
     --ring-color: color-mix(in srgb, var(--accent-blue) 55%, transparent);
   }
 
-  /* The running light: a conic arc, cut to the border by the mask. Turning the gradient's angle
-     rather than the box keeps it on the edge of any shape, a wide card as well as a square icon.
-     Where @property is not supported the angle does not turn, and the arc is a still highlight. */
+  /* The running light: a conic arc on a square twice the ring's width, turned with a transform and cut to
+     the 2px edge by the ring's own mask, so it follows a wide card as well as a square icon. A transform is
+     the compositor's to animate: the arc used to turn by animating a @property angle inside the gradient,
+     which re-rastered every working ring on the main thread 60 times a second for as long as any agent
+     worked. */
+  .state-ring[data-state='working']:not([data-still]) {
+    padding: 2px;
+    overflow: hidden;
+    mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  }
+
   .state-ring[data-state='working']:not([data-still])::before {
     content: '';
     position: absolute;
-    inset: 0;
-    border-radius: inherit;
-    padding: 2px;
-    background: conic-gradient(from var(--state-ring-angle), transparent 0 55%, var(--accent-blue) 92%, transparent);
-    mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+    left: 50%;
+    top: 50%;
+    width: 200%;
+    aspect-ratio: 1;
+    background: conic-gradient(transparent 0 55%, var(--accent-blue) 92%, transparent);
+    transform: translate(-50%, -50%);
+    will-change: transform;
     animation: ring-spin 1.6s linear infinite;
   }
 
@@ -109,24 +119,30 @@
   }
 
   /* The one state that demands the user — same accent as the flashing desktop tab, on purpose. */
+  /* It pulses long enough to be noticed, then holds the loud end: a question left for an hour must not
+     repaint the ring every frame for that hour. The tab and the inbox keep saying it. */
   .state-ring[data-state='needs-input'] {
     --ring-color: var(--accent-orange);
-    animation: ring-attention 1.4s ease-in-out infinite;
+    box-shadow: inset 0 0 0 3px var(--accent-orange);
+    animation: ring-attention 1.4s ease-in-out 6;
   }
 
   /* Seen: the user is in the panel, so the question's alarm is off (it is answered from here). */
   .state-ring[data-state='needs-input'][data-seen] {
     --ring-color: transparent;
+    box-shadow: inset 0 0 0 2px var(--ring-color);
     animation: none;
   }
 
   .state-ring[data-alert] {
     --ring-color: var(--accent-orange);
-    animation: ring-attention 1.4s ease-in-out infinite;
+    box-shadow: inset 0 0 0 3px var(--accent-orange);
+    animation: ring-attention 1.4s ease-in-out 6;
   }
 
   .state-ring[data-alert='brief'] {
     --ring-color: color-mix(in srgb, var(--accent-orange) 45%, transparent);
+    box-shadow: inset 0 0 0 2px var(--ring-color);
     animation-iteration-count: 3;
   }
 
@@ -139,14 +155,8 @@
     --ring-color: color-mix(in srgb, var(--fg-muted) 45%, transparent);
   }
 
-  @property --state-ring-angle {
-    syntax: '<angle>';
-    inherits: false;
-    initial-value: 0deg;
-  }
-
   @keyframes ring-spin {
-    to { --state-ring-angle: 360deg; }
+    to { transform: translate(-50%, -50%) rotate(360deg); }
   }
 
   @keyframes ring-attention {

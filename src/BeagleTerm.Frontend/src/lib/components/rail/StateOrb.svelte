@@ -115,14 +115,18 @@
     transform-origin: center;
   }
 
-  /* Running breathes whether or not output flows: it is the "still alive" mark, not a busy one. */
+  /* Running breathes whether or not output flows: it is the "still alive" mark, not a busy one. It breathes a few
+     times when it appears and then rests at its full size: an SVG transform is repainted, not composited, and a
+     rail of long-running terminals breathing forever kept the window drawing at idle. */
   .orb[data-s='running'] .breathe {
-    animation: orb-breathe 2.4s ease-in-out infinite;
+    animation: orb-breathe 2.4s ease-in-out 3;
   }
 
+  /* Needs-you pulses long enough to be seen, then holds a still halo (a box-shadow repaints every frame). */
   .orb.halo {
     border-radius: 50%;
-    animation: orb-halo 1.8s ease-in-out infinite;
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--st-needs) 30%, transparent);
+    animation: orb-halo 1.8s ease-in-out 5;
   }
 
   @keyframes orb-spin {

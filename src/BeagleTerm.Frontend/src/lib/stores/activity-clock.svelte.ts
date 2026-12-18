@@ -86,3 +86,10 @@ export function createActivityClock(intervalMs = 1000, visibility: VisibilitySou
 
 /** The app's shared activity clock (1s). */
 export const activityClock = createActivityClock();
+
+/**
+ * A minute clock, for what moves on its own but only says minutes: a rate-limit window's "resets in 4h12m", how
+ * long an idle chat has been open. An idle Claude panel with a quota held the 1s clock for that, so every open
+ * panel re-rendered its header every second for as long as it was open.
+ */
+export const minuteClock = createActivityClock(60_000);
