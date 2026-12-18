@@ -67,8 +67,14 @@ revision name (`HEAD~2`, `main`, a hash) and needs `git` on this host.
 ## Viewers
 
     beaglectl viewer open docs/diagram.png
+    beaglectl viewer open out/clips --panel     # beside your terminal, not over it
     beaglectl viewer list
     beaglectl viewer close diagram.png
+
+A viewer opens over the desktop. With `--panel` it is a pane beside your terminal instead, so the
+user can keep typing to you while a video plays. Use it for anything the user will watch or read
+while they answer you: videos, recordings, screenshots, a folder of results. A folder panel lists
+the folder; the user clicks a file in it to open that file in a pane beside it.
 
 ## Widget panels
 

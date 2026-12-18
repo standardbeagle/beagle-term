@@ -696,34 +696,71 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     panel: { id: string; url: string; name: string },
     opts: { show?: boolean; beside?: string } = {}
   ): string | null {
+    return addTileProcess(desktopId, { id: panel.id, type: 'browser', name: panel.name, command: panel.url }, opts);
+  }
+
+  /**
+   * Adds the `viewer` process that shows a file or folder as a pane, placed as a browser panel is:
+   * beside the terminal that asked (`beside`), else beside what is in front. `owner` is the desktop
+   * process whose session reads the file (its host's file); absent reads it on this machine.
+   */
+  function addViewerProcess(
+    desktopId: string,
+    viewer: { id?: string; path: string; name: string; owner?: string | null },
+    opts: { show?: boolean; beside?: string } = {}
+  ): string | null {
+    return addTileProcess(desktopId, {
+      id: viewer.id ?? crypto.randomUUID(), type: 'viewer', name: viewer.name, command: viewer.path,
+      ...(viewer.owner ? { viewerOwnerProcessId: viewer.owner } : {})
+    }, opts);
+  }
+
+  /** Points a viewer process at another file or folder (a folder panel navigating, a pin to the resolved path). */
+  function updateViewerProcess(processId: string, change: { path: string; name?: string }): void {
+    const owner = ctx.getDesktops().find((d) => d.processes.some((p) => p.id === processId && p.type === 'viewer'));
+    const proc = owner?.processes.find((p) => p.id === processId);
+    if (!owner || !proc) return;
+    const name = change.name?.trim() || proc.name;
+    if (proc.command === change.path && proc.name === name) return;
+    ctx.updateProcess(owner.id, processId, (p) => ({ ...p, command: change.path, name }));
+    sendLayoutCommand('desktop:updateProcess', { processId, command: change.path, name });
+  }
+
+  /**
+   * A view tile (a browser panel, a viewer): shown as a pane beside what is in front — the keyboard
+   * stays where it was — or in front when there is nothing beside it to show or the pane limit is
+   * reached. `show: false` adds it docked, leaving the desktop as it was.
+   */
+  function addTileProcess(
+    desktopId: string,
+    row: Pick<DesktopProcess, 'id' | 'type' | 'name' | 'command' | 'viewerOwnerProcessId'>,
+    opts: { show?: boolean; beside?: string } = {}
+  ): string | null {
     const desktop = ctx.getDesktops().find((d) => d.id === desktopId);
-    if (!desktop || desktop.processes.some((p) => p.id === panel.id)) return null;
+    if (!desktop || desktop.processes.some((p) => p.id === row.id)) return null;
     const previous = desktop.foregroundProcessId;
     const show = opts.show !== false;
     ctx.addProcess(desktopId, {
-      id: panel.id,
-      type: 'browser',
-      name: panel.name,
-      command: panel.url,
+      ...row,
       state: show ? 'running' : 'backgrounded',
       startedAt: new Date().toISOString()
     });
     if (!show) {
       if (previous) ctx.setForeground(desktopId, previous);
-      deps.dock(desktopId, panel.id);
-      return panel.id;
+      deps.dock(desktopId, row.id);
+      return row.id;
     }
-    if (previous && previous !== panel.id) {
+    if (previous && previous !== row.id) {
       ctx.setForeground(desktopId, previous);
       // Beside the terminal that opened it (its pane, its column), when it is on this desktop; never
       // beside whatever happens to be focused instead.
       // A terminal behind another tab or on the dock is not on screen: splitting it would make a layout
-      // without the foreground, which shows nothing new, so the panel then goes beside the foreground.
-      const beside = opts.beside && opts.beside !== panel.id
+      // without the foreground, which shows nothing new, so the tile then goes beside the foreground.
+      const beside = opts.beside && opts.beside !== row.id
         && (opts.beside === previous || deps.isPane?.(desktopId, opts.beside)) ? opts.beside : previous;
-      if (!deps.addPane?.(desktopId, panel.id, beside)) foregroundProcess(desktopId, panel.id);
+      if (!deps.addPane?.(desktopId, row.id, beside)) foregroundProcess(desktopId, row.id);
     }
-    return panel.id;
+    return row.id;
   }
 
   /** Records where a browser panel's page is now: its address (the row's command) and title (its name). */
@@ -758,6 +795,8 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     addAgentProcess,
     addBrowserProcess,
     updateBrowserProcess,
+    addViewerProcess,
+    updateViewerProcess,
     bindAgentChat,
     createPowerShellProcess,
     createAndConnectProcess,

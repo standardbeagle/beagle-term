@@ -12,6 +12,8 @@
   import { centerFocus } from '$lib/stores/center-focus.svelte';
   import { baseName } from '$lib/utils/path-display';
   import { isZoomable } from '$lib/utils/image-zoom';
+  import { notificationStore } from '$lib/stores/notifications.svelte';
+  import { mediaNote } from './media-note';
 
   interface Props {
     kind: 'image' | 'video' | 'audio';
@@ -21,9 +23,22 @@
     onClose: () => void;
     /** Save the file to this computer (the viewer overlay's; absent where it cannot). */
     onSave?: () => void;
+    /** Show it as a panel beside the terminal instead (the overlay's; absent in a panel). */
+    onPanel?: () => void;
   }
 
-  let { kind, filePath, url, sizeBytes = null, onClose, onSave }: Props = $props();
+  let { kind, filePath, url, sizeBytes = null, onClose, onSave, onPanel }: Props = $props();
+
+  /** "Copy mm:ss": the file and the moment playing, for a comment the user types beside it. */
+  async function copyNote() {
+    const note = mediaNote(fileName, mediaEl?.currentTime ?? 0);
+    try {
+      await navigator.clipboard.writeText(note);
+      notificationStore.showToast('Copied', note, 'success');
+    } catch {
+      notificationStore.showToast('Could not copy', note, 'error');
+    }
+  }
 
   const fileName = $derived(baseName(filePath));
   let natural = $state<{ w: number; h: number } | null>(null);
@@ -103,6 +118,10 @@
       <button type="button" class="hdr-btn" data-testid="image-zoom-toggle" aria-pressed={zoom !== 'fit'} title="Fit / actual size (0)"
         onclick={() => (zoom = zoom === 'fit' ? 1 : 'fit')}>{zoom === 'fit' ? '1:1' : 'Fit'}</button>
     {/if}
+    {#if kind !== 'image'}
+      <button type="button" class="hdr-btn" data-testid="media-copy-time" title="Copy the file name and the time playing now, to paste into a comment" onclick={copyNote}>Copy time</button>
+    {/if}
+    {#if onPanel}<button type="button" class="hdr-btn" data-testid="viewer-to-panel" title="Show it beside the terminal instead, so you can type while it plays" onclick={onPanel}>Open in panel</button>{/if}
     {#if onSave}<button type="button" class="hdr-btn" data-testid="viewer-save" title="Save a copy of this file to this computer's Downloads folder" onclick={onSave}>Save to computer</button>{/if}
     <button type="button" class="hdr-btn" title="Close (Esc)" onclick={onClose}>Close</button>
   </div>

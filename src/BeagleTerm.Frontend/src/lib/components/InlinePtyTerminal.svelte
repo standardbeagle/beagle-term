@@ -39,6 +39,8 @@
   import { tryRequest } from '$lib/stores/rpc';
   import { isAbsolutePath, resolveAgentPath, type PathMatch } from '$lib/utils/agent-path-links';
   import { findSessionProcess } from '$lib/utils/object-actions';
+  import { viewerPanels } from '$lib/stores/viewer-panels';
+  import { parentDirectory } from '$lib/utils/host-path';
   import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { notificationStore } from '$lib/stores/notifications.svelte';
@@ -354,12 +356,22 @@
     return target;
   }
 
-  async function openPath(match: PathMatch, editor = false) {
+  /**
+   * `where`: 'panel' shows the file as a pane beside this terminal (a `viewer` process — a video plays
+   * on while the user types here), 'folder' shows the folder it is in that way; else the overlay.
+   */
+  async function openPath(match: PathMatch, editor = false, where: 'overlay' | 'panel' | 'folder' = 'overlay') {
     const overlay = overlayManager?.activeOverlay;
     const smId = routeManager(processId);
     if (!overlay || !overlayManager) return;
     const owner = smId ? findSessionProcess(desktopStore.desktops, desktopStore.activeDesktopId, smId) : null;
     const target = await resolvePrinted(match);
+    if (!editor && where !== 'overlay') {
+      const desktopId = owner?.desktopId ?? desktopStore.activeDesktopId;
+      const path = where === 'folder' ? parentDirectory(target) || target : target;
+      if (desktopId) viewerPanels.open(desktopId, path, { owner: owner?.processId ?? null, ...(owner ? { beside: owner.processId } : {}) });
+      return;
+    }
     if (editor) {
       overlayManager.openEditor(overlay, target, {
         ownerProcessId: owner?.processId ?? null,
@@ -384,6 +396,7 @@
         surface: 'desktop',
         canType: !readonlyState && !exited && !completed,
         hasOverlays: !!overlayManager,
+        hasPanels: !!overlayManager,
         canSave: !!smId,
         hasFileTree: !!smId
       },
@@ -397,6 +410,8 @@
     const smId = routeManager(processId);
     switch (action) {
       case 'open-viewer': return openPath(match);
+      case 'open-viewer-panel': return openPath(match, false, 'panel');
+      case 'open-folder-panel': return openPath(match, false, 'folder');
       case 'open-editor': return openPath(match, true);
       case 'copy-path':
         await navigator.clipboard?.writeText(link.path).catch(() => {});
@@ -427,7 +442,8 @@
 
   function linkContext() {
     return {
-      ...(overlayManager ? { onPath: (match: PathMatch) => { void openPath(match); } } : {}),
+      // Shift+click (or a middle click) opens it as a panel beside this terminal, as for a web page.
+      ...(overlayManager ? { onPath: (match: PathMatch, event: MouseEvent) => { void openPath(match, false, event?.shiftKey || event?.button === 1 ? 'panel' : 'overlay'); } } : {}),
       onLink: (uri: string, event: MouseEvent) => { void openLink(uri, linkOrigin(), targetFromModifiers(event)); },
       onLinkMenu: (uri: string, at: { x: number; y: number }) => linkMenu.show(uri, linkOrigin(), at),
       onPathMenu: (match: PathMatch, at: { x: number; y: number }) => linkMenu.showPath(menuLinkOf(match), pathMenuContext(), at),

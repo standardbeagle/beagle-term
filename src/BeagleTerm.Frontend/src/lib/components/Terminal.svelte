@@ -54,6 +54,7 @@
   import { resumeActionFor } from '$lib/stores/process-resume-action';
   import AgentHost from './AgentHost.svelte';
   import BrowserHost from './BrowserHost.svelte';
+  import ViewerHost from './ViewerHost.svelte';
   import { isViewProcess } from '$lib/types/desktop';
   import { clearActionFor } from '$lib/stores/process-clear';
   import ConnectionDoctor from './ConnectionDoctor.svelte';
@@ -941,6 +942,11 @@ import type { Execution } from '$lib/types';
     (desktopForSplit?.processes ?? []).filter((p) => p.type === 'browser').map((p) => p.id)));
   const isBrowser = (processId: string | null) => !!processId && browserIds.has(processId);
   const browserInFront = $derived(!splitActive && isBrowser(foregroundId));
+  // A viewer panel process likewise: its pane is the file or folder (ViewerHost), mounted in OverlayStack.
+  const viewerIds = $derived(new Set(
+    (desktopForSplit?.processes ?? []).filter((p) => p.type === 'viewer').map((p) => p.id)));
+  const isViewer = (processId: string | null) => !!processId && viewerIds.has(processId);
+  const viewerInFront = $derived(!splitActive && isViewer(foregroundId));
   /**
    * A shell (console) pane splits from the layout's pane title; a terminal tile, a chat and a page
    * split from their own header's PaneControls, so the title does not repeat them.
@@ -1006,7 +1012,7 @@ import type { Execution } from '$lib/types';
     const p = processById.get(processId);
     // A web page has no activity of its own: no ring, and never shrunk to a strip as "ready" — a
     // page drawn as a 200px strip showed only its title and address, its own bar parked with it.
-    if (!p || p.type === 'browser') return undefined;
+    if (!p || p.type === 'browser' || p.type === 'viewer') return undefined;
     let daemon = processActivity.get(p.daemonProcessId ?? p.id)?.state;
     let executing = desktopStore.isProcessExecuting(processId);
     if (p.type !== 'pty' && !isViewProcess(p)) {
@@ -1067,7 +1073,7 @@ import type { Execution } from '$lib/types';
     const p = processById.get(processId);
     if (!p) return { fallback: '' };
     if (p.type === 'agent') return { fallback: overlay?.chatForProcess(processId)?.session.lastResponse ?? '' };
-    if (p.type === 'browser') return { fallback: p.command };
+    if (p.type === 'browser' || p.type === 'viewer') return { fallback: p.command };
     if (p.type === 'pty') return { screenId: p.daemonProcessId, sessionManagerId: p.sessionManagerId, fallback: '' };
     const live = newestLivePty(processId);
     if (live) return { screenId: liveSessionOf(live.id), sessionManagerId: p.sessionManagerId, fallback: live.command };
@@ -2136,7 +2142,7 @@ import type { Execution } from '$lib/types';
         {/if}
         <!-- A page drawn small is a glance (its page parked): its own bar, with the ✕, is not on
              screen, so the title carries the one Close (process-close.ts). -->
-        {#if desktopId && !lone && isBrowser(processId) && modeOf(processId) !== 'live'}
+        {#if desktopId && !lone && (isBrowser(processId) || isViewer(processId)) && modeOf(processId) !== 'live'}
           <PaneCloseButton {desktopId} {processId} />
         {/if}</div>
     {/snippet}
@@ -2154,7 +2160,7 @@ import type { Execution } from '$lib/types';
   ondragleave={handleDragLeave}
   ondrop={handleDrop}
 >
-  {#if !splitActive && desktopId && foregroundId && splitsFromTitle(foregroundId) && !agentInFront && !browserInFront}
+  {#if !splitActive && desktopId && foregroundId && splitsFromTitle(foregroundId) && !agentInFront && !browserInFront && !viewerInFront}
     {@render paneHeader(foregroundId, true, true)}
   {/if}
   {#if !splitActive}
@@ -2174,7 +2180,7 @@ import type { Execution } from '$lib/types';
   <div
     class="output-container"
     class:split={splitActive}
-    class:agent={agentInFront || browserInFront}
+    class:agent={agentInFront || browserInFront || viewerInFront}
     class:stretched={!splitActive && paneStretched('main')}
     style:--shelf-took="{shelfTook[MAIN] ?? 0}px"
     bind:this={outputContainer}
@@ -2301,6 +2307,7 @@ import type { Execution } from '$lib/types';
               bind:this={paneEls[processId]} use:followEnd={processId}>
               {#if isAgent(processId)}<AgentHost {processId} {desktopId} {overlay} />{/if}
               {#if isBrowser(processId)}<BrowserHost {processId} {desktopId} />{/if}
+              {#if isViewer(processId)}<ViewerHost {processId} />{/if}
               {#each list as execution (execution.id)}{@render execSlot(execution, false, fills, processId)}{/each}
             </div>
           </div>
@@ -2323,8 +2330,9 @@ import type { Execution } from '$lib/types';
     {:else}
       {#if agentInFront}<AgentHost processId={foregroundId!} {desktopId} {overlay} />{/if}
       {#if browserInFront}<BrowserHost processId={foregroundId!} {desktopId} />{/if}
+      {#if viewerInFront}<ViewerHost processId={foregroundId!} />{/if}
       {#each renderedExecutions as { execution, parked, processId } (execution.id)}{@render execSlot(execution, parked, false, processId)}{/each}
-      {#if !agentInFront && !browserInFront && renderedExecutions.length === 0 && assistOn(assistTips)}<EmptyStateTip />{/if}
+      {#if !agentInFront && !browserInFront && !viewerInFront && renderedExecutions.length === 0 && assistOn(assistTips)}<EmptyStateTip />{/if}
     {/if}
 
 
@@ -2404,7 +2412,7 @@ import type { Execution } from '$lib/types';
   .output-container.split { display: flex; flex-direction: column; overflow: hidden; }
   /* A chat in front fills the area and scrolls itself; parked blocks beside it take no room. */
   .output-container.agent { display: flex; flex-direction: column; overflow: hidden; }
-  .pane:has(> :global(.agent-host)), .pane:has(> :global(.browser-host)) { display: flex; flex-direction: column; overflow: hidden; }
+  .pane:has(> :global(.agent-host)), .pane:has(> :global(.browser-host)), .pane:has(> :global(.viewer-host)) { display: flex; flex-direction: column; overflow: hidden; }
   /* The layout's boxes are placed absolutely from pane-layout.ts's rects; each pane column is a
      flex column (title, strip, shelf, scroller) whose scroller takes the rest down to the box's
      bottom edge exactly. */

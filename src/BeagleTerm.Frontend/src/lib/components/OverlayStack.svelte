@@ -7,6 +7,8 @@
   import { describeLoadError } from '$lib/utils/lazy-module';
   import ViewerOverlay from '$lib/components/viewers/ViewerOverlay.svelte';
   import { viewerOwnerState } from '$lib/utils/viewer-owner';
+  import { viewerPanels } from '$lib/stores/viewer-panels';
+  import PaneControls from './PaneControls.svelte';
   import DatabaseBrowser from '$lib/components/database/DatabaseBrowser.svelte';
   import ClaudeChat from '$lib/components/ClaudeChat.svelte';
   import LegacyCopilotChat from '$lib/components/LegacyCopilotChat.svelte';
@@ -101,6 +103,13 @@
   // Panels are per desktop, so a panel spawned on one desktop does not follow the user to another.
   const widgetPanels = $derived(widgetPanelStore.panelsFor(desktopId ?? null));
   const browserPanels = $derived(browserPanelStore.panelsFor(desktopId ?? null));
+  // Viewer panels: `viewer` desktop processes of this desktop, each mounted in the park below.
+  const viewerProcesses = $derived(desktopStore.desktops.find((d) => d.id === desktopId)
+    ?.processes.filter((p) => p.type === 'viewer') ?? []);
+  /** A viewer panel's owner, wherever it now is: a terminal may have moved to another desktop. */
+  function panelOwner(ownerProcessId: string | undefined) {
+    return viewerOwnerState(desktopStore.desktops.flatMap((d) => d.processes), ownerProcessId);
+  }
   // A viewer asks for its file once, through its owner's session: after a reload it waits for
   // that session rather than asking without one (viewer-owner.ts).
   const viewerOwner = $derived(viewerOwnerState(
@@ -251,9 +260,14 @@
    * is not. The attachment re-runs when the host changes, because `hostOf` reads the registry.
    */
   function hostedIn(slot: AgentChatSlot): Attachment<HTMLElement> {
+    return hostedInProcess(slot.processId);
+  }
+
+  /** Moves the element into the pane that shows `processId` while one does (a chat, a viewer panel). */
+  function hostedInProcess(processId: string | null | undefined): Attachment<HTMLElement> {
     return (el) => {
       const home = el.parentElement;
-      const host = agentProcesses.hostOf(slot.processId);
+      const host = agentProcesses.hostOf(processId);
       if (!host || !home) return;
       host.appendChild(el);
       return () => {
@@ -720,6 +734,13 @@
       onOpenUrl={(url) => { if (desktopId) void browserPanelStore.open(desktopId, url).catch(() => {}); }}
       onOpenFile={(path) => overlayManager.openViewer(overlay, path, { ownerProcessId: overlay.viewerOwnerProcessId, fromViewer: true })}
       onEdit={(path) => overlayManager.switchViewerToEditor(overlay, path)}
+      onPanel={(path) => {
+        // The same file as a pane beside the terminal it came from; the overlay goes.
+        if (!desktopId) return;
+        const owner = overlay.viewerOwnerProcessId ?? null;
+        viewerPanels.open(desktopId, path, { owner, ...(owner ? { beside: owner } : {}) });
+        overlayManager.closeViewer(overlay, { all: true });
+      }}
     />
     {/key}
     {/if}
@@ -863,6 +884,49 @@
 </div>
 
 <!-- Iframe overlay (from terminal socket API) -->
+<!--
+  Viewer panels (`viewer` desktop processes): the park. Each is mounted here, keyed by process id, and
+  moved into the pane that shows its process (ViewerHost) while one does, so a split, an unsplit or a
+  dock never restarts a video. Keyed again by its binding (owner, path): a folder panel pointing its
+  file panel at another file is a new viewer, as a new file is for the overlay.
+-->
+{#if desktopId}
+<div class="chat-park" aria-hidden="true">
+  {#each viewerProcesses as vp (vp.id)}
+    {@const owner = panelOwner(vp.viewerOwnerProcessId)}
+    <div class="chat-home">
+      <div class="chat-slot viewer-panel-slot" data-testid="viewer-panel-slot" data-process-id={vp.id} {@attach hostedInProcess(vp.id)}>
+        <div class="viewer-panel-bar">
+          <span class="viewer-panel-name" title={vp.command}>{vp.name}</span>
+          <PaneControls desktopId={desktopId} processId={vp.id} />
+        </div>
+        {#if owner.kind === 'waiting'}
+          <div class="lazy-state" role="status" data-testid="viewer-waiting">
+            <span>Waiting for {owner.ownerName} to connect…</span>
+          </div>
+        {:else}
+          {#key `${vp.viewerOwnerProcessId ?? ''}:${vp.command}`}
+            <ViewerOverlay
+              panel
+              filePath={vp.command}
+              sessionId={owner.sessionId}
+              cache={null}
+              onCacheChange={() => {}}
+              onClose={() => desktopStore.killProcess(desktopId!, vp.id)}
+              onResolvedPath={(path) => viewerPanels.pin(vp.id, path)}
+              onOpenUrl={(url) => { void browserPanelStore.open(desktopId!, url).catch(() => {}); }}
+              onOpenFile={(path) => viewerPanels.open(desktopId!, path, { owner: vp.viewerOwnerProcessId ?? null, beside: vp.id })}
+              onOpenFromFolder={(path) => viewerPanels.openFromFolder(desktopId!, vp.id, path)}
+              onEdit={(path) => overlayManager.openEditor(overlay, path, { ownerProcessId: vp.viewerOwnerProcessId ?? null })}
+            />
+          {/key}
+        {/if}
+      </div>
+    </div>
+  {/each}
+</div>
+{/if}
+
 {#if overlay.iframeState}
   <div class="overlay-layer iframe-layer">
     <IframeView
@@ -909,6 +973,26 @@
 
   .chat-home {
     display: contents;
+  }
+
+  /* A viewer panel's own bar: its name and the placement controls every panel process carries. */
+  .viewer-panel-bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 6px;
+    border-bottom: 1px solid var(--border-color);
+    background: var(--bg-secondary);
+    font-size: 12px;
+    flex-shrink: 0;
+  }
+  .viewer-panel-name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--fg-secondary);
   }
 
   /* One chat's body. In a pane it fills the host; the class names its kind for tests and themes. */

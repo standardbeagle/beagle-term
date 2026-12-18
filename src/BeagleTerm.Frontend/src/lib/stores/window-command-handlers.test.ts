@@ -261,6 +261,36 @@ describe('viewer', () => {
     expect(await t.call('viewer', 'close', { path: 'r.md' })).toMatchObject({ ok: true, result: { id: 'viewer:d2', closed: true } });
     expect(await t.call('viewer', 'close', { id: 'viewer:d2' })).toMatchObject({ ok: false, reason: 'not-found' });
   });
+
+  it('with panel: true opens a pane beside the caller\'s terminal, lists it and closes it by id or path', async () => {
+    const t = setup();
+    const d2 = t.desktops.find((d) => d.id === 'd2')!;
+    t.deps.viewerPanels = {
+      open: vi.fn((_desktopId: string, path: string, opts: { owner: string }) => {
+        d2.processes.push(proc('viewer-1', 'me@box:22', { type: 'viewer', command: path, viewerOwnerProcessId: opts.owner, sessionManagerId: undefined }));
+        return 'viewer-1';
+      }),
+      close: vi.fn((_d: string, id: string) => { d2.processes.splice(d2.processes.findIndex((p) => p.id === id), 1); })
+    };
+    const domains = createWindowCommandDomains(t.deps);
+    const call = (cmd: string, args: Record<string, unknown>, c: Partial<WindowCallContext> = {}) =>
+      runWindowCall(domains, { correlationId: 'c', domain: 'viewer', cmd, args, host: c.host ?? 'local', callerProcessId: c.callerProcessId ?? null });
+
+    expect(await call('open', { path: '/clips', panel: true }, { host: 'me@box:22', callerProcessId: 'proc-s' }))
+      .toMatchObject({ ok: true, result: { id: 'viewer-1', path: '/clips', desktop: 'd2', panel: true } });
+    expect(t.deps.viewerPanels.open).toHaveBeenCalledWith('d2', '/clips', { owner: 's', beside: 's' });
+    expect(t.deps.overlays.openViewer).not.toHaveBeenCalled();
+    expect(await call('list', {})).toMatchObject({ result: { viewers: [{ id: 'viewer-1', path: '/clips', desktop: 'd2', panel: true }] } });
+    expect(await call('close', { path: 'clips' })).toMatchObject({ ok: true, result: { id: 'viewer-1', closed: true } });
+    expect(t.deps.viewerPanels.close).toHaveBeenCalledWith('d2', 'viewer-1');
+  });
+
+  it('with panel: true in a window that has no viewer panels is unsupported, not an overlay', async () => {
+    const t = setup();
+    expect(await t.call('viewer', 'open', { path: '/r.mp4', panel: true }, { host: 'me@box:22', callerProcessId: 'proc-s' }))
+      .toMatchObject({ ok: false, reason: 'unsupported' });
+    expect(t.deps.overlays.openViewer).not.toHaveBeenCalled();
+  });
 });
 
 // --- Panel ---------------------------------------------------------------------------------------

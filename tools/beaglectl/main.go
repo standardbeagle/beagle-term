@@ -204,7 +204,7 @@ Usage:
                                 Editors in the window, from any host: open a file of this host (relative
                                 paths are taken against your cwd), read or replace a buffer (write takes
                                 --text or stdin and leaves it unsaved), save, close (refused when unsaved)
-  beaglectl viewer open|list|close [<path|id>]   Viewer overlays (images, PDF, markdown …)
+  beaglectl viewer open|list|close [<path|id>]   Viewer overlays (images, video, PDF, markdown …); open --panel shows it beside the terminal
   beaglectl panel kinds|open|list|read|refresh|close [<kind|id>] [--repo dir] [--process id]
                                 Widget panels (git status, log, branches …) bound to a repository
   beaglectl chat open|list|close [<acp|claude|id>] [--agent copilot|agy|opencode|codex|cursor|<cmd>] [--permission ask|accept-edits|allow-all]   Agent chat overlays

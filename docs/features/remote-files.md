@@ -24,6 +24,28 @@ file without downloading all of it first. To change a text file instead, use `/e
 You can also open a file from a directory listing: run `ls` (or `Get-ChildItem`) and use the
 View or Edit action on a file row.
 
+## View a file or folder beside the terminal
+
+The viewer opens over the desktop. To keep typing in the terminal while you look at a file, show it
+as a panel beside the terminal instead. A video keeps playing while you type.
+
+- **Shift+click** (or middle-click) a file path a program printed. The file opens in a panel next to
+  that terminal.
+- **Right-click** a file path and choose **Open in panel beside**, or **Open its folder in panel**.
+- In the viewer, choose **Open in panel** on a video, image, PDF or folder.
+
+A folder panel lists the folder. Open a file in it (click it, or use its View action) and the file opens in a panel beside the
+folder. Each file you open from that folder replaces the one before it, so a folder of videos
+does not fill the screen with panels.
+
+A panel is a pane like any terminal: you can resize it, dock it, move it to another desktop or close
+it. It stays open when you reload the window. It shows the file again from the same host.
+
+A video or audio panel has a **Copy time** button. It copies the file name and the time now playing,
+for example `take1.mp4 @ 1:23`, so you can paste it into a comment to an agent.
+
+Agents can do the same with `beaglectl viewer open <path> --panel`.
+
 ## Download a file
 
 ```text
@@ -101,8 +123,9 @@ Right-click a web address, an OSC 8 link, or a file path a program printed (with
 `:line`) to see what you can do with it.
 
 - **Web address:** open it in the BeagleTerm browser or in the system browser, or copy it.
-- **File path:** open it in the viewer or the editor, save it to this computer, copy it, insert it at
-  the prompt, or show it in the file tree.
+- **File path:** open it in the viewer, in a panel beside the terminal, or in the editor; open its
+  folder in a panel; save it to this computer, copy it, insert it at the prompt, or show it in the
+  file tree.
 
 With the keyboard, press **Shift+F10**, the **Menu** key, or **Ctrl+Shift+L** in a terminal. A list
 of the links on screen appears; choose one to get its menu. On a touch screen with no mouse, each

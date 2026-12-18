@@ -360,7 +360,7 @@
     data-testid="dock-mark"
     data-agent={identity.agent}
     data-mark={identity.mark}
-    data-kind={process.type === 'agent' ? 'agent' : process.type === 'browser' ? 'browser' : sourceKind}
+    data-kind={process.type === 'agent' ? 'agent' : process.type === 'browser' ? 'browser' : process.type === 'viewer' ? 'viewer' : sourceKind}
     aria-hidden="true"
   ></span>
 
@@ -389,6 +389,9 @@
       {#if process.type === 'browser'}
         <!-- A page's card: its title is the lead; its address is what the miniature is for a terminal. -->
         <span class="dock-detail browser-url" data-testid="dock-browser-url" title={process.command}>{process.command}</span>
+      {:else if process.type === 'viewer'}
+        <!-- A viewer's card: the file's name is the lead; its path is under it. -->
+        <span class="dock-detail browser-url" data-testid="dock-viewer-path" title={process.command}>{process.command}</span>
       {:else if process.type === 'agent'}
         {#if !chat}
           <span class="dock-detail interrupted">chat not attached</span>

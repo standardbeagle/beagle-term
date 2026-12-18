@@ -15,6 +15,7 @@ import { environmentStore } from './environment.svelte';
 import { widgetPanelStore } from './widget-panels.svelte';
 import { panelKinds } from './widget-panel-kinds.svelte';
 import { browserPanelStore } from './browser-panels.svelte';
+import { viewerPanels } from './viewer-panels';
 import { openHttpPanel } from './http-panel';
 import { dockStore } from './dock.svelte';
 import { attentionStore } from './attention.svelte';
@@ -65,6 +66,10 @@ export function startWindowCalls(overlays: OverlayManager): () => void {
       opensBare: (kind) => panelKinds.refillRequest(kind, null) !== null
     },
     browsers: { panelsFor: (desktopId) => browserPanelStore.panelsFor(desktopId) },
+    viewerPanels: {
+      open: (desktopId, path, opts) => viewerPanels.open(desktopId, path, opts),
+      close: (desktopId, processId) => desktopStore.killProcess(desktopId, processId)
+    },
     dock: {
       dockedFor: (desktopId) => dockStore.dockedFor(desktopId),
       columnsFor: (desktopId) => dockStore.columnsFor(desktopId),

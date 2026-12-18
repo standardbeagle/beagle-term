@@ -65,12 +65,23 @@
     onOpenFile?: (path: string) => void;
     /** Open this file in the editor instead (the text viewer's Edit button), by absolute path. */
     onEdit?: (path: string) => void;
+    /**
+     * Shown as a pane beside the terminal (a `viewer` desktop process) rather than over the desktop:
+     * no scrim, Escape is the terminal's, it never takes the keyboard, and Close ends the panel.
+     */
+    panel?: boolean;
+    /** A folder panel: where a file's View from its listing goes (a panel beside it). */
+    onOpenFromFolder?: (path: string) => void;
+    /** The overlay's "Open in panel": show this path beside the terminal instead, by absolute path. */
+    onPanel?: (path: string) => void;
   }
 
   let {
     filePath, sessionId = null, binding = 0, cache, onCacheChange, onClose, topmost = true, onResolvedPath, onOpenUrl,
-    onOpenFile, onEdit,
+    onOpenFile, onEdit, panel = false, onOpenFromFolder, onPanel,
   }: Props = $props();
+  // Fixed for the instance's life: a panel never becomes an overlay.
+  const asPanel = untrack(() => panel);
 
   // Hidden desktops stay mounted; this says whether ours is the one on screen.
   const desktopLifecycle = getDesktopLifecycle();
@@ -102,7 +113,8 @@
   $effect(() => {
     const kind = resolvedViewer;
     void centerFocus.openSeq;
-    if (!kind) return;
+    // A panel sits beside the terminal the user is typing into: it never takes the keyboard.
+    if (!kind || asPanel) return;
     let frame: number | null = requestAnimationFrame(() => {
       frame = requestAnimationFrame(() => {
         frame = null;
@@ -164,6 +176,8 @@
     folderRows = directoryObjects(listing.entries);
     folderTruncated = listing.truncated;
     flushSync();
+    // A panel's row is pinned to the folder the host named, as a file's is (onResolvedPath below).
+    if (asPanel && dir !== untrack(() => filePath)) onResolvedPath?.(dir);
     return true;
   }
 
@@ -282,6 +296,7 @@
   }
 
   function handleKeydown(event: KeyboardEvent) {
+    if (asPanel) return;
     if (event.key === 'Escape' && ownsKey(event)) {
       handleClose();
     }
@@ -327,11 +342,13 @@
   }
 
   const editHandler = $derived(onEdit ? () => onEdit(resolvedPath) : undefined);
+  const panelHandler = $derived(onPanel && !asPanel ? () => onPanel(resolvedPath) : undefined);
 </script>
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <!-- svelte-ignore a11y_click_events_have_key_events -->
-<div class="viewer-overlay" tabindex="-1" bind:this={rootElement} onclick={(e) => { if (e.target === e.currentTarget) handleClose(); }}>
+<div class="viewer-overlay" class:panel={asPanel} data-testid={asPanel ? 'viewer-panel' : undefined} tabindex="-1" bind:this={rootElement}
+  onclick={(e) => { if (!asPanel && e.target === e.currentTarget) handleClose(); }}>
   <div class="viewer-container">
     {#if isLoading}
       <div class="loading-state">
@@ -343,13 +360,17 @@
         <div class="folder-header">
           <span class="folder-path" title={resolvedPath}>{resolvedPath}</span>
           <span class="folder-count">{folderRows.length}{folderTruncated ? '+' : ''} entries</span>
+          {#if panelHandler}
+            <button type="button" class="close-btn" data-testid="viewer-to-panel" title="Show this folder beside the terminal; a file opened from it opens beside it too" onclick={panelHandler}>Open in panel</button>
+          {/if}
           <button type="button" class="close-btn" onclick={handleClose} aria-label="Close">Close</button>
         </div>
         {#if folderRows.length === 0}
           <div class="folder-empty">This folder is empty.</div>
         {:else}
           <div class="folder-body">
-            <FileListing objects={folderRows} sessionManagerId={sessionId ?? undefined} viewKey="viewer-folder:{resolvedPath}" inViewer />
+            <FileListing objects={folderRows} sessionManagerId={sessionId ?? undefined} viewKey="viewer-folder:{resolvedPath}" inViewer
+              onView={asPanel ? onOpenFromFolder : undefined} />
           </div>
         {/if}
       </div>
@@ -419,7 +440,7 @@
             : undefined}
       />
     {:else if resolvedViewer && isMediaViewer(resolvedViewer)}
-      <MediaViewer kind={resolvedViewer} filePath={resolvedPath} url={iframeUrl} sizeBytes={fileSize} onClose={handleClose} onSave={saveLocal} />
+      <MediaViewer kind={resolvedViewer} filePath={resolvedPath} url={iframeUrl} sizeBytes={fileSize} onClose={handleClose} onSave={saveLocal} onPanel={panelHandler} />
     {:else if resolvedViewer && isFramedViewer(resolvedViewer)}
       <div class="iframe-viewer">
         <div class="viewer-header">
@@ -427,6 +448,9 @@
           <span class="hdr-actions">
             {#if resolvedViewer === 'html'}
               <button type="button" class="close-btn" title="Show the page's source" onclick={() => (asText = true)}>Source</button>
+            {/if}
+            {#if panelHandler}
+              <button type="button" class="close-btn" data-testid="viewer-to-panel" title="Show it beside the terminal instead" onclick={panelHandler}>Open in panel</button>
             {/if}
             <button type="button" class="close-btn" data-testid="viewer-save" title="Save a copy of this file to this computer's Downloads folder" onclick={saveLocal}>Save to computer</button>
             <button type="button" class="close-btn" onclick={handleClose} title="Close (Esc)">Close</button>
@@ -485,6 +509,24 @@
     align-items: stretch;
     justify-content: stretch;
     z-index: 10;
+  }
+
+  /* A pane beside the terminal: the pane is the frame, so no scrim, margin or shadow. */
+  .viewer-overlay.panel {
+    position: relative;
+    inset: auto;
+    flex: 1;
+    min-height: 0;
+    min-width: 0;
+    height: 100%;
+    background: none;
+    z-index: auto;
+  }
+  .viewer-overlay.panel .viewer-container {
+    margin: 0;
+    border: none;
+    border-radius: 0;
+    box-shadow: none;
   }
 
   .viewer-container {

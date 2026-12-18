@@ -142,7 +142,7 @@ const HELD_ATTACHMENTS = new Set(['pty', 'acp', 'claude', 'editor']);
 function holdsNothing(record: any): boolean {
   const processes: any[] = Array.isArray(record.processes) ? record.processes : [];
   const attachments: any[] = Array.isArray(record.attachments) ? record.attachments : [];
-  return processes.every((p) => p?.type === 'browser' || p?.state === 'exited')
+  return processes.every((p) => p?.type === 'browser' || p?.type === 'viewer' || p?.state === 'exited')
     && !attachments.some((a) => HELD_ATTACHMENTS.has(a?.kind));
 }
 

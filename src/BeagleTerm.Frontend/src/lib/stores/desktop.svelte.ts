@@ -444,7 +444,8 @@ function createDesktopStore() {
       // never erase what the backend already holds — LayoutService.AddProcess keeps the prior.
       daemonProcessId: p.daemonProcessId,
       daemonInstanceId: p.daemonInstanceId,
-      sessionKey: p.type === 'agent' ? p.agentChatId : p.sessionKey,
+      // A viewer's row names the terminal whose host the file is on, in the same column.
+      sessionKey: p.type === 'agent' ? p.agentChatId : p.type === 'viewer' ? p.viewerOwnerProcessId : p.sessionKey,
       // A desktop-level PTY's argv, so a restart relaunches it with the same arguments.
       args: p.args,
       // Where the name came from; omitted (an older process) leaves what the row holds.
@@ -2524,6 +2525,9 @@ function createDesktopStore() {
     foregroundProcess: proc.foregroundProcess,
     killProcess: proc.killProcess,
     addAgentProcess: proc.addAgentProcess,
+    /** A file or folder viewer as a pane beside the terminal (viewer-panels.ts). */
+    addViewerProcess: proc.addViewerProcess,
+    updateViewerProcess: proc.updateViewerProcess,
     bindAgentChat: proc.bindAgentChat,
     canDismissProcess: proc.canDismissProcess,
     processHoldsRunningWork: proc.processHoldsRunningWork,

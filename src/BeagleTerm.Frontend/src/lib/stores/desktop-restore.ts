@@ -591,6 +591,17 @@ export function createDesktopRestore(deps: RestoreDeps) {
                 startedAt: new Date().toISOString()
               } satisfies DesktopProcess;
             }
+            // A viewer panel is the view of a file on its owner's host: nothing to connect. It reads
+            // its file once mounted (OverlayStack), through the owner the row's session key names.
+            if (p.type === 'viewer') {
+              if (p.isForeground) agentFront = p.id;
+              return {
+                id: p.id, sessionId: undefined, type: 'viewer' as const,
+                name: p.name, ...(p.nameSource === 'user' || p.nameSource === 'auto' ? { nameSource: p.nameSource } : {}), command: p.command ?? '', state: 'running' as const,
+                startedAt: new Date().toISOString(),
+                ...(p.sessionKey ? { viewerOwnerProcessId: p.sessionKey as string } : {})
+              } satisfies DesktopProcess;
+            }
             if (p.type === 'agent') {
               if (p.isForeground) agentFront = p.id;
               return {
@@ -1381,6 +1392,14 @@ export function createDesktopRestore(deps: RestoreDeps) {
   /** Loads the page of every browser panel process a restored desktop holds. */
   function restoreBrowserPages(desktopId: string): void {
     for (const p of ctx.getDesktops().find((x) => x.id === desktopId)?.processes ?? []) {
+      if (p.type === 'viewer') {
+        // A viewer has nothing to load before it can be in front: it says "Opening…" itself.
+        const desktop = ctx.getDesktops().find((x) => x.id === desktopId);
+        if (agentProcesses.takeRestoredFront(desktopId, p.id, desktop?.foregroundProcessId ?? null)) {
+          flushSync(() => ctx.setForeground(desktopId, p.id));
+        }
+        continue;
+      }
       if (p.type !== 'browser') continue;
       void browserPanelStore.restore(p.id, p.command).then((page) => {
         const desktop = ctx.getDesktops().find((x) => x.id === desktopId);
