@@ -83,3 +83,55 @@ describe('StateRing motion: a running light is work, a throb is an alarm', () =>
     expect(css).toMatch(/@keyframes ring-spin\s*\{\s*to\s*\{\s*transform:[^}]*rotate\(360deg\)/);
   });
 });
+
+describe('StateRing: when the light stops, a solid border in the state colour', () => {
+  async function css(): Promise<string> {
+    const { readFileSync } = await import('node:fs');
+    return readFileSync('src/lib/components/StateRing.svelte', 'utf8').split('<style>')[1].replace(/\/\*[\s\S]*?\*\//g, '');
+  }
+
+  /** The declarations of the rule whose selector is exactly `selector` (outside any @media). */
+  function rule(source: string, selector: string): string {
+    const top = source.replace(/@media[^{]*\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}/g, '');
+    const m = [...top.matchAll(/([^{}]+)\{([^{}]*)\}/g)].find((r) => r[1].trim() === selector);
+    if (!m) throw new Error(`no rule ${selector}`);
+    return m[2];
+  }
+
+  it('leaves working for ready on the same element: no arc, the ready state on the ring', async () => {
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    const props = $state({ state: 'working' as string });
+    mounted = mount(StateRing, { target: host, props } as never) as Record<string, unknown>;
+    await tick();
+    const el = host.querySelector<HTMLElement>('.state-ring')!;
+    expect(el.dataset.state).toBe('working');
+    props.state = 'ready';
+    await tick();
+    expect(host.querySelector<HTMLElement>('.state-ring')).toBe(el);
+    expect(el.dataset.state).toBe('ready');
+    expect(el.hasAttribute('data-still')).toBe(false);
+    expect(host.textContent).toContain('Ready');
+  });
+
+  it('draws the resting states of an icon or card at full strength, and keeps a pane quiet', async () => {
+    const c = await css();
+    expect(rule(c, ".state-ring[data-state='ready']:not([data-still]):not([data-alert])")).toMatch(/--ring-color:\s*var\(--accent-green\);/);
+    expect(rule(c, ".state-ring[data-state='stalled']:not([data-still]):not([data-alert])")).toMatch(/--ring-color:\s*var\(--accent-yellow, var\(--accent-orange\)\);/);
+    expect(rule(c, ".state-ring[data-state='ready'][data-still]:not([data-alert])")).toMatch(/30%/);
+  });
+
+  it('changes state at once: nothing fades, and only working has an arc', async () => {
+    const c = await css();
+    expect(c).not.toMatch(/transition:/);
+    const arcs = [...c.matchAll(/([^{}]+)\{[^{}]*conic-gradient/g)].map((m) => m[1].trim());
+    expect(arcs).toEqual([".state-ring[data-state='working']:not([data-still])::before"]);
+  });
+
+  it('under reduced motion shows no frozen arc: working is a solid border too', async () => {
+    const c = await css();
+    const media = c.slice(c.indexOf('@media (prefers-reduced-motion: reduce)'));
+    expect(media).toMatch(/\.state-ring\[data-state='working'\]::before\s*\{\s*display:\s*none;/);
+    expect(media).toMatch(/\.state-ring\[data-state='working'\]:not\(\[data-still\]\):not\(\[data-alert\]\)\s*\{[^}]*mask:\s*none;[^}]*--ring-color:\s*var\(--accent-blue\);/);
+  });
+});

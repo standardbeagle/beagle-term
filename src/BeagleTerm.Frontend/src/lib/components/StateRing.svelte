@@ -16,6 +16,11 @@
    * Motion has one meaning each, too: a light running around the border is "working" (business as
    * usual), and a THROB is only ever "look at me". Work used to throb as well, so a dock of busy
    * agents all pulsed and the one that needed the user could not be told from the rest.
+   *
+   * When the light stops, the ring becomes a solid border in the new state's colour, at once: the arc
+   * is removed (never frozen mid-turn, never faded), and nothing animates afterwards. On an icon or a
+   * card the resting states draw that border at full strength; a pane-sized host (`still`) keeps
+   * them quiet, since the border there runs round a whole terminal.
    */
   import type { ActivityState } from '$lib/utils/activity-state';
   import { ACTIVITY_STATE_LABEL } from '$lib/utils/activity-state';
@@ -71,14 +76,20 @@
     border-radius: inherit;
     /* Inset so the ring never adds to the host's size, and never needs the host to make room. */
     box-shadow: inset 0 0 0 2px var(--ring-color, transparent);
-    transition: box-shadow 0.2s ease;
+    /* No transition: a state change is immediate, and a fade would keep repainting after the arc stops. */
     z-index: 5;
   }
 
   /* Ready is intentionally the quietest state: it is where a healthy panel spends most of its
      life, and a bright ring on the resting state is indistinguishable from decoration. */
-  .state-ring[data-state='ready'] {
+  .state-ring[data-state='ready'][data-still]:not([data-alert]) {
     --ring-color: color-mix(in srgb, var(--accent-green) 30%, transparent);
+  }
+
+  /* On an icon or card the spinner stopping must leave something to see: a solid border in the
+     state's colour, not a 30% tint that reads as the indicator having vanished. */
+  .state-ring[data-state='ready']:not([data-still]):not([data-alert]) {
+    --ring-color: var(--accent-green);
   }
 
   .state-ring[data-state='working'] {
@@ -115,6 +126,10 @@
   /* Amber, not red: silence is a symptom, not a diagnosis. The thing may be thinking hard. */
   .state-ring[data-state='stalled'] {
     --ring-color: color-mix(in srgb, var(--accent-yellow, var(--accent-orange)) 65%, transparent);
+  }
+
+  .state-ring[data-state='stalled']:not([data-still]):not([data-alert]) {
+    --ring-color: var(--accent-yellow, var(--accent-orange));
   }
 
   /* The one state that demands the user — same accent as the flashing desktop tab, on purpose. */
@@ -166,7 +181,16 @@
   /* Reduced motion keeps the signal and drops the movement — holding the loud end of each
      animation, never removing the ring, which would leave these users with no indicator. */
   @media (prefers-reduced-motion: reduce) {
-    .state-ring[data-state='working']::before,
+    /* No light to run, so no arc either: a still arc is a spinner frozen mid-turn. Working is the solid
+       working-colour border a stopped spinner leaves everywhere else. */
+    .state-ring[data-state='working']::before {
+      display: none;
+    }
+    .state-ring[data-state='working']:not([data-still]):not([data-alert]) {
+      padding: 0;
+      mask: none;
+      --ring-color: var(--accent-blue);
+    }
     .state-ring[data-alert],
     .state-ring[data-state='needs-input'] {
       animation: none;
