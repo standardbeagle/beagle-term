@@ -16,7 +16,9 @@ namespace BeagleTerm.SessionServer;
 /// </summary>
 internal static class AgentProcessDetector
 {
-    internal sealed record ProcInfo(int Pid, int ParentPid, string Name, IReadOnlyList<string> Args);
+    /// <param name="CpuTicks">User plus system CPU time so far, its reaped children's included, in clock ticks; -1 where it is
+    /// not read (Windows).</param>
+    internal sealed record ProcInfo(int Pid, int ParentPid, string Name, IReadOnlyList<string> Args, long CpuTicks = -1);
 
     private static readonly HashSet<string> Interpreters = new(StringComparer.OrdinalIgnoreCase)
         { "node", "bun", "deno", "python", "python3", "npx", "dotnet" };
@@ -63,11 +65,73 @@ internal static class AgentProcessDetector
     private static string Normalise(string path) =>
         Path.GetFileNameWithoutExtension(path.Replace('\\', '/').TrimEnd('/')).ToLowerInvariant();
 
+    /// <summary>
+    /// The CPU time used so far by every process under <paramref name="rootPid"/> that is not the root itself and not an
+    /// agent CLI (<see cref="Match"/>) — the tools and builds the terminal's program runs. Null when the table carries
+    /// no CPU times (<see cref="ProcInfo.CpuTicks"/> -1) or the root is not in it. What <see cref="ActivityQuiet"/> reads
+    /// to tell a terminal that is waiting on a busy build from one that is stuck.
+    /// </summary>
+    internal static long? DescendantCpu(int rootPid, IReadOnlyList<ProcInfo> processes)
+    {
+        if (rootPid <= 0) return null;
+        var byParent = processes.ToLookup(p => p.ParentPid);
+        if (!processes.Any(p => p.Pid == rootPid)) return null;
+        var seen = new HashSet<int> { rootPid };
+        var queue = new Queue<int>();
+        queue.Enqueue(rootPid);
+        long total = 0;
+        var any = false;
+        while (queue.Count > 0 && seen.Count < 4096)
+        {
+            var pid = queue.Dequeue();
+            foreach (var child in byParent[pid])
+            {
+                if (!seen.Add(child.Pid)) continue;
+                queue.Enqueue(child.Pid);
+                if (child.CpuTicks < 0) return null;
+                if (Match(child) is not null) continue;
+                total += child.CpuTicks;
+                any = true;
+            }
+        }
+        return any ? total : 0;
+    }
+
     // ---- the live process table -----------------------------------------------------------
+
+    private static readonly object s_sharedLock = new();
+    private static IReadOnlyList<ProcInfo> s_shared = [];
+    private static long s_sharedAtMs = long.MinValue / 2;
+
+    /// <summary>How long one snapshot of the process table serves every terminal that asks.</summary>
+    internal static readonly TimeSpan SharedSnapshotAge = TimeSpan.FromSeconds(1);
+
+    /// <summary>How many snapshots of the process table have been taken (the costly step): the scale test counts them.</summary>
+    internal static long SnapshotsTaken => Interlocked.Read(ref s_snapshotsTaken);
+    private static long s_snapshotsTaken;
+
+    /// <summary>
+    /// The process table, taken at most once per <see cref="SharedSnapshotAge"/> for the whole daemon. Every terminal
+    /// used to take its own (one full walk of /proc per terminal every two seconds), so the cost of finding the agents
+    /// grew with the number of terminals times the number of processes; now it is one walk a second however many
+    /// terminals ask. A caller compares snapshots by reference to tell a new one from the one it already read.
+    /// </summary>
+    internal static IReadOnlyList<ProcInfo> SharedSnapshot()
+    {
+        lock (s_sharedLock)
+        {
+            var now = Environment.TickCount64;
+            if (now - s_sharedAtMs < SharedSnapshotAge.TotalMilliseconds) return s_shared;
+            s_shared = Snapshot();
+            s_sharedAtMs = Environment.TickCount64;
+            return s_shared;
+        }
+    }
 
     /// <summary>A snapshot of this machine's processes, or empty where it cannot be read (macOS).</summary>
     internal static IReadOnlyList<ProcInfo> Snapshot()
     {
+        Interlocked.Increment(ref s_snapshotsTaken);
         try
         {
             if (OperatingSystem.IsWindows()) return WindowsSnapshot();
@@ -96,6 +160,16 @@ internal static class AgentProcessDetector
                 var comm = stat[(open + 1)..close];
                 var rest = stat[(close + 2)..].Split(' ');
                 if (rest.Length < 2 || !int.TryParse(rest[1], out var ppid)) continue;
+                // utime, stime, cutime and cstime, fields 14-17 of stat (rest[0] is field 3): its own CPU and that of the
+                // children it has reaped, so a make whose compilers each live a second still shows the work they did.
+                long cpu = -1;
+                if (rest.Length > 14)
+                {
+                    long sum = 0;
+                    for (var f = 11; f <= 14 && cpu == -1; f++)
+                        if (long.TryParse(rest[f], out var v)) sum += v; else cpu = -2;
+                    cpu = cpu == -2 ? -1 : sum;
+                }
                 var args = Array.Empty<string>();
                 try
                 {
@@ -104,7 +178,7 @@ internal static class AgentProcessDetector
                 catch (IOException) { }
                 // comm is cut to 15 chars; argv[0] is the full name when the process has one.
                 var name = args.Length > 0 ? args[0] : comm;
-                list.Add(new ProcInfo(pid, ppid, name, args.Skip(1).ToArray()));
+                list.Add(new ProcInfo(pid, ppid, name, args.Skip(1).ToArray(), cpu));
             }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }

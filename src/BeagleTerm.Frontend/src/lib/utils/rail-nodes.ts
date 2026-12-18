@@ -14,6 +14,7 @@
  *   - an interruption overrides the status of the node it is about (by session id, else by owner
  *     process) — there is no casualty node.
  */
+import type { Quiet } from './activity-state';
 import { hostLabelOf, sameComputer } from './host-name';
 import type { DaemonActivity } from '$lib/stores/process-activity.svelte';
 import type { InterruptionReason } from '$lib/stores/interruptions.svelte';
@@ -26,7 +27,6 @@ import type {
 } from '$lib/stores/rail-cells';
 import type { DesktopCloseSummary } from '$lib/stores/desktop-shared';
 import type { OrbState } from '$lib/components/rail/StateOrb.svelte';
-import { STALL_AFTER_MS } from './activity-state';
 
 // --- State -------------------------------------------------------------------------------------
 
@@ -543,19 +543,21 @@ export const LEAF_TONE: Partial<Record<LeafStatus, 'needs' | 'err' | 'warn' | 'o
   done: 'ok'
 };
 
+export type { Quiet };
+
 /**
- * Stalled is not a status (§2.4): a working leaf whose last output is older than
- * `STALL_AFTER_MS` is drawn stalled, by the same rule and threshold the tab ring and the chat ring
- * use (`resolveActivityState`). A leaf with no output time is not called stalled — there is no
- * evidence either way, and a command turn's output is not timed. The status itself, and so the
- * Working section and every count, stay as they are.
+ * Stalled is not a status (§2.4): a working leaf the daemon says has gone quiet is drawn stalled. The status itself,
+ * and so the Working section and every count, stay as they are.
  */
-export function isStalled(status: LeafStatus, lastOutputAt: number | null | undefined, now: number): boolean {
-  return status === 'working' && typeof lastOutputAt === 'number' && now - lastOutputAt > STALL_AFTER_MS;
+export function isStalled(status: LeafStatus, quiet: Quiet | null | undefined): boolean {
+  return status === 'working' && !!quiet;
 }
 
-/** The state word a stalled leaf says instead of "working": the activity vocabulary's own label. */
-export const STALLED_WORD = 'no output for a while';
+/** The state word a stalled leaf says instead of "working": how long, from the daemon's last sign of life. */
+export function stalledWord(quiet: Quiet, now: number): string {
+  const age = shortAge(quiet.since, now);
+  return age === 'now' ? 'no output for a while' : `no output for ${age}`;
+}
 
 /**
  * The state word of an agent whose turn is over while work it started still runs (the daemon's
@@ -564,8 +566,8 @@ export const STALLED_WORD = 'no output for a while';
 export const IN_BACKGROUND_WORD = 'working in background';
 
 /** A leaf's orb with stalled applied: the one function the row and the Inbox both draw. */
-export function liveLeafOrb(status: LeafStatus, lastOutputAt: number | null | undefined, now: number): OrbState | null {
-  return isStalled(status, lastOutputAt, now) ? 'stalled' : LEAF_ORB[status];
+export function liveLeafOrb(status: LeafStatus, quiet: Quiet | null | undefined): OrbState | null {
+  return isStalled(status, quiet) ? 'stalled' : LEAF_ORB[status];
 }
 
 /** Why a lost leaf is lost, said after the state word on every surface ("lost · daemon restarted", §4.1). */

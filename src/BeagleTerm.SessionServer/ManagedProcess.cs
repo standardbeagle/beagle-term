@@ -316,7 +316,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     private DateTime _agentLookedUpAt = DateTime.MinValue;
 
     /// <summary>Test hook: how the process table is read.</summary>
-    internal Func<IReadOnlyList<AgentProcessDetector.ProcInfo>> ProcessTable { get; set; } = AgentProcessDetector.Snapshot;
+    internal Func<IReadOnlyList<AgentProcessDetector.ProcInfo>> ProcessTable { get; set; } = AgentProcessDetector.SharedSnapshot;
 
     /// <summary>
     /// The clock a program-status record is stamped with as its report arrives (the age bound,
@@ -398,6 +398,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                     _reportedBackground = null;
                     _hasReportedBackground = false;
                     _heldFor = null;
+                    // And what its hooks said was running: its tools and subagents went with it.
+                    _work.Gone();
                     if (dropped || heldBackground)
                         ServerLog.Log($"activity: {Model.Id} {previous} is gone: its working/blocked/idle status records and background report dropped");
                 }
@@ -516,6 +518,140 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         _lifecycle = new LifecycleReport(state, source, evidence, now, InputCount);
         if (had?.State != state || had.Source != source)
             ServerLog.Log($"activity: {Model.Id} reported {state} ({source}{(evidence is null ? "" : ": " + Trim(evidence))})");
+    }
+
+    // What the agent's hooks say is running (tools, subagents) and when one was last heard: the evidence that its
+    // silence is expected (ActivityQuiet). Under _activityLock.
+    private readonly AgentWork _work = new();
+
+    /// <summary>
+    /// One hook of the agent's, as <c>beaglectl activity hook</c> relays it (<c>process.reportActivity {event}</c>): what it
+    /// says starts or ends — a tool call, a subagent, the turn, the whole session. It decides no state on its own (the
+    /// lifecycle report beside it does); it is what <see cref="QuietOf"/> reads.
+    /// </summary>
+    internal void ReportHook(AgentHook hook)
+    {
+        var gone = false;
+        lock (_activityLock)
+        {
+            switch (hook.Event)
+            {
+                case "PreToolUse":
+                    if (hook.AgentId is null) _work.ToolStarted(hook.ToolUseId, hook.ToolName, hook.At);
+                    else _work.SubagentStarted(hook.AgentId, hook.AgentType, hook.At);
+                    break;
+                case "PostToolUse" or "PostToolUseFailure":
+                    if (hook.AgentId is null) _work.ToolEnded(hook.ToolUseId, hook.At);
+                    else _work.Heard(hook.At);
+                    break;
+                case "SubagentStart":
+                    _work.SubagentStarted(hook.AgentId, hook.AgentType, hook.At);
+                    break;
+                case "SubagentStop":
+                    _work.SubagentEnded(hook.AgentId, hook.At);
+                    break;
+                case "Stop" or "StopFailure" or "Interrupt" or "UserPromptSubmit":
+                    if (hook.AgentId is null) _work.TurnEnded(hook.At);
+                    else _work.Heard(hook.At);
+                    break;
+                case "SessionStart":
+                    if (hook.AgentId is null) { _work.Gone(); _work.Heard(hook.At); }
+                    break;
+                case "SessionEnd":
+                    if (hook.AgentId is null) gone = true;
+                    break;
+                default:
+                    _work.Heard(hook.At);
+                    break;
+            }
+            if (gone) AgentSessionEndedLocked();
+        }
+        SignalActivityChange();
+    }
+
+    /// <summary>
+    /// The agent's session ended (its SessionEnd hook: it quit, or was cleared away): nothing it said is still true. Its
+    /// lifecycle report, its account of background work, its transient status records and what its hooks said was
+    /// running all go — as when it leaves the process tree, but at once, without waiting for the next lookup. An
+    /// exited agent must leave no working record behind. Under <c>_activityLock</c>.
+    /// </summary>
+    private void AgentSessionEndedLocked()
+    {
+        _lifecycle = null;
+        _reportedBackground = null;
+        _hasReportedBackground = false;
+        _heldFor = null;
+        _runningTaskIds = null;
+        _programStatus.DropTransient();
+        _work.Gone();
+        ServerLog.Log($"activity: {Model.Id} its agent's session ended: lifecycle, background report and status records dropped");
+    }
+
+    // The last CPU total of the processes under this terminal, the table it came from, and when (ActivityQuiet).
+    private (long Ticks, IReadOnlyList<AgentProcessDetector.ProcInfo> Table, DateTime At)? _childCpu;
+
+    /// <summary>How old a CPU sample may be and still be compared with: older, and the next look starts again.</summary>
+    internal static readonly TimeSpan ChildCpuSampleAge = TimeSpan.FromSeconds(10);
+
+    /// <summary>
+    /// Whether this working terminal has gone quiet (<see cref="ActivityQuiet"/>), given the verdict just read. The
+    /// process table is read only once it has been silent for <see cref="ActivityQuiet.After"/>, and from the daemon's
+    /// shared snapshot, so a busy fleet of terminals costs nothing here.
+    /// </summary>
+    internal ActivityQuiet.Quiet? QuietOf(ActivityClassifier.Verdict? verdict, DateTime utcNow)
+    {
+        ActivityQuiet.Facts facts;
+        lock (_activityLock)
+            facts = new ActivityQuiet.Facts(_pump.LastOutputAt, _work.LastHeardAt, _work.Running(), IsSuspended,
+                _lifecycle is not null || _work.LastHeardAt is not null);
+        if (!ActivityQuiet.Silent(verdict, facts, utcNow))
+        {
+            lock (_activityLock) { _childCpu = null; _childBusyAt = null; _childCompared = false; }
+            return null;
+        }
+        return ActivityQuiet.Decide(verdict, facts, SampleChildCpu(utcNow), utcNow);
+    }
+
+    // When a process under this terminal was last seen using CPU (ActivityQuiet): busy holds for ChildBusyHold after
+    // it, so a build that pauses on the network for a second does not flip the terminal quiet and back.
+    private DateTime? _childBusyAt;
+
+    /// <summary>How long a process under the terminal counts as busy after it was last seen using CPU.</summary>
+    internal static readonly TimeSpan ChildBusyHold = TimeSpan.FromSeconds(30);
+
+    private ActivityQuiet.ChildCpu SampleChildCpu(DateTime utcNow)
+    {
+        var pid = _connection.Pid;
+        if (pid <= 0) return ActivityQuiet.ChildCpu.Unavailable;
+        var table = ProcessTable();
+        if (table.Count == 0 || AgentProcessDetector.DescendantCpu(pid, table) is not { } ticks)
+            return ActivityQuiet.ChildCpu.Unavailable;
+        lock (_activityLock)
+        {
+            var previous = _childCpu;
+            if (previous is not { } p || utcNow - p.At > ChildCpuSampleAge)
+            {
+                // A first look, or one too old to mean "since then": a baseline, and the answer waits a look.
+                _childCpu = (ticks, table, utcNow);
+                _childCompared = false;
+            }
+            else if (!ReferenceEquals(p.Table, table))
+            {
+                if (ticks > p.Ticks) _childBusyAt = utcNow;
+                _childCpu = (ticks, table, utcNow);
+                _childCompared = true;
+            }
+            if (_childBusyAt is { } b && utcNow - b < ChildBusyHold) return ActivityQuiet.ChildCpu.Busy;
+            return _childCompared ? ActivityQuiet.ChildCpu.Idle : ActivityQuiet.ChildCpu.Pending;
+        }
+    }
+
+    private bool _childCompared;
+
+    /// <summary>How many tool calls and subagents the agent's hooks say are running (<see cref="AgentWork"/>). Test seam.</summary>
+    internal (int Tools, int Subagents, DateTime? LastHeardAt) AgentWorkForTest
+    {
+        get { lock (_activityLock) return (_work.ToolCount, _work.SubagentCount, _work.LastHeardAt); }
     }
 
     /// <summary>Every write to this terminal so far, by anyone (the user's keys and every other writer's).</summary>

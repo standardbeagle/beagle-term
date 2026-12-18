@@ -117,13 +117,15 @@ describe('buildMobileInbox', () => {
     expect(inbox.idle).toEqual([]);
   });
 
-  it('lists working terminals, marking one silent past the stall bound (but never background work)', () => {
+  it('lists working terminals, marking the ones the daemon says went quiet (never by a timer, never background work)', () => {
     const live = act({ processId: 'p-live', state: 'working', lastOutputAt: NOW - 1_000 });
-    const quiet = act({ processId: 'p-quiet', state: 'working', lastOutputAt: NOW - 60_000 });
+    const quiet = act({ processId: 'p-quiet', state: 'working', lastOutputAt: NOW - 60_000, quiet: { since: NOW - 60_000 } });
+    // Old output with no quiet from the daemon is work in progress (a tool call, a build under it), never a stall.
+    const silentButBusy = act({ processId: 'p-busy', state: 'working', lastOutputAt: NOW - 60 * 60_000 });
     const bg = act({ processId: 'p-bg', state: 'working', background: true, lastOutputAt: NOW - 600_000 });
-    const rows = build([], [live, quiet, bg]).working;
+    const rows = build([], [live, quiet, silentButBusy, bg]).working;
     const stalled = Object.fromEntries(rows.map((r) => [r.key, r.kind === 'terminal' && r.stalled]));
-    expect(stalled).toEqual({ 'term:p-live': false, 'term:p-quiet': true, 'term:p-bg': false });
+    expect(stalled).toEqual({ 'term:p-live': false, 'term:p-quiet': true, 'term:p-busy': false, 'term:p-bg': false });
   });
 
   it('lists an idle agent but not an idle shell', () => {

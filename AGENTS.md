@@ -1253,6 +1253,16 @@ Priority within `resolveActivityState` is load-bearing: `disconnected` outranks 
 blocked-on-user outranks busy — a turn is still technically open while a permission prompt is up,
 and reporting that as "working" is what let prompts sit unanswered behind a spinner. `stalled` is
 measured from the last OUTPUT, never from when the request began (deadlines are on silence).
+
+**For a terminal, `stalled` is the daemon's word, never a window's timer** (`ActivityQuiet`,
+`process.activity {quiet: {since, why}}`). The window used to time `lastOutputAt`, but that value is as of
+the last frame, and frames are sent on change, so a Claude whose spinner never stopped read "no output for
+a while" 20 s after it said "working". Silence is the last thing asked. A working terminal is never quiet
+while its agent's hooks say a tool call or subagent runs (`AgentWork`: `PreToolUse` … `PostToolUse` /
+`PostToolUseFailure` by `tool_use_id`, `SubagentStart` … `SubagentStop`), a hook was heard recently, it
+is suspended, its turn rests on background work, or a process under it uses CPU (the shared `/proc`
+snapshot). Only then is it quiet, and it says what it checked. A command block's own silence is never a
+stall. Only an agent chat, whose session lives in the page, still times itself.
 `demandsAttention` takes `idleAwaitsUser` rather than assuming: an idle AGENT is waiting for your
 next prompt, an idle widget panel is just a panel.
 

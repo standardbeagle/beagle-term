@@ -39,6 +39,7 @@ it is not part of `tman gate` or CI.
 | `overuse-escalation-race.kdl` | concurrent: the over-use tick asking the user against the agent's reply and the user's Kill. The decision and the mark are one hold of the check's lock (a reply is seen, or answered `asked`), and a question's id is on the incident before the question is broadcast |
 | `machine-poll-race.kdl` | concurrent: two overlapping polls of one machine and a hold tman admits between them. The later-started poll's picture wins, and a report printed before a hold's admission never ends it |
 | `file-stage-race.kdl` | concurrent, check and TLC only (two processes): two daemons saving one fleet file during a live upgrade. Each stages under its own name, so the file is never a half-written stage |
+| `activity-quiet.kdl` | when a working agent terminal is "quiet" (the window's "no output for a while", `ActivityQuiet`): never while its hooks say a tool call or a subagent runs (PreToolUse … PostToolUse, SubagentStart … SubagentStop), never at rest, and only after silence with nothing running — a hook is a sign of life that ends it. Its unprotected variant (`models/unprotected/`, never run) is the window's old rule, silence alone, which `statewalk check` shows calling a running tool stalled |
 | `desktops.kdl` | a daemon's desktops (`keepsAWindowTab: false`): created; closed = detached, its row kept with `detachedAt`, a repeat close or an unknown id changing nothing; reattached back as a tab; shut down, its row forgotten; closing or shutting down the last attached desktop makes nothing in its place unless the window names the replacement it drew, which is made; the row count always equals the desktops the model holds. Refused: `already-attached` and `unknown` (the driver's words for `desktop.reattach`'s `reattached: false` with `known` true or false) |
 
 ## The driver
@@ -59,6 +60,8 @@ daemon process has no test clock a client can move. The model's fixture picks th
 - the concurrency models' fixtures: see "Concurrency models and the pause points" below.
 - `daemon-no-desktops` (`Desktops/DesktopsDriver`): `DesktopRpcHandler` over a `LayoutService` built as the
   daemon builds it, on a `desktops.db` in the run's temp directory.
+- `claude-quiet` (`Activity/ActivityQuietDriver`): one claude terminal that prints nothing (silence is the test
+  clock's), its hooks sent as `beaglectl activity hook` sends them, observed through `process.listActivity`.
 - `claude-under-bash` (`Status/ProgramStatusDriver`): one bash terminal whose process table, as the daemon reads
   it, has claude under it; the terminal and `process.listActivity` read the test clock
   (`ManagedProcess.StatusClock`, `ProcessRpcHandler.ActivityClock`).

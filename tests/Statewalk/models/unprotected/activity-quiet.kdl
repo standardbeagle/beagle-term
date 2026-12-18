@@ -1,0 +1,124 @@
+// UNPROTECTED VARIANT of ../activity-quiet.kdl, for evidence only: any silence on a working terminal is quiet, whatever
+// its hooks say runs — the window's old rule over lastOutputAt. `statewalk check` on it must report the violation;
+// testwalk does not run it.
+// When a working agent terminal is "quiet" — the window's "no output for a while" (ActivityQuiet, ManagedProcess.QuietOf).
+// Silence is the last thing asked: a working terminal whose agent's hooks say a tool call or a subagent is running is
+// never quiet however long nothing is printed (a Bash call running a test suite prints nothing through the agent); a
+// hook is itself a sign of life; a terminal at rest is never quiet. Only a working terminal with nothing running that
+// has shown no sign of life for ActivityQuiet.After is quiet. Before this the window decided it from lastOutputAt
+// alone — a timestamp as of the last frame — and called every long tool call stalled.
+//
+// One agent terminal, fixture: claude, its turn under way (UserPromptSubmit). One tool call slot `tool` and one
+// subagent slot `sub`, each started and ended by its hooks; `silence` is ten minutes with no output and no hook
+// (the test clock moves). Observed through process.listActivity: its state (Working / Rest) and its `quiet` field.
+//
+// Safety: never quiet while a hook says a tool or subagent runs (`never-quiet-while-something-runs`), never quiet at
+// rest (`rest-is-never-quiet`), and no change of the display without a change of evidence — a sign of life ends the
+// quiet, silence alone begins it (the transitions themselves; `quiet-needs-silence`).
+// The unprotected variant (unprotected/activity-quiet.kdl) calls any silence on a working terminal quiet, as the
+// window did: statewalk check finds toolStarts, silenceBusy.
+model "unprotected-activity-quiet"
+fixture "claude-quiet"
+
+actor "agent" role="agent"
+
+machine "Turn" {
+    state "Working" initial=#true observe="process.listActivity state working"
+    state "Rest" observe="state is not working (its Stop has landed)"
+    instance "turn"
+
+    action "prompt" environment=#true description="UserPromptSubmit: a new turn; a tool of the last one is over (a cancelled one sends no end)" {
+        move from="Rest" to="Working"
+        move from="Working" to="Working"
+        roles "agent"
+        effect instance="tool" from="Running" to="None"
+        effect instance="silent" from="Long" to="Fresh"
+        effect instance="display" from="Quiet" to="Calm"
+    }
+    action "stop" environment=#true description="Stop: the turn is over, and the tools of it" {
+        move from="Working" to="Rest"
+        roles "agent"
+        effect instance="tool" from="Running" to="None"
+        effect instance="silent" from="Long" to="Fresh"
+        effect instance="display" from="Quiet" to="Calm"
+    }
+}
+
+machine "Tool" {
+    state "None" initial=#true observe="(no tool call open)"
+    state "Running" observe="(PreToolUse landed, its PostToolUse has not)"
+    instance "tool"
+
+    action "toolStarts" environment=#true description="PreToolUse of a new tool call (Bash)" {
+        move from="None" to="Running"
+        roles "agent"
+        requires "turn is Working" bound=#true
+        effect instance="silent" from="Long" to="Fresh"
+        effect instance="display" from="Quiet" to="Calm"
+    }
+    action "toolEnds" environment=#true description="PostToolUse of that call" {
+        move from="Running" to="None"
+        roles "agent"
+        effect instance="silent" from="Long" to="Fresh"
+        effect instance="display" from="Quiet" to="Calm"
+    }
+}
+
+machine "Sub" {
+    state "None" initial=#true observe="(no subagent open)"
+    state "Running" observe="(SubagentStart landed, its SubagentStop has not)"
+    instance "sub"
+
+    action "subStarts" environment=#true description="SubagentStart of a new subagent (Explore)" {
+        move from="None" to="Running"
+        roles "agent"
+        effect instance="silent" from="Long" to="Fresh"
+        effect instance="display" from="Quiet" to="Calm"
+    }
+    action "subEnds" environment=#true description="SubagentStop of that subagent" {
+        move from="Running" to="None"
+        roles "agent"
+        effect instance="silent" from="Long" to="Fresh"
+        effect instance="display" from="Quiet" to="Calm"
+    }
+}
+
+machine "Silence" {
+    state "Fresh" initial=#true observe="(a sign of life within ActivityQuiet.After)"
+    state "Long" observe="(no output and no hook for longer than ActivityQuiet.After)"
+    instance "silent"
+
+    action "silenceBusy" environment=#true description="ten minutes pass while a tool or subagent runs" {
+        move from="Fresh" to="Long"
+        move from="Long" to="Long"
+        roles "agent"
+        clock by="PT10M"
+        requires "turn is Working and (tool is Running or sub is Running)" bound=#true
+        effect instance="display" from="Calm" to="Quiet"
+    }
+    action "silenceAtRest" environment=#true description="ten minutes pass at its prompt" {
+        move from="Fresh" to="Long"
+        move from="Long" to="Long"
+        roles "agent"
+        clock by="PT10M"
+        requires "turn is Rest" bound=#true
+    }
+    action "silenceStuck" environment=#true description="ten minutes pass, working, with nothing running and nothing said" {
+        move from="Fresh" to="Long"
+        move from="Long" to="Long"
+        roles "agent"
+        clock by="PT10M"
+        requires "turn is Working and tool is None and sub is None" bound=#true
+        effect instance="display" from="Calm" to="Quiet"
+    }
+}
+
+machine "Display" {
+    state "Calm" initial=#true observe="process.listActivity quiet is null"
+    state "Quiet" observe="quiet {since, why}: no output for a while, and nothing running"
+    instance "display"
+}
+
+invariant "never-quiet-while-something-runs" "(tool is Running or sub is Running) => display is Calm"
+invariant "rest-is-never-quiet" "turn is Rest => display is Calm"
+invariant "quiet-needs-silence" "display is Quiet => silent is Long"

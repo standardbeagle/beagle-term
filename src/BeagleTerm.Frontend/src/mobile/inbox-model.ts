@@ -20,7 +20,7 @@
 import { promptIdOf } from './console-prompt';
 import { asks, isCurrent, type Post } from '$lib/stores/post-model';
 import { unreadOf } from '$lib/utils/unread-messages';
-import { STALL_AFTER_MS } from '$lib/utils/activity-state';
+import type { Quiet } from '$lib/utils/activity-state';
 
 export type DaemonState = 'needs-input' | 'working' | 'idle' | 'unknown';
 
@@ -53,8 +53,13 @@ export interface TerminalActivity {
   title: string | null;
   /** The agent CLI the daemon found running in it (`claude`, `codex`, …). */
   agent: string | null;
-  /** Epoch ms of the last output, when known. */
+  /** Epoch ms of the last output, as of the frame that said it (frames are sent on change): never a stall measure. */
   lastOutputAt: number | null;
+  /**
+   * Gone quiet while working, as the daemon decided it (`ActivityQuiet.cs`): its last sign of life and what it checked.
+   * The phone's "No output for a while" is this, never a timer over `lastOutputAt`.
+   */
+  quiet?: Quiet | null;
   /** Its last turn ended and nobody has read it (the daemon keeps it). */
   outcome: { at: number; said: string | null; kind: 'finished' | 'asked' } | null;
   /** When this state began, as this page saw it (epoch ms). */
@@ -283,7 +288,7 @@ export function buildMobileInbox(input: InboxInput): MobileInbox {
         done.push({ kind: 'outcome', key, section: 'done', at: a.outcome.at, activity: a });
       }
     } else if (a.state === 'working') {
-      const stalled = !a.background && a.lastOutputAt !== null && now - a.lastOutputAt > STALL_AFTER_MS;
+      const stalled = isQuiet(a);
       working.push({ kind: 'terminal', key, section: 'working', at: a.since, activity: a, stalled });
     } else if (a.state === 'idle' && a.agent) {
       // An idle agent is waiting for its next prompt; an idle shell is just a shell, and not listed.
@@ -329,6 +334,20 @@ const KNOWN = new Set<DaemonState>(['needs-input', 'working', 'idle']);
  * A `process:activity` payload as the phone holds it, or null when it carries nothing worth a row (a state
  * this build does not know). `prev` carries `since` across updates that did not change the state.
  */
+/** The daemon's quiet from a wire row, or null. */
+function quietOf(raw: unknown): Quiet | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const q = raw as Record<string, unknown>;
+  if (typeof q.since !== 'number' || !Number.isFinite(q.since)) return null;
+  const why = typeof q.why === 'string' && q.why.trim() ? q.why.trim().slice(0, 200) : undefined;
+  return { since: q.since, ...(why ? { why } : {}) };
+}
+
+/** Working and gone quiet, as the daemon says (its turn in the background is never quiet: the daemon says so too). */
+export function isQuiet(a: Pick<TerminalActivity, 'state' | 'background' | 'quiet'>): boolean {
+  return a.state === 'working' && !a.background && !!a.quiet;
+}
+
 export function parseActivity(raw: unknown, now: number, prev?: TerminalActivity, host: RowHost = THIS_COMPUTER): TerminalActivity | null {
   if (!raw || typeof raw !== 'object') return null;
   const p = raw as Record<string, unknown>;
@@ -353,6 +372,7 @@ export function parseActivity(raw: unknown, now: number, prev?: TerminalActivity
     title: str(p.title),
     agent: str(p.agent),
     lastOutputAt: last ? time(last) || null : null,
+    quiet: state === 'working' ? quietOf(p.quiet) : null,
     outcome,
     since: prev && prev.state === state ? prev.since : now,
     // Only the listing says it; a push keeps what the listing said.

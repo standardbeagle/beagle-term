@@ -15,8 +15,10 @@ import (
 //	report [--state S] [--evidence T] [--status T] [--progress N] [--notify T [--notify-title T]] [--process ID]
 //	       [--badge KEY=VALUE]... [--badge-action KEY=ACTION]... [--clear-badge KEY]... [--clear-badges]
 //	                                      an agent's own hook saying what it is doing, and its status badges
-//	hook <event>                          Claude Code's lifecycle hooks (session-start, user-prompt-submit,
-//	                                      pre-tool-use, post-tool-use, notification, stop, subagent-stop):
+//	hook <event>                          Claude Code's lifecycle hooks (session-start, session-end,
+//	                                      user-prompt-submit, pre-tool-use, post-tool-use, post-tool-use-failure,
+//	                                      permission-request, notification, subagent-start, subagent-stop, stop,
+//	                                      stop-failure, interrupt):
 //	                                      reads the hook's JSON on stdin and reports where the turn is — the
 //	                                      daemon holds it until the next hook — plus, for stop, the background
 //	                                      work still running behind the turn
@@ -266,33 +268,47 @@ func backgroundReportParams(processID string, in io.Reader) (map[string]any, boo
 
 // hookEvents maps `beaglectl activity hook <event>` to the Claude Code hook it is installed under.
 var hookEvents = map[string]string{
-	"session-start":      "SessionStart",
-	"user-prompt-submit": "UserPromptSubmit",
-	"pre-tool-use":       "PreToolUse",
-	"post-tool-use":      "PostToolUse",
-	"notification":       "Notification",
-	"stop":               "Stop",
-	"subagent-stop":      "SubagentStop",
+	"session-start":         "SessionStart",
+	"session-end":           "SessionEnd",
+	"user-prompt-submit":    "UserPromptSubmit",
+	"pre-tool-use":          "PreToolUse",
+	"post-tool-use":         "PostToolUse",
+	"post-tool-use-failure": "PostToolUseFailure",
+	"permission-request":    "PermissionRequest",
+	"notification":          "Notification",
+	"subagent-start":        "SubagentStart",
+	"stop":                  "Stop",
+	"stop-failure":          "StopFailure",
+	"interrupt":             "Interrupt",
+	"subagent-stop":         "SubagentStop",
 }
 
 // hookPayload is the part of a Claude Code hook's stdin the lifecycle report reads.
 type hookPayload struct {
 	// AgentID is set on a hook that fired inside a subagent (Claude Code's common input field agent_id).
 	AgentID          string `json:"agent_id"`
+	AgentType        string `json:"agent_type"`
 	Source           string `json:"source"`
 	NotificationType string `json:"notification_type"`
 	Message          string `json:"message"`
+	ToolName         string `json:"tool_name"`
+	ToolUseID        string `json:"tool_use_id"`
 }
 
 // lifecycleState is where an agent's turn is, by the hook that fired — the authority the daemon holds until the
-// next hook (AgentLifecycle.cs). "" when the hook says nothing about it (SubagentStop; a Notification that is
-// neither an input request nor the idle reminder). evidence is the line the dock shows, or "".
+// next hook (AgentLifecycle.cs). "" when the hook says nothing about it (SubagentStart / SubagentStop, SessionEnd —
+// the daemon reads those from the event itself; a Notification that is neither an input request nor the idle
+// reminder). evidence is the line the dock shows, or "".
 //
 //	SessionStart (startup, resume, clear, compact) -> idle: at its prompt until the next prompt is submitted
-//	UserPromptSubmit, PreToolUse, PostToolUse       -> working (not a tool call inside a subagent: agent_id)
+//	UserPromptSubmit, PreToolUse, PostToolUse,
+//	PostToolUseFailure                              -> working (not a tool call inside a subagent: agent_id)
+//	PermissionRequest                               -> needs-input (a permission dialog is up; a subagent's too)
 //	Notification permission_prompt / elicitation    -> needs-input (with Claude's message)
 //	Notification idle_prompt                        -> idle
 //	Stop                                            -> idle
+//	Interrupt (Esc, Ctrl+C: there is no Stop)       -> idle
+//	StopFailure (the turn ended on an API error)    -> idle
 func lifecycleState(event string, h hookPayload) (state, evidence string) {
 	switch event {
 	case "session-start":
@@ -300,17 +316,33 @@ func lifecycleState(event string, h hookPayload) (state, evidence string) {
 			return "idle", "resumed"
 		}
 		return "idle", ""
-	case "user-prompt-submit", "pre-tool-use", "post-tool-use":
+	case "user-prompt-submit", "pre-tool-use", "post-tool-use", "post-tool-use-failure":
 		// A tool call inside a subagent is the subagent's, not the terminal's turn: a background agent running
 		// tools after the main turn ended reported "working" for the terminal, which retired the Stop hook's
 		// account of the background work (the daemon reads a new turn as the end of it) and left the terminal
-		// to read as finished — or asking — once the subagent paused. Its permission prompts still report.
+		// to read as finished — or asking — once the subagent paused. Its permission prompts still report, and
+		// the event itself still goes to the daemon: it is a sign the subagent is alive (AgentWork).
 		if h.AgentID != "" {
 			return "", ""
 		}
 		return "working", ""
+	case "permission-request":
+		if t := strings.TrimSpace(h.ToolName); t != "" {
+			return "needs-input", clipCell("Permission: "+t, 160)
+		}
+		return "needs-input", "Permission requested"
 	case "stop":
 		return "idle", ""
+	case "interrupt":
+		if h.AgentID != "" {
+			return "", ""
+		}
+		return "idle", "interrupted"
+	case "stop-failure":
+		if h.AgentID != "" {
+			return "", ""
+		}
+		return "idle", "the turn stopped on an error"
 	case "notification":
 		switch h.NotificationType {
 		case "permission_prompt", "elicitation_dialog":
@@ -328,6 +360,17 @@ func lifecycleState(event string, h hookPayload) (state, evidence string) {
 	return "", ""
 }
 
+// hookFacts are the ids a hook names, relayed as they are: what the daemon reads to know a tool call or a subagent
+// is running (AgentWork.cs). The daemon decides what they mean; the CLI only bounds them.
+func hookFacts(params map[string]any, hookName string, h hookPayload) {
+	params["event"] = hookName
+	for key, v := range map[string]string{"toolUseId": h.ToolUseID, "toolName": h.ToolName, "agentId": h.AgentID, "agentType": h.AgentType} {
+		if v != "" && len(v) <= 128 && !strings.ContainsAny(v, "\x00\r\n\t") {
+			params[key] = v
+		}
+	}
+}
+
 // activityHook runs `beaglectl activity hook <event>`; it returns the exit code, which is always 0.
 // It reports the agent's lifecycle state (lifecycleState) and, for Stop / SubagentStop, the background work still
 // running behind the turn. Outside a BeagleTerm terminal (no BEAGLE_PROCESS_ID / token) it does nothing.
@@ -337,7 +380,7 @@ func activityHook(args []string, in io.Reader, errOut io.Writer, connect func() 
 		hookName = hookEvents[args[0]]
 	}
 	if hookName == "" {
-		fmt.Fprintln(errOut, "beaglectl: usage: beaglectl activity hook session-start|user-prompt-submit|pre-tool-use|post-tool-use|notification|stop|subagent-stop (reads the hook's JSON on stdin)")
+		fmt.Fprintln(errOut, "beaglectl: usage: beaglectl activity hook <event> (reads the hook's JSON on stdin); events: session-start, session-end, user-prompt-submit, pre-tool-use, post-tool-use, post-tool-use-failure, permission-request, notification, subagent-start, subagent-stop, stop, stop-failure, interrupt")
 		return 0
 	}
 	event := args[0]
@@ -354,6 +397,7 @@ func activityHook(args []string, in io.Reader, errOut io.Writer, connect func() 
 	}
 	var h hookPayload
 	_ = json.Unmarshal(raw, &h)
+	hookFacts(params, hookName, h)
 	if state, evidence := lifecycleState(event, h); state != "" {
 		params["state"] = state
 		params["lifecycle"] = "hook:" + hookName
@@ -361,8 +405,11 @@ func activityHook(args []string, in io.Reader, errOut io.Writer, connect func() 
 			params["evidence"] = evidence
 		}
 	}
-	if len(params) == 1 {
-		return 0
+	// A Notification that is neither an input request nor the idle reminder says nothing the daemon reads: no call.
+	if _, has := params["state"]; !has && event == "notification" {
+		if _, bg := params["background"]; !bg {
+			return 0
+		}
 	}
 	// Whose hook this is: the daemon ignores a Claude hook for a terminal whose own agent is another one (a
 	// `claude -p` that agy runs as a tool inherits the terminal's identity and this plugin) — ClaudeHookScope.

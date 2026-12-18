@@ -330,4 +330,158 @@ public class AgentLifecycleTests
     [InlineData("hook:a\u0007b", false)]
     public void TheWireSource_IsAHookName_BoundedAndPrintable(string source, bool accepted) =>
         Assert.Equal(accepted, AgentLifecycle.SourceOf(source) is not null);
+
+    // ---- quiet: silence is the last thing asked (ActivityQuiet) --------------------------------------------------
+
+    /// <summary>What <c>beaglectl activity hook</c> sends for an event that names a tool call or a subagent.</summary>
+    private static Task<JsonElement> EventAsync(Rig rig, string hook, string? state = null, string? toolUseId = null,
+        string? toolName = null, string? agentId = null, string? agentType = null) =>
+        CallAsync(rig, new
+        {
+            processId = rig.Id, callerToken = ProcessTokens.Issue(rig.Id), state,
+            lifecycle = state is null ? null : "hook:" + hook, @event = hook, hook = "claude",
+            toolUseId, toolName, agentId, agentType,
+        });
+
+    /// <summary>
+    /// A Bash call running a test suite prints nothing through the agent for as long as it runs. The 2026-12 inbox said
+    /// "no output for a while" over every such call; the agent's own hooks say a tool is running, and that is not quiet.
+    /// When the tool's end is reported and the silence goes on, it is — and it says what was checked.
+    /// </summary>
+    [Fact]
+    public async Task ARunningTool_IsNeverQuiet_HoweverLongTheScreenIsSilent()
+    {
+        var rig = Make();
+        await ShowAsync(rig, BusyClaude, "esc to interrupt");
+        await EventAsync(rig, "UserPromptSubmit", "working");
+        await EventAsync(rig, "PreToolUse", "working", toolUseId: "toolu_1", toolName: "Bash");
+
+        var at = Later(20 * 60);
+        var v = rig.Proc.CurrentActivity(at)!;
+        Assert.Equal(ActivityClassifier.Working, v.State);
+        Assert.Null(rig.Proc.QuietOf(v, at));
+
+        await EventAsync(rig, "PostToolUse", "working", toolUseId: "toolu_1", toolName: "Bash");
+        at = Later(20 * 60);
+        v = rig.Proc.CurrentActivity(at)!;
+        var quiet = rig.Proc.QuietOf(v, at);
+        Assert.NotNull(quiet);
+        Assert.Contains("no tool or subagent is running", quiet!.Why);
+    }
+
+    /// <summary>A failed tool ends as surely as one that succeeded (PostToolUseFailure), or the terminal would read as running it forever.</summary>
+    [Fact]
+    public async Task AFailedTool_EndsTheToolCall()
+    {
+        var rig = Make();
+        await ShowAsync(rig, BusyClaude, "esc to interrupt");
+        await EventAsync(rig, "PreToolUse", "working", toolUseId: "toolu_2", toolName: "Bash");
+        await EventAsync(rig, "PostToolUseFailure", "working", toolUseId: "toolu_2", toolName: "Bash");
+        var at = Later(20 * 60);
+        Assert.NotNull(rig.Proc.QuietOf(rig.Proc.CurrentActivity(at), at));
+    }
+
+    /// <summary>A subagent works off screen: its start, and every hook of its, is the agent alive; its stop ends that.</summary>
+    [Fact]
+    public async Task ARunningSubagent_IsNeverQuiet_ItsStopEndsIt()
+    {
+        var rig = Make();
+        await ShowAsync(rig, BusyClaude, "esc to interrupt");
+        await EventAsync(rig, "UserPromptSubmit", "working");
+        await EventAsync(rig, "SubagentStart", agentId: "a-1", agentType: "Explore");
+        var at = Later(20 * 60);
+        Assert.Null(rig.Proc.QuietOf(rig.Proc.CurrentActivity(at), at));
+
+        await EventAsync(rig, "SubagentStop", agentId: "a-1", agentType: "Explore");
+        at = Later(20 * 60);
+        Assert.NotNull(rig.Proc.QuietOf(rig.Proc.CurrentActivity(at), at));
+    }
+
+    /// <summary>
+    /// An agent with no tool hooks (a codex running cargo build) is told apart from a stuck one by the process tree: a
+    /// process under the terminal using CPU is work. Only a tree that stays still for a while is quiet, and says so.
+    /// </summary>
+    [Fact]
+    public async Task ABusyProcessUnderTheTerminal_IsNotQuiet_AStillOneIs()
+    {
+        long cpu = 100;
+        var rig = Make();
+        rig.Proc.ProcessTable = () => [new(1, 0, "claude", [], 10), new(5, 1, "cargo", ["build"], cpu)];
+        await ShowAsync(rig, BusyClaude, "esc to interrupt");
+        await EventAsync(rig, "UserPromptSubmit", "working");
+
+        var t = DateTime.UtcNow.AddMinutes(10);
+        Assert.Null(rig.Proc.QuietOf(rig.Proc.CurrentActivity(t), t)); // a first look: a baseline, no claim
+        cpu += 50;
+        t = t.AddSeconds(1);
+        Assert.Null(rig.Proc.QuietOf(rig.Proc.CurrentActivity(t), t)); // it used CPU: busy
+        // Still for less than the hold: a build pausing on the network does not flip it.
+        t = t.AddSeconds(ManagedProcess.ChildBusyHold.TotalSeconds / 2);
+        Assert.Null(rig.Proc.QuietOf(rig.Proc.CurrentActivity(t), t));
+        // Still for longer: quiet, and it says what it checked.
+        t = t.AddSeconds(ManagedProcess.ChildBusyHold.TotalSeconds);
+        rig.Proc.QuietOf(rig.Proc.CurrentActivity(t), t);
+        t = t.AddSeconds(1);
+        var quiet = rig.Proc.QuietOf(rig.Proc.CurrentActivity(t), t);
+        Assert.NotNull(quiet);
+        Assert.Contains("no process under it is using CPU", quiet!.Why);
+    }
+
+    /// <summary>Ctrl+Z: a suspended agent is waiting to be brought back, not stuck.</summary>
+    [Fact]
+    public async Task ASuspendedTerminal_IsNeverQuiet()
+    {
+        var rig = Make();
+        await ShowAsync(rig, BusyClaude, "esc to interrupt");
+        await EventAsync(rig, "UserPromptSubmit", "working");
+        var at = Later(20 * 60);
+        Assert.NotNull(rig.Proc.QuietOf(rig.Proc.CurrentActivity(at), at));
+        rig.Proc.UnderJobParent = true;
+        rig.Proc.StoppedProbe = _ => true;
+        rig.Proc.RefreshSuspended();
+        Assert.True(rig.Proc.IsSuspended);
+        Assert.Null(rig.Proc.QuietOf(rig.Proc.CurrentActivity(at), at));
+    }
+
+    /// <summary>
+    /// The agent quit (SessionEnd): nothing it said is still true. Its working report used to hold until the next process
+    /// lookup — or, for an agent spawned as the terminal itself, for good — and the terminal read as working.
+    /// </summary>
+    [Fact]
+    public async Task SessionEnd_LeavesNoWorkingRecord()
+    {
+        var rig = Make();
+        await ShowAsync(rig, IdleClaude, "bypass permissions");
+        await EventAsync(rig, "UserPromptSubmit", "working");
+        await EventAsync(rig, "PreToolUse", "working", toolUseId: "toolu_3", toolName: "Bash");
+        Assert.Equal(ActivityClassifier.Working, rig.Proc.CurrentActivity(Later(1))!.State);
+
+        await EventAsync(rig, "SessionEnd");
+        Assert.Null(rig.Proc.LifecycleForTest);
+        var v = rig.Proc.CurrentActivity(Later(30))!;
+        Assert.NotEqual(ActivityClassifier.Working, v.State);
+        Assert.False(ActivityClassifier.IsOwnWord(v));
+    }
+
+    /// <summary>An event is the terminal's own word: another terminal's token, or none, is refused and changes nothing.</summary>
+    [Fact]
+    public async Task AnEvent_IsTheTerminalsOwnWordOnly()
+    {
+        var rig = Make();
+        await ShowAsync(rig, BusyClaude, "esc to interrupt");
+        await EventAsync(rig, "UserPromptSubmit", "working");
+        var reply = await CallAsync(rig, new { processId = rig.Id, @event = "PreToolUse", toolUseId = "x", hook = "claude" });
+        Assert.True(reply.TryGetProperty("error", out _));
+        var at = Later(20 * 60);
+        Assert.NotNull(rig.Proc.QuietOf(rig.Proc.CurrentActivity(at), at));
+    }
+
+    /// <summary>A hook this build has never heard of is ignored, not refused: a newer agent's events cost nothing.</summary>
+    [Fact]
+    public async Task AnUnknownEvent_IsIgnored()
+    {
+        var rig = Make();
+        var reply = await CallAsync(rig, new { processId = rig.Id, callerToken = ProcessTokens.Issue(rig.Id), @event = "SomeFutureHook", hook = "claude" });
+        Assert.False(reply.TryGetProperty("error", out _));
+    }
 }

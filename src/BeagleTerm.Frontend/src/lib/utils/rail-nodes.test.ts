@@ -1,5 +1,4 @@
 import { describe, it, expect, afterEach } from 'vitest';
-import { STALL_AFTER_MS } from './activity-state';
 import {
   aggregateNodes,
   buildDesktopNodes,
@@ -14,6 +13,7 @@ import {
   LEAF_ORB,
   LEAF_TONE,
   liveLeafOrb,
+  stalledWord,
   lostReason,
   leafStatus,
   visibleChildren,
@@ -384,16 +384,19 @@ describe('row text (§5.3, §7.4)', () => {
 
 describe('stalled is drawn, not stored (§2.4)', () => {
   const now = 10_000_000;
-  it('draws a working leaf silent past STALL_AFTER_MS as stalled, as the tab ring does', () => {
-    expect(liveLeafOrb('working', now - STALL_AFTER_MS - 1, now)).toBe('stalled');
-    expect(liveLeafOrb('working', now - STALL_AFTER_MS, now)).toBe('working');
-    expect(isStalled('working', now - STALL_AFTER_MS - 1, now)).toBe(true);
+  it('draws a working leaf stalled when, and only when, the daemon says it has gone quiet', () => {
+    expect(liveLeafOrb('working', { since: now - 60_000, why: 'no tool or subagent is running' })).toBe('stalled');
+    expect(isStalled('working', { since: now - 60_000 })).toBe(true);
+    expect(liveLeafOrb('working', null)).toBe('working');
+    expect(liveLeafOrb('working', undefined)).toBe('working');
   });
-  it('never calls a leaf with no output time, or one that is not working, stalled', () => {
-    expect(liveLeafOrb('working', null, now)).toBe('working');
-    expect(liveLeafOrb('working', undefined, now)).toBe('working');
-    expect(liveLeafOrb('needs', 0, now)).toBe('needs');
-    expect(liveLeafOrb('quiet', 0, now)).toBeNull();
+  it('never calls a leaf that is not working stalled', () => {
+    expect(liveLeafOrb('needs', { since: 0 })).toBe('needs');
+    expect(liveLeafOrb('quiet', { since: 0 })).toBeNull();
+  });
+  it('says how long it has been quiet, from the daemon\'s last sign of life', () => {
+    expect(stalledWord({ since: now - 12 * 60_000 }, now)).toBe('no output for 12m');
+    expect(stalledWord({ since: now - 20_000 }, now)).toBe('no output for a while');
   });
 });
 
