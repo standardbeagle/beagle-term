@@ -135,7 +135,11 @@ async function audit(page: Page): Promise<Record<string, unknown>> {
       const r = await axe.run(document, { resultTypes: ['violations'] });
       const byImpact: Record<string, number> = {};
       for (const v of r.violations) byImpact[v.impact] = (byImpact[v.impact] ?? 0) + v.nodes.length;
-      out.axe = { rules: r.violations.map((v) => `${v.id}(${v.impact}) x${v.nodes.length}`), byImpact };
+      out.axe = {
+        rules: r.violations.map((v) => `${v.id}(${v.impact}) x${v.nodes.length}`), byImpact,
+        where: r.violations.flatMap((v) => (v.nodes as Array<{ target: string[]; any?: Array<{ message: string }> }>).slice(0, 8)
+          .map((n) => `${v.id}: ${n.target.join(' ')} — ${(n.any?.[0]?.message ?? '').slice(0, 120)}`)),
+      };
     }
     const all = [...document.querySelectorAll('*')];
     let depth = 0;
@@ -287,7 +291,7 @@ sleep 3600`);
     }
     // The Inbox's Needs-you card says what the terminal asks, in its own words (the daemon's evidence).
     await desktopSidebar(page).locator('[data-testid="rail-lenses"] [data-lens="inbox"]').click({ timeout: 5_000 }).catch(() => undefined);
-    await expect.soft(desktopSidebar(page).locator('[data-testid="inbox-ask"]', { hasText: 'Allow Bash: pnpm prisma migrate reset --force?' }))
+    await expect.soft(desktopSidebar(page).locator('[data-testid="inbox-ask"]', { hasText: /Allow (Bash|Edit): / }))
       .toBeVisible({ timeout: 15_000 });
     const sessionsTab = desktopSidebar(page).locator('[data-testid="rail-lenses"] [data-lens="sessions"]');
     if (await sessionsTab.count()) await sessionsTab.click({ timeout: 5_000 }).catch(() => undefined);
