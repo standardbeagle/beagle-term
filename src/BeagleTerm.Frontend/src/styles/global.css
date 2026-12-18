@@ -116,7 +116,9 @@
   --tx-error: color-mix(in srgb, var(--intent-error) 55%, var(--text-primary));
   --tx-warn: color-mix(in srgb, var(--intent-warning) 60%, var(--text-primary));
   --tx-done: color-mix(in srgb, var(--intent-success) 70%, var(--text-primary));
-  /* === end left rail === */
+  /* The meta line on the row in front (its background is --surface-hover): --text-subtle there is under AA. */
+  --rail-meta-front: color-mix(in srgb, var(--text-primary) 60%, var(--text-subtle));
+/* === end left rail === */
 
   /* === Non-color tokens (unchanged, not theme-dependent) === */
   --font-mono: 'Cascadia Code', 'Consolas', 'Monaco', 'Courier New', monospace;

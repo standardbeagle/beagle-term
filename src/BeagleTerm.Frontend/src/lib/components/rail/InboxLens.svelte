@@ -51,6 +51,7 @@
     return reduce ? { duration: 0 } : { delay: SETTLE_DELAY_MS, duration: SETTLE_DURATION_MS, easing: cubicOut };
   }
   import { inboxStore } from '$lib/stores/inbox.svelte';
+  import { processActivity } from '$lib/stores/process-activity.svelte';
   import { railClock, railStore } from '$lib/stores/rail.svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
@@ -236,7 +237,11 @@
     const card = entry.card;
     if (!card) return [];
     const out: MetaPhrase[] = [];
-    if (card.context) out.push({ key: 'ctx', text: card.context, title: card.context, elide: true });
+    // Not the card's own title a second time: a program named after its terminal is its own "agent"
+    // ("shop-api · claude-auth-tokens" under "claude-auth-tokens").
+    const suffix = ` · ${entry.title}`;
+    const context = card.context === entry.title ? '' : card.context?.endsWith(suffix) ? card.context.slice(0, -suffix.length) : card.context;
+    if (context) out.push({ key: 'ctx', text: context, title: card.context ?? context, elide: true });
     entry.where.forEach((text, i) => out.push({ key: `w${i}`, text, title: entry.whereTitle ?? text }));
     return out;
   }
@@ -259,6 +264,17 @@
     // The work it holds, unless a phrase already said it ("waiting on 1 subagent").
     if (card.work && !rest.some((t) => t.includes(card.work!))) out.push({ key: 'work', text: card.work });
     return out;
+  }
+
+  /**
+   * What a terminal waiting on you is asking, in its own words: the daemon's evidence for the wait (an agent's hook,
+   * `beaglectl activity report --evidence`). "terminal waits for input" said that something waited, not what.
+   */
+  function askOf(entry: InboxEntry): string | null {
+    if (entry.section !== 'needs' || entry.item.kind !== 'thread') return null;
+    const id = (entry.item.node as { activityId?: string | null }).activityId;
+    const a = id ? processActivity.get(id) : undefined;
+    return a?.state === 'needs-input' && a.evidence ? a.evidence : null;
   }
 
   function metaOf(entry: InboxEntry): MetaPhrase[] {
@@ -366,6 +382,7 @@
                 </span>
                 {#if entry.card}<span class="ctx" data-testid="inbox-card-context"><MetaLine phrases={contextOf(entry)} />{#if entry.card.host}<span class="host-chip" title={entry.card.hostTitle} data-testid="inbox-card-host">{entry.card.host}</span>{/if}</span>{/if}
                 <MetaLine phrases={metaOf(entry)} />
+                {#if askOf(entry)}<span class="ask" data-testid="inbox-ask" title={askOf(entry)}>{askOf(entry)}</span>{/if}
                 {#if entry.hostLine && entry.hostLine.length > 0}
                   <span class="host-line">{entry.hostLine.join(' · ')}</span>
                 {/if}
@@ -806,5 +823,18 @@
 
   .zero-sub {
     max-width: 24ch;
+  }
+
+  /* The question itself, under the card's state line: two lines at most, in the body text colour. */
+  .ask {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    margin-top: 2px;
+    font-size: var(--fs-meta);
+    line-height: 1.4;
+    color: var(--text-primary);
   }
 </style>

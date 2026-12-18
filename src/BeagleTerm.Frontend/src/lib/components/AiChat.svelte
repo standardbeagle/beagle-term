@@ -814,7 +814,7 @@
       {/if}
       <!-- Always present and never waits on the host: the overlay goes at once, and the close
            itself is confirmed in the background (agent-close), with a toast when it is not. -->
-      <button type="button" class="close-btn" data-testid="chat-close" onclick={() => onClose?.()} title={pane ? 'Close (ends the agent)' : 'Close (Escape)'}>
+      <button type="button" class="close-btn" data-testid="chat-close" onclick={() => onClose?.()} title={pane ? 'Close (ends the agent)' : 'Close (Escape)'} aria-label={pane ? 'Close the chat (ends the agent)' : 'Close the chat'}>
         ✕
       </button>
     </div>
@@ -986,12 +986,14 @@
       onblur={(e) => { if (e.relatedTarget || !inputRef?.disabled) composerHadFocus = false; }}
       onkeydown={(e) => { if (!handleSlashKey(e)) handleKeyDownInner(e); }}
       placeholder={placeholder}
+      aria-label="Message {provider.title}"
       disabled={inputDisabled}
       rows="1"
     ></textarea>
     <button
       type="button"
       class="send-btn"
+      aria-label={session.isProcessing && onQueueMessage ? 'Queue the message' : 'Send the message'}
       onclick={() => sendMessage()}
       disabled={sendDisabled}
       title={session.isProcessing && onQueueMessage ? 'Queue (Enter) · Interrupt and send (Ctrl+Enter)' : 'Send (Enter)'}
@@ -1659,6 +1661,12 @@
   .input-area textarea:focus {
     outline: none;
     border-color: var(--provider-accent);
+  }
+
+  /* The keyboard's focus is drawn, not only tinted: a border colour alone is easy to miss. */
+  .input-area textarea:focus-visible {
+    outline: 2px solid var(--focus-ring, var(--provider-accent));
+    outline-offset: 1px;
   }
 
   .input-area textarea:disabled {

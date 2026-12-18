@@ -1013,6 +1013,8 @@
     </DesktopSidebar>
     </IsolatedRegion>
     <main class="main">
+      <!-- The page's one heading, for screen readers (a page with none fails axe's page-has-heading-one). -->
+      <h1 class="visually-hidden">BeagleTerm</h1>
       <!-- Questions waiting on the user, from every terminal and host: the highest-priority line, first. -->
       <IsolatedRegion name="questions pill"><QuestionsPill /></IsolatedRegion>
       <!-- The one Action bar: what waits on the user's decision about a host or the window (a held local server,

@@ -251,7 +251,14 @@
     if (who && whoLine && !failure.length) out.push({ key: 'who', text: whoLine, title: whoLine, elide: true });
     if (placeLine) out.push({ key: 'place', text: placeLine, title: placeLine, elide: true });
     const word = inBackground ? IN_BACKGROUND_WORD : stalled && quiet ? stalledWord(quiet, now) : STATUS_WORD[node.status];
-    if (word) out.push({ key: 'state', text: word, tone: LEAF_TONE[node.status], ...(stalled && quiet?.why ? { title: `${word}, and ${quiet.why}` } : {}) });
+    if (word) {
+      const state: MetaPhrase = { key: 'state', text: word, tone: LEAF_TONE[node.status], ...(stalled && quiet?.why ? { title: `${word}, and ${quiet.why}` } : {}) };
+      // A state that asks something of the user (waiting on you, lost, disconnected) leads the line: the line drops
+      // phrases from its end when the rail is narrow, and "waits for you" behind a project and a branch was the
+      // phrase dropped, leaving a row that needed the user looking like every working one beside it.
+      if (state.tone === 'needs' || state.tone === 'err' || state.tone === 'warn') out.unshift(state);
+      else out.push(state);
+    }
     const why = lostReason(node);
     if (why) out.push({ key: 'why', text: why });
     failure.forEach((text, i) => out.push({ key: `fail${i}`, text, tone: i === 0 ? 'err' : undefined }));
@@ -436,6 +443,12 @@
   /* The process in front on its desktop: what a taskbar's active tab used to say. */
   .node.foreground {
     background: var(--bg-hover, var(--bg-tertiary));
+  }
+
+  /* Its meta line on that background: --text-subtle there measured 3.8:1 (axe, the UX gallery), under AA's 4.5:1
+     for text this small. Lifted toward the title colour, it stays the quieter line and passes. */
+  .node.foreground :global(.m) {
+    color: var(--rail-meta-front);
   }
 
   .node {
