@@ -140,6 +140,24 @@ internal static class SpareHostPool
     /// <summary><c>off</c>/<c>0</c>/<c>false</c>/<c>no</c> switches the spare host off.</summary>
     internal const string EnvVar = "BEAGLE_SPARE_HOST";
 
+    /// <summary>Minutes an unclaimed spare is kept (<see cref="IdleLifetime"/>); <c>never</c> keeps it for good.</summary>
+    internal const string IdleEnvVar = "BEAGLE_SPARE_HOST_IDLE_MINUTES";
+
+    /// <summary>
+    /// How long a ready spare nobody claims is kept. A spare is a whole PowerShell host held for the next tab: what makes a
+    /// tab opened during a burst (a restore, a split, a few agents started together) cost milliseconds instead of a host
+    /// build. Kept for good it is memory an idle machine never gets back; after this long with no tab opened it is
+    /// disposed, and the next tab builds its own (a cold <c>sm.connect</c> again) and starts the next spare.
+    /// </summary>
+    internal static TimeSpan? IdleLifetime(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return TimeSpan.FromMinutes(10);
+        var v = value.Trim();
+        if (v.Equals("never", StringComparison.OrdinalIgnoreCase)) return null;
+        return double.TryParse(v, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var minutes) && minutes > 0
+            ? TimeSpan.FromMinutes(minutes) : TimeSpan.FromMinutes(10);
+    }
+
     /// <summary>The daemon's pool, or null when <see cref="EnvVar"/> switches it off.</summary>
     public static SpareHostPool<SpareHost>? CreateForDaemon()
     {
@@ -156,7 +174,8 @@ internal static class SpareHostPool
             var spare = SpareHost.Build(spec);
             MemoryTrim.Schedule("spare host built");
             return spare;
-        });
+        }, idleLifetime: IdleLifetime(System.Environment.GetEnvironmentVariable(IdleEnvVar)),
+           onExpired: () => MemoryTrim.Schedule("spare host expired"));
     }
 
     internal static bool IsEnabled(string? value)
@@ -215,6 +234,10 @@ internal sealed class SpareHostPool<TSpare> : IDisposable where TSpare : class, 
     private int _demand;
     private SpareHostSpec? _wanted;
     private bool _disposed;
+    private readonly TimeSpan? _idleLifetime;
+    private readonly TimeProvider _time;
+    private readonly Action? _onExpired;
+    private ITimer? _expiry;
 
     private sealed record Entry(TSpare Spare, SpareHostSpec Spec, string RcFingerprint);
 
@@ -234,10 +257,42 @@ internal sealed class SpareHostPool<TSpare> : IDisposable where TSpare : class, 
     /// Runs a build off the caller's thread; a dedicated below-normal thread by default. Tests pass
     /// their own to control when it runs.
     /// </param>
-    public SpareHostPool(Func<SpareHostSpec, TSpare> build, Action<Action>? startBuild = null)
+    /// <param name="idleLifetime">How long a ready spare nobody claims is kept (null: for good).</param>
+    /// <param name="onExpired">After an expired spare is disposed (the daemon trims its memory then).</param>
+    public SpareHostPool(Func<SpareHostSpec, TSpare> build, Action<Action>? startBuild = null,
+        TimeSpan? idleLifetime = null, TimeProvider? time = null, Action? onExpired = null)
     {
         _build = build;
         _startBuild = startBuild ?? StartOnDedicatedThread;
+        _idleLifetime = idleLifetime;
+        _time = time ?? TimeProvider.System;
+        _onExpired = onExpired;
+    }
+
+    /// <summary>
+    /// Under the lock: (re)starts the ready spare's idle clock, or stops it when there is none. A spare that outlives it is
+    /// disposed (<see cref="SpareHostPool.IdleLifetime"/>); nothing refills until the next connect asks.
+    /// </summary>
+    private void ArmExpiryLocked()
+    {
+        _expiry?.Dispose();
+        _expiry = null;
+        if (_ready is not { } ready || _idleLifetime is not { } lifetime || _disposed) return;
+        _expiry = _time.CreateTimer(_ => Expire(ready), null, lifetime, Timeout.InfiniteTimeSpan);
+    }
+
+    private void Expire(Entry entry)
+    {
+        lock (_lock)
+        {
+            if (!ReferenceEquals(_ready, entry)) return;
+            _ready = null;
+            _expiry?.Dispose();
+            _expiry = null;
+        }
+        ServerLog.Log($"spare PowerShell host unclaimed for {_idleLifetime?.TotalMinutes:0} min; disposed (the next tab builds its own)", "spare");
+        DisposeInBackground(entry.Spare);
+        _onExpired?.Invoke();
     }
 
     /// <summary>For tests and diagnostics: whether a spare is ready, and whether one is building.</summary>
@@ -293,6 +348,7 @@ internal sealed class SpareHostPool<TSpare> : IDisposable where TSpare : class, 
             if (_ready is { } ready)
             {
                 _ready = null;
+                ArmExpiryLocked();
                 if (ready.Spec.Matches(spec) && ready.RcFingerprint == spec.RcFingerprint())
                     return ready.Spare;
                 stale = ready;
@@ -418,6 +474,7 @@ internal sealed class SpareHostPool<TSpare> : IDisposable where TSpare : class, 
             else if (_ready is null)
             {
                 _ready = built;
+                ArmExpiryLocked();
                 pending.Done.TrySetResult(null);
             }
             else
@@ -437,6 +494,7 @@ internal sealed class SpareHostPool<TSpare> : IDisposable where TSpare : class, 
             if (!_disposed && _ready is null)
             {
                 _ready = entry;
+                ArmExpiryLocked();
                 return;
             }
         }
@@ -488,6 +546,8 @@ internal sealed class SpareHostPool<TSpare> : IDisposable where TSpare : class, 
             _disposed = true;
             ready = _ready;
             _ready = null;
+            _expiry?.Dispose();
+            _expiry = null;
         }
         ready?.Spare.Dispose();
     }
