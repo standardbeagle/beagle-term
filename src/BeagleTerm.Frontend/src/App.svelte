@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { loadSettingsOverlay, loadProjectPanel } from '$lib/components/lazy-components';
   import { onMount, tick, flushSync, untrack } from 'svelte';
   import { startProcessLook } from '$lib/stores/process-look.svelte';
   import { startProcessPlaces } from '$lib/stores/process-places.svelte';
@@ -73,7 +74,6 @@
   import { authPromptStore } from '$lib/stores/auth-prompts.svelte';
   import { subscribeIframeRouting } from '$lib/stores/iframe-routing';
   import AttachSessionDialog from '$lib/components/AttachSessionDialog.svelte';
-  import SettingsOverlay from '$lib/components/SettingsOverlay.svelte';
   import CommandFormOverlay from '$lib/components/forms/CommandFormOverlay.svelte';
   import MessagesPopover from '$lib/components/marks/MessagesPopover.svelte';
   import InterviewPopup from '$lib/components/surfaces/interview/InterviewPopup.svelte';
@@ -82,7 +82,6 @@
   import { questionsStore } from '$lib/stores/questions.svelte';
   import FleetPanel from '$lib/components/fleet/FleetPanel.svelte';
   import { fleetPanel } from '$lib/stores/fleet-allocation.svelte';
-  import ProjectPanel from '$lib/components/project/ProjectPanel.svelte';
   import { projectPanel } from '$lib/stores/project-summary.svelte';
   import type { FleetAgent } from '$lib/types/fleet';
   import ReportProblem from '$lib/components/ReportProblem.svelte';
@@ -1357,15 +1356,20 @@
   <CommandFormOverlay />
   <!-- The first-run tour (Settings → Help & assist). -->
   <AssistTour />
+  <!-- Loaded on first open (lazy-components.ts); cached after, so a reopen never shows a pending state. -->
   {#if settingsDialog.isOpen}
-    <SettingsOverlay onClose={() => settingsDialog.close()} />
+    {#await loadSettingsOverlay() then { default: SettingsOverlay }}
+      <SettingsOverlay onClose={() => settingsDialog.close()} />
+    {/await}
   {/if}
   {#if fleetPanel.isOpen}
     <FleetPanel onClose={() => fleetPanel.close()} onFocusAgent={focusFleetAgent} />
   {/if}
   {#if projectPanel.key}
-    <ProjectPanel projectKey={projectPanel.key} onClose={() => projectPanel.close()}
-      onFocusTerminal={(processId) => focusProjectTerminal(processId)} />
+    {#await loadProjectPanel() then { default: ProjectPanel }}
+      <ProjectPanel projectKey={projectPanel.key} onClose={() => projectPanel.close()}
+        onFocusTerminal={(processId) => focusProjectTerminal(processId)} />
+    {/await}
   {/if}
   {#if reportDialog.open}
     <ReportProblem onClose={() => reportDialog.hide()} />
