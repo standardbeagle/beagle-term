@@ -445,6 +445,12 @@
     background: var(--bg-hover, var(--bg-tertiary));
   }
 
+  /* Its meta line on that background: --text-subtle there measured 3.8:1 (axe, the UX gallery), under AA's 4.5:1
+     for text this small. Lifted toward the title colour, it stays the quieter line and passes. */
+  .node.foreground :global(.m) {
+    color: var(--rail-meta-front);
+  }
+
   .node {
     position: relative;
     display: flex;
