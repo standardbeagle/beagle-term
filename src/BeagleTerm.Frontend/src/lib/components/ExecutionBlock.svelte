@@ -270,7 +270,7 @@
     <span class="prompt">$</span>
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <span class="command" class:has-card={showHelpCard} onmouseenter={() => hoverCommand(true)} onmouseleave={() => hoverCommand(false)}>
-      {#if daemonName}<span data-testid="pty-name" title={execution.command}>{daemonName.name}</span>{:else}{execution.command}{/if}
+      {#if daemonName}<span class="command-text" data-testid="pty-name" title={execution.command}>{daemonName.name}</span>{:else}<span class="command-text" title={execution.command}>{execution.command}</span>{/if}
       {#if showHelpCard}
         <HelpCard line={execution.command} sessionManagerId={execution.sessionManagerId} onClose={() => { showHelpCard = false; }} />
       {/if}
@@ -656,6 +656,17 @@
   .command {
     color: var(--fg-primary);
     position: relative; /* anchors the help card */
+    min-width: 0;
+    display: flex;
+  }
+
+  /* One line, however long the command: a long script path wrapped the header onto three lines and pushed the
+     terminal down. The whole line is its tooltip. */
+  .command-text {
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
   }
 
   .badge {
