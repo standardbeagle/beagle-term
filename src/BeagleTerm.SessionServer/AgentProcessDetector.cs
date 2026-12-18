@@ -150,46 +150,145 @@ internal static class AgentProcessDetector
         return [];
     }
 
-    private static List<ProcInfo> LinuxSnapshot()
+    private static readonly ProcTableReader s_proc = new("/proc");
+
+    private static List<ProcInfo> LinuxSnapshot() => s_proc.Walk();
+
+    /// <summary>How long a command line is trusted before it is read again although its process looks unchanged.</summary>
+    internal static readonly TimeSpan CmdlineMaxAge = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// Walks a <c>/proc</c>-shaped tree, remembering the command lines of the processes the last walk saw. A command
+    /// line is fixed at exec, and an exec changes the process's name (comm) with it, so a pid whose start time and comm
+    /// are what they were is the same program and its cmdline is not read again. Every walk used to read both files of
+    /// every process on the host (and through a stream and a string each): on an agent host with builds running, a
+    /// thousand opens and a few hundred kilobytes of garbage a second for command lines that had not changed. An entry
+    /// is still re-read after <see cref="CmdlineMaxAge"/>, for a program that rewrites its own argv without renaming
+    /// itself.
+    /// </summary>
+    internal sealed class ProcTableReader(string root, Func<long>? clockMs = null)
     {
-        var list = new List<ProcInfo>();
-        foreach (var dir in Directory.EnumerateDirectories("/proc"))
+        private sealed class Cached(long start, byte[] comm, string name, string[] args, long readAtMs)
         {
-            if (!int.TryParse(Path.GetFileName(dir), out var pid)) continue;
-            try
-            {
-                var stat = File.ReadAllText(Path.Combine(dir, "stat"));
-                // pid (comm) state ppid …  — comm may contain spaces and parentheses, so cut at the LAST ')'.
-                var close = stat.LastIndexOf(')');
-                var open = stat.IndexOf('(');
-                if (close < 0 || open < 0) continue;
-                var comm = stat[(open + 1)..close];
-                var rest = stat[(close + 2)..].Split(' ');
-                if (rest.Length < 2 || !int.TryParse(rest[1], out var ppid)) continue;
-                // utime, stime, cutime and cstime, fields 14-17 of stat (rest[0] is field 3): its own CPU and that of the
-                // children it has reaped, so a make whose compilers each live a second still shows the work they did.
-                long cpu = -1;
-                if (rest.Length > 14)
-                {
-                    long sum = 0;
-                    for (var f = 11; f <= 14 && cpu == -1; f++)
-                        if (long.TryParse(rest[f], out var v)) sum += v; else cpu = -2;
-                    cpu = cpu == -2 ? -1 : sum;
-                }
-                var args = Array.Empty<string>();
-                try
-                {
-                    args = File.ReadAllText(Path.Combine(dir, "cmdline")).Split('\0', StringSplitOptions.RemoveEmptyEntries);
-                }
-                catch (IOException) { }
-                // comm is cut to 15 chars; argv[0] is the full name when the process has one.
-                var name = args.Length > 0 ? args[0] : comm;
-                list.Add(new ProcInfo(pid, ppid, name, args.Skip(1).ToArray(), cpu));
-            }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
+            public readonly long Start = start;
+            public readonly byte[] Comm = comm;
+            public readonly string Name = name;
+            public readonly string[] Args = args;
+            public readonly long ReadAtMs = readAtMs;
+            public long SeenIn;
         }
-        return list;
+
+        private readonly object _lock = new();
+        private readonly Dictionary<int, Cached> _cmdlines = new();
+        private readonly byte[] _stat = new byte[4096];
+        private readonly Func<long> _clockMs = clockMs ?? (() => Environment.TickCount64);
+        private long _walk;
+
+        /// <summary>How many cmdline files the walks have read (the regression guard counts them).</summary>
+        public long CmdlinesRead { get; private set; }
+
+        /// <summary>How many processes' command lines are remembered.</summary>
+        public int Remembered { get { lock (_lock) return _cmdlines.Count; } }
+
+        public List<ProcInfo> Walk()
+        {
+            var list = new List<ProcInfo>();
+            lock (_lock)
+            {
+                var walk = ++_walk;
+                var nowMs = _clockMs();
+                foreach (var dir in Directory.EnumerateDirectories(root))
+                {
+                    if (!int.TryParse(Path.GetFileName(dir.AsSpan()), out var pid)) continue;
+                    try
+                    {
+                        var n = ReadSmall(Path.Combine(dir, "stat"), _stat);
+                        if (ParseStat(_stat.AsSpan(0, n)) is not { } st) continue;
+                        var comm = _stat.AsSpan(st.CommStart, st.CommLength);
+                        if (!_cmdlines.TryGetValue(pid, out var cached) || cached.Start != st.Start
+                            || !comm.SequenceEqual(cached.Comm) || nowMs - cached.ReadAtMs >= CmdlineMaxAge.TotalMilliseconds)
+                        {
+                            var commText = System.Text.Encoding.UTF8.GetString(comm);
+                            var args = Array.Empty<string>();
+                            try
+                            {
+                                CmdlinesRead++;
+                                args = File.ReadAllText(Path.Combine(dir, "cmdline")).Split('\0', StringSplitOptions.RemoveEmptyEntries);
+                            }
+                            catch (IOException) { }
+                            // comm is cut to 15 chars; argv[0] is the full name when the process has one.
+                            cached = new Cached(st.Start, comm.ToArray(), args.Length > 0 ? args[0] : commText,
+                                args.Length > 1 ? args[1..] : [], nowMs);
+                            _cmdlines[pid] = cached;
+                        }
+                        cached.SeenIn = walk;
+                        list.Add(new ProcInfo(pid, st.ParentPid, cached.Name, cached.Args, st.Cpu));
+                    }
+                    catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
+                }
+                // A process that has gone takes its line with it, so the cache is never larger than the table.
+                if (_cmdlines.Count > list.Count)
+                    foreach (var (pid, c) in _cmdlines)
+                        if (c.SeenIn != walk) _cmdlines.Remove(pid);
+            }
+            return list;
+        }
+    }
+
+    /// <summary>Reads a small file into <paramref name="buffer"/> without a stream or a string; returns its length.</summary>
+    private static int ReadSmall(string path, byte[] buffer)
+    {
+        using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        var total = 0;
+        int read;
+        while (total < buffer.Length && (read = RandomAccess.Read(handle, buffer.AsSpan(total), total)) > 0) total += read;
+        return total;
+    }
+
+    internal readonly record struct StatFields(int CommStart, int CommLength, int ParentPid, long Cpu, long Start);
+
+    /// <summary>
+    /// <c>pid (comm) state ppid …</c> — comm may contain spaces and parentheses, so it is cut at the LAST ')'. The CPU
+    /// is utime + stime + cutime + cstime (fields 14-17): its own and that of the children it has reaped, so a make
+    /// whose compilers each live a second still shows the work they did; -1 when they cannot be read. Start is
+    /// field 22. Null for a line that is not a stat line.
+    /// </summary>
+    internal static StatFields? ParseStat(ReadOnlySpan<byte> stat)
+    {
+        var open = stat.IndexOf((byte)'(');
+        var close = stat.LastIndexOf((byte)')');
+        if (open < 0 || close < open || close + 2 > stat.Length) return null;
+        var rest = stat[(close + 2)..];
+        // rest[0] is field 3 (state); field f is rest[f - 3].
+        int ppid = 0;
+        long cpu = 0, start = -1;
+        var cpuOk = true;
+        var field = 3;
+        while (rest.Length > 0 && field <= 22)
+        {
+            var space = rest.IndexOf((byte)' ');
+            var token = space < 0 ? rest : rest[..space];
+            if (token.EndsWith((ReadOnlySpan<byte>)[(byte)'\n'])) token = token[..^1];
+            switch (field)
+            {
+                case 4:
+                    if (!System.Buffers.Text.Utf8Parser.TryParse(token, out ppid, out var c4) || c4 != token.Length) return null;
+                    break;
+                case >= 14 and <= 17:
+                    if (System.Buffers.Text.Utf8Parser.TryParse(token, out long v, out var cv) && cv == token.Length) cpu += v;
+                    else cpuOk = false;
+                    break;
+                case 22:
+                    if (System.Buffers.Text.Utf8Parser.TryParse(token, out long st, out var cs) && cs == token.Length) start = st;
+                    break;
+            }
+            field++;
+            if (space < 0) break;
+            rest = rest[(space + 1)..];
+        }
+        if (field <= 4) return null;
+        return new StatFields(open + 1, close - open - 1, ppid, cpuOk && field > 17 ? cpu : -1, start);
     }
 
     // Windows: Toolhelp gives pid, parent and exe name cheaply. It has no command line, so an

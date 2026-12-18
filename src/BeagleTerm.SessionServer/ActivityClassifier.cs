@@ -409,14 +409,19 @@ internal static class ActivityClassifier
             // numbered list whose first choice is "Yes".
             ["claude"] =
             [
-                new(R(@"\bDo you want to\b[^\n]*\?"), R(@"^\s*[│|]?\s*(?:[❯>›●]\s*)?1\.\s+Yes\b")),
+                new(R(@"\bDo you want to\b[^\n]*\?"), R(@"^(?>\s*)[│|]?\s*(?:[❯>›●]\s*)?1\.\s+Yes\b")),
                 // Plan mode's hand-back: "Would you like to proceed?" over "1. Yes, and auto-accept edits".
-                new(R(@"\bWould you like to\b[^\n]*\?"), R(@"^\s*[│|]?\s*(?:[❯>›●]\s*)?1\.\s+Yes\b")),
+                new(R(@"\bWould you like to\b[^\n]*\?"), R(@"^(?>\s*)[│|]?\s*(?:[❯>›●]\s*)?1\.\s+Yes\b")),
                 // A question Claude asks the user (AskUserQuestion): the question on a line of its own,
                 // its options, and the dialog's own footer, "Enter to select · ↑/↓ to navigate · Esc to
                 // cancel". The footer is Claude's chrome, never prose, and it is drawn only while the
                 // dialog is up — which is what lets the question be any line ending in "?".
-                new(R(@"(?m)^[ \t│|]*(?:☐|☒|✔|□|■)?[ \t]*([^\n?]{2,240}\?)[ \t│|]*$"),
+                // The indent is taken atomically: right-aligned chrome (a status line padded across a wide
+                // terminal) left hundreds of leading blanks that the indent, the gap and the question all could
+                // match, and the backtracking over every split cost ~10 ms a screen at 300 columns and ran past the
+                // 250 ms timeout on wider ones — a question no one saw, every tick of a busy agent. Only a question
+                // of one character would have needed a blank of the indent; there is none.
+                new(R(@"(?m)^(?>[ \t│|]*)(?:☐|☒|✔|□|■)?[ \t]*([^\n?]{2,240}\?)[ \t│|]*$"),
                     R(@"\bEnter to (?:select|confirm)\b|\bto navigate\b[^\n]*\bEsc to cancel\b", RegexOptions.IgnoreCase),
                     Reach: 40),
             ],
@@ -424,14 +429,14 @@ internal static class ActivityClassifier
             // Codex CLI: "Would you like to run the following command?" with "Yes, proceed (y)".
             ["codex"] =
             [
-                new(R(@"\bWould you like to\b[^\n]*\?"), R(@"\bYes, proceed\b|\(y\)\s*$|^\s*[│|]?\s*(?:[❯>›●]\s*)?1\.\s+Yes\b")),
+                new(R(@"\bWould you like to\b[^\n]*\?"), R(@"\bYes, proceed\b|\(y\)\s*$|^(?>\s*)[│|]?\s*(?:[❯>›●]\s*)?1\.\s+Yes\b")),
             ],
 
             // Gemini CLI: "Allow execution of: 'x'?" / "Apply this change?" with Allow once/always.
             ["gemini"] =
             [
                 new(R(@"\b(?:Allow execution|Apply this change|Do you want to)\b[^\n]*\?"),
-                    R(@"\bAllow (?:once|always|for this session)\b|^\s*[│|]?\s*(?:[❯>›●]\s*)?1\.\s+Yes\b")),
+                    R(@"\bAllow (?:once|always|for this session)\b|^(?>\s*)[│|]?\s*(?:[❯>›●]\s*)?1\.\s+Yes\b")),
             ],
         };
 
