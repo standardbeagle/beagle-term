@@ -155,6 +155,8 @@
   @media (prefers-reduced-motion: reduce) {
     .orb.flow .spin, .orb.halo, .orb[data-s='running'] .breathe { animation: none; }
     .orb.halo { box-shadow: 0 0 0 3px color-mix(in srgb, var(--st-needs) 30%, transparent); }
+    /* An arc that cannot turn reads as a spinner frozen mid-turn: close it into the solid ring. */
+    .orb.flow .spin circle { stroke-dasharray: none; }
   }
 
   :global(:root[data-dormant]) .orb.flow .spin,

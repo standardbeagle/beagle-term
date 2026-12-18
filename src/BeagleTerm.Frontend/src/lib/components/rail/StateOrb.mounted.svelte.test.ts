@@ -67,4 +67,11 @@ describe('StateOrb: a stopped spinner is a solid ring', () => {
   it('never marks another state as flowing', async () => {
     expect((await orb({ state: 'running', flow: true })).classList.contains('flow')).toBe(false);
   });
+
+  it('under reduced motion closes the arc into the solid ring rather than freezing it', async () => {
+    const { readFileSync } = await import('node:fs');
+    const css = readFileSync('src/lib/components/rail/StateOrb.svelte', 'utf8').split('<style>')[1].replace(/\/\*[\s\S]*?\*\//g, '');
+    const media = css.slice(css.indexOf('@media (prefers-reduced-motion: reduce)'));
+    expect(media).toMatch(/\.orb\.flow \.spin circle\s*\{\s*stroke-dasharray:\s*none;/);
+  });
 });
