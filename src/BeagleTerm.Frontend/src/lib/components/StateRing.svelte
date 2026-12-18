@@ -109,7 +109,6 @@
     aspect-ratio: 1;
     background: conic-gradient(transparent 0 55%, var(--accent-blue) 92%, transparent);
     transform: translate(-50%, -50%);
-    will-change: transform;
     animation: ring-spin 1.6s linear infinite;
   }
 
