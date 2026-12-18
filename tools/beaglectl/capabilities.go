@@ -58,6 +58,8 @@ var cliFeatures = []cliFeature{
 		desc: "beaglectl shutdown status [--json]: is this host's session server about to stop or be replaced, why, how long is left, which terminals are still working"},
 	{name: "shutdown.announce", verb: "shutdown", method: "server.announceShutdown",
 		desc: "beaglectl shutdown announce|cancel: warn every terminal and start (or end) the countdown before a stop or replacement; the user's and the operator's, refused to a terminal"},
+	{name: "procs.leftover", verb: "procs", method: "leftover.list",
+		desc: "beaglectl procs leftover [--reap]: processes this host's terminals' agents left running after they ended (a tail -F whose agent is gone), and ending them"},
 }
 
 // capabilitiesReport is what `beaglectl capabilities --json` prints and the MCP tool returns.

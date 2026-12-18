@@ -107,6 +107,7 @@ func init() {
 		{name: "msg", run: cmdMsg},
 		{name: "events", run: cmdEvents},
 		{name: "shutdown", run: cmdShutdown},
+		{name: "procs", run: cmdProcs},
 		{name: "tag", run: cmdTag},
 		{name: "secret", run: cmdSecret},
 		{name: "fleet", run: cmdFleet},
@@ -263,6 +264,8 @@ Usage:
   beaglectl shutdown status|announce|cancel   Is this host's session server about to stop or be replaced, and
                                 which terminals are still working; announce and cancel are the user's and the
                                 operator's (beaglectl shutdown --help)
+  beaglectl procs leftover [--reap [--pid N]...] | mode [off|report|auto]   Processes this host's terminals'
+                                agents left running after they ended, and their clean-up (beaglectl procs --help)
   beaglectl events watch|query|emit   What happens on this host's daemon as it happens: terminals starting, changing
                                 state, exiting; messages, operations, desktops, panes; custom events (beaglectl events --help)
   beaglectl fleet lease|renew|release|status|resources   Take turns on shared machines (E2E boxes): wait for one,

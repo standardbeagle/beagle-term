@@ -298,6 +298,15 @@ MCP: `events_watch` long-polls. It returns as soon as events arrive, or `timedOu
 `wait_seconds`. Pass its `lastId` back as `since_id` and no event is missed between calls.
 Read `gaps` to learn when one was. `events_emit` raises a custom event.
 
+## Leftover processes: what you leave behind is cleaned up
+
+A `tail -F` you started to follow a log, the `grep` it feeds, a backgrounded tool shell: when your session ends, the
+session server finds the ones that carry your terminal and your agent's pid and ends them (after a two-minute grace, at
+once when your terminal itself ends). Followers only - a server or build you started is reported to the user, never
+ended for you. `beaglectl procs leftover` (MCP: `leftover_list`) shows what is left on this host and why;
+`beaglectl procs leftover --reap` (MCP: `leftover_reap`) ends the clear ones now. Anything you want to outlive you
+belongs in `beaglectl op start` or a tman run, which own their processes.
+
 ## Shutdown alerts: the session server is about to stop or be replaced
 
 Replacing or stopping a session server (the window's Replace now, `tman stop-daemon`, `--stop-local`, a redeploy) ends

@@ -285,6 +285,9 @@ static async Task<int> RunDaemonAsync(string[] args)
     // And the install directories other named instances left on this host and stopped using
     // (never the default's, never one with a live daemon). See InstanceDirSweeper.
     InstanceDirSweeper.ScheduleAfterStartup();
+    // Leftover processes its terminals' agents leave behind (a Monitor's `tail -F` whose agent ended): noticed every
+    // minute from the shared process table, the provable ones ended. Linux only. See Leftovers/LeftoverWatch.
+    server.StartLeftoverWatch();
 
     using var shutdownCts = new CancellationTokenSource();
 
@@ -544,6 +547,8 @@ static async Task<int> RunLocalAsync(string[] args)
     // A local daemon on Linux is as good a caretaker of this home's stale named-instance
     // directories as a remote one (Linux only; returns at once elsewhere).
     InstanceDirSweeper.ScheduleAfterStartup();
+    // And of the leftover processes its terminals' agents leave (Linux only). See Leftovers/LeftoverWatch.
+    server.StartLeftoverWatch();
 
     Console.Error.WriteLine(
         $"beagle-session-server (local) listening on {server.LocalSocketPath} (pid {Environment.ProcessId})");
