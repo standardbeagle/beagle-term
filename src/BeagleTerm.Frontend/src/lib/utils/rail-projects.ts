@@ -20,6 +20,11 @@
  * - Runs (§6.6): each build/test/lint/CI run the window knows of is attributed to a project here, by
  *   the key its path resolved to, else (a run that names only its repository) by a project
  *   name only one project has; `selectRunLines` decides which of a project's runs are shown.
+ * - A terminal is filed under ITS OWN project: the store binds a tile or an inline terminal by the place its
+ *   daemon read for it (`processActivity.placeOf`), not its parent shell's. Such a binding may know the
+ *   project and branch but not the checkout's root; it joins the checkout of that host and branch.
+ * - A shell that only hosts an agent (`hostOnlyShells`) is no row of its own: its agent is listed straight
+ *   under the agent's project, with its host as a chip, rather than under a row that names only the host.
  */
 import type { RailNode } from './rail-nodes';
 import type { RepoIdentity } from '$lib/types';
@@ -36,6 +41,15 @@ export interface ProjectMember {
   /** Undefined until the daemon has said: "Unknown repository". */
   repo: RepoIdentity | undefined;
   desktopName: string;
+  /**
+   * The project's name as the daemon gave it: set exactly when the binding came from the daemon's place for the
+   * terminal, which may name no checkout root (then it joins its host and branch's checkout).
+   */
+  projectName?: string;
+  /** The daemon found an agent CLI running in this terminal (`ProcessActivity.agent`). */
+  agent?: boolean;
+  /** Show its host on the row: the shell that named the host is not listed (`hostOnlyShells`). */
+  showHost?: boolean;
 }
 
 /** A pin (§6.3): the host and path it was made on, and the project key it was made for. */
@@ -193,7 +207,32 @@ export function buildProjects(
     g.members.push(m);
   };
 
-  for (const m of members) {
+  const hidden = hostOnlyShells(members);
+  const deferred: Array<{ m: ProjectMember; p: ProjectGroup; repo: RepoIdentity; key: string }> = [];
+  const checkoutFor = (p: ProjectGroup, key: string, m: ProjectMember, repo: RepoIdentity, root: string) => {
+    const cKey = `${key}#${m.hostKey ?? 'local'}|${root}`;
+    let c = checkouts.get(cKey);
+    if (!c) {
+      c = {
+        key: cKey,
+        hostKey: m.hostKey,
+        hostLabel: m.hostLabel,
+        root,
+        branch: repo.branch,
+        detached: repo.detached,
+        isLinkedWorktree: !!repo.isLinkedWorktree,
+        showPath: false,
+        members: []
+      };
+      checkouts.set(cKey, c);
+      p.checkouts.push(c);
+    }
+    return c;
+  };
+
+  for (const raw of members) {
+    if (hidden.shells.has(raw)) continue;
+    const m = hidden.children.has(raw) ? { ...raw, showHost: true } : raw;
     const repo = m.repo;
     const key = projectKeyOf(repo, m.hostKey);
     if (!repo || repo.state === 'error' || (repo.state === 'repo' && !key)) {
@@ -225,28 +264,20 @@ export function buildProjects(
     }
     let p = projects.get(key);
     if (!p) {
-      p = { key, kind: 'git', name: projectNameOf(repo), originUrl: repo.originUrl, pinned: false, checkouts: [], registry: [], runs: [], moreRuns: 0 };
+      p = { key, kind: 'git', name: m.projectName || projectNameOf(repo), originUrl: repo.originUrl, pinned: false, checkouts: [], registry: [], runs: [], moreRuns: 0 };
       projects.set(key, p);
+    } else if (!p.name && m.projectName) p.name = m.projectName;
+    // Only the project and branch are known (the daemon's place names no path): placed once every rooted checkout is.
+    if (!repo.root && m.projectName !== undefined) {
+      deferred.push({ m, p, repo, key });
+      continue;
     }
-    const root = repo.root ?? repo.mainRoot ?? m.path ?? '';
-    const cKey = `${key}#${m.hostKey ?? 'local'}|${root}`;
-    let c = checkouts.get(cKey);
-    if (!c) {
-      c = {
-        key: cKey,
-        hostKey: m.hostKey,
-        hostLabel: m.hostLabel,
-        root,
-        branch: repo.branch,
-        detached: repo.detached,
-        isLinkedWorktree: !!repo.isLinkedWorktree,
-        showPath: false,
-        members: []
-      };
-      checkouts.set(cKey, c);
-      p.checkouts.push(c);
-    }
-    c.members.push(m);
+    checkoutFor(p, key, m, repo, repo.root ?? repo.mainRoot ?? m.path ?? '').members.push(m);
+  }
+  // A rootless binding joins the checkout of its host and branch; with none, it is a checkout of its own.
+  for (const { m, p, repo, key } of deferred) {
+    const same = p.checkouts.find((c) => (c.hostKey ?? 'local') === (m.hostKey ?? 'local') && c.branch === repo.branch && !!c.detached === !!repo.detached);
+    (same ?? checkoutFor(p, key, m, repo, repo.mainRoot ?? m.path ?? '')).members.push(m);
   }
 
   for (const pin of pins) {
@@ -331,6 +362,35 @@ export function buildProjects(
   const recents = [...recent.values()].sort((a, b) => b.lastActive.localeCompare(a.lastActive) || byName(a.name, b.name));
   other.sort((a, b) => byName(a.desktopName, b.desktopName) || byName(a.node.title ?? '', b.node.title ?? ''));
   return { projects: ordered, unknown: folders(unknown), recent: recents, other };
+}
+
+/**
+ * The shells that are no row of their own in the Projects lens: a shell (a PowerShell tab, not a tile) whose
+ * live inline terminals are all agents the daemon detected, and that is itself quiet or busy only with them —
+ * no failure, no question, no interruption, not exited or cut off. Such a row named only its host, and filed the
+ * agent under the shell's own directory; the agent is listed under its own project instead, carrying the host
+ * (`children`). A shell running anything else, or with something to say, keeps its row.
+ */
+export function hostOnlyShells(members: readonly ProjectMember[]): { shells: Set<ProjectMember>; children: Set<ProjectMember> } {
+  const agents = new Map<string, ProjectMember[]>();
+  const busy = new Set<string>();
+  for (const m of members) {
+    if (m.node.kind !== 'terminal') continue;
+    const owner = m.node.ownerProcessId;
+    if (m.agent) agents.set(owner, [...(agents.get(owner) ?? []), m]);
+    else busy.add(owner);
+  }
+  const shells = new Set<ProjectMember>();
+  const children = new Set<ProjectMember>();
+  for (const m of members) {
+    const n = m.node;
+    if (n.kind !== 'process' || n.tile || busy.has(n.processId)) continue;
+    const hosted = agents.get(n.processId);
+    if (!hosted || n.interruption || n.lastFailure || (n.status !== 'quiet' && n.status !== 'working')) continue;
+    shells.add(m);
+    for (const c of hosted) children.add(c);
+  }
+  return { shells, children };
 }
 
 /**
