@@ -547,6 +547,13 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
         var started = await ResolveStartAsync(client, request, ct);
         if (started.Refused) return;
         if (started.Command is not null) command = started.Command;
+        // Claude runs only through its own CLI (/claude, or a terminal), never through an ACP adapter. Refused before
+        // anything is taken or reserved, so a continuation the ledger holds for the chat stays where it is.
+        if (AcpService.LaunchesClaude(command))
+        {
+            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError, AcpAgentRegistry.ClaudeNotAnAcpAgent, ct);
+            return;
+        }
         // A resume of a conversation a replace cut off mid-turn: the continuation is its first prompt (ShutdownLedger).
         // Taken now (once: the record is this chat's), sent only after the agent has PROVEN it took the
         // conversation (session/load answered) — a fresh session told to "continue what you were doing" has

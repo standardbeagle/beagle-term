@@ -179,6 +179,50 @@ public class ResumeRecordTests
 
     private static string TempRoot() => Path.Combine(Path.GetTempPath(), $"beagle-resume-rec-{Guid.NewGuid():N}");
 
+    /// <summary>
+    /// A chat recorded while Claude could still be started through an ACP adapter: BeagleTerm no longer starts those,
+    /// so its record reads back as the /claude chat that resumes the same conversation (the adapter's session id is
+    /// Claude Code's), in the chat's directory. Nothing is dropped; another agent's ACP record is untouched.
+    /// </summary>
+    [Theory]
+    [InlineData("claude-agent-acp")]
+    [InlineData("/home/me/.local/bin/claude-code-acp")]
+    [InlineData("npx @agentclientprotocol/claude-agent-acp@0.84.0")]
+    public async Task AClaudeAdapterChat_ReadsBackAsTheClaudeChatThatResumesIt(string command)
+    {
+        var root = TempRoot();
+        try
+        {
+            await using (var store = new TranscriptStore(root))
+            {
+                ProgramResumeStore.Save(store, "sess-claude-acp", ResumeCommand.Agent(ResumeKinds.Acp, Uuid, "/w", command: command));
+                ProgramResumeStore.Save(store, "sess-claude-acp-odd", ResumeCommand.Agent(ResumeKinds.Acp, "not-a-uuid", "/w", command: command));
+                ProgramResumeStore.Save(store, "sess-codex", ResumeCommand.Agent(ResumeKinds.Acp, Uuid, "/w", command: "codex-acp"));
+                await store.FlushAsync();
+            }
+
+            await using var reopened = new TranscriptStore(root);
+            var record = await ProgramResumeStore.LoadAsync(reopened, "sess-claude-acp", CancellationToken.None);
+            Assert.NotNull(record);
+            Assert.Equal(ResumeKinds.Argv, record!.Kind);
+            Assert.Equal("/w", record.Cwd);
+            Assert.True(record.Synthesized);
+            Assert.Equal("claude", record.Argv[0]);
+            Assert.Contains("stream-json", record.Argv);
+            Assert.Equal(["--resume", Uuid], record.Argv.TakeLast(2));
+
+            // An id that is not Claude's cannot be resumed by claude: the record stays as it was (its restart is refused
+            // with the reason), never dropped.
+            var odd = await ProgramResumeStore.LoadAsync(reopened, "sess-claude-acp-odd", CancellationToken.None);
+            Assert.Equal(ResumeKinds.Acp, odd!.Kind);
+
+            var codex = await ProgramResumeStore.LoadAsync(reopened, "sess-codex", CancellationToken.None);
+            Assert.Equal(ResumeKinds.Acp, codex!.Kind);
+            Assert.Equal("codex-acp", codex.Command);
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+    }
+
     [Fact]
     public async Task EveryKindSurvivesARestart_AndIsAnsweredOnTheWire()
     {

@@ -64,8 +64,8 @@ public class AcpServiceTests
     {
         // Unregistered agent: launched bare. Dedicated ACP adapters speak the protocol on
         // stdio immediately and take no activation flag.
-        var (cmd, args) = AcpService.ResolveAgentCommand("claude-code-acp");
-        Assert.Equal("claude-code-acp", cmd);
+        var (cmd, args) = AcpService.ResolveAgentCommand("my-agent-acp");
+        Assert.Equal("my-agent-acp", cmd);
         Assert.Empty(args);
     }
 

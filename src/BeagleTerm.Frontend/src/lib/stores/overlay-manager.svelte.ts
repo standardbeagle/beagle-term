@@ -64,6 +64,11 @@ export interface PtyRequestEvent {
    * `sessionManagerId`, then the desktop's foreground process.
    */
   ownerProcessId?: string | null;
+  /**
+   * A `/claude` chat that resumes a conversation: the whole command line the daemon built for it (stream-json flags,
+   * `--resume <id>`), run as given. A recovered Claude-through-ACP chat's "Continue in /claude".
+   */
+  resumeArgv?: string[];
 }
 
 /** Null session used when no desktop is active (brief initialization window). */
@@ -609,7 +614,8 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
       if (event.type === 'claude') {
         slot = overlay.openChat('claude',
           { args: event.args, initialPrompt: event.initialPrompt, sessionManagerId: event.sessionManagerId,
-            ...(event.cwd ? { cwd: event.cwd } : {}) },
+            ...(event.cwd ? { cwd: event.cwd } : {}),
+            ...(event.resumeArgv?.length ? { resumeArgv: event.resumeArgv } : {}) },
           { ownerProcessId });
       } else {
         // `command` is the CLI the ACP pipe attaches to (`/acp opencode`). Dropping it here

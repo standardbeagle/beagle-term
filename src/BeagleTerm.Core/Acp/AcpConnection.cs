@@ -117,7 +117,7 @@ internal sealed class AcpConnection : IDisposable
         if (!string.IsNullOrEmpty(cwd))
             startInfo.WorkingDirectory = cwd;
 
-        // Allow spawning agents (e.g. claude-code-acp) from inside Claude Code.
+        // An agent started from inside Claude Code must not think it is running nested in it.
         startInfo.Environment["CLAUDECODE"] = "";
         startInfo.Environment["CLAUDE_CODE_ENTRYPOINT"] = "";
 

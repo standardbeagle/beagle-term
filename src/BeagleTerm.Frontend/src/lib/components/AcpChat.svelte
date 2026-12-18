@@ -27,7 +27,7 @@
   import { recordAgentAttachment } from '$lib/stores/agent-attachment';
   import { closeAgentSession } from '$lib/stores/agent-close';
   import { parseResumeRecord } from '$lib/utils/process-resume';
-  import { chatRestart } from '$lib/stores/resume-records';
+  import { chatInitFromRecord, chatRestart } from '$lib/stores/resume-records';
   import type { AiChatInit } from '$lib/stores/ai-chat.svelte';
   import ChatQueue from '$lib/components/ai/ChatQueue.svelte';
   import type { ChatQueueOp } from '$lib/stores/chat-queue';
@@ -85,6 +85,11 @@
     openedByCaller?: boolean;
     /** Reopens this chat from the overlay stack with the init the one resume path built (or a fresh start). */
     onRestart?: (init: AiChatInit) => void;
+    /**
+     * Opens a `/claude` chat with this init beside this one. A recovered chat that was Claude through an ACP adapter
+     * (which BeagleTerm no longer starts) continues there: the daemon's resume record for it is a `/claude` one.
+     */
+    onContinueInClaude?: (init: AiChatInit) => void;
     onClose?: () => void;
     onBackground?: () => void;
     onInsertCommand?: (command: string) => void;
@@ -92,7 +97,7 @@
 
   let { session, command, initialPrompt, cwd, sessionManagerId, desktopId, ownerProcessId,
         attachSessionId, resumeAgentSessionId, permission, openedByCaller,
-        onRestart, onClose, onBackground, onInsertCommand }: Props = $props();
+        onRestart, onContinueInClaude, onClose, onBackground, onInsertCommand }: Props = $props();
 
   const agentLabel = $derived(command?.trim().split(/\s+/)[0] ?? '');
 
@@ -724,7 +729,25 @@
           // offer the restart from the chat's resume record (kind `acp`: the agent's own session id,
           // which `session/load` resumes where the agent supports it — the daemon starts fresh
           // otherwise). No record (the agent had exited on its own) is Start over.
-          const restart = chatRestart('acp', parseResumeRecord(payload.resume), {
+          const record = parseResumeRecord(payload.resume);
+          // Claude that ran through an ACP adapter: the daemon no longer starts those, and its record is the
+          // `/claude` chat that resumes the same conversation. The transcript here stays, read-only.
+          const inClaude = chatInitFromRecord('claude', record, {
+            ...((payload.cwd ?? cwd) ? { cwd: payload.cwd ?? cwd } : {})
+          });
+          if (inClaude) {
+            recoveredNotice = {
+              message: 'Recovered transcript — this Claude chat ran through an ACP adapter, which BeagleTerm no longer '
+                + 'starts. Continue in /claude resumes the same conversation in a /claude chat.',
+              ...(onContinueInClaude ? {
+                onRestart: () => onContinueInClaude(inClaude),
+                restartLabel: 'Continue in /claude'
+              } : {})
+            };
+            markExited(sess, helpers, false);
+            return;
+          }
+          const restart = chatRestart('acp', record, {
             ...((payload.command ?? command) ? { command: payload.command ?? command } : {}),
             ...((payload.cwd ?? cwd) ? { cwd: payload.cwd ?? cwd } : {})
           });
