@@ -28,7 +28,26 @@ internal sealed record ProgramStatusRecord(
     DateTime UpdatedAt, string Source);
 
 /// <summary>A record as shown: with the <c>app</c> it inherits from its nearest ancestor that has one.</summary>
-internal sealed record ProgramStatusView(ProgramStatusRecord Record, string? EffectiveApp);
+internal sealed record ProgramStatusView(ProgramStatusRecord Record, string? EffectiveApp)
+{
+    /// <summary>
+    /// Whether two records say the same thing — everything but when it was last said. A program that re-states its
+    /// record (the same state, words and progress) renews its age (<see cref="ProgramStatusSet.ExpireStaleWorking"/>)
+    /// and is not news: it is no new frame to a window and no <c>process.programStatus</c> event.
+    /// </summary>
+    public bool SaysTheSame(ProgramStatusView other) =>
+        EffectiveApp == other.EffectiveApp && Record with { UpdatedAt = default } == other.Record with { UpdatedAt = default };
+
+    /// <summary><see cref="SaysTheSame"/> over two lists, in order.</summary>
+    public static bool SameContent(IReadOnlyList<ProgramStatusView>? a, IReadOnlyList<ProgramStatusView>? b)
+    {
+        if (ReferenceEquals(a, b)) return true;
+        if ((a?.Count ?? 0) != (b?.Count ?? 0)) return false;
+        for (var i = 0; i < (a?.Count ?? 0); i++)
+            if (!a![i].SaysTheSame(b![i])) return false;
+        return true;
+    }
+}
 
 /// <summary>
 /// The OSC 7501 parser: the spec's grammar, keys, and limits, exactly. Returns a <see cref="Report"/>, the

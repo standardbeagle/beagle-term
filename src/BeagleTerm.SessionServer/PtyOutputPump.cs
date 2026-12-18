@@ -721,6 +721,10 @@ internal sealed class PtyOutputPump
     }
 
     /// <summary>When the donor last read output: silence is measured across the handover, not from it.</summary>
+    /// <summary>Test seam: output arrived at <paramref name="at"/>.</summary>
+    internal void NoteOutputAtForTest(DateTime at) =>
+        Interlocked.Exchange(ref _lastOutputTicks, DateTime.SpecifyKind(at, DateTimeKind.Utc).Ticks);
+
     internal void RestoreLastOutputAt(DateTime? lastOutputAt)
     {
         if (lastOutputAt is { } at) Interlocked.CompareExchange(ref _lastOutputTicks, DateTime.SpecifyKind(at, DateTimeKind.Utc).Ticks, 0);

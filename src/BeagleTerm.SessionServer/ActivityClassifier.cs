@@ -40,6 +40,16 @@ internal static class ActivityClassifier
     /// <summary>Quiet this long after output is "idle" for a program we have rules for.</summary>
     internal static readonly TimeSpan QuietBeforeIdle = TimeSpan.FromSeconds(4);
 
+    /// <summary>
+    /// Quiet this long before a WORKING agent that draws no busy marker is called idle — a ruleless one (opencode, goose,
+    /// aider …) whose state is only its silence. At <see cref="QuietBeforeIdle"/> every pause between two bursts of output
+    /// (a model thinking between tool calls) flipped it working → idle → working: a frame to every window and a
+    /// process.state event each way, and a "finished" Inbox row raised and retracted every few seconds. Entering working
+    /// stays immediate; leaving it waits for a real pause. An agent that says where it is (hooks, OSC 7501) is not read
+    /// this way at all.
+    /// </summary>
+    internal static readonly TimeSpan QuietBeforeIdleUnmarked = TimeSpan.FromSeconds(12);
+
     /// <summary>How much of the end of the screen is inspected. A prompt sits at the cursor.</summary>
     internal const int InspectedLines = 14;
 
@@ -733,7 +743,9 @@ internal static class ActivityClassifier
 
         if (quiet < QuietBeforePrompt) return match.Generic ? Verdict.UnknownVerdict : match with { State = Working, Evidence = null };
         if (match.State == NeedsInput) return match;
-        // Idle keeps what the match found (the agent's last words) for the "finished" notice.
-        return quiet >= QuietBeforeIdle ? match : match with { State = Working, Evidence = null };
+        // Idle keeps what the match found (the agent's last words) for the "finished" notice. A working agent with no busy
+        // marker to settle it needs a real pause before it is idle (QuietBeforeIdleUnmarked): hysteresis, so it does not flap.
+        var settle = match is { State: Idle, Marked: false } && previous is { State: Working } ? QuietBeforeIdleUnmarked : QuietBeforeIdle;
+        return quiet >= settle ? match : match with { State = Working, Evidence = null };
     }
 }

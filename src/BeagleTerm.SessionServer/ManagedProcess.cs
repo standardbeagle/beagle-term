@@ -705,6 +705,13 @@ internal sealed class ManagedProcess : IExitedPtyHolder
 
     private static string Trim(string s) => s.Length > 60 ? s[..60] + "…" : s;
 
+    // Screen reads made for the activity verdict, daemon-wide: the tick's costly step, counted for the scale test.
+    private static long s_screenReads;
+    internal static long ScreenReadsForTest => Interlocked.Read(ref s_screenReads);
+
+    /// <summary>Test seam: output arrived at <paramref name="at"/> (the screen is left as it is).</summary>
+    internal void NoteOutputForTest(DateTime at) => _pump.NoteOutputAtForTest(at);
+
     /// <summary>When this process last wrote anything, or null if never.</summary>
     internal DateTime? LastOutputAt => _pump.LastOutputAt;
 
@@ -931,6 +938,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         ActivityClassifier.Verdict match;
         if (stale)
         {
+            Interlocked.Increment(ref s_screenReads);
             var (tail, cursorLine) = _pump.TryScreenTailAndCursor(ActivityClassifier.ScreenLinesRead, ActivityClassifier.ScreenCharsRead);
             var computed = ActivityClassifier.MatchPrompt(program, tail, cursorLine);
             lock (_activityLock)
