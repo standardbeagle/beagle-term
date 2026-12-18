@@ -255,6 +255,11 @@ export interface ClaudeUserMessage {
   type: 'user';
   /** Tool calls this record settles — a replayed prompt for one of these was answered. */
   toolResultIds: string[];
+  /**
+   * The user's own prompt, on a line the daemon seeded from Claude's transcript when a terminal's conversation
+   * opened as a chat (`beagleterm_seed`). The CLI's own `user` lines never carry it: they echo tool results only.
+   */
+  seededText?: string;
 }
 
 export interface ClaudeResultMessage {
@@ -441,6 +446,12 @@ export function classifyClaudeMessage(raw: unknown): ClaudeStreamMessage {
         .filter((c): c is Record<string, unknown> => isRecord(c) && c.type === 'tool_result')
         .map((c) => (typeof c.tool_use_id === 'string' ? c.tool_use_id : ''))
         .filter((id) => id.length > 0);
+      if (raw.beagleterm_seed === true && toolResultIds.length === 0) {
+        const text = typeof body?.content === 'string' ? body.content
+          : content.filter((c): c is Record<string, unknown> => isRecord(c) && c.type === 'text' && typeof c.text === 'string')
+            .map((c) => c.text as string).join('\n');
+        if (text.trim()) return { type: 'user', toolResultIds, seededText: text };
+      }
       return { type: 'user', toolResultIds };
     }
     case 'result':

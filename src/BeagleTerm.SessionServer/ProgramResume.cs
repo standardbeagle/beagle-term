@@ -289,6 +289,16 @@ internal sealed class ProgramResumeTracker : IDisposable
     }
 
     /// <summary>
+    /// The process whose own report is the current record (OSC 7577: verified a descendant of this terminal, of this
+    /// uid), or null when the record was synthesised or there is none. What ending "the program that named this
+    /// conversation" signals — never a pid read from anywhere else.
+    /// </summary>
+    public ProcIdentity? CurrentOwner
+    {
+        get { lock (_lock) return Choice()?.Owner; }
+    }
+
+    /// <summary>
     /// Sets (or with null, withdraws) the record BeagleTerm built itself for this terminal or chat. It is
     /// what restart and restore use while no program has reported a record of its own.
     /// </summary>

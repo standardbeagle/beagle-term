@@ -66,6 +66,9 @@ internal sealed partial class ProcessRpcHandler
         try
         {
             if (to == "terminal") await HandOverToTerminalAsync(client, request, processId, ct);
+            // A terminal running Claude (not a handed-over chat): "Open as chat panel".
+            else if (!_terminalHandovers.Holds(processId) && IsTerminalForChat(processId))
+                await TerminalToChatAsync(client, request, processId, ct);
             else await BackToChatAsync(client, request, processId, ct);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }

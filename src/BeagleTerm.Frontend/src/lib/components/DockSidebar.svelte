@@ -67,7 +67,9 @@
   import { processRingState } from '$lib/stores/process-identity';
   import { askingPostsOf } from '$lib/utils/post-placement';
   import { posts } from '$lib/stores/posts.svelte';
-  import type { DaemonActivity } from '$lib/stores/process-activity.svelte';
+  import { processActivity, type DaemonActivity } from '$lib/stores/process-activity.svelte';
+  import { openTerminalAsChat } from '$lib/stores/claude-handover';
+  import { notificationStore } from '$lib/stores/notifications.svelte';
   import { keybindingsStore } from '$lib/stores/keybindings.svelte';
   import { entrySelection, moveSelection, selectionAfterRemoval } from '$lib/utils/dock-nav';
   import { tick, untrack } from 'svelte';
@@ -138,6 +140,19 @@
   }
 
   /** The × for a running card: the one Close (process-close.ts), which asks first when it ends running work. */
+  /** "Open as chat panel": the daemon moves the terminal's Claude conversation into a /claude chat beside it. */
+  async function openAsChat(proc: DesktopProcess, terminalId: string) {
+    await openTerminalAsChat({ processId: terminalId, sessionManagerId: proc.sessionManagerId }, {
+      confirm: (question) => confirm(question),
+      open: (chatProcessId, sessionManagerId) => {
+        overlayManager?.getOrCreateOverlay(desktop.id).openChat('claude',
+          { attachProcessId: chatProcessId, ...(sessionManagerId ? { sessionManagerId } : {}) },
+          { ownerProcessId: proc.id });
+      },
+      notify: (message) => notificationStore.showToast('Could not open Claude as a chat', message, 'error')
+    });
+  }
+
   function shutDown(proc: DesktopProcess) {
     endProcess(desktop.id, proc.id);
   }
@@ -273,6 +288,12 @@
       }
     }
     items.push({ label: 'Bring to front', testId: 'dock-tile-restore', action: () => undockToFront(proc) });
+    // A terminal the daemon says runs Claude Code: continue its conversation as a /claude chat. The daemon decides
+    // whether it may (not mid-turn; background work only once the user saw what stops) and ends the CLI itself.
+    for (const terminalId of terminalIdsOf(proc)) {
+      if (processActivity.get(terminalId)?.agent !== 'claude') continue;
+      items.push({ label: 'Open as chat panel', testId: 'dock-open-as-chat', action: () => { void openAsChat(proc, terminalId); } });
+    }
     const clear = clearActionFor(desktop.id, proc.id);
     if (clear) items.push({ label: clear.label, testId: 'dock-clear', action: clear.run });
     else items.push({ label: 'Shut down…', testId: 'dock-shutdown', action: () => shutDown(proc) });

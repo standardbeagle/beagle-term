@@ -1,0 +1,222 @@
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+namespace BeagleTerm.SessionServer;
+
+/// <summary>
+/// The rules of "Open as chat panel": a Claude Code CLI the user runs in a terminal continues as a <c>/claude</c>
+/// chat, in the same conversation (the reverse of <see cref="ClaudeTerminalHandovers"/>, which takes a chat to a
+/// terminal and back). The daemon decides; the window only offers the action and opens the chat it is given.
+///
+/// <para>
+/// One conversation can only have one live CLI: the terminal's CLI ends before the chat's starts. What it ends with it
+/// is measured, not assumed (Claude Code 2.1.352, Dec 2026): ending it with SIGTERM — the same as <c>/exit</c> → "Exit
+/// and stop tasks" — stops its background shells and subagents and interrupts a running tool call, and the transcript
+/// is whole; <c>claude --resume</c> then continues with full context, but "Background Bash and monitor tasks aren't
+/// restored" (Claude Code docs) — the resumed CLI only reads a note that they did not finish. SIGKILL would orphan them
+/// instead, still running, and the resumed CLI wrongly believes them stopped; it is never used. "Move to background"
+/// does not help either: the session moves to Claude's own daemon under a NEW id, background subagents are stopped,
+/// and while it runs there every <c>--resume</c> of it (stream-json, the ACP adapter) is refused by the CLI.
+/// So the rule is: never mid-turn, and background work is stopped only once the user has seen what it is and said so.
+/// </para>
+/// </summary>
+internal static class ClaudeTerminalToChat
+{
+    /// <summary>The refusal reasons a window acts on (<c>data.reason</c>).</summary>
+    internal static class Refusals
+    {
+        public const string NoConversation = "no-conversation";
+        public const string TurnRunning = "turn-running";
+        public const string NeedsInput = "needs-input";
+        /// <summary>Background work would be stopped: the message says what, and <c>confirmStop</c> goes ahead.</summary>
+        public const string BackgroundWork = "background-work";
+        public const string StopTimedOut = "stop-timed-out";
+        public const string Busy = "handover-busy";
+    }
+
+    /// <summary>
+    /// Whether the terminal's CLI may be ended now. Null: go ahead. <paramref name="state"/> and
+    /// <paramref name="background"/> are the daemon's own activity verdict for the terminal (hooks first, the screen
+    /// standing in); <paramref name="inBackground"/> means the turn is over and only background work keeps it working.
+    /// </summary>
+    internal static (string Reason, string Message)? Check(string? state, bool inBackground,
+        ActivityClassifier.BackgroundWork? background, bool confirmStop)
+    {
+        if (state == ActivityClassifier.NeedsInput)
+            return (Refusals.NeedsInput, "Claude is waiting for your answer in the terminal. Answer it there first.");
+        if (state == ActivityClassifier.Working && !inBackground)
+            return (Refusals.TurnRunning,
+                "Claude is answering in the terminal. Wait for the turn to end (or stop it there), then open it as a chat panel.");
+        if (background is { Any: true } work && !confirmStop)
+            return (Refusals.BackgroundWork, BackgroundMessage(work));
+        return null;
+    }
+
+    /// <summary>What the confirmation says will be stopped, named as the agent reported it.</summary>
+    internal static string BackgroundMessage(ActivityClassifier.BackgroundWork work)
+    {
+        var sb = new StringBuilder("Claude still has background work running: ").Append(work.Phrase()).Append('.');
+        foreach (var agent in work.Subagents)
+            sb.Append("\n• subagent ").Append(agent.Kind).Append(agent.Doing is { Length: > 0 } d ? " — " + d : "");
+        sb.Append("\nOpening it as a chat panel ends Claude in the terminal, which stops all of it. ")
+          .Append("The chat continues the conversation, but the stopped work does not come back.");
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// The stream-json protocol a <c>/claude</c> chat speaks — the twin of the window's <c>CLAUDE_STREAM_JSON_ARGS</c>
+    /// (claude-pty.ts). A chat started here is opened by that window, so the two must stay alike.
+    /// </summary>
+    internal static readonly string[] StreamJsonArgs =
+    [
+        "--input-format", "stream-json",
+        "--output-format", "stream-json",
+        "--verbose",
+        "--permission-prompt-tool", "stdio",
+        "--print",
+    ];
+
+    /// <summary>
+    /// The chat's command line from the terminal's resume record (<c>claude &lt;the user's flags&gt; --resume &lt;id&gt;</c>):
+    /// the stream-json protocol, the user's own flags, the conversation. Null when it is not claude or the id is not one.
+    /// </summary>
+    internal static IReadOnlyList<string>? ChatArgv(IReadOnlyList<string> terminalArgv, string sessionId)
+    {
+        if (terminalArgv.Count == 0 || !ClaudeResumeArgv.IsClaude(terminalArgv[0])) return null;
+        var argv = new List<string> { terminalArgv[0] };
+        argv.AddRange(StreamJsonArgs);
+        // An interactive CLI's own protocol flags (unlikely, but a record could carry them) must not be doubled.
+        for (var i = 1; i < terminalArgv.Count; i++)
+        {
+            var a = terminalArgv[i];
+            if (a is "--print" or "-p" or "--verbose") continue;
+            if (a is "--input-format" or "--output-format" or "--permission-prompt-tool") { i++; continue; }
+            argv.Add(a);
+        }
+        return ClaudeResumeArgv.Build(argv, sessionId, keepPrint: true);
+    }
+
+    /// <summary>The largest tail of a Claude transcript read back into a chat.</summary>
+    internal const long MaxSeedBytes = 8L * 1024 * 1024;
+
+    /// <summary>Claude Code's config directory for a process: its <c>CLAUDE_CONFIG_DIR</c>, else <c>~/.claude</c>.</summary>
+    internal static string ConfigDirOf(IReadOnlyDictionary<string, string> environment, string home) =>
+        environment.TryGetValue("CLAUDE_CONFIG_DIR", out var dir) && Path.IsPathFullyQualified(dir) ? dir
+            : Path.Combine(environment.TryGetValue("HOME", out var h) && Path.IsPathFullyQualified(h) ? h : home, ".claude");
+
+    /// <summary>A process's environment from <c>/proc/&lt;pid&gt;/environ</c>; empty when it cannot be read.</summary>
+    internal static IReadOnlyDictionary<string, string> EnvironmentOf(int pid)
+    {
+        var env = new Dictionary<string, string>(StringComparer.Ordinal);
+        try
+        {
+            var raw = File.ReadAllBytes($"/proc/{pid}/environ");
+            foreach (var entry in Encoding.UTF8.GetString(raw).Split('\0', StringSplitOptions.RemoveEmptyEntries))
+            {
+                var eq = entry.IndexOf('=');
+                if (eq > 0) env[entry[..eq]] = entry[(eq + 1)..];
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        return env;
+    }
+
+    /// <summary>
+    /// Claude Code's transcript of <paramref name="sessionId"/>: <c>&lt;config&gt;/projects/&lt;project&gt;/&lt;id&gt;.jsonl</c>.
+    /// Searched by name rather than by re-deriving the project folder, whose naming is the CLI's to change.
+    /// </summary>
+    internal static string? FindTranscript(string configDir, string sessionId)
+    {
+        if (!ClaudeTurnTail.IsUuid(sessionId)) return null;
+        var projects = Path.Combine(configDir, "projects");
+        try
+        {
+            if (!Directory.Exists(projects)) return null;
+            foreach (var dir in Directory.EnumerateDirectories(projects))
+            {
+                var file = Path.Combine(dir, sessionId + ".jsonl");
+                if (File.Exists(file)) return file;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        return null;
+    }
+
+    /// <summary>The last <see cref="MaxSeedBytes"/> of a transcript, as whole lines.</summary>
+    internal static IEnumerable<string> ReadTail(string path)
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        var skipFirst = false;
+        if (stream.Length > MaxSeedBytes)
+        {
+            stream.Seek(-MaxSeedBytes, SeekOrigin.End);
+            skipFirst = true;
+        }
+        using var reader = new StreamReader(stream, Encoding.UTF8);
+        var lines = new List<string>();
+        string? line;
+        while ((line = reader.ReadLine()) is not null)
+        {
+            if (skipFirst) { skipFirst = false; continue; }
+            lines.Add(line);
+        }
+        return lines;
+    }
+
+    /// <summary>The field a seeded line carries: the window shows a seeded user prompt as the user's message.</summary>
+    internal const string SeedMarker = "beagleterm_seed";
+
+    /// <summary>
+    /// The conversation so far as the chat's stream would have carried it: one stream-json line per message of the
+    /// main thread (<c>{"type":"user"|"assistant","message":…,"session_id":…}</c>), so the chat renders it as it renders
+    /// its own replay. Subagent threads, meta entries and the CLI's bookkeeping lines are left out; so is a user entry
+    /// that is only the CLI's own wrapping (a slash command's output, a task notification).
+    /// </summary>
+    internal static List<byte[]> SeedFrom(IEnumerable<string> transcriptLines, string sessionId)
+    {
+        var seed = new List<byte[]>();
+        foreach (var line in transcriptLines)
+        {
+            if (string.IsNullOrWhiteSpace(line)) continue;
+            JsonObject? entry;
+            try { entry = JsonNode.Parse(line) as JsonObject; }
+            catch (JsonException) { continue; }
+            if (entry is null) continue;
+            var type = (string?)entry["type"];
+            if (type is not ("user" or "assistant")) continue;
+            if (entry["isSidechain"] is JsonValue side && side.TryGetValue<bool>(out var s) && s) continue;
+            if (entry["isMeta"] is JsonValue meta && meta.TryGetValue<bool>(out var m) && m) continue;
+            if (entry["message"] is not JsonObject message) continue;
+            if (type == "user" && IsCliWrapping(message)) continue;
+            var outLine = new JsonObject
+            {
+                ["type"] = type,
+                ["message"] = message.DeepClone(),
+                ["parent_tool_use_id"] = null,
+                ["session_id"] = sessionId,
+                [SeedMarker] = true,
+            };
+            if ((string?)entry["uuid"] is { } uuid) outLine["uuid"] = uuid;
+            seed.Add(Encoding.UTF8.GetBytes(outLine.ToJsonString() + "\n"));
+        }
+        return seed;
+    }
+
+    private static readonly string[] CliWrappers =
+        ["<command-name>", "<command-message>", "<local-command-stdout>", "<local-command-stderr>", "<task-notification>",
+         "<local-command-caveat>", "<bash-input>", "<bash-stdout>", "<bash-stderr>"];
+
+    private static bool IsCliWrapping(JsonObject message)
+    {
+        var text = message["content"] switch
+        {
+            JsonValue v when v.TryGetValue<string>(out var str) => str,
+            JsonArray a when a.Count > 0 && a[0] is JsonObject first && (string?)first["type"] == "text" => (string?)first["text"],
+            _ => null,
+        };
+        if (text is null) return false;
+        var trimmed = text.TrimStart();
+        return CliWrappers.Any(w => trimmed.StartsWith(w, StringComparison.Ordinal));
+    }
+}
