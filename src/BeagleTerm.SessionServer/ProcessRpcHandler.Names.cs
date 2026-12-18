@@ -31,6 +31,14 @@ internal sealed partial class ProcessRpcHandler
     /// <summary>How long a terminal's live directory is reused before <c>/proc</c> is asked again: an activity push re-reads it.</summary>
     internal static readonly TimeSpan CwdReuse = TimeSpan.FromSeconds(2);
 
+    /// <summary>
+    /// How long the live directory of a terminal that has printed nothing since it was read is reused. A shell moves only
+    /// by running something, and running something prints (the prompt, at least), so a silent terminal is where it was.
+    /// The read is not cheap everywhere: on Windows it is a process snapshot plus a read of another process's memory,
+    /// and every idle terminal was read every 2 s, around the clock, by the activity tick. Bounded all the same.
+    /// </summary>
+    internal static readonly TimeSpan SilentCwdReuse = TimeSpan.FromSeconds(60);
+
     private sealed class PlaceBox
     {
         public string? ProjectKey;
@@ -41,6 +49,8 @@ internal sealed partial class ProcessRpcHandler
         public string? Cwd;
         public string? LiveCwd;
         public long LiveReadAt = long.MinValue;
+        /// <summary>The terminal's last output when <see cref="LiveCwd"/> was read: no output since, no move since.</summary>
+        public DateTime? OutputAtRead;
         /// <summary>The branch of the project read, read once per project read (<see cref="PlaceWireOf"/>).</summary>
         public string? Branch;
         public bool BranchKnown;
@@ -66,10 +76,13 @@ internal sealed partial class ProcessRpcHandler
         string? live;
         lock (box)
         {
-            if (box.LiveReadAt == long.MinValue || now - box.LiveReadAt >= (long)CwdReuse.TotalMilliseconds)
+            var outputAt = managed.LastOutputAt;
+            var reuse = outputAt == box.OutputAtRead ? SilentCwdReuse : CwdReuse;
+            if (box.LiveReadAt == long.MinValue || now - box.LiveReadAt >= (long)reuse.TotalMilliseconds)
             {
                 box.LiveCwd = managed.LiveCwd();
                 box.LiveReadAt = now;
+                box.OutputAtRead = outputAt;
             }
             live = box.LiveCwd;
         }
