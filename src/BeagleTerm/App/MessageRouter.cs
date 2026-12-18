@@ -367,6 +367,12 @@ public sealed class MessageRouter : IDisposable
                     (bridge, sessionManagerId) => _smHandler.WireIfNeeded(bridge, sessionManagerId),
                     nameof(CheckMessageHandler)),
                 () => _sessionTransportRegistry.DefaultSessionManagerId),
+            // Status-bar items (docs/features/status-items.md): each host's pushed and configured items.
+            new StatusMessageHandler(_dispatcher.Sender,
+                new BridgeRequestPipeline(runtimeResolver,
+                    (bridge, sessionManagerId) => _smHandler.WireIfNeeded(bridge, sessionManagerId),
+                    nameof(StatusMessageHandler)),
+                () => _sessionTransportRegistry.DefaultSessionManagerId) { Window = _window },
             layoutHandler,
             new UiPreferencesHandler(_dispatcher.Sender, _services.SessionStore),
             new ObjectStyleHandler(_dispatcher.Sender),

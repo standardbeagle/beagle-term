@@ -115,6 +115,23 @@ so a running status stays one line in the queue:
     beaglectl notice post --key build --title "Build: compiling (2/5)"
     beaglectl notice post --key build --title "Build: green" --body "All 4012 tests passed."
 
+## A glanceable value on the status bar
+
+A number or state the user glances at, not reads - spend, quota, a watched build, a queue depth - goes on
+the window's status bar instead of the queue. One short line (cut at 80 characters), replaced in place
+by setting the same key again, as often as every few seconds; no Inbox entry, no attention:
+
+    beaglectl status set usage '$3.20 today' --title 'Claude $2.10, Codex $1.10' --tone ok
+    beaglectl status set build 'web: 2 failing' --tone bad --click 'tman gate'
+    beaglectl status clear usage
+    beaglectl status list --json
+
+MCP: `status_set`, `status_clear`, `status_list`. The item is your terminal's and goes when your
+terminal ends. `--click` is a command run in a new terminal on your host when the user clicks the item;
+without it a click brings your terminal forward. A watch loop is fine:
+`while :; do beaglectl status set usage "$(ai-usage)"; sleep 10; done`. Anything the user must act on is
+still a notice or a question.
+
 ## A full report
 
 `body` is markdown, up to 64 KB: headings, lists, tables, task lists, code, math (`$x^2$`, `$$...$$`)

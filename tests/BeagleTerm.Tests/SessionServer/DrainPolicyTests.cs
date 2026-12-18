@@ -32,6 +32,8 @@ public sealed class DrainPolicyTests
         ["process.handover"] = RpcWork.NewWork,
         ["acp.create"] = RpcWork.NewWork,
         ["ai.create"] = RpcWork.NewWork,
+        // A status-bar item clicked: runs its configured command now (docs/features/status-items.md).
+        ["status.run"] = RpcWork.NewWork,
         ["sm.connect"] = RpcWork.NewSessionManager,
     };
 

@@ -96,6 +96,11 @@ func cmdList(args []string) {
 }
 
 func cmdStatus(args []string) {
+	// status set|clear|list: this terminal's status-bar items (status_items.go).
+	if statusItemsSubcommand(args) {
+		cmdStatusItems(args)
+		return
+	}
 	_, pretty, sessionID := parseFlagsAndArgs(args)
 
 	client, err := ConnectAndAuth()

@@ -54,6 +54,8 @@ var cliFeatures = []cliFeature{
 		desc: "beaglectl browser watch --bodies: also request/response headers and text bodies, credential headers and keys redacted"},
 	{name: "events.watch", verb: "events", method: "events.subscribe",
 		desc: "beaglectl events watch: the daemon's event stream (terminals, messages, operations, desktops)"},
+	{name: "status.items", verb: "status", method: "status.set",
+		desc: "beaglectl status set <key> <text> [--title T] [--tone ok|warn|bad|info] [--click CMD], status clear <key>, status list: this terminal's items on the window's status bar"},
 	{name: "shutdown.status", verb: "shutdown", method: "server.shutdownStatus",
 		desc: "beaglectl shutdown status [--json]: is this host's session server about to stop or be replaced, why, how long is left, which terminals are still working"},
 	{name: "shutdown.announce", verb: "shutdown", method: "server.announceShutdown",

@@ -192,7 +192,7 @@ func TestSkillsTeachOnlyCommandsAndToolsThatExist(t *testing.T) {
 	// Commands are taught in code: indented code lines and `inline code`, never prose.
 	codeSpan := regexp.MustCompile("`([^`]+)`")
 	verbRe := regexp.MustCompile(`(?:^|\s)beaglectl ([a-z][a-z-]*)`)
-	toolRe := regexp.MustCompile("`((?:beagleterm|terminal|operation|browser|powershell|widget|gui|run|process|message|surface|note|secret|desktop|interview|editor|viewer|panel|chat|overlay|dock|events|fleet|http|check|checks|templates|notice|activity|backlog)_[a-z_]+)`")
+	toolRe := regexp.MustCompile("`((?:beagleterm|terminal|operation|browser|powershell|widget|gui|run|process|message|surface|note|secret|desktop|interview|editor|viewer|panel|chat|overlay|dock|events|fleet|http|check|checks|templates|notice|activity|backlog|status)_[a-z_]+)`")
 	skills, err := pluginSkills()
 	if err != nil {
 		t.Fatal(err)

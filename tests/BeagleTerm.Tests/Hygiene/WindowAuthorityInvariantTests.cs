@@ -64,6 +64,9 @@ public class WindowAuthorityInvariantTests
             (Needs.Local, "a consent card answered by a remote window: only a UserConsent question, and only with the web host's " +
                           "verified device (approvedBy, a WebAuthn assertion) — recorded with it; the local window answers as itself"),
 
+        [Ss + "StatusItems/StatusRpcHandler.cs::if (!client.IsLocalWindow)"] =
+            (Needs.Local, "status.configure: choosing commands a host runs on its own, on a timer, is the desktop window's (docs/features/status-items.md)"),
+
         [Ss + "MessageRpcHandler.Bridge.cs::if (!client.IsLocalWindow)"] =
             (Needs.Local, "msg.relay: enqueueing a message as another host's process, which only the desktop window can vouch for (as fleet onBehalfOf)"),
         [Ss + "MessageRpcHandler.Bridge.cs::if (!client.IsLocalWindow && from.ProcessId is { } owner && from.Host is null && caller.ProcessId != owner)"] =
@@ -102,6 +105,8 @@ public class WindowAuthorityInvariantTests
             (Needs.Any, "the user reads every project's notices"),
         [Ss + "Posts/PostRpcHandler.cs::if (client.IsWindow) return true;"] =
             (Needs.Any, "notice read / dismiss / action are the user's; the web host's gate decides which a device may send"),
+        [Ss + "StatusItems/StatusRpcHandler.cs::if (!client.IsWindow)"] =
+            (Needs.Any, "status.run: clicking a status-bar item re-runs a command the desktop window already configured; it adds nothing"),
         [Ss + "ProcessRpcHandler.Badges.cs::if (!client.IsWindow)"] =
             (Needs.Any, "pressing a terminal's badge is the user's, like a surface action"),
         [Ss + "ProcessRpcHandler.Look.cs::if (!client.IsWindow)"] =

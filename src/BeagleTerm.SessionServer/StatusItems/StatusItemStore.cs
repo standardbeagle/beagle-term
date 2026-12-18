@@ -1,0 +1,161 @@
+namespace BeagleTerm.SessionServer.StatusItems;
+
+/// <summary>Where an item came from: a terminal's <c>beaglectl status set</c>, or a command the user configured in Settings.</summary>
+internal static class StatusItemSources
+{
+    public const string Pushed = "pushed";
+    public const string Configured = "configured";
+}
+
+/// <summary>
+/// What clicking an item does, decided here so every window does the same: <c>run</c> opens the item's <c>click</c>
+/// command in a new terminal on the item's host; <c>focus</c> brings the terminal that set it forward; <c>rerun</c> runs a
+/// configured item's command again now.
+/// </summary>
+internal static class StatusClickActions
+{
+    public const string Run = "run";
+    public const string Focus = "focus";
+    public const string Rerun = "rerun";
+}
+
+/// <summary>One status-bar item as this daemon holds it.</summary>
+internal sealed record StatusItem(
+    string Id,
+    string Source,
+    string? Key,
+    string? Label,
+    string Text,
+    string? Title,
+    string? Tone,
+    string? Click,
+    string ClickAction,
+    string? OwnerProcessId,
+    bool Running,
+    DateTimeOffset UpdatedAt,
+    long Order)
+{
+    public object Wire() => new
+    {
+        id = Id,
+        source = Source,
+        key = Key,
+        label = Label,
+        text = Text,
+        title = Title,
+        tone = Tone,
+        click = Click,
+        clickAction = ClickAction,
+        ownerProcessId = OwnerProcessId,
+        running = Running,
+        updatedAt = UpdatedAt,
+    };
+
+    /// <summary>Same as <paramref name="other"/> in everything a window shows (a watch loop re-setting one text changes nothing).</summary>
+    public bool ShowsSameAs(StatusItem other) =>
+        Text == other.Text && Title == other.Title && Tone == other.Tone && Click == other.Click
+        && Label == other.Label && Running == other.Running && ClickAction == other.ClickAction;
+}
+
+/// <summary>
+/// The status-bar items this host holds (docs/features/status-items.md): pushed ones, owned by the terminal process that
+/// set them and gone with it, and configured ones, kept up to date by <see cref="StatusCommandRunner"/>. Bounded: a
+/// terminal holds at most <see cref="MaxPerProcess"/>, the host at most <see cref="MaxPushed"/> pushed items.
+/// </summary>
+internal sealed class StatusItemStore
+{
+    public const int MaxPerProcess = 8;
+    public const int MaxPushed = 64;
+
+    private readonly object _gate = new();
+    private readonly Dictionary<string, StatusItem> _items = new(StringComparer.Ordinal);
+    private readonly TimeProvider _time;
+    private long _order;
+
+    public StatusItemStore(TimeProvider? time = null) => _time = time ?? TimeProvider.System;
+
+    /// <summary>Called after any change a window would see, outside the store's lock.</summary>
+    public Action? Changed { get; set; }
+
+    public static string PushedId(string ownerProcessId, string key) => $"p:{ownerProcessId}:{key}";
+    public static string ConfiguredId(string configId) => $"c:{configId}";
+
+    /// <summary>Why a set was refused, or null.</summary>
+    public string? SetPushed(string owner, string key, string text, string? title, string? tone, string? click, out StatusItem? item)
+    {
+        var id = PushedId(owner, key);
+        bool changed;
+        lock (_gate)
+        {
+            _items.TryGetValue(id, out var prior);
+            if (prior is null)
+            {
+                var mine = _items.Values.Count(i => i.OwnerProcessId == owner);
+                if (mine >= MaxPerProcess) { item = null; return "too-many"; }
+                if (_items.Values.Count(i => i.Source == StatusItemSources.Pushed) >= MaxPushed) { item = null; return "too-many"; }
+            }
+            item = new StatusItem(id, StatusItemSources.Pushed, key, null, text, NullIfEmpty(title), tone, NullIfEmpty(click),
+                string.IsNullOrEmpty(click) ? StatusClickActions.Focus : StatusClickActions.Run,
+                owner, false, _time.GetUtcNow(), prior?.Order ?? ++_order);
+            changed = prior is null || !prior.ShowsSameAs(item);
+            _items[id] = changed ? item : prior! with { UpdatedAt = item.UpdatedAt };
+        }
+        if (changed) Changed?.Invoke();
+        return null;
+    }
+
+    public bool ClearPushed(string owner, string key) => Remove(PushedId(owner, key));
+
+    /// <summary>A terminal left: every item it set goes with it.</summary>
+    public bool OwnerGone(string owner)
+    {
+        bool any;
+        lock (_gate)
+        {
+            var ids = _items.Values.Where(i => i.OwnerProcessId == owner).Select(i => i.Id).ToList();
+            foreach (var id in ids) _items.Remove(id);
+            any = ids.Count > 0;
+        }
+        if (any) Changed?.Invoke();
+        return any;
+    }
+
+    /// <summary>Puts a configured item; <paramref name="order"/> is its place among the configured ones.</summary>
+    public void PutConfigured(StatusItem item)
+    {
+        bool changed;
+        lock (_gate)
+        {
+            changed = !_items.TryGetValue(item.Id, out var prior) || !prior.ShowsSameAs(item);
+            _items[item.Id] = item;
+        }
+        if (changed) Changed?.Invoke();
+    }
+
+    public StatusItem? Get(string id)
+    {
+        lock (_gate) return _items.GetValueOrDefault(id);
+    }
+
+    public bool Remove(string id)
+    {
+        bool removed;
+        lock (_gate) removed = _items.Remove(id);
+        if (removed) Changed?.Invoke();
+        return removed;
+    }
+
+    /// <summary>Configured items first, in their configured order; then pushed ones, in the order they first appeared.</summary>
+    public IReadOnlyList<StatusItem> List()
+    {
+        lock (_gate)
+        {
+            return _items.Values
+                .OrderBy(i => i.Source == StatusItemSources.Configured ? 0 : 1)
+                .ThenBy(i => i.Order)
+                .ToList();
+        }
+    }
+
+    private static string? NullIfEmpty(string? s) => string.IsNullOrEmpty(s) ? null : s;
+}

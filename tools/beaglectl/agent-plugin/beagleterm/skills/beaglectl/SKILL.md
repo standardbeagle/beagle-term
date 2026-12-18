@@ -16,6 +16,7 @@ the Inbox or the user's phone.
 | ask about several decisions, or before writing a plan | `interview_ask`, one card per decision | beagleterm-interview |
 | say you finished, are blocked, or need the user | `notice_post` (kind `update` or `action`) | beagleterm-notices |
 | summarize results, report back, show a plan or diff summary | `notice_post` body or `html`; `surface_ask` to get it approved | beagleterm-notices, beagleterm-surfaces |
+| keep a short value in view (spend, quota, a watched build) | `status_set` / `beaglectl status set <key> <text>` | beagleterm-notices |
 | show a table, chart, test results or progress over time | `surface_post` / `surface_update`, `note_pin`, `widget_publish` | beagleterm-surfaces |
 | show a dev server, a web page, a preview or an OAuth sign-in | `beaglectl open`, `ui {domain:"browser"}` | beagleterm-browser |
 | show the user a file, a diff or git state | `ui {domain:"editor"}`, `beaglectl edit --git HEAD f` | beagleterm-window |
