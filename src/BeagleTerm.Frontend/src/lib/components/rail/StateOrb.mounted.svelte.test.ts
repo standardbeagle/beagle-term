@@ -1,0 +1,70 @@
+// @vitest-environment happy-dom
+import { describe, it, expect, vi, afterEach } from 'vitest';
+
+vi.mock('svelte', async () => {
+  const { default: pkg } = await import('svelte/package.json');
+  const { createRequire } = await import('node:module');
+  const { dirname, resolve } = await import('node:path');
+  const packagePath = createRequire(import.meta.url).resolve('svelte/package.json');
+  return vi.importActual<typeof import('svelte')>(resolve(dirname(packagePath), pkg.module));
+});
+
+import { mount, unmount, tick } from 'svelte';
+import StateOrb from './StateOrb.svelte';
+
+let host: HTMLElement | null = null;
+let mounted: Record<string, unknown> | null = null;
+
+afterEach(() => {
+  if (mounted) unmount(mounted);
+  mounted = null;
+  host?.remove();
+});
+
+async function orb(props: Record<string, unknown>): Promise<SVGSVGElement> {
+  host = document.createElement('div');
+  document.body.appendChild(host);
+  mounted = mount(StateOrb, { target: host, props } as never) as Record<string, unknown>;
+  await tick();
+  return host.querySelector<SVGSVGElement>('svg.orb')!;
+}
+
+describe('StateOrb: a stopped spinner is a solid ring', () => {
+  it('turns an arc over a faint track while output flows', async () => {
+    const el = await orb({ state: 'working', flow: true });
+    expect(el.classList.contains('flow')).toBe(true);
+    expect(el.querySelector('.spin circle')?.getAttribute('stroke-dasharray')).toBe('20.2 8.7');
+    expect(el.querySelector('.solid')).toBeNull();
+  });
+
+  it('draws a full, undashed ring in the working colour once the flow stops, with nothing left to turn', async () => {
+    const el = await orb({ state: 'working' });
+    expect(el.dataset.s).toBe('working');
+    expect(el.classList.contains('flow')).toBe(false);
+    expect(el.querySelector('.spin')).toBeNull();
+    const solid = el.querySelector('circle.solid')!;
+    expect(solid).not.toBeNull();
+    expect(solid.hasAttribute('stroke-dasharray')).toBe(false);
+    expect(solid.getAttribute('stroke')).toBe('currentColor');
+    expect(solid.hasAttribute('opacity')).toBe(false);
+    expect(el.querySelectorAll('circle')).toHaveLength(1);
+  });
+
+  it('switches from the arc to the solid ring in place when flow ends', async () => {
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    const props = $state({ state: 'working', flow: true });
+    mounted = mount(StateOrb, { target: host, props } as never) as Record<string, unknown>;
+    await tick();
+    expect(host.querySelector('.spin')).not.toBeNull();
+    props.flow = false;
+    await tick();
+    expect(host.querySelector('.spin')).toBeNull();
+    expect(host.querySelector('circle.solid')).not.toBeNull();
+    expect(host.querySelector('svg.orb')!.classList.contains('flow')).toBe(false);
+  });
+
+  it('never marks another state as flowing', async () => {
+    expect((await orb({ state: 'running', flow: true })).classList.contains('flow')).toBe(false);
+  });
+});

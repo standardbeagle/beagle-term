@@ -3,7 +3,8 @@
    * The rail's state shapes (spec v11 §7.5). Told apart by SHAPE first, colour second, so the
    * greyscale strip in the mockup reads the same as the colour one.
    *
-   *   needs    filled disc with "!"        working  270° arc over a faint track
+   *   needs    filled disc with "!"        working  270° arc turning over a faint track while output
+   *                                            flows; a solid ring of the same colour once it stops
    *   stalled  dashed ring + dot           off      ring + slash
    *   unv      ring + "?"                  fail     filled rounded square with "×"
    *   exit     hollow rounded square       done     check
@@ -16,7 +17,12 @@
 <script lang="ts">
   interface Props {
     state: OrbState;
-    /** Output is flowing: the working arc turns. Steady work keeps it still. */
+    /**
+     * Output is flowing: the working arc turns. When it stops the mark becomes a solid ring in the
+     * working colour — never a still partial arc, which read as a spinner frozen mid-turn (and the
+     * removed animation used to snap the arc back to its start angle). No arc, no animation: a
+     * working orb that is not flowing costs nothing between frames.
+     */
     flow?: boolean;
     /** The needs halo. A tree leaf only (§7.5): static on tiles and Inbox cards. */
     halo?: boolean;
@@ -34,7 +40,7 @@
 -->
 <svg
   class="orb"
-  class:flow
+  class:flow={flow && state === 'working'}
   class:halo
   data-s={state}
   width={size}
@@ -47,7 +53,7 @@
     <circle cx="6" cy="6" r="5.75" fill="currentColor" />
     <rect class="on-fill" x="5.15" y="2.4" width="1.7" height="4.6" rx=".85" />
     <circle class="on-fill" cx="6" cy="9.05" r="1" />
-  {:else if state === 'working'}
+  {:else if state === 'working' && flow}
     <circle cx="6" cy="6" r="4.6" fill="none" stroke="currentColor" stroke-width="1.5" opacity=".28" />
     <g class="spin">
       <circle
@@ -55,6 +61,8 @@
         stroke-linecap="round" stroke-dasharray="20.2 8.7" transform="rotate(-60 6 6)"
       />
     </g>
+  {:else if state === 'working'}
+    <circle class="solid" cx="6" cy="6" r="4.6" fill="none" stroke="currentColor" stroke-width="1.9" />
   {:else if state === 'running'}
     <circle cx="6" cy="6" r="4.6" fill="none" stroke="currentColor" stroke-width="1.5" opacity=".55" />
     <circle class="breathe" cx="6" cy="6" r="2" fill="currentColor" />
