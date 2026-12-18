@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
-import { parseHandover, handoverNotice, openInTerminalBlocked, handoverRefusalCode } from './claude-handover';
+import { parseHandover, handoverNotice, openInTerminalBlocked, handoverRefusalCode, openTerminalAsChat } from './claude-handover';
+import { RpcError } from './rpc';
 
 describe('claude handover (D8)', () => {
   it('parses the daemon\'s handover and rejects what is not one', () => {
@@ -41,5 +42,52 @@ describe('claude handover (D8)', () => {
     expect(handoverRefusalCode({ payload: { code: 'turn-running' } })).toBe('turn-running');
     expect(handoverRefusalCode({ payload: {} })).toBeNull();
     expect(handoverRefusalCode({})).toBeNull();
+  });
+});
+
+describe('Open as chat panel (terminal → /claude chat)', () => {
+  const refused = (code: string, message: string) =>
+    ({ ok: false as const, error: new RpcError('backend', 'process:handover', 'c1', message, { code }) });
+  const started = { ok: true as const, value: { chatProcessId: 'chat-1', sessionManagerId: 'sm-1', sessionId: 's' } };
+
+  it('opens the chat the daemon started, on the session manager it names', async () => {
+    const request = vi.fn().mockResolvedValue(started);
+    const open = vi.fn();
+    const id = await openTerminalAsChat({ processId: 't1', sessionManagerId: 'sm-0' },
+      { request, confirm: () => { throw new Error('nothing to confirm'); }, open, notify: vi.fn() });
+    expect(id).toBe('chat-1');
+    expect(request).toHaveBeenCalledWith({ processId: 't1', sessionManagerId: 'sm-0', to: 'chat' });
+    expect(open).toHaveBeenCalledWith('chat-1', 'sm-1');
+  });
+
+  it('asks in the daemon\'s words before stopping background work, and stops it only on yes', async () => {
+    const request = vi.fn()
+      .mockResolvedValueOnce(refused('background-work', 'Claude still has background work running: 1 shell.'))
+      .mockResolvedValueOnce(started);
+    const confirm = vi.fn().mockReturnValue(true);
+    const open = vi.fn();
+    await openTerminalAsChat({ processId: 't1' }, { request, confirm, open, notify: vi.fn() });
+    expect(confirm.mock.calls[0][0]).toContain('1 shell');
+    expect(request).toHaveBeenLastCalledWith({ processId: 't1', sessionManagerId: undefined, to: 'chat', confirmStop: true });
+    expect(open).toHaveBeenCalledWith('chat-1', 'sm-1');
+  });
+
+  it('changes nothing when the user says no', async () => {
+    const request = vi.fn().mockResolvedValueOnce(refused('background-work', 'Claude still has background work running: 1 subagent.'));
+    const open = vi.fn();
+    const id = await openTerminalAsChat({ processId: 't1' }, { request, confirm: () => false, open, notify: vi.fn() });
+    expect(id).toBeNull();
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it('says why when the daemon refuses (a turn is running) and never retries with a stop', async () => {
+    const request = vi.fn().mockResolvedValue(refused('turn-running', 'Claude is answering in the terminal.'));
+    const notify = vi.fn();
+    const confirm = vi.fn();
+    expect(await openTerminalAsChat({ processId: 't1' }, { request, confirm, open: vi.fn(), notify })).toBeNull();
+    expect(confirm).not.toHaveBeenCalled();
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(notify).toHaveBeenCalledWith('Claude is answering in the terminal.');
   });
 });

@@ -1602,6 +1602,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <summary>The resume command this terminal's programs have recorded, or null: what names its conversation.</summary>
     internal ResumeCommand? CurrentResume => _resume?.Current;
 
+    /// <summary>The process that reported <see cref="CurrentResume"/> (verified by the tracker), or null when none did.</summary>
+    internal ProcIdentity? CurrentResumeOwner => _resume?.CurrentOwner;
+
     /// <summary>
     /// The name someone chose for this terminal (<c>process.rename</c>), or null. The first thing
     /// <see cref="TerminalNaming"/> reads; handed over in a live upgrade.

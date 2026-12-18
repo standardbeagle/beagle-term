@@ -1068,6 +1068,8 @@
         break;
 
       case 'user':
+        // A terminal's conversation opened as this chat: its prompts come seeded from Claude's transcript.
+        if (msg.seededText) session.messages = [...session.messages, { id: crypto.randomUUID(), role: 'user', content: msg.seededText, timestamp: new Date() }];
         settleReplayedPrompts(msg.toolResultIds);
         for (const _ of msg.toolResultIds) session.stats.recordToolEnd();
         break;

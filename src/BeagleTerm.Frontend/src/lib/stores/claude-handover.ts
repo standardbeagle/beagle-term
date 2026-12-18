@@ -125,3 +125,43 @@ export function handoverRefusalCode(error: { payload?: unknown }): string | null
 
 /** The stream-json `system` subtype of the line the daemon writes where a chat came back from a terminal. */
 export const HANDOVER_MARKER_SUBTYPE = 'beagleterm_handover';
+
+/** What "Open as chat panel" needs from the window: the request, a yes/no question, and opening the chat. */
+export interface TerminalToChatDeps {
+  request?: typeof requestHandover;
+  /** Asked with the daemon's own words (what will be stopped); true goes ahead. */
+  confirm: (question: string) => boolean | Promise<boolean>;
+  /** Opens the /claude chat attached to the daemon's new chat process. */
+  open: (chatProcessId: string, sessionManagerId: string | undefined) => void;
+  /** Tells the user why nothing happened. */
+  notify: (message: string) => void;
+}
+
+/**
+ * "Open as chat panel" on a terminal running Claude: the daemon ends the CLI there and resumes the same conversation
+ * in a /claude chat (ProcessRpcHandler.ClaudeTerminalToChat). Everything is the daemon's verdict — this only asks the
+ * user when the daemon says background work would be stopped, in the daemon's words, and opens what it started.
+ * Resolves to the chat's process id, or null when nothing was opened.
+ */
+export async function openTerminalAsChat(
+  terminal: { processId: string; sessionManagerId?: string },
+  deps: TerminalToChatDeps
+): Promise<string | null> {
+  const request = deps.request ?? requestHandover;
+  let outcome = await request({ processId: terminal.processId, sessionManagerId: terminal.sessionManagerId, to: 'chat' });
+  if (!outcome.ok && handoverRefusalCode(outcome.error) === 'background-work') {
+    if (!(await deps.confirm(`${outcome.error.message}\n\nOpen it as a chat panel anyway?`))) return null;
+    outcome = await request({ processId: terminal.processId, sessionManagerId: terminal.sessionManagerId, to: 'chat', confirmStop: true });
+  }
+  if (!outcome.ok) {
+    deps.notify(outcome.error.message);
+    return null;
+  }
+  const chatId = outcome.value.chatProcessId;
+  if (!chatId) {
+    deps.notify('Claude did not start in a chat.');
+    return null;
+  }
+  deps.open(chatId, outcome.value.sessionManagerId ?? terminal.sessionManagerId);
+  return chatId;
+}
