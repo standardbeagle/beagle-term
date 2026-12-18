@@ -138,7 +138,10 @@ for (const program of [
 
         const card = page.locator(`${active} [data-testid="surface-${id}"]`);
         await expect(card, 'the panel was not drawn').toBeVisible({ timeout: 45_000 });
-        await expect(page.locator(`${active} [data-testid="${program.panel}"]`).filter({ has: card })).toHaveCount(1);
+        // Where it is drawn: the carousel over an agent, the strip over anything else.
+        await expect.poll(() => card.evaluate((el) =>
+          el.closest<HTMLElement>('[data-testid="agent-carousel"], [data-testid="surface-strip"]')?.dataset.testid ?? 'elsewhere'),
+        { timeout: 30_000 }).toBe(program.panel);
         const frame = (await card.locator('iframe').elementHandle().then((h) => h?.contentFrame()))!;
         expect(frame, 'no frame in the panel').toBeTruthy();
         await expect.poll(async () => (await pageState(frame)).version, { timeout: 15_000 }).toBe('Fleet queue v1');
