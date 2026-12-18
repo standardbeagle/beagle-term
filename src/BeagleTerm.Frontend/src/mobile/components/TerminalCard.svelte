@@ -150,8 +150,10 @@
     flex: none;
   }
 
+  /* A few breaths when it starts working, then a still dot: a phone showing a list of working agents must not
+     redraw every frame for as long as they work. */
   .pill[data-state='working'] .dot {
-    animation: pulse 1.6s ease-in-out infinite;
+    animation: pulse 1.6s ease-in-out 3;
   }
 
   @media (prefers-reduced-motion: reduce) {

@@ -237,7 +237,11 @@
     const card = entry.card;
     if (!card) return [];
     const out: MetaPhrase[] = [];
-    if (card.context) out.push({ key: 'ctx', text: card.context, title: card.context, elide: true });
+    // Not the card's own title a second time: a program named after its terminal is its own "agent"
+    // ("shop-api · claude-auth-tokens" under "claude-auth-tokens").
+    const suffix = ` · ${entry.title}`;
+    const context = card.context === entry.title ? '' : card.context?.endsWith(suffix) ? card.context.slice(0, -suffix.length) : card.context;
+    if (context) out.push({ key: 'ctx', text: context, title: card.context ?? context, elide: true });
     entry.where.forEach((text, i) => out.push({ key: `w${i}`, text, title: entry.whereTitle ?? text }));
     return out;
   }
