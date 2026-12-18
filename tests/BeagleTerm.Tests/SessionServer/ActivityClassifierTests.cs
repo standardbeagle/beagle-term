@@ -651,6 +651,31 @@ public class ActivityClassifierTests
         Assert.Equal("Where should the session tokens be kept?", verdict.Evidence);
     }
 
+    [Theory]
+    [InlineData(300)]
+    [InlineData(600)]
+    public void AQuestion_OnAWideTerminalWithRightAlignedChrome_IsStillRead(int columns)
+    {
+        // Claude right-aligns its notices ("✔ Update installed · /restart to apply"), so a wide terminal leaves rows
+        // of hundreds of leading blanks above the dialog. The question rule's indent, gap and text could all match
+        // those blanks, and its backtracking ran past the regex timeout from about 300 columns: the screen read as
+        // unknown and the question was never seen. Asserted by outcome, not by time.
+        var notice = new string(' ', columns - 40) + "✔ Update installed · /restart to apply";
+        var screen = string.Join("\n", Enumerable.Repeat(notice, 20)) + "\n" + ClaudeQuestion;
+        var verdict = Decide("claude", screen, Quiet);
+        Assert.Equal(ActivityClassifier.NeedsInput, verdict.State);
+        Assert.Equal("Where should the session tokens be kept?", verdict.Evidence);
+    }
+
+    [Fact]
+    public void APermissionChoice_IndentedAcrossAWideTerminal_IsStillAChoice()
+    {
+        var screen = """
+            Do you want to proceed?
+            """ + "\n" + new string(' ', 400) + "❯ 1. Yes\n" + new string(' ', 400) + "  2. No";
+        Assert.Equal(ActivityClassifier.NeedsInput, Decide("claude", screen, Quiet).State);
+    }
+
     [Fact]
     public void ATallQuestionDialog_IsStillRead_FromItsFooter()
     {
