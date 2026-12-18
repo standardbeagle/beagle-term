@@ -101,8 +101,8 @@ export interface ProcessActivity {
    */
   inferred?: InferredStatus;
   /**
-   * The project the process was started in, as the daemon names it from its launch directory
-   * (`process.listActivity` only — a push does not carry it, so it is kept across pushes). The
+   * The project the process is in, as the daemon names it (a listing row or a push; a push into no project
+   * clears it). Prefer `placeOf`, which a listing refreshes for a known process too. The
    * daemon's word, read wherever the page has no directory of its own for the process: a terminal
    * docked from an inline block, or the block itself.
    */
@@ -418,8 +418,9 @@ function createProcessActivityStore() {
       badges,
       programStatus,
       inferred: readInferred(payload.inferred),
-      // A listing says it; a push does not, and keeps what the listing said.
-      project: projectOf(payload) ?? untrack(() => byProcess.get(id))?.project,
+      // A push that settles the place (a folder: it is in no project now) replaces it; one silent on the place keeps it.
+      // Surfaces read the place (`placeOf`), which a listing also refreshes for a terminal already known.
+      project: projectOf(payload) ?? ('folder' in payload ? undefined : untrack(() => byProcess.get(id))?.project),
       ...(typeof payload.turnStartedAt === 'number' && payload.turnStartedAt > 0 ? { turnStartedAt: payload.turnStartedAt } : {})
     };
     byProcess.set(id, next);

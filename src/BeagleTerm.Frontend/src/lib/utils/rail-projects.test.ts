@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { buildProjects, folderKeyOf, isEmptyPinned, projectKeyOf, windowKeyOf, type ProjectMember } from './rail-projects';
+import { buildProjects, folderKeyOf, hostOnlyShells, isEmptyPinned, projectKeyOf, windowKeyOf, type ProjectMember } from './rail-projects';
 import type { RunLine } from './project-runs';
 import type { RegistryProject } from '$lib/stores/project-registry.svelte';
 import type { RailNode } from './rail-nodes';
@@ -209,5 +209,64 @@ describe('one rule for what a project is', () => {
   it('an identity from an older daemon (no projectKey) still keys the same way', () => {
     expect(projectKeyOf({ state: 'repo', root: '/w/app', originUrl: 'github.com/Acme/App' }, null)).toBe('origin:github.com/acme/app');
     expect(projectKeyOf({ state: 'repo', root: '/w/wt', mainRoot: '/w/main' }, 'h')).toBe(windowKeyOf('repo:/w/main', 'h'));
+  });
+});
+
+describe('a terminal is filed under its own project, not its parent shell\'s', () => {
+  // A shell tab whose directory is one project, and `claude` typed at its prompt working in another repository.
+  const shellNode = (over: Record<string, unknown> = {}) =>
+    ({ key: 'process:sh', kind: 'process', processId: 'sh', tile: false, status: 'quiet', title: 'devbox', ...over } as unknown as RailNode);
+  const termNode = (key: string, owner = 'sh') =>
+    ({ key, kind: 'terminal', ownerProcessId: owner, pty: true, status: 'working', title: 'fix the deploy' } as unknown as RailNode);
+  const site = repo({ originUrl: 'github.com/acme/site', root: '/home/u/client/site', branch: 'main', projectKey: 'origin:github.com/acme/site' });
+  // The daemon's place for the agent: project key, name and branch, no path.
+  const tool = repo({ projectKey: 'origin:github.com/acme/tool', originUrl: 'github.com/acme/tool', branch: 'fix/deploy' });
+  const shell = (over?: Record<string, unknown>): ProjectMember =>
+    ({ node: shellNode(over), hostKey: 'devbox', hostLabel: null, path: '/home/u/client/site', repo: site, desktopName: 'site' });
+  const agent = (key = 'terminal:a'): ProjectMember =>
+    ({ node: termNode(key), hostKey: 'devbox', hostLabel: null, path: null, repo: tool, desktopName: 'site', projectName: 'tool', agent: true });
+
+  it('an agent typed in a shell of another project is listed under the agent\'s project, with no host-only shell row', () => {
+    const v = buildProjects([shell(), agent()]);
+    expect(v.projects.map((p) => p.name)).toEqual(['tool']);
+    const [only] = v.projects[0].checkouts;
+    expect(only.branch).toBe('fix/deploy');
+    expect(only.members.map((x) => x.node.key)).toEqual(['terminal:a']);
+    // The shell's row named only its host; the agent's row carries the host instead.
+    expect(only.members[0].showHost).toBe(true);
+    expect(v.projects.flatMap((p) => p.checkouts.flatMap((c) => c.members)).some((x) => x.node.key === 'process:sh')).toBe(false);
+    expect(v.other).toEqual([]);
+    expect(v.unknown).toEqual([]);
+  });
+
+  it('a shell running anything besides the agent, or with something to say, keeps its row', () => {
+    const plain: ProjectMember = { ...agent('terminal:b'), agent: false, repo: site, projectName: undefined, path: '/home/u/client/site' };
+    expect(hostOnlyShells([shell(), agent(), plain]).shells.size).toBe(0);
+    expect(hostOnlyShells([shell({ status: 'needs' }), agent()]).shells.size).toBe(0);
+    expect(hostOnlyShells([shell({ lastFailure: { exit: 1, reason: 'exit 1' } }), agent()]).shells.size).toBe(0);
+    expect(hostOnlyShells([shell({ tile: true }), agent()]).shells.size).toBe(0);
+    // A shell with no agent in it is just a shell.
+    expect(hostOnlyShells([shell()]).shells.size).toBe(0);
+    const v = buildProjects([shell(), agent(), plain]);
+    expect(v.projects.map((p) => p.name)).toEqual(['site', 'tool']);
+    expect(v.projects[0].checkouts[0].members.map((x) => x.node.key)).toEqual(['process:sh', 'terminal:b']);
+    expect(v.projects[1].checkouts[0].members[0].showHost).toBeUndefined();
+  });
+
+  it('a binding the daemon gave without a root joins the checkout of its host and branch: no extra level', () => {
+    const tab: ProjectMember = {
+      node: shellNode({ key: 'process:t2', processId: 't2' }), hostKey: 'devbox', hostLabel: null, path: '/w/tool',
+      repo: repo({ projectKey: 'origin:github.com/acme/tool', originUrl: 'github.com/acme/tool', root: '/w/tool', branch: 'fix/deploy' }), desktopName: 'tool'
+    };
+    const v = buildProjects([agent(), shell(), tab]);
+    const p = v.projects.find((x) => x.name === 'tool')!;
+    expect(p.checkouts).toHaveLength(1);
+    expect(p.checkouts[0].root).toBe('/w/tool');
+    expect(p.checkouts[0].members.map((x) => x.node.key).sort()).toEqual(['process:t2', 'terminal:a']);
+  });
+
+  it("names the project by the daemon's name when nothing else in the window describes it", () => {
+    const v = buildProjects([{ ...agent(), repo: repo({ projectKey: 'repo:/w/notes-repo', mainRoot: '/w/notes-repo' }), projectName: 'Notes' }]);
+    expect(v.projects.map((p) => [p.name, p.checkouts[0].root])).toEqual([['Notes', '/w/notes-repo']]);
   });
 });

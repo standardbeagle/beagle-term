@@ -135,6 +135,8 @@ describe('NodeRow identity', () => {
 
   it('an inline terminal (no process of its own) is named by the daemon\'s project, its command below', async () => {
     h.activity.set('d9', { state: 'idle', agent: 'claude', project: { key: 'k', name: 'track' } });
+    // The daemon's place for it, which the store records from the same listing row (terminal-places).
+    h.places.set('d9', { project: { key: 'k', name: 'track', branch: null }, folder: null });
     const inline = {
       kind: 'terminal', key: 'terminal:x', desktopId: 'd1', hostKey: 'local', hostLabel: null,
       title: 'claude --continue', status: 'quiet', facts: {}, project: { repoPath: null },

@@ -579,6 +579,10 @@
             {@const proc = memberNode.kind === 'process'
               ? desktopStore.desktops.find((d) => d.id === memberNode.desktopId)?.processes.find((p) => p.id === memberNode.processId)
               : undefined}
+            <!-- A terminal whose shell is not listed (it only hosted this agent, `hostOnlyShells`) carries its host. -->
+            {@const leafNode = row.member.showHost && !memberNode.hostLabel
+              ? { ...memberNode, hostLabel: hostLabelOf(row.member.hostKey, row.member.hostLabel) }
+              : memberNode}
             <!-- svelte-ignore a11y_no_static_element_interactions (the treeitem inside owns the role) -->
             <div
               class="leaf-wrap"
@@ -589,7 +593,7 @@
               oncontextmenu={(e) => { e.preventDefault(); openMenu(row, e.clientX, e.clientY); }}
             >
               <NodeRow
-                node={row.member.node}
+                node={leafNode}
                 process={proc}
                 now={railClock.now}
                 tabStop={row.key === stop}

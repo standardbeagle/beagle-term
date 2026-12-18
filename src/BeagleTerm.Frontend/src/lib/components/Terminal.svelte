@@ -45,7 +45,7 @@
   import { openMessages, terminalIdsOf } from '$lib/stores/terminal-marks';
   import { unreadWords } from '$lib/utils/unread-messages';
   import PaneCloseButton from './PaneCloseButton.svelte';
-  import { processProjectName } from '$lib/stores/process-identity';
+  import { paneTerminalProject, processProjectName } from '$lib/stores/process-identity';
   import { closeTerminalBlockAct } from '$lib/stores/process-close';
   import { processDrag } from '$lib/stores/process-drag-live';
   import PaneSplitButtons from './PaneSplitButtons.svelte';
@@ -998,6 +998,12 @@ import type { Execution } from '$lib/types';
     const p = processById.get(processId);
     if (!p) return null;
     const project = processProjectName(p, p.type === 'agent' ? overlay?.chatForProcess(processId) : undefined);
+    // A shell showing a live inline terminal (an agent typed at its prompt) is titled with THAT terminal's project.
+    if (p.type !== 'pty' && !isViewProcess(p)) {
+      const live = newestLivePty(processId);
+      const own = live ? paneTerminalProject(liveSessionOf(live.id), project) : null;
+      if (own) return own;
+    }
     return project && project !== p.name ? project : null;
   }
 

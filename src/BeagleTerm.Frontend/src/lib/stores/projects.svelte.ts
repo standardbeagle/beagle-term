@@ -4,8 +4,11 @@
  *
  * Membership (§6.2):
  * - a shell — its session manager's CURRENT identity (moves after a command completes);
- * - a PTY tile — its launch cwd (`startCwd`), never moves;
- * - an inline terminal — its owner shell's identity (turns carry no cwd of their own);
+ * - a PTY tile or an inline terminal — the project its DAEMON says it is in (`processActivity.placeOf`, read from
+ *   where the terminal is now: `claude` typed in a shell in one folder, working in another repository, is in that
+ *   repository). Only without that word: a tile by its launch cwd (`startCwd`), an inline terminal by its owner
+ *   shell's identity. Filing an agent under its parent shell's directory listed it under the wrong project
+ *   while its own row named the right one;
  * - an agent — its launch cwd (B2, `agentLaunchOf`), never moves;
  * - a task — `task.target.repoPath`; a widget panel — its bound `repoPath`.
  *
@@ -38,6 +41,7 @@ import { sessionManagerStore } from './session-manager.svelte';
 import { taskStore } from './tasks.svelte';
 import { widgetPanelStore } from './widget-panels.svelte';
 import { agentLaunchOf } from './agent-attachment';
+import { processActivity } from './process-activity.svelte';
 import { railGraph } from './rail.svelte';
 import { on, send } from './messages';
 import { loadUiPrefs } from './ui-prefs';
@@ -177,6 +181,33 @@ function createProjectsStore() {
     return delivered ?? resolvePath(host, path);
   }
 
+  /**
+   * Where the daemon says a terminal is (`processActivity.placeOf`): the project it read from where the terminal IS
+   * (its foreground program's directory), with its branch. The daemon names no path for a repository, so the
+   * checkout is the identity some delivery on that host gave for the same project and branch, else the project
+   * and branch alone (`buildProjects` joins it to that host and branch's checkout). A folder project's key is its
+   * path. Undefined when the daemon has said nothing, or that the terminal is in no project.
+   */
+  function daemonPlaced(host: string | null | undefined, activityId: string | null | undefined): { path: string | null; repo: RepoIdentity; name: string } | undefined {
+    const project = processActivity.placeOf(activityId)?.project;
+    if (!project?.key) return undefined;
+    const { key, name } = project;
+    if (key.startsWith('folder:')) return { path: key.slice(7), repo: { state: 'none' }, name };
+    const h = host || 'local';
+    const branch = project.branch ?? undefined;
+    for (const k of known.values()) {
+      if (k.host === h && k.repo.projectKey === key && k.repo.branch === branch) return { path: k.root, repo: k.repo, name };
+    }
+    const repo: RepoIdentity = {
+      state: 'repo',
+      projectKey: key,
+      ...(branch ? { branch } : {}),
+      ...(key.startsWith('origin:') ? { originUrl: key.slice(7) } : {}),
+      ...(key.startsWith('repo:') ? { mainRoot: key.slice(5) } : {})
+    };
+    return { path: repo.mainRoot ?? null, repo, name };
+  }
+
   function membersOf(): ProjectMember[] {
     void answers;
     const graph = railGraph();
@@ -210,14 +241,18 @@ function createProjectsStore() {
         if (last?.cwd || last?.repo) return { host: sm?.connectionKey ?? host, path: last.cwd ?? last.repo?.root ?? null, repo: last.repo };
         return sm ? { host: sm.connectionKey ?? null, path: null, repo: sm.repo } : undefined;
       };
-      const add = (node: RailNode, host: string | null, path: string | null, repo: RepoIdentity | undefined) =>
-        out.push({ node, hostKey: host, hostLabel: node.hostLabel ?? null, path, repo, desktopName: d.name });
+      const add = (node: RailNode, host: string | null, path: string | null, repo: RepoIdentity | undefined, extra?: Partial<ProjectMember>) =>
+        out.push({ node, hostKey: host, hostLabel: node.hostLabel ?? null, path, repo, desktopName: d.name, ...extra });
+      const agentOf = (activityId: string | null): Partial<ProjectMember> | undefined =>
+        activityId && processActivity.get(activityId)?.agent ? { agent: true } : undefined;
 
       for (const node of graph.nodesOf(d.id)) {
         switch (node.kind) {
           case 'process': {
             const proc = procs.get(node.processId);
-            if (node.tile) {
+            const own = node.tile ? daemonPlaced(node.hostKey, node.activityId) : undefined;
+            if (own) add(node, node.hostKey, own.path, own.repo, { projectName: own.name, ...agentOf(node.activityId) });
+            else if (node.tile) {
               const path = proc?.startCwd ?? proc?.source?.cwd ?? proc?.lastPlace?.cwd ?? null;
               add(node, node.hostKey, path, launchIdentity(node.hostKey, path, proc?.startRepo ?? lastRepoAt(proc, path)));
             } else {
@@ -228,7 +263,10 @@ function createProjectsStore() {
           }
           case 'terminal': {
             const b = shellBinding(node.ownerProcessId, node.hostKey);
-            add(node, b?.host ?? node.hostKey, b?.path ?? null, b?.repo);
+            const host = b?.host ?? node.hostKey;
+            const own = daemonPlaced(host, node.activityId);
+            if (own) add(node, host, own.path, own.repo, { projectName: own.name, ...agentOf(node.activityId) });
+            else add(node, host, b?.path ?? null, b?.repo, agentOf(node.activityId));
             break;
           }
           case 'agent': {

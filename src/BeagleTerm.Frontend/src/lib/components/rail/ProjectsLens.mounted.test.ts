@@ -619,3 +619,21 @@ describe('runs as info lines under their project (§6.6)', () => {
   });
 });
 
+
+describe("a terminal is filed under the project its daemon says it is in", () => {
+  it('a tile started in one folder whose program works in a repository is listed under that repository, by the daemon\'s word', async () => {
+    const { terminalPlaces } = await import('$lib/stores/terminal-places.svelte');
+    restore([
+      { id: 't1', name: 'claude', type: 'pty', state: 'running', isForeground: true, sourceKind: 'local', cwd: '/home/u/client/site', daemonProcessId: 'dp1', args: [] }
+    ]);
+    terminalPlaces.note('dp1', { project: { key: 'origin:github.com/acme/tool', name: 'tool', branch: 'fix/deploy' }, folder: null }, true);
+    await render();
+    const tree = host!.querySelector<HTMLElement>('[role="tree"][aria-label="Projects"]');
+    expect(tree).not.toBeNull();
+    expect([...tree!.querySelectorAll<HTMLElement>('[data-kind="project"]')].map((r) => r.getAttribute('aria-label')))
+      .toEqual(['tool, project, fix/deploy, 1 item']);
+    expect(tree!.querySelector('[data-row-key="process:t1"]')).not.toBeNull();
+    expect(host!.querySelector('[role="tree"][aria-label="Unknown repository"]')).toBeNull();
+    terminalPlaces.clear();
+  });
+});
