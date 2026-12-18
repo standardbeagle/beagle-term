@@ -85,6 +85,8 @@
     border-bottom: 1px solid var(--border-color);
     max-height: 50vh;
     overflow: auto;
+    /* A wheel that reaches the end of the strip stays here; it never scrolls the transcript under it. */
+    overscroll-behavior: contain;
     min-width: 0;
   }
 </style>

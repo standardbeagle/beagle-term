@@ -30,9 +30,14 @@
      * no header row, no border, and the body is not height-capped.
      */
     bare?: boolean;
+    /**
+     * Drawn in a box whose height is fixed from outside (the agent carousel): the card shrinks to it and a frame
+     * takes what is left, scrolling inside itself — no scroller of the card's own.
+     */
+    fit?: boolean;
   }
 
-  let { surface, compact = false, readOnly = false, bare = false }: Props = $props();
+  let { surface, compact = false, readOnly = false, bare = false, fit = false }: Props = $props();
   let root = $state<HTMLElement | null>(null);
   let flash = $state(false);
 
@@ -51,7 +56,10 @@
     return () => clearTimeout(timer);
   });
 
-  let expanded = $state(false);
+  // A pinned note starts collapsed to its first line; a page (a frame) can be folded to its header too, giving
+  // the terminal under it the room.
+  let expanded = $state(untrack(() => !compact));
+  const collapsible = $derived(compact || (surface.kind === 'frame' && !readOnly));
   let busy = $state(false);
   let error = $state<string | null>(null);
   let proposed = $state<SurfaceAction | null>(null);
@@ -171,13 +179,13 @@
   }
 </script>
 
-<section class="surface" class:flash class:bare data-kind={surface.kind} data-state={surface.state}
+<section class="surface" class:flash class:bare class:fit data-kind={surface.kind} data-state={surface.state}
   data-testid={readOnly ? `archived-surface-${surface.id}` : `surface-${surface.id}`}
   aria-label={surface.title ?? surface.id} bind:this={root}>
   {#if !bare}
   <header>
-    {#if compact}
-      <button class="toggle" aria-expanded={expanded} onclick={() => (expanded = !expanded)}
+    {#if collapsible}
+      <button class="toggle" data-testid="surface-toggle" aria-expanded={expanded} onclick={() => (expanded = !expanded)}
         title={expanded ? 'Collapse' : 'Expand'}>{expanded ? '▾' : '▸'}</button>
     {/if}
     <span class="title">{surface.title || (compact && !expanded ? firstLine : '') || surface.id}</span>
@@ -190,8 +198,8 @@
   </header>
   {/if}
 
-  {#if !compact || expanded}
-    <div class="body" class:app={!!nativeApp && !nativeFailed}>
+  {#if expanded}
+    <div class="body" class:app={!!nativeApp && !nativeFailed} class:page={surface.kind === 'frame' && !readOnly && !(nativeApp && !nativeFailed)}>
       {#if surface.kind === 'markdown' || (surface.kind === 'form' && md)}
         {#if html}
           <!-- Sanitized by renderSurfaceMarkdown: raw HTML escaped, forms, frames and images removed. -->
@@ -423,6 +431,31 @@
     padding: 4px 8px;
     max-height: 40vh;
     overflow: auto;
+    overscroll-behavior: contain;
+  }
+  /* A page (a frame surface) scrolls inside its own document, so the body around it does not: two scrollbars
+     nested in one panel, and a wheel that ran out in one moving the other, were what this replaced. The frame is
+     as tall as its content up to this cap (SurfaceFrame). */
+  .body.page {
+    max-height: none;
+    overflow: visible;
+    overscroll-behavior: contain;
+    --surface-frame-max: 40vh;
+  }
+  /* In a fixed box (fit): the card, its body and the frame shrink to it, the frame's page scrolls past that. */
+  .surface.fit {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .surface.fit > header { flex: none; }
+  .surface.fit > .body.page {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    flex: 0 1 auto;
+    overflow: hidden;
+    --surface-frame-max: none;
   }
   /* A native app is a whole page's worth (an interview round): it gets the room its frame would. */
   .body.app {
