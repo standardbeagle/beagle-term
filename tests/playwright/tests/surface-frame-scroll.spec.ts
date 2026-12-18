@@ -152,12 +152,14 @@ for (const program of [
             .toHaveCount(1, { timeout: 30_000 });
         // Let the panel and the terminal settle (the frame reports its height after it loads).
         let before = await layout(page, id);
+        let stable = 0;
         await expect.poll(async () => {
           const now = await layout(page, id);
           const same = now.frameHeight === before.frameHeight && now.rows === before.rows && now.panelHeight === before.panelHeight;
           before = now;
-          return same && now.found && now.rows > 0;
-        }, { timeout: 20_000, intervals: [500] }).toBe(true);
+          stable = same && now.found && now.rows > 0 ? stable + 1 : 0;
+          return stable >= 3;
+        }, { timeout: 30_000, intervals: [1000] }).toBe(true);
         await shoot('posted');
 
         // ---- 1. one scroller: the page --------------------------------------------------------------
@@ -177,6 +179,7 @@ for (const program of [
         }
         await page.waitForTimeout(500);
         const afterWheel = await layout(page, id);
+        const trail = [`settled ${before.rows}`, `wheel ${afterWheel.rows}`];
         expect(afterWheel.scrollTop, 'a wheel past the end of the page scrolled the transcript').toBe(before.scrollTop);
         expect(afterWheel.scrollers, 'a wheel past the end of the page made the panel scroll').toEqual([]);
         if (before.xtermAtBottom !== null) expect(afterWheel.xtermAtBottom).toBe(before.xtermAtBottom);
@@ -195,6 +198,7 @@ for (const program of [
         expect(v2.mark, 'a plain re-post reloaded the page').toBe(1);
         expect(v2.top, 'a plain re-post moved the page').toBe(400);
         const afterV2 = await layout(page, id);
+        trail.push(`v2 ${afterV2.rows}`);
         expect(afterV2.frameHeight, 'a re-post changed the frame height').toBe(before.frameHeight);
         await shoot('reposted');
 
@@ -213,7 +217,8 @@ for (const program of [
         expect(after.panelHeight).toBe(before.panelHeight);
         expect(after.overflow, 'the transcript got more to scroll because of the panel').toBe(before.overflow);
         expect(after.scrollTop, 'the transcript moved').toBe(before.scrollTop);
-        expect(after.rows, 'the terminal was resized').toBe(before.rows);
+        trail.push(`v3 ${after.rows}`);
+        expect(after.rows, `the terminal was resized (rows: ${trail.join(', ')})`).toBe(before.rows);
         if (before.xtermAtBottom !== null) expect(after.xtermAtBottom, 'the terminal left its bottom').toBe(before.xtermAtBottom);
         await shoot('done');
       } catch (error) {
