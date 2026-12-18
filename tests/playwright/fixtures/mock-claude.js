@@ -109,6 +109,8 @@ if (resumedId && !interactive) emitResponse(resumedId, 'Resumed session: ');
 //   /hang        starts a turn that never ends on its own (only an interrupt ends it)
 //   /slow <ms>   a turn that ends normally after <ms> milliseconds ("Slow: done"), or by an interrupt
 //   /fail        a turn that ends at once with an error result (is_error: true)
+//   /stream <n> <ms>  the real CLI's subscription report (rate_limit_event, a window resetting in 5h), then n
+//                assistant paragraphs <ms> apart, then the result: a long answer arriving, as the perf specs need
 // An interrupt (`control_request` subtype interrupt) is acknowledged, voids an open prompt with
 // `control_cancel_request`, and ends the turn with a `result` -- the order the real CLI uses.
 const hostPrompts = process.argv.includes('--permission-prompt-tool');
@@ -207,6 +209,19 @@ function onUserMessage(content) {
     emitText('Slow: start', null);
     slowTimer = setTimeout(() => { slowTimer = null; emitText('Slow: done'); emitResult('Slow: done'); },
       Number(content.slice(6)) || 1000);
+  } else if (content.startsWith('/stream ')) {
+    const [n, ms] = content.slice(8).split(/\s+/).map(Number);
+    emit({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed', rateLimitType: 'five_hour',
+      resetsAt: Math.floor(Date.now() / 1000) + 5 * 3600, utilization: 0.42 }, session_id: sessionId });
+    let i = 0;
+    const next = () => {
+      if (!turnOpen) return;
+      if (i++ < (n || 10)) {
+        emitText(`Paragraph ${i}: **edited** \`src/checkout.ts\` and ran the tests; ${i * 3} passed.`, null);
+        slowTimer = setTimeout(next, ms || 200);
+      } else { slowTimer = null; emitText('Stream: done'); emitResult('Stream: done'); }
+    };
+    next();
   } else if (content === '/fail') {
     emitText('Failing...', null);
     turnOpen = false;
