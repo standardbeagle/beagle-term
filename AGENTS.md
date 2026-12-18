@@ -1688,6 +1688,16 @@ needs a fleet hook, build the generic extension point instead.
   chunk (~0.8 MB of CodeMirror). CodeMirror, marked + KaTeX + DOMPurify, and `yaml` load through
   `import()` only (`lazy-components.ts`, `markdown-renderer.svelte.ts`); main was 2.3 MB when
   they were static. `startup-bundle.test.ts` fails on a static import that would pull one back.
+- **No disk I/O on a hot path or under a lock other work needs.** When another process saturated the
+  disk the window froze: the daemon's `ServerLog` flushed every line on the caller's thread inside one
+  process-wide lock, so one slow flush held every request that logged. Both logs are now a bounded
+  queue drained by one writer (drops counted in a `[LogQueue] N line(s) dropped` line; `ServerLog.Flush`
+  is bounded at exit and on a crash), `TerminalNameMemory` saves behind the activity tick, and the GUI's
+  `ui:pref:*` / `profile:*` / `history:*` run on a `SerialChain` off the transport read thread.
+  `SlowDiskTests` pins it with a stream that blocks until released — a reply must arrive while the
+  write is still stuck. New store writes follow the same shape: update memory, persist from a writer.
+  Debug logs keep the newest 10 runs plus a week (64 MB ceiling), so `[UiProbe]` stalls from a few
+  days ago survive a day of restarts; `server.log` rotates at 5 MB with one `.1` backup.
 - **The GUI's debug log is per instance.** `debug-<stamp>-<pid>.log` lives in `%APPDATA%\BeagleTerm`
   for the installed app (`default`) and in `%APPDATA%\BeagleTerm\instances\<name>` for a named one —
   `instances\dev` for the dev backend, `instances\e2e` for E2E (tman's own backend log stays 0 bytes).
