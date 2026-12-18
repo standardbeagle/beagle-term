@@ -105,6 +105,11 @@
 
   let isLoading = $state(!cachedResolvedViewer());
   let error = $state<string | null>(null);
+  /**
+   * The session this viewer reads through could not be reached. A quiet state, never an error: the
+   * parent re-resolves the session when its owner or host reconnects and remounts the viewer on it.
+   */
+  let hostUnavailable = $state(false);
   let resolvedViewer = $state<ViewerKind | null>(cachedResolvedViewer());
 
   // Opened by the user: the viewer takes the keyboard. Text and media take it themselves, on the
@@ -162,6 +167,11 @@
     size?: number;
     /** The host's word that the path is a folder (file.stat isDirectory). */
     isDirectory?: boolean;
+    /**
+     * The backend has no live route to the session the request named (an id from before a daemon
+     * handover, a host that is down). Not a fact about the file: the viewer waits for its host.
+     */
+    sessionUnavailable?: boolean;
     error?: string;
   }
 
@@ -209,6 +219,11 @@
         }
 
         const payload = outcome.value;
+        if (payload.sessionUnavailable) {
+          hostUnavailable = true;
+          flushSync();
+          return;
+        }
         if (payload.exists && payload.isDirectory) {
           // A folder, by the host's own word: shown as its `ls` listing, from the same host.
           const dir = typeof payload.path === 'string' && payload.path ? payload.path : path;
@@ -354,6 +369,13 @@
       <div class="loading-state">
         <span class="loading-spinner"></span>
         <span>Opening {fileName}...</span>
+      </div>
+    {:else if hostUnavailable}
+      <div class="loading-state" role="status" data-testid="viewer-host-unavailable">
+        <span>Waiting for the host {fileName} is on to reconnect…</span>
+        {#if !asPanel}
+          <button type="button" class="close-btn" onclick={handleClose}>Close</button>
+        {/if}
       </div>
     {:else if folderRows}
       <div class="folder-view" data-testid="viewer-folder">

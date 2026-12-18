@@ -8,6 +8,8 @@
   import ViewerOverlay from '$lib/components/viewers/ViewerOverlay.svelte';
   import { viewerOwnerState } from '$lib/utils/viewer-owner';
   import { viewerPanels } from '$lib/stores/viewer-panels';
+  import { liveViewerHosts } from '$lib/stores/viewer-host-lookup';
+  import ViewerPanelBody from '$lib/components/viewers/ViewerPanelBody.svelte';
   import PaneControls from './PaneControls.svelte';
   import DatabaseBrowser from '$lib/components/database/DatabaseBrowser.svelte';
   import ClaudeChat from '$lib/components/ClaudeChat.svelte';
@@ -106,14 +108,12 @@
   // Viewer panels: `viewer` desktop processes of this desktop, each mounted in the park below.
   const viewerProcesses = $derived(desktopStore.desktops.find((d) => d.id === desktopId)
     ?.processes.filter((p) => p.type === 'viewer') ?? []);
-  /** A viewer panel's owner, wherever it now is: a terminal may have moved to another desktop. */
-  function panelOwner(ownerProcessId: string | undefined) {
-    return viewerOwnerState(desktopStore.desktops.flatMap((d) => d.processes), ownerProcessId);
-  }
+  /** Every desktop's processes: a viewer's owner terminal may have moved to another desktop. */
+  const allProcesses = $derived(desktopStore.desktops.flatMap((d) => d.processes));
   // A viewer asks for its file once, through its owner's session: after a reload it waits for
   // that session rather than asking without one (viewer-owner.ts).
   const viewerOwner = $derived(viewerOwnerState(
-    desktopStore.desktops.find((d) => d.id === desktopId)?.processes, overlay.viewerOwnerProcessId));
+    desktopStore.desktops.find((d) => d.id === desktopId)?.processes, overlay.viewerOwnerProcessId, liveViewerHosts));
   // The editor answers a Program Edit round: its conflict choices then include ending the round.
   const editRoundBound = $derived(editRounds.answers(desktopId ?? null, overlay.editingFilePath));
   const editorSessionId = $derived(desktopStore.desktops.find((d) => d.id === desktopId)
@@ -887,40 +887,30 @@
 <!--
   Viewer panels (`viewer` desktop processes): the park. Each is mounted here, keyed by process id, and
   moved into the pane that shows its process (ViewerHost) while one does, so a split, an unsplit or a
-  dock never restarts a video. Keyed again by its binding (owner, path): a folder panel pointing its
-  file panel at another file is a new viewer, as a new file is for the overlay.
+  dock never restarts a video. ViewerPanelBody keys the viewer again by its binding as it resolves NOW
+  (owner, live session, path): a folder panel pointing its file panel at another file is a new viewer,
+  and so is the same file after its owner's session reconnects under a new id.
 -->
 {#if desktopId}
 <div class="chat-park" aria-hidden="true">
   {#each viewerProcesses as vp (vp.id)}
-    {@const owner = panelOwner(vp.viewerOwnerProcessId)}
     <div class="chat-home">
       <div class="chat-slot viewer-panel-slot" data-testid="viewer-panel-slot" data-process-id={vp.id} {@attach hostedInProcess(vp.id)}>
         <div class="viewer-panel-bar">
           <span class="viewer-panel-name" title={vp.command}>{vp.name}</span>
           <PaneControls desktopId={desktopId} processId={vp.id} />
         </div>
-        {#if owner.kind === 'waiting'}
-          <div class="lazy-state" role="status" data-testid="viewer-waiting">
-            <span>Waiting for {owner.ownerName} to connect…</span>
-          </div>
-        {:else}
-          {#key `${vp.viewerOwnerProcessId ?? ''}:${vp.command}`}
-            <ViewerOverlay
-              panel
-              filePath={vp.command}
-              sessionId={owner.sessionId}
-              cache={null}
-              onCacheChange={() => {}}
-              onClose={() => desktopStore.killProcess(desktopId!, vp.id)}
-              onResolvedPath={(path) => viewerPanels.pin(vp.id, path)}
-              onOpenUrl={(url) => { void browserPanelStore.open(desktopId!, url).catch(() => {}); }}
-              onOpenFile={(path) => viewerPanels.open(desktopId!, path, { owner: vp.viewerOwnerProcessId ?? null, beside: vp.id })}
-              onOpenFromFolder={(path) => viewerPanels.openFromFolder(desktopId!, vp.id, path)}
-              onEdit={(path) => overlayManager.openEditor(overlay, path, { ownerProcessId: vp.viewerOwnerProcessId ?? null })}
-            />
-          {/key}
-        {/if}
+        <ViewerPanelBody
+          process={vp}
+          processes={allProcesses}
+          lookup={liveViewerHosts}
+          onClose={() => desktopStore.killProcess(desktopId!, vp.id)}
+          onResolvedPath={(path) => viewerPanels.pin(vp.id, path)}
+          onOpenUrl={(url) => { void browserPanelStore.open(desktopId!, url).catch(() => {}); }}
+          onOpenFile={(path) => viewerPanels.open(desktopId!, path, { owner: vp.viewerOwnerProcessId ?? null, beside: vp.id })}
+          onOpenFromFolder={(path) => viewerPanels.openFromFolder(desktopId!, vp.id, path)}
+          onEdit={(path) => overlayManager.openEditor(overlay, path, { ownerProcessId: vp.viewerOwnerProcessId ?? null })}
+        />
       </div>
     </div>
   {/each}

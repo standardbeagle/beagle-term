@@ -1,0 +1,68 @@
+<script lang="ts">
+  /**
+   * What a viewer panel (`viewer` desktop process) shows: its file or folder, read through the
+   * session its binding resolves to NOW (viewer-owner.ts), or a quiet "waiting" while there is none.
+   *
+   * The row's binding is the owner's process id and the file's host, never a session-manager id:
+   * those are minted per connect, so after a reload, a daemon handover or a host reconnect the
+   * session is resolved again from the live state. The viewer is keyed on that session as well as
+   * on its path, so a rebound session remounts it and it asks for its file again — a viewer that
+   * asked once through a dead id used to keep "Session '…' is not registered." for good.
+   */
+  import ViewerOverlay from './ViewerOverlay.svelte';
+  import { viewerOwnerState, type ViewerHostLookup } from '$lib/utils/viewer-owner';
+  import type { DesktopProcess } from '$lib/types/desktop';
+
+  interface Props {
+    process: Pick<DesktopProcess, 'id' | 'command' | 'viewerOwnerProcessId' | 'viewerHost'>;
+    /** Every desktop's processes: the owner terminal may have moved to another desktop. */
+    processes: readonly Pick<DesktopProcess, 'id' | 'type' | 'name' | 'sessionManagerId'>[];
+    lookup: ViewerHostLookup;
+    onClose: () => void;
+    onResolvedPath?: (path: string) => void;
+    onOpenUrl?: (url: string) => void;
+    onOpenFile?: (path: string) => void;
+    onOpenFromFolder?: (path: string) => void;
+    onEdit?: (path: string) => void;
+  }
+
+  let { process, processes, lookup, onClose, onResolvedPath, onOpenUrl, onOpenFile, onOpenFromFolder, onEdit }: Props = $props();
+
+  const owner = $derived(viewerOwnerState(processes, process.viewerOwnerProcessId, lookup, process.viewerHost));
+</script>
+
+{#if owner.kind === 'waiting'}
+  <div class="viewer-panel-waiting" role="status" data-testid="viewer-waiting">
+    <span>Waiting for {owner.ownerName} to connect…</span>
+  </div>
+{:else}
+  {#key `${process.viewerOwnerProcessId ?? ''}:${owner.sessionId ?? ''}:${process.command}`}
+    <ViewerOverlay
+      panel
+      filePath={process.command}
+      sessionId={owner.sessionId}
+      cache={null}
+      onCacheChange={() => {}}
+      {onClose}
+      {onResolvedPath}
+      {onOpenUrl}
+      {onOpenFile}
+      {onOpenFromFolder}
+      {onEdit}
+    />
+  {/key}
+{/if}
+
+<style>
+  .viewer-panel-waiting {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--spacing-sm, 8px);
+    background-color: var(--bg-primary);
+    color: var(--fg-secondary);
+    font-family: var(--font-mono);
+    font-size: 0.9em;
+  }
+</style>

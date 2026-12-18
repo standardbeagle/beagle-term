@@ -136,6 +136,13 @@ export interface DesktopProcess {
    */
   viewerOwnerProcessId?: string;
   /**
+   * Viewer process only: the host the file is on, taken from the owner when the panel opened and
+   * persisted in the row's source columns. Kept apart from `source` on purpose: a viewer is not a
+   * session on that host (nothing connects it), it only reads through one. When the owner is gone
+   * the viewer reads through any live session on this host, never this machine (viewer-owner.ts).
+   */
+  viewerHost?: { kind: SourceKind; uri: string };
+  /**
    * Desktop-level PTY only: a read-only terminal (docs/features/readonly-terminals.md), fed by a
    * client and never typed into. Known live from the daemon's own facts (`readonly` on the pane it
    * placed), and after a restart from the `beagle:readonly` tag the daemon mirrored onto the row —

@@ -121,4 +121,28 @@ describe('a viewer panel is a desktop process', () => {
     expect(d1().foregroundProcessId).toBe('ps');
     expect(layoutCalls('desktop:addProcess')).toEqual([]);
   });
+
+  it('records the host the file is on, from its owner, so it never falls back to this machine', () => {
+    seed([{ ...shell, sourceKind: 'wsl', sourceUri: 'wsl://Ubuntu' }]);
+    const id = viewerPanels.open('d1', '/home/u/notes', { owner: 'ps', beside: 'ps' })!;
+    const row = d1().processes.find((p) => p.id === id)!;
+    expect(row.viewerHost).toEqual({ kind: 'wsl', uri: 'wsl://Ubuntu' });
+    // Not a session of its own on that host: nothing connects a viewer.
+    expect(row.source).toBeUndefined();
+    expect(layoutCalls('desktop:addProcess')).toContainEqual(expect.objectContaining({
+      process: expect.objectContaining({ id, sessionKey: 'ps', sourceKind: 'wsl', sourceUri: 'wsl://Ubuntu' })
+    }));
+  });
+
+  it('restore keeps the binding durable: owner process id and host, never a session-manager id', async () => {
+    seed([shell, {
+      id: 'viewer-1', name: 'SKILL.md', type: 'viewer', command: '/home/u/SKILL.md', sessionKey: 'ps',
+      sourceKind: 'wsl', sourceUri: 'wsl://Ubuntu', isForeground: false
+    }]);
+    await settle();
+    const row = d1().processes.find((p) => p.id === 'viewer-1')!;
+    expect(row).toMatchObject({ viewerOwnerProcessId: 'ps', viewerHost: { kind: 'wsl', uri: 'wsl://Ubuntu' } });
+    expect(row.sessionManagerId).toBeUndefined();
+    expect(row.source).toBeUndefined();
+  });
 });

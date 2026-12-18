@@ -18,6 +18,7 @@ import { interruptions } from '$lib/stores/interruptions.svelte';
 import type { AgentProcessKind, DesktopProcess } from '$lib/types/desktop';
 import { agentProcesses } from './agent-processes.svelte';
 import { browserPanelStore } from './browser-panels.svelte';
+import { viewerSourceOf } from './viewer-host-lookup';
 import type { DesktopContext } from './desktop-shared';
 import { endingOf, processPresence, successorForegroundProcessId } from './desktop-shared';
 import type { ConnectionKind } from '$lib/types/session-models';
@@ -709,9 +710,17 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     viewer: { id?: string; path: string; name: string; owner?: string | null },
     opts: { show?: boolean; beside?: string } = {}
   ): string | null {
+    // The host the file is on, recorded on the viewer's own row: the owner's process id is the
+    // durable binding, and when the owner is gone the viewer falls back to any live session on that
+    // host — never to this machine, where the same path is another file (viewer-owner.ts).
+    const ownerProcess = viewer.owner
+      ? ctx.getDesktops().flatMap((d) => d.processes).find((p) => p.id === viewer.owner)
+      : undefined;
+    const host = viewerSourceOf(ownerProcess);
     return addTileProcess(desktopId, {
       id: viewer.id ?? crypto.randomUUID(), type: 'viewer', name: viewer.name, command: viewer.path,
-      ...(viewer.owner ? { viewerOwnerProcessId: viewer.owner } : {})
+      ...(viewer.owner ? { viewerOwnerProcessId: viewer.owner } : {}),
+      ...(host?.uri ? { viewerHost: { kind: host.kind, uri: host.uri } } : {})
     }, opts);
   }
 
@@ -733,7 +742,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
    */
   function addTileProcess(
     desktopId: string,
-    row: Pick<DesktopProcess, 'id' | 'type' | 'name' | 'command' | 'viewerOwnerProcessId'>,
+    row: Pick<DesktopProcess, 'id' | 'type' | 'name' | 'command' | 'viewerOwnerProcessId' | 'viewerHost'>,
     opts: { show?: boolean; beside?: string } = {}
   ): string | null {
     const desktop = ctx.getDesktops().find((d) => d.id === desktopId);
