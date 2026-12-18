@@ -196,6 +196,22 @@ public sealed class DesktopShutdownRpcTests : IAsyncLifetime
     }
 
     /// <summary>
+    /// A viewer tile (a file shown beside the terminal) is a view in the window like a browser tile: a
+    /// shutdown stops nothing for it and does not refuse it as an unknown kind of process.
+    /// </summary>
+    [Fact]
+    public async Task Shutdown_OfADesktopWithAViewerTile_StopsNothingForIt_AndForgetsTheRows()
+    {
+        await Desktop("desktop.create", new { id = "d1", name = "Clips" });
+        await AddProcess("d1", new { id = "viewer-1", name = "take1.mp4", type = "viewer", command = "/home/u/clips/take1.mp4", sessionKey = "term-1" });
+
+        var reply = await Desktop("desktop.shutdown", new { id = "d1" });
+
+        Assert.False(reply.TryGetProperty("error", out _), reply.ToString());
+        Assert.DoesNotContain("d1", await DesktopIds());
+    }
+
+    /// <summary>
     /// A recorded Copilot SDK chat (legacy: the SDK is gone) has nothing running anywhere. Its record is ended by
     /// saying so — never a failure that keeps the desktop forever — and nothing is asked to stop it.
     /// </summary>

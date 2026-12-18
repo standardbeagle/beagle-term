@@ -103,6 +103,34 @@ public sealed class BrowserProcessRowTests : IDisposable
         Assert.True(DesktopStopNames.GainedWork(svc.ListDesktops().Desktops.Single(d => d.Id == a), seen));
     }
 
+    /// <summary>
+    /// A viewer tile (a file or folder shown beside the terminal) is the same kind of row: its command
+    /// is the path it shows and its session key the terminal whose host the file is on. A folder
+    /// panel pointing its file panel at another file is not new work, and it names nothing for a stop.
+    /// </summary>
+    [Fact]
+    public void AViewerTile_FollowsItsPath_NamesNothing_AndIsNotNewWorkWhenItMovesOn()
+    {
+        var svc = new LayoutService(_store);
+        var a = svc.CreateDesktop("A", "desk-a");
+        svc.AddProcess(a, new DesktopProcess
+        {
+            Id = "viewer-1", DesktopId = a, Name = "take1.mp4", Type = DesktopStopNames.ViewerProcessType,
+            Command = "/home/u/clips/take1.mp4", SessionKey = "term-1",
+        });
+        var seen = svc.ListDesktops().Desktops.Single(d => d.Id == a);
+
+        svc.UpdateProcess("viewer-1", command: "/home/u/clips/take2.mp4", name: "take2.mp4");
+        var now = new LayoutService(_store).ListDesktops().Desktops.Single(d => d.Id == a);
+        var row = now.Processes.Single(p => p.Id == "viewer-1");
+
+        Assert.Equal("/home/u/clips/take2.mp4", row.Command);
+        Assert.Equal("term-1", row.SessionKey);
+        Assert.False(DesktopStopNames.GainedWork(now, seen));
+        Assert.Empty(DesktopStopNames.Named(now));
+        Assert.Empty(DesktopStopNames.NamedForProcess("viewer-1", "viewer", "term-1", null, now.Attachments));
+    }
+
     [Fact]
     public void GainedWork_AnotherProcessWhoseCommandChanged_IsStillNewWork()
     {

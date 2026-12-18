@@ -107,6 +107,26 @@ func TestParseWindowCLI_PrimaryFlagsAndAbsolutePaths(t *testing.T) {
 	}
 }
 
+func TestParseWindowCLI_ViewerOpenPanelFlag(t *testing.T) {
+	cwd := t.TempDir()
+	v := findWindowVerb("viewer", "open")
+	raw, _, err := parseWindowCLI(v, []string{"clips/take1.mp4", "--panel"}, cwd, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args, err := windowArgs(v, raw, cwd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if args["panel"] != true || args["path"] != filepath.Join(cwd, "clips", "take1.mp4") {
+		t.Fatalf("viewer open --panel must send panel:true with the absolute path, got %v", args)
+	}
+	raw, _, _ = parseWindowCLI(v, []string{"clips"}, cwd, nil)
+	if args, _ = windowArgs(v, raw, cwd); args["panel"] != nil {
+		t.Fatalf("without --panel the viewer is an overlay, got %v", args)
+	}
+}
+
 func TestWindowArgs_PanelRepoIsAbsolutisedAndRemoteRefusesRelative(t *testing.T) {
 	cwd := t.TempDir()
 	v := findWindowVerb("panel", "open")

@@ -81,6 +81,14 @@ export interface WindowCommandDeps {
     opensBare(kind: string): boolean;
   };
   browsers: { panelsFor(desktopId: string): readonly { id: string; url: string; title: string }[] };
+  /**
+   * File and folder viewers shown as panes beside the terminal (`viewer` processes, viewer-panels.ts).
+   * Absent where the window has none: `viewer open --panel` is then unsupported.
+   */
+  viewerPanels?: {
+    open(desktopId: string, path: string, opts: { owner: string; beside: string }): string | null;
+    close(desktopId: string, processId: string): void;
+  };
   dock: {
     dockedFor(desktopId: string): readonly string[];
     /** The desktop's dock columns (dock-columns.ts) and the column a docked process is in. */
@@ -251,11 +259,18 @@ export function createWindowCommandDomains(deps: WindowCommandDeps): Record<stri
     });
   }
 
-  function viewers(args: Record<string, unknown>) {
-    return listedDesktops(deps, args).flatMap((desktop) => {
+  type ViewerEntry = { id: string; desktop: Desktop; path: string; paths: string[]; overlay?: WindowOverlay; panel: boolean };
+
+  /** The viewer overlay of each desktop, then its viewer panels (by their process id). */
+  function viewers(args: Record<string, unknown>): ViewerEntry[] {
+    return listedDesktops(deps, args).flatMap((desktop): ViewerEntry[] => {
       const overlay = deps.overlayOf(desktop.id);
       const path = overlay?.viewerFilePath;
-      return overlay && path ? [{ id: `viewer:${desktop.id}`, desktop, overlay, path, paths: [path] }] : [];
+      const out: ViewerEntry[] = overlay && path ? [{ id: `viewer:${desktop.id}`, desktop, overlay, path, paths: [path], panel: false }] : [];
+      for (const p of desktop.processes) {
+        if (p.type === 'viewer') out.push({ id: p.id, desktop, path: p.command, paths: [p.command], panel: true });
+      }
+      return out;
     });
   }
 
@@ -365,16 +380,27 @@ export function createWindowCommandDomains(deps: WindowCommandDeps): Record<stri
       const path = required(args, 'path');
       const desktop = targetDesktop(deps, args, ctx);
       const owner = sessionOnHost(deps, desktop, args, ctx);
+      if (args.panel === true) {
+        // Beside the caller's terminal, not over the desktop: the user keeps typing while it shows.
+        if (!deps.viewerPanels) throw new WindowCommandError('unsupported', 'this window cannot show viewer panels');
+        const id = deps.viewerPanels.open(desktop.id, path, { owner: owner.id, beside: owner.id });
+        if (!id) throw new WindowCommandError('failed', 'the panel could not be added');
+        return { id, path, desktop: desktop.id, panel: true };
+      }
       deps.overlays.openViewer(deps.ensureOverlay(desktop.id), path, { ownerProcessId: owner.id, focus: false });
       return { id: `viewer:${desktop.id}`, path, desktop: desktop.id };
     },
     list(args) {
-      return { viewers: viewers(args).map((v) => ({ id: v.id, path: v.path, desktop: v.desktop.id })) };
+      return { viewers: viewers(args).map((v) => ({ id: v.id, path: v.path, desktop: v.desktop.id, ...(v.panel ? { panel: true } : {}) })) };
     },
     close(args) {
       const ref = str(args.id) ?? str(args.path);
       if (!ref) throw new WindowCommandError('invalid', 'id or path is required');
       const v = pickByIdOrPath(viewers(args), ref, 'viewer');
+      if (v.panel || !v.overlay) {
+        deps.viewerPanels?.close(v.desktop.id, v.id);
+        return { id: v.id, closed: true };
+      }
       // a command's close means closed: not back to a folder the viewer was showing before
       deps.overlays.closeViewer(v.overlay, { all: true });
       return { id: v.id, closed: true };
@@ -504,7 +530,7 @@ export function createWindowCommandDomains(deps: WindowCommandDeps): Record<stri
   function overlayEntries(args: Record<string, unknown>): OverlayEntry[] {
     const out: OverlayEntry[] = [];
     for (const e of editors(args)) out.push({ id: e.id, type: 'editor', label: e.path, desktop: e.desktop });
-    for (const v of viewers(args)) out.push({ id: v.id, type: 'viewer', label: v.path, desktop: v.desktop });
+    for (const v of viewers(args)) out.push({ id: v.id, type: 'viewer', label: v.path, desktop: v.desktop, ...(v.panel ? { processId: v.id } : {}) });
     for (const { desktop, panel: p } of panels(args)) {
       const title = deps.panelKinds.kinds.find((k) => k.kind === p.kind)?.title ?? p.kind;
       out.push({ id: p.id, type: 'panel', label: `${title} ${p.target.repoPath}`, desktop });

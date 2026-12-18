@@ -360,8 +360,8 @@ internal sealed class DesktopShutdown(
 
         foreach (var process in desktop.Processes)
         {
-            // A browser tile is a page in this window: nothing on any host to stop, or to route.
-            if (DesktopStopNames.IsBrowser(process)) continue;
+            // A browser or viewer tile is a view in this window: nothing on any host to stop, or to route.
+            if (DesktopStopNames.IsWindowView(process)) continue;
             try
             {
                 var live = bindings.FirstOrDefault(b => b.Id == process.Id);

@@ -26,8 +26,8 @@ internal static class DesktopWorkFacts
         var records = new List<DesktopWorkRecord>();
         foreach (var p in desktop.Processes)
         {
-            // A browser tile is a page; a program that already exited runs nothing.
-            if (DesktopStopNames.IsBrowser(p) || p.State == "exited") continue;
+            // A browser or viewer tile is a view; a program that already exited runs nothing.
+            if (DesktopStopNames.IsWindowView(p) || p.State == "exited") continue;
             records.Add(new(p.Id, DesktopWorkRecord.Terminal, HostOf(p.SourceKind, p.SourceUri)));
         }
         foreach (var a in desktop.Attachments ?? [])

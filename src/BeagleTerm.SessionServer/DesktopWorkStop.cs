@@ -142,8 +142,8 @@ internal sealed class DesktopWorkStop(SmRpcHandler sm, AcpRpcHandler? acp, bool 
         {
             try
             {
-                // A browser tile is a page in the window: nothing on any host to stop.
-                if (DesktopStopNames.IsBrowser(p)) continue;
+                // A browser or viewer tile is a view in the window: nothing on any host to stop.
+                if (DesktopStopNames.IsWindowView(p)) continue;
                 if (p.Type is not ("powershell" or "pty"))
                 {
                     if (p.State != "exited")

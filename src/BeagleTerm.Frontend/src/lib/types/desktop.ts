@@ -14,7 +14,7 @@ import type { ProcessPlace } from '$lib/utils/process-place';
 /** Where a process's name came from (`DesktopProcess.nameSource`). */
 export type ProcessNameSource = 'user' | 'auto';
 
-export type ProcessType = 'powershell' | 'pty' | 'agent' | 'browser';
+export type ProcessType = 'powershell' | 'pty' | 'agent' | 'browser' | 'viewer';
 
 /**
  * `browser` is a browser panel presented as a desktop process, the way `agent` presents a chat: a
@@ -27,12 +27,23 @@ export type ProcessType = 'powershell' | 'pty' | 'agent' | 'browser';
 export const BROWSER_PROCESS_TYPE = 'browser' satisfies ProcessType;
 
 /**
+ * `viewer` is a file or folder viewer presented as a desktop process, the way `browser` presents a
+ * page: a tab, a pane beside the terminal, a split partner, a dock card. It is the non-modal form of
+ * the viewer overlay — a video keeps playing while the user types to the terminal beside it. Its
+ * row's `command` is the path it shows (absolute once the host resolved it) and its `sessionKey` the
+ * terminal whose host the file is on (`viewerOwnerProcessId`). What it shows is mounted in
+ * OverlayStack and moved into the pane that hosts it (ViewerHost), so a split or a dock does not
+ * restart a video.
+ */
+export const VIEWER_PROCESS_TYPE = 'viewer' satisfies ProcessType;
+
+/**
  * True for a process that is the VIEW of something else — an agent chat, a web page — rather than a
  * session of its own: nothing to connect, verify, spawn or stop in a session manager, and never
  * restore's anchor for records another process could claim.
  */
 export function isViewProcess(p: { type: ProcessType | string } | null | undefined): boolean {
-  return p?.type === 'agent' || p?.type === 'browser';
+  return p?.type === 'agent' || p?.type === 'browser' || p?.type === 'viewer';
 }
 /** The agent chat providers an `agent` process can present. */
 export type AgentProcessKind = 'acp' | 'copilot' | 'claude';
@@ -118,6 +129,12 @@ export interface DesktopProcess {
    * tab position, foreground, split and dock state come back with it.
    */
   agentChatId?: string;
+  /**
+   * Viewer process only: the desktop process whose session the file is read through (the terminal
+   * that printed or listed it). Persisted as the row's `sessionKey`, so a reload reads the same
+   * host's file. Absent: this machine.
+   */
+  viewerOwnerProcessId?: string;
   /**
    * Desktop-level PTY only: a read-only terminal (docs/features/readonly-terminals.md), fed by a
    * client and never typed into. Known live from the daemon's own facts (`readonly` on the pane it

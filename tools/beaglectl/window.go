@@ -56,6 +56,7 @@ var windowFields = map[string]map[string]any{
 	"repo":       str("Repository directory on this host. Omit for the caller terminal's working directory."),
 	"cwd":        str("Directory on this host the agent starts in (acp, claude). Omit for the bound terminal's session directory."),
 	"process":    str("A terminal on the desktop to bind it to (the processId terminal_list prints). Omit for the caller's."),
+	"panel":      flag("Show it as a pane beside the caller's terminal instead of over the desktop: a video keeps playing while the user types, and a folder's files open in a pane beside it."),
 	"discard":    flag("Drop unsaved changes. The window refuses this today: close a dirty editor in the window."),
 	"maxWidth":   num("Widest the picture may be, in pixels (default 1600, 200-4096); it is scaled down to fit, never up."),
 }
@@ -73,9 +74,9 @@ var windowVerbs = []windowVerb{
 	{domain: "editor", name: "save", desc: "Save an open editor's buffer to its file.", primary: "target", fields: []string{"id", "path"}, target: true},
 	{domain: "editor", name: "close", desc: "Close an editor. An editor with unsaved changes is refused (reason dirty): save it, or let the user close it.", primary: "target", fields: []string{"id", "path", "discard"}, target: true, destroy: true},
 
-	{domain: "viewer", name: "open", desc: "Open a file of this host in a viewer overlay (images, PDF, markdown, …). Returns its id.", primary: "path", fields: []string{"path", "desktop"}, require: []string{"path"}},
-	{domain: "viewer", name: "list", desc: "List the open viewers.", fields: []string{"desktop"}, ro: true},
-	{domain: "viewer", name: "close", desc: "Close a viewer.", primary: "target", fields: []string{"id", "path"}, target: true, destroy: true},
+	{domain: "viewer", name: "open", desc: "Open a file or folder of this host in a viewer overlay (images, video, PDF, markdown, …), or with panel as a pane beside the caller's terminal. Returns its id.", primary: "path", fields: []string{"path", "panel", "desktop"}, require: []string{"path"}},
+	{domain: "viewer", name: "list", desc: "List the open viewers, overlays and panels.", fields: []string{"desktop"}, ro: true},
+	{domain: "viewer", name: "close", desc: "Close a viewer (an overlay or a panel).", primary: "target", fields: []string{"id", "path"}, target: true, destroy: true},
 
 	{domain: "panel", name: "kinds", desc: "List the widget panel kinds the window can open (git status, log, branches …) and whether each needs a repository.", ro: true},
 	{domain: "panel", name: "open", desc: "Open a widget panel (e.g. a git view) on a desktop, bound to a repository of this host. Returns its id.", primary: "kind", fields: []string{"kind", "repo", "process", "desktop"}, require: []string{"kind"}},

@@ -211,6 +211,13 @@ export function dockIdentity(input: DockIdentityInput): DockIdentity {
       lead: input.displayName || input.command || 'Browser', leadKind: 'name', branch: null, task: null
     };
   }
+  // A file viewer panel: its lead is the file's name (the process name), its path under it.
+  if (input.type === 'viewer') {
+    return {
+      agent: null, who: 'Viewer', mark: 'Vw', color: null,
+      lead: input.displayName || input.command || 'Viewer', leadKind: 'name', branch: null, task: null
+    };
+  }
   const program = input.type === 'powershell' ? 'powershell' : programOf(input.command);
   const agent = input.type === 'agent'
     ? (input.agentKind ? CHAT_AGENT[input.agentKind] : 'acp')

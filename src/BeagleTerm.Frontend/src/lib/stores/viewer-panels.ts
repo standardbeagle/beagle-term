@@ -1,0 +1,98 @@
+/**
+ * File and folder viewers as panes beside the terminal: the non-modal form of the viewer overlay.
+ *
+ * A viewer panel is a `viewer` desktop process (types/desktop.ts), so it splits, docks, moves and
+ * comes back after a reload with the layout's own machinery — the same as a browser panel. Its row
+ * holds the binding (the path, and the terminal whose host the file is on), never the contents.
+ *
+ * Opening a path that a panel on the desktop already shows (same path, same owner) puts that one back
+ * on screen instead of adding a second. A folder panel opens the files clicked in it in ONE panel
+ * beside it (`reuse`), so stepping through a folder of videos does not pile up panes.
+ */
+import { desktopStore } from './desktop.svelte';
+import { dockStore } from './dock.svelte';
+import { baseName } from '$lib/utils/path-display';
+import type { DesktopProcess } from '$lib/types/desktop';
+
+export interface ViewerPanelOptions {
+  /** The desktop process whose session reads the file (its host). Absent: this machine. */
+  owner?: string | null;
+  /** The pane to put it beside (the terminal that printed the path, the folder panel). */
+  beside?: string;
+  /** A viewer panel to point at this path instead of adding one (a folder panel's file panel). */
+  reuse?: string | null;
+}
+
+export interface ViewerPanelHost {
+  desktopsNow(): readonly { id: string; processes: readonly DesktopProcess[] }[];
+  add(desktopId: string, viewer: { path: string; name: string; owner?: string | null }, opts: { beside?: string }): string | null;
+  update(processId: string, change: { path: string; name?: string }): void;
+  /** Puts a panel the desktop already has back on screen (off the dock, beside what is in front), keyboard left alone. */
+  reveal(desktopId: string, processId: string): void;
+}
+
+/** A panel's name: the file's or folder's own name, else the whole path. */
+export function viewerPanelName(path: string): string {
+  return baseName(path.replace(/[\\/]+$/, '')) || path;
+}
+
+export function createViewerPanels(host: ViewerPanelHost) {
+  function viewersOn(desktopId: string): DesktopProcess[] {
+    return host.desktopsNow().find((d) => d.id === desktopId)?.processes.filter((p) => p.type === 'viewer') ?? [];
+  }
+
+  /** Opens `path` in a viewer panel on `desktopId`. Returns the panel's process id, or null. */
+  function open(desktopId: string, path: string, opts: ViewerPanelOptions = {}): string | null {
+    const target = path.trim();
+    if (!target) return null;
+    const owner = opts.owner ?? null;
+    const viewers = viewersOn(desktopId);
+    const same = viewers.find((p) => p.command === target && (p.viewerOwnerProcessId ?? null) === owner);
+    if (same) {
+      host.reveal(desktopId, same.id);
+      return same.id;
+    }
+    const reused = opts.reuse ? viewers.find((p) => p.id === opts.reuse) : undefined;
+    if (reused && (reused.viewerOwnerProcessId ?? null) === owner) {
+      host.update(reused.id, { path: target, name: viewerPanelName(target) });
+      return reused.id;
+    }
+    return host.add(desktopId, { path: target, name: viewerPanelName(target), owner }, opts.beside ? { beside: opts.beside } : {});
+  }
+
+  /** Per folder panel: the panel the files clicked in it open in. In memory: a reload starts afresh. */
+  const fileOfFolder = new Map<string, string>();
+
+  /**
+   * A file's View in a folder panel's listing: opened beside the folder, in the one panel that
+   * folder opens its files in, read through the folder panel's owner.
+   */
+  function openFromFolder(desktopId: string, folderPanelId: string, path: string): string | null {
+    const folder = viewersOn(desktopId).find((p) => p.id === folderPanelId);
+    if (!folder) return null;
+    const previous = fileOfFolder.get(folderPanelId);
+    const id = open(desktopId, path, {
+      owner: folder.viewerOwnerProcessId ?? null,
+      beside: folderPanelId,
+      reuse: previous && previous !== folderPanelId ? previous : null
+    });
+    if (id && id !== folderPanelId) fileOfFolder.set(folderPanelId, id);
+    return id;
+  }
+
+  /** A panel's path as the host resolved it (relative → absolute), so a reload reads the same file. */
+  function pin(processId: string, path: string): void {
+    if (path) host.update(processId, { path, name: viewerPanelName(path) });
+  }
+
+  return { open, openFromFolder, pin };
+}
+
+export const viewerPanels = createViewerPanels({
+  desktopsNow: () => desktopStore.desktops,
+  add: (desktopId, viewer, opts) => desktopStore.addViewerProcess(desktopId, viewer, opts),
+  update: (processId, change) => desktopStore.updateViewerProcess(processId, change),
+  reveal: (desktopId, processId) => {
+    if (dockStore.isDocked(desktopId, processId)) desktopStore.tileProcess(desktopId, processId);
+  }
+});
