@@ -163,7 +163,6 @@ internal sealed class WindowsProcessCwd : IProcessCwdReader
 {
     private const uint ProcessQueryLimitedInformation = 0x1000;
     private const uint ProcessVmRead = 0x0010;
-    private const uint Th32csSnapProcess = 0x2;
     private const int PebProcessParametersOffset = 0x20;
     private const int ParametersCurrentDirectoryOffset = 0x38;
     private const int MaxPathBytes = 32767 * 2;
@@ -179,22 +178,6 @@ internal sealed class WindowsProcessCwd : IProcessCwdReader
         public nint BasePriority;
         public nint UniqueProcessId;
         public nint InheritedFromUniqueProcessId;
-    }
-
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    private struct ProcessEntry32
-    {
-        public uint dwSize;
-        public uint cntUsage;
-        public uint th32ProcessID;
-        public nint th32DefaultHeapID;
-        public uint th32ModuleID;
-        public uint cntThreads;
-        public uint th32ParentProcessID;
-        public int pcPriClassBase;
-        public uint dwFlags;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
-        public string szExeFile;
     }
 
     [DllImport("kernel32.dll", SetLastError = true)]
@@ -214,15 +197,6 @@ internal sealed class WindowsProcessCwd : IProcessCwdReader
 
     [DllImport("ntdll.dll")]
     private static extern int NtQueryInformationProcess(nint process, int infoClass, ref ProcessBasicInformation info, int size, out int returned);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern nint CreateToolhelp32Snapshot(uint flags, uint pid);
-
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern bool Process32FirstW(nint snapshot, ref ProcessEntry32 entry);
-
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern bool Process32NextW(nint snapshot, ref ProcessEntry32 entry);
 
     public string? CwdOf(int pid)
     {
@@ -257,29 +231,21 @@ internal sealed class WindowsProcessCwd : IProcessCwdReader
         if (rootPid <= 0 || !OperatingSystem.IsWindows()) return null;
         var rootStarted = StartedAt(rootPid);
         if (rootStarted is null) return null;
-        var snapshot = CreateToolhelp32Snapshot(Th32csSnapProcess, 0);
-        if (snapshot == 0 || snapshot == -1) return null;
-        try
+        // The daemon's shared snapshot (at most one a second for every terminal), not one of its own per terminal: a
+        // Toolhelp snapshot is kernel time in proportion to every process on the machine, and each terminal took one.
+        int? newest = null;
+        long newestAt = long.MinValue;
+        var seen = 0;
+        foreach (var entry in AgentProcessDetector.SharedSnapshot())
         {
-            var entry = new ProcessEntry32 { dwSize = (uint)Marshal.SizeOf<ProcessEntry32>() };
-            if (!Process32FirstW(snapshot, ref entry)) return null;
-            int? newest = null;
-            long newestAt = long.MinValue;
-            var seen = 0;
-            do
-            {
-                if (++seen > MaxSnapshotEntries) break;
-                if (entry.th32ParentProcessID != (uint)rootPid || IsConsoleHost(entry.szExeFile)) continue;
-                var child = (int)entry.th32ProcessID;
-                // A parent id outlives its parent: a child created before the shell is another process's, reused.
-                if (StartedAt(child) is not { } at || at < rootStarted.Value || at <= newestAt) continue;
-                newest = child;
-                newestAt = at;
-            } while (Process32NextW(snapshot, ref entry));
-            return newest;
+            if (++seen > MaxSnapshotEntries) break;
+            if (entry.ParentPid != rootPid || IsConsoleHost(entry.Name)) continue;
+            // A parent id outlives its parent: a child created before the shell is another process's, reused.
+            if (StartedAt(entry.Pid) is not { } at || at < rootStarted.Value || at <= newestAt) continue;
+            newest = entry.Pid;
+            newestAt = at;
         }
-        catch (Exception) { return null; }
-        finally { CloseHandle(snapshot); }
+        return newest;
     }
 
     /// <summary>ConPTY's own host is no program of the user's.</summary>

@@ -312,8 +312,15 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     // AgentLookupInterval, because a snapshot of the process table is the one costly step and a user
     // starts or quits an agent a few times an hour.
     private static readonly TimeSpan AgentLookupInterval = TimeSpan.FromSeconds(2);
+    /// <summary>
+    /// The same lookup for a pane that has printed nothing since the last one: an agent starting or quitting draws
+    /// (its screen, or the shell's prompt), so a silent pane runs what it ran. Every idle pane used to snapshot the
+    /// process table every 2 s for as long as it was open.
+    /// </summary>
+    private static readonly TimeSpan SilentAgentLookupInterval = TimeSpan.FromSeconds(60);
     private string? _foundAgent;
     private DateTime _agentLookedUpAt = DateTime.MinValue;
+    private DateTime? _agentLookupOutputAt;
 
     /// <summary>Test hook: how the process table is read.</summary>
     internal Func<IReadOnlyList<AgentProcessDetector.ProcInfo>> ProcessTable { get; set; } = AgentProcessDetector.SharedSnapshot;
@@ -370,10 +377,13 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         if (ActivityClassifier.IsAgentProgram(ActivityClassifier.ProgramName(Model.Command))) return Model.Command;
         var pid = _connection.Pid;
         if (pid <= 0) return Model.Command;
+        var outputAt = _pump.LastOutputAt;
         lock (_activityLock)
         {
-            if (utcNow - _agentLookedUpAt < AgentLookupInterval) return _foundAgent ?? Model.Command;
+            var interval = _agentLookedUpAt != DateTime.MinValue && outputAt == _agentLookupOutputAt ? SilentAgentLookupInterval : AgentLookupInterval;
+            if (utcNow - _agentLookedUpAt < interval) return _foundAgent ?? Model.Command;
             _agentLookedUpAt = utcNow; // claimed: a concurrent poll uses the previous answer
+            _agentLookupOutputAt = outputAt;
         }
         var table = ProcessTable();
         // A table that could not be read (AgentProcessDetector.Snapshot answers empty) is no evidence: the pane's own

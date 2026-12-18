@@ -643,14 +643,41 @@ public class ActivityPublisherTests
         proc.CurrentActivity(at + TimeSpan.FromSeconds(3));
         Assert.Equal("claude", proc.DetectedAgent);
 
+        // The pane draws again (a lookup is due only after output: a silent pane runs what it ran).
+        pty.Feed("y\r\n");
+        var at2 = await WaitForOutputAfterAsync(proc, at);
         table = [];
-        proc.CurrentActivity(at + TimeSpan.FromSeconds(6));
+        proc.CurrentActivity(at2 + TimeSpan.FromSeconds(6));
         Assert.Equal("claude", proc.DetectedAgent);
 
-        // A table that can be read and no longer has it: the user quit the agent.
+        // A table that can be read and no longer has it: the user quit the agent (and the shell drew its prompt).
+        pty.Feed("PS> ");
+        var at3 = await WaitForOutputAfterAsync(proc, at2);
         table = [new(1, 0, "pwsh.exe", [])];
-        proc.CurrentActivity(at + TimeSpan.FromSeconds(9));
+        proc.CurrentActivity(at3 + TimeSpan.FromSeconds(9));
         Assert.Null(proc.DetectedAgent);
+    }
+
+    [Fact]
+    public async Task ASilentPane_IsNotLookedUpAgain_UntilItDrawsOrAMinutePasses()
+    {
+        // Every idle pane used to snapshot the process table every 2 s for as long as it was open. A pane that printed
+        // nothing since the last lookup runs what it ran: it is asked again only after output, or a minute on.
+        var (_, pty, _, proc, _, _) = Rig("pwsh");
+        var reads = 0;
+        proc.ProcessTable = () => { reads++; return [new(1, 0, "pwsh.exe", [])]; };
+        pty.Feed("x\r\n");
+        var at = await WaitForOutputAsync(proc);
+        proc.CurrentActivity(at + TimeSpan.FromSeconds(3));
+        Assert.Equal(1, reads);
+        for (var s = 6; s <= 60; s += 3) proc.CurrentActivity(at + TimeSpan.FromSeconds(s));
+        Assert.Equal(1, reads);
+        proc.CurrentActivity(at + TimeSpan.FromSeconds(64));
+        Assert.Equal(2, reads);
+        pty.Feed("y\r\n");
+        var at2 = await WaitForOutputAfterAsync(proc, at);
+        proc.CurrentActivity(at2 + TimeSpan.FromSeconds(67));
+        Assert.Equal(3, reads);
     }
 
     [Fact]
