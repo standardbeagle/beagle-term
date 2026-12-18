@@ -108,7 +108,18 @@ internal sealed class FleetMachinePoller : IDisposable
             var wait = !_transport.ViaSsh && _watcher is not null ? _interval * 6 : _interval;
             // Nobody looking: a remote machine is asked rarely (a Wake still asks at once).
             if (Active is { } active && !active()) wait = IdleInterval;
-            try { await _wake.WaitAsync(wait, ct).ConfigureAwait(false); }
+            try
+            {
+                // A watch line arriving sooner than the plain interval after the last poll is held to the end of it
+                // (WatchLine), and polled for then: what it announced is still read, at most an interval late.
+                var spacing = WatchSpacingLeft();
+                if (spacing > TimeSpan.Zero && spacing < wait)
+                {
+                    if (await _wake.WaitAsync(spacing, ct).ConfigureAwait(false) || Volatile.Read(ref _watchPending) == 1) continue;
+                    wait -= spacing;
+                }
+                await _wake.WaitAsync(wait, ct).ConfigureAwait(false);
+            }
             catch (OperationCanceledException) { return; }
         }
     }
@@ -118,6 +129,9 @@ internal sealed class FleetMachinePoller : IDisposable
     {
         var seq = Interlocked.Increment(ref _pollSeq);
         var now = _time.GetUtcNow();
+        // Whatever a watch line announced before this poll started, this poll reads.
+        Interlocked.Exchange(ref _lastPollStartTicks, now.UtcTicks);
+        Volatile.Write(ref _watchPending, 0);
         var queue = await Run(_transport, ["queue", "--json"], CallTimeout, ct).ConfigureAwait(false);
         var verdict = queue.Verdict(_transport.ViaSsh);
         MachinePoll next;
@@ -204,7 +218,39 @@ internal sealed class FleetMachinePoller : IDisposable
             && !(r.Stdout + r.Stderr).Contains("unknown command", StringComparison.OrdinalIgnoreCase);
     }
 
-    /// <summary>Starts <c>tman watch --json</c> once; every line it prints wakes a poll.</summary>
+    // When the last poll started, and whether a watch line has come in since (see WatchLine).
+    private long _lastPollStartTicks = DateTimeOffset.MinValue.UtcTicks;
+    private int _watchPending;
+
+    /// <summary>
+    /// A line from <c>tman watch</c>: the queue changed. It wakes a poll, but never sooner than the plain interval after
+    /// the last one started. tman announces every change, its queues' CPU budgets included, which move with the host's
+    /// load: on a busy runner that was a line every second or two, and each one ran <c>tman queue</c> and
+    /// <c>tman ls</c> — on a host whose tman store sits on a Windows mount, 180 ms of CPU a poll, more than the daemon
+    /// spent on everything else. A line inside the interval is held and polled for when it ends (the loop), so the
+    /// change is still read, at most one interval late; an explicit <see cref="Wake"/> (an admission, a cancel) still
+    /// polls at once.
+    /// </summary>
+    internal void WatchLine()
+    {
+        Volatile.Write(ref _watchPending, 1);
+        if (WatchSpacingLeft() <= TimeSpan.Zero) Wake();
+    }
+
+    /// <summary>How long a watch line must still wait before it may wake a poll: zero once an interval has passed.</summary>
+    internal TimeSpan WatchSpacingLeft()
+    {
+        var since = _time.GetUtcNow().UtcTicks - Interlocked.Read(ref _lastPollStartTicks);
+        return since >= _interval.Ticks ? TimeSpan.Zero : TimeSpan.FromTicks(_interval.Ticks - since);
+    }
+
+    /// <summary>Test seam: whether a wake is waiting for the loop.</summary>
+    internal bool WakePendingForTest => _wake.CurrentCount > 0;
+
+    /// <summary>Test seam: whether a watch line is waiting to be polled for.</summary>
+    internal bool WatchPendingForTest => Volatile.Read(ref _watchPending) == 1;
+
+    /// <summary>Starts <c>tman watch --json</c> once; every line it prints asks for a poll (<see cref="WatchLine"/>).</summary>
     private void EnsureWatcher()
     {
         if (_watcher is { HasExited: false }) return;
@@ -217,7 +263,7 @@ internal sealed class FleetMachinePoller : IDisposable
         {
             var p = Process.Start(psi);
             if (p is null) return;
-            p.OutputDataReceived += (_, e) => { if (e.Data is { } d && TmanJson.WatchRev(d) is not null) Wake(); };
+            p.OutputDataReceived += (_, e) => { if (e.Data is { } d && TmanJson.WatchRev(d) is not null) WatchLine(); };
             p.ErrorDataReceived += (_, _) => { };
             p.BeginOutputReadLine();
             p.BeginErrorReadLine();
