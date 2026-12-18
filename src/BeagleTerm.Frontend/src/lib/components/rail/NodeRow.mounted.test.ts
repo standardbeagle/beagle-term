@@ -169,6 +169,18 @@ describe('NodeRow identity', () => {
     expect(row().textContent).toContain('acme-web · main');
   });
 
+  it('leads with the state when it asks something of the user, so a narrow rail never drops it', async () => {
+    const shell = { ...claude, name: 'build-watch', command: 'npm', startRepo: undefined, startCwd: undefined };
+    const n = { ...node, title: 'build-watch', detail: 'npm', status: 'needs' } as Record<string, unknown>;
+    h.places.set(String(n.activityId), { project: { key: 'k', name: 'acme-web', branch: 'main' }, folder: null });
+    h.activity.set(String(n.activityId), { state: 'needs-input', evidence: 'Allow edit?' });
+    render({ process: shell, node: n });
+    await settle();
+    const phrases = [...row().querySelectorAll('.m .sg')].map((e) => e.textContent?.trim());
+    expect(row().querySelector('.m .sg')?.classList.contains('needs')).toBe(true);
+    expect(phrases.indexOf('acme-web · main')).toBeGreaterThan(0);
+  });
+
   it('keeps the line its place will fill from the first paint, so the place landing adds no line', async () => {
     const shell = { ...claude, name: 'build-watch', command: 'npm', startRepo: undefined, startCwd: undefined };
     const n = { ...node, title: 'build-watch', detail: 'npm' } as Record<string, unknown>;
