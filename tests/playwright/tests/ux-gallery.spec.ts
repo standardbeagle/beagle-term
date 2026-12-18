@@ -287,7 +287,7 @@ sleep 3600`);
     }
     // The Inbox's Needs-you card says what the terminal asks, in its own words (the daemon's evidence).
     await desktopSidebar(page).locator('[data-testid="rail-lenses"] [data-lens="inbox"]').click({ timeout: 5_000 }).catch(() => undefined);
-    await expect(desktopSidebar(page).locator('[data-testid="inbox-ask"]', { hasText: 'Allow Bash: pnpm prisma migrate reset --force?' }))
+    await expect.soft(desktopSidebar(page).locator('[data-testid="inbox-ask"]', { hasText: 'Allow Bash: pnpm prisma migrate reset --force?' }))
       .toBeVisible({ timeout: 15_000 });
     const sessionsTab = desktopSidebar(page).locator('[data-testid="rail-lenses"] [data-lens="sessions"]');
     if (await sessionsTab.count()) await sessionsTab.click({ timeout: 5_000 }).catch(() => undefined);
