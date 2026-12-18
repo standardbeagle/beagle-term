@@ -793,7 +793,8 @@
     const stopProcessPlaces = startProcessPlaces();
     // Reading an ended turn settles it where it is kept, the daemon, so it does not return on the next reload.
     turnOutcomes.setSettler((o) => {
-      void tryRequest('process:settle-outcome', { processId: o.daemonProcessId, sessionManagerId: o.sessionManagerId });
+      // `at` names the outcome read: a turn that ended since is not settled with it.
+      void tryRequest('process:settle-outcome', { processId: o.daemonProcessId, sessionManagerId: o.sessionManagerId, at: o.at });
     });
     // A program on a host opened a web page (beaglectl as $BROWSER): forward its localhost port when
     // the host needs it, then open it in the user's browser or a browser panel — the request's own

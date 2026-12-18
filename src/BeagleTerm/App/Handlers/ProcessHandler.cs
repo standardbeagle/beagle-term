@@ -1065,8 +1065,10 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             return;
         }
 
-        var reply = await _pipeline.SendAsync(sessionManagerId, "process.settleOutcome",
-            new Dictionary<string, object?> { ["processId"] = processId }, scope);
+        // `at`: which outcome the user read. The daemon settles that one only; a turn that ended since stays in every Inbox.
+        var args = new Dictionary<string, object?> { ["processId"] = processId };
+        if (payload.TryGetProperty("at", out var at) && at.ValueKind == JsonValueKind.Number && at.TryGetInt64(out var atMs)) args["at"] = atMs;
+        var reply = await _pipeline.SendAsync(sessionManagerId, "process.settleOutcome", args, scope);
         if (reply.Answered) return;
         if (reply.IsRefused)
         {

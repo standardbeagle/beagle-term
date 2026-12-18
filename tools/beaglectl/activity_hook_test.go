@@ -6,6 +6,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"time"
 )
 
 type fakeHookCaller struct {
@@ -170,8 +171,10 @@ func TestActivityHook_ASubagentsToolCalls_AreNotTheTerminalsTurn_ItsPermissionPr
 		if _, has := p["state"]; has {
 			t.Errorf("%s inside a subagent was reported as the terminal's turn: %v", event, p)
 		}
-		// It is still a sign the subagent is alive: the event goes, with the subagent it fired in (AgentWork).
-		if p == nil || p["event"] != hookEvents[event] || p["agentId"] != "agent-abc123" {
+		// It is still a sign the subagent is alive: the event goes, with the subagent it fired in (AgentWork), and its
+		// state as agentState — the daemon, which knows the ids SubagentStart announced, decides whose turn it is (an
+		// agent_id is also on every hook of a `claude --agent` session's own).
+		if p == nil || p["event"] != hookEvents[event] || p["agentId"] != "agent-abc123" || p["agentState"] != "working" || p["agentLifecycle"] != "hook:"+hookEvents[event] {
 			t.Errorf("%s inside a subagent: params = %v", event, p)
 		}
 	}
@@ -238,5 +241,21 @@ func TestActivityHook_RelaysTheToolCallAndSubagentItNames(t *testing.T) {
 		if raw, _ := json.Marshal(p); strings.Contains(string(raw), "rm -rf") {
 			t.Errorf("%s: params carry the tool's input: %s", c.event, raw)
 		}
+	}
+}
+
+// Each hook says when it fired, by this machine's clock: hooks run as separate processes on separate connections and
+// can land out of order, and the daemon orders them by this, never by arrival.
+func TestActivityHook_SaysWhenItFired(t *testing.T) {
+	t.Setenv("BEAGLE_PROCESS_ID", "p-9")
+	t.Setenv(ProcessTokenEnv, "tok")
+	before := time.Now().UnixMilli()
+	f := &fakeHookCaller{}
+	activityHook([]string{"post-tool-use"}, strings.NewReader(`{"tool_name":"Bash","tool_use_id":"toolu_1"}`), io.Discard,
+		func() (hookCaller, error) { return f, nil })
+	p, _ := f.params.(map[string]any)
+	at, ok := p["at"].(int64)
+	if !ok || at < before || at > time.Now().UnixMilli() {
+		t.Fatalf("at = %v (%T), want a unix-ms time of the hook's start", p["at"], p["at"])
 	}
 }

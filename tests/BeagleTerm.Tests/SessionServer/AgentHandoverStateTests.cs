@@ -179,4 +179,28 @@ public class AgentHandoverStateTests
     {
         Assert.Throws<InvalidOperationException>(() => NewProcess(new FeedablePipe(), hasScreen: true).DescribePipeState());
     }
+
+    /// <summary>
+    /// What the agent's hooks said is running crosses a live upgrade: an agent twenty minutes into a Bash call is still
+    /// running it on the adopter (never "quiet" a minute after the upgrade), and a start that fired before the donor's
+    /// last Stop still starts nothing.
+    /// </summary>
+    [Fact]
+    public void ARunningToolAndTheTurnsEnd_CrossALiveUpgrade()
+    {
+        var now = DateTime.UtcNow;
+        var donor = NewProcess(new FeedablePipe(), hasScreen: true);
+        donor.ReportLifecycle(ActivityClassifier.Working, "hook:UserPromptSubmit", null, now, now.AddSeconds(-30));
+        donor.ReportHook(new AgentHook("Stop", null, null, null, null, now.AddSeconds(-20)));
+        donor.ReportHook(new AgentHook("PreToolUse", "toolu_1", "Bash", null, null, now.AddSeconds(-10)));
+        donor.ReportHook(new AgentHook("SubagentStart", null, null, "a-1", "Explore", now.AddSeconds(-5)));
+        Assert.Equal((1, 1), (donor.AgentWorkForTest.Tools, donor.AgentWorkForTest.Subagents));
+
+        var adopter = NewProcess(new FeedablePipe(), hasScreen: true);
+        adopter.RestoreActivity(OverTheWire(donor.DescribeActivity()), now);
+        Assert.Equal((1, 1), (adopter.AgentWorkForTest.Tools, adopter.AgentWorkForTest.Subagents));
+        // A start that fired before the donor's Stop, landing on the adopter, starts nothing.
+        adopter.ReportHook(new AgentHook("PreToolUse", "toolu_0", "Read", null, null, now.AddSeconds(-25)));
+        Assert.Equal(1, adopter.AgentWorkForTest.Tools);
+    }
 }

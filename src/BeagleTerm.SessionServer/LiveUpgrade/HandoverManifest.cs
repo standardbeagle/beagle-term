@@ -159,14 +159,28 @@ internal sealed record HandedActivity
     /// <summary>The last wait that ran out unanswered, with when: the grace before its caller's next poll.</summary>
     public HandedUserWait? LapsedWait { get; init; }
     public DateTime? LastOutputAt { get; init; }
+    /// <summary>
+    /// What the agent's hooks said is running (AgentWork): its open tool calls and subagents, when a hook was last heard,
+    /// and the turn's and session's ends by the hooks' clock. Without them an adopted agent in the middle of a long Bash
+    /// call read as quiet a minute after the upgrade, and a hook that fired before the upgrade's Stop could land after it.
+    /// </summary>
+    public List<HandedWork>? Tools { get; init; }
+    public List<HandedWork>? Subagents { get; init; }
+    public DateTime? LastHookAt { get; init; }
+    public DateTime? TurnEndedAt { get; init; }
+    public DateTime? SessionEndedAt { get; init; }
 
     [JsonIgnore]
     internal bool IsEmpty => Lifecycle is null && Reported is null && !HasReportedBackground && HeldFor is null
-        && UserWaits is null && LapsedWait is null && LastOutputAt is null;
+        && UserWaits is null && LapsedWait is null && LastOutputAt is null && Tools is null && Subagents is null
+        && LastHookAt is null && SessionEndedAt is null;
 }
 
+/// <summary>One tool call or subagent the agent's hooks said is running: its id, what it is, and since when.</summary>
+internal sealed record HandedWork(string Id, string What, DateTime Since);
+
 /// <summary>A lifecycle report; <see cref="InputSinceMark"/> is how many writes reached the terminal after it.</summary>
-internal sealed record HandedLifecycle(string State, string Source, string? Evidence, DateTime At, long InputSinceMark);
+internal sealed record HandedLifecycle(string State, string Source, string? Evidence, DateTime At, long InputSinceMark, DateTime? Fired = null);
 
 internal sealed record HandedReport(string State, string? Evidence, DateTime At);
 

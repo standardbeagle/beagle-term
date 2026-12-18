@@ -506,16 +506,30 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// The agent's lifecycle hook says where its turn is (<c>hook:Stop</c> → idle, <c>hook:UserPromptSubmit</c> →
     /// working, <c>hook:SessionStart</c> → idle …). Holds until the next report (<see cref="AgentLifecycle"/>).
     /// </summary>
-    internal void ReportLifecycle(string state, string source, string? evidence, DateTime now)
+    /// <param name="fired">When the hook fired (its own clock), or null when the sender does not say. A report that fired
+    /// before the one in force — or before the agent's session ended — is older news and is ignored: each hook is its own
+    /// process on its own connection and process.reportActivity is unordered, so a PostToolUse whose beaglectl was slow
+    /// to dial landed after the Stop it preceded and held the terminal "working" until the next turn's Stop.</param>
+    internal void ReportLifecycle(string state, string source, string? evidence, DateTime now, DateTime? fired = null)
     {
-        lock (_activityLock) ReportLifecycleLocked(state, source, evidence, now);
+        lock (_activityLock) ReportLifecycleLocked(state, source, evidence, now, fired);
         SignalActivityChange();
     }
 
-    private void ReportLifecycleLocked(string state, string source, string? evidence, DateTime now)
+    // When the agent's session ended (its SessionEnd hook), by the hook's clock: nothing it fired before then lands.
+    private DateTime? _sessionEndedAt;
+    private int _staleReportsLogged;
+
+    private void ReportLifecycleLocked(string state, string source, string? evidence, DateTime now, DateTime? fired = null)
     {
         var had = _lifecycle;
-        _lifecycle = new LifecycleReport(state, source, evidence, now, InputCount);
+        if (fired is { } f && ((had?.Fired is { } inForce && f < inForce) || (_sessionEndedAt is { } ended && f < ended)))
+        {
+            if (_staleReportsLogged++ < 16)
+                ServerLog.Log($"activity: {Model.Id} ignored {state} ({source}): it fired before the report in force ({had?.Source ?? "session end"})");
+            return;
+        }
+        _lifecycle = new LifecycleReport(state, source, evidence, now, InputCount, fired);
         if (had?.State != state || had.Source != source)
             ServerLog.Log($"activity: {Model.Id} reported {state} ({source}{(evidence is null ? "" : ": " + Trim(evidence))})");
     }
@@ -534,14 +548,17 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         var gone = false;
         lock (_activityLock)
         {
+            // The agent's own hook, or a subagent's (IsSubagentLocked): an agent_id alone does not say, since a session
+            // started as `claude --agent x` carries one on every hook of its own.
+            var main = !IsSubagentLocked(hook.AgentId);
             switch (hook.Event)
             {
                 case "PreToolUse":
-                    if (hook.AgentId is null) _work.ToolStarted(hook.ToolUseId, hook.ToolName, hook.At);
-                    else _work.SubagentStarted(hook.AgentId, hook.AgentType, hook.At);
+                    if (main) _work.ToolStarted(hook.ToolUseId, hook.ToolName, hook.At);
+                    else _work.Heard(hook.At);
                     break;
                 case "PostToolUse" or "PostToolUseFailure":
-                    if (hook.AgentId is null) _work.ToolEnded(hook.ToolUseId, hook.At);
+                    if (main) _work.ToolEnded(hook.ToolUseId, hook.At);
                     else _work.Heard(hook.At);
                     break;
                 case "SubagentStart":
@@ -551,23 +568,32 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                     _work.SubagentEnded(hook.AgentId, hook.At);
                     break;
                 case "Stop" or "StopFailure" or "Interrupt" or "UserPromptSubmit":
-                    if (hook.AgentId is null) _work.TurnEnded(hook.At);
+                    if (main) _work.TurnEnded(hook.At);
                     else _work.Heard(hook.At);
                     break;
                 case "SessionStart":
-                    if (hook.AgentId is null) { _work.Gone(); _work.Heard(hook.At); }
+                    if (main) { _work.Gone(); _work.Heard(hook.At); }
                     break;
                 case "SessionEnd":
-                    if (hook.AgentId is null) gone = true;
+                    if (main) gone = true;
                     break;
                 default:
                     _work.Heard(hook.At);
                     break;
             }
-            if (gone) AgentSessionEndedLocked();
+            if (gone) AgentSessionEndedLocked(hook.At);
         }
         SignalActivityChange();
     }
+
+    /// <summary>
+    /// Whether a hook's <c>agent_id</c> is a subagent's: one SubagentStart announced. Any other — none, or the id a
+    /// <c>claude --agent</c> session puts on every hook of its own — is the terminal's agent. Before, any agent_id was
+    /// taken for a subagent's, and an <c>--agent</c> session's own tool calls never said it was working.
+    /// </summary>
+    internal bool IsSubagent(string? agentId) { lock (_activityLock) return IsSubagentLocked(agentId); }
+
+    private bool IsSubagentLocked(string? agentId) => agentId is not null && _work.WasAnnounced(agentId);
 
     /// <summary>
     /// The agent's session ended (its SessionEnd hook: it quit, or was cleared away): nothing it said is still true. Its
@@ -575,15 +601,16 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// running all go — as when it leaves the process tree, but at once, without waiting for the next lookup. An
     /// exited agent must leave no working record behind. Under <c>_activityLock</c>.
     /// </summary>
-    private void AgentSessionEndedLocked()
+    private void AgentSessionEndedLocked(DateTime fired)
     {
+        if (_sessionEndedAt is not { } was || fired > was) _sessionEndedAt = fired;
         _lifecycle = null;
         _reportedBackground = null;
         _hasReportedBackground = false;
         _heldFor = null;
         _runningTaskIds = null;
         _programStatus.DropTransient();
-        _work.Gone();
+        _work.Gone(fired);
         ServerLog.Log($"activity: {Model.Id} its agent's session ended: lifecycle, background report and status records dropped");
     }
 
@@ -719,6 +746,32 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                     closed = true;
                     ServerLog.Log($"activity: {Model.Id} closed status records of background tasks that ended ({agent} hook)");
                 }
+            }
+        }
+        if (closed) NudgeActivity();
+    }
+
+    /// <summary>
+    /// A SubagentStop's <c>background_tasks</c>: what a subagent saw when it stopped. It is not the agent's account of its
+    /// turn — that is the main Stop's (<see cref="ReportBackground"/>) — so it never replaces that account. A subagent's
+    /// empty list used to overwrite "2 shells still running" from the Stop before it, and the terminal read as finished
+    /// while its shells ran. It may only close the status records of tasks it names as ended, and stop vouching for them.
+    /// </summary>
+    internal void ReportSubagentBackground(IReadOnlyList<ActivityClassifier.ReportedTask> tasks, string? agent = null)
+    {
+        var closed = false;
+        lock (_activityLock)
+        {
+            var ended = tasks.Where(t => t.Id is not null && ActivityClassifier.IsEndedStatus(t.Status))
+                .Select(t => new ProgramStatusSet.ReportedTaskState(t.Id, false)).ToList();
+            if (ended.Count == 0) return;
+            _runningTaskIds?.ExceptWith(ended.Select(t => t.Id!));
+            // An anonymous running task keeps CloseEndedTasks to the records named as ended: it never closes the unlisted.
+            ended.Add(new ProgramStatusSet.ReportedTaskState(null, true));
+            if (AgentStatusApps.For(agent) is { } apps && _programStatus.CloseEndedTasks(ended, apps))
+            {
+                closed = true;
+                ServerLog.Log($"activity: {Model.Id} closed status records of background tasks a subagent saw end ({agent} hook)");
             }
         }
         if (closed) NudgeActivity();
@@ -2262,7 +2315,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             var activity = new LiveUpgrade.HandedActivity
             {
                 Lifecycle = _lifecycle is { } lc
-                    ? new LiveUpgrade.HandedLifecycle(lc.State, lc.Source, lc.Evidence, lc.At, Math.Max(0, InputCount - lc.InputMark))
+                    ? new LiveUpgrade.HandedLifecycle(lc.State, lc.Source, lc.Evidence, lc.At, Math.Max(0, InputCount - lc.InputMark), lc.Fired)
                     : null,
                 Reported = _reported is { } r ? new LiveUpgrade.HandedReport(r.State, r.Evidence, r.At) : null,
                 HasReportedBackground = _hasReportedBackground,
@@ -2273,6 +2326,11 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 UserWaits = waits.Count == 0 ? null : waits,
                 LapsedWait = _userWaitLapsed is { } lapsed ? new LiveUpgrade.HandedUserWait(lapsed.Wait.Thread, lapsed.Wait.Evidence, lapsed.At) : null,
                 LastOutputAt = lastOutput,
+                Tools = _work.ToolsForHandover() is { Count: > 0 } tools ? tools.Select(t => new LiveUpgrade.HandedWork(t.Id, t.What, t.Since)).ToList() : null,
+                Subagents = _work.SubagentsForHandover() is { Count: > 0 } subs ? subs.Select(t => new LiveUpgrade.HandedWork(t.Id, t.What, t.Since)).ToList() : null,
+                LastHookAt = _work.LastHeardAt,
+                TurnEndedAt = _work.FloorsForHandover.TurnEndedAt == DateTime.MinValue ? null : _work.FloorsForHandover.TurnEndedAt,
+                SessionEndedAt = _sessionEndedAt,
             };
             return activity.IsEmpty ? null : activity;
         }
@@ -2290,7 +2348,10 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         lock (_activityLock)
         {
             if (state.Lifecycle is { } lc && !string.IsNullOrEmpty(lc.State))
-                _lifecycle = new LifecycleReport(lc.State, lc.Source ?? "handover", Clip(lc.Evidence), lc.At, InputCount - Math.Max(0, lc.InputSinceMark));
+                _lifecycle = new LifecycleReport(lc.State, lc.Source ?? "handover", Clip(lc.Evidence), lc.At, InputCount - Math.Max(0, lc.InputSinceMark), lc.Fired);
+            _work.Restore(state.Tools?.Select(t => (t.Id, t.What, t.Since)), state.Subagents?.Select(t => (t.Id, t.What, t.Since)),
+                state.LastHookAt, state.TurnEndedAt);
+            if (state.SessionEndedAt is { } ended) _sessionEndedAt = ended;
             if (state.Reported is { } r && !string.IsNullOrEmpty(r.State)) _reported = (r.State, Clip(r.Evidence), r.At);
             _hasReportedBackground = state.HasReportedBackground;
             _reportedBackground = state.ReportedBackground is { Any: true } work ? work : null;

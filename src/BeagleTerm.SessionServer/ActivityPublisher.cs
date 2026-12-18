@@ -132,17 +132,26 @@ internal sealed class ActivityPublisher : IDisposable
         processes.OutcomeOf = OutcomeOf;
     }
 
-    /// <summary>The user read this process's ended turn. False when it had none to settle.</summary>
-    internal bool Settle(string processId)
+    /// <summary>
+    /// The user read this process's ended turn. False when it had none to settle — or when the one it has is not the one
+    /// that was read (<paramref name="readAtMs"/>, the outcome's <c>at</c> as the reader was shown it): a read decided in a
+    /// window lands later, and a turn that ended meanwhile is news nobody has seen. Clearing whatever was there took that
+    /// second outcome out of every Inbox at once. Null (an older client) settles whatever is there, as before.
+    /// </summary>
+    internal bool Settle(string processId, long? readAtMs = null)
     {
         lock (_turnsLock)
         {
             if (!_turns.TryGetValue(processId, out var turn) || turn.Outcome is null) return false;
+            if (readAtMs is { } read && read != WireMs(turn.Outcome.At)) return false;
             turn.Outcome = null;
         }
         Nudge();
         return true;
     }
+
+    /// <summary>A time as the wire carries it (unix ms): what a reader names an outcome by.</summary>
+    internal static long WireMs(DateTime at) => new DateTimeOffset(DateTime.SpecifyKind(at, DateTimeKind.Utc)).ToUnixTimeMilliseconds();
 
     /// <summary>The process's unread ended turn, or null.</summary>
     internal TurnOutcome? OutcomeOf(string processId)

@@ -101,7 +101,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     internal Action? ActivityNudge { get; set; }
 
     /// <summary>Settles a process's unread ended turn (<see cref="ActivityPublisher.Settle"/>), once wired.</summary>
-    internal Func<string, bool>? SettleOutcome { get; set; }
+    internal Func<string, long?, bool>? SettleOutcome { get; set; }
 
     /// <summary>A process's unread ended turn (<see cref="ActivityPublisher.OutcomeOf"/>), once wired: listed with its row.</summary>
     internal Func<string, ActivityPublisher.TurnOutcome?>? OutcomeOf { get; set; }
@@ -1017,7 +1017,9 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                 "Missing required 'processId' parameter", cancellationToken);
             return;
         }
-        var settled = SettleOutcome?.Invoke(processId) ?? false;
+        // `at`: the outcome the reader was shown (its unix ms). Only that one is settled (ActivityPublisher.Settle).
+        long? readAt = request.GetParam("at") is { ValueKind: JsonValueKind.Number } a && a.TryGetInt64(out var ms) ? ms : null;
+        var settled = SettleOutcome?.Invoke(processId, readAt) ?? false;
         await client.ReplyAsync(request, new { processId, settled }, cancellationToken);
     }
 
@@ -1034,6 +1036,9 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         // what the daemon reads to know a tool or subagent is running (AgentWork, ActivityQuiet). An event this build
         // does not read is ignored, not refused: a newer agent may have hooks this daemon has never heard of.
         var hookEvent = request.GetStringParam("event") is { } ev && AgentHook.Events.Contains(ev) ? ev : null;
+        // `at`: when the hook fired, by its own clock (unix ms) — what orders hooks that land out of order. Bounded to the
+        // last FiredWindow up to now: a clock that lies cannot place a report in the future, where nothing could overtake it.
+        var fired = FiredAt(request, ActivityClock.GetUtcNow().UtcDateTime);
         var hasEvent = request.GetStringParam("event") is not null;
         var (badgeChange, badgeError) = ProcessBadges.Read(request.GetParam("badges"), request.GetParam("clearBadges"));
         string? error = null;
@@ -1072,6 +1077,18 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             return;
         }
 
+        // `agentState`: the lifecycle a hook that fired with an agent_id would report (beaglectl cannot tell whose it is).
+        // A subagent's tool calls are not the terminal's turn; a `claude --agent x` session puts an agent_id on every hook
+        // of its own. The daemon knows which ids SubagentStart announced (ManagedProcess.IsSubagent): any other is the
+        // terminal's agent, and its report is the terminal's (#8 of the review).
+        var lifecycleParam = request.GetStringParam("lifecycle");
+        if (state is null && request.GetStringParam("agentState") is ActivityClassifier.NeedsInput or ActivityClassifier.Working or ActivityClassifier.Idle
+            && AgentHook.Id(request.GetStringParam("agentId")) is { } hookAgent && !managed.IsSubagent(hookAgent))
+        {
+            state = request.GetStringParam("agentState");
+            lifecycleParam = request.GetStringParam("agentLifecycle");
+        }
+
         if (hookEvent is not null)
         {
             // What runs behind the agent's silence decides whether it is shown as stuck, so only the terminal itself may
@@ -1086,7 +1103,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             }
             managed.ReportHook(new AgentHook(hookEvent, AgentHook.Id(request.GetStringParam("toolUseId")),
                 AgentHook.Id(request.GetStringParam("toolName")), AgentHook.Id(request.GetStringParam("agentId")),
-                AgentHook.Id(request.GetStringParam("agentType")), ActivityClock.GetUtcNow().UtcDateTime));
+                AgentHook.Id(request.GetStringParam("agentType")), fired ?? ActivityClock.GetUtcNow().UtcDateTime));
             ActivityNudge?.Invoke();
         }
 
@@ -1124,7 +1141,9 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                 return;
             }
             var tasks = ReportedTasks(reported).ToList();
-            managed.ReportBackground(ActivityClassifier.FromReportedTasks(tasks), tasks, claudeHook ? ClaudeHookScope.Agent : null);
+            // A SubagentStop's list is what the subagent saw, never the agent's account of its turn (#7 of the review).
+            if (hookEvent == "SubagentStop") managed.ReportSubagentBackground(tasks, claudeHook ? ClaudeHookScope.Agent : null);
+            else managed.ReportBackground(ActivityClassifier.FromReportedTasks(tasks), tasks, claudeHook ? ClaudeHookScope.Agent : null);
             ActivityNudge?.Invoke();
         }
 
@@ -1136,7 +1155,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             // `lifecycle: "hook:<event>"`: the agent's own hook (beaglectl activity hook), which holds until its next
             // report (AgentLifecycle). Like background work it decides whether the agent is done, so only the terminal
             // itself, proven by its token, may say it.
-            if (AgentLifecycle.SourceOf(request.GetStringParam("lifecycle")) is { } lifecycle)
+            if (AgentLifecycle.SourceOf(lifecycleParam) is { } lifecycle)
             {
                 var caller = CallerIdentity.Of(client, request).ProcessId;
                 if (caller != processId)
@@ -1146,7 +1165,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                         new { reason = refusal.Reason }, cancellationToken);
                     return;
                 }
-                managed.ReportLifecycle(state, lifecycle, evidence, ActivityClock.GetUtcNow().UtcDateTime);
+                managed.ReportLifecycle(state, lifecycle, evidence, ActivityClock.GetUtcNow().UtcDateTime, fired);
             }
             else managed.ReportActivity(state, evidence, ActivityClock.GetUtcNow().UtcDateTime);
             ActivityNudge?.Invoke();
@@ -1169,6 +1188,20 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         await client.ReplyAsync(request, badgeChange is null
             ? new { processId, state }
             : (object)new { processId, state, badges = ProcessBadges.Wire(managed.Badges) }, cancellationToken);
+    }
+
+    /// <summary>How far back a hook's own <c>at</c> is believed: older, and it is placed at the edge of the window.</summary>
+    internal static readonly TimeSpan FiredWindow = TimeSpan.FromMinutes(2);
+
+    /// <summary>A report's <c>at</c> (unix ms) as a time within <see cref="FiredWindow"/> of <paramref name="now"/>; null when absent.</summary>
+    internal static DateTime? FiredAt(JsonRpcRequest request, DateTime now)
+    {
+        if (request.GetParam("at") is not { ValueKind: JsonValueKind.Number } a || !a.TryGetInt64(out var ms)) return null;
+        DateTime at;
+        try { at = DateTimeOffset.FromUnixTimeMilliseconds(ms).UtcDateTime; }
+        catch (ArgumentOutOfRangeException) { return null; }
+        if (at > now) return now;
+        return at < now - FiredWindow ? now - FiredWindow : at;
     }
 
     /// <summary>The tasks of a <c>process.reportActivity {background}</c>, bounded; what is past the bound counts as other work.</summary>
