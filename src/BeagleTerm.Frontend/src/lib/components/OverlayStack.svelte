@@ -41,6 +41,7 @@
   import { uploadPercent } from '$lib/utils/connection-stages';
   import { hostReconnect } from '$lib/utils/connection-summary';
   import ConnectionProgressDetail from '$lib/components/ConnectionProgressDetail.svelte';
+  import { servedHtml } from '$lib/stores/served-html-live';
 
 
   /** The host a widget panel's owner terminal is on (its row's), for the panel's `Waiting for <host>…`. */
@@ -705,6 +706,9 @@
           onOpenFile={(path) => viewerPanels.open(desktopId!, path, { owner: vp.viewerOwnerProcessId ?? null, host: vp.viewerHost ?? null, beside: vp.id })}
           onOpenFromFolder={(path) => viewerPanels.openFromFolder(desktopId!, vp.id, path)}
           onEdit={(path) => overlayManager.openEditor(overlay, path, { ownerProcessId: vp.viewerOwnerProcessId ?? null })}
+          onServeHtml={(path, sessionManagerId) => servedHtml.open({
+            desktopId: desktopId!, sessionManagerId, path, owner: vp.viewerOwnerProcessId ?? null, beside: vp.id
+          })}
         />
       </div>
     {/each}
@@ -781,6 +785,10 @@
       onOpenFile={(path) => overlayManager.openViewer(overlay, path, { ownerProcessId: overlay.viewerOwnerProcessId, host: overlay.viewerHost, fromViewer: true })}
       onOpenFromFolder={(path) => overlayManager.openViewer(overlay, path, { ownerProcessId: overlay.viewerOwnerProcessId, host: overlay.viewerHost, fromViewer: true })}
       onEdit={(path) => overlayManager.switchViewerToEditor(overlay, path)}
+      onServeHtml={desktopId ? (path, sessionManagerId) => servedHtml.open({
+        desktopId: desktopId!, sessionManagerId, path, owner: overlay.viewerOwnerProcessId ?? null,
+        beside: overlay.viewerOwnerProcessId ?? null
+      }) : undefined}
       onPanel={(path) => {
         // The same file as a pane beside the terminal it came from, bound as the overlay was (owner
         // and host); the overlay goes.

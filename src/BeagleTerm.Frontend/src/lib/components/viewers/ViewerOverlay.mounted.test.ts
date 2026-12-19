@@ -139,6 +139,49 @@ describe('ViewerOverlay (mounted)', () => {
     expect(onCacheChange).toHaveBeenCalledTimes(1);
   });
 
+  it('opens an html page as a served page in a browser panel, and gives way to it', async () => {
+    const onServeHtml = vi.fn(async () => ({ ok: true as const }));
+    mountIn(ViewerOverlay as never, {
+      filePath: '/srv/gallery/index.html', sessionId: 'owner-sm', cache: null, onCacheChange, onClose, onServeHtml
+    });
+    await settle();
+    const { correlationId } = sentRequest('view:open');
+    deliver('view:info', { path: '/srv/gallery/index.html', exists: true, viewerType: 'text', mimeType: 'text/html', correlationId });
+    await settle();
+
+    await vi.waitFor(() => expect(onServeHtml).toHaveBeenCalledWith('/srv/gallery/index.html', 'owner-sm'), { timeout: HANG_MS });
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalled(), { timeout: HANG_MS });
+  });
+
+  it('keeps an html page it could not serve, rendered inert, and says why', async () => {
+    const onServeHtml = vi.fn(async () => ({ ok: false as const, reason: 'Install python3 to serve static files' }));
+    const el = mountIn(ViewerOverlay as never, {
+      filePath: '/srv/gallery/index.html', sessionId: 'owner-sm', cache: null, onCacheChange, onClose, onServeHtml
+    });
+    await settle();
+    const { correlationId } = sentRequest('view:open');
+    deliver('view:info', { path: '/srv/gallery/index.html', exists: true, viewerType: 'text', mimeType: 'text/html', correlationId });
+
+    await vi.waitFor(() => expect(el.querySelector('[data-testid="viewer-html-serve-note"]')?.textContent)
+      .toContain('Install python3'), { timeout: HANG_MS });
+    expect(el.querySelector('iframe')!.getAttribute('sandbox')).toBe('');
+    expect(onClose).not.toHaveBeenCalled();
+    // The source is still one click away.
+    expect([...el.querySelectorAll('button')].some((b) => b.textContent?.trim() === 'Source')).toBe(true);
+  });
+
+  it('does not serve a page that is not html', async () => {
+    const onServeHtml = vi.fn(async () => ({ ok: true as const }));
+    mountIn(ViewerOverlay as never, {
+      filePath: '/srv/notes.txt', sessionId: 'owner-sm', cache: null, onCacheChange, onClose, onServeHtml
+    });
+    await settle();
+    const { correlationId } = sentRequest('view:open');
+    deliver('view:info', { path: '/srv/notes.txt', exists: true, viewerType: 'text', mimeType: 'text/plain', correlationId });
+    await settle();
+    expect(onServeHtml).not.toHaveBeenCalled();
+  });
+
   it('loads from the backend file server when it offers one', async () => {
     const el = mountIn(ViewerOverlay as never, {
       filePath: '/srv/clip.mkv', sessionId: 'owner-sm', cache: null, onCacheChange, onClose
