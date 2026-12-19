@@ -44,7 +44,7 @@ internal sealed class SmExecutionRecord(string sessionId, CancellationTokenSourc
 
     /// <summary>
     /// The folder the command's turn started in, set by the drain loop just before it runs; null while queued (and for
-    /// a command that never ran). With <see cref="ErrorReported"/>, what <see cref="FolderChangeVerdict"/> judges.
+    /// a command that never ran). With <see cref="ErrorReported"/>, what <see cref="CommandFailureVerdict"/> judges.
     /// </summary>
     public volatile string? CwdBefore;
 

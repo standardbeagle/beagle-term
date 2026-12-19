@@ -1066,9 +1066,9 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             var repo = ReadRepo(cwd, refreshRepo);
             // Where that is as a project (the terminals' rule), read with it: the tab's row names it.
             var place = PlaceWire(cwd);
-            // A folder change that failed and left the shell where it was (FolderChangeVerdict, the one rule): the
-            // command bar shows it until the session's next command completes, whose sm.complete replaces it.
-            var folderChange = FolderChangeVerdict.Judge(record.Command, record.CwdBefore, cwd, exitCode,
+            // Whether the command failed, and most specifically whether it was a folder change that left the shell where
+            // it was (CommandFailureVerdict, the one rule). The command bar shows it until the next command starts.
+            var commandFailure = CommandFailureVerdict.Judge(record.Command, record.CwdBefore, cwd, exitCode,
                 record.ErrorReported || error is not null, cancelled, abandoned);
             // Appended and SENT (started — the client's write queue is FIFO) under the record's
             // report lock, so no output the pipeline reports concurrently can follow them; awaited
@@ -1107,9 +1107,10 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                         // Additive: an older client reads exitCode -1 as it always has.
                         cancelled,
                         abandoned,
-                        // Additive: { failed, command, cwd } when a cd / Set-Location / pushd / popd failed and the
-                        // shell stayed in `cwd`; null otherwise. The command bar draws it; nothing re-decides it.
-                        folderChange,
+                        // Additive: { kind: "folder-change", command, cwd, exitCode } or { kind: "failed", exitCode }
+                        // when the command failed (not cancelled); null otherwise. The command bar draws it; nothing
+                        // re-decides it.
+                        commandFailure,
                         // Additive: { outcome, cause, cancelledBy, alerts } — what the block, the dock and the tab render.
                         outcome = outcome.Wire()
                     }));
@@ -1259,7 +1260,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                     // output line / object, and a capturing lambda here was a closure plus a
                     // delegate for every row of a listing.
                     // Where the turn starts: the client's directory when it sent one (applied inside the turn; a failed
-                    // sync throws before the command runs), else where the session is. FolderChangeVerdict reads it.
+                    // sync throws before the command runs), else where the session is. CommandFailureVerdict reads it.
                     record.CwdBefore = string.IsNullOrEmpty(cwd) ? sm.Cwd : cwd;
                     await sm.ExecuteAsync(
                         effectiveCommand,

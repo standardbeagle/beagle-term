@@ -1,29 +1,32 @@
 namespace BeagleTerm.SessionServer;
 
 /// <summary>
-/// The ONE decision "this command meant to change folder, and the shell did not move": a <c>cd</c> to a path that
-/// is not there leaves the session where it was, and the only sign used to be an error block in the transcript.
-/// A user who misses it starts the next program — an agent, a build — in the wrong project. The daemon decides it
-/// (it holds the command, the folder before and after, and how the command ended) and reports the fact on
-/// <c>sm.complete</c> as <c>folderChange</c>; the window only draws it on the command bar.
+/// The ONE decision behind the command bar's failed state: "the last command run from this bar failed", and, most
+/// specifically, "it meant to change folder and the shell did not move". A <c>cd</c> to a path that is not there left
+/// the session where it was with only an error block in the transcript, and a user who missed it started the next
+/// program — an agent, a build — in the wrong project. The daemon decides it (it holds the command, the folder before
+/// and after, and how the command ended) and reports the fact on <c>sm.complete</c> as <c>commandFailure</c>; the
+/// window only draws it.
 ///
-/// <para>A failed folder change is all three of:</para>
+/// <para>A command FAILED when it ended with a nonzero exit or reported an error while it ran — a test run whose
+/// tests failed included (the run delivered a verdict, and for this bar that is a failed command). Cancelled or
+/// abandoned is never a failure: the user stopped it and knows.</para>
+///
+/// <para>A failed command is a FAILED FOLDER CHANGE when also:</para>
 /// <list type="bullet">
 /// <item>the line runs a folder-changing command (<see cref="IsFolderChange"/>) — <c>cd</c>, <c>chdir</c>,
 /// <c>Set-Location</c> / <c>sl</c>, <c>pushd</c> / <c>Push-Location</c>, <c>popd</c> / <c>Pop-Location</c> —
 /// as any statement of it (<c>cd ../x &amp;&amp; claude</c> counts);</item>
-/// <item>the command failed: a nonzero exit, or an error reported while it ran (PowerShell's <c>Set-Location</c>
-/// writes one; ps-bash's <c>cd</c> sets exit 1);</item>
 /// <item>the folder is the one it started in. A line that moved and then failed (<c>cd a; cd nope</c>) is not
-/// "still in" anywhere the user did not see go by, and saying so would be wrong.</item>
+/// "still in" anywhere the user did not see go by; it is reported as a plain failure.</item>
 /// </list>
 /// <para>
-/// A cancelled or abandoned command is never one: the user stopped it and knows. A successful <c>cd</c> to the folder
-/// the shell is already in (<c>cd .</c>) does not move it either, which is why a failure signal is required rather
-/// than "the folder did not change" alone.
+/// The wire carries no command text (secrets SPEC: <c>sm.complete</c> carries none): a folder change names its verb,
+/// from the fixed list above; a plain failure carries its exit code, and the window names the command from the block it
+/// already shows.
 /// </para>
 /// </summary>
-internal static class FolderChangeVerdict
+internal static class CommandFailureVerdict
 {
     private static readonly HashSet<string> Verbs = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -47,18 +50,19 @@ internal static class FolderChangeVerdict
     }
 
     /// <summary>
-    /// What <c>sm.complete</c> carries as <c>folderChange</c>: <c>{ failed: true, command, cwd }</c> when the command
-    /// was a folder change that failed and left the shell in <paramref name="cwdAfter"/>, else null (nothing to show).
+    /// What <c>sm.complete</c> carries as <c>commandFailure</c>, or null when the command did not fail:
+    /// <c>{ kind: "folder-change", command, cwd, exitCode }</c> for a failed folder change that left the shell in
+    /// <paramref name="cwdAfter"/>, else <c>{ kind: "failed", exitCode }</c>.
     /// </summary>
     public static object? Judge(string? command, string? cwdBefore, string? cwdAfter, int exitCode,
         bool errorReported, bool cancelled, bool abandoned)
     {
         if (cancelled || abandoned) return null;
-        if (string.IsNullOrEmpty(cwdBefore) || string.IsNullOrEmpty(cwdAfter)) return null;
         if (exitCode == 0 && !errorReported) return null;
-        if (IsFolderChange(command) is not { } verb) return null;
-        if (!SameFolder(cwdBefore, cwdAfter)) return null;
-        return new { failed = true, command = verb, cwd = cwdAfter };
+        if (IsFolderChange(command) is { } verb
+            && !string.IsNullOrEmpty(cwdBefore) && !string.IsNullOrEmpty(cwdAfter) && SameFolder(cwdBefore, cwdAfter))
+            return new { kind = "folder-change", command = verb, cwd = cwdAfter, exitCode };
+        return new { kind = "failed", exitCode };
     }
 
     internal static bool SameFolder(string a, string b)

@@ -1,10 +1,11 @@
 /**
- * A failed `cd` is impossible to miss on the command bar.
+ * A failed command — most of all a failed `cd` — is impossible to miss on the command bar.
  *
- * The daemon decides "this command was a folder change and it failed" (FolderChangeVerdict, sent on `sm:complete` as
- * `folderChange`); the bar draws it — a labelled warning icon, the theme's warning tint, and a line saying where the
- * shell still is — until the session's next command completes. A user who typed `cd ../personal/story` from the wrong
- * folder saw only an error block in the transcript, then started `claude` in the wrong project.
+ * The daemon decides whether the command failed, and whether it was a folder change that left the shell where it was
+ * (CommandFailureVerdict, sent on `sm:complete` as `commandFailure`); the bar draws it — a labelled warning icon, the
+ * theme's warning tint, and a line ("cd failed: still in …", or "<command> failed (exit N)") — until the session's
+ * next command starts. A cancel is not a failure. A user who typed `cd ../personal/story` from the wrong folder saw
+ * only an error block in the transcript, then started `claude` in the wrong project.
  *
  * Local session always; the WSL session (a remote daemon, the sm.* path over the bridge) when its fixture is there,
  * skipped visibly otherwise.
@@ -27,7 +28,7 @@ import type { Page } from '@playwright/test';
 const isWindows = process.platform === 'win32';
 
 const bar = (page: Page) => page.locator('.desktop-content:not(.hidden) .command-input');
-const failedLine = (page: Page) => bar(page).getByTestId('folder-change-failed');
+const failedLine = (page: Page) => bar(page).getByTestId('command-failed');
 const promptCwd = (page: Page) => bar(page).locator('.prompt-cwd');
 
 /** A folder that exists nowhere: a fresh name under the filesystem root. */
@@ -35,22 +36,23 @@ const missing = () => `/bt-no-such-folder-${Date.now().toString(36)}`;
 
 async function expectFailedState(page: Page, cwdBefore: string) {
   await expect(failedLine(page)).toBeVisible({ timeout: 10_000 });
-  await expect(bar(page)).toHaveClass(/folder-failed/);
+  await expect(bar(page)).toHaveClass(/command-failed/);
+  await expect(failedLine(page)).toHaveAttribute('data-failure-kind', 'folder-change');
   // Not colour alone: a labelled icon and words.
   await expect(failedLine(page).getByRole('img', { name: 'Warning' })).toBeVisible();
   await expect(failedLine(page)).toContainText('cd failed: still in');
   // The line's title is the uncollapsed folder the shell is still in — the one it started in.
-  await expect(failedLine(page).locator('.folder-failed-text')).toHaveAttribute('title', cwdBefore);
+  await expect(failedLine(page)).toHaveAttribute('title', cwdBefore);
 }
 
 async function expectClear(page: Page) {
   await expect(failedLine(page)).toHaveCount(0, { timeout: 10_000 });
-  await expect(bar(page)).not.toHaveClass(/folder-failed/);
+  await expect(bar(page)).not.toHaveClass(/command-failed/);
 }
 
 test.describe.configure({ mode: 'serial' });
 
-test.describe('failed cd on a local session', () => {
+test.describe('failed commands on a local session', () => {
   test.beforeEach(async ({ localPage }) => {
     await resetAppState(localPage);
   });
@@ -68,18 +70,33 @@ test.describe('failed cd on a local session', () => {
     await expect(promptCwd(page)).toContainText(/(temp|tmp)/i, { timeout: 10_000 });
   });
 
-  test('any next command that completes clears it, so it never lingers', async ({ localPage: page }) => {
-    await expect(promptCwd(page)).toBeVisible({ timeout: 10_000 });
-    const before = (await promptCwd(page).getAttribute('title'))!;
-
-    await runCommand(page, `cd ${missing()}`);
-    await expectFailedState(page, before);
+  test('any failed command marks the bar with its name; the next command starting clears it', async ({ localPage: page }) => {
+    await runCommand(page, `Get-Item ${missing()}`);
+    await expect(failedLine(page)).toBeVisible({ timeout: 10_000 });
+    await expect(failedLine(page)).toHaveAttribute('data-failure-kind', 'failed');
+    await expect(failedLine(page)).toContainText(/Get-Item (failed \(exit \d+\)|reported an error)/);
+    await expect(failedLine(page).getByRole('img', { name: 'Warning' })).toBeVisible();
     // Still shown while the user types the next command — it does not vanish before it can be seen.
     await textarea(page).fill('Get-Date');
     await expect(failedLine(page)).toBeVisible();
 
     await runCommand(page, 'Get-Date');
     await expectClear(page);
+  });
+
+  test('a command the user cancels is not a failure', async ({ localPage: page }) => {
+    await runCommand(page, `cd ${missing()}`);
+    await expect(failedLine(page)).toBeVisible({ timeout: 10_000 });
+
+    const ta = textarea(page);
+    await ta.fill('Start-Sleep -Seconds 60');
+    await ta.press('Enter');
+    await expect(ta).toHaveAttribute('placeholder', /Running/, { timeout: 15_000 });
+    // The previous command's failure went when this one started.
+    await expectClear(page);
+    await ta.press('Control+c');
+    await expect(ta).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
+    await expect(failedLine(page)).toHaveCount(0);
   });
 });
 

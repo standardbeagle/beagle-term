@@ -41,7 +41,7 @@ function emit(type: string, payload: unknown) {
 
 import { sessionManagerStore, EPHEMERAL_SESSION } from './session-manager.svelte';
 import { connectionKeyFromUri, resetLearnedConnectionKeys } from '$lib/utils/connection';
-import { parseFolderChange } from '$lib/types/session-models';
+import { parseCommandFailure } from '$lib/types/session-models';
 
 describe('sessionManagerStore', () => {
   beforeEach(() => {
@@ -496,49 +496,76 @@ describe('sessionManagerStore', () => {
     });
   });
 
-  // The command bar's failed-cd state is the daemon's verdict (FolderChangeVerdict), held per session manager until
-  // the session's next command completes.
-  describe('failed folder change', () => {
+  // The command bar's failed state is the daemon's verdict (CommandFailureVerdict), held per session manager for the
+  // most recent command and cleared when the next one starts.
+  describe('failed command', () => {
     async function connected(id: string, cwd: string) {
       const promise = sessionManagerStore.createSessionManager('local', null, undefined, EPHEMERAL_SESSION);
       const correlationId = mockSend.mock.calls.at(-1)![1].correlationId;
       emit('sm:connected', { correlationId, sessionManagerId: id, cwd, env: {}, shell: '/bin/bash' });
       await promise;
     }
+    const failure = (id: string) => sessionManagerStore.getSessionManager(id)!.lastFailure;
+    const agnt = '/home/dev/work/core/agnt';
 
-    it('marks the session when a cd failed, and clears it when the next command completes', async () => {
-      await connected('sm-cd', '/home/dev/work/core/agnt');
-
+    it('marks the session when a cd failed, and clears it when the next command starts', async () => {
+      await connected('sm-cd', agnt);
+      emit('sm:exec:started', { sessionId: 'sm-cd', executionId: 'e1' });
       emit('sm:complete', {
-        sessionId: 'sm-cd', executionId: 'e1', exitCode: 1, cwd: '/home/dev/work/core/agnt',
-        folderChange: { failed: true, command: 'cd', cwd: '/home/dev/work/core/agnt' }
+        sessionId: 'sm-cd', executionId: 'e1', exitCode: 1, cwd: agnt,
+        commandFailure: { kind: 'folder-change', command: 'cd', cwd: agnt, exitCode: 1 }
       });
-      expect(sessionManagerStore.getSessionManager('sm-cd')!.folderChangeFailed)
-        .toEqual({ failed: true, command: 'cd', cwd: '/home/dev/work/core/agnt' });
+      expect(failure('sm-cd')).toEqual({ kind: 'folder-change', executionId: 'e1', command: 'cd', cwd: agnt, exitCode: 1 });
 
-      // Any later completion replaces it — here a good cd, which also moves the cwd.
-      emit('sm:complete', { sessionId: 'sm-cd', executionId: 'e2', exitCode: 0, cwd: '/home/dev/work/personal/story', folderChange: null });
-      expect(sessionManagerStore.getSessionManager('sm-cd')!.folderChangeFailed).toBeUndefined();
+      emit('sm:exec:started', { sessionId: 'sm-cd', executionId: 'e2' });
+      expect(failure('sm-cd')).toBeUndefined();
+      emit('sm:complete', { sessionId: 'sm-cd', executionId: 'e2', exitCode: 0, cwd: '/home/dev/work/personal/story', commandFailure: null });
+      expect(failure('sm-cd')).toBeUndefined();
       expect(sessionManagerStore.getSessionManager('sm-cd')!.cwd).toBe('/home/dev/work/personal/story');
     });
 
-    it('clears after an unrelated command completes too, and an older daemon (no field) never marks it', async () => {
-      await connected('sm-cd2', '/home/dev');
-      emit('sm:complete', {
-        sessionId: 'sm-cd2', executionId: 'e1', exitCode: 1, cwd: '/home/dev',
-        folderChange: { failed: true, command: 'Set-Location', cwd: '/home/dev' }
-      });
-      expect(sessionManagerStore.getSessionManager('sm-cd2')!.folderChangeFailed?.command).toBe('Set-Location');
+    it('marks any failed command with its exit code; a cancelled one (no verdict) is not a failure', async () => {
+      await connected('sm-f', '/home/dev');
+      emit('sm:exec:started', { sessionId: 'sm-f', executionId: 'e1' });
+      emit('sm:complete', { sessionId: 'sm-f', executionId: 'e1', exitCode: 2, cwd: '/home/dev', commandFailure: { kind: 'failed', exitCode: 2 } });
+      expect(failure('sm-f')).toEqual({ kind: 'failed', executionId: 'e1', exitCode: 2 });
 
-      emit('sm:complete', { sessionId: 'sm-cd2', executionId: 'e2', exitCode: 0, cwd: '/home/dev' });
-      expect(sessionManagerStore.getSessionManager('sm-cd2')!.folderChangeFailed).toBeUndefined();
+      emit('sm:exec:started', { sessionId: 'sm-f', executionId: 'e2' });
+      emit('sm:complete', { sessionId: 'sm-f', executionId: 'e2', exitCode: -1, cancelled: true, cwd: '/home/dev', commandFailure: null });
+      expect(failure('sm-f')).toBeUndefined();
+    });
+
+    it('a command routed to a terminal is a start too', async () => {
+      await connected('sm-r', '/home/dev');
+      emit('sm:exec:started', { sessionId: 'sm-r', executionId: 'e1' });
+      emit('sm:complete', { sessionId: 'sm-r', executionId: 'e1', exitCode: 1, cwd: '/home/dev', commandFailure: { kind: 'failed', exitCode: 1 } });
+      expect(failure('sm-r')).toBeDefined();
+      emit('sm:exec:routed', { sessionId: 'sm-r', route: 'pty', clientExecutionId: 'pending-1' });
+      expect(failure('sm-r')).toBeUndefined();
+    });
+
+    it('a completion that beats its own start keeps its failure; an earlier command\'s late failure is not the bar\'s', async () => {
+      await connected('sm-o', '/home/dev');
+      // e1 completes before its sm:exec:started reaches the page.
+      emit('sm:complete', { sessionId: 'sm-o', executionId: 'e1', exitCode: 1, cwd: '/home/dev', commandFailure: { kind: 'failed', exitCode: 1 } });
+      emit('sm:exec:started', { sessionId: 'sm-o', executionId: 'e1' });
+      expect(failure('sm-o')?.executionId).toBe('e1');
+
+      // e2 runs; e3 is typed and acknowledged while e2 still runs; e2 then fails late.
+      emit('sm:exec:started', { sessionId: 'sm-o', executionId: 'e2' });
+      emit('sm:exec:started', { sessionId: 'sm-o', executionId: 'e3' });
+      emit('sm:complete', { sessionId: 'sm-o', executionId: 'e2', exitCode: 1, cwd: '/home/dev', commandFailure: { kind: 'failed', exitCode: 1 } });
+      expect(failure('sm-o')).toBeUndefined();
+      emit('sm:complete', { sessionId: 'sm-o', executionId: 'e3', exitCode: 3, cwd: '/home/dev', commandFailure: { kind: 'failed', exitCode: 3 } });
+      expect(failure('sm-o')).toEqual({ kind: 'failed', executionId: 'e3', exitCode: 3 });
     });
 
     it('reads nothing into a malformed field', () => {
-      expect(parseFolderChange(undefined)).toBeUndefined();
-      expect(parseFolderChange({ failed: false, cwd: '/x' })).toBeUndefined();
-      expect(parseFolderChange({ failed: true })).toBeUndefined();
-      expect(parseFolderChange({ failed: true, cwd: '/x' })).toEqual({ failed: true, command: 'cd', cwd: '/x' });
+      expect(parseCommandFailure(undefined, 'e')).toBeUndefined();
+      expect(parseCommandFailure({ kind: 'other' }, 'e')).toBeUndefined();
+      expect(parseCommandFailure({ kind: 'failed', exitCode: 2 }, '')).toBeUndefined();
+      // A folder change without its folder is still a failure, said plainly.
+      expect(parseCommandFailure({ kind: 'folder-change', exitCode: 1 }, 'e')).toEqual({ kind: 'failed', executionId: 'e', exitCode: 1 });
     });
   });
 

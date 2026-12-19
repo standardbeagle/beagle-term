@@ -78,26 +78,29 @@ export interface SessionManagerModel {
   /** Where `cwd` is as a project · branch, else a folder (the daemon's rule, `place`); absent from an older daemon. */
   place?: PlaceDelivery;
   /**
-   * The session's last command was a folder change (`cd`, `Set-Location`, `pushd`, `popd`) that failed and left the
-   * shell where it was — as the DAEMON decided it (`FolderChangeVerdict`, `sm:complete`'s `folderChange`). The command
-   * bar draws it. Replaced by every completion, so it clears when the session's next command finishes.
+   * The last command run on this session failed — as the DAEMON decided it (`CommandFailureVerdict`, `sm:complete`'s
+   * `commandFailure`): a nonzero exit or a reported error, never a cancel; most specifically a folder change (`cd`,
+   * `Set-Location`, `pushd`, `popd`) that left the shell where it was. The command bar draws it. Cleared when the
+   * session's next command starts (`sm:exec:started` / `sm:exec:routed`), so it always belongs to the latest command.
    */
-  folderChangeFailed?: FolderChangeFailure;
+  lastFailure?: CommandFailure;
 }
 
-/** `sm:complete`'s `folderChange`: the folder-changing command as typed and the folder the shell is still in. */
-export interface FolderChangeFailure {
-  failed: true;
-  command: string;
-  cwd: string;
-}
+/** `sm:complete`'s `commandFailure`, with the execution it belongs to. */
+export type CommandFailure =
+  | { kind: 'folder-change'; executionId: string; command: string; cwd: string; exitCode: number }
+  | { kind: 'failed'; executionId: string; exitCode: number };
 
-/** Reads `sm:complete`'s `folderChange` off the wire; anything else (absent, null, malformed) is "nothing failed". */
-export function parseFolderChange(raw: unknown): FolderChangeFailure | undefined {
-  if (!raw || typeof raw !== 'object') return undefined;
+/** Reads `sm:complete`'s `commandFailure` off the wire; anything else (absent, null, malformed) is "it did not fail". */
+export function parseCommandFailure(raw: unknown, executionId: string): CommandFailure | undefined {
+  if (!raw || typeof raw !== 'object' || !executionId) return undefined;
   const r = raw as Record<string, unknown>;
-  if (r.failed !== true || typeof r.cwd !== 'string' || !r.cwd) return undefined;
-  return { failed: true, command: typeof r.command === 'string' && r.command ? r.command : 'cd', cwd: r.cwd };
+  const exitCode = typeof r.exitCode === 'number' ? r.exitCode : 1;
+  if (r.kind === 'folder-change' && typeof r.cwd === 'string' && r.cwd) {
+    return { kind: 'folder-change', executionId, command: typeof r.command === 'string' && r.command ? r.command : 'cd', cwd: r.cwd, exitCode };
+  }
+  if (r.kind === 'failed' || r.kind === 'folder-change') return { kind: 'failed', executionId, exitCode };
+  return undefined;
 }
 
 export interface ProcessModel {
