@@ -1565,11 +1565,11 @@
     margin-right: 6px;
     font-family: var(--font-mono, monospace);
     font-size: 0.85em;
-    color: var(--text-secondary, #9aa);
+    color: var(--fg-muted, #9aa);
     white-space: nowrap;
   }
-  .reverse-search.failed { color: var(--error-color, #e06c75); }
-  .rs-query { color: var(--text-primary, #ddd); }
+  .reverse-search.failed { color: var(--intent-error, #e06c75); }
+  .rs-query { color: var(--fg-primary, #ddd); }
 
   .entry-question {
     position: absolute;
