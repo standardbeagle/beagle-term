@@ -91,9 +91,9 @@ beforeEach(() => {
 });
 
 /**
- * An inline PTY's process is server-owned and outlives its block's component. Exactly one thing
- * ends it: the execution block being REMOVED (the user cleared the transcript). Everything else
- * — a tab switch, a remount, a reload — must leave it running and re-attachable.
+ * An inline PTY's process is server-owned and outlives its block's component. It ends when the
+ * user ends it (Stop, closing the block). Everything else — a tab switch, a remount, a reload, a
+ * clear — must leave it running and re-attachable.
  */
 describe('inline PTY lifecycle', () => {
   it('records the desktop linkage and remembers the live session for re-attach', () => {
@@ -170,41 +170,43 @@ describe('inline PTY lifecycle', () => {
     expect(desktopStore.executionsForDesktop('d1').map((e) => e.id)).toContain(executionId);
   });
 
-  it('clearing the transcript kills the PTY and forgets its restore row', () => {
+  it('clearing the transcript (Ctrl+L) leaves the PTY running, recorded and on screen', () => {
     restoreTwoDesktops();
     const executionId = startInlinePty('process:htop');
     mockSend.mockClear();
 
     desktopStore.clear();
 
-    expect(sent('process:kill')).toEqual([expect.objectContaining({ processId: 'process:htop' })]);
-    expect(sent('desktop:forgetAttachment')).toEqual([{ id: 'process:htop' }]);
-    expect(desktopStore.getLiveInlinePtySession(executionId)).toBeUndefined();
-    expect(desktopStore.executionsForDesktop('d1')).toEqual([]);
+    expect(sent('process:kill')).toEqual([]);
+    expect(sent('desktop:forgetAttachment')).toEqual([]);
+    expect(desktopStore.getLiveInlinePtySession(executionId)).toBe('process:htop');
+    expect(desktopStore.renderableExecutionsForDesktop('d1').map((r) => r.execution.id)).toContain(executionId);
   });
 
   it('`cls` (terminal:clear) is the same as Ctrl+L', () => {
     restoreTwoDesktops();
-    startInlinePty('process:htop');
+    const executionId = startInlinePty('process:htop');
     mockSend.mockClear();
 
     emit('terminal:clear', {});
 
-    expect(sent('process:kill')).toEqual([expect.objectContaining({ processId: 'process:htop' })]);
-    expect(sent('desktop:forgetAttachment')).toEqual([{ id: 'process:htop' }]);
+    expect(sent('process:kill')).toEqual([]);
+    expect(sent('desktop:forgetAttachment')).toEqual([]);
+    expect(desktopStore.getLiveInlinePtySession(executionId)).toBe('process:htop');
   });
 
-  it('clearing one desktop leaves another desktop\'s PTY alone', () => {
+  it('clearing one desktop touches no desktop\'s PTY', () => {
     restoreTwoDesktops();
     const onD1 = startInlinePty('process:one');
     desktopStore.setActiveDesktop('d2');
-    startInlinePty('process:two');
+    const onD2 = startInlinePty('process:two');
     mockSend.mockClear();
 
     desktopStore.clear(); // d2 is foreground
 
-    expect(sent('process:kill')).toEqual([expect.objectContaining({ processId: 'process:two' })]);
+    expect(sent('process:kill')).toEqual([]);
     expect(desktopStore.getLiveInlinePtySession(onD1)).toBe('process:one');
+    expect(desktopStore.getLiveInlinePtySession(onD2)).toBe('process:two');
   });
 
   it('a PTY that exits on its own is forgotten without a kill', () => {
