@@ -10,7 +10,19 @@ public sealed class CommandFormSchema
 {
     public required string Name { get; init; }
     public required string CommandType { get; init; }
+    /// <summary>The module, when it is one a user can recognise (never PowerShell's internal <c>__DynamicModule_…</c>).</summary>
     public string? Module { get; init; }
+    /// <summary>Where it comes from: <c>profile</c>, a module name, or a file path (<see cref="CommandOrigin.SourceOf"/>).</summary>
+    public string? Source { get; init; }
+    public string? SourcePath { get; init; }
+    /// <summary>
+    /// How it takes arguments when its parameters do not say (<see cref="ArgumentStyle"/>): <c>free</c> and
+    /// <c>native</c> take free text after the name, which the form gives a field of its own
+    /// (<see cref="CommandLineBuilder.ArgumentsKey"/>).
+    /// </summary>
+    public string? Arguments { get; init; }
+    /// <summary>For a native program: the executable it resolves to.</summary>
+    public string? Path { get; init; }
     public string? Synopsis { get; init; }
     public string? Description { get; init; }
     public List<CommandFormSet> ParameterSets { get; init; } = [];

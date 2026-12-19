@@ -1155,6 +1155,9 @@ public sealed class PowerShellHost : IDisposable
         if (string.IsNullOrWhiteSpace(pwshScript))
             return;
 
+        // Its functions are the profile's: the help popup and the form say so instead of naming no source.
+        CommandOrigin.RecordProfileFunctions(_runspace, PsBashRcSource == "host" ? rcPath : null, pwshScript);
+
         try
         {
             using var ps = System.Management.Automation.PowerShell.Create();

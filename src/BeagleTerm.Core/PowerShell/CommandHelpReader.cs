@@ -33,7 +33,17 @@ public sealed class CommandHelpInfo
 {
     public required string Name { get; init; }
     public required string CommandType { get; init; }
+    /// <summary>The module, when it is one a user can recognise (never PowerShell's internal <c>__DynamicModule_…</c>).</summary>
     public string? Module { get; init; }
+    /// <summary>Where it comes from, to show: <c>profile</c>, a module name, or a file path (<see cref="CommandOrigin.SourceOf"/>).</summary>
+    public string? Source { get; init; }
+    /// <summary>The full path behind <see cref="Source"/>, when there is one.</summary>
+    public string? SourcePath { get; init; }
+    /// <summary>
+    /// How it takes arguments when its parameters do not say: <c>free</c> (reads <c>$args</c>), <c>none</c>, or
+    /// <c>native</c> (<see cref="ArgumentStyle"/>). Null when it declares parameters.
+    /// </summary>
+    public string? Arguments { get; init; }
     /// <summary>The alias that was typed, when <see cref="Name"/> is what it resolved to.</summary>
     public string? AliasOf { get; init; }
     public string? Synopsis { get; init; }
@@ -297,6 +307,9 @@ public sealed class CommandHelpReader
         Name = help.Name,
         CommandType = help.CommandType,
         Module = help.Module,
+        Source = help.Source,
+        SourcePath = help.SourcePath,
+        Arguments = help.Arguments,
         AliasOf = aliasOf,
         Synopsis = help.Synopsis,
         Description = help.Description,
@@ -340,6 +353,7 @@ public sealed class CommandHelpReader
                 CommandType = application.CommandType.ToString(),
                 AliasOf = aliasOf,
                 Path = application.Path,
+                Arguments = ArgumentStyle.Native,
             };
         }
 
@@ -398,11 +412,15 @@ public sealed class CommandHelpReader
             }).ToList();
         }
 
+        var (source, sourcePath) = CommandOrigin.SourceOf(info, _runspace);
         return new CommandHelpInfo
         {
             Name = info.Name,
             CommandType = info.CommandType.ToString(),
-            Module = string.IsNullOrEmpty(info.ModuleName) ? null : info.ModuleName,
+            Module = CommandOrigin.ModuleName(info),
+            Source = source,
+            SourcePath = sourcePath,
+            Arguments = CommandOrigin.ArgumentStyleOf(info),
             AliasOf = aliasOf,
             Synopsis = synopsis,
             Description = description,

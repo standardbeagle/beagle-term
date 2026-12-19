@@ -26,7 +26,7 @@ afterEach(async () => {
 function render(
   help: CommandHelpAtCursor,
   onDismiss?: () => void,
-  extra: { placement?: 'above' | 'below'; maxHeight?: number; mode?: 'command' | 'parameter' } = {},
+  extra: { placement?: 'above' | 'below'; maxHeight?: number; mode?: 'command' | 'parameter'; onForm?: () => void } = {},
 ) {
   host = document.createElement('div');
   document.body.appendChild(host);
@@ -121,5 +121,80 @@ describe('CommandHelpPopup', () => {
     (el.querySelector('.dismiss') as HTMLButtonElement).click();
 
     expect(onDismiss).toHaveBeenCalledOnce();
+  });
+
+  it('lists the parameters the command takes: name, type, required or optional, position', () => {
+    const el = render(widget());
+
+    const rows = [...el.querySelectorAll('[data-testid="command-help-parameters"] .param-row')] as HTMLElement[];
+    expect(rows.map((r) => r.dataset.parameter)).toEqual(['Name', 'Speed']);
+    expect(rows[0].textContent).toContain('-Name');
+    expect(rows[0].textContent).toContain('string');
+    expect(rows[0].textContent).toContain('required');
+    expect(rows[0].textContent).toContain('position 0');
+    expect(rows[1].textContent).toContain('optional');
+  });
+
+  // The screenshot: a ps-bash profile function on a Linux host, shown as "Function · __DynamicModule_<guid>" over a
+  // bare `cdsp`.
+  const cdsp = (extra: Partial<NonNullable<CommandHelpAtCursor['command']>> = {}): CommandHelpAtCursor => ({
+    activeParameter: null,
+    positionalIndex: null,
+    onCommandName: true,
+    command: {
+      name: 'cdsp', commandType: 'Function', module: '__DynamicModule_2441b7e8-8846-4c5f-922a-754ade1304a7',
+      aliasOf: null, synopsis: null, description: null, path: null, hasCommonParameters: false,
+      parameterSets: [{ name: '__AllParameterSets', isDefault: true, syntax: 'cdsp', parameters: [] }],
+      ...extra,
+    },
+  });
+
+  it('never names PowerShell\'s internal dynamic module, and names the real source', () => {
+    const old = render(cdsp());
+    expect(old.textContent).not.toContain('__DynamicModule');
+    expect(old.querySelector('[data-testid="command-help-kind"]')?.textContent).toBe('Function');
+    unmount(mounted!); mounted = null; host!.remove();
+
+    const el = render(cdsp({ module: null, source: 'profile', sourcePath: '/home/u/.psbashrc' }));
+    const kind = el.querySelector('[data-testid="command-help-kind"]') as HTMLElement;
+    expect(kind.textContent).toBe('Function · profile');
+    expect(kind.title).toBe('/home/u/.psbashrc');
+  });
+
+  it('says a function takes free arguments instead of showing its bare name as a signature', () => {
+    const el = render(cdsp({ arguments: 'free' }));
+
+    expect(el.querySelectorAll('.syntax-line')).toHaveLength(0);
+    expect(el.querySelector('[data-testid="command-help-arguments"]')?.textContent).toContain('free arguments');
+    expect(el.querySelector('[data-testid="command-help-parameters"]')).toBeNull();
+  });
+
+  it('says what a native program offers', () => {
+    const el = render(cdsp({ name: 'git', commandType: 'Application', module: null, parameterSets: [], path: '/usr/bin/git', arguments: 'native' }));
+
+    expect(el.textContent).toContain('/usr/bin/git');
+    expect(el.querySelector('[data-testid="command-help-arguments"]')?.textContent).toContain('Native program');
+  });
+
+  it('offers the form for every command, labelled with its shortcut', () => {
+    const onForm = vi.fn();
+    for (const help of [widget(), cdsp({ arguments: 'free' }), cdsp({ arguments: 'none' }),
+      cdsp({ name: 'git', commandType: 'Application', parameterSets: [], arguments: 'native' })]) {
+      const el = render(help, undefined, { onForm });
+      const button = el.querySelector('[data-testid="help-form"]') as HTMLButtonElement;
+      expect(button).not.toBeNull();
+      expect(button.textContent).toContain('Open form');
+      expect(button.textContent).toContain('Ctrl+Shift+F');
+      expect(button.title.length).toBeGreaterThan(0);
+      button.click();
+      unmount(mounted!); mounted = null; host!.remove();
+    }
+    expect(onForm).toHaveBeenCalledTimes(4);
+  });
+
+  it('explains on the button when the form has nothing to fill in', () => {
+    const el = render(cdsp({ arguments: 'none' }), undefined, { onForm: () => {} });
+    expect((el.querySelector('[data-testid="help-form"]') as HTMLButtonElement).title).toContain('takes no parameters');
+    expect(el.querySelector('[data-testid="command-help-arguments"]')?.textContent).toBe('Takes no parameters.');
   });
 });

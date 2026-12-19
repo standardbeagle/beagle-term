@@ -26,7 +26,17 @@ export interface ParameterSetHelp {
 export interface CommandHelpInfo {
   name: string;
   commandType: string;
+  /** A module a user can recognise; never PowerShell's internal `__DynamicModule_…` from a current daemon. */
   module: string | null;
+  /** Where it comes from: `profile`, a module name, or a file path. Absent from an older daemon. */
+  source?: string | null;
+  /** The full path behind `source`, when there is one. */
+  sourcePath?: string | null;
+  /**
+   * How it takes arguments when its parameters do not say: `free` (reads `$args`), `none`, or `native` (a program,
+   * whose options PowerShell does not know). Absent/null when it declares parameters.
+   */
+  arguments?: 'free' | 'none' | 'native' | null;
   aliasOf: string | null;
   synopsis: string | null;
   description: string | null;
