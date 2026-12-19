@@ -679,9 +679,19 @@
         if (!autoSessionUri) {
           // One console per desktop (docs/features/cli.md): a desktop that has its console uses it — brought to the
           // front — instead of growing a second shell beside it. Only a desktop with no console gets one.
+          // With `?auto-session` the layout is not restored (no reconnects), so the console is connected here.
           const cli = cliOf(desktopStore.desktops.find((d) => d.id === did));
-          if (cli) desktopStore.foregroundProcess(did, cli.id);
-          else desktopStore.createPowerShellProcess(did);
+          if (!cli) {
+            desktopStore.createPowerShellProcess(did);
+          } else {
+            desktopStore.foregroundProcess(did, cli.id);
+            if (!cli.sessionManagerId) {
+              void desktopStore.rebindProcess(cli.id).then((sm) => {
+                // It could not be connected: a fresh console shell, as a desktop without one gets.
+                if (!sm) desktopStore.createPowerShellProcess(did);
+              });
+            }
+          }
         } else {
           // Derive the kind from the URI's own scheme through the shared helper, rather than
           // re-deciding it here. This used to map wsl:// to wsl and EVERYTHING else to ssh, so

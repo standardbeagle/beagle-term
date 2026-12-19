@@ -2375,6 +2375,8 @@ function createDesktopStore() {
     splitWith,
     tileProcess,
     foldShellIntoCli,
+    /** Connects a process's session again (restore's own connect, once at a time): what `?auto-session` uses for the console. */
+    rebindProcess: (processId: string) => restore.rebindProcess(processId),
     focusSplitPane,
     closeSplit,
     splitPairFor,
