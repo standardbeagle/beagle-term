@@ -1,6 +1,7 @@
 <script lang="ts">
   import { loadSettingsOverlay, loadProjectPanel } from '$lib/components/lazy-components';
   import { onMount, tick, flushSync, untrack } from 'svelte';
+  import { closeDesktopQuestion } from '$lib/utils/desktop-menu';
   import { startProcessLook } from '$lib/stores/process-look.svelte';
   import { startProcessPlaces } from '$lib/stores/process-places.svelte';
   import { startInputMode } from '$lib/stores/input-mode.svelte';
@@ -470,7 +471,7 @@
       case 'app:settings': settingsDialog.open(); break;
       case 'desktop:close':
         if (desktop) {
-          if (desktop.processes.length > 0 && !confirm(`"${desktop.name}" has ${desktop.processes.length} running process(es). Close anyway?`)) break;
+          if (desktop.processes.length > 0 && !confirm(closeDesktopQuestion(desktop.name, desktop.processes.length))) break;
           desktopStore.closeDesktop(desktop.id);
         }
         break;
