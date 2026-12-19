@@ -4,15 +4,17 @@
 #   scripts/installer-smoke.sh <assets-dir> [<expected-version>]
 #
 # <assets-dir> holds the release assets: BeagleTerm-<rid>.tar.gz, beaglectl-<os>-<arch>,
-# install-beaglectl.sh and SHA256SUMS (a published release's, or a release dry run's artifacts).
-# The machine must already have what the guide lists as prerequisites (the .NET 10 runtime with
-# `dotnet` on PATH, and on Linux WebKitGTK 4.1 and a display); .github/workflows/installer-smoke.yml
-# installs them with the guide's own commands before calling this.
+# install.sh, install-beaglectl.sh and SHA256SUMS (a published release's, or a release dry run's artifacts).
+# The app is installed with install.sh, the README's one-liner. A self-contained archive needs no .NET
+# (SMOKE_NO_DOTNET=1 fails the run if one is on PATH, so a pass proves it); a framework-dependent one
+# gets the runtime from install.sh itself. Linux still needs WebKitGTK 4.1 and a display, which
+# .github/workflows/installer-smoke.yml installs with the guide's own command.
 #
 # Linux also needs xdotool (and ImageMagick's `import` for screenshots) to drive the window.
 #
 # Checks, each a failure if it does not hold:
-#   1. the archive matches SHA256SUMS, and unpacks into ~/.local/opt/BeagleTerm (the guide's path)
+#   1. the archive matches SHA256SUMS; install.sh (run twice: install, then upgrade) puts it in
+#      ~/.local/opt/BeagleTerm with its launcher, beaglectl link and menu entry
 #   2. the packaged beaglectl runs (`beaglectl version`)
 #   3. the app starts and stays up
 #   4. its local session server comes up (`beaglectl capabilities --json`: daemon reachable)
@@ -21,9 +23,8 @@
 #   6. the standalone beaglectl installs with install-beaglectl.sh and runs, and the host's raw
 #      beaglectl-<os>-<arch> runs
 #
-# SMOKE_QUARANTINE=1 (macOS) marks the archive as a browser download first, records what Gatekeeper
-# does with it, and then applies the guide's workaround (`xattr -dr com.apple.quarantine`). That is
-# what a user who downloads with Safari or Chrome meets; `curl` sets no quarantine.
+# SMOKE_QUARANTINE=1 (macOS) also records, on a scratch copy marked as a browser download, what
+# Gatekeeper does with the unsigned archive (evidence in gatekeeper.txt; install.sh clears the flag).
 #
 # Writes logs and screenshots to SMOKE_OUT (default ./smoke-out) for the workflow to upload.
 set -euo pipefail
@@ -70,34 +71,68 @@ want="$(awk -v f="BeagleTerm-$rid.tar.gz" '$2 == f || $2 == "*" f {print $1}' "$
 echo "checksum ok"
 
 if [ "${SMOKE_QUARANTINE:-}" = "1" ] && [ "$goos" = darwin ]; then
-    # What Safari/Chrome write on a download. Archive Utility and bsdtar carry it onto what they unpack.
-    xattr -w com.apple.quarantine "0083;$(printf '%x' "$(date +%s)");Safari;$(uuidgen)" "$archive"
-    echo "quarantine set on the archive: $(xattr -p com.apple.quarantine "$archive")"
-fi
-
-rm -rf "$APP"
-mkdir -p "$PREFIX"
-tar xzf "$archive" -C "$PREFIX"
-[ -x "$APP/BeagleTerm" ] || fail "$APP/BeagleTerm missing or not executable after unpacking"
-
-if [ "${SMOKE_QUARANTINE:-}" = "1" ] && [ "$goos" = darwin ]; then
-    step "1b. Gatekeeper on a quarantined, unsigned download"
+    # Evidence for the guide and for signing work, on a scratch copy: what Gatekeeper does with the archive as a
+    # browser download arrives (Safari/Chrome write this flag, and bsdtar carries it onto what it unpacks).
+    step "1a. Gatekeeper on a quarantined, unsigned download (scratch copy)"
+    qdir="$(mktemp -d)"
+    cp "$archive" "$qdir/q.tar.gz"
+    xattr -w com.apple.quarantine "0083;$(printf '%x' "$(date +%s)");Safari;$(uuidgen)" "$qdir/q.tar.gz"
+    tar xzf "$qdir/q.tar.gz" -C "$qdir"
     {
         echo "spctl --status: $(spctl --status 2>&1 || true)"
-        echo "quarantine on BeagleTerm after unpacking: $(xattr -p com.apple.quarantine "$APP/BeagleTerm" 2>&1 || echo none)"
-        echo "spctl --assess BeagleTerm: $(spctl --assess --type execute -vv "$APP/BeagleTerm" 2>&1 || true)"
-        echo "codesign -dv BeagleTerm: $(codesign -dv "$APP/BeagleTerm" 2>&1 | tr '\n' ' ' || true)"
-        # A blocked binary is killed by the system (or waits on a dialog nobody can answer: hence the limit).
-        if limit 20 "$APP/beaglectl" version >/dev/null 2>&1; then
+        echo "quarantine on BeagleTerm after unpacking: $(xattr -p com.apple.quarantine "$qdir/BeagleTerm/BeagleTerm" 2>&1 || echo none)"
+        echo "spctl --assess BeagleTerm: $(spctl --assess --type execute -vv "$qdir/BeagleTerm/BeagleTerm" 2>&1 || true)"
+        echo "codesign -dv BeagleTerm: $(codesign -dv "$qdir/BeagleTerm/BeagleTerm" 2>&1 | tr '\n' ' ' || true)"
+        if limit 20 "$qdir/BeagleTerm/beaglectl" version >/dev/null 2>&1; then
             echo "quarantined beaglectl: ran"
         else
             echo "quarantined beaglectl: BLOCKED (exit $?)"
         fi
     } 2>&1 | tee "$OUT/gatekeeper.txt"
-    step "1c. the guide's workaround: xattr -dr com.apple.quarantine"
-    xattr -dr com.apple.quarantine "$APP"
-    if xattr -p com.apple.quarantine "$APP/BeagleTerm" >/dev/null 2>&1; then fail "quarantine still set after xattr -dr"; fi
-    echo "quarantine cleared"
+    rm -rf "$qdir"
+fi
+
+# The one-line installer, as the README's Quick start runs it (assets from this directory instead of GitHub).
+# Twice: the second run is an upgrade over an existing install and must leave a working one.
+step "1b. install.sh (the one-liner) into $APP"
+[ -f "$ASSETS/install.sh" ] || fail "no install.sh among the assets"
+for pass in 1 2; do
+    BEAGLETERM_BASE_URL="file://$ASSETS" sh "$ASSETS/install.sh" --no-launch > "$OUT/install-$pass.log" 2>&1 \
+        || { cat "$OUT/install-$pass.log" >&2; fail "install.sh run $pass failed"; }
+done
+cat "$OUT/install-2.log"
+[ -x "$APP/BeagleTerm" ] || fail "$APP/BeagleTerm missing or not executable after install.sh"
+[ -x "$HOME/.local/bin/beagleterm" ] || fail "install.sh wrote no ~/.local/bin/beagleterm launcher"
+[ -L "$HOME/.local/bin/beaglectl" ] || fail "install.sh linked no ~/.local/bin/beaglectl"
+if [ "$goos" = linux ]; then
+    [ -f "$HOME/.local/share/applications/beagleterm.desktop" ] || fail "install.sh wrote no .desktop entry"
+else
+    [ -x "$HOME/Applications/BeagleTerm.app/Contents/MacOS/BeagleTerm" ] || fail "install.sh wrote no ~/Applications/BeagleTerm.app"
+    if xattr -p com.apple.quarantine "$APP/BeagleTerm" >/dev/null 2>&1; then fail "quarantine still set after install.sh"; fi
+    # A Developer ID build (docs/release/signing.md) must be signed through and through, and accepted by
+    # Gatekeeper; an ad-hoc one (no secrets) is recorded as such and not judged.
+    if codesign -dv "$APP/BeagleTerm" 2>&1 | grep -q 'Authority=Developer ID Application'; then
+        step "1c. Developer ID signature and notarization"
+        bad=0
+        while IFS= read -r -d '' f; do
+            if file -b "$f" | grep -q 'Mach-O'; then
+                codesign --verify --deep --strict "$f" 2>/dev/null || { echo "  not validly signed: ${f#"$APP"/}"; bad=1; }
+                codesign -dv "$f" 2>&1 | grep -q 'Authority=Developer ID Application' || { echo "  not Developer ID signed: ${f#"$APP"/}"; bad=1; }
+            fi
+        done < <(find "$APP" -type f -print0)
+        [ "$bad" = 0 ] || fail "a signed build has unsigned or invalid Mach-O files"
+        spctl --assess --type execute -vv "$APP/BeagleTerm" 2>&1 | tee "$OUT/spctl.txt"
+        grep -q 'source=Notarized Developer ID' "$OUT/spctl.txt" || fail "Gatekeeper does not see BeagleTerm as notarized"
+        # stapler works on bundles, disk images and installer packages only; the archive is a directory of
+        # binaries, so its ticket is checked online by spctl above instead.
+        echo "Developer ID signed and notarized"
+    else
+        echo "macOS signature: ad-hoc (an unsigned build; see docs/release/signing.md)"
+    fi
+fi
+if [ -f "$APP/libcoreclr.so" ] || [ -f "$APP/libcoreclr.dylib" ]; then
+    echo "self-contained archive: no .NET needed"
+    if [ "${SMOKE_NO_DOTNET:-}" = 1 ] && command -v dotnet >/dev/null 2>&1; then fail "SMOKE_NO_DOTNET set but dotnet is on PATH: the test would not prove the archive needs none"; fi
 fi
 
 step "2. packaged beaglectl"
@@ -108,11 +143,12 @@ if [ -n "$EXPECT" ] && [ "$v" != "$EXPECT" ]; then fail "packaged beaglectl is $
 
 step "3. start the app"
 echo "dotnet: $(command -v dotnet || echo 'NOT ON PATH')"
-dotnet --list-runtimes || true
+command -v dotnet >/dev/null 2>&1 && dotnet --list-runtimes || true
 if [ "$goos" = linux ]; then
     [ -n "${DISPLAY:-}" ] || fail "no DISPLAY (start Xvfb first, as the workflow does)"
 fi
-"$APP/BeagleTerm" > "$OUT/app.stdout.log" 2> "$OUT/app.stderr.log" &
+# Through the installer's launcher, as the menu entry and `beagleterm` start it.
+"$HOME/.local/bin/beagleterm" > "$OUT/app.stdout.log" 2> "$OUT/app.stderr.log" &
 app_pid=$!
 cleanup() {
     kill "$app_pid" 2>/dev/null || true

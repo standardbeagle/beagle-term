@@ -13,7 +13,7 @@ namespace BeagleTerm.PowerShell;
 /// Each method sends JSON-RPC calls through a shared <see cref="ISessionBridge"/>.
 /// The bridge is lazily obtained from the manager on first use.
 ///
-/// Files, agents (Copilot, ACP) and environment variables are sub-contexts —
+/// Files, agents (ACP) and environment variables are sub-contexts —
 /// <see cref="Files"/>, <see cref="Agents"/>, <see cref="EnvironmentVariables"/> — that callers use
 /// directly; nothing is forwarded through this type.
 /// </summary>
@@ -94,7 +94,8 @@ public sealed class BridgeSessionContext : ISessionContext
 
         _fileContext = new BridgeFileContext(GetBridgeAsync,
             () => string.IsNullOrEmpty(SessionManagerId) ? null : SessionManagerId);
-        _aiContext = new BridgeAiContext(GetBridgeAsync);
+        _aiContext = new BridgeAiContext(GetBridgeAsync,
+            () => string.IsNullOrEmpty(SessionManagerId) ? null : SessionManagerId);
         _envContext = new BridgeEnvContext(GetBridgeAsync, () => WireSessionId);
 
         // Through the tracker (.claude/rules/event-subscriptions.md): the manager is a singleton
@@ -146,7 +147,7 @@ public sealed class BridgeSessionContext : ISessionContext
     /// <summary>The session's environment variables.</summary>
     public ISessionEnvironmentVariables EnvironmentVariables => _envContext;
 
-    /// <summary>The agent chats (Copilot, ACP) the session's host runs for it.</summary>
+    /// <summary>The agent chats (ACP) the session's host runs for it.</summary>
     public ISessionAgents Agents => _aiContext;
 
     /// <summary>
@@ -566,6 +567,20 @@ public sealed class BridgeSessionContext : ISessionContext
         return await uploader.UploadTreeAsync(localPaths, remoteDir, progress, ct);
     }
 
+    /// <summary>
+    /// The bridge does the moving, as for uploads: each bridge implements
+    /// <see cref="Pty.Transport.ITreeDownloader"/> in the way its host is reachable.
+    /// </summary>
+    public async Task<Pty.Transport.TreeDownloadResult> DownloadTreeAsync(
+        string remotePath, Pty.Transport.TreeDownloadTarget target,
+        IProgress<Pty.Transport.TreeDownloadProgress>? progress, CancellationToken ct = default)
+    {
+        var bridge = await GetBridgeAsync(ct);
+        if (bridge is not Pty.Transport.ITreeDownloader downloader)
+            throw new Pty.Transport.TreeDownloadException(Pty.Transport.TreeDownloadFailure.Unsupported);
+        return await downloader.DownloadTreeAsync(remotePath, target, progress, ct);
+    }
+
     public async Task<(string Stdout, string Stderr, int ExitCode)> RunProcessAsync(
         string command, string arguments, string? workingDirectory = null,
         CancellationToken ct = default)
@@ -765,7 +780,7 @@ public sealed class BridgeSessionContext : ISessionContext
     /// <para>The reconnect event and <see cref="GetBridgeAsync"/> both arrive here, and after a
     /// daemon reconnect they arrive with the SAME instance (the manager announces the bridge it
     /// then hands to the waiting caller). Each used to attach unconditionally, so every handler
-    /// sat on that bridge twice and each copilot/ACP notification was delivered twice — doubled
+    /// sat on that bridge twice and each ACP notification was delivered twice — doubled
     /// chat tokens. Adopting the bridge already bound is a no-op.</para>
     ///
     /// <para>Adoption is MONOTONIC: the manager's registry, re-read under this lock, decides

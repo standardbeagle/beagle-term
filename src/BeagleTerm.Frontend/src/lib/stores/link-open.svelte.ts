@@ -12,8 +12,10 @@
  * | the ⋯ links button (touch-first displays)  | the same list                               |
  *
  * A file path a terminal printed gets the same menu with its own actions (`link-actions.ts`, the
- * model the phone's link sheet shares): open in the viewer or editor, save to this computer, copy,
- * insert at the prompt, reveal in the file tree. The terminal performs them (`PathMenuContext`).
+ * model the phone's link sheet shares): open in the viewer or editor, open it or its folder as a
+ * panel beside the terminal, save to this computer, copy, insert at the prompt, reveal in the file
+ * tree. The terminal performs them (`PathMenuContext`). A click opens the viewer over the desktop;
+ * Shift+click or a middle click opens it as a panel beside the terminal (viewer-panels.ts).
  *
  * Where a page opens is still decided in one place (`browser-open.ts`): a plain gesture names no
  * target, so the setting applies; a modifier or a menu choice names one. Forwarding a host's

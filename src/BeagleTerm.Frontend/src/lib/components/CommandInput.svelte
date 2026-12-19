@@ -1,5 +1,8 @@
 <script lang="ts">
-  import { collapseHome, isCaseInsensitivePlatform } from '$lib/utils/path-display';
+  import HostSetupCard from './HostSetupCard.svelte';
+  import { collapseHome, formatPlacePath, isCaseInsensitivePlatform } from '$lib/utils/path-display';
+  import { terminalPlaceOf } from '$lib/stores/process-identity';
+  import { processActivity } from '$lib/stores/process-activity.svelte';
   import { onMount, tick, flushSync, getContext, untrack } from 'svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import type { ExecutionTarget, PtyRouteHandler } from '$lib/stores/execution-actions.svelte';
@@ -26,6 +29,14 @@
   import { queryBashModeStatus } from '$lib/utils/bash-mode-status';
   import { centerFocus } from '$lib/stores/center-focus.svelte';
   import { isTerminalFocused, TERMINAL_ESCAPE_CHORD } from '$lib/utils/terminal-focus';
+  import ConsoleTarget from './ConsoleTarget.svelte';
+  import { consoleStore, cliOf } from '$lib/stores/console.svelte';
+  import { consoleUi } from '$lib/stores/console-ui.svelte';
+  import { completeMachine, matchMachine, parseOneShot, type ConsoleMachine } from '$lib/utils/console-target';
+  import { historyAcrossMachines, targetHistory } from '$lib/utils/console-history';
+  import { parseCommandLine } from '$lib/utils/command-line';
+  import { splitOptionsFor } from '$lib/stores/pane-actions';
+  import { sessionManagerStore as smStore } from '$lib/stores/session-manager.svelte';
 
   interface Props {
     /**
@@ -48,9 +59,32 @@
   // the prompt — it's per-session/per-desktop, not global. The status bar used
   // to show it, which read confusingly as global state across desktops.
   const promptProcess = $derived(desktopStore.activeForegroundProcess);
+  // The desktop's CLI (docs/features/cli.md). When it is in front, the entry runs the next command on its target
+  // machine, in that machine's shell; an extra shell in front keeps its own minimal entry (its own shell, the old
+  // PS / bash toggle).
+  const cli = $derived(cliOf(desktopStore.activeDesktop));
+  const isCli = $derived(!!cli && promptProcess?.id === cli.id);
+  const cliMachines = $derived(isCli ? consoleStore.machinesOf(cli) : []);
+  // `@buildhost3 cmd` names one command's machine; read only at the very start of the line.
+  const oneShotToken = $derived(isCli ? parseOneShot(desktopStore.inputBuffer) : { kind: 'none' as const });
+  const oneShotMatch = $derived(oneShotToken.kind === 'token' ? matchMachine(oneShotToken, cliMachines) : null);
+  const oneShot = $derived<ConsoleMachine | null>(oneShotMatch?.kind === 'one' ? oneShotMatch.machine : null);
+  const unknownOneShot = $derived(oneShotToken.kind === 'token' && oneShotMatch?.kind !== 'one' ? oneShotToken.name : null);
+  /** effectiveTarget = oneShot ?? consoleTarget: everything the entry shows reads this one. */
+  const effectiveMachine = $derived(isCli ? oneShot ?? consoleStore.targetOf(cli) : undefined);
+  const promptSmId = $derived(isCli ? consoleStore.sessionManagerOf(effectiveMachine, cli) : promptProcess?.sessionManagerId);
+  // `@bu` completes from two characters (Tab takes it).
+  const machineGhost = $derived(isCli && oneShotToken.kind === 'pending' ? completeMachine(oneShotToken.partial, cliMachines) : null);
+  // ↑/↓ recall the effective target's shell: for another machine, the commands the CLI ran there.
+  const targetCommands = $derived(isCli && effectiveMachine && !effectiveMachine.home && cli
+    ? targetHistory(desktopStore.executionsForDesktop(desktopId ?? ''), effectiveMachine.hostKey) : null);
+  let targetHistoryIndex = $state(-1);
+  // Ctrl+R: every machine's commands, marked with their machine; choosing one from another machine inserts `@machine …`.
+  let historySearch = $state<{ items: { command: string; machine: string; hostKey: string }[] } | null>(null);
+  const targetConnecting = $derived(isCli && !!effectiveMachine && !effectiveMachine.home && consoleStore.statusOf(effectiveMachine, cli) === 'connecting');
   const promptSm = $derived(
-    promptProcess?.sessionManagerId
-      ? sessionManagerStore.getSessionManager(promptProcess.sessionManagerId)
+    promptSmId
+      ? sessionManagerStore.getSessionManager(promptSmId)
       : undefined,
   );
   const promptEnv = $derived(environmentStore.getInfo(promptProcess?.sessionId));
@@ -58,7 +92,7 @@
   // cwd source at all: it is a separate runspace that never sees `cd`, so it both lags and
   // leaks across desktops, and having it as a fallback here while other call sites PREFERRED
   // it for local sessions is how the prompt and `/acp` ended up showing different directories.
-  const promptRawCwd = $derived(sessionManagerStore.getCwd(promptProcess?.sessionManagerId));
+  const promptRawCwd = $derived(sessionManagerStore.getCwd(promptSmId));
   // Collapse $HOME using the session manager's home (known from sm:connected, so the
   // collapse is stable from first paint) with the legacy env as fallback.
   const promptHome = $derived(promptSm?.env?.home ?? promptEnv?.home);
@@ -74,6 +108,43 @@
     ),
   );
   const promptGitBranch = $derived(promptEnv?.gitBranch);
+  /**
+   * Where the program running in front of this shell works (Decision 5): the newest live terminal started at its
+   * prompt, by the one accessor. When it is somewhere else, the prompt says `shell` — the next typed command runs
+   * HERE, and the running program is THERE (its header says where). The prompt is the shell's, never a third copy of
+   * the program's place.
+   */
+  const runningLive = $derived(
+    !promptProcess || promptProcess.type === 'pty' ? undefined : desktopStore.liveInlineDaemonIds(promptProcess.id).at(-1)
+  );
+  const runningPlace = $derived.by(() => {
+    if (!promptProcess || !runningLive) return null;
+    const place = terminalPlaceOf(runningLive, { sessionManagerId: promptProcess.sessionManagerId });
+    return place.cwd || place.source === 'unknown' ? place : null;
+  });
+  /** What the running program is called, for the shell card's second row (the daemon's name for it). */
+  const runningName = $derived((runningLive ? processActivity.nameOf(runningLive)?.name : undefined) || 'The running program');
+  /**
+   * The two-row card a press on `shell` opens (Decision 5): where the next command runs, and where the running program
+   * works. Not a tooltip: a tap has no hover, and the two directories are exactly what differs.
+   */
+  let shellCardOpen = $state(false);
+  let shellLabelEl: HTMLElement | undefined = $state();
+  $effect(() => {
+    if (!shellDiffers) shellCardOpen = false;
+  });
+  $effect(() => {
+    if (!shellCardOpen) return;
+    const onDown = (e: PointerEvent) => { if (!shellLabelEl?.parentElement?.contains(e.target as Node)) shellCardOpen = false; };
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { shellCardOpen = false; shellLabelEl?.focus(); } };
+    window.addEventListener('pointerdown', onDown, true);
+    window.addEventListener('keydown', onKey, true);
+    return () => { window.removeEventListener('pointerdown', onDown, true); window.removeEventListener('keydown', onKey, true); };
+  });
+  const shellDiffers = $derived(!!runningPlace && !!promptRawCwd && runningPlace.cwd !== promptRawCwd);
+  const runningPlaceText = $derived(runningPlace?.cwd
+    ? formatPlacePath(runningPlace.cwd, runningPlace.home, runningPlace.platform)
+    : 'an unknown directory');
 
   // Get the execute handler from Terminal context (for /x command interception)
   const executeHandler = getContext<
@@ -125,11 +196,150 @@
       }
     }
 
+    // The CLI: the command runs on its target machine (or the line's `@machine`), in that machine's shell, in
+    // the order the desktop's daemon hands out.
+    if (target && cli && target.processId === cli.id && !consoleStore.isUnsupported(cli.id) && consoleStore.settingsOf(cli.id)) {
+      await runOnCliMachine(target, command, submittedAt);
+      return;
+    }
+
     // Normal execution, on the captured tab. executeOn drops the command with a notice if that
     // tab closed while the handler was out; it never reroutes it.
     if (target) {
       desktopStore.executeOn(target, command, bashMode, submittedAt, ptyRouteFor?.(command, target));
     }
+  }
+
+  function chooseHistory(item: { command: string; machine: string; hostKey: string }) {
+    historySearch = null;
+    const target = effectiveMachine;
+    desktopStore.setInput(target && item.hostKey !== target.hostKey ? `@${/\s/.test(item.machine) ? `"${item.machine}"` : item.machine} ${item.command}` : item.command);
+    inputElement?.focus();
+  }
+
+  /**
+   * Ctrl+Enter: the line runs as a terminal in a new pane to the right, on the effective target (the force-PTY path
+   * with a pane placement), accepted in the CLI's order like any command.
+   */
+  async function runInPane(line: string) {
+    const cliRow = cli;
+    if (!cliRow || !line.trim() || !desktopId) return;
+    const token = parseOneShot(line);
+    const hit = token.kind === 'token' ? matchMachine(token, consoleStore.machinesOf(cliRow)) : null;
+    const machine = hit?.kind === 'one' ? hit.machine : consoleStore.targetOf(cliRow);
+    const command = hit?.kind === 'one' && token.kind === 'token' ? token.rest : line;
+    if (!machine) return;
+    const accepted = await consoleStore.accept(cliRow, machine.hostKey, command, 'pane-right');
+    if (accepted && 'message' in accepted) { desktopStore.addSystemError(command, accepted.message); return; }
+    if (accepted && !(await consoleStore.claim(cliRow, accepted.acceptId, 'started'))) return;
+    const smId = consoleStore.sessionManagerOf(machine, cliRow);
+    const sm = smId ? smStore.getSessionManager(smId) : undefined;
+    const source = sm && sm.connectionKind !== 'local' && sm.connectionUri ? { kind: sm.connectionKind, uri: sm.connectionUri } : undefined;
+    const [executable, ...args] = parseCommandLine(command);
+    desktopStore.createPtyProcess(desktopId, executable, args, undefined, {
+      name: command, ...(source ? { source } : {}), beside: cliRow.id, split: splitOptionsFor('right')
+    });
+  }
+
+  /** What the entry asks before sending anything (an unknown `@word`, a disconnected target). Never silent. */
+  let entryQuestion = $state<{ text: string; actions: { label: string; run: () => void }[] } | null>(null);
+
+  async function runOnCliMachine(target: ExecutionTarget, line: string, submittedAt: number) {
+    const cliRow = cli!;
+    const token = parseOneShot(line);
+    let machine = consoleStore.targetOf(cliRow);
+    let command = line;
+    if (token.kind === 'token') {
+      const hit = matchMachine(token, consoleStore.machinesOf(cliRow));
+      if (hit.kind === 'one') {
+        machine = hit.machine;
+        command = token.rest;
+      } else {
+        const home = consoleStore.targetOf(cliRow);
+        entryQuestion = {
+          text: hit.kind === 'ambiguous' ? `More than one machine is named ${token.name}. Pick it from the machine list.`
+            : `No machine named ${token.name}.`,
+          actions: [
+            { label: `Run it as typed on ${home?.label ?? 'this machine'}`, run: () => { entryQuestion = null; void dispatch(target, home, line, submittedAt); } },
+            { label: 'Cancel', run: () => { entryQuestion = null; desktopStore.setInput(line); } }
+          ]
+        };
+        return;
+      }
+    }
+    if (!command.trim()) return;
+    await dispatch(target, machine, command, submittedAt);
+  }
+
+  async function dispatch(target: ExecutionTarget, machine: ConsoleMachine | undefined, command: string, submittedAt: number, asPwsh = false) {
+    const cliRow = cli;
+    if (!cliRow || !machine) return;
+    const status = consoleStore.statusOf(machine, cliRow);
+    if (status === 'failed') {
+      // Runs nothing, and never re-routes it: the user picks.
+      entryQuestion = {
+        text: `${machine.label} is disconnected.`,
+        actions: [
+          { label: 'Pick another machine', run: () => { entryQuestion = null; desktopStore.setInput(command); consoleUi.openTarget(); } },
+          { label: 'Dismiss', run: () => { entryQuestion = null; desktopStore.setInput(command); } }
+        ]
+      };
+      return;
+    }
+    // ps-bash where PsBash did not load on that machine: nothing runs under the other syntax silently.
+    if (consoleStore.shellOf(cliRow, overlayManager.activeOverlay?.bashMode ?? false) === 'ps-bash' && !machine.home && !asPwsh) {
+      const smId = consoleStore.sessionManagerOf(machine, cliRow);
+      const st = smId ? await queryBashModeStatus(smId) : null;
+      if (st && !st.loaded) {
+        entryQuestion = {
+          text: `PsBash didn't load on ${machine.label}.`,
+          actions: [
+            { label: 'Run this as pwsh', run: () => { entryQuestion = null; void dispatch(target, machine, command, submittedAt, true); } },
+            { label: 'Cancel', run: () => { entryQuestion = null; desktopStore.setInput(command); } }
+          ]
+        };
+        return;
+      }
+    }
+    const accepted = await consoleStore.accept(cliRow, machine.hostKey, command);
+    if (accepted && 'message' in accepted) {
+      desktopStore.addSystemError(command, accepted.message);
+      return;
+    }
+    const shellBash = !asPwsh && consoleStore.shellOf(cliRow, overlayManager.activeOverlay?.bashMode ?? false) === 'ps-bash';
+    const run = (sessionManagerId: string | undefined) => {
+      const onShell = machine.home ? undefined : sessionManagerId ? { sessionManagerId, hostKey: machine.hostKey } : undefined;
+      const routed: ExecutionTarget = {
+        ...target,
+        ...(onShell ? { shell: onShell } : {}),
+        ...(accepted ? { consoleSeq: accepted.seq, acceptId: accepted.acceptId } : {})
+      };
+      desktopStore.executeOn(routed, command, shellBash, submittedAt, ptyRouteFor?.(command, routed));
+    };
+    const sm = consoleStore.sessionManagerOf(machine, cliRow);
+    if (sm || machine.home) {
+      // Claimed before it runs, so a second window dispatching the same row runs it once.
+      if (accepted && !(await consoleStore.claim(cliRow, accepted.acceptId, 'started'))) return;
+      run(sm);
+      return;
+    }
+    // Still connecting: the accepted row waits with the daemon and starts by itself when the shell is up, in ~.
+    consoleUi.noteWaiting(cliRow.id, machine.label, command);
+    const off = consoleStore.onShellSettled((processId) => {
+      if (processId !== machine.processId) return;
+      off();
+      consoleUi.clearWaiting(cliRow.id, command);
+      const ready = consoleStore.sessionManagerOf(machine, cliRow);
+      if (!ready) {
+        if (accepted) void consoleStore.claim(cliRow, accepted.acceptId, 'failed', 'never-connected');
+        desktopStore.addSystemError(command, `failed · ${machine.label} never connected`);
+        return;
+      }
+      void (async () => {
+        if (accepted && !(await consoleStore.claim(cliRow, accepted.acceptId, 'started'))) return;
+        run(ready);
+      })();
+    });
   }
 
   let inputElement: HTMLTextAreaElement;
@@ -626,6 +836,42 @@
     }
 
     // F1 asks for the popup again — after an Escape, or before the debounce would.
+    if (isCli && cli) {
+      if (event.key === 'Tab' && machineGhost) {
+        event.preventDefault();
+        desktopStore.setInput(desktopStore.inputBuffer + machineGhost + ' ');
+        return;
+      }
+      if (event.key === 'Enter' && event.ctrlKey && !event.shiftKey) {
+        event.preventDefault();
+        const line = inputElement?.value ?? desktopStore.inputBuffer;
+        desktopStore.setInput('');
+        void runInPane(line);
+        return;
+      }
+      if (event.key === 'r' && event.ctrlKey && !event.altKey && !event.shiftKey) {
+        event.preventDefault();
+        const items = historyAcrossMachines(desktopStore.executionsForDesktop(desktopId ?? ''), cliMachines, desktopStore.inputBuffer);
+        historySearch = { items: items.slice(0, 12) };
+        return;
+      }
+      if ((event.key === 'ArrowUp' || event.key === 'ArrowDown') && targetCommands && !showDropdown && !event.altKey) {
+        event.preventDefault();
+        const list = targetCommands;
+        if (list.length === 0) return;
+        let i = targetHistoryIndex < 0 ? list.length : targetHistoryIndex;
+        i = event.key === 'ArrowUp' ? Math.max(0, i - 1) : Math.min(list.length, i + 1);
+        targetHistoryIndex = i;
+        desktopStore.setInput(i >= list.length ? '' : list[i]);
+        return;
+      }
+      if (event.key === 'Escape' && historySearch) {
+        event.preventDefault();
+        historySearch = null;
+        return;
+      }
+    }
+
     if (event.key === 'F1') {
       event.preventDefault();
       if (helpTimer) { clearTimeout(helpTimer); helpTimer = null; }
@@ -897,6 +1143,42 @@
 
   const bashMode = $derived(overlayManager.activeOverlay?.bashMode ?? false);
   const bashWarning = $derived(bashMode && !psBashLoaded);
+  let targetRef = $state<{ openDialog: () => void; retargetNumber: (n: number) => Promise<boolean> } | undefined>(undefined);
+  let announcement = $state('');
+
+  // The CLI's settings exist on its daemon from first sight, seeded with this desktop's old toggle (once).
+  $effect(() => {
+    const c = cli;
+    if (!c || !isCli) return;
+    const seed = overlayManager.activeOverlay?.bashMode ?? true;
+    untrack(() => void consoleStore.ensure(c, seed));
+  });
+
+  // Ctrl+Alt+H / Ctrl+Alt+1…9 reach the active desktop's entry from anywhere (App.svelte → consoleUi).
+  $effect(() => {
+    if (!isCli || desktopStore.activeDesktopId !== desktopId) return;
+    return consoleUi.register({
+      openTarget: () => targetRef?.openDialog(),
+      retarget: async (n: number) => {
+        const had = parseOneShot(desktopStore.inputBuffer);
+        const ok = (await targetRef?.retargetNumber(n)) ?? false;
+        // An explicit switch beats a one-shot: the typed token goes, and the choice is sticky.
+        if (ok && had.kind === 'token') desktopStore.setInput(had.rest);
+        return ok;
+      }
+    });
+  });
+
+  function onTargetApplied(text: string) {
+    const had = parseOneShot(desktopStore.inputBuffer);
+    if (had.kind === 'token') {
+      desktopStore.setInput(had.rest);
+      announcement = `@${had.name} removed; ${text.charAt(0).toLowerCase()}${text.slice(1)}`;
+    } else {
+      announcement = text;
+    }
+    inputElement?.focus();
+  }
 
   function toggleBashMode() {
     const overlay = overlayManager.activeOverlay;
@@ -920,7 +1202,31 @@
   );
 </script>
 
-<div class="command-input" bind:this={rootElement} data-ready={desktopStore.activeSessionId ? '' : undefined}>
+{#if connectFailure?.setup}
+  <HostSetupCard
+    setup={connectFailure.setup}
+    host={connectFailure.host ?? desktopStore.activeForegroundProcess?.name ?? 'The host'}
+    onRetry={() => restoreStatus.retryConnect(connectFailure.processId)}
+  />
+{/if}
+
+<div class="command-input" class:at-top={settingsStore.inputPosition === 'top'} bind:this={rootElement} data-ready={desktopStore.activeSessionId ? '' : undefined}>
+  {#if isCli && !consoleStore.isUnsupported(cli?.id)}
+    <ConsoleTarget
+      bind:this={targetRef}
+      {cli}
+      {oneShot}
+      {unknownOneShot}
+      fallbackBash={bashMode}
+      {psBashLoaded}
+      {psBashError}
+      entryAtTop={settingsStore.inputPosition === 'top'}
+      onApplied={onTargetApplied}
+      onToggleBash={toggleBashMode}
+      onConnectOther={() => consoleUi.connectOther()}
+      onClosed={() => inputElement?.focus()}
+    />
+  {:else}
   <button
     class="mode-toggle"
     class:bash-active={bashMode}
@@ -930,22 +1236,61 @@
   >
     {bashMode ? 'bash' : 'PS'}
   </button>
-  {#if !desktopStore.isSessionReady && desktopStore.connectionStatus}
+  {/if}
+  <span class="sr-only" aria-live="polite" data-testid="console-announce">{announcement}</span>
+  {#if historySearch}
+    <div class="history-search" role="listbox" aria-label="Commands on every machine" data-testid="console-history-search">
+      {#each historySearch.items as item (item.command + item.hostKey)}
+        <button type="button" role="option" aria-selected="false" onclick={() => chooseHistory(item)}>
+          <span class="hs-cmd">{item.command}</span><span class="hs-machine">{item.machine}</span>
+        </button>
+      {:else}
+        <span class="hs-empty">No matching commands</span>
+      {/each}
+    </div>
+  {/if}
+  {#if entryQuestion}
+    <div class="entry-question" role="alert" data-testid="console-entry-question">
+      <span>{entryQuestion.text}</span>
+      {#each entryQuestion.actions as a (a.label)}
+        <button type="button" onclick={a.run}>{a.label}</button>
+      {/each}
+    </div>
+  {/if}
+  {#if targetConnecting}
+    <span class="prompt-cwd" data-testid="prompt-cwd">connecting… · will start in ~</span>
+    <span class="prompt" aria-hidden="true">❯</span>
+  {:else if !desktopStore.isSessionReady && desktopStore.connectionStatus}
     <span class="prompt connecting-prompt" title={desktopStore.connectionStatus}>
       <span class="connecting-dot"></span>
     </span>
   {:else}
+    {#if shellDiffers}
+      <span class="prompt-shell-wrap">
+        <button type="button" class="prompt-shell" data-testid="prompt-shell" bind:this={shellLabelEl}
+          aria-haspopup="dialog" aria-expanded={shellCardOpen}
+          aria-label={`shell: next command runs in ${promptCwd ?? promptRawCwd}; ${runningName} works in ${runningPlaceText}`}
+          onpointerdown={(e) => e.stopPropagation()}
+          onclick={(e) => { e.stopPropagation(); shellCardOpen = !shellCardOpen; }}>shell</button>
+        {#if shellCardOpen}
+          <span class="shell-card" role="dialog" aria-label="Where the shell and the running program are" data-testid="prompt-shell-card">
+            <span class="row"><span class="k">Next command runs in</span> <span class="v" title={promptRawCwd}>{promptCwd ?? promptRawCwd}</span></span>
+            <span class="row"><span class="k">{runningName} works in</span> <span class="v" title={runningPlace?.cwd ?? undefined}>{runningPlaceText}</span></span>
+          </span>
+        {/if}
+      </span>
+    {/if}
     {#if promptCwd}
-      <span class="prompt-cwd" title={promptRawCwd}>{promptCwd}</span>
+      <span class="prompt-cwd" data-testid="prompt-cwd" title={promptRawCwd}>{promptCwd}</span>
     {/if}
     {#if promptGitBranch}
       <span class="prompt-git" title="git branch">&#x2387; {promptGitBranch}</span>
     {/if}
-    <span class="prompt">$</span>
+    <span class="prompt" aria-hidden="true">❯</span>
   {/if}
   <div class="input-wrapper">
     <div class="input-overlay" aria-hidden="true" bind:this={overlayElement}>
-      <span class="input-mirror">{desktopStore.inputBuffer}</span>{#if phantomText}<span class="phantom-text">{phantomText}</span>{/if}
+      <span class="input-mirror">{desktopStore.inputBuffer}</span>{#if machineGhost}<span class="phantom-text" data-testid="machine-ghost">{machineGhost}</span>{:else if phantomText}<span class="phantom-text">{phantomText}</span>{/if}
     </div>
     <textarea
       bind:this={inputElement}
@@ -984,7 +1329,7 @@
     the desktop — was the only way out. Retrying reconnects under the SAME session key, which is
     what makes it a reattach to the tab's own runspace rather than a new one.
   -->
-  {#if connectFailure}
+  {#if connectFailure && !connectFailure.setup}
     <button
       type="button"
       class="connect-retry"
@@ -1136,18 +1481,95 @@
     font-size: 0.85em;
   }
 
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+
+  .history-search {
+    position: absolute;
+    left: var(--spacing-md);
+    bottom: calc(100% + 4px);
+    z-index: 40;
+    display: flex;
+    flex-direction: column;
+    min-width: 360px;
+    max-height: 320px;
+    overflow: auto;
+    background: var(--bg-elevated, #202124);
+    border: 1px solid var(--border, #3c4043);
+    border-radius: 4px;
+    font-size: 12px;
+  }
+
+  .history-search button {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 4px 8px;
+    background: transparent;
+    border: 0;
+    color: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .hs-cmd {
+    font-family: var(--font-mono, monospace);
+  }
+
+  .hs-machine,
+  .hs-empty {
+    color: var(--fg-muted, #9aa0a6);
+  }
+
+  .entry-question {
+    position: absolute;
+    left: var(--spacing-md);
+    bottom: calc(100% + 4px);
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    padding: 4px 8px;
+    font-size: 12px;
+    background: var(--bg-elevated, #202124);
+    border: 1px solid var(--border, #3c4043);
+    border-radius: 4px;
+    z-index: 40;
+  }
+
+  .entry-question button {
+    background: transparent;
+    border: 1px solid var(--border, #3c4043);
+    border-radius: 3px;
+    color: inherit;
+    cursor: pointer;
+  }
+
+  /* The shell's command entry sits INSET in the console pane's frame — padded in from its edges, bordered and rounded
+     — so it reads as part of the shell container, never as a full-bleed strip of the window or of a terminal above. */
   .command-input {
     display: flex;
     align-items: flex-start;
     gap: var(--spacing-sm);
-    padding: var(--spacing-sm) var(--spacing-md);
+    padding: var(--spacing-xs) var(--spacing-sm);
+    margin: var(--spacing-xs) var(--spacing-sm) var(--spacing-sm);
     background-color: var(--bg-secondary);
-    border-top: 1px solid var(--border-color);
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
     position: relative;
   }
+  .command-input:focus-within { border-color: var(--border-focus); }
+  /* At the top of the frame (Settings → input position) the same inset, its margins mirrored. */
+  .command-input.at-top { margin: var(--spacing-sm) var(--spacing-sm) var(--spacing-xs); }
 
   .prompt {
-    color: var(--accent-green);
+    /* The brand's prompt (the docs site's illustrations): a ❯ in the accent. */
+    color: var(--accent);
     white-space: nowrap;
     font-size: 0.9em;
     /* Align prompt with first line of textarea */
@@ -1157,6 +1579,48 @@
 
   /* cwd + git branch are part of the prompt: per-session context shown inline
      before the `$`, truncated so a deep path never crowds out the input. */
+  /* Dim and lowercase, but readable (4.5:1): it is shown exactly when the two directories differ. */
+  .prompt-shell-wrap {
+    position: relative;
+    display: inline-flex;
+    flex-shrink: 0;
+  }
+  .shell-card {
+    position: absolute;
+    bottom: calc(100% + 4px);
+    left: 0;
+    z-index: 30;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 260px;
+    max-width: min(560px, 80vw);
+    padding: 8px 10px;
+    border: 1px solid var(--border-color, #444);
+    border-radius: 6px;
+    background: var(--bg-elevated, var(--bg-primary));
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+    font-size: 12px;
+    white-space: nowrap;
+  }
+  .shell-card .row { display: flex; gap: 6px; min-width: 0; }
+  .shell-card .k { color: var(--fg-secondary); flex-shrink: 0; }
+  .shell-card .v { color: var(--fg-primary); font-family: var(--font-mono); white-space: normal; overflow-wrap: anywhere; }
+  .prompt-shell {
+    border: 0;
+    background: none;
+    font-family: inherit;
+    cursor: pointer;
+    color: var(--fg-muted);
+    font-size: 0.8em;
+    text-transform: lowercase;
+    letter-spacing: 0.02em;
+    white-space: nowrap;
+    padding-top: var(--spacing-xs);
+    line-height: 1.6;
+    flex-shrink: 0;
+  }
+
   .prompt-cwd {
     color: var(--accent-blue);
     white-space: nowrap;

@@ -82,12 +82,12 @@ internal sealed class FleetRunCollector : IDisposable
         state.AttemptedAt = _time.GetUtcNow();
         var r = await Run(transport, ["ls", "--all", "--json"], CallTimeout, ct).ConfigureAwait(false);
         string? error = null;
-        IReadOnlyList<TmanRunRecord>? records = null;
+        TmanRunListing? listing = null;
         if (r.TimedOut) error = "did not answer in time";
         else if (r.StartFailed) error = "could not be reached";
         else if (r.ExitCode != 0) error = FleetMachinePoller.ErrorText(r.Stderr) ?? $"exit {r.ExitCode}";
         else if (r.Stdout.Length >= MaxOutputChars) error = "its run listing is too large to read";
-        else if ((records = TmanRunRecords.Parse(r.Stdout)) is null) error = "tman answered something that is not a run listing";
+        else if ((listing = TmanRunRecords.ParseListing(r.Stdout)) is null) error = "tman answered something that is not a run listing";
         if (error is not null)
         {
             if (state.Error != error) ServerLog.Log($"fleet: could not read {machine}'s tman runs: {error}");
@@ -97,7 +97,7 @@ internal sealed class FleetRunCollector : IDisposable
         if (state.Error is not null) ServerLog.Log($"fleet: reading {machine}'s tman runs again");
         state.Error = null;
         var now = _time.GetUtcNow();
-        var result = History.Ingest(machine, host, capacityCores, records!, now);
+        var result = History.Ingest(machine, host, capacityCores, listing!.Finished, now, listing.WrappersNamedByLiveRuns);
         state.CollectedAt = now;
         state.Counted = state.Counted + result.Added;
         if (result.Skipped > 0) ServerLog.Log($"fleet: {machine}: {result.Skipped} runs not counted (over {FleetRunHistory.MaxRunsPerHour} in one hour)");

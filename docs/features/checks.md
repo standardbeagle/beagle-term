@@ -6,8 +6,10 @@ shows it beside the terminals.
 - A **Checks** chip on the terminal block.
 - A **Checks panel**: one row per tool, each diagnostic as `file:line` that opens the editor, failed tests
   by name, and **Rerun**.
-- A one-line summary on the dock card, for example `build ✓ · test 2✗ · lint 3⚠`.
-- Attention on the desktop when a run fails while you are not looking at it.
+- A one-line summary on the dock card, for example `build ✓ · test 2 failed · lint 3⚠`.
+- Failing tests and lint errors are **findings**: the run did its job and delivered a verdict, so they are
+  shown, never as a failure of the terminal. Only a run the machinery failed (a missing tool, a kill, a
+  harness that could not read its results) is red and asks for attention. See *The outcome* below.
 - For agents: `beaglectl check` and the `checks_get` / `check_report` MCP tools.
 
 ## Who decides: the daemon
@@ -216,6 +218,7 @@ A run has these fields:
 | `startedAt`, `endedAt`, `durationMs` | Timing. |
 | `state` | `running`, `passed`, `failed` or `cancelled`. |
 | `exitCode` | The process's exit code. |
+| `outcome` | `{outcome, cause, cancelledBy, alerts}` once it ended; null while running. See below. |
 | `counts` | `errors`, `warnings`, `passed`, `failed`, `skipped`. |
 | `diagnostics` | Each has `file`, `line`, `col`, `severity`, `code`, `message`. |
 | `failedTests` | Each has `name`, `message`, `file`, `line`. |
@@ -229,6 +232,19 @@ The state is decided this way:
   Windows), means **cancelled**.
 - Otherwise, exit code 0 means **passed**.
 - Otherwise the run **failed**.
+
+### The outcome
+
+`state` says what the run found; `outcome` says whether the run itself worked, in the vocabulary every
+finished command, terminal, operation and fleet run shares (`RunOutcome` in `BeagleTerm.Core`, the same exit
+table tman and fleet-run use): `passed`, `failed-verdict`, `infra-failed`, `cancelled` or `unknown`
+(`CheckOutcomes.For`):
+
+- A `failed` run with failing tests or errors, or one that exited 1..125, is `failed-verdict`: a finding.
+- Exit 75, 124, 126, 127 or 137 is `infra-failed` (tempfail, timeout, program not found, killed). A `testwalk`
+  run follows testwalk's own exits: 1 and 4 are verdicts, 2, 3, 5, 6 and 7 are the harness's or host's.
+- `alerts` is true for `infra-failed` and for a cancel by the system. It is the only thing that turns a run
+  red or raises attention; the window renders it and never re-decides from `state` or `exitCode`.
 
 ### Events
 
@@ -246,14 +262,14 @@ The state is decided this way:
 ## The window
 
 - **Chip.** A terminal block whose process is a recognised run shows **Checks · 1 error**. The chip has a
-  colored dot for running, failed or passed. Clicking it opens the panel. Nothing opens a panel on its
+  colored dot for running, findings, passed, or (red) a run the machinery failed. Clicking it opens the panel. Nothing opens a panel on its
   own.
 - **Panel** (widget panel kind `checks`).
   - It is bound to (host, repository) and owned by the terminal's tab, the same identity and restore
     rules as a git panel. On restore its contents are fetched again with `check:list`; they are never
     kept.
-  - It has one row per (kind, tool), with a state ring: running is *working*, failed is *needs
-    attention*, passed is *ready*. Each row shows counts, duration and "2m ago".
+  - It has one row per (kind, tool), with a state ring: running is *working*, a run whose outcome
+    alerts is *needs attention*, anything else that ended is *ready* — failing tests included. Each row shows counts, duration and "2m ago".
   - It groups diagnostics by file. Clicking `file:line` opens the editor at that line. Failed tests are
     listed by name.
   - **Rerun** runs the recorded command line, argv and cwd as a new block in the terminal it ran in,

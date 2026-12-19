@@ -67,8 +67,14 @@ revision name (`HEAD~2`, `main`, a hash) and needs `git` on this host.
 ## Viewers
 
     beaglectl viewer open docs/diagram.png
+    beaglectl viewer open out/clips --panel     # beside your terminal, not over it
     beaglectl viewer list
     beaglectl viewer close diagram.png
+
+A viewer opens over the desktop. With `--panel` it is a pane beside your terminal instead, so the
+user can keep typing to you while a video plays. Use it for anything the user will watch or read
+while they answer you: videos, recordings, screenshots, a folder of results. A folder panel lists
+the folder; the user clicks a file in it to open that file in a pane beside it.
 
 ## Widget panels
 
@@ -83,7 +89,12 @@ Git views and other widget panels, bound to a repository on this host:
 
 ## Agent chats, overlays and the dock
 
-    beaglectl chat open claude                  # acp | copilot | claude
+    beaglectl chat open claude                  # acp | claude
+    beaglectl chat open acp --agent copilot     # ACP agent: copilot, agy, opencode (default), codex, cursor or any ACP command
+    beaglectl chat open acp --agent agy --permission accept-edits   # ask | accept-edits | allow-all
+                                                # allow-all asks the user in the window first (Allow/Deny);
+                                                # declined, the call fails with reason refused
+    beaglectl chat open claude --cwd ../api     # start the agent in another directory (acp, claude)
     beaglectl chat list
     beaglectl chat close <id>
     beaglectl overlay list                      # everything open over a desktop: editor, viewer, panel, chat, browser, dock

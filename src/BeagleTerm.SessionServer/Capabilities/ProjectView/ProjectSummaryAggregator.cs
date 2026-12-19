@@ -1,5 +1,6 @@
 using BeagleTerm.Capabilities;
 using BeagleTerm.SessionServer.Checks;
+using BeagleTerm.Utilities;
 
 namespace BeagleTerm.SessionServer.Capabilities.ProjectView;
 
@@ -25,7 +26,12 @@ internal sealed record TerminalFact(
     ActivityLedger.Totals? Time);
 
 /// <summary>One operation (<see cref="OperationStore"/>) with the project it was started in.</summary>
-internal sealed record OperationFact(string Id, ProjectRef Project, string State, int? ExitCode, DateTime StartedAt, DateTime? FinishedAt);
+internal sealed record OperationFact(string Id, ProjectRef Project, string State, int? ExitCode, DateTime StartedAt, DateTime? FinishedAt,
+    string? Command = null)
+{
+    /// <summary>How it ended (<see cref="OperationStore.OutcomeOf"/>), null while it runs.</summary>
+    public RunOutcome? Outcome => OperationStore.OutcomeOf(State, ExitCode, Command);
+}
 
 /// <summary>One check run (<see cref="CheckStore"/>) with the project of its repository root.</summary>
 internal sealed record CheckFact(ProjectRef Project, CheckRun Run);
@@ -125,9 +131,12 @@ internal static class ProjectSummaryAggregator
             UnreadNotices: SafeUnread(f.UnreadNotices, p.Key),
             OperationsRunning: opsRunning,
             OperationsDone: ops.Count(o => o.State == OperationStore.States.Exited && o.ExitCode == 0),
-            OperationsFailed: ops.Count(o => o.State == OperationStore.States.Lost || (o.State == OperationStore.States.Exited && o.ExitCode != 0)),
+            // Failed is the machinery's fault only (RunOutcome.Alerts). An operation that ran and exited non-zero
+            // delivered a verdict: counted apart as findings, never as a failure of the project's work.
+            OperationsFailed: ops.Count(o => o.Outcome?.Alerts == true),
             OperationsCancelled: ops.Count(o => o.State == OperationStore.States.Cancelled),
-            ChecksRunning: checksRunning);
+            ChecksRunning: checksRunning,
+            OperationsWithFindings: ops.Count(o => o.Outcome?.Outcome == RunOutcome.FailedVerdict));
 
         var state = terminals.Any(t => t.State == ActivityClassifier.NeedsInput) ? ActivityClassifier.NeedsInput
             : terminals.Any(t => t.State == ActivityClassifier.Working) || opsRunning > 0 || checksRunning > 0 ? ActivityClassifier.Working

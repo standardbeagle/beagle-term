@@ -1,4 +1,5 @@
 using BeagleTerm.SessionServer;
+using BeagleTerm.Tests.Helpers;
 using Xunit;
 
 namespace BeagleTerm.Tests.Sessions;
@@ -130,7 +131,9 @@ public class TerminalNameMemoryTests : IDisposable
     {
         var key = TerminalNameMemory.KeyOf(null, ["claude", "--resume", Session]);
         Assert.Equal("claude:" + Session, key);
-        new TerminalNameMemory(File).Remember(key, "Fix the login flow");
+        var memory = new TerminalNameMemory(File);
+        memory.Remember(key, "Fix the login flow");
+        Assert.True(memory.Flush(TestTimeouts.Hang));
 
         var next = new TerminalNameMemory(File);   // the next daemon reads it back
         Assert.Equal("Fix the login flow", next.TitleFor(key));
@@ -143,7 +146,7 @@ public class TerminalNameMemoryTests : IDisposable
         var record = new ResumeCommand(["claude", "--dangerously-skip-permissions", "--resume", Session], "/w");
         Assert.Equal("claude:" + Session, TerminalNameMemory.KeyOf(record, ["claude", "-c"]));
         Assert.Null(TerminalNameMemory.KeyOf(null, ["claude", "-c"]));
-        Assert.Equal("copilot:abc", TerminalNameMemory.KeyOf(ResumeCommand.Agent(ResumeKinds.Copilot, "abc", null), null));
+        Assert.Equal("acp:abc", TerminalNameMemory.KeyOf(ResumeCommand.Agent(ResumeKinds.Acp, "abc", null), null));
     }
 
     [Fact]
@@ -164,6 +167,46 @@ public class TerminalNameMemoryTests : IDisposable
         var memory = new TerminalNameMemory(File);
         Assert.Null(memory.TitleFor("claude:" + Session));
         memory.Remember("claude:" + Session, "after");
+        Assert.True(memory.Flush(TestTimeouts.Hang));
         Assert.Equal("after", new TerminalNameMemory(File).TitleFor("claude:" + Session));
+    }
+
+    [Fact]
+    public async Task AStalledWrite_HoldsNeitherTheCallerNorAReader()
+    {
+        // Remember runs on the activity tick and in process.* handlers, and used to fsync under the lock TitleFor
+        // needs. A write that cannot finish (a disk another process saturates) must hold neither.
+        var stalled = new ManualResetEventSlim(false);
+        var entered = new ManualResetEventSlim(false);
+        var memory = new TerminalNameMemory(File)
+        {
+            BeforeWriteForTests = () => { entered.Set(); stalled.Wait(TestTimeouts.Hang); },
+        };
+        try
+        {
+            memory.Remember("claude:a", "first");
+            Assert.True(entered.Wait(TestTimeouts.Hang), "the save never started");
+
+            var callers = Task.Run(() =>
+            {
+                memory.Remember("claude:a", "second");
+                memory.Remember("claude:b", "other");
+                return memory.TitleFor("claude:a");
+            });
+            var done = await Task.WhenAny(callers, Task.Delay(TimeSpan.FromSeconds(10)));
+            Assert.True(done == callers, "Remember or TitleFor waited on a stalled write");
+            Assert.Equal("second", await callers);
+            Assert.False(stalled.IsSet);
+        }
+        finally
+        {
+            stalled.Set();
+        }
+
+        // The burst after the stall lands as one later write of the latest titles.
+        Assert.True(memory.Flush(TestTimeouts.Hang));
+        var next = new TerminalNameMemory(File);
+        Assert.Equal("second", next.TitleFor("claude:a"));
+        Assert.Equal("other", next.TitleFor("claude:b"));
     }
 }

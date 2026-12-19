@@ -91,4 +91,19 @@ describe('startup bundle', () => {
     expect(importers).toEqual(['/src/lib/utils/rich-blocks.ts']);
     expect(staticSpecifiers(sources['/src/lib/utils/rich-blocks.ts']).filter((s) => /^mermaid/.test(s))).toEqual([]);
   });
+
+  it('opens menu panels (Settings, Project) only through import(): nothing at startup reaches them statically', () => {
+    const panels = new Set([
+      '/src/lib/components/SettingsOverlay.svelte',
+      '/src/lib/components/project/ProjectPanel.svelte',
+    ]);
+    for (const file of panels) expect(production, file).toContain(file);
+    const offenders = production.flatMap((file) =>
+      staticSpecifiers(sources[file])
+        .map((spec) => resolveLocal(file, spec))
+        .filter((target): target is string => target !== null && panels.has(target))
+        .map((target) => `${file} -> ${target}`)
+    );
+    expect(offenders).toEqual([]);
+  });
 });

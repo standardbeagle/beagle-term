@@ -1,0 +1,248 @@
+{
+  "about": "session/request_permission params exactly as agy 1.5.30 sent them over `agy acp` (captured 2026-12-14); {PATH} stands for the file, TITLE for its title.",
+  "requests": {
+    "read_file": {
+      "sessionId": "s",
+      "toolCall": {
+        "sessionUpdate": "tool_call",
+        "toolCallId": "call_1",
+        "name": "read_file",
+        "args": {
+          "Path": "{PATH}"
+        },
+        "status": "pending",
+        "kind": "read",
+        "title": "TITLE",
+        "locations": [
+          {
+            "path": "{PATH}"
+          }
+        ],
+        "rawInput": {
+          "Path": "{PATH}"
+        }
+      },
+      "options": [
+        {
+          "optionId": "allow",
+          "name": "Allow",
+          "kind": "allow_once"
+        },
+        {
+          "optionId": "deny",
+          "name": "Deny",
+          "kind": "reject_once"
+        }
+      ],
+      "_meta": {
+        "antigravity": {
+          "autoReview": {
+            "decision": "escalated",
+            "mode": "accept-edits",
+            "trigger": {
+              "type": "default_fallback"
+            }
+          }
+        }
+      }
+    },
+    "write_file_overwrite": {
+      "sessionId": "s",
+      "toolCall": {
+        "sessionUpdate": "tool_call",
+        "toolCallId": "call_1",
+        "name": "write_file",
+        "args": {
+          "Content": "changed\n",
+          "Overwrite": true,
+          "Path": "{PATH}"
+        },
+        "status": "pending",
+        "kind": "edit",
+        "title": "TITLE",
+        "locations": [
+          {
+            "path": "{PATH}"
+          }
+        ],
+        "rawInput": {
+          "Content": "changed\n",
+          "Overwrite": true,
+          "Path": "{PATH}"
+        },
+        "content": [
+          {
+            "type": "diff",
+            "path": "{PATH}",
+            "newText": "changed\n"
+          }
+        ]
+      },
+      "options": [
+        {
+          "optionId": "allow",
+          "name": "Allow",
+          "kind": "allow_once"
+        },
+        {
+          "optionId": "deny",
+          "name": "Deny",
+          "kind": "reject_once"
+        }
+      ],
+      "_meta": {
+        "antigravity": {
+          "autoReview": {
+            "decision": "escalated",
+            "mode": "accept-edits",
+            "trigger": {
+              "type": "default_grant",
+              "detail": "write_file(/)"
+            }
+          }
+        }
+      }
+    },
+    "write_file": {
+      "sessionId": "s",
+      "toolCall": {
+        "sessionUpdate": "tool_call",
+        "toolCallId": "call_1",
+        "name": "write_file",
+        "args": {
+          "Content": "echo hi\n",
+          "Path": "{PATH}"
+        },
+        "status": "pending",
+        "kind": "edit",
+        "title": "TITLE",
+        "locations": [
+          {
+            "path": "{PATH}"
+          }
+        ],
+        "rawInput": {
+          "Content": "echo hi\n",
+          "Path": "{PATH}"
+        },
+        "content": [
+          {
+            "type": "diff",
+            "path": "{PATH}",
+            "newText": "echo hi\n"
+          }
+        ]
+      },
+      "options": [
+        {
+          "optionId": "allow",
+          "name": "Allow",
+          "kind": "allow_once"
+        },
+        {
+          "optionId": "deny",
+          "name": "Deny",
+          "kind": "reject_once"
+        }
+      ],
+      "_meta": {
+        "antigravity": {
+          "autoReview": {
+            "decision": "escalated",
+            "mode": "accept-edits"
+          }
+        }
+      }
+    },
+    "run_command": {
+      "sessionId": "s",
+      "toolCall": {
+        "sessionUpdate": "tool_call",
+        "toolCallId": "call_1",
+        "name": "run_command",
+        "args": {
+          "CommandLine": "{COMMAND}",
+          "WaitMsBeforeAsync": 5000,
+          "toolSummary": "List directory contents"
+        },
+        "status": "pending",
+        "kind": "execute",
+        "title": "{COMMAND}",
+        "rawInput": {
+          "CommandLine": "{COMMAND}",
+          "WaitMsBeforeAsync": 5000,
+          "toolSummary": "List directory contents"
+        }
+      },
+      "options": [
+        {
+          "optionId": "allow",
+          "name": "Allow",
+          "kind": "allow_once"
+        },
+        {
+          "optionId": "deny",
+          "name": "Deny",
+          "kind": "reject_once"
+        }
+      ],
+      "_meta": {
+        "antigravity": {
+          "autoReview": {
+            "decision": "escalated",
+            "mode": "accept-edits",
+            "trigger": {
+              "type": "default_fallback"
+            }
+          }
+        }
+      }
+    },
+    "edit_file": {
+      "sessionId": "s",
+      "toolCall": {
+        "sessionUpdate": "tool_call",
+        "toolCallId": "call_1",
+        "name": "edit_file",
+        "args": {
+          "Path": "{PATH}",
+          "Replacement": "hello\nbye",
+          "Target": "hello"
+        },
+        "status": "pending",
+        "kind": "edit",
+        "title": "TITLE",
+        "locations": [
+          {
+            "path": "{PATH}"
+          }
+        ],
+        "rawInput": {
+          "Path": "{PATH}",
+          "Replacement": "hello\nbye",
+          "Target": "hello"
+        },
+        "content": [
+          {
+            "type": "diff",
+            "path": "{PATH}",
+            "newText": "hello\nbye",
+            "oldText": "hello"
+          }
+        ]
+      },
+      "options": [
+        {
+          "optionId": "allow",
+          "name": "Allow",
+          "kind": "allow_once"
+        },
+        {
+          "optionId": "deny",
+          "name": "Deny",
+          "kind": "reject_once"
+        }
+      ]
+    }
+  }
+}

@@ -16,6 +16,7 @@
 // Everyday:
 //   tman gate                  # THE per-change gate: fast unit tier (~4000 tests, ~55-65s of test phase + build)
 //   tman build                 # supervised solution build
+//   tman build-e2e             # only what E2E runs (scripts/build-e2e.ps1)
 //   tman check                 # svelte-check on the frontend
 //   tman dev                   # backend + frontend singletons (see note below)
 //   tman ls                    # what is running
@@ -60,19 +61,33 @@ defaults {
 // process carrying a marker env var sampled every 0.5s and split into run tree vs escaped:
 //   build after a one-file edit (3 runs): mean 2.8-4.2 cores, peak 2.2-2.5 GB, of which the build
 //   servers held up to 1.8 GB.   gate after an edit (2 runs): mean 3.0-3.4 cores, peak 4.5-4.9 GB.
+// Through scripts/fleet-cores.ps1: `dotnet build BeagleTerm.sln`, plus -m:N when a fleet runner booked N
+// cores for the run (FLEET_RUN_CORES); exactly the bare build otherwise.
 alias "build" {
-    command "dotnet"
-    args "build" "BeagleTerm.sln"
+    command "pwsh"
+    args "-NoProfile" "-File" "scripts/fleet-cores.ps1" "build" "BeagleTerm.sln"
     max-time "12m"
     cores 4
     mem "2530m"
 }
 
+// What the Playwright suite runs, not the solution: the backend (with its local SessionServer, PtyHost
+// and linux-x64 payloads), plus the web host and production frontend bundle only when a selected spec
+// reads them (scripts/build-e2e.ps1; BEAGLE_E2E_SPECS selects, as for `tman e2e`). The E2E runner
+// (dev-setup bt-e2e) builds this, then starts the build as it is (BEAGLE_E2E_PREBUILT=1).
+alias "build-e2e" {
+    command "pwsh"
+    args "-NoProfile" "-File" "scripts/build-e2e.ps1"
+    max-time "12m"
+    cores 4         // floor: the backend's share of the measured solution build; see "build"
+    mem "2530m"
+}
+
 // THE per-change gate (AGENTS.md): ~4000 tests, ~55-65s of test phase + build. Excludes Live/SSH/Integration
-// infra tiers and whole namespaces (.Integration., .SessionServer., .Copilot., .Acp.,
+// infra tiers and whole namespaces (.Integration., .SessionServer., .Acp.,
 // .PowerShell.Git.) plus the documented always-failing ExecuteAsync_AddsToHistory.
 // The namespace exclusions are for the SDK/infra-backed suites that live there. A pure-logic
-// test must NOT be placed in .Copilot. or .Acp. — it would silently never run here
+// test must NOT be placed in .Acp. — it would silently never run here
 // (AgentExecutableResolverTests lived in .Acp. for exactly that reason and was never gated).
 //
 // WARNING: because it excludes entire namespaces, a criterion "proven" by this filter
@@ -85,7 +100,7 @@ alias "build" {
 alias "gate" {
     command "pwsh"
     args "-NoProfile" "-File" "scripts/run-tests.ps1" "dotnet" "gate" "test" "tests/BeagleTerm.Tests/BeagleTerm.Tests.csproj" "--filter" \
-        "Category!=Live&Category!=SshIntegration&Category!=Integration&Category!=Perf&FullyQualifiedName!~.Integration.&FullyQualifiedName!~.SessionServer.&FullyQualifiedName!~.Copilot.&FullyQualifiedName!~.Acp.&FullyQualifiedName!~.PowerShell.Git.&FullyQualifiedName!~ExecuteAsync_AddsToHistory"
+        "Category!=Live&Category!=SshIntegration&Category!=Integration&Category!=Perf&FullyQualifiedName!~.Integration.&FullyQualifiedName!~.SessionServer.&FullyQualifiedName!~.Acp.&FullyQualifiedName!~.PowerShell.Git.&FullyQualifiedName!~ExecuteAsync_AddsToHistory"
     // Above scripts/run-tests.ps1's own 17m watchdog ON PURPOSE: the wrapper must be the one that
     // stops a hung run, because only it can record which test hung (blame sequence) and kill the
     // whole dotnet/vstest/testhost tree. tman killing first leaves no record and orphans the host.
@@ -94,7 +109,7 @@ alias "gate" {
     mem "4940m"
 }
 
-// Broader tier: everything that does not need live SSH/WSL/Copilot infrastructure.
+// Broader tier: everything that does not need live SSH/WSL/agent infrastructure.
 // Category!=Perf as in the gate: the probes report numbers and prove nothing a test here does not,
 // and they were most of this tier's wall time — RowPathProbe alone ran ~150s (8 cases x 4 timed
 // passes, two of them 10000-row `ls` at ~60s each), with PtyScreenThroughputProbe (~60s) beside it,

@@ -20,6 +20,10 @@ type tagConn interface {
 	Call(method string, params any) (json.RawMessage, error)
 }
 
+func init() {
+	declareTargets("tag", map[string]int{"": 1})
+}
+
 func cmdTag(args []string) {
 	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" || args[0] == "help" {
 		io.WriteString(os.Stderr, tagUsage+"\n")

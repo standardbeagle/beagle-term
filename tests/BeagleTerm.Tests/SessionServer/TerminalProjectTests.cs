@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
@@ -85,14 +86,14 @@ public class TerminalProjectTests : IDisposable
         new IdlePty(), onExited: null, hasScreen: !pipes) { ProcessTable = () => [] };
 
     /// <summary>The daemon's process handler, its project read wired as <c>SessionServer</c> wires it.</summary>
-    private ProcessRpcHandler Daemon()
+    private ProcessRpcHandler Daemon(ConcurrentDictionary<string, ServerClient>? clients = null)
     {
         var projects = new ProjectRpcHandler(new ProjectRegistry(null, home: Path.Combine(_root, "home")))
         {
             ResolveRepo = p => BeagleTerm.SessionServer.Capabilities.RepoIdentityResolver.Resolve(p),
         };
         var notices = new PostRpcHandler(new PostStore(null), projects);
-        return new ProcessRpcHandler(new(), new())
+        return new ProcessRpcHandler(new(), clients ?? new())
         {
             ProjectOfCwd = cwd => notices.ProjectFor(cwd, null) is var (key, name) && key != AnswerDelivery.UnfiledKey ? (key, name) : null,
             BranchOfCwd = cwd => TerminalPlaceFacts.BranchOf(projects.ResolveRepo(cwd)),
@@ -241,5 +242,98 @@ public class TerminalProjectTests : IDisposable
         p.LaunchCwd = folder;
         daemon.SeedProcessForTest(p);
         Assert.Equal("notes", daemon.ProjectOf(p)?.Name);
+    }
+
+    /// <summary>Every <c>process.activity</c> push the client has been sent so far.</summary>
+    private static List<JsonElement> Pushes(MemoryStream sink) =>
+        Encoding.UTF8.GetString(sink.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Select(l => JsonDocument.Parse(l).RootElement.Clone())
+            .Where(e => e.TryGetProperty("method", out var m) && m.GetString() == "process.activity")
+            .Select(e => e.GetProperty("params"))
+            .ToList();
+
+    private static async Task<List<JsonElement>> PushesEventually(MemoryStream sink, int count)
+    {
+        var deadline = DateTime.UtcNow + TestTimeouts.Hang;
+        var got = Pushes(sink);
+        while (got.Count < count && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(20);
+            got = Pushes(sink);
+        }
+        return got;
+    }
+
+    [Fact]
+    public async Task ASilentTerminal_IsAnnouncedWithItsPlace_AndAgainWhenItMoves()
+    {
+        // `/x pwsh -Command Start-Sleep 600` prints nothing: it was never pushed, so a window whose listing came before
+        // it never learned its name or its project (the Windows local-shell row that showed only its command line).
+        var repo = Repo("acme-silent");
+        var other = Repo("acme-other");
+        var clients = new ConcurrentDictionary<string, ServerClient>();
+        var sink = new MemoryStream();
+        var client = new ServerClient(new StreamReader(Stream.Null), new StreamWriter(sink, new UTF8Encoding(false)) { AutoFlush = true });
+        clients[client.Id] = client;
+        var daemon = Daemon(clients);
+        var p = Terminal("t6", "pwsh");
+        p.LaunchCwd = repo;
+        daemon.SeedProcessForTest(p);
+        daemon.SeedOwnerForTest("t6", client.Id);
+        using var pub = new ActivityPublisher(daemon, TimeSpan.FromHours(1));
+
+        pub.Poll(DateTime.UtcNow);
+        var first = Assert.Single(await PushesEventually(sink, 1));
+        Assert.Equal("t6", first.GetProperty("processId").GetString());
+        Assert.Equal("acme-silent", first.GetProperty("project").GetProperty("name").GetString());
+        Assert.Equal("main", first.GetProperty("project").GetProperty("branch").GetString());
+        // A terminal in a project names no folder (null is left off the wire).
+        Assert.False(first.TryGetProperty("folder", out var folder) && folder.ValueKind == JsonValueKind.String);
+
+        pub.Poll(DateTime.UtcNow);
+        await Task.Delay(50);
+        Assert.Single(Pushes(sink));   // nothing changed: nothing sent
+
+        p.LaunchCwd = other;           // where it is now (here the start directory stands in for the host's read)
+        pub.Poll(DateTime.UtcNow);
+        var moved = await PushesEventually(sink, 2);
+        Assert.Equal("acme-other", moved[^1].GetProperty("project").GetProperty("name").GetString());
+    }
+
+    [Fact]
+    public void AShellsReportedDirectory_IsWhereItIs()
+    {
+        // PowerShell's Set-Location never moves the process's own directory; a prompt that reports it (OSC 9;9, as
+        // Windows Terminal's integration does) is the one fact that follows it.
+        var repo = Repo("acme-report");
+        var start = Directory.CreateDirectory(Path.Combine(_root, "elsewhere")).FullName;
+        var daemon = Daemon();
+        var p = Terminal("t7", "pwsh");
+        p.LaunchCwd = start;
+        daemon.SeedProcessForTest(p);
+
+        p.OnOscForTest($"9;9;\"{repo}\"");
+        Assert.Equal(repo, daemon.CurrentCwdOf(p));
+        Assert.Equal("acme-report", daemon.ProjectOf(p)?.Name);
+    }
+
+    [Fact]
+    public void AShellsLocation_IsNamedByTheSameRule_AndAPlainFolderIsNotRecordedAsAProject()
+    {
+        // A PowerShell tab is no daemon process: its runspace location rides sm.complete / sm.connect as `place`.
+        var repo = Repo("acme-shell");
+        var deep = Directory.CreateDirectory(Path.Combine(repo, "src")).FullName;
+        var daemon = Daemon();
+
+        var inRepo = daemon.PlaceOfCwd(deep);
+        Assert.Equal("acme-shell", inRepo.Project);
+        Assert.Equal("main", inRepo.Branch);
+        Assert.Null(inRepo.Folder);
+
+        var folder = Directory.CreateDirectory(Path.Combine(_root, "scratch", "notes")).FullName;
+        var plain = daemon.PlaceOfCwd(folder);
+        Assert.Null(plain.Project);
+        Assert.Equal("scratch/notes", plain.Folder);
+        Assert.Null(daemon.PlaceOfCwd(null).Folder);
     }
 }

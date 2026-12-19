@@ -54,7 +54,7 @@ public sealed class AppHost : IDisposable
         // The window icon is separate from the exe icon: <ApplicationIcon> covers Explorer,
         // the taskbar and Alt+Tab, but Photino draws its own title bar and needs the file.
         // Guarded because a missing icon must never be fatal — a dev tree that has not run
-        // tools/icon/build-icon.mjs should still launch, just without the icon.
+        // tools/icon/build-icons.mjs should still launch, just without the icon.
         try
         {
             var iconPath = Path.Combine(AppContext.BaseDirectory, "beagle-term.ico");
@@ -241,6 +241,7 @@ public sealed class AppHost : IDisposable
     {
         if (_minimized == minimized) return;
         _minimized = minimized;
+        _probe?.SetMinimized(minimized);
         _transport.Send(WindowStateMessage(minimized));
     }
 

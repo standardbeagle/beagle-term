@@ -1,3 +1,4 @@
+using BeagleTerm.Layout;
 using BeagleTerm.Terminal;
 using Db = BeagleTerm.Capabilities.DbCapabilityMethods;
 using G = BeagleTerm.Capabilities.GitCapabilityMethods;
@@ -87,7 +88,7 @@ internal static class DispatchOrdering
     /// nothing, delete the key's transcript, answer found:false — and the connect then built a
     /// runspace for a desktop whose layout was gone; and every desktop's cold connect (the GUI
     /// bridge is ONE client) waited for every other desktop's. A new tab's connect is kept clear
-    /// of a stuck agent by being a different resource from acp.*/copilot.*/ai.*.
+    /// of a stuck agent by being a different resource from acp.*/ai.*.
     /// </summary>
     private static readonly Policy Connect = (r, _) => KeyChain(SessionManagerRegistry.IndexKeyFor(
         r.GetStringParam("sessionKey"), r.GetStringParam("connectionUri")));
@@ -195,6 +196,13 @@ internal static class DispatchOrdering
 
         // Daemon-level. auth is ordered pre-auth by KeyFor itself; once authenticated it is a no-op.
         Add(Unordered, "health", "auth", "server.shutdown", SessionServer.ClientSupersedeMethod, ServerCapabilities.Method);
+        // An in-memory counter read-and-reset: no stream, nothing to order behind.
+        Add(Unordered, TelemetryRpcHandler.DrainMethod);
+        // A read of this daemon's build and a small file beside it: no stream, nothing to order behind.
+        Add(Unordered, BuildStatus.BuildStatusRpcHandler.Method);
+        // Leftover processes: a list reads the process table; ending them and the setting keep the order they were sent in.
+        Add(Unordered, Leftovers.LeftoverRpcHandler.ListMethod);
+        Add((_, _) => "leftover", Leftovers.LeftoverRpcHandler.ReapMethod, Leftovers.LeftoverRpcHandler.ModeMethod);
         // A pending shutdown is one state: starting, joining and ending it keep the order they were sent in.
         Add((_, _) => "server:shutdown", Shutdown.ShutdownRpcHandler.Announce, Shutdown.ShutdownRpcHandler.Cancel, SessionServer.UpgradeMethod);
         Add(Unordered, Shutdown.ShutdownRpcHandler.Status, Shutdown.ShutdownRpcHandler.PreviewMethod);
@@ -228,7 +236,11 @@ internal static class DispatchOrdering
         Add(Process,
             "process.transcript", "process.kill", "process.input", "process.resize",
             "process.background", "process.foreground", "process.detach", "process.attach",
-            "process.resume");
+            "process.resume",
+            // A /claude chat's prompt queue (§6.1): its conversation IS the process's stream.
+            "process.queue",
+            // ...and its handover to a terminal and back (D8), in order against the chat's input and queue.
+            "process.handover");
         // The fake tmux's panes (ProcessRpcHandler.Panes). A split creates a terminal and a list reads
         // the registry: neither owns a stream. Changes to one pane stay in order against each other.
         // new-window creates a terminal too, and list-windows reads. Layout commands, break, join and
@@ -238,6 +250,8 @@ internal static class DispatchOrdering
         Add(Unordered, "process.spawnInProject");
         // Agent templates: reads files on this host; no stream, no per-client state.
         Add(Unordered, "template.list");
+        // The host's Windows shells: a probe of the host, no stream, no per-client state.
+        Add(Unordered, "shell.list");
         Add((r, _) => Scoped("pane", r.GetStringParam("target")), "pane.respawn", "pane.kill", "pane.setTitle",
             "pane.break", "pane.join", "pane.layout", "pane.renameWindow");
         // Operation records (OperationRpcHandler). A wait owns no stream and can last an hour, so none of
@@ -247,7 +261,7 @@ internal static class DispatchOrdering
         // The fleet's leases: one table under its own lock, no stream to order; a renew long-polls,
         // so it must never queue anything behind it.
         Add(Unordered, "fleet.lease", "fleet.renew", "fleet.release", "fleet.status", "fleet.resources",
-            "fleet.addResource", "fleet.removeResource", "fleet.forwardResult",
+            "fleet.addResource", "fleet.removeResource", "fleet.forwardResult", "fleet.home", "fleet.leaseRows",
             // Fleet allocation: a snapshot read, a subscription, and holds under FleetHolds' own lock;
             // a reserve may wait for tman's admission, so it must queue nothing behind it.
             "fleet.allocation", "fleet.subscribe", "fleet.unsubscribe", "fleet.reserve", "fleet.unreserve", "fleet.cancel",
@@ -284,10 +298,13 @@ internal static class DispatchOrdering
         // The chain is also what orders desktop.changed: a revision is minted inside the write.
         Add(Unordered, "desktop.list", "desktop.resolve");
         Add((_, _) => "desktop:layout",
-            "desktop.create", "desktop.detach", "desktop.reattach", "desktop.shutdown", "desktop.rename", "desktop.reorder",
+            "desktop.create", "desktop.detach", "desktop.reattach", "desktop.shutdown", "desktop.rename", "desktop.setHomeHost", "desktop.reorder",
             "desktop.addProcess", "desktop.removeProcess", "desktop.setForeground", "desktop.updateProcess",
             "desktop.recordAttachment", "desktop.forgetAttachment", "desktop.moveProcess", "desktop.setPlacement",
             "desktop.setDockColumns");
+        // The CLI's ops (ConsoleOps): the same layout chain, so two windows' accepts share one order and an
+        // accept is ordered after the add that made its machine (docs/features/cli.md).
+        Add((_, _) => "desktop:layout", ConsoleOps.All.Select(op => "desktop." + op).ToArray());
         // Not writes to the store: a subscription, requests to windows, and a forward that waits up to 30s
         // for a window — which must never hold the layout chain (the window's edit may land on it).
         Add(Unordered,
@@ -311,6 +328,8 @@ internal static class DispatchOrdering
             "surface.post", "surface.publish", "surface.update", "surface.close");
         // check.*: reads and reports against the check store, which locks for itself; no stream to order.
         Add(Unordered, "check.list", "check.get", "check.report");
+        // Status-bar items: one small store under its own lock; a configured run is a task of its own, never a chain.
+        Add(Unordered, "status.set", "status.clear", "status.list", "status.configure", "status.run");
         Add(Unordered, "surface.list", "surface.action", "surface.waitEvent", "surface.archiveList", "surface.archiveGet");
         // project.*: the registry locks for itself; an identify reads files through the shared cache. No stream.
         Add(Unordered, "project.identify", "project.list", "project.pin", "project.forget", "project.config");
@@ -326,7 +345,7 @@ internal static class DispatchOrdering
             "notice.action", "notice.answer", "notice.withdraw", "notice.waitAction",
             "post.post", "post.list", "post.get", "post.read", "post.dismiss", "post.action", "post.answer", "post.withdraw", "post.wait",
             "post.roundDiff");
-        Add(Unordered, "msg.directory", "msg.recv", "msg.ack", "msg.signal", "msg.waitFor", "msg.lock", "msg.unlock");
+        Add(Unordered, "msg.directory", "msg.recv", "msg.waiting", "msg.ack", "msg.signal", "msg.waitFor", "msg.lock", "msg.unlock");
         // The cross-host bridge (MessageRpcHandler.Bridge): a relay is one enqueue, a forward result settles a
         // pending forward (it must never queue behind the window's other requests), a status read and an inbox
         // registration touch only thread-safe stores.
@@ -345,15 +364,19 @@ internal static class DispatchOrdering
         // Agent conversations.
         Add(Conversation("acp"),
             "acp.create", "acp.input", "acp.close", "acp.abort", "acp.permissionResponse",
-            "acp.setConfigOption", "acp.list", "acp.attach", "acp.detach");
+            "acp.setConfigOption", "acp.setPermission", "acp.queue", "acp.list", "acp.attach", "acp.detach", "acp.watch", "acp.terminalKill");
+        // Ending a watch (AgentSurface.Watch) touches only the surface's thread-safe watch table, and names no session.
+        Add(Unordered, "acp.unwatch");
+        // The user's standing answers to BeagleTerm's reviews: a store of their own, no stream.
+        Add(Unordered, "acp.reviewRule", "acp.reviewRules", "acp.removeReviewRule");
+        // A read of one agent terminal's screen, under that screen's own lock: polled, and never queued behind a turn.
+        Add(Unordered, "acp.terminalRead");
+        // A chat's place (ChatPlaces): reads the journaled cwd or a process's directory and runs a bounded git status
+        // in that tree. No stream, no per-client state — and never queued behind a turn, a create or a replay.
+        Add(Unordered, "acp.place", "process.place");
         Add(Conversation("ai"), "ai.create", "ai.input", "ai.close", "ai.list", "ai.attach", "ai.detach");
-        Add(Conversation("copilot"),
-            "copilot.create", "copilot.send", "copilot.abort", "copilot.kill", "copilot.listModels",
-            "copilot.authStatus", "copilot.list", "copilot.attach", "copilot.detach");
-        // The answer a blocked turn is waiting for: never queued behind that conversation's chain
-        // (a create still awaiting its initial prompt would hold it). It touches only the session's
-        // AgentPermissionPrompts, which is concurrency-safe, and decides exactly the request it names.
-        Add(Unordered, "copilot.permissionResponse");
+        // The legacy Copilot SDK transcript reader: one read-only file load, no stream of its own.
+        Add(Unordered, "copilot.transcript");
 
         // Files.
         Add(FileWrite, "file.write");
@@ -374,7 +397,7 @@ internal static class DispatchOrdering
         // Reads own no stream. None is cancellable — every write is a mutation.
         Add((_, _) => "secret-vault", "secret.put", "secret.update", "secret.delete", "secret.leasesFor");
         Add((_, _) => "secret-lease", "secret.lease", "secret.revoke");
-        Add(Unordered, "secret.list", "secret.status", "secret.resolve", "secret.usage");
+        Add(Unordered, "secret.list", "secret.status", "secret.resolve", "secret.usage", "secret.credential");
         // secret.store on a host without a vault waits minutes for the user's answer in the window;
         // the window's take/answer must never queue behind it.
         Add(Unordered, "secret.store", "secret.takeStore", "secret.answerStore");
@@ -413,7 +436,10 @@ internal static class DispatchOrdering
             BeagleTerm.Capabilities.ProcessInfoCapabilityMethods.Sample,
             BeagleTerm.Capabilities.ProcessInfoCapabilityMethods.ClaudeSessionCwd,
             BeagleTerm.Capabilities.ProcessInfoCapabilityMethods.Host,
-            BeagleTerm.Capabilities.AgentCommandCapabilityMethods.List);
+            BeagleTerm.Capabilities.AgentCommandCapabilityMethods.List,
+            // A few named config reads in one folder, and a bounded wait on a terminal's ports: no stream.
+            BeagleTerm.Capabilities.ServeCapabilityMethods.Detect,
+            BeagleTerm.Capabilities.ServeCapabilityMethods.WaitListening);
 
         // Code intelligence: reads of a provider's index. Which index server serves a root is the
         // provider's state, shared by every client and safe for concurrent use, so none of these

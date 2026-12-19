@@ -1,0 +1,64 @@
+/**
+ * The facts behind a terminal's marks — questions waiting for the user, messages its agent has not read, its CPU and
+ * memory — from the stores that hold them, for every view that draws one. The rules are elsewhere and each has one
+ * owner: what still asks is `surfaceWaits` / `askingPostsOf`, what is unread is the daemon's count.
+ */
+import type { DesktopProcess } from '$lib/types/desktop';
+import type { ContextMenuItem } from '$lib/components/ContextMenu.svelte';
+import { desktopStore } from './desktop.svelte';
+import { messagesPopover, type MessagesOwner } from './messages-popover.svelte';
+import { posts, type Post } from './posts.svelte';
+import { processActivity } from './process-activity.svelte';
+import { processMessages } from './process-messages.svelte';
+import { projectSummaryStore } from './project-summary.svelte';
+import { surfaces, type Surface } from './surfaces.svelte';
+import { surfaceWaits } from './interview-popup.svelte';
+import { askingPostsOf } from '$lib/utils/post-placement';
+import { surfaceRoute } from '$lib/utils/post-open';
+import { unreadWords } from '$lib/utils/unread-messages';
+
+/** The daemon process ids one desktop process stands for: its own terminal, and the live ones inside its transcript. */
+export function terminalIdsOf(process: Pick<DesktopProcess, 'id' | 'daemonProcessId'>): string[] {
+  return [...new Set([process.daemonProcessId, ...desktopStore.liveInlineDaemonIds(process.id)].filter((x): x is string => !!x))];
+}
+
+export interface WaitingAsks {
+  /** Posts that still take an answer, oldest first. */
+  posts: Post[];
+  /** Questions on a host from before posts: its surfaces. */
+  surfaces: Surface[];
+  count: number;
+}
+
+/** What a process asks that the user has not answered yet. One question is one, whichever form it has. */
+export function asksWaiting(process: Pick<DesktopProcess, 'id' | 'daemonProcessId'>): WaitingAsks {
+  const asking = askingPostsOf(posts.all, [process.daemonProcessId]);
+  const old = surfaces.forProcess(process.id, undefined, process.daemonProcessId)
+    .filter((s) => surfaceWaits(s) && surfaceRoute(s) !== 'post');
+  return { posts: asking, surfaces: old, count: asking.length + old.length };
+}
+
+/** A terminal's own CPU and memory from its project's summary (the daemon measured its process tree). */
+export function usageOf(daemonProcessId: string | undefined): { cpuPercent?: number | null; rssBytes?: number | null } | undefined {
+  if (!daemonProcessId) return undefined;
+  for (const h of projectSummaryStore.hosts)
+    for (const p of h.summary?.projects ?? []) {
+      const t = p.terminals?.find((x) => x.processId === daemonProcessId);
+      if (t) return t;
+    }
+  return undefined;
+}
+
+/** Opens what waits for these terminals, from the mark (or row) that was pressed. */
+export function openMessages(ids: readonly string[], title: string, from: HTMLElement | null): void {
+  // Only the ones with something unread: a desktop of twenty terminals is not twenty questions to its daemon.
+  const owners: MessagesOwner[] = ids.filter((id) => processMessages.unread(id) > 0)
+    .map((processId) => ({ processId, name: processActivity.nameOf(processId)?.name ?? title }));
+  messagesPopover.open(owners, title, from);
+}
+
+/** The menu line that offers the same from the keyboard; none when nothing waits. */
+export function messagesMenuItem(ids: readonly string[], title: string, from: () => HTMLElement | null): ContextMenuItem[] {
+  const n = processMessages.unread(ids);
+  return n === 0 ? [] : [{ label: `Show ${unreadWords(n)}`, testId: 'show-messages', action: () => openMessages(ids, title, from()) }];
+}

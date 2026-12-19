@@ -47,6 +47,9 @@ type checkRun struct {
 	ProcessID string `json:"processId"`
 	State     string `json:"state"`
 	ExitCode  *int   `json:"exitCode"`
+	// How it ended, as the daemon classified it (RunOutcome): failing tests are a verdict ("findings"), not a
+	// failure; only an outcome that alerts is the machinery's. Absent while running and from an older daemon.
+	Outcome *runOutcome `json:"outcome"`
 	StartedAt string `json:"startedAt"`
 	EndedAt   string `json:"endedAt"`
 	Counts    struct {
@@ -73,6 +76,10 @@ type checkRun struct {
 	DurationMs *int64 `json:"durationMs"`
 	Truncated  bool   `json:"truncated"`
 	Recovered  bool   `json:"recovered"`
+}
+
+func init() {
+	declareTargets("check", map[string]int{"get": 1}, "--id")
 }
 
 func cmdCheck(args []string) {
@@ -377,20 +384,57 @@ func checkDuration(r checkRun) string {
 	return (time.Duration(*r.DurationMs) * time.Millisecond).Round(100 * time.Millisecond).String()
 }
 
+// runOutcome is the daemon's outcome of a finished run: passed, failed-verdict, infra-failed, cancelled, unknown.
+type runOutcome struct {
+	Outcome     string `json:"outcome"`
+	Cause       string `json:"cause"`
+	CancelledBy string `json:"cancelledBy"`
+	Alerts      bool   `json:"alerts"`
+}
+
+// checkStateWord is a run's state as shown: the daemon's outcome when it sent one, so failing tests read as
+// "findings" (the run did its job) and only the machinery's fault reads "failed". An older daemon's state as is.
+func checkStateWord(r checkRun) string {
+	if r.State == "running" || r.Outcome == nil {
+		return r.State
+	}
+	switch {
+	case r.Outcome.Alerts:
+		return "failed"
+	case r.Outcome.Outcome == "failed-verdict":
+		return "findings"
+	case r.Outcome.Outcome == "unknown":
+		return "unknown"
+	default:
+		return r.State
+	}
+}
+
+// checkOutcomeNote says why, after the state: "(tests-failed)", "(the machinery: tool-missing)".
+func checkOutcomeNote(r checkRun) string {
+	if r.Outcome == nil || r.Outcome.Cause == "" || r.State == "running" || r.Outcome.Outcome == "passed" {
+		return ""
+	}
+	if r.Outcome.Alerts {
+		return " (the machinery: " + r.Outcome.Cause + ")"
+	}
+	return " (" + r.Outcome.Cause + ")"
+}
+
 func formatCheckList(runs []checkRun) string {
 	if len(runs) == 0 {
 		return "No checks recorded.\n"
 	}
 	var b strings.Builder
 	for _, r := range runs {
-		fmt.Fprintf(&b, "%-16s %-5s %-14s %-9s %-8s %s  %s\n", r.ID, r.Kind, r.Tool, r.State, checkDuration(r), r.RepoRoot, checkCounts(r))
+		fmt.Fprintf(&b, "%-16s %-5s %-14s %-9s %-8s %s  %s\n", r.ID, r.Kind, r.Tool, checkStateWord(r), checkDuration(r), r.RepoRoot, checkCounts(r))
 	}
 	return b.String()
 }
 
 func formatCheckRun(r checkRun) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s %s (%s): %s", r.Kind, r.Tool, r.ID, r.State)
+	fmt.Fprintf(&b, "%s %s (%s): %s%s", r.Kind, r.Tool, r.ID, checkStateWord(r), checkOutcomeNote(r))
 	if d := checkDuration(r); d != "" {
 		fmt.Fprintf(&b, " in %s", d)
 	}

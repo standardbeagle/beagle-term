@@ -25,14 +25,15 @@ import { sessionManagerStore } from './session-manager.svelte';
 import { desktopStore } from './desktop.svelte';
 import { attentionStore } from './attention.svelte';
 import { editRounds } from './edit-rounds.svelte';
+import { noticeColumn } from './notice-column.svelte';
 import { parseRoundDiff, type RoundDiff } from '$lib/utils/post-round';
 
 export type {
   NoticeKind, NoticeSeverity, NoticeAction, PostOption, PostQuestion, PostAnswer, PostSurface, PostState, Post, Notice,
   PostAnswerInput
 } from './post-model';
-export { parsePost, inQueue, asks } from './post-model';
-import { parsePost, asks, inQueue, str, objOf, type Post, type Notice, type PostAnswerInput } from './post-model';
+export { parsePost, inQueue, asks, isCurrent, needsUser } from './post-model';
+import { parsePost, asks, inQueue, isCurrent, str, objOf, type Post, type Notice, type PostAnswerInput } from './post-model';
 
 /** Bounds what one window holds from one host (the daemon keeps 2000). */
 export const MAX_NOTICES_PER_HOST = 2000;
@@ -289,7 +290,21 @@ export function createPostsStore() {
     get unread(): Notice[] {
       return allNotices().filter((n) => !n.readAt);
     },
-    /** A project's notices (by the window's project key), newest first. */
+    /**
+     * A project's notices as its lists show them, newest first: `current` (unread, or still needing the user) and
+     * `earlier` (read). One the user is reading now — in the notice column of the desktop in front — stays current until they close
+     * it or move on, so it never goes from under them.
+     */
+    listsFor(windowKey: string, desktopId: string | null = desktopStore.activeDesktopId): { current: Notice[]; earlier: Notice[] } {
+      const current: Notice[] = [];
+      const earlier: Notice[] = [];
+      for (const n of allNotices()) {
+        if (n.windowKey !== windowKey) continue;
+        (isCurrent(n) || noticeColumn.isShown(desktopId, n) ? current : earlier).push(n);
+      }
+      return { current, earlier };
+    },
+    /** A project's notices (by the window's project key), read ones included, newest first. */
     forProject(windowKey: string): Notice[] {
       return allNotices().filter((n) => n.windowKey === windowKey);
     },
@@ -305,9 +320,13 @@ export function createPostsStore() {
     gone(hostKey: string, id: string): GoneNotice | undefined {
       return goneNotices[goneKey(hostKey, id)];
     },
+    /**
+     * A project's unread notices: its queue's (`forProject`) not yet read. The one count every project view shows —
+     * the rail's row, the queue's header, the mini view's and the detail panel's badge (`countsWithSharedRead`).
+     */
     unreadCount(windowKey: string): number {
       let count = 0;
-      for (const h of Object.values(byHost)) for (const n of Object.values(h)) if (n.windowKey === windowKey && !n.readAt) count++;
+      for (const h of Object.values(byHost)) for (const n of Object.values(h)) if (n.windowKey === windowKey && !n.readAt && inQueue(n)) count++;
       return count;
     },
     /** Marks notices read. Resolves to the first refusal text, or null. */
@@ -336,7 +355,8 @@ export function createPostsStore() {
         }
         // What only informed is gone; what asked is closed and kept as the record (the host's post:changed confirms it).
         const now = new Date().toISOString();
-        for (const n of group.filter(asks)) put({ ...n, dismissedAt: now, state: n.state === 'open' ? 'dismissed' : n.state });
+        // A dismissed post is read, as the daemon records it (`ReadAt ?? now`), so no count waits on the echo.
+        for (const n of group.filter(asks)) put({ ...n, dismissedAt: now, readAt: n.readAt ?? now, state: n.state === 'open' ? 'dismissed' : n.state });
         drop(group[0].hostKey, group.filter((n) => !asks(n)).map((n) => n.id), 'dismissed');
       }
       syncAttention();

@@ -16,8 +16,11 @@
 import { test, expect } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import {
+  addDesktop,
+  answerShutdown,
   closeAllSessions,
   runCommand,
+  textarea,
   tabs,
   waitForSession,
   checkWslFixture,
@@ -25,13 +28,15 @@ import {
   getDefaultWslDistro,
   checkSshFixture,
   checkWorkspaceServer,
+  foregroundHostLabel,
 } from '../fixtures';
 import { installBackendSocketSeam, waitForLayoutPersisted } from '../fixtures/layout-signals';
 
 const isWindows = process.platform === 'win32';
 const SSH_URI = 'workspace://testuser@beagle-test-ssh';
 
-const connLabel = (page: Page) => page.locator('.status-bar .connection-label');
+// The foreground's machine, as its pane header names it: the status bar stopped naming the foreground's host (b27f1beb).
+const connLabel = (page: Page) => foregroundHostLabel(page);
 /** A host's desktops not open here ("On <host>"). */
 const hostSection = (page: Page, hostFragment: string) =>
   page.locator(`[data-testid="not-open-host"][data-connection-key*="${hostFragment}"]`);
@@ -56,9 +61,9 @@ async function closeConnections(page: Page): Promise<void> {
 async function shutdownActiveDesktop(page: Page): Promise<void> {
   await page.evaluate(async () => {
     const ds = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as {
-      desktopStore: { activeDesktopId: string; shutdownDesktop(id: string, force?: boolean): Promise<boolean> };
+      desktopStore: { activeDesktopId: string; shutdownDesktop(id: string, options?: { force?: boolean }): Promise<unknown> };
     };
-    await ds.desktopStore.shutdownDesktop(ds.desktopStore.activeDesktopId, true);
+    await ds.desktopStore.shutdownDesktop(ds.desktopStore.activeDesktopId, { force: true });
   }).catch(() => undefined);
 }
 
@@ -124,7 +129,7 @@ test.describe('Desktops owned by a host daemon', () => {
       await closeConnections(b);
 
       const tabsBefore = await tabs(b).count();
-      await listed.first().getByRole('button').click();
+      await listed.first().locator('.host-name').click();
       await expect(tabs(b)).toHaveCount(tabsBefore + 1, { timeout: 30_000 });
     } finally {
       if (a) await shutdownActiveDesktop(a);
@@ -175,7 +180,7 @@ test.describe('Desktops owned by a host daemon', () => {
       const listed = hostSection(b, fragment).locator(`[data-desktop-id="${desktopId}"]`);
       await expect(listed).toContainText('1 process', { timeout: 60_000 });
       const tabsBefore = await tabs(b).count();
-      await listed.getByRole('button').click();
+      await listed.locator('.host-name').click();
       await expect(tabs(b)).toHaveCount(tabsBefore + 1, { timeout: 30_000 });
 
       // The attached desktop is the active tab: its transcript came back, and it is the same
@@ -202,6 +207,145 @@ test.describe('Desktops owned by a host daemon', () => {
       await ctxB.close();
     }
   }
+
+  /**
+   * Clearing out old desktops is one act. Three desktops a host owns, each running a program, are closed
+   * and then ended from the host's own group without opening any of them: the programs are gone on the
+   * host, and a reload does not bring a desktop back.
+   */
+  async function clearsOutThreeAtOnce(page: Page, uri: string, kind: 'ssh' | 'wsl', fragment: string): Promise<void> {
+    await installBackendSocketSeam(page);
+    await waitForSession(page, `/?auto-session=${encodeURIComponent(uri)}`);
+    // The first desktop's shell is on the same host: it watches the programs the others run there.
+    const mark = 700_000 + Math.floor(Math.random() * 90_000);
+    const running = async (): Promise<string> => {
+      await runCommand(page, `Write-Output ('left=' + @(Get-Process sleep -ErrorAction SilentlyContinue | Where-Object CommandLine -match '${mark}').Count)`);
+      return (await page.locator('.desktop-content:not(.hidden) .exec-slot:not(.parked) .execution-block').last().innerText());
+    };
+
+    const made: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      await createOnHost(page, fragment);
+      const id = await page.evaluate(async ([k, u]) => {
+        const { desktopStore: ds } = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as {
+          desktopStore: { activeDesktopId: string; createAndConnectProcess(d: string, k: string, u: string, n: string): string };
+        };
+        ds.createAndConnectProcess(ds.activeDesktopId, k, u, '');
+        return ds.activeDesktopId;
+      }, [kind, uri]);
+      made.push(id);
+      await expect(connLabel(page)).toContainText(fragment, { timeout: 120_000 });
+      // A command that answers: the input says "Enter command" before the remote session is bound.
+      await runCommand(page, 'Write-Output "ready"');
+      await textarea(page).fill(`/x sleep ${mark}`);
+      await textarea(page).press('Enter');
+      await expect(page.locator('.desktop-content:not(.hidden) .xterm')).toHaveCount(1, { timeout: 30_000 });
+    }
+    await waitForLayoutPersisted(page);
+    await tabs(page).first().click();
+    await expect.poll(running, { timeout: 60_000 }).toContain('left=3');
+
+    // Close all three. Each goes to its host's group, and only there.
+    const section = hostSection(page, fragment);
+    for (let i = 0; i < 3; i++) {
+      const tab = tabs(page).last();
+      await tab.hover();
+      await tab.locator('.tab-close').click({ force: true });
+    }
+    for (const id of made) await expect(section.locator(`[data-desktop-id="${id}"]`)).toBeVisible({ timeout: 10_000 });
+    await expect(page.locator('nav.sidebar .detached-item')).toHaveCount(0);
+    await page.screenshot({ path: test.info().outputPath('1-closed-on-host.png') });
+
+    await section.locator('[data-act="clear-out"]').click();
+    const dialog = page.getByTestId('shutdown-desktop-dialog');
+    await expect(dialog.getByTestId('shutdown-desktop-row').filter({ hasText: '2 terminals' })).toHaveCount(3, { timeout: 15_000 });
+    await page.screenshot({ path: test.info().outputPath('2-one-question.png') });
+    await answerShutdown(page);
+    for (const id of made) await expect(page.locator(`[data-desktop-id="${id}"]`)).toHaveCount(0, { timeout: 30_000 });
+    // Nor is the last close still offered back.
+    await expect(page.locator('nav.sidebar').getByRole('button', { name: 'Undo' })).toHaveCount(0);
+    await page.screenshot({ path: test.info().outputPath('3-cleared.png') });
+    await expect.poll(running, { timeout: 30_000 }).toContain('left=0');
+
+    // They stay gone, here and on the host that owned them.
+    await waitForSession(page, `/?auto-session=${encodeURIComponent(uri)}`);
+    const onHost = await page.evaluate(async (host) => {
+      const rpc = (await import('/src/lib/stores/rpc.ts' as string)) as {
+        tryRequest(t: string, p: object, o: object): Promise<{ ok: boolean; value: { status: string; desktops: { id: string }[] } }>;
+      };
+      const r = await rpc.tryRequest('desktop:list', { host }, { resultTypes: ['desktop:listed'] });
+      return { status: r.value?.status, ids: r.value?.desktops.map((d) => d.id) ?? [] };
+    }, uri);
+    expect(onHost.status).toBe('ok');
+    for (const id of made) {
+      expect(onHost.ids).not.toContain(id);
+      await expect(page.locator(`[data-desktop-id="${id}"]`)).toHaveCount(0);
+    }
+  }
+
+  test('SSH: closed host desktops are cleared out with one question, and stay gone', async ({ page }) => {
+    test.skip(!sshReady, 'SSH fixture/workspace-server not available');
+    test.setTimeout(420_000);
+    await clearsOutThreeAtOnce(page, SSH_URI, 'ssh', 'beagle-test-ssh');
+  });
+
+  test('WSL: closed host desktops are cleared out with one question, and stay gone', async ({ page }) => {
+    test.skip(!wslReady, 'WSL fixture/session-server not available');
+    test.setTimeout(420_000);
+    await clearsOutThreeAtOnce(page, `wsl://${distro}`, 'wsl', distro!);
+  });
+
+  /**
+   * A desktop with a terminal on a host that cannot be reached: the question names the host and what is
+   * there. Keep leaves the desktop with the reason on its row. The second time the window knows the host
+   * is down, so it is the first question and nothing waits for a connect.
+   */
+  test('a desktop with work on an unreachable host names the host, and forgets only when told to', async ({ page }) => {
+    test.setTimeout(300_000);
+    await installBackendSocketSeam(page);
+    await waitForSession(page, '/?auto-session');
+    await addDesktop(page);
+    const id = await page.evaluate(async () => {
+      const { desktopStore: ds } = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as { desktopStore: { activeDesktopId: string } };
+      const { sendLayoutCommand } = (await import('/src/lib/stores/layout-commands.ts' as string)) as {
+        sendLayoutCommand(t: string, p: object): void;
+      };
+      sendLayoutCommand('desktop:addProcess', { desktopId: ds.activeDesktopId, process: {
+        id: crypto.randomUUID(), name: 'far', type: 'powershell', state: 'running', sortOrder: 5,
+        sourceKind: 'workspace', sourceUri: 'workspace://nobody@old-box.invalid'
+      } });
+      return ds.activeDesktopId;
+    });
+    await waitForLayoutPersisted(page);
+    const name = (await tabs(page).last().locator('.tab-name').innerText()).trim();
+    await tabs(page).last().hover();
+    await tabs(page).last().locator('.tab-close').click({ force: true });
+    const row = page.locator('nav.sidebar .detached-item').filter({ hasText: name });
+    const shutdown = row.getByRole('button', { name: /^Shut down / });
+    const dialog = page.getByTestId('shutdown-desktop-dialog');
+
+    await shutdown.click();
+    await expect(dialog).toContainText('This ends 2 terminals', { timeout: 15_000 });
+    await answerShutdown(page);
+    await expect(dialog).toContainText("old-box.invalid can't be reached, so 1 terminal there can't be stopped.", { timeout: 200_000 });
+    await page.screenshot({ path: test.info().outputPath('4-unreachable.png') });
+    await answerShutdown(page, 'keep');
+    await expect(row.getByTestId('shutdown-kept')).toContainText("old-box.invalid can't be reached");
+    await page.screenshot({ path: test.info().outputPath('5-kept.png') });
+
+    await shutdown.click();
+    await expect(dialog).toContainText("old-box.invalid can't be reached", { timeout: 15_000 });
+    await expect(dialog.getByTestId('shutdown-desktop-keep')).toBeFocused();
+    await page.screenshot({ path: test.info().outputPath('6-asked-up-front.png') });
+    await answerShutdown(page);
+    await expect(row).toHaveCount(0, { timeout: 30_000 });
+    expect(await page.evaluate(async (gone) => {
+      const rpc = (await import('/src/lib/stores/rpc.ts' as string)) as {
+        tryRequest(t: string, p: object): Promise<{ ok: boolean; value: { known: boolean } }>;
+      };
+      return (await rpc.tryRequest('desktop:shutdownPreview', { id: gone })).value.known;
+    }, id)).toBe(false);
+  });
 
   test('SSH: an attached host desktop finds its live shell', async ({ browser }) => {
     test.skip(!sshReady, 'SSH fixture/workspace-server not available');

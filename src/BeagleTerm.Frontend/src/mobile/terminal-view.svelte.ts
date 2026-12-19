@@ -32,7 +32,8 @@ export interface TerminalTarget {
 
 /** What became of the last thing the phone sent. */
 export interface SendStatus {
-  kind: 'sending' | 'sent' | 'queued' | 'not-submitted' | 'refused';
+  /** Never "queued": a line for a terminal goes in now (a busy TUI queues it itself); BeagleTerm queues chats only. */
+  kind: 'sending' | 'sent' | 'not-submitted' | 'refused';
   text: string;
   /** Refused because another window holds the terminal: "type anyway" resends with this holder named. */
   holderClientId?: string | null;
@@ -216,7 +217,7 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
     const outcome = await transport.request<SendReply>(
       'msg:send',
       { processId: target.processId, text: line, ...routing(), ...(force ? { force } : {}) },
-      // Held until the agent is at its prompt: the reply is "queued" at once, or the outcome.
+      // Typed now, whatever the agent is doing (a busy TUI queues it itself); the reply waits for its Enter to be confirmed.
       { timeoutMs: 120_000 }
     );
     if (!outcome.ok) {
@@ -230,10 +231,6 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
     }
     if (r.status === 'delivered') {
       setStatus({ kind: 'sent', text: sentText(r) });
-      return true;
-    }
-    if (r.status === 'queued') {
-      setStatus({ kind: 'queued', text: 'Queued: it goes in when the agent is back at its prompt.' });
       return true;
     }
     setStatus({
@@ -341,6 +338,18 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
     keys,
     compose,
     scroll,
+
+    /** Continues a program Ctrl+Z stopped (the screen's state is `suspended`); the watch says when it runs again. */
+    async resume(): Promise<void> {
+      setStatus({ kind: 'sending', text: 'Resuming…' });
+      const outcome = await transport.request<{ suspended?: boolean }>('screen:resume', {
+        processId: target.processId,
+        ...routing()
+      });
+      if (!outcome.ok) refused(codeOf(outcome.error), outcome.error.message, payloadOf(outcome.error));
+      else if (outcome.value.suspended) setStatus({ kind: 'refused', text: 'It is still paused. Try again.' });
+      else setStatus(null);
+    },
 
     /** "Type anyway": repeat the refused send, naming the window that holds the terminal. */
     async typeAnyway(): Promise<void> {

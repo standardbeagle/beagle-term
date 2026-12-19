@@ -119,7 +119,7 @@ Paths are relative to the repository root.
   history is scrollback the watch does not carry. One notch per 24px of travel, a fling adds a few, sends are quiet
   and coalesced. Taps, holds, sideways drags and pinches are left alone; a zoomed view pans first and notches at its
   edge. The same gesture layer (`touch-scroll.ts`) serves the window's terminal on a touchscreen.
-- **Compose box:** `msg:send` with typed + whenReady, i.e. `TypedMessageWhenReady` with confirmed submit. It shows queued, sent or not-submitted.
+- **Compose box:** `msg:send`, typed now (`interrupt`), with confirmed submit. It shows sent or not-submitted, never queued: a terminal is never queued by BeagleTerm, since a busy TUI (Claude Code mid-turn) queues a typed line itself. BeagleTerm's prompt queue is the `/acp` and `/claude` chats' only.
 - **Interaction model: a phone app, not a small desktop.**
   - **Layout:** a sticky bottom bar holds the main actions (Inbox, Terminals, Settings). Settings live in a drawer that slides in from the left. It opens from ☰ or from a swipe that starts just inside Android's back-gesture band, and never inside it (`edge-drawer.ts`). Details open in bottom sheets that close when dragged down (`BottomSheet.svelte`).
   - **Gestures:**
@@ -134,7 +134,7 @@ Paths are relative to the repository root.
     - An agent at its prompt gets the phone's quick replies through `msg:send`.
   - **Quick replies and dictation:** quick replies ("continue", "yes", "stop" by default) are set in the drawer and kept on the device (`mobile-settings.ts`). Compose boxes have a mic button wherever the Web Speech API exists (`speech.ts`). Dictated words go into the box for the user to send; they are never sent on their own.
   - **Project screen:** `ProjectScreen.svelte`'s Summary tab is the project view (#97) as cards (`ProjectSummary.svelte`): Timing, Agents, Resources, Tests & Builds, Features, Prompts. It asks the project's host while the tab shows; an agent row or a prompt's turn opens its terminal (docs/features/project-view.md, "Mobile").
-- **Agent chats** (ACP / Copilot / `/claude`) come later (W7). They need a read-only `*.peek`, and `pendingPermission` in `*.list`.
+- **Agent chats** (ACP / `/claude`) come later (W7). They need a read-only `*.peek`, and `pendingPermission` in `*.list`.
 
 ## Push (W6)
 - **Sender:** the web host, on needs-input, turn ended, surface asks and consent.
@@ -161,20 +161,20 @@ Paths are relative to the repository root.
 ## Auto-continue
 - **Hooks:**
   - `lib/stores/interruptions.svelte.ts` (auto-restart ~346-379, ~502; the marker Restart/Resume ~116-131) → `inline-pty-restart.ts` (`resumeInlinePty` ~114, `restartInlinePty` ~129); `utils/process-resume.ts` (`claude --continue`); `SessionServer/Osc7577.cs`, `ProgramResume.cs`.
-  - Recovered chats: `AcpChat.svelte` ~505-526 (`acp.create {resumeAgentSessionId}`), `CopilotChat.svelte` ~490 (`copilot.create {resumeSessionId}`), `ClaudeChat.svelte` ~162-184 (`--resume`).
+  - Recovered chats: `AcpChat.svelte` ~505-526 (`acp.create {resumeAgentSessionId}`), `ClaudeChat.svelte` ~162-184 (`--resume`).
 - **Detection,** in the daemon (`SessionServer/AutoContinue.cs`):
   - Was a turn open at the cut?
     - Terminal Claude Code: a `ClaudeTurnTail` classifier reads Claude's JSONL tail, with the containment of `Capabilities/ClaudeSessionDirectory.cs` (UUID only, bounded). It returns `open` (last is a user prompt or tool_result, or an unanswered tool_use), `ended` (end_turn), `ended-error` (isApiErrorMessage) or `user-interrupted`. The id comes from the resume argv or the OSC 7577 record; for `--continue`, the newest file in the encoded cwd. The persisted last activity transition is backup evidence.
-    - ACP / Copilot: the journal works out `cutMidTurn` on read-back and reports it on `*.list` / `*.attached`.
+    - ACP: the journal works out `cutMidTurn` on read-back and reports it on `*.list` / `*.attached`.
     - `/claude` pipes: no `result` after the last turnStart.
   - After the resume: idle (a non-generic verdict for an agent with prompt rules), quiet past `QuietBeforeIdle` plus a settle, NOT needs-input (never answer a trust prompt). For chats: the resume finished and no turn is running.
 - **Delivery:**
   - Terminals: the restart or resume spawn carries `autoContinue: {text, cut}` (forwarded like `respawnOf` at `App/Handlers/ProcessHandler.cs` ~263). The daemon waits on `ManagedProcess.NextActivityChange` up to 120 s, then writes with a new `InputPolicy.AutoContinue`: screen required, idle only, agent prompt required, no ownership check, `DraftRule.WaitThenSkip`, `EnterRetries 3`, `LogName "input.autoContinue"`.
-  - Chats: `acp.create` / `copilot.create {autoContinue}`, sent after the load succeeds.
+  - Chats: `acp.create {autoContinue}`, sent after the load succeeds.
 - **Guardrails:**
   - Once per cut: armed per (process, cut id = the dead daemon's instance id or the reconnect epoch); the record keeps `autoContinuedForCut`.
   - Only `open` or `ended-error` count.
-  - Disarmed by user input: a `userInputSeq` bumped in `UserDraft.ObserveUser`, plus any `acp.input` / `copilot.send` / typed message, plus the agent going working or needs-input on its own. A pending draft skips.
+  - Disarmed by user input: a `userInputSeq` bumped in `UserDraft.ObserveUser`, plus any `acp.input` / typed message, plus the agent going working or needs-input on its own. A pending draft skips.
   - Settings: global `agents.autoContinue {enabled, text}`, per agent kind, and a per-pane toggle. The GUI holds them and passes the result when it arms.
   - A visible daemon-owned pinned note on the terminal, with [Turn off for this agent]; a system entry in chat transcripts; `process.notify` reason `auto-continued`; not-submitted shown honestly.
   - A daemon-wide cap of 20 per 10 min.
@@ -347,9 +347,9 @@ could not pair with it. User decision (2026-12-10): **the window pairs it remote
   so a reload keeps it and nothing on the phone can forge it; it ends with the session's expiry, sign-out, the
   device's revocation, any change of its scopes, or the terminal's exit. Every other device rule is judged again by
   the daemon on the resend.
-- **Compose** is `msg.send { typed, whenReady, device }`: `MessageRpcHandler` treats a window sender with no terminal
-  behind it as a device, types the text raw (`Sender.AsUser`, no `[from …]` header) under the device guards
-  (`DeviceMessageWhenReady`), and refuses mailbox mode.
+- **Compose** is `msg.send { typed, interrupt, device }`: `MessageRpcHandler` treats a window sender with no terminal
+  behind it as a device, types the text raw (`Sender.AsUser`, no `[from …]` header) at once under the device guards
+  (`InputPolicy.DeviceMessage`: an unsent line at the computer refuses it), and refuses mailbox mode.
 - **Watches are per socket.** `DeviceSocketHub` follows a `screen:watch`'s correlation id to its reply, records the
   watch against that socket, sends its frames there alone, refuses a device's fifth, and unwatches on close. The
   daemon's per-connection cap is 64 for a window (one router relays every device).

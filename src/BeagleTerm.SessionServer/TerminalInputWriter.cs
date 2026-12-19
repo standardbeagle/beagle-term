@@ -461,8 +461,9 @@ internal sealed class TerminalInputWriter
         if (policy.RequireAgentPrompt)
         {
             if (target.DetectedAgent is not { } agent || verdict.Generic) return InputOutcome.Refused(InputOutcome.NotAnAgent, state);
-            // An agent known only by name reads idle when merely quiet, a question on its screen included.
-            if (!ActivityClassifier.HasPromptRules(agent))
+            // An agent known only by name reads idle when merely quiet, a question on its screen included — unless the
+            // agent said where it is itself (agy's OSC 7501, a lifecycle hook), which is no guess.
+            if (!ActivityClassifier.HasPromptRules(agent) && !ActivityClassifier.IsOwnWord(verdict))
                 return InputOutcome.Refused(InputOutcome.NoPromptRules, state) with { Detail = agent };
         }
         var allowed = policy.Activity switch
@@ -620,6 +621,20 @@ internal sealed record InputPolicy(
             LogName = "input.remote", HolderMustBeNamed = true, AgentOnly = !fullTerminal, RefuseSecretPrompt = true,
         };
 
+    /// <summary>
+    /// A paired device's compose box typed NOW (<c>msg.send</c> typed, not when ready): into the terminal whatever it is
+    /// doing with <paramref name="interrupt"/> — a terminal is never queued by BeagleTerm; a TUI that is busy (Claude
+    /// Code mid-turn) queues typed input itself — its Enter confirmed, under the device rules of
+    /// <see cref="RemoteUserKeys"/>: the holder named, an agent (unless <paramref name="fullTerminal"/>), never a secret
+    /// prompt, and never beside an unsent line at the computer (<c>draft-present</c> at once, as the device's keys).
+    /// </summary>
+    public static InputPolicy DeviceMessage(bool interrupt, bool fullTerminal) =>
+        TypedMessage(interrupt) with
+        {
+            Draft = DraftRule.RefuseIfPresent, LogName = "input.remote", HolderMustBeNamed = true, AgentOnly = !fullTerminal,
+            RefuseSecretPrompt = true,
+        };
+
     /// <summary>A typed <c>msg.send</c>: at its prompt (any state with <paramref name="interrupt"/>), its Enter sent on its own and confirmed.</summary>
     public static InputPolicy TypedMessage(bool interrupt) =>
         new(true, interrupt ? ActivityGate.Any : ActivityGate.IdleOrNeedsInput, false, true, DraftRule.WaitThenType,
@@ -649,6 +664,15 @@ internal sealed record InputPolicy(
     /// </summary>
     public static readonly InputPolicy AutoContinue = new(true, ActivityGate.IdleOnly, true, false, DraftRule.WaitThenSkip,
         LogName: "input.autoContinue", EnterRetries: TerminalInputWriter.DefaultEnterRetries);
+
+    /// <summary>
+    /// A <c>/claude</c> chat's prompt queue (<see cref="ClaudeChatQueueAgent"/>): the daemon writes a queued prompt
+    /// (or the interrupt of Interrupt &amp; send) into the chat's stdin on the user's behalf. A pipes process has no
+    /// screen, no activity verdict to gate on and no draft; the queue decided the moment (a turn's end), and the
+    /// holder rule was applied to the <c>process.queue</c> op that put the prompt there. Logged, never the text.
+    /// </summary>
+    public static readonly InputPolicy ChatQueue = new(false, ActivityGate.Unchecked, false, false, DraftRule.None,
+        LogName: "input.chatQueue");
 }
 
 /// <summary>What is written: raw base64 bytes, or one line made safe here.</summary>

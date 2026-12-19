@@ -98,4 +98,57 @@ describe('TransfersTray', () => {
     expect(left.map((x) => x.dataset.status)).toEqual(['error']);
     expect(left[0].textContent).toContain('Permission denied');
   });
+
+  it('a finished folder row keeps its name, summary, actions and dismiss in separate parts', async () => {
+    // The row that overflowed the old fixed-width card: a long folder name, its summary, and
+    // "Open folder". The name is the only part that may truncate, so it carries the full text in
+    // its tooltip; the button lives in its own actions container; the dismiss is beside the row,
+    // never inside it.
+    const name = 'a-very-long-project-folder-name-that-will-not-fit-the-card';
+    deliver('transfer:started', { transferId: 'f1', fileName: name, operation: 'download', totalBytes: 11_366, folder: true });
+    deliver('transfer:complete', { transferId: 'f1', bytesTransferred: 11_366, duration: 1, filesTransferred: 1, localPath: '/tmp/dest/' + name, folder: true });
+    await settle();
+
+    const item = host!.querySelector('[data-testid="transfers-tray-item"]') as HTMLElement;
+    expect(item.dataset.status).toBe('complete');
+    const nameEl = item.querySelector('[data-testid="transfer-name"]') as HTMLElement;
+    expect(nameEl.getAttribute('title')).toBe(`${name}/`);
+    expect(nameEl.textContent).toBe(`${name}/`);
+
+    const detail = item.querySelector('.transfer-detail') as HTMLElement;
+    expect(detail.textContent).toContain('1 file, 11.1 KB');
+    expect(nameEl.contains(detail)).toBe(false);
+
+    const actions = item.querySelector('[data-testid="transfer-actions"]') as HTMLElement;
+    const open = actions.querySelector('[data-testid="transfer-open-folder"]') as HTMLButtonElement;
+    expect(open).not.toBeNull();
+    expect(open.getAttribute('title')).toBe('/tmp/dest/' + name);
+    expect(actions.contains(nameEl) || actions.contains(detail)).toBe(false);
+    // Order in the row: name, summary, actions.
+    expect(nameEl.compareDocumentPosition(detail) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(detail.compareDocumentPosition(actions) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    const dismiss = item.querySelector('[data-testid="transfers-tray-dismiss"]') as HTMLButtonElement;
+    expect(dismiss.parentElement).toBe(item);
+    expect(item.querySelector('.tray-widget')!.contains(dismiss)).toBe(false);
+
+    // A folder download stays until dismissed, however long it has been.
+    await vi.advanceTimersByTimeAsync(10_000);
+    await settle();
+    expect(host!.querySelectorAll('[data-testid="transfers-tray-item"]')).toHaveLength(1);
+  });
+
+  it('every row state puts its name in a tooltip-carrying part and its buttons in an actions container', async () => {
+    deliver('transfer:started', { transferId: 'a', fileName: 'running.iso', operation: 'upload', totalBytes: 100 });
+    deliver('transfer:started', { transferId: 'e', fileName: 'broken.bin', operation: 'download', totalBytes: 1 });
+    deliver('transfer:error', { transferId: 'e', error: 'Permission denied' });
+    await settle();
+    const items = [...host!.querySelectorAll<HTMLElement>('[data-testid="transfers-tray-item"]')];
+    expect(items.map((x) => x.dataset.status)).toEqual(['active', 'error']);
+    for (const [item, name] of [[items[0], 'running.iso'], [items[1], 'broken.bin']] as const) {
+      expect(item.querySelector('[data-testid="transfer-name"]')!.getAttribute('title')).toBe(name);
+      const actions = item.querySelector('[data-testid="transfer-actions"]') as HTMLElement;
+      expect(actions.querySelector('button')).not.toBeNull();
+    }
+  });
 });

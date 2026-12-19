@@ -1,8 +1,9 @@
 import { test, expect } from '../fixtures/shared';
 import type { BrowserContext, Page } from '@playwright/test';
 import {
-  resetAppState, textarea, runCommand, waitForSession, checkWslFixture, checkWslSessionServer,
-  getDefaultWslDistro, xtermContainer, focusXterm, isWindows, statusMenu
+  leaveOneShell, resetAppState, textarea, runCommand, waitForSession, checkWslFixture, checkWslSessionServer,
+  getDefaultWslDistro, xtermContainer, focusXterm, isWindows, statusMenu, closeDockedProcesses,
+  hostLabelPattern, foregroundHostLabel
 } from '../fixtures/index';
 
 /**
@@ -95,10 +96,23 @@ async function contextMenuAction(page: Page, nth: number, label: RegExp): Promis
 }
 
 test.describe('Process docking', () => {
+  // These tests dock "the first process": a terminal an earlier spec left first goes back into its shell when its
+  // card is clicked, and is then no process at all.
+  test.beforeAll(async ({ localPage }) => {
+    test.setTimeout(120_000);
+    await leaveOneShell(localPage);
+  });
+
   test.beforeEach(async ({ localPage }) => {
     await resetAppState(localPage);
     // A process left docked would make the context menu offer "Restore from dock" instead.
     await emptyDock(localPage);
+  });
+
+  // The worker page outlives this file, and a terminal left docked is still running: its rows and its xterm were
+  // the next spec's (focus.spec read it as its own program; split-panes counted five processes for two).
+  test.afterAll(async ({ localPage }) => {
+    await closeDockedProcesses(localPage);
   });
 
   test('dock reduces a process to a right-rail card and restore brings it back', async ({
@@ -430,7 +444,7 @@ test.describe('Process docking', () => {
 
   // The prefix key (prefix-key.svelte.ts): Ctrl+B, then d, docks the process in front — from
   // inside a focused terminal too, where every other app chord stands down.
-  test('Ctrl+B then d docks the focused process, from inside its terminal', async ({
+  test('Ctrl+B then d docks the focused terminal, from inside it, and not the shell around it', async ({
     localPage: page
   }) => {
     test.setTimeout(120_000);
@@ -453,7 +467,8 @@ test.describe('Process docking', () => {
     await expect(page.getByTestId('prefix-indicator')).toHaveCount(0);
 
     await expect(dockCards(page)).toHaveCount(cards + 1, { timeout: 5_000 });
-    await expect(page.locator(`aside.dock-sidebar .dock-card[data-process-id="${front}"]`)).toHaveCount(1);
+    await expect(page.locator(`aside.dock-sidebar .dock-card[data-process-id="${front}"]`)).toHaveCount(0);
+    await expect(page.locator(`.children[data-active] [data-testid="process-row"][data-process-id="${front}"]`)).toHaveAttribute('data-foreground', /.*/);
   });
 });
 
@@ -469,6 +484,7 @@ test.describe('Docking an inline terminal on a WSL tab', () => {
   let wslContext: BrowserContext | undefined;
   let wslPage: Page | undefined;
   let skipReason: string | null = null;
+  let wslDistro: string | undefined;
 
   test.beforeAll(async ({ browser }) => {
     test.setTimeout(240_000);
@@ -476,6 +492,7 @@ test.describe('Docking an inline terminal on a WSL tab', () => {
     if (!(await checkWslFixture())) { skipReason = 'WSL not available'; return; }
     const distro = await getDefaultWslDistro();
     if (!distro) { skipReason = 'no WSL distro with pwsh installed'; return; }
+    wslDistro = distro;
     if (!(await checkWslSessionServer())) { skipReason = 'WSL session server not deployed'; return; }
     wslContext = await browser.newContext();
     wslPage = await wslContext.newPage();
@@ -491,18 +508,34 @@ test.describe('Docking an inline terminal on a WSL tab', () => {
     test.setTimeout(180_000);
     const page = wslPage!;
     await resetAppState(page);
-    // The local docking tests above leave cards on the same desktops this page shows.
-    await emptyDock(page);
+    // The local docking tests above leave cards on the same desktops this page shows. They are
+    // SHUT DOWN here, never restored: emptyDock's ↗ puts the restored process in front, and the
+    // one the local tests leave is a local shell — `/x bash` then ran on THIS computer, beside a
+    // WSL tab pushed to the background, and the terminal it drew read `PS C:\...` from the local
+    // test's parked `/x pwsh` (measured: foreground `wsl` before the dock was emptied, `local` after).
+    await closeDockedProcesses(page);
+    await expect(dockCards(page)).toHaveCount(0, { timeout: 10_000 });
+    // The proof the command bar is the WSL tab's: the status bar names the FOREGROUND process's host.
+    await expect(foregroundHostLabel(page))
+      .toHaveText(hostLabelPattern(wslDistro!), { timeout: 10_000 });
+
+    // Other processes on this desktop keep their terminals mounted in parked (hidden) slots, so the
+    // shared xterm locator can resolve to one of theirs: only the foreground's unparked slot counts.
+    const liveXterm = page.locator('.desktop-content:not(.hidden) .exec-slot:not(.parked) .inline-pty .xterm').last();
+    const focusLiveXterm = async () => {
+      await liveXterm.click({ position: { x: 20, y: 6 } });
+      await liveXterm.locator('.xterm-helper-textarea').focus();
+    };
 
     // Docked from the BLOCK, not the taskbar: on a one-process tab the taskbar (and its menu) is
     // not even on screen, and its menu docks desktop processes, which this terminal is not.
     await textarea(page).fill('/x bash');
     await textarea(page).press('Enter');
-    await expect(xtermContainer(page)).toContainText('$', { timeout: 45_000 });
-    await focusXterm(page);
+    await expect(liveXterm).toContainText('$', { timeout: 45_000 });
+    await focusLiveXterm();
     await page.keyboard.type('echo dock-wsl-marker');
     await page.keyboard.press('Enter');
-    await expect(xtermContainer(page)).toContainText('dock-wsl-marker', { timeout: 15_000 });
+    await expect(liveXterm).toContainText('dock-wsl-marker', { timeout: 15_000 });
 
     const block = page.locator('.desktop-content:not(.hidden) .exec-slot:not(.parked) .execution-block').last();
     // An inline terminal carries the container controls every desktop process does, done to the
@@ -528,14 +561,14 @@ test.describe('Docking an inline terminal on a WSL tab', () => {
     await dockCards(page).first().locator('.dock-restore').click();
     await expect(dockCards(page)).toHaveCount(0, { timeout: 5_000 });
     await expect.poll(processIds, { timeout: 10_000 }).toEqual(before);
-    await expect(xtermContainer(page)).toContainText('dock-wsl-marker', { timeout: 20_000 });
+    await expect(liveXterm).toContainText('dock-wsl-marker', { timeout: 20_000 });
     // Back from the dock, the keyboard is the terminal's: no click needed before typing
     // (center-focus.svelte.ts — the command bar is hidden while a terminal is in front).
     await expect(
       page.locator('.desktop-content:not(.hidden) .exec-slot:not(.parked) .xterm-helper-textarea').last()
     ).toBeFocused({ timeout: 10_000 });
 
-    await focusXterm(page);
+    await focusLiveXterm();
     await page.keyboard.type('exit\n');
   });
 });

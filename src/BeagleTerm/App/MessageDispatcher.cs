@@ -239,6 +239,7 @@ internal sealed class MessageDispatcher : IDisposable
             // one channel through which paths, hosts and inner RPC text would otherwise reach the
             // client without anyone deciding to send them.
             DiagnosticLog.Log($"Handler for '{type}' threw: {ex}");
+            Telemetry.AppTelemetry.Error(ex);
             SendError($"Error handling '{type}': {ErrorSanitizer.ForClient(ex)}", "handler_error", ids, requestId);
         }
     }

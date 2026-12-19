@@ -12,6 +12,11 @@
      * first phrase on its line). State words, ages and host tags never set this: they are never cut.
      */
     elide?: boolean;
+    /**
+     * A slot whose text has not arrived yet (a row's place, before the daemon's listing names it): drawn as a
+     * fixed-size bar so the line is already there and the text fills it instead of adding a line.
+     */
+    skeleton?: boolean;
   }
 </script>
 
@@ -29,25 +34,40 @@
 
   interface Props {
     phrases: MetaPhrase[];
-    /** A leading phrase that is markup rather than text — the host tag. Never cut. */
+    /** A leading phrase that is markup rather than text. Never cut. */
     lead?: Snippet;
+    /**
+     * A phrase after the state words that is markup rather than text — a desktop row's machine (Decision 3: `idle ·
+     * buildhost2`). Placed after `phrases.slice(0, tailAt)` and before the rest, so the phrases that may be dropped when the
+     * line is full (a branch, a path) go first and the machine stays.
+     */
+    tail?: Snippet;
+    /** Where `tail` goes among `phrases`; the end when absent. */
+    tailAt?: number;
   }
 
-  let { phrases, lead }: Props = $props();
+  let { phrases, lead, tail, tailAt }: Props = $props();
+  const cut = $derived(tailAt ?? phrases.length);
 </script>
 
-{#if lead || phrases.length > 0}
+{#if lead || tail || phrases.length > 0}
   <span class="m">
     <span class="sgw">
       {#if lead}<span class="sg keep">{@render lead()}</span>{/if}
       {#each phrases as p, i (p.key)}
-        <span
-          class="sg {p.tone ?? ''}"
-          class:d={i > 0 || !!lead}
-          class:elide={p.elide}
-          title={p.title}
-        >{p.text}</span>
+        {#if tail && i === cut}<span class="sg keep" class:d={i > 0 || !!lead} data-testid="meta-tail">{@render tail()}</span>{/if}
+        {#if p.skeleton}
+          <span class="sg skel" class:d={i > 0 || !!lead} aria-hidden="true" data-testid="meta-skeleton"><span class="bar"></span></span>
+        {:else}
+          <span
+            class="sg {p.tone ?? ''}"
+            class:d={i > 0 || !!lead}
+            class:elide={p.elide}
+            title={p.title}
+          >{p.text}</span>
+        {/if}
       {/each}
+      {#if tail && cut >= phrases.length}<span class="sg keep" class:d={phrases.length > 0 || !!lead} data-testid="meta-tail">{@render tail()}</span>{/if}
     </span>
   </span>
 {/if}
@@ -97,6 +117,32 @@
     width: 12px;
     text-align: center;
     color: var(--text-subtle);
+  }
+
+  /* A slot still loading: one line's height, a quiet bar where its words will be. */
+  .sg.skel {
+    display: inline-flex;
+    align-items: center;
+    height: 1.5em;
+  }
+
+  .sg.skel .bar {
+    display: block;
+    width: 7.5em;
+    max-width: 100%;
+    height: 0.7em;
+    border-radius: 3px;
+    background: color-mix(in srgb, var(--text-subtle) 22%, transparent);
+    animation: meta-skel-pulse 1.2s ease-in-out infinite alternate;
+  }
+
+  @keyframes meta-skel-pulse {
+    from { opacity: 0.55; }
+    to { opacity: 1; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .sg.skel .bar { animation: none; }
   }
 
   .sg.needs { color: var(--tx-needs); font-weight: 600; }

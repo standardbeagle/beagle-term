@@ -108,7 +108,7 @@ func uiHelp(domain string) string {
 var uiNotes = map[string]string{
 	"editor":  "write leaves the buffer unsaved; close refuses unsaved changes (dirty)",
 	"panel":   "kind: one of kinds",
-	"chat":    "kind: acp|copilot|claude",
+	"chat":    "kind: acp|claude; agent (acp only): copilot|agy|opencode|codex|cursor|<ACP command>; permission (acp only): ask|accept-edits|allow-all (allow-all from a terminal asks the user in the window first; declined -> refused)",
 	"browser": "click needs ref or selector; panel: id from list/open, omit for newest; watch long-polls lines since the last call",
 	"window":  "screenshot returns the window as an image",
 }
@@ -164,6 +164,17 @@ func uiArgs(a map[string]any) (map[string]any, error) {
 	return nil, errors.New("args must be an object")
 }
 
+// withStaleNote adds to the help, when an upgrade replaced this binary after it started, that it is
+// stale: an MCP server outlives the install it was started from, and its help then describes the old
+// verbs. One answered `viewer: open(path*,desktop)` days after viewer panels shipped and dropped the
+// `panel` an agent sent, so the agent's "open as a panel" opened an overlay.
+func withStaleNote(help string) string {
+	if note := staleBinaryNote(); note != "" {
+		return help + "\n" + note + "."
+	}
+	return help
+}
+
 func uiUnknown(domain, cmd string) error {
 	return fmt.Errorf("unknown %s cmd %q. %s", domain, cmd, uiHelp(domain))
 }
@@ -171,7 +182,7 @@ func uiUnknown(domain, cmd string) error {
 func uiHandle(s *mcpServer, a map[string]any) (string, error) {
 	domain, cmd := strArg(a, "domain"), strings.ReplaceAll(strArg(a, "cmd"), "-", "_")
 	if domain == "help" || domain == "" {
-		return uiHelp(""), nil
+		return withStaleNote(uiHelp("")), nil
 	}
 	known := false
 	for _, d := range uiDomains {
@@ -181,7 +192,7 @@ func uiHandle(s *mcpServer, a map[string]any) (string, error) {
 		return "", fmt.Errorf("unknown domain %q. %s", domain, uiHelp(""))
 	}
 	if cmd == "" || cmd == "help" {
-		return uiHelp(domain), nil
+		return withStaleNote(uiHelp(domain)), nil
 	}
 	args, err := uiArgs(a)
 	if err != nil {

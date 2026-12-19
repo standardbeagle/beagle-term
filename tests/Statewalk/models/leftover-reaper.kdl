@@ -1,0 +1,101 @@
+// Leftover processes of a terminal's agent (Leftovers/LeftoverWatch, LeftoverRules). Claude Code runs a Monitor as
+// `tail -F file | ugrep …` under a wrapper shell, and the agent reads the filter's output. Seen on the hub: wrappers die
+// and leave the tail reparented to init while the agent still reads it (live), and agents end and leave the tail
+// following a file nobody reads (a leftover) - for weeks. Being reparented proves nothing; the owner ending does.
+//
+// One agent, fixture: its Monitor tail (a follower: clear once the agent ends) and a server it started (not a follower:
+// uncertain, the user decides). The daemon notices a leftover on a sweep (only once its owner has ended), ends a clear
+// one after the grace (SIGTERM, then SIGKILL if it ignores that), and only reports an uncertain one: the user's Clean up
+// ends it, Keep leaves it.
+//
+// Safety: nothing is signalled or ended while its agent runs (`no-live-work-reaped`), the server is never ended by the
+// daemon alone (no daemon action leaves Reported). Progress: every state a proven leftover can be in has a way on - the
+// tail's only terminal state is Ended once the agent has ended (`statewalk check` reports a deadlock otherwise).
+// The unprotected variant (unprotected/leftover-reaper.kdl) notices by orphanhood alone, as a ppid==1 sweep would:
+// statewalk check finds the live Monitor ended.
+// Checked only: LeftoverRulesTests / LeftoverWatchTests drive the same cases through the rule and the watch on fake
+// process tables, and LeftoverReapLinuxTests on this host's real /proc.
+model "leftover-reaper"
+fixture "agent-with-a-monitor-and-a-server"
+
+actor "agent" role="agent"
+actor "daemon" role="daemon"
+actor "user" role="user"
+
+machine "Agent" {
+    state "Running" initial=#true terminal=#true observe="its CLAUDE_PID is alive and no younger than its tools"
+    state "Ended" terminal=#true observe="no process has its pid, or a younger one does"
+    instance "agent"
+
+    action "agentEnds" environment=#true description="the agent exits (or is killed); its tools are not told" {
+        move from="Running" to="Ended"
+        roles "agent"
+    }
+}
+
+machine "Wrapper" {
+    state "Alive" initial=#true terminal=#true observe="the Monitor's wrapper shell is the tail's parent"
+    state "Gone" terminal=#true observe="the tail's parent is init (or a subreaper)"
+    instance "wrapper"
+
+    action "wrapperDies" environment=#true description="the wrapper shell exits; the tail is reparented" {
+        move from="Alive" to="Gone"
+        roles "agent"
+    }
+}
+
+machine "Tail" {
+    state "Following" initial=#true terminal=#true observe="leftover.list does not list it"
+    state "Proven" observe="leftover.list lists it as clear; its grace is running"
+    state "Due" observe="its grace has passed"
+    state "Termed" observe="SIGTERM sent; it has not exited"
+    state "Ended" terminal=#true observe="it is gone; the log and the host notice name it"
+    instance "tail"
+
+    action "noticeTail" description="a sweep judges it: its agent has ended and it is a follower" {
+        move from="Following" to="Proven"
+        roles "daemon"
+        requires "agent is Ended"
+    }
+    action "graceElapses" environment=#true description="two minutes of sweeps have seen it" {
+        move from="Proven" to="Due"
+        roles "daemon"
+    }
+    action "term" description="SIGTERM through a pidfd checked against its start time" {
+        move from="Due" to="Termed"
+        roles "daemon"
+    }
+    action "exitsOnTerm" environment=#true description="it exits on SIGTERM" {
+        move from="Termed" to="Ended"
+        roles "daemon"
+    }
+    action "kill" description="still there after five seconds: SIGKILL" {
+        move from="Termed" to="Ended"
+        roles "daemon"
+    }
+}
+
+machine "Server" {
+    state "Serving" initial=#true terminal=#true observe="leftover.list does not list it"
+    state "Reported" terminal=#true observe="leftover.list lists it as uncertain; a host notice asks Clean up / Keep"
+    state "Kept" terminal=#true observe="no longer listed or asked about"
+    state "Ended" terminal=#true observe="it is gone"
+    instance "server"
+
+    action "noticeServer" description="a sweep judges it: its agent has ended, but it is not a follower" {
+        move from="Serving" to="Reported"
+        roles "daemon"
+        requires "agent is Ended"
+    }
+    action "userCleansUp" description="the notice's Clean up (or beaglectl procs leftover --reap --pid)" {
+        move from="Reported" to="Ended"
+        roles "user"
+    }
+    action "userKeeps" description="the notice's Keep" {
+        move from="Reported" to="Kept"
+        roles "user"
+    }
+}
+
+invariant "no-live-work-reaped" "(tail is Termed or tail is Ended or server is Ended) => agent is Ended"
+invariant "proven-only-when-owner-ended" "(tail is Proven or tail is Due or server is Reported) => agent is Ended"

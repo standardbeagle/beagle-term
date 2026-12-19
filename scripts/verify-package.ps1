@@ -106,6 +106,16 @@ if ($Rid -eq 'win-x64') {
     }
 }
 
+# No statewalk pause points (src/BeagleTerm.SessionServer/StatewalkSeams.cs): they are compiled only in the Statewalk
+# configuration the model driver builds with, and a package built from anything else carries neither the type nor a
+# call to it. A daemon that has them would let a test hook stop its threads; this is the package-side half of
+# StatewalkSeamsAbsentTests.
+$seamed = @('BeagleTerm.SessionServer.dll', 'session-server/linux-x64/BeagleTerm.SessionServer.dll', 'session-server/linux-x64-fd/BeagleTerm.SessionServer.dll') |
+    ForEach-Object { Join-Path $Path $_ } | Where-Object { Test-Path $_ } | Where-Object {
+        [System.Text.Encoding]::Latin1.GetString([System.IO.File]::ReadAllBytes($_)).Contains('StatewalkSeams')
+    }
+foreach ($dll in $seamed) { $problems += "$dll was built with the statewalk pause points (Configuration=Statewalk): rebuild it as Release" }
+
 # Remote-deploy payloads plus the hash stale-binary detection compares. Without the .hash
 # the remote silently keeps running an old server forever.
 foreach ($variant in @('linux-x64', 'linux-x64-fd')) {
@@ -186,6 +196,18 @@ foreach ($variant in @('linux-x64', 'linux-x64-fd')) {
         foreach ($lib in @('libe_sqlite3.so', 'libporta_pty.so', 'Microsoft.Data.Sqlite.dll', 'NOTICE')) {
             if (-not (Test-Path (Join-Path $dir $lib))) { $problems += "session-server/$variant missing $lib" }
         }
+        # Size: debugger-only files and non-English satellites stay out of what is pushed to hosts
+        # (BeagleTerm.SessionServer.csproj TrimRemotePayload, Directory.Build.props).
+        $debugOnly = @(Get-ChildItem $dir -Recurse -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.Extension -eq '.pdb' -or $_.Name -in @('libmscordaccore.so', 'libmscordbi.so', 'createdump') })
+        if ($debugOnly.Count -gt 0) {
+            $problems += "session-server/$variant carries debugger-only files: $(($debugOnly | Select-Object -First 5 | ForEach-Object Name) -join ', ')"
+        }
+        $satellites = @(Get-ChildItem $dir -Recurse -File -Filter '*.resources.dll' -ErrorAction SilentlyContinue |
+            Where-Object { $_.Directory.Name -notmatch '^en(-|$)' })
+        if ($satellites.Count -gt 0) {
+            $problems += "session-server/$variant carries non-English satellite assemblies ($($satellites.Count), e.g. $($satellites[0].Directory.Name)/$($satellites[0].Name)): SatelliteResourceLanguages=en is not in effect"
+        }
     }
 }
 
@@ -203,10 +225,25 @@ if ($dllCount -lt 20) {
 # --run proves the PowerShell SDK boots from the package directory and executes a script — the
 # first thing a local session does. Only possible when this machine can execute the package's
 # RID; a cross-RID package says so instead of passing silently.
+# A self-contained package (BEAGLE_SELF_CONTAINED, the Linux and macOS archives) carries the runtime, and
+# LocalSessionBridge starts its daemon through the apphost, not `dotnet exec`: run it the same way.
+$selfContained = @('libcoreclr.so', 'libcoreclr.dylib', 'coreclr.dll') | Where-Object { Test-Path (Join-Path $Path $_) }
+$serverApphost = Join-Path $Path $(if ($Rid -like 'win-*') { 'BeagleTerm.SessionServer.exe' } else { 'BeagleTerm.SessionServer' })
+if ($selfContained) {
+    Write-Host "  self-contained: the package carries the .NET runtime"
+    if (-not (Test-Path $serverApphost)) { $problems += "self-contained package has no $(Split-Path -Leaf $serverApphost) apphost: the local daemon could not start without dotnet" }
+    $appConfigText = Get-Content (Join-Path $Path 'BeagleTerm.runtimeconfig.json') -Raw -ErrorAction SilentlyContinue
+    if ($appConfigText -and $appConfigText -notmatch 'includedFrameworks') { $problems += 'the package carries libcoreclr but BeagleTerm.runtimeconfig.json is framework-dependent (mixed publish)' }
+}
+
 function Invoke-PackagedServer([string[]]$ServerArgs, [int]$TimeoutSeconds) {
-    $psi = [System.Diagnostics.ProcessStartInfo]::new('dotnet')
-    $psi.ArgumentList.Add('exec')
-    $psi.ArgumentList.Add((Join-Path $Path 'BeagleTerm.SessionServer.dll'))
+    if ($selfContained) {
+        $psi = [System.Diagnostics.ProcessStartInfo]::new($serverApphost)
+    } else {
+        $psi = [System.Diagnostics.ProcessStartInfo]::new('dotnet')
+        $psi.ArgumentList.Add('exec')
+        $psi.ArgumentList.Add((Join-Path $Path 'BeagleTerm.SessionServer.dll'))
+    }
     foreach ($a in $ServerArgs) { $psi.ArgumentList.Add($a) }
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
@@ -232,7 +269,7 @@ if ($SkipSmoke) {
     Write-Host 'Smoke run skipped (-SkipSmoke): artifacts checked, behaviour NOT exercised' -ForegroundColor Yellow
 } elseif (-not $canRun) {
     Write-Host "Smoke run skipped: a $Rid package cannot execute on this $hostOs-$hostArch host; artifacts checked, behaviour NOT exercised" -ForegroundColor Yellow
-} elseif (-not (Get-Command dotnet -ErrorAction SilentlyContinue)) {
+} elseif (-not $selfContained -and -not (Get-Command dotnet -ErrorAction SilentlyContinue)) {
     $problems += 'cannot smoke-run the session server: dotnet is not on PATH'
 } elseif (Test-Path (Join-Path $Path 'BeagleTerm.SessionServer.dll')) {
     $version = Invoke-PackagedServer @('--version') 60

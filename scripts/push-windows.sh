@@ -16,15 +16,25 @@
 # server outlives it, a remote host's daemon included. The local daemon ON that machine is stopped
 # by the install (its local terminals end). A remote daemon is left alone until the new GUI connects
 # and asks to replace it — answering Replace there ends that host's running terminals.
+#
+# One push at a time per machine: the sync and install run under a lock held ON the machine
+# (push-windows-lock.sh), so a second push waits for the first to finish installing — up to
+# BEAGLE_PUSH_LOCK_WAIT seconds (1200), then fails having sent nothing — instead of both rsyncing
+# --delete into the same .incoming folder and installing a mix of two builds. The lock covers the
+# target only: the build reads this checkout, so pushes run from one shared checkout still race on it.
+# Push a given commit from a worktree of its own:
+#   wt=$(mktemp -d) && git worktree add --detach "$wt" <commit> && (cd "$wt" && tman push-win <host>); git worktree remove --force "$wt"
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=push-windows-lock.sh
+. "$REPO_ROOT/scripts/push-windows-lock.sh"
 build=1
 host="${BEAGLE_PUSH_HOST:-}"
 for arg in "$@"; do
     case "$arg" in
         --no-build) build=0 ;;
-        -h|--help) sed -n '2,19p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,26p' "$0"; exit 0 ;;
         -*) echo "unknown option: $arg" >&2; exit 2 ;;
         *) host="$arg" ;;
     esac
@@ -58,6 +68,13 @@ case "$profile" in
 esac
 incoming="$profile/.local/opt/beagle-term.incoming"
 tools="$profile/.local/opt/beagle-term.push-tools"
+
+# Held from the first write into .incoming to the end of the install; released on success, failure,
+# Ctrl-C, and (by the lock's own design) a kill that runs no trap.
+trap push_lock_release EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+push_lock_acquire "$host" "${BEAGLE_PUSH_LOCK_WAIT:-1200}" || exit 1
 
 echo "==> Syncing $pkg -> $host:$incoming"
 # By checksum, not time: build.sh republishes from clean, so every file has a new mtime and a time

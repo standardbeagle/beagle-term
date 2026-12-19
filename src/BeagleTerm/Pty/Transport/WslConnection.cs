@@ -23,7 +23,7 @@ public enum WslConnectionState
 /// Auto-deploys the server binary from the app's embedded session-server dir
 /// into ~/.beagle-term/ inside WSL on first connect.
 /// </summary>
-internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
+internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader, ITreeDownloader
 {
     /// <summary>
     /// A WSL distro reads the Windows filesystem through its own <c>/mnt</c> view, so the
@@ -52,6 +52,64 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
 
         progress?.Report(new TreeUploadProgress(bytes, bytes, null));
         return new TreeUploadResult(files, bytes, WslTreeUploadScript.ParseMethod(stdout), skippedLinks);
+    }
+
+    /// <summary>
+    /// The distro writes the Windows disk through its own <c>/mnt</c> view, so the copy runs entirely
+    /// inside it: one call measures the folder (and refuses one that contains the staging directory),
+    /// a second copies it with <c>rsync -a</c> or <c>cp -a</c> — symbolic links stay links — into the
+    /// staging directory. Nothing crosses the bridge but the scripts and their exit status. The copy
+    /// reports nothing as it runs, so progress (and the bounds check on what actually arrives) comes
+    /// from watching the staging directory fill on this side.
+    /// </summary>
+    public async Task<TreeDownloadResult> DownloadTreeAsync(
+        string remotePath, TreeDownloadTarget target,
+        IProgress<TreeDownloadProgress>? progress, CancellationToken ct)
+    {
+        var stagingWindows = Path.GetFullPath(target.StagingDir);
+        var estimate = TreeMeasureScript.Parse(
+            await RunWslAsync(WslTreeDownloadScript.BuildMeasure(remotePath, stagingWindows), ct, ProbeTimeoutMs * 4, "download"));
+        target.Admit(estimate);
+        progress?.Report(new TreeDownloadProgress(0, estimate.Bytes, 0, null));
+
+        // Same budget shape as the upload: a floor for wsl.exe and rsync's scan, then 5 MB/s through drvfs.
+        var timeoutMs = (int)Math.Clamp(60_000 + estimate.Bytes / (5L * 1024 * 1024) * 1000, 60_000, 60 * 60_000);
+        using var copy = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        Exception? limit = null;
+        var watcher = StagingWatcher.WatchAsync(target, estimate.Bytes, progress,
+            ex => { limit = ex; copy.Cancel(); }, TimeSpan.FromSeconds(1), copy.Token);
+        string stdout;
+        try
+        {
+            stdout = await RunWslAsync(WslTreeDownloadScript.BuildCopy(remotePath, stagingWindows), copy.Token, timeoutMs, "download");
+        }
+        catch (OperationCanceledException) when (limit is not null)
+        {
+            throw limit;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException and not TreeDownloadException and not ConnectionFailedException)
+        {
+            DiagnosticLog.Log($"[WslConnection] tree download copy failed: {ex}");
+            throw new TreeDownloadException(TreeDownloadFailure.ReadFailed, inner: ex);
+        }
+        finally
+        {
+            copy.Cancel();
+            await watcher;
+        }
+
+        var (files, bytes, _) = LocalTreeInventory.Measure([target.StagingDir], ct);
+        target.CheckArrived(bytes, files);
+        var links = CountLinks(target.StagingDir);
+        progress?.Report(new TreeDownloadProgress(bytes, bytes, files, null));
+        return new TreeDownloadResult(files, bytes, WslTreeDownloadScript.ParseMethod(stdout), [], links);
+    }
+
+    private static int CountLinks(string dir)
+    {
+        var links = new List<string>();
+        foreach (var _ in LocalTreeWalker.Walk(dir, links, CancellationToken.None)) { }
+        return links.Count;
     }
 
     // Per instance (RemoteHostLayout): the default instance's are the historical ~/.beagle-term/….
@@ -178,6 +236,8 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
     public WslConnectionState State => _state;
 
     public WslTransportConfig Config => _config;
+
+    private protected override TransportConfig? HostConfig => _config;
 
     public override string? HostLabel => _config.HostLabel;
 
@@ -434,7 +494,7 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
     }
 
     // Budget: the script's own bounded wait plus room for the round trip.
-    private protected override async Task<string?> RunDeployLockScriptAsync(string script, CancellationToken ct)
+    private protected override async Task<string?> RunHostScriptAsync(string script, CancellationToken ct)
         => await RunWslAsync(script, ct, (DeployLockWaitSeconds + 15) * 1000, "deploy-lock").ConfigureAwait(false);
 
     private protected override async Task RunHostCleanupAsync(string script, CancellationToken ct)
@@ -595,13 +655,12 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
         new(null, stage, detail, null, null, null, null, Array.Empty<string>());
 
     /// <summary>Keeps the previous server after a failed upgrade, or fails the connect naming why.</summary>
-    private async Task KeepPreviousServerAsync(DeployStep step, StagedDeploy.Report failure, CancellationToken ct)
+    private protected override async Task KeepPreviousServerAsync(DeployStep step, StagedDeploy.Report failure, CancellationToken ct)
     {
         if (!await TryKeepPreviousServerAsync(step, failure, ct))
-            throw new ConnectionFailedException(ConnectionFailureReason.DeployFailed,
-                detail: $"Staged upgrade on {Host} failed at {failure.FailedStage}: {failure.FailedDetail}; " +
-                        "no previous session server of this flavor to keep",
-                stage: DeployStage, host: Host, hint: failure.UserPhrase());
+            throw DeployFailed(failure,
+                $"Staged upgrade on {Host} failed at {failure.FailedStage}: {failure.FailedDetail}; " +
+                "no previous session server of this flavor to keep");
     }
 
     /// <summary>
@@ -857,6 +916,9 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
     {
         if (DaemonStartStoppedUnbound(report))
             DiagnosticLog.Log($"WSL daemon start on {Host}: {DaemonStoppedNote}; it was stopped and its socket/pid files removed");
+        if (DaemonStartBoundElsewhere(report) is { } boundAt)
+            DiagnosticLog.Log($"WSL daemon start on {Host}: the daemon announced its socket at {boundAt}, not where this " +
+                "connection computed it; it was left running");
         if (DaemonStartReportedRunning(report))
         {
             DiagnosticLog.Log($"WSL daemon start reported the socket bound on {Host}; skipping the socket poll");

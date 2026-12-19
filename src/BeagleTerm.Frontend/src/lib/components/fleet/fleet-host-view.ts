@@ -6,7 +6,7 @@
  * tman has none. A machine BeagleTerm is connected to that the inventory does not name keeps its own group.
  */
 import type { FleetMachine, FleetSnapshot, FleetUsageSeries } from '$lib/types/fleet';
-import { finishGroup, shareAlerts, sumTotal, type HostGroupView, type HostRowView, type MeasureView } from '$lib/components/hosts/host-rows';
+import { alertLevel, finishGroup, shareAlerts, sumTotal, type HostGroupView, type HostRowView, type MeasureView } from '$lib/components/hosts/host-rows';
 import { groupHosts, machineCapacity, surfaceBooked, type HostGroup } from '$lib/utils/fleet-view';
 
 /** A work target's tag: its OS, and its surface when it is not the machine itself (a WSL distro, a container). */
@@ -46,7 +46,9 @@ export function fleetGroupView(group: HostGroup, snapshot: Pick<FleetSnapshot, '
         ? { fraction: side.share, cores: side.shareCap?.cores, memMb: split?.memMb !== undefined ? side.shareCap?.memMb : undefined }
         : undefined,
       over: side?.over && side.over.length > 0 ? side.over : undefined,
-      alerts: shareAlerts(side?.over),
+      // The daemon's verdicts on the machine (its free disk, FleetDisk.cs), then being over its share.
+      alerts: [...(m.alerts ?? []).map((a) => ({ kind: a.kind, level: alertLevel(a.level), reason: a.reason })), ...shareAlerts(side?.over)],
+      volumes: m.volumes && m.volumes.length > 0 ? m.volumes : undefined,
       peerError: side?.peerError ?? undefined,
       peerNote: side?.peerNote ?? undefined
     };
@@ -108,10 +110,13 @@ export function mergeHostViews(fleet: HostGroupView[], core: HostGroupView[], sn
         continue;
       }
       hit.containers = r.containers;
-      hit.volumes = r.volumes;
+      // BeagleTerm's own reading of the host's volumes, when it has one, is the fuller one: it replaces the fleet's
+      // home-filesystem figure and that figure's disk alert, so one shortage is never shown twice.
+      const ownVolumes = (r.volumes?.length ?? 0) > 0;
+      if (ownVolumes) hit.volumes = r.volumes;
       hit.disks = r.disks;
       hit.pressure = r.pressure;
-      hit.alerts = [...r.alerts, ...hit.alerts];
+      hit.alerts = [...r.alerts, ...hit.alerts.filter((a) => !(ownVolumes && a.kind === 'disk'))];
       if (hit.measured.state === 'unknown' && r.measured.state !== 'unknown') hit.measured = { ...r.measured, source: 'measured by BeagleTerm' };
       hit.capCores ??= r.capCores;
       hit.capMemMb ??= r.capMemMb;

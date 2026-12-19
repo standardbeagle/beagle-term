@@ -9,18 +9,10 @@ on:
       - "scripts/**"
       - "tests/playwright/**"
       - ".github/workflows/e2e.yml"
+  # No path filter here: the `changes` job applies it, so the workflow always reports (see there).
+  # `labeled`: labelling a pull request merge-ready is what runs the Windows smoke for it.
   pull_request:
-    paths:
-      - "src/**"
-      - "third_party/XTerm.NET/**"
-      - "scripts/**"
-      - "Directory.Build.props"
-      - "Directory.Build.targets"
-      - "Directory.Packages.props"
-      - "global.json"
-      - "nuget.config"
-      - "tests/playwright/**"
-      - ".github/workflows/e2e.yml"
+    types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
     inputs:
       specs:
@@ -41,6 +33,83 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Which legs of the smoke run. Skipped entirely when the pull request touches nothing the E2E
+  # specs exercise (the path list the pull_request trigger used to carry); fails open, like
+  # dotnet-tests.yml's job of the same name. The Windows leg runs on a pull request only when it
+  # is labelled `merge-ready` or changes Windows-specific code (scripts/ci/windows-checks-needed.sh
+  # from the BASE commit): the self-hosted Windows runners are also the E2E boxes. A push to main, a
+  # dispatch and a fork's pull request (GitHub-hosted Windows) always run it. Deferred, the leg is
+  # left out of the matrix, so `smoke (windows-latest)` is absent, never "skipped" or "success".
+  changes:
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64"]') }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      relevant: ${{ steps.files.outputs.relevant }}
+      windows: ${{ steps.windows.outputs.windows }}
+      matrix: ${{ steps.windows.outputs.matrix }}
+    steps:
+      - id: files
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          relevant=true
+          if [ "$EVENT" = pull_request ] && files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[].filename') \
+             && [ "$(printf '%s\n' "$files" | grep -c .)" -lt 3000 ]; then
+            relevant=false
+            while IFS= read -r f; do
+              for p in 'src/*' 'third_party/XTerm.NET/*' 'scripts/*' 'Directory.Build.props' 'Directory.Build.targets' 'Directory.Packages.props' 'global.json' 'nuget.config' 'tests/playwright/*' '.github/workflows/e2e.yml'; do
+                case "$f" in $p) relevant=true ;; esac
+              done
+            done <<< "$files"
+          fi
+          echo "relevant=$relevant" >> "$GITHUB_OUTPUT"
+          echo "E2E smoke needed: $relevant"
+
+      - name: Windows rule (base commit)
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          sparse-checkout: scripts/ci
+          path: base-rule
+          persist-credentials: false
+
+      # macOS runs only while the repository is public: hosted macOS minutes are free for a public
+      # repository and billed for a private one, and the account's billing has refused them since
+      # 2026-11-23, so every run showed a red macOS check that meant nothing. The leg comes back
+      # by itself when the repository is public.
+      - id: windows
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+          FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+          MERGE_READY: ${{ contains(github.event.pull_request.labels.*.name, 'merge-ready') }}
+          PRIVATE: ${{ github.event.repository.private }}
+        run: |
+          rule=base-rule/scripts/ci/windows-checks-needed.sh
+          if [ "$EVENT" != pull_request ]; then out=$'windows=true\nreason=not a pull request'
+          elif [ -f "$rule" ]; then out=$(bash "$rule" "$GITHUB_REPOSITORY" "$PR")
+          else out=$'windows=true\nreason=the base commit has no Windows rule'
+          fi
+          windows=$(sed -n 's/^windows=//p' <<< "$out"); reason=$(sed -n 's/^reason=//p' <<< "$out")
+          [ "$windows" = false ] || windows=true
+          legs=()
+          [ "$windows" = true ] && legs+=('{"os":"windows-latest","self_hosted":"[\"self-hosted\",\"Windows\",\"X64\"]"}')
+          [ "$PRIVATE" = true ] || legs+=('{"os":"macos-latest","self_hosted":"\"macos-latest\""}')
+          matrix="[$(IFS=,; echo "${legs[*]}")]"
+          echo "windows=$windows" >> "$GITHUB_OUTPUT"
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          echo "smoke matrix: $matrix"
+          echo "::notice title=Windows smoke::$([ "$windows" = true ] && echo run || echo 'deferred until labelled merge-ready'): $reason"
+
   # The gate. Basic local-command specs only (no WSL, no SSH, no Docker fixtures), on Windows AND
   # macOS, so macOS gets real coverage and a broken core fails in minutes instead of after the
   # full suite. It is the only E2E that runs on a pull request. Both legs block.
@@ -51,8 +120,9 @@ jobs:
   # nothing a hosted runner lacks.
   smoke:
     name: smoke (${{ matrix.os }})
+    needs: changes
     # A targeted dispatch (inputs.specs) is a diagnosis of the full job; the gate adds nothing to it.
-    if: ${{ !inputs.specs }}
+    if: ${{ !inputs.specs && needs.changes.outputs.relevant == 'true' && needs.changes.outputs.matrix != '[]' }}
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && matrix.os || fromJSON(matrix.self_hosted) }}
     # Measured on win-basebox, the only successful Windows smoke before this change (job
     # 143590581130, 10.5m): setup and installs 3.7m; the smoke step 8.5m = backend build 2.3m +
@@ -63,18 +133,18 @@ jobs:
     # a cold tool cache adds ~7m of setup (.NET SDK ~3m, Playwright ~2.5m), which the 25m cap
     # that replaced 15 was sized for. So the tests get a 16m budget of their own (playwright
     # --global-timeout: a slow day ends as a FAILED run with a report naming what did not
-    # finish), the step 20m, and the job 30m: a cold setup plus a step at its cap still fits.
-    timeout-minutes: 30
+    # finish), the step 20m, and 30m covers a cold setup plus a step at its cap.
+    # The job's limit is higher because its clock starts before the work does: a self-hosted runner's
+    # job-started hook first waits for room in the machine's shared build queue, inside the job. On
+    # 2026-12-13 that wait alone was 24m for one job and over 30m for another, and both ended
+    # "cancelled" at 30m with nothing wrong. So: 30m for the work, 95m for the queue (the hook stops
+    # waiting at 95m; 79m has happened).
+    timeout-minutes: 125
     strategy:
       fail-fast: false
-      # macOS runs only while the repository is public: hosted macOS minutes are free for a public
-      # repository and billed for a private one, and the account's billing has refused them since
-      # 2026-11-23, so every run showed a red macOS check that meant nothing. The leg comes back
-      # by itself when the repository is public.
+      # Built by the changes job: Windows unless deferred, macOS while the repository is public.
       matrix:
-        include: ${{ fromJSON(github.event.repository.private
-          && '[{"os":"windows-latest","self_hosted":"[\"self-hosted\",\"Windows\",\"X64\"]"}]'
-          || '[{"os":"windows-latest","self_hosted":"[\"self-hosted\",\"Windows\",\"X64\"]"},{"os":"macos-latest","self_hosted":"\"macos-latest\""}]') }}
+        include: ${{ fromJSON(needs.changes.outputs.matrix) }}
 
     steps:
       - uses: actions/checkout@v4
@@ -85,7 +155,7 @@ jobs:
       # startup. RUNNER_TEMP (C:\sb-runner\_work\_temp) is short and emptied after every job.
       - name: Short TEMP for Unix socket paths
         if: runner.os == 'Windows'
-        shell: pwsh
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
         run: |
           "TEMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
           "TMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
@@ -99,7 +169,7 @@ jobs:
       # daemon's discovery file scan (fixtures e2eSessionDaemons). BEAGLE_PATHS_FILE names a file
       # that does not exist, so no paths.conf on the machine can steer the run.
       - name: Fresh app roots for this job
-        shell: pwsh
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
         run: |
           $root = Join-Path $env:RUNNER_TEMP 'beagle-app'
           $dirs = [ordered]@{
@@ -164,12 +234,12 @@ jobs:
           pnpm --dir tests/playwright exec playwright install chromium
 
       - name: Set PowerShell SDK home
-        shell: pwsh
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
         run: |
           "PSHOME=$((Split-Path (Get-Command pwsh).Source))" >> $env:GITHUB_ENV
 
       - name: Run smoke specs (local commands only)
-        shell: pwsh
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
         timeout-minutes: 20
         env:
           CI: "true"
@@ -197,6 +267,26 @@ jobs:
           name: smoke-report-${{ matrix.os }}
           path: tests/playwright/playwright-report
 
+  # What the merge loop reads: success = the Windows smoke ran on this head and passed (with the
+  # macOS leg, when there is one), or the change needs no E2E smoke; skipped = deferred (not run
+  # yet); failure = a smoke leg failed or timed out; cancelled = the run was superseded.
+  windows-gate-e2e:
+    name: windows-gate (e2e)
+    needs: [changes, smoke]
+    if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && !(needs.changes.result == 'success' && needs.changes.outputs.relevant == 'true' && needs.changes.outputs.windows != 'true') }}
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64"]') }}
+    timeout-minutes: 5
+    steps:
+      - shell: bash
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          RELEVANT: ${{ needs.changes.outputs.relevant }}
+          SMOKE: ${{ needs.smoke.result }}
+        run: |
+          echo "changes=$CHANGES relevant=$RELEVANT smoke=$SMOKE"
+          [ "$CHANGES" = success ] || exit 1
+          [ "$RELEVANT" != true ] || [ "$SMOKE" = success ]
+
   # The full suite is NOT a pull-request check: it needs WSL and Docker fixtures a hosted runner
   # lacks and takes over an hour. Run it from the Actions tab, or locally with `tman e2e`.
   # workflow_dispatch needs write access, so this self-hosted job is never reachable from a fork.
@@ -204,6 +294,10 @@ jobs:
     if: ${{ github.event_name == 'workflow_dispatch' && !cancelled() && (needs.smoke.result == 'success' || inputs.specs) }}
     needs: smoke
     runs-on: [self-hosted, Windows, X64]  # basebox Windows (win-basebox)
+    # A step with no shell: runs pwsh, and GitHub's own pwsh template loads the runner account's profile.
+    defaults:
+      run:
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
     timeout-minutes: 120
 
     steps:
@@ -215,7 +309,7 @@ jobs:
       # startup. RUNNER_TEMP (C:\sb-runner\_work\_temp) is short and emptied after every job.
       - name: Short TEMP for Unix socket paths
         if: runner.os == 'Windows'
-        shell: pwsh
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
         run: |
           "TEMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
           "TMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
@@ -256,7 +350,7 @@ jobs:
           pnpm --dir tests/playwright exec playwright install chromium
 
       - name: Set PowerShell SDK home
-        shell: pwsh
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
         run: |
           "PSHOME=$((Split-Path (Get-Command pwsh).Source))" >> $env:GITHUB_ENV
 
@@ -276,7 +370,7 @@ jobs:
       # daemon's discovery file scan (fixtures e2eSessionDaemons). BEAGLE_PATHS_FILE names a file
       # that does not exist, so no paths.conf on the machine can steer the run.
       - name: Fresh app roots for this job
-        shell: pwsh
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
         run: |
           $root = Join-Path $env:RUNNER_TEMP 'beagle-app'
           $dirs = [ordered]@{
@@ -305,7 +399,7 @@ jobs:
       # BEAGLE_PLAYWRIGHT_BUILD_ROOT is pinned so the remote-deploy payloads built by global
       # setup in the first batch are reused (BEAGLE_SKIP_SESSION_SERVER_BUILD) by the rest.
       - name: Run Playwright E2E tests (batched)
-        shell: pwsh
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
         env:
           CI: "true"
           BEAGLE_E2E_BATCH: "8"

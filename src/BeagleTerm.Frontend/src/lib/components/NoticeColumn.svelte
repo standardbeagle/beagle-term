@@ -12,10 +12,19 @@
    *
    * The post itself is the one card (PostCard): a question is answered here, in place, and the answer
    * goes to the agent that asked. A post that asked and was closed (answered, dismissed, withdrawn) stays
-   * on screen as the record of how it ended.
+   * on screen as the record of how it ended — unless another question is waiting: answering or
+   * dismissing a question here opens the next active one in its place (the window's question round,
+   * `questions.svelte.ts`), and Skip moves on without answering. None left: "All caught up".
+   *
+   * Keys while focus is in the column (`utils/panel-keys.ts`, one model for every panel): 1–9, Enter,
+   * S to skip, J/K and ↑/↓ through the project's notices, Home/End, R to mark read, Esc to dismiss a
+   * notice (on a question Esc only closes the column — it never answers), ? for the list.
    */
   import { onMount, untrack } from 'svelte';
-  import { notices, inQueue, type NoticeGoneReason } from '$lib/stores/posts.svelte';
+  import { notices, posts, inQueue, asks, type NoticeGoneReason, type Post } from '$lib/stores/posts.svelte';
+  import { questionsStore } from '$lib/stores/questions.svelte';
+  import { railStore } from '$lib/stores/rail.svelte';
+  import { matchPanelKey, isTextField, isOption, optionsIn, pickOptionN, moveOption, confirmQuestion, PANEL_BINDINGS } from '$lib/utils/panel-keys';
   import PostCard from '$lib/components/posts/PostCard.svelte';
   import { noticeColumn, NOTICE_COLUMN_MIN_WIDTH, NOTICE_COLUMN_MAX_WIDTH, NOTICE_COLUMN_DEFAULT_WIDTH } from '$lib/stores/notice-column.svelte';
   import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
@@ -80,6 +89,180 @@
   });
 
   let error = $state<string | null>(null);
+
+  // --- The next question, Skip, and the keys -------------------------------------------------
+  const questionKeyOf = (p: { hostKey: string; id: string }) => `post:${p.hostKey}:${p.id}`;
+  /** The shown notice asks and can still be answered. */
+  const asking = $derived(!!live && live.answerable);
+  /** Nothing else waits after the last question here was answered or dismissed. */
+  let caughtUp = $state(false);
+  let announcement = $state('');
+  let helpOpen = $state(false);
+  let columnEl = $state<HTMLElement | null>(null);
+
+  function openPost(p: Pick<Post, 'hostKey' | 'id' | 'windowKey'>) {
+    noticeColumn.open(desktopId, { hostKey: p.hostKey, id: p.id, windowKey: p.windowKey });
+    // The keyboard follows into the next one when it was in the column.
+    if (columnEl?.contains(document.activeElement)) {
+      queueMicrotask(() => requestAnimationFrame(() => focusFirstIn()));
+    }
+  }
+
+  function focusFirstIn() {
+    if (!columnEl) return;
+    const first = optionsIn(columnEl).find((o) => !(o as HTMLButtonElement).disabled)
+      ?? columnEl.querySelector<HTMLElement>('.acts button:not([disabled]), textarea:not([disabled])');
+    (first ?? columnEl).focus();
+  }
+
+  /** The next active question after `key` (posts only: the column draws posts), opened here. */
+  function advance(key: string, skip = false): boolean {
+    const next = questionsStore().nextAfter(key, { skip, only: (q) => q.kind === 'post' });
+    if (next && next.kind === 'post' && next.key !== key) {
+      openPost(next.post);
+      return true;
+    }
+    return false;
+  }
+
+  // The question on screen was answered or dismissed (here, or anywhere else): the next one opens.
+  let wasAsking: string | null = null;
+  $effect(() => {
+    const key = live && live.answerable ? questionKeyOf(live) : null;
+    const at = ref ? `post:${ref.hostKey}:${ref.noticeId}` : null;
+    untrack(() => {
+      if (key) {
+        wasAsking = key;
+        caughtUp = false;
+        return;
+      }
+      if (wasAsking && wasAsking === at) {
+        const from = wasAsking;
+        wasAsking = null;
+        if (!advance(from)) {
+          caughtUp = true;
+          announcement = 'All caught up';
+        } else {
+          announcement = `Answered, ${notices.questions.length} left`;
+        }
+      } else {
+        wasAsking = null;
+      }
+    });
+  });
+
+  function skip() {
+    if (!live) return;
+    if (!advance(questionKeyOf(live), true)) railStore.say('Nothing else is waiting: this is the only question');
+    else announcement = 'Skipped';
+  }
+
+  /** The project's current notices, the column's "panels" for J/K: the rail's list, the one shown here included. */
+  const panels = $derived(ref?.windowKey ? notices.listsFor(ref.windowKey, desktopId).current : []);
+
+  function stepPanel(to: 'next' | 'prev' | 'first' | 'last') {
+    if (!panels.length || !ref) return;
+    const at = panels.findIndex((n) => n.hostKey === ref.hostKey && n.id === ref.noticeId);
+    const i = to === 'first' ? 0 : to === 'last' ? panels.length - 1
+      : (Math.max(0, at) + (to === 'next' ? 1 : -1) + panels.length) % panels.length;
+    openPost(panels[i]);
+  }
+
+  async function dismissShown() {
+    if (!live) return;
+    const at = panels.findIndex((n) => n.hostKey === live.hostKey && n.id === live.id);
+    const refused = await posts.dismiss([live]);
+    if (refused) {
+      error = refused;
+      return;
+    }
+    announcement = 'Dismissed';
+    const rest = panels.filter((n) => !(n.hostKey === live.hostKey && n.id === live.id));
+    if (rest.length) openPost(rest[Math.min(Math.max(0, at), rest.length - 1)]);
+    else close();
+  }
+
+  /** Dismissed from its card: a question's next one is opened by the effect above; a notice's next is the queue's. */
+  function afterDismiss(p: Post) {
+    if (asks(p)) return;
+    const rest = panels.filter((n) => !(n.hostKey === p.hostKey && n.id === p.id));
+    if (rest.length) openPost(rest[0]);
+    else close();
+  }
+
+  function onKey(event: KeyboardEvent) {
+    if (event.defaultPrevented || !columnEl || !shown) return;
+    const active = document.activeElement;
+    const action = matchPanelKey(event, {
+      kind: asking ? 'question' : 'update',
+      inText: isTextField(active),
+      onOption: isOption(columnEl, active),
+      dismissible: !!live
+    });
+    if (!action) return;
+    const multiple = !!shown.question?.multiple;
+    let handled = true;
+    switch (action.type) {
+      case 'close':
+        if (helpOpen) helpOpen = false;
+        else close();
+        break;
+      case 'dismiss':
+        void dismissShown();
+        break;
+      case 'skip':
+        skip();
+        break;
+      case 'mark-read':
+        if (live && !live.readAt) void posts.markRead([live]).then(report);
+        break;
+      case 'next':
+      case 'prev':
+      case 'first':
+      case 'last':
+        stepPanel(action.type);
+        break;
+      case 'pick':
+        handled = pickOptionN(columnEl, action.n, multiple);
+        break;
+      case 'option-next':
+        moveOption(columnEl, active, 1);
+        break;
+      case 'option-prev':
+        moveOption(columnEl, active, -1);
+        break;
+      case 'help':
+        helpOpen = !helpOpen;
+        break;
+      case 'submit-text': {
+        const send = columnEl.querySelector<HTMLElement>('[data-testid="post-send"]');
+        handled = !!send && !(send as HTMLButtonElement).disabled;
+        if (handled) send!.click();
+        break;
+      }
+      case 'confirm': {
+        if (active instanceof HTMLButtonElement && !isOption(columnEl, active)) {
+          handled = false;
+          break;
+        }
+        if (asking) {
+          const recommended = optionsIn(columnEl).find((o) => o.querySelector('.rec')) ?? null;
+          handled = confirmQuestion(columnEl, active, columnEl.querySelector<HTMLElement>('[data-testid="post-send"]'), { multiple, recommended })
+            || isOption(columnEl, active);
+        } else {
+          // A notice: its first action, else its page.
+          const act = columnEl.querySelector<HTMLElement>('.acts button:not(.link):not([disabled])');
+          handled = !!act;
+          act?.click();
+        }
+        break;
+      }
+    }
+    if (handled) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+  }
 
   // A different notice is a fresh start: an error about the last one is not about this one.
   let errorFor = '';
@@ -147,6 +330,10 @@
     data-testid="notice-column"
     data-notice-id={ref.noticeId}
     data-status={status}
+    data-asking={asking || undefined}
+    tabindex="-1"
+    bind:this={columnEl}
+    onkeydown={onKey}
   >
     <!-- The ARIA window-splitter pattern, as the split panes' handles are. -->
     <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
@@ -174,8 +361,23 @@
       {#if shown && ref.windowKey}
         <button type="button" class="link" title="Show the project's notices in the rail" onclick={() => notices.openPanel(ref.windowKey, ref.noticeId)}>In rail</button>
       {/if}
-      <button type="button" class="close" aria-label="Close notice column" data-testid="notice-column-close" onclick={close}>{'×'}</button>
+      {#if asking}
+        <button type="button" class="link" data-testid="notice-column-skip" aria-keyshortcuts="S Alt+S"
+          title="Skip (S): go to the next question and come back to this one after. Nothing is sent." onclick={skip}>Skip <kbd>S</kbd></button>
+      {/if}
+      <button type="button" class="link" data-testid="notice-column-help" aria-expanded={helpOpen} aria-keyshortcuts="?"
+        aria-label="Keyboard keys" title="Keyboard keys (?)" onclick={() => (helpOpen = !helpOpen)}>?</button>
+      <button type="button" class="close" aria-label="Close notice column" aria-keyshortcuts="Escape" data-testid="notice-column-close" onclick={close}>{'×'}</button>
     </header>
+    {#if helpOpen}
+      <dl class="keys" data-testid="notice-column-keys" aria-label="Keyboard keys">
+        {#each PANEL_BINDINGS as b (b.keys)}<dt><kbd>{b.keys}</kbd></dt><dd>{b.description}</dd>{/each}
+      </dl>
+    {/if}
+    <p class="sr-only" role="status" aria-live="polite">{announcement}</p>
+    {#if caughtUp}
+      <p class="caught-up" role="status" data-testid="notice-column-caught-up">&#x2713; All caught up</p>
+    {/if}
 
     {#if status !== 'live' && status !== 'waiting'}
       <p class="gone" role="status" data-testid="notice-column-gone">{status === 'missing' ? `This notice is no longer posted on ${hostLabelOf(ref.hostKey)}.` : GONE_WORD[status]}</p>
@@ -185,12 +387,53 @@
     {#if error}<p class="err" role="alert">{error}</p>{/if}
 
     {#if shown}
-      <PostCard post={shown} live={status === 'live'} {overlays} onError={report} onDismissed={close} />
+      <PostCard post={shown} live={status === 'live'} {overlays} onError={report}
+        onDismissed={() => afterDismiss(shown)} />
     {/if}
   </aside>
 {/if}
 
 <style>
+  .notice-column:focus {
+    outline: none;
+  }
+  .notice-column :global(button:focus-visible) {
+    outline: 2px solid var(--focus-ring, var(--accent));
+    outline-offset: 2px;
+  }
+  kbd {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    border: 1px solid var(--border);
+    border-radius: 3px;
+    padding: 0 3px;
+  }
+  .keys {
+    display: grid;
+    grid-template-columns: max-content 1fr;
+    gap: 3px 10px;
+    margin: 0;
+    padding: 8px 14px;
+    border-bottom: 1px solid var(--border);
+    font-size: 12px;
+  }
+  .keys dd {
+    margin: 0;
+    color: var(--text-muted);
+  }
+  .caught-up {
+    margin: 0;
+    padding: 6px 14px;
+    font-weight: 600;
+  }
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
   .notice-column {
     position: relative;
     flex-shrink: 0;

@@ -16,14 +16,17 @@ the Inbox or the user's phone.
 | ask about several decisions, or before writing a plan | `interview_ask`, one card per decision | beagleterm-interview |
 | say you finished, are blocked, or need the user | `notice_post` (kind `update` or `action`) | beagleterm-notices |
 | summarize results, report back, show a plan or diff summary | `notice_post` body or `html`; `surface_ask` to get it approved | beagleterm-notices, beagleterm-surfaces |
+| keep a short value in view (spend, quota, a watched build) | `status_set` / `beaglectl status set <key> <text>` | beagleterm-notices |
 | show a table, chart, test results or progress over time | `surface_post` / `surface_update`, `note_pin`, `widget_publish` | beagleterm-surfaces |
 | show a dev server, a web page, a preview or an OAuth sign-in | `beaglectl open`, `ui {domain:"browser"}` | beagleterm-browser |
+| start a project's dev server or a static server for a page | `serve_list` / `serve_run`, `beaglectl serve run dev` | beagleterm-browser |
 | show the user a file, a diff or git state | `ui {domain:"editor"}`, `beaglectl edit --git HEAD f` | beagleterm-window |
 | run a build, test or server that takes a while | `run_command`, then `events_watch` / `operation_wait` | beagleterm-operations |
 | ask or tell another agent something | `message_send`, `message_read` (never type into its prompt) | beagleterm-messaging |
 | use an API key or token | `secret_list`, `run_command` with `secrets` | beagleterm-secrets |
 | spawn a helper agent | `tmux split-window`, `terminal_split` with a template | beagleterm-agent-teams |
 | queue work for later | `backlog_add` | beagleterm-backlog |
+| catch up on an old branch, PR or worktree, or clean out stale ones | still needed? then drop or rebase, one `notice_post` question | beagleterm-catch-up |
 
 Keep normal terminal output for your own working notes. Anything the user must read, answer or act
 on goes to the window too.

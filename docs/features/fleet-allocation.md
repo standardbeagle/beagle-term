@@ -34,6 +34,15 @@ one kind of allocation in the snapshot, not a parallel system.
 - **The local daemon** (the lease-table owner) also reads the inventory, polls every machine in it,
   and builds the snapshot. A WSL/SSH daemon forwards `fleet.allocation`, `fleet.cancel` and a reserve
   on another machine through the window, exactly as it forwards a lease.
+- **The inventory is read again when the file changes**, without a daemon restart: the local daemon
+  looks at its size and time every 30s (a stat on the push timer; the read and its `ssh -G` locality
+  check run on the thread pool). A new machine gets a poller; a changed entry takes effect at once
+  (bookings, host cores, share and role are read from the inventory, never from the poller), and one
+  reached another way (`ssh`/`wsl` changed) gets a new poller — its holds' tman processes run on. A
+  machine taken out of the file goes, unless holds this daemon supervises still run on it: then it is
+  kept, polled and shown until they end. A malformed, unreadable or missing file keeps the machines
+  last read and shows the problem. Which daemon owns the lease table (`FleetHome`) is still decided
+  once, at start.
 - The GUI and beaglectl pass facts; the daemon decides (who may cancel, when force is needed, whether
   a spawn is gated or wrapped).
 
@@ -67,15 +76,32 @@ pushes `fleet.allocationChanged {rev, snapshot}` at most once a second when the 
 changed. `rev` is monotonic per daemon process; `instanceId` says which process. Timestamps are epoch
 ms. Fields: `hosts [{name, cores, memMb, userReserve, surfaces, runs}]`; `machines [{name, role, reach,
 state, error, polledAt, host, os, surface, kind, fit, capacity {cores, memMb}, userReserve, queues,
-leases}]`; `allocations [{id, machine, queue, kind, state, name, program, labels, agentSession,
+leases, volumes, alerts}]`; `allocations [{id, machine, queue, kind, state, name, program, labels, agentSession,
 agentLabel, parent, owner, cores, memMb, slots, currentCores, overuse, queuedAt, admittedAt, position, source, tmanId,
 reason, actions, group, attention, repo}]`; `agents`. `host` is the physical host's name: a Windows box and its WSL distro
 are one host with two surfaces. `userReserve` is absolute (a percentage in the inventory is resolved
 against capacity). `program` is a program NAME, never its arguments (they can carry tokens).
 
+**Free disk per machine** (`volumes`, `alerts`; `Fleet/FleetDisk.cs`). tman's queue report has no disk figure,
+so the poller reads the filesystem holding the machine's home (where builds and worktrees live) itself, every
+2 minutes (`FleetMachinePoller.DiskEvery`): this host through `DriveInfo`, a POSIX machine (ssh, a WSL distro)
+with one bounded `df -Pk "$HOME"` through its tman transport's shell. `volumes` is that one `{mount, totalMb,
+freeMb, level}` and `alerts` the `disk` alert under the floor — the same `HostHealth` verdict and bars as a
+host BeagleTerm measures itself (low under 10% or 20 GB, an error under 3% or 5 GB, `BEAGLE_DISK_*` on the
+aggregating daemon). Unknown is absent, never an ok volume: a Windows machine reached over ssh (no POSIX shell
+to ask), a failed read (the figure before it is not kept) and an unreachable machine have neither field. The
+panel draws it on the machine's line (`/ 675 MB free` and the ◧ icon); where BeagleTerm's own session server
+measures the same host, its fuller `volumes` replace the fleet's figure and its verdict replaces the fleet's
+disk alert. `beaglectl fleet status` and `fleet top` print it per machine (`unknown` where it is absent) with
+the daemon's warnings.
+
 `actions` (`cancel`, `unreserve`) is what the asker may do, from the daemon's rules: the window may
 cancel anything; a terminal may act on what it owns (owner process, or its Claude session). A lease's
 id is its lease id and it is cancelled with `fleet:release`.
+A tman run or hold is cancelled with `tman kill <id>` on its machine: one that ended before the kill
+landed answers `not-found` (tman exits 3 when nothing matched; an older tman exits 0 and it reads as
+cancelled), and one whose tree survived answers `failed`. The over-use cancel takes an already-ended
+run as done, without a `fleet.cancelled` event naming the user.
 
 **Recent use** (`usage {start, step, hosts, machines}`, absent from an older daemon and before the first
 poll answers). The aggregating daemon samples every poll that answered — a window reload must not empty
@@ -170,12 +196,42 @@ poll that answered, at most every 10 minutes per machine, the daemon reads them 
 that day, so nothing is pruned before it is read.
 
 It is rolled up per **machine per hour** (UTC, by when each run ENDED; `FleetRunHour`): runs by kind,
-failures (a nonzero exit, or an end tman imposed: `max-time`, `stall`, `mem`, `cpu`, `queue-timeout`,
-`killed`, `start-failed`), cpu-seconds, wall-seconds, booked core-seconds (booked cores × wall, against
+runs by outcome (below), cpu-seconds, wall-seconds, booked core-seconds (booked cores × wall, against
 cpu: booked vs used), the machine's cores, and the queue wait — exact nearest-rank p50/p90/max for the
 hour, plus a fixed histogram (`FleetRunWaits`: 0 / 5s / 15s / … / 2h buckets) that a day's percentiles are
 merged from. Counted: runs and holds that are work (not agent slots, services, or runs nested inside
 another tman run, whose cpu is their parent's).
+
+**Outcomes, not "failures".** Failing tests are a success for the fleet: the run executed and delivered a
+verdict. Each run is counted by one vocabulary (`FleetRunOutcome`; the same rule and the same vectors,
+`tests/fixtures/run-outcome-vectors.json`, are in tman and in dev-setup's fleet-run): `passed`;
+`failed-verdict` (the code under test failed — testwalk's exit 1 or 4, any other exit 1-125); `infra-failed`
+with a cause (`queue-timeout`, `limit-mem`/`-cpu`/`-max-time`/`-stall`/`-culled`, `lost`, `tool-missing`,
+`tempfail` (75: a wrapper that ran nothing), `timeout`, `killed-sigkill`, testwalk's `harness-unreadable`,
+`usage`, `missing`, `host-busy`, `report-unreadable`); `cancelled` by its `owner`, by the `system` (its caller
+gone while it queued) or `relocated` (moved to another runner; the work went on); and `unknown` (a crash
+signal, an exit tman never saw — never counted as a failure). A tman that records its own outcome (0.23+) is
+believed; otherwise the daemon decides from `endReason`, `startedAt`, `exitCode`, `killReason`, `hold` and
+whether the program is testwalk (a bool; the command line never leaves the parser). The hour's `failures`
+is the fleet's faults only: `infraFailures` + `cancelledBySystem`. An hour recorded before outcomes keeps
+`outcomeVersion` 0, and its generic failures are reported as `unclassifiedFailures`, never split after the
+fact. The hour also sums booked × wall and peak × wall memory for runs that report both, so a day can say
+how far memory bookings overstate use.
+
+**Cancelled is not failed.** A run that ended while still queued, before anything started for it —
+fleet-run moving or withdrawing it with `tman kill`, its caller gone, "runner died while queued" — ran
+nothing. tman 0.23 reports it as `endReason: cancelled`; an older tman said `killed`, which with no
+`startedAt` and no exit code is read the same way (`TmanRunRecords.EndedBeforeItStarted`). It is counted
+in the hour's `cancelled` alone: not in runs, kinds, failures, cpu or waits.
+
+**One piece of work is one run.** A wrapper that starts its work as a tman run of its own, un-nested so
+it queues for its own booking (five's `./test` starts `test-run` with `env -u TMAN_RUN_ID`), leaves two
+records of one piece of work, and both used to be counted — a failing test was two failures. The inner
+run names the wrapper (`wrapperId`; the wrapper sets `TMAN_WRAPPER_RUN="$TMAN_RUN_ID"`, tman 0.23). The
+inner run is counted; a run some counted, uncancelled run names as its wrapper is not
+(`FleetRunHistory.WrappersOf`). A wrapper named only by a run still live waits for a later read, so a
+wrapper that ends before its work is not counted beside it. The wrapper is listed in the hour's ids like
+any counted run, so a re-read after tman prunes the inner record counts it nothing either.
 
 **Idempotent by run id.** Each hour lists the ids it counted while it can still gain a run; a re-read
 skips them. A record that ended more than 7 days ago (`AcceptWindow`) is never counted, and an hour
@@ -195,9 +251,13 @@ of four busy machines is a few MB a year.
 
 `fleet.stats {days?}` (1-400, default 14; forwarded through the window from another daemon) answers
 the history summed per host per day in the daemon's time zone: `hosts [{host, machines, capacityCores,
-days [...], total}]` and the same for the whole `fleet`, each day `{date, runs, kinds, failures, cpuHours,
+days [...], total}]` and the same for the whole `fleet`, each day `{date, runs, kinds, failures, cancelled, cpuHours,
 wallHours, bookedCoreHours, waited, waitP50Seconds, waitP90Seconds, waitMaxSeconds, capacityCores,
-usedCores, utilisation}` (`usedCores` = cpu-hours over the hours of the day so far; `utilisation` = that
+usedCores, utilisation, passed, verdicts, infraFailures, infraCauses, cancelledByOwner, cancelledBySystem,
+relocated, unknown, fleetFaults, infraFailureRate, unclassifiedRuns, unclassifiedFailures,
+bookedOverUsedCores, bookedOverPeakMem}` (fleet health is `fleetFaults` and `infraFailureRate` — over the
+classified runs, cancelled ones included; `verdicts` are the work's result; `failures` = `fleetFaults` +
+`unclassifiedFailures`, for older readers; the two `bookedOver…` ratios are booked over used, 1 = exact) (`usedCores` = cpu-hours over the hours of the day so far; `utilisation` = that
 over the host's cores, the largest any of its machines reported); `trend {verdict, windowDays,
 runsPerDayBefore/Recent, cpuHoursPerDayBefore/Recent, waitP90Before/Recent}` — the later half of the
 complete days against the earlier: `more-efficient` (more work at the same or lower p90 wait, or the
@@ -315,6 +375,26 @@ be an admitted hold (`fleet-run hold -- <cmd>`): tman measures nothing for a hol
 only once a run is nested in it. A run nested in an agent's slot belongs to that slot and is not judged; one
 whose parent tman no longer lists is judged on its own. The note to the agent says how many runs were nested.
 
+**A run tman does not know is nested is found by its process tree.** tman learns a parent only from
+`TMAN_RUN_ID`, and a script may clear it on purpose: five's `admit-test.sh` runs under a `test` alias that books
+nothing and starts the work with `env -u TMAN_RUN_ID tman run --queue default --alias test-run`, so the work
+queues for its own booking. tman records no `parentId`, yet its tree of `test` holds every core `test-run`
+uses — and `test`, judged alone, was "9 cores against 0 booked" (343 questions in a day on runner-a and
+runner-b). So when a run on a machine turns suspect, the check reads the ancestry of every listed run's
+runner (`IFleetOveruseHost.AncestorsAsync`: core's `ProcChain` over the machine's tman transport, one read per
+machine, remembered for each run's life) and takes the nearest ancestor that is another listed run's process
+or runner as the run whose tree holds it (`OveruseRule.Enclosures`). Until that read is done no run on the
+machine starts an incident. A run so held that books nothing is nested exactly as if tman had said so; one with
+a booking of its own is judged against it, and its use (cores, `cpuSeconds`, memory) is taken OUT of the
+run whose tree holds it, which is judged on what is left. A machine whose processes cannot be read (Windows,
+out of reach) is judged on tman's nesting alone.
+
+**A run in two queues is booked at its own queue's booking.** `--also-queue` admits a run in its machine
+queue and in a slots queue at once, so `tman queue --json` lists it twice under one id: its booking (`default`,
+3.7 cores / 8 GB) and its slot (`five-pg`, 0 / 0). The snapshot kept whichever queue was listed last and read
+every five `test-run` as "booked 0 cores/0M"; it now takes the entry in the queue `tman ls` names, else the
+larger (`FleetAggregator.Booking`).
+
 An episode (an **incident**, id `ov-<12 hex>`) starts when every reading has been over for at least
 **60 s** across at least 2 polls, and ends after 2 readings in a row under both, or when tman stops listing
 the run (an unreachable machine ends nothing). One incident per offence; it re-arms once it ends. A machine
@@ -366,11 +446,10 @@ through; a reply to an incident that has ended is accepted and changes nothing.
 
 | why (`escalated`) | when |
 |---|---|
-| `no-agent` | nothing traces the run to a terminal BeagleTerm can reach, or the told terminal went / could not be reached |
 | `needs-user` | the agent answered `needs-user` |
 | `no-reply` | no answer 5 minutes after it was told, and still over |
 | `not-killed` | the agent answered `killed`, and 5 minutes later it is still running and over |
-| `starving` / `oom-risk` | severe: asked as soon as the agent has been told, whatever it answers |
+| `starving` / `oom-risk` | severe: asked as soon as the agent has been told, whatever it answers — or at once when there is no agent |
 
 `finishing`, `fixed-future` and `restarting` are the agent handling it: the user is not asked (unless severe).
 One question per incident — a daemon-owned markdown surface (consent carrier) under the Inbox's To review, on
@@ -382,14 +461,38 @@ recommended: kill a severe run; let a run finish whose agent said finishing / fi
 otherwise raise its booking (kill when its process is unknown). The answer is final for the incident; an
 incident that ends first takes its question down.
 
-**Load nobody booked.** tman's machine-wide `unattributed` cores is measured the same way; large is
-`max(4, 25% of the machine)`. Sustained, it is one note to the user per episode (OK only — there is
-no one to tell and nothing to cancel), and the run question mentions it when large.
+**Handled without asking** (`FleetOveruse.AutoHandlingOf`, the one rule). A run nothing traces to a terminal
+BeagleTerm can reach — or whose told terminal went or could not be reached — is no longer a question unless it
+is severe. Before this it was 395 of ~530 questions in a day, nearly all answered "leave" or "raise":
+
+- **Raised** when a raised booking adds anything (a hold on a machine tman cannot measure, as for the Raise
+  choice) and its machine has room: nothing waits in its queue, and the queue's free cores and memory hold the
+  raise (`OveruseRule.HasRoom`). The booking then follows the excess and ends with it like any raise.
+- **Watched** otherwise: left running, stage `watching`. For an ordinary run there is nothing to book — tman
+  already charges it what its tree uses — and a hold whose raise has no room yet is raised once there is.
+
+Either way it is logged (`fleet.overuse: … without asking` / `… left running and watched`), announced, and
+marked on the run in the Fleet panel with `auto: true` ("booking raised automatically", "left running, no
+agent to tell"). If it turns severe afterwards it is put to the user then; a raise already placed stays. An
+agent that was told is never handled for: its answer stands, and its silence still reaches the user.
+An incident nobody was told about can still be answered (its id is on the run in the Fleet panel and in its
+events), and the answer counts as a told agent's would: `needs-user` asks the user at once, `killed` with the
+run still over 5 minutes later asks them (`not-killed`), and the other answers stand the incident down. Only
+`no-reply` needs a told agent: nobody else is expected to answer.
+
+**Load nobody booked.** tman reports `unattributed` PER QUEUE: the host's load less the runs admitted in
+that queue. A queue that admits nothing (runner-a's `rust-test`) therefore reports every booked core as
+nobody's, and the check read the first queue listed. The machine's figure is now the smallest queue's
+(`OveruseRule.MachineUnattributed`: every queue's is at least the true one). It is measured the same way;
+large is `max(4, 25% of the machine)`. Sustained, it is a `fleet.overuse:` log line and a `started` /
+`ended` event — never a question, since its only answer was OK — and the run question mentions it when
+large. What it is on runner-a is mostly outside any run's tree by construction: the shared Postgres container
+five's tests use (a child of `containerd-shim`), CI, and services.
 
 **Observable**: a `fleet.overuse` bus event per step (`started`, `told`, `nudged`, `replied`, `asked`,
-`left`, `raised`, `cancelled`, `ended`; [events.md](events.md)), a `fleet.overuse:` daemon log line per
+`left`, `watching`, `raised`, `cancelled`, `ended`; [events.md](events.md)), a `fleet.overuse:` daemon log line per
 step, and `overuse {since, booked, measured, stage, owner, incident, reasons, bookedMemMb, memMb, severe,
-reply, replyNote, escalated, ownerAddress}` on the run in the snapshot, drawn as a marker on its row that
+reply, replyNote, escalated, ownerAddress, auto}` on the run in the snapshot, drawn as a marker on its row that
 follows the incident: `over booking: 11/1c · agent notified` → `· agent replied: finishing` → `· asked you`.
 
 ## Holds

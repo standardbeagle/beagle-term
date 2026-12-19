@@ -56,6 +56,8 @@ internal sealed partial class ProcessRpcHandler
             PaneWindow = pane?.Window,
             PaneTitle = pane?.Title,
             PaneCwd = pane?.Cwd,
+            ReportedCwd = managed.ReportedCwd?.Path,
+            ReportedCwdHost = managed.ReportedCwd?.Host,
             GivenName = managed.GivenName,
             Tags = _tags.TryGetValue(id, out var tags) ? tags.ToList() : null,
             ReportTo = reportTo.Parent,
@@ -112,11 +114,19 @@ internal sealed partial class ProcessRpcHandler
             _panes.Restore(id, new PaneRegistry.Pane(number, handed.PaneWindow ?? number, handed.PaneTitle, handed.PaneCwd));
         SetInitialTags(id, handed.Tags);
         managed.GivenName = handed.GivenName;
+        managed.RestoreReportedCwd(handed.ReportedCwd, handed.ReportedCwdHost);
         if (handed.ReportTo is { } reportTo) _reportTo[id] = (reportTo, handed.ReportToCommand ?? "");
         if (handed.ProvenParent is { } parent) _provenParent[id] = parent;
         if (handed.EndWithParentLabel is { } label) _endWithParent[id] = label;
         _processIndex[id] = managed;
         WireIndexed(managed);
+        // A /claude chat came across still running: its queue's facts are read again, and the queue the previous daemon
+        // left (read back paused, as after a restart) drains again — this chat had no restart.
+        if (IsClaudeChat(managed))
+        {
+            WireChatQueue(managed, midStream: true);
+            _chatQueue.Post(q => q.ContinueAfterHandoverAsync(id));
+        }
         _operations?.Begin("process", id, managed.Model.SessionManagerId, managed.Model.Command);
         managed.AttachAndStartReading(null);
         ServerLog.Log($"process.adopt: id={id} pid={handed.Pid} sm={managed.Model.SessionManagerId} (live upgrade)");

@@ -100,6 +100,9 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
             // post.list hears these; an older page subscribes with notice.list and hears the notice:* pair.
             ["post.changed"] = "post:changed",
             ["post.removed"] = "post:removed",
+            // Status-bar items (docs/features/status-items.md): this host's whole list, after any change. Only a client
+            // that subscribed with status.list hears it.
+            ["status.changed"] = "status:changed",
             // The daemon announcing its own deliberate stop (`server.shutdown` → a
             // `server.shuttingDown` broadcast to every attached client, carrying
             // { reason, instanceId, pid }). Nothing consumed it before, so a `tman stop-daemon`,
@@ -126,7 +129,7 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         // the daemon's, not one manager's: with two tabs on a host the bridge is ambiguous, nothing was
         // injected, and the page dropped every surface frame for naming no host — an interview asked
         // from a tile never drew. Each tab's copy is kept; the page shows one (surfaces.svelte.ts).
-        hostWideMethods: new HashSet<string> { "server.shuttingDown", "server.shutdownPending", "server.shutdownCancelled", "server.shutdownProceeding", "surface.changed", "surface.removed", "surface.archived", "surface.archiveRemoved", "check.changed", "project.changed", "project.removed", "backlog.changed", "backlog.removed", "backlog.state", "backlog.sources", "notice.changed", "notice.removed", "post.changed", "post.removed" },
+        hostWideMethods: new HashSet<string> { "server.shuttingDown", "server.shutdownPending", "server.shutdownCancelled", "server.shutdownProceeding", "surface.changed", "surface.removed", "surface.archived", "surface.archiveRemoved", "check.changed", "project.changed", "project.removed", "backlog.changed", "backlog.removed", "backlog.state", "backlog.sources", "notice.changed", "notice.removed", "post.changed", "post.removed", "status.changed" },
         isLive: id => _registry.TryGet(id, out _),
         registry: _registry);
 
@@ -287,6 +290,11 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         // A re-run of a command a stop or replace cut off: the daemon takes its ledger record once (ShutdownLedger) and
         // marks the timeline. This hop only carries it.
         if (JsonPayload.String(payload, "rerunOf") is { Length: > 0 and <= 64 } rerunOf) rpcParams["rerunOf"] = rerunOf;
+        // A CLI command's place in the CLI's order (desktop:consoleAccept): the machine's daemon keeps it on the
+        // command's history entry. This hop only carries it.
+        if (payload.TryGetProperty("consoleSeq", out var seqEl) && seqEl.ValueKind == JsonValueKind.Number
+            && seqEl.TryGetInt64(out var consoleSeq) && consoleSeq > 0) rpcParams["consoleSeq"] = consoleSeq;
+        if (JsonPayload.String(payload, "acceptId") is { Length: > 0 and <= 128 } acceptId) rpcParams["acceptId"] = acceptId;
 
         // `routePty: true` — the caller has not decided whether this command needs a terminal and
         // wants it decided here, in the same request (see ExecRouteAsync). Without it the command

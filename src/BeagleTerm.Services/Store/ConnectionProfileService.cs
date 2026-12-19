@@ -112,6 +112,9 @@ public sealed class ConnectionProfileService
         var updated = profile with
         {
             SshConfigHost = existing.SshConfigHost,
+            // Pinning has its own act (SetAlwaysShow), which an imported profile allows too; an edit
+            // of the other fields never unpins.
+            AlwaysShow = existing.AlwaysShow,
             UpdatedAt = DateTime.UtcNow,
             CreatedAt = existing.CreatedAt,
         };
@@ -137,6 +140,29 @@ public sealed class ConnectionProfileService
     /// <summary>
     /// Deletes a profile. SSH-config-sourced profiles cannot be deleted manually.
     /// </summary>
+    /// <summary>
+    /// Pins or unpins a profile's host in the rail. Allowed on an imported (SSH config) profile, whose
+    /// other fields are the config's: whether to list a host is the user's choice, not the config's,
+    /// and the sync keeps it (it rewrites the imported fields over the existing row).
+    /// </summary>
+    public ConnectionProfile SetAlwaysShow(string id, bool alwaysShow)
+    {
+        if (string.IsNullOrEmpty(id))
+            throw new ArgumentException("Profile Id is required");
+        var existing = _store.GetConnectionProfile(id)
+            ?? throw new KeyNotFoundException($"Profile '{id}' not found");
+        if (existing.AlwaysShow == alwaysShow)
+            return existing;
+        var updated = existing with { AlwaysShow = alwaysShow, UpdatedAt = DateTime.UtcNow };
+        _store.UpsertConnectionProfile(updated);
+        ProfileChanged?.Invoke(this, new ProfileChangedEventArgs
+        {
+            ProfileId = updated.Id,
+            Kind = ProfileChangeKind.Updated,
+        });
+        return updated;
+    }
+
     public bool Delete(string id)
     {
         var existing = _store.GetConnectionProfile(id);

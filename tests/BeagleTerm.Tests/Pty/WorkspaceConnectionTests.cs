@@ -871,7 +871,7 @@ public class DaemonStartSnippetTests
         // setsid (SSH failed outright there), never the first choice.
         var script = Start();
 
-        var setsid = script.IndexOf("then setsid env BEAGLETERM_INSTANCE=default MALLOC_ARENA_MAX=2 DOTNET_EnableDiagnostics_Debugger=0 ~/.beagle-term/workspace-server --daemon", StringComparison.Ordinal);
+        var setsid = script.IndexOf("then setsid env BEAGLETERM_INSTANCE=default MALLOC_ARENA_MAX=2 DOTNET_EnableDiagnostics_Debugger=0 $_GENV ~/.beagle-term/workspace-server --daemon", StringComparison.Ordinal);
         var nohup = script.IndexOf("nohup", StringComparison.Ordinal);
         Assert.True(setsid > 0, script);
         Assert.True(nohup > setsid, script);
@@ -905,8 +905,11 @@ public class DaemonStartSnippetTests
         Assert.EndsWith(
             $"echo \"{RemoteConnectionBase.DaemonStartFailedMarker}$_NOTE$(head -5 \"{RemoteConnectionBase.DaemonLogPath}\" 2>/dev/null)\"; fi",
             script);
+        // A daemon that announced a live socket elsewhere is reported running, never stopped.
         Assert.Contains(
             $"if [ -S \"$SOCK\" ]; then echo {RemoteConnectionBase.DaemonStartedMarker}; " +
+            $"elif [ -n \"$_BAT\" ]; then echo \"{RemoteConnectionBase.DaemonBoundAtMarker}$_BAT\"; " +
+            $"echo {RemoteConnectionBase.DaemonStartedMarker}; " +
             "else " + RemoteConnectionBase.StopUnboundDaemonScript, script);
     }
 

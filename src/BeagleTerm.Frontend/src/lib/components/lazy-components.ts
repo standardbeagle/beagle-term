@@ -17,3 +17,9 @@ export const loadFileEditor = lazyModule(() => import('./FileEditor.svelte'));
 export const loadTreeViewer = lazyModule(() => import('./viewers/TreeViewer.svelte'));
 /** marked + KaTeX + DOMPurify: loaded the first time a Markdown file is viewed. */
 export const loadMarkdownViewer = lazyModule(() => import('./viewers/MarkdownViewer.svelte'));
+
+/**
+ * Panels opened from a menu, never at startup: Settings (every settings page) and the Project panel.
+ */
+export const loadSettingsOverlay = lazyModule(() => import('./SettingsOverlay.svelte'));
+export const loadProjectPanel = lazyModule(() => import('./project/ProjectPanel.svelte'));

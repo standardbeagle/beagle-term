@@ -20,6 +20,15 @@ namespace BeagleTerm.SessionServer;
 /// <see cref="MaxEntries"/> (the least recently set goes first) and <see cref="MaxBytes"/> on read; an unreadable file
 /// is logged and read as empty — a name falls back, nothing breaks. A null path keeps titles in memory only (tests).
 /// </para>
+///
+/// <para>
+/// The write is behind the caller, never on it. <see cref="Remember"/> is called from the 1 s activity tick and from
+/// <c>process.*</c> handlers, and it used to stage, fsync and rename the file on that thread while holding the lock
+/// every <see cref="TitleFor"/> needs — so on a disk another process saturated, one agent changing its topic held the
+/// whole tick (every terminal's state) and every <c>process.list</c> that named an agent. Now it updates memory and
+/// queues one background save; a burst of changes is one write of the latest titles, and the write takes the lock
+/// only for the snapshot. <see cref="Flush"/> (bounded) drains it at shutdown.
+/// </para>
 /// </summary>
 internal sealed class TerminalNameMemory
 {
@@ -39,6 +48,9 @@ internal sealed class TerminalNameMemory
     private readonly TimeProvider _time;
     private readonly List<Entry> _entries = [];
     private DiskSpaceGuard? _space;
+    private readonly Lock _saveGate = new();
+    private int _saveQueued;
+    private volatile Task _queuedSave = Task.CompletedTask;
 
     public TerminalNameMemory(string? path, TimeProvider? time = null)
     {
@@ -49,7 +61,7 @@ internal sealed class TerminalNameMemory
 
     /// <summary>
     /// The conversation a terminal runs, as a key: <c>claude:&lt;session id&gt;</c> from its resume record or its argv,
-    /// <c>copilot:&lt;id&gt;</c> / <c>acp:&lt;id&gt;</c> from an agent record. Null when it names none (a bare
+    /// <c>acp:&lt;id&gt;</c> from an agent record. Null when it names none (a bare
     /// <c>claude</c> before its hook reported, a shell).
     /// </summary>
     internal static string? KeyOf(ResumeCommand? resume, IReadOnlyList<string>? spawnArgv)
@@ -81,7 +93,6 @@ internal sealed class TerminalNameMemory
         if (string.IsNullOrEmpty(key) || string.IsNullOrWhiteSpace(title)) return;
         var t = title.Trim();
         if (t.Length > TerminalNaming.MaxNameChars) t = t[..TerminalNaming.MaxNameChars];
-        List<Entry> snapshot;
         lock (_lock)
         {
             var i = _entries.FindLastIndex(e => e.Key == key);
@@ -89,9 +100,38 @@ internal sealed class TerminalNameMemory
             if (i >= 0) _entries.RemoveAt(i);
             _entries.Add(new Entry(key, t, _time.GetUtcNow().UtcDateTime));
             while (_entries.Count > MaxEntries) _entries.RemoveAt(0);
-            snapshot = [.. _entries];
         }
-        Save(snapshot);
+        QueueSave();
+    }
+
+    /// <summary>
+    /// Writes the titles off the caller's thread; a burst of changes is one write. The queued flag is cleared and the
+    /// snapshot taken under <see cref="_saveGate"/>, so two saves never overlap and an older snapshot never lands last
+    /// (the <c>CheckStore</c> shape), and a save queued after a change always sees it.
+    /// </summary>
+    private void QueueSave()
+    {
+        if (_path is null || Interlocked.Exchange(ref _saveQueued, 1) == 1) return;
+        _queuedSave = Task.Run(() =>
+        {
+            lock (_saveGate)
+            {
+                Interlocked.Exchange(ref _saveQueued, 0);
+                List<Entry> snapshot;
+                lock (_lock) snapshot = [.. _entries];
+                Save(snapshot);
+            }
+        });
+    }
+
+    /// <summary>
+    /// Waits up to <paramref name="timeout"/> for every save queued so far to land. Returns false when the bound ran
+    /// out (a stuck disk must not hold shutdown). The last queued save finishing implies every earlier one has.
+    /// </summary>
+    public bool Flush(TimeSpan timeout)
+    {
+        try { return _queuedSave.Wait(timeout); }
+        catch (AggregateException) { return true; } // Save logs its own failures; a fault is still "done"
     }
 
     internal int Count { get { lock (_lock) return _entries.Count; } }
@@ -116,34 +156,36 @@ internal sealed class TerminalNameMemory
         }
     }
 
+    /// <summary>Test seam: runs on the writer just before the file is written — a block here is a stalled disk.</summary>
+    internal Action? BeforeWriteForTests { get; set; }
+
+    /// <summary>Stages, flushes and renames. Runs only under <see cref="_saveGate"/>, never under <see cref="_lock"/>.</summary>
     private void Save(List<Entry> entries)
     {
         if (_path is null) return;
-        lock (_lock)
+        var tmp = _path + ".tmp";
+        try
         {
-            var tmp = _path + ".tmp";
-            try
+            Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
+            _space ??= new DiskSpaceGuard(_path, DiskSpaceGuard.FloorFromEnvironment(), "terminal name writes");
+            if (!_space.HasRoom(out var transition))
             {
-                Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
-                _space ??= new DiskSpaceGuard(_path, DiskSpaceGuard.FloorFromEnvironment(), "terminal name writes");
-                if (!_space.HasRoom(out var transition))
-                {
-                    if (transition is not null) ServerLog.Log($"terminal names: {transition}; titles are kept for this daemon's life only");
-                    return;
-                }
-                var bytes = JsonSerializer.SerializeToUtf8Bytes(new Doc(Version, entries), Json);
-                using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
-                {
-                    fs.Write(bytes);
-                    fs.Flush(flushToDisk: true);
-                }
-                SharedFile.Replace(tmp, _path);
+                if (transition is not null) ServerLog.Log($"terminal names: {transition}; titles are kept for this daemon's life only");
+                return;
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            BeforeWriteForTests?.Invoke();
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(new Doc(Version, entries), Json);
+            using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
             {
-                ServerLog.Log($"terminal names: {_path} could not be written: {ex.GetType().Name}; titles are kept for this daemon's life only");
-                try { File.Delete(tmp); } catch (Exception) { /* nothing more to do */ }
+                fs.Write(bytes);
+                fs.Flush(flushToDisk: true);
             }
+            SharedFile.Replace(tmp, _path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            ServerLog.Log($"terminal names: {_path} could not be written: {ex.GetType().Name}; titles are kept for this daemon's life only");
+            try { File.Delete(tmp); } catch (Exception) { /* nothing more to do */ }
         }
     }
 }

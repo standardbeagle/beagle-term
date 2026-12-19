@@ -31,10 +31,31 @@ vi.mock('$lib/stores/capabilities.svelte', () => ({
   capabilityRegistry: { isAvailable: () => true }
 }));
 
+// "Serve ▸" (docs/features/serve.md): the host's serve:detect answer, per path; every other request is the real rpc.
+const serveAnswers = vi.hoisted(() => new Map<string, unknown>());
+vi.mock('$lib/stores/rpc', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('$lib/stores/rpc')>();
+  return {
+    ...actual,
+    tryRequest: (method: string, payload: Record<string, unknown>, options?: unknown) => {
+      if (method !== 'serve:detect') return actual.tryRequest(method, payload, options as never);
+      const answer = serveAnswers.get(payload.path as string);
+      return Promise.resolve(answer ? { ok: true, value: answer } : { ok: false, error: { message: 'No such file or folder' } });
+    }
+  };
+});
+vi.mock('$lib/stores/desktop.svelte', () => ({
+  desktopStore: { desktops: [], activeDesktopId: 'd1', createPtyProcess: vi.fn(() => 'tile'), setActiveDesktop: vi.fn(), foregroundProcess: vi.fn() }
+}));
+vi.mock('$lib/stores/session-manager.svelte', () => ({ sessionManagerStore: { getSessionManager: () => undefined } }));
+vi.mock('$lib/stores/notifications.svelte', () => ({ notificationStore: { showToast: vi.fn(), toasts: [] } }));
+vi.mock('$lib/stores/browser-open', () => ({ openPage: vi.fn() }));
+
 import { mount, unmount, tick } from 'svelte';
 import FileTree from './FileTree.svelte';
 import FileTreeNode from './FileTreeNode.svelte';
 import { fileTreeStore, type FileTreeEntry } from '$lib/stores/filetree.svelte';
+import { serveStore } from '$lib/stores/serve.svelte';
 
 const SM = 'sm-1';
 const ROOT = '/home/user/project';
@@ -85,6 +106,9 @@ afterEach(async () => {
   host?.remove();
   host = null;
   fileTreeStore.cleanup();
+  // A folder's menu asks the host what it can serve; each test starts from its own answer.
+  serveAnswers.clear();
+  serveStore.invalidate(SM, `${ROOT}/src`);
 });
 
 const fileA: FileTreeEntry = { name: 'a.txt', path: `${ROOT}/a.txt`, kind: 'file', size: 1, mtime: '' };
@@ -175,5 +199,97 @@ describe('FileTreeNode expand failures', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('FileTreeNode folder menu', () => {
+  const dir: FileTreeEntry = { name: 'src', path: `${ROOT}/src`, kind: 'dir', size: 0, mtime: '' };
+
+  it('right-clicking a folder offers Download folder, which asks for that folder from that session', async () => {
+    mountInto(FileTreeNode, { sessionManagerId: SM, entry: dir, level: 0 });
+    await settle();
+    host!.querySelector('.row')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }));
+    await settle();
+
+    const item = document.querySelector('[data-testid="filetree-download-folder"]') as HTMLButtonElement | null;
+    expect(item?.textContent).toContain('Download folder');
+    item!.click();
+    await settle();
+
+    expect(sends('transfer:downloadTree')).toEqual([
+      expect.objectContaining({ path: `${ROOT}/src`, sessionManagerId: SM })
+    ]);
+    expect(document.querySelector('[data-testid="filetree-download-folder"]')).toBeNull();
+  });
+
+  it('a web-app folder offers Serve ▸, which lists the commands its host found and the command each runs', async () => {
+    serveAnswers.set(`${ROOT}/src`, {
+      path: `${ROOT}/src`, directory: `${ROOT}/src`, isDirectory: true, static: null, notes: [],
+      commands: [{ id: 'package.json:dev', label: 'dev', source: 'package.json', command: 'pnpm', args: ['dev'],
+        display: 'pnpm dev', title: 'pnpm dev · src', serveLike: true, running: null }]
+    });
+    mountInto(FileTreeNode, { sessionManagerId: SM, entry: dir, level: 0 });
+    await settle();
+    host!.querySelector('.row')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }));
+    await settle();
+
+    const serve = document.querySelector('[data-testid="filetree-serve"]') as HTMLButtonElement | null;
+    expect(serve?.textContent).toContain('Serve ▸');
+    serve!.click();
+    await settle();
+
+    expect(document.querySelector('[data-testid="filetree-download-folder"]')).toBeNull();
+    const items = [...document.querySelectorAll('.context-menu[aria-label="Serve"] .context-menu-item')].map((b) => b.textContent?.trim());
+    expect(items).toEqual(['dev  —  pnpm dev']);
+  });
+
+  it('a folder the host cannot serve has no Serve ▸', async () => {
+    mountInto(FileTreeNode, { sessionManagerId: SM, entry: dir, level: 0 });
+    await settle();
+    host!.querySelector('.row')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }));
+    await settle();
+    expect(document.querySelector('[data-testid="filetree-download-folder"]')).not.toBeNull();
+    expect(document.querySelector('[data-testid="filetree-serve"]')).toBeNull();
+  });
+
+  it('a page file offers Serve ▸ from its own menu, which lists the static server its host found', async () => {
+    const page: FileTreeEntry = { name: 'index.html', path: `${ROOT}/index.html`, kind: 'file', size: 10, mtime: '' };
+    serveStore.invalidate(SM, page.path);
+    serveAnswers.set(page.path, {
+      path: page.path, directory: ROOT, isDirectory: false, notes: [], commands: [],
+      static: { id: 'static', label: 'static', command: 'python3', args: ['-m', 'http.server', '8123'], display: 'python3 -m http.server 8123',
+        title: 'Static server', port: 8123, url: 'http://127.0.0.1:8123/index.html', running: null }
+    });
+    mountInto(FileTreeNode, { sessionManagerId: SM, entry: page, level: 0 });
+    await settle();
+    const row = host!.querySelector('.row') as HTMLButtonElement;
+    expect(row.disabled).toBe(false);
+    row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }));
+    await settle();
+
+    expect(document.querySelector('.context-menu[aria-label="File actions"]')).not.toBeNull();
+    expect(document.querySelector('[data-testid="filetree-download-folder"]')).toBeNull();
+    const serve = document.querySelector('[data-testid="filetree-serve"]') as HTMLButtonElement | null;
+    expect(serve?.textContent).toContain('Serve ▸');
+    serve!.click();
+    await settle();
+    expect(document.querySelector('.context-menu[aria-label="Serve"]')).not.toBeNull();
+  });
+
+  it('Enter on a focused file row opens its menu at the row (a file has no other action)', async () => {
+    mountInto(FileTreeNode, { sessionManagerId: SM, entry: fileA, level: 0 });
+    await settle();
+    const row = host!.querySelector('.row') as HTMLButtonElement;
+    row.focus();
+    expect(document.activeElement).toBe(row);
+    // A keyboard activation is a click with no pointer position.
+    row.click();
+    await settle();
+    const item = document.querySelector('[data-testid="filetree-download-file"]') as HTMLButtonElement | null;
+    expect(item?.textContent).toContain('Download file');
+    expect(document.querySelector('[data-testid="filetree-serve"]')).toBeNull();
+    item!.click();
+    await settle();
+    expect(sends('transfer:download')).toEqual([expect.objectContaining({ path: fileA.path, sessionManagerId: SM })]);
   });
 });

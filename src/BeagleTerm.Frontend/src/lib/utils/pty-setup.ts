@@ -1,6 +1,7 @@
 // Types only: the emulator itself is a lazily loaded chunk (`$lib/terminal/xterm-loader`), handed
 // to createPtyInstance by a caller that has awaited it. A runtime import here would put xterm back
 // in the entry bundle.
+import { cursorBlinkRest } from './cursor-blink-rest';
 import type { IMarker, Terminal } from '@xterm/xterm';
 import type { SerializeAddon } from '@xterm/addon-serialize';
 import { registerTerminalIdentity } from '$lib/terminal/terminal-identity';
@@ -466,6 +467,13 @@ export function createPtyInstance(
       terminalDrawsItsOwnScroll(terminal) ? wheelNotch(container, direction, at) : terminal.scrollLines(direction === 'up' ? -1 : 1)
   });
   const disposeTestExposure = exposeTerminalForTests(terminal);
+  // The cursor blinks while someone types here and rests after (cursor-blink-rest.ts): a focused terminal
+  // left alone must not keep the page drawing twice a second.
+  const blink = cursorBlinkRest(terminal.options);
+  const blinkData = terminal.onData(() => blink.wake());
+  const onBlinkFocus = () => blink.wake();
+  terminal.textarea?.addEventListener('focus', onBlinkFocus);
+  blink.wake();
   const unregisterTheme = themeStore.registerTerminal(terminal);
 
   return {
@@ -481,6 +489,9 @@ export function createPtyInstance(
     },
     hasImages: () => ((imageAddon as { storageUsage?: number } | null)?.storageUsage ?? 0) > 0,
     dispose: () => {
+      blink.dispose();
+      blinkData.dispose();
+      terminal.textarea?.removeEventListener('focus', onBlinkFocus);
       container.removeEventListener('keydown', onUnclaimedKey);
       container.removeEventListener('paste', onPaste, true);
       container.removeEventListener('dragover', onDragOver);

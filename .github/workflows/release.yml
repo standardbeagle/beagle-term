@@ -7,16 +7,24 @@ name: Release
 # repo cannot be read by clients, and the updater needs no credentials.
 #
 #   windows   Velopack Setup.exe, Portable zip, signed feed (scripts/release-windows.ps1)
-#   linux     BeagleTerm-linux-x64.tar.gz                    (scripts/release-unix.sh)
-#   macos     BeagleTerm-osx-arm64.tar.gz, BeagleTerm-osx-x64.tar.gz (a preview: unsigned, not notarized)
-#   beaglectl beaglectl-{linux,darwin}-{amd64,arm64}, beaglectl-windows-amd64.exe, install-beaglectl.sh
+#   linux     BeagleTerm-linux-x64.tar.gz, self-contained    (scripts/release-unix.sh)
+#   macos     BeagleTerm-osx-arm64.tar.gz, BeagleTerm-osx-x64.tar.gz, self-contained (a preview: unsigned)
+#   beaglectl beaglectl-{linux,darwin}-{amd64,arm64}, beaglectl-windows-amd64.exe, install-beaglectl.sh,
+#             and the app's one-line installers install.sh (Linux, macOS) and install.ps1 (Windows)
 #
-# The build jobs hold no secrets. Only the `windows` job does, and it is the one that publishes: it
-# waits for every other build, so a release is all of these assets or none of them.
+# The build jobs hold no secrets, except the macOS job on a tag (the Apple signing secrets, through the
+# `release` environment). The `windows` job holds the rest and is the one that publishes: it waits for every
+# other build, so a release is all of these assets or none of them.
+#
+# Code signing (docs/release/signing.md) switches on by adding secrets, nothing else: Azure Trusted Signing
+# (AZURE_*) signs every Windows executable and the Setup.exe; an Apple Developer ID (APPLE_*) signs and
+# notarizes the macOS archives. Without them the release builds unsigned and every job says so in a warning.
 #
 # Secrets (environment `release`, which requires a reviewer's approval before the job starts):
 #   BEAGLE_UPDATE_SIGNING_KEY  PKCS#8 base64 from scripts/new-update-key.ps1 (private key)
 #   RELEASES_REPO_TOKEN        fine-grained PAT, contents:write on standardbeagle/beagle-term-releases
+#   optional: AZURE_* and APPLE_* (signing), WINGET_TOKEN, SCOOP_BUCKET_TOKEN, HOMEBREW_TAP_TOKEN
+#   (docs/release/signing.md, docs/release/package-managers.md)
 #
 # Dry run: Actions > Release > Run workflow (or `gh workflow run release.yml --ref <branch>`). A
 # dispatch builds and verifies every Linux, macOS and beaglectl asset, then installs them on clean
@@ -158,7 +166,16 @@ jobs:
           - rid: osx-x64
             os: macos-15-intel
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    # A tag signs and notarizes with the Apple secrets of the `release` environment (which waits for a
+    # reviewer); a dry run enters no environment, holds no secrets and builds an ad-hoc signed archive.
+    environment: ${{ needs.version.outputs.publish == 'true' && 'release' || '' }}
+    timeout-minutes: 90
+    env:
+      APPLE_CERT_P12: ${{ secrets.APPLE_CERT_P12 }}
+      APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
@@ -233,11 +250,23 @@ jobs:
     if: ${{ !cancelled() && needs.assemble.result == 'success' && github.repository == 'standardbeagle/beagle-term' && github.event_name == 'push' && needs.version.outputs.publish == 'true' }}
     environment: release
     runs-on: [self-hosted, Windows, X64]
-    timeout-minutes: 60
+    # A step with no shell: runs pwsh, and GitHub's own pwsh template loads the runner account's profile.
+    defaults:
+      run:
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
+    # 60m for the work, 95m for the queue: the runner waits for room on the machine inside the job (dotnet-tests.yml).
+    timeout-minutes: 155
     env:
       RELEASES_REPO: standardbeagle/beagle-term-releases
       BEAGLE_UPDATE_SIGNING_KEY: ${{ secrets.BEAGLE_UPDATE_SIGNING_KEY }}
       GH_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
+      # Authenticode through Azure Trusted Signing (scripts/azure-signing.ps1); all unset = an unsigned build that says so.
+      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+      AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+      AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+      AZURE_SIGNING_PROFILE: ${{ secrets.AZURE_SIGNING_PROFILE }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -249,7 +278,7 @@ jobs:
       # startup. RUNNER_TEMP (C:\sb-runner\_work\_temp) is short and emptied after every job.
       - name: Short TEMP for Unix socket paths
         if: runner.os == 'Windows'
-        shell: pwsh
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
         run: |
           "TEMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
           "TMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
@@ -279,7 +308,7 @@ jobs:
         run: pnpm --dir src/BeagleTerm.Frontend install --frozen-lockfile
 
       - name: Build, package, sign
-        shell: pwsh
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
         run: pwsh scripts/release-windows.ps1 -Version '${{ needs.version.outputs.version }}' -Channel '${{ needs.version.outputs.channel }}'
 
       # The Linux, macOS and beaglectl assets, beside the Windows ones.
@@ -288,8 +317,18 @@ jobs:
           name: release-unix
           path: releases
 
+      # The standalone Windows beaglectl was built on Linux; sign it here, before the checksums.
+      - name: Sign beaglectl-windows-amd64.exe
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
+        run: |
+          $signing = & scripts/azure-signing.ps1
+          if (-not $signing) { '::warning title=Windows signing::beaglectl-windows-amd64.exe is unsigned (no Azure Trusted Signing secrets)'; exit 0 }
+          & $signing.Sign 'releases/beaglectl-windows-amd64.exe'
+          $sig = Get-AuthenticodeSignature releases/beaglectl-windows-amd64.exe
+          if ($sig.Status -ne 'Valid') { throw "beaglectl-windows-amd64.exe signature: $($sig.Status)" }
+
       - name: SHA256SUMS over every asset
-        shell: pwsh
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
         run: |
           $files = Get-ChildItem releases -File | Where-Object Name -ne 'SHA256SUMS' | Sort-Object Name
           # sha256sum's format, so `sha256sum -c SHA256SUMS` and install-beaglectl.sh read it.
@@ -301,7 +340,7 @@ jobs:
       # release asset and never submitted from here: docs/auto-update.md says how to submit them.
       - name: winget manifests
         if: needs.version.outputs.prerelease != 'true'
-        shell: pwsh
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
         run: pwsh scripts/winget-manifest.ps1 -Version '${{ needs.version.outputs.version }}' -Installer releases/BeagleTerm-win-Setup.exe -OutDir winget
 
       - name: Upload winget manifests
@@ -313,11 +352,24 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
+      # winget-pkgs PR, stable tags only, when WINGET_TOKEN (a classic PAT with public_repo, for a fork of
+      # microsoft/winget-pkgs under the token's account) is set. Without it: a notice, and the manifests stay
+      # an artifact to submit by hand (docs/release/package-managers.md). Runs after the release is published
+      # (below), because winget validation downloads the installer from its release URL.
+      - name: SHA256SUMS for the package managers
+        if: needs.version.outputs.prerelease != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-sums
+          path: releases/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 90
+
       # The self-hosted Windows runner has no GitHub CLI, so the publish below failed on the first
       # tagged release with "The term 'gh' is not recognized". Fetch a pinned release and check
       # its SHA-256 before putting it on PATH; bump both together.
       - name: Install GitHub CLI
-        shell: pwsh
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
         run: |
           if (Get-Command gh -ErrorAction SilentlyContinue) { gh --version; exit 0 }
           $ver = '2.107.0'
@@ -333,7 +385,7 @@ jobs:
 
       # .github/release-notes.md (install table, macOS marked preview) goes above the generated notes.
       - name: Publish release
-        shell: pwsh
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
         run: |
           $files = Get-ChildItem releases -File | ForEach-Object FullName
           $pre = if ('${{ needs.version.outputs.prerelease }}' -eq 'true') { '--prerelease' } else { '' }
@@ -355,6 +407,22 @@ jobs:
           [System.IO.File]::WriteAllText($notes, $text.Replace('{{VERSION}}', '${{ needs.version.outputs.version }}'))
           gh release create '${{ github.ref_name }}' @files --repo $env:RELEASES_REPO --title 'BeagleTerm ${{ needs.version.outputs.version }}' --notes-file $notes --generate-notes $pre
 
+      - name: Submit to winget
+        if: needs.version.outputs.prerelease != 'true'
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
+        env:
+          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+        run: |
+          if (-not $env:WINGET_TOKEN) {
+            "::notice title=winget::WINGET_TOKEN is not set: not submitted. The manifests are this run's winget-manifests artifact; see docs/release/package-managers.md."
+            exit 0
+          }
+          $exe = Join-Path $env:RUNNER_TEMP 'wingetcreate.exe'
+          Invoke-WebRequest https://aka.ms/wingetcreate/latest -OutFile $exe
+          $dir = 'winget/manifests/s/StandardBeagle/BeagleTerm/${{ needs.version.outputs.version }}'
+          & $exe submit --token $env:WINGET_TOKEN --prtitle 'New version: StandardBeagle.BeagleTerm version ${{ needs.version.outputs.version }}' $dir
+          if ($LASTEXITCODE -ne 0) { throw "wingetcreate submit exited $LASTEXITCODE" }
+
   # The published release, installed the way the guide says on clean machines.
   # Hosted runners: skipped while the repository is private; sweep that release by hand.
   smoke-published:
@@ -367,3 +435,37 @@ jobs:
     with:
       tag: ${{ github.ref_name }}
       version: ${{ needs.version.outputs.version }}
+
+  # Homebrew tap and Scoop bucket, stable tags only, after the release is public (both point at its URLs).
+  # Each step skips with a notice when its token is missing; docs/release/package-managers.md has the setup.
+  package-managers:
+    needs: [version, windows]
+    if: ${{ !cancelled() && needs.windows.result == 'success' && needs.version.outputs.publish == 'true' && needs.version.outputs.prerelease != 'true' }}
+    environment: release
+    runs-on: [self-hosted, Linux, X64, buildhost3]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-sums
+          path: sums
+      - name: Manifests
+        run: scripts/package-manifests.sh '${{ needs.version.outputs.version }}' sums/SHA256SUMS packaging
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-manifests-${{ needs.version.outputs.version }}
+          path: packaging/
+          retention-days: 90
+      - name: Push to standardbeagle/homebrew-tap
+        env:
+          TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          scripts/push-package-manifest.sh standardbeagle/homebrew-tap packaging/homebrew/Formula/beagleterm.rb Formula/beagleterm.rb "beagleterm $VERSION" HOMEBREW_TAP_TOKEN
+      - name: Push to standardbeagle/scoop-bucket
+        env:
+          TOKEN: ${{ secrets.SCOOP_BUCKET_TOKEN }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          scripts/push-package-manifest.sh standardbeagle/scoop-bucket packaging/scoop/beagleterm.json bucket/beagleterm.json "beagleterm: Update to version $VERSION" SCOOP_BUCKET_TOKEN

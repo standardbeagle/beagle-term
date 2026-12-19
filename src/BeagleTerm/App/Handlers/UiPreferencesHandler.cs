@@ -73,13 +73,17 @@ internal sealed class UiPreferencesHandler : IMessageHandler
         }
     }
 
+    private readonly SerialChain _chain = new();
+
     public void Register(Action<string, Func<JsonElement, Task>> register)
     {
-        register("ui:pref:get", p => { HandleGet(p); return Task.CompletedTask; });
-        register("ui:pref:list", p => { HandleList(p); return Task.CompletedTask; });
-        register("ui:pref:set", p => { HandleSet(p); return Task.CompletedTask; });
-        register("ui:pref:delete", p => { HandleDelete(p); return Task.CompletedTask; });
-        register("ui:pref:rekey", p => { HandleRekey(p); return Task.CompletedTask; });
+        // sessions.db I/O, so off the read thread and in arrival order (SerialChain): a sidebar drag
+        // or a view toggle used to write SQLite on the thread every keystroke waits behind.
+        register("ui:pref:get", p => _chain.Enqueue(() => HandleGet(p)));
+        register("ui:pref:list", p => _chain.Enqueue(() => HandleList(p)));
+        register("ui:pref:set", p => _chain.Enqueue(() => HandleSet(p)));
+        register("ui:pref:delete", p => _chain.Enqueue(() => HandleDelete(p)));
+        register("ui:pref:rekey", p => _chain.Enqueue(() => HandleRekey(p)));
     }
 
     /// <summary>

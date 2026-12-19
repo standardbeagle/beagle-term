@@ -104,6 +104,10 @@ func TestFleetLease_Queued_WaitsByRenewing_ThenRunsTheCommand_AndReleases(t *tes
 	if len(renews) != 2 || renews[0]["waitMs"] == nil || renews[0]["leaseId"] != "l2" {
 		t.Fatalf("renews %v", renews)
 	}
+	// The command is the waiter: its place in line is tied to its connection, so a killed command gives it up.
+	if f.callsOf("fleet.lease")[0]["whileConnected"] != true || renews[0]["whileConnected"] != true {
+		t.Fatalf("the wait is not tied to the connection: lease %v renew %v", f.callsOf("fleet.lease")[0], renews[0])
+	}
 	if strings.Join(gotArgv, " ") != "pwsh -File run-e2e.ps1" ||
 		strings.Join(gotEnv, " ") != "BEAGLE_FLEET_RESOURCE=basebox2-win BEAGLE_FLEET_LEASE=l2" {
 		t.Fatalf("child %v %v", gotArgv, gotEnv)
@@ -154,18 +158,67 @@ func TestFleetKeepAlive_ALostLease_IsTakenAgainByTheMachinesName(t *testing.T) {
 	}
 }
 
-func TestFleetRelease_NoIdReleasesAllOfThisTerminals(t *testing.T) {
+func TestFleetRelease_NoIdAsksForTheOnlyLease_AllNeedsTheFlag(t *testing.T) {
 	f := &fakeFleet{replies: map[string][]string{"fleet.release": {`{"released":[{"id":"l1","resource":"basebox-win"}]}`}}}
 	cli, out, _ := newFleetCLI(f)
-	if code := cli.run([]string{"release"}); code != 0 || f.params[0]["all"] != true {
+	// No id: the daemon ends the terminal's lease only if it is the only one; this never says "all".
+	if code := cli.run([]string{"release"}); code != 0 || f.params[0]["only"] != true || f.params[0]["all"] != nil {
 		t.Fatalf("exit %d params %v", code, f.params)
 	}
 	if !strings.Contains(out.String(), "released l1 (basebox-win)") {
 		t.Fatalf("out %q", out)
 	}
 	cli.run([]string{"release", "l7"})
-	if f.params[1]["leaseId"] != "l7" || f.params[1]["all"] != nil {
+	if f.params[1]["leaseId"] != "l7" || f.params[1]["all"] != nil || f.params[1]["only"] != nil {
 		t.Fatalf("params %v", f.params[1])
+	}
+	cli.run([]string{"release", "--all"})
+	if f.params[2]["all"] != true || f.params[2]["only"] != nil || f.params[2]["leaseId"] != nil {
+		t.Fatalf("params %v", f.params[2])
+	}
+	if code := cli.run([]string{"release", "l7", "--all"}); code != 1 || len(f.params) != 3 {
+		t.Fatalf("an id with --all must be refused locally: exit %d, %d calls", code, len(f.params))
+	}
+}
+
+func TestFleetRelease_PrintsTheDaemonsRefusalAsIs(t *testing.T) {
+	f := &fakeFleet{replies: map[string][]string{"fleet.release": {"!ambiguous"}}}
+	cli, _, errOut := newFleetCLI(f)
+	if code := cli.run([]string{"release"}); code == 0 {
+		t.Fatal("a refused release must fail")
+	}
+	if !strings.Contains(errOut.String(), "refused: ambiguous") {
+		t.Fatalf("the daemon's message is not printed: %q", errOut)
+	}
+}
+
+func TestFleetReleaseTool_NoIdAsksForTheOnlyLease_AllIsExplicit(t *testing.T) {
+	var mu sync.Mutex
+	var seen []map[string]any
+	sock := serveMany(t, func(req map[string]any) []string {
+		params, _ := req["params"].(map[string]any)
+		mu.Lock()
+		seen = append(seen, params)
+		mu.Unlock()
+		return reply(req, `{"released":[]}`)
+	})
+	// One call per run: the server may handle the lines of one run concurrently.
+	runMCP(t, sock, call(1, "fleet_release", `{}`))
+	runMCP(t, sock, call(2, "fleet_release", `{"all":true}`))
+	runMCP(t, sock, call(3, "fleet_release", `{"lease_id":"l4"}`))
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seen) != 3 {
+		t.Fatalf("calls %v", seen)
+	}
+	if seen[0]["only"] != true || seen[0]["all"] != nil {
+		t.Errorf("no lease_id must send only: %v", seen[0])
+	}
+	if seen[1]["all"] != true || seen[1]["only"] != nil {
+		t.Errorf("all=true must send all: %v", seen[1])
+	}
+	if seen[2]["leaseId"] != "l4" || seen[2]["all"] != nil || seen[2]["only"] != nil {
+		t.Errorf("lease_id must send just it: %v", seen[2])
 	}
 }
 
@@ -188,6 +241,47 @@ func TestFleetStatus_ShowsHoldersAndTheQueue(t *testing.T) {
 		if !strings.Contains(s, want) {
 			t.Errorf("missing %q in:\n%s", want, s)
 		}
+	}
+}
+
+func TestFleetStatus_PrintsEveryMachinesFreeDisk_AndTheDaemonsWarning(t *testing.T) {
+	f := &fakeFleet{replies: map[string][]string{
+		"fleet.status":     {`{"owner":"desk","resources":[],"leases":[]}`},
+		"fleet.allocation": {diskSnapshot},
+	}}
+	cli, out, _ := newFleetCLI(f)
+	if code := cli.run([]string{"status"}); code != 0 {
+		t.Fatal(code)
+	}
+	s := out.String()
+	for _, want := range []string{
+		"DISK FREE",
+		"675 MB free of 467.9 GB on / [error]",
+		"600.0 GB free of 1024.0 GB on /home",
+		"error runner-a disk: / 675 MB free (0.1%)",
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("missing %q in:\n%s", want, s)
+		}
+	}
+	for _, line := range strings.Split(s, "\n") {
+		if strings.HasPrefix(line, "runner-win") && !strings.HasSuffix(strings.TrimSpace(line), "unknown") {
+			t.Errorf("a disk the daemon could not read must read unknown: %q", line)
+		}
+	}
+}
+
+func TestFleetStatus_WithoutASnapshot_StillPrintsTheLeases(t *testing.T) {
+	f := &fakeFleet{replies: map[string][]string{
+		"fleet.status":     {`{"owner":"desk","resources":[{"name":"box","kind":"e2e","capacity":1,"held":[]}],"leases":[]}`},
+		"fleet.allocation": {"!not-found"},
+	}}
+	cli, out, _ := newFleetCLI(f)
+	if code := cli.run([]string{"status"}); code != 0 {
+		t.Fatal(code)
+	}
+	if s := out.String(); !strings.Contains(s, "box") || strings.Contains(s, "DISK") {
+		t.Errorf("unexpected:\n%s", s)
 	}
 }
 
@@ -255,5 +349,80 @@ func TestFleetMCP_ToolsAreListed_AndNeverTakeAHost(t *testing.T) {
 		if !names[n] {
 			t.Errorf("%s not listed", n)
 		}
+	}
+}
+
+// The window the lease table lives with can drop out for a moment (its computer slept, the relay to this
+// host reconnected). A queued lease used to fail outright on the first such answer and leave its place to
+// expire; it now waits through it, and the queue position it had is kept.
+func TestFleetLease_Queued_WaitsThroughAWindowBlip(t *testing.T) {
+	f := &fakeFleet{replies: map[string][]string{
+		"fleet.lease": {lease("l5", "queued", "", 1)},
+		"fleet.renew": {"!no-window", "!timeout", lease("l5", "held", "basebox-win", 0)},
+	}}
+	cli, _, errOut := newFleetCLI(f)
+	var slept []time.Duration
+	cli.sleep = func(d time.Duration) { slept = append(slept, d) }
+	if code := cli.run([]string{"lease", "e2e-windows", "--", "true"}); code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	if len(f.callsOf("fleet.renew")) != 3 || len(slept) != 2 || slept[1] <= slept[0] {
+		t.Fatalf("renews %d, pauses %v", len(f.callsOf("fleet.renew")), slept)
+	}
+	if !strings.Contains(errOut.String(), "trying again until") {
+		t.Fatalf("the wait through the blip was not said: %s", errOut)
+	}
+	if rel := f.callsOf("fleet.release"); len(rel) != 1 || rel[0]["leaseId"] != "l5" {
+		t.Fatalf("release %v", rel)
+	}
+}
+
+// A blip that outlasts --wait is still a failure: the wait is bounded by --wait, not extended by it.
+func TestFleetLease_WindowGoneForTheWholeWait_Fails(t *testing.T) {
+	f := &fakeFleet{replies: map[string][]string{
+		"fleet.lease": {lease("l6", "queued", "", 1)},
+		"fleet.renew": {"!no-window"},
+	}}
+	cli, _, errOut := newFleetCLI(f)
+	now := time.UnixMilli(1764400000000)
+	cli.now = func() time.Time { return now }
+	cli.sleep = func(d time.Duration) { now = now.Add(d) }
+	if code := cli.run([]string{"lease", "e2e-windows", "--wait", "1m"}); code == 0 {
+		t.Fatalf("a window gone for the whole wait reported success: %s", errOut)
+	}
+}
+
+// A refusal that is about the lease itself is not retried.
+func TestFleetLease_ARealRefusalWhileWaiting_IsNotRetried(t *testing.T) {
+	f := &fakeFleet{replies: map[string][]string{
+		"fleet.lease": {lease("l7", "queued", "", 1)},
+		"fleet.renew": {"!not-yours"},
+	}}
+	cli, _, errOut := newFleetCLI(f)
+	cli.sleep = func(time.Duration) { t.Fatal("slept on a real refusal") }
+	if code := cli.run([]string{"lease", "e2e-windows"}); code != 1 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	if n := len(f.callsOf("fleet.renew")); n != 1 {
+		t.Fatalf("renewed %d times", n)
+	}
+}
+
+// The release at the end asks again when the window blips, so the machine is not held for the TTL.
+func TestFleetLease_ReleaseAsksAgainThroughABlip(t *testing.T) {
+	f := &fakeFleet{replies: map[string][]string{
+		"fleet.lease":   {lease("l8", "held", "basebox-win", 0)},
+		"fleet.release": {"!window-gone", `{}`},
+	}}
+	cli, _, errOut := newFleetCLI(f)
+	cli.sleep = func(time.Duration) {}
+	if code := cli.run([]string{"lease", "e2e-windows", "--", "true"}); code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	if n := len(f.callsOf("fleet.release")); n != 2 {
+		t.Fatalf("released %d times: %s", n, errOut)
+	}
+	if strings.Contains(errOut.String(), "expires on its own") {
+		t.Fatalf("gave up on the release: %s", errOut)
 	}
 }

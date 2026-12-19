@@ -1,6 +1,6 @@
 # beagleterm agent plugin
 
-Teaches coding agents what BeagleTerm can do: fifteen skills (`skills/`) and the `beaglectl mcp`
+Teaches coding agents what BeagleTerm can do: sixteen skills (`skills/`) and the `beaglectl mcp`
 server (`.mcp.json`). It is a Claude Code plugin; the skills follow the Agent Skills format, so
 Codex, opencode, Gemini CLI and Copilot CLI read them too.
 

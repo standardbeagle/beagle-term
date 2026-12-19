@@ -15,6 +15,11 @@
  * taken (`asOf`): "On prod-db · last seen 14:02", nothing attachable, Reconnect offered (§4.2). It
  * used to be pruned the moment the host dropped, so a disconnect hid the very desktops a reconnect
  * would bring back. A host never listed successfully has nothing worth keeping and is dropped.
+ *
+ * Between listings a listing follows its daemon: every `desktop:changed` is applied to it (`applyChange`,
+ * from desktop-sync), and this window's own shutdown, close and rename at once (`desktop-edits`). It used
+ * to be re-read only when the set of connected hosts changed, so a desktop that had been shut down stayed
+ * on the rail, and one click on it looked like it had come back.
  */
 
 import { flushSync } from 'svelte';
@@ -22,7 +27,10 @@ import { tryRequest } from './rpc';
 import { desktopStore } from './desktop.svelte';
 import { sessionManagerStore } from './session-manager.svelte';
 import { connectionStore } from './connection.svelte';
+import { pinnedHosts, type KnownConnection } from './pinned-hosts.svelte';
+import { desktopIsBack, isGone, onDesktopEdit } from './desktop-edits';
 import { connectionKeyFromUri, managerConnectionKey } from '$lib/utils/connection';
+import { parseSshKey } from '$lib/utils/host-name';
 
 export type HostStatus = 'loading' | 'ok' | 'unreachable' | 'unsupported';
 
@@ -31,6 +39,8 @@ export interface HostDesktop {
   name: string;
   detachedAt?: string | null;
   processCount: number;
+  /** Nothing recorded on it would be ended or lost by shutting it down. */
+  empty: boolean;
   /** The record as the backend sent it; handed to the renderer unchanged on attach. */
   record: unknown;
 }
@@ -117,23 +127,82 @@ export function lastSeenText(asOf: number): string {
   return `last seen ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
+/** What a `desktop:changed` says that a listing can use. */
+export interface ListingChange {
+  host?: string | null;
+  op?: string;
+  desktopId?: string;
+  desktops?: { id: string; name?: string; detachedAt?: string | null; processes?: unknown[] }[];
+  removed?: string[];
+}
+
+/** Attachment kinds that are work, or the user's unsaved text. The rest are views of something else. */
+const HELD_ATTACHMENTS = new Set(['pty', 'acp', 'claude', 'editor']);
+
+function holdsNothing(record: any): boolean {
+  const processes: any[] = Array.isArray(record.processes) ? record.processes : [];
+  const attachments: any[] = Array.isArray(record.attachments) ? record.attachments : [];
+  return processes.every((p) => p?.type === 'browser' || p?.type === 'viewer' || p?.state === 'exited')
+    && !attachments.some((a) => HELD_ATTACHMENTS.has(a?.kind));
+}
+
+/** Writes that arrive in bursts (a create and its processes) are read back once. */
+const RELIST_DELAY_MS = 300;
+
 export function toHostDesktop(record: any): HostDesktop {
   return {
     id: String(record.id),
     name: String(record.name ?? record.id),
     detachedAt: record.detachedAt ?? null,
     processCount: Array.isArray(record.processes) ? record.processes.length : 0,
+    empty: holdsNothing(record),
     record
   };
 }
 
-/** The hosts this window is connected to now, by its managers AND by each host's own state. */
+/**
+ * The hosts this window is connected to now, by its managers AND by each host's own state — plus a
+ * pinned host (configured to always show) whose connection is up with no session manager on it yet:
+ * Connect lists one without opening anything, and its listing must not go stale for want of a tab.
+ */
 function liveHosts(): ConnectedHost[] {
-  return connectedHosts(
+  const hosts = connectedHosts(
     sessionManagerStore.sessionManagers.values(),
     (key) => connectionStore.getConnectionState(key)?.state
   );
+  const have = new Set(hosts.map((h) => h.key));
+  for (const p of pinnedHosts.list()) {
+    if (have.has(p.key) || connectionStore.getConnectionState(p.key)?.state !== 'connected') continue;
+    hosts.push({ key: p.key, uri: p.uri, label: p.label });
+  }
+  return hosts.sort((a, b) => a.key.localeCompare(b.key));
 }
+
+/**
+ * Every SSH host this window has a connection to or has had one, by the key it is reported under: what a
+ * configured host is compared with to tell that it is already here (pinned-hosts). Managers too, since one
+ * adopted after a reload can be connected with no state reported for its key yet.
+ */
+export function knownConnections(
+  managers: Iterable<ManagerLike>,
+  states: Iterable<readonly [string, { state: string }]>
+): KnownConnection[] {
+  const managed = [...managers];
+  const out = new Map<string, KnownConnection>();
+  const reported = new Map(states);
+  for (const [key, s] of reported) {
+    if (parseSshKey(key)) out.set(key, { key, uri: `workspace://${key}`, connected: s.state === 'connected' });
+  }
+  const up = new Set(connectedHosts(managed, (k) => reported.get(k)?.state).map((h) => h.key));
+  for (const sm of managed) {
+    const key = managerConnectionKey(sm);
+    if (!key || !parseSshKey(key) || !sm.connectionUri) continue;
+    out.set(key, { key, uri: sm.connectionUri, connected: up.has(key) });
+  }
+  return [...out.values()].sort((a, b) => a.key.localeCompare(b.key));
+}
+
+pinnedHosts.connections(() => knownConnections(sessionManagerStore.sessionManagers.values(), connectionStore.connectionStates));
 
 function createHostDesktopsStore() {
   let listings = $state<Record<string, HostListing>>({});
@@ -179,10 +248,74 @@ function createHostDesktopsStore() {
       patch(key, { status });
       return;
     }
-    patch(key, { status: 'ok', desktops: (desktops ?? []).map(toHostDesktop), asOf: now() });
+    patch(key, { status: 'ok', desktops: (desktops ?? []).map(toHostDesktop).filter((d) => !isGone(d.id)), asOf: now() });
   }
 
   let now = () => Date.now();
+
+  /** Rewrites the desktops of every listing `change` alters. */
+  function edit(change: (d: HostDesktop) => HostDesktop | null): void {
+    let touched = false;
+    const next: Record<string, HostListing> = {};
+    for (const [key, l] of Object.entries(listings)) {
+      const desktops = l.desktops.map(change).filter((d): d is HostDesktop => d !== null);
+      const same = desktops.length === l.desktops.length && desktops.every((d, i) => d === l.desktops[i]);
+      next[key] = same ? l : { ...l, desktops };
+      touched ||= !same;
+    }
+    if (!touched) return;
+    listings = next;
+    flushSync();
+  }
+
+  onDesktopEdit((e) => edit((d) => {
+    if (d.id !== e.id) return d;
+    if (e.kind === 'gone') return null;
+    const change = e.kind === 'renamed' ? { name: e.name } : { detachedAt: e.at };
+    return { ...d, ...change, record: { ...(d.record as object), ...change } };
+  }));
+
+  const relists = new Map<string, ReturnType<typeof setTimeout>>();
+
+  /** Reads one host again shortly, unless it has gone down: asking a host that is down connects it. */
+  function relistSoon(key: string): void {
+    if (relists.has(key)) return;
+    relists.set(key, setTimeout(async () => {
+      relists.delete(key);
+      // A listing already under way was asked before this change.
+      await inFlight.get(key);
+      const host = liveHosts().find((h) => h.key === key);
+      if (host) void refresh(key, host);
+    }, RELIST_DELAY_MS));
+  }
+
+  /**
+   * One announced write on a host. What its rows say is applied as it is; a change whose rows are not
+   * enough (a desktop not listed yet, or attachments, which rows never carry) has the host read again.
+   */
+  function applyChange(c: ListingChange): void {
+    for (const id of c.removed ?? []) edit((d) => (d.id === id ? null : d));
+    if (c.op === 'create' && c.desktopId) desktopIsBack(c.desktopId);
+    if (!c.host) return;
+    const listing = Object.values(listings).find((l) => l.uri === c.host) ?? listings[connectionKeyFromUri(c.host) ?? ''];
+    if (!listing || listing.stale) return;
+
+    const open = new Set(desktopStore.desktops.map((d) => d.id));
+    const rows = new Map((c.desktops ?? []).filter((r) => !isGone(r.id)).map((r) => [r.id, r]));
+    edit((d) => {
+      const row = rows.get(d.id);
+      if (!row) return d;
+      // Open here: the tab shows it, and closing it brings a whole row. Not redrawn for every cwd change.
+      if (open.has(d.id) && !row.detachedAt && !d.detachedAt && d.name === row.name) return d;
+      const attachments = (d.record as { attachments?: unknown }).attachments;
+      return toHostDesktop({ ...(d.record as object), ...row, detachedAt: row.detachedAt ?? null, attachments });
+    });
+
+    const listed = new Set(listing.desktops.map((d) => d.id));
+    const attachment = c.op === 'recordAttachment' || c.op === 'forgetAttachment';
+    const about = [...rows.keys(), ...(c.desktopId ? [c.desktopId] : [])];
+    if ([...rows.keys()].some((id) => !listed.has(id)) || (attachment && about.some((id) => !open.has(id)))) relistSoon(listing.key);
+  }
 
   /**
    * Lists every host this window is connected to. A host it is no longer connected to keeps its
@@ -250,14 +383,26 @@ function createHostDesktopsStore() {
     listingFor(key: string): HostListing | undefined {
       return listings[key];
     },
+    /** The host a desktop was listed on; undefined for this computer's own. */
+    ownerOf(id: string): HostListing | undefined {
+      return Object.values(listings).find((l) => l.desktops.some((d) => d.id === id));
+    },
     refresh,
     refreshConnected,
+    applyChange,
+    /** The host's announcements skipped one, or it restarted: what it lists has to be read again. */
+    relistHost(host: string | null): void {
+      const l = host ? Object.values(listings).find((x) => x.uri === host) ?? listings[connectionKeyFromUri(host) ?? ''] : undefined;
+      if (l) relistSoon(l.key);
+    },
     liveHosts,
     attach,
     createOn,
     reset() {
       listings = {};
       inFlight.clear();
+      for (const t of relists.values()) clearTimeout(t);
+      relists.clear();
     },
     /** Test seam: the clock `asOf` is read from. */
     setClock(fn: () => number) {

@@ -33,6 +33,9 @@ import { coalesceText } from './text-coalesce';
 import { xrayEnabled } from './object-preferences.svelte';
 import { consolePrompts, type ConsolePromptOutcome, type ConsolePromptWire } from './console-prompts.svelte';
 import type { SmXrayPayload } from '$lib/types/xray';
+import type { PlaceDelivery } from '$lib/types/session-models';
+import { terminalPlaces } from './terminal-places.svelte';
+import { parseRunOutcome, type RunOutcome } from '../utils/run-outcome';
 
 interface SmOutputPayload {
   sessionId: string;
@@ -59,6 +62,10 @@ interface SmCompletePayload {
   executionId: string;
   exitCode: number;
   cwd?: string;
+  /** Where `cwd` is as a project · branch, else a folder (the daemon's rule); absent from an older daemon. */
+  place?: PlaceDelivery;
+  /** How it ended, as the daemon classified it (run-outcome.ts); absent from an older daemon. */
+  outcome?: unknown;
   /** Ended by a cancel (exit code -1). */
   cancelled?: boolean;
   /**
@@ -109,6 +116,14 @@ interface SmExecErrorPayload {
 export interface ExecutionTarget {
   desktopId: string;
   processId: string;
+  /**
+   * The CLI's machine this command runs on (docs/features/cli.md), when it is not the process's own: the
+   * machine shell's session manager, the machine's key, and the command's place in the CLI's order. The
+   * execution still belongs to `processId` (its list), but runs in this shell. Absent: the process's own shell.
+   */
+  shell?: { sessionManagerId: string; hostKey: string };
+  consoleSeq?: number;
+  acceptId?: string;
 }
 
 /**
@@ -342,7 +357,8 @@ export function createExecutionActions(ctx: DesktopContext) {
       reportDroppedCommand(command);
       return false;
     }
-    return submit(proc, command, bashMode, submittedAtMs, onPtyRoute);
+    return submit(proc, command, bashMode, submittedAtMs, onPtyRoute,
+      target.shell || target.consoleSeq ? { shell: target.shell, consoleSeq: target.consoleSeq, acceptId: target.acceptId } : undefined);
   }
 
   /**
@@ -370,18 +386,19 @@ export function createExecutionActions(ctx: DesktopContext) {
     bashMode: boolean,
     submittedAtMs?: number,
     onPtyRoute?: PtyRouteHandler,
-    opts?: { rerunOf?: string }
+    opts?: { rerunOf?: string; shell?: ExecutionTarget['shell']; consoleSeq?: number; acceptId?: string }
   ): boolean {
     if (!proc.sessionId) return false;
     // Checked BEFORE the pending block exists. A process with a session but no session manager (a
     // legacy attach, a connect that never finished binding) has nowhere to send `sm:exec`; this
     // used to throw after the block was queued, leaving a "Running..." block nothing would ever
     // settle and nothing could cancel.
-    if (!proc.sessionManagerId) {
+    if (!proc.sessionManagerId && !opts?.shell) {
       reportDroppedCommand(command, 'no-session-manager');
       return false;
     }
-    const sessionManagerId = proc.sessionManagerId;
+    // A CLI command for another machine runs in that machine's shell, and stays in the CLI's list.
+    const sessionManagerId = opts?.shell?.sessionManagerId ?? proc.sessionManagerId!;
     const foregroundProcessId = proc.id;
 
     const trimmed = command.trim();
@@ -393,6 +410,8 @@ export function createExecutionActions(ctx: DesktopContext) {
       sessionId: proc.sessionId,
       sessionManagerId,
       startTime: new Date(),
+      ...(opts?.shell ? { hostKey: opts.shell.hostKey } : {}),
+      ...(opts?.consoleSeq ? { consoleSeq: opts.consoleSeq } : {}),
       // A re-run after a server replace says so at the top of its block: the user did not type it this time.
       outputs: opts?.rerunOf
         ? [{ type: 'info', message: 'Run again automatically: the session server was replaced while this command ran.' }]
@@ -428,7 +447,8 @@ export function createExecutionActions(ctx: DesktopContext) {
     perfCommandSubmitted(submittedAtMs);
     const routePty = onPtyRoute !== undefined;
     const rerunOf = opts?.rerunOf;
-    pendingExecRequests.set(pendingId, { command: trimmed, bashMode, retried: false, routePty, ...(rerunOf ? { rerunOf } : {}) });
+    // A machine shell's manager is not this process's to rebind: a refusal there is reported, not retried here.
+    pendingExecRequests.set(pendingId, { command: trimmed, bashMode, retried: !!opts?.shell, routePty, ...(rerunOf ? { rerunOf } : {}) });
     if (onPtyRoute) ptyRouteHandlers.set(pendingId, onPtyRoute);
     send('sm:exec', {
       sessionManagerId,
@@ -437,6 +457,9 @@ export function createExecutionActions(ctx: DesktopContext) {
       executionId: pendingId,
       ...(routePty ? { routePty: true } : {}),
       ...(rerunOf ? { rerunOf } : {}),
+      // The CLI's order: the machine's daemon keeps it on the command's history entry.
+      ...(opts?.consoleSeq ? { consoleSeq: opts.consoleSeq } : {}),
+      ...(opts?.acceptId ? { acceptId: opts.acceptId } : {}),
       // The daemon X-rays the command if it is a pipeline it can capture (sm:xray), during the real run.
       ...(xrayEnabled.value ? { xray: true } : {})
     });
@@ -606,47 +629,6 @@ export function createExecutionActions(ctx: DesktopContext) {
     addSystemMessage(command, message, 'error', target);
   }
 
-  function createAiExecution(command: string): string | null {
-    const foregroundProcessId = ctx.getForegroundProcessId();
-    if (!foregroundProcessId) return null;
-    const now = new Date();
-    const executionId = `ai-${now.getTime()}`;
-    const desktop = ctx.getActiveDesktop();
-    const proc = desktop?.processes.find((p) => p.id === foregroundProcessId);
-    const execution: Execution = {
-      id: executionId,
-      command,
-      sessionId: proc?.sessionId ?? '',
-      startTime: now,
-      outputs: [{ type: 'ai-response' as const, content: '', done: false }]
-    };
-    ctx.updateProcessState(foregroundProcessId, (state) => {
-      appendExecution(state, execution, holdsLiveInlinePty);
-    });
-    return executionId;
-  }
-
-  function updateAiExecution(executionId: string, content: string, done: boolean) {
-    for (const [processId] of ctx.processStateEntries()) {
-      const state = ctx.getProcessState(processId);
-      if (!state) continue;
-      const exec = state.executions.find(e => e.id === executionId);
-      if (exec) {
-        ctx.updateProcessState(processId, (s) => {
-          const e = s.executions.find(e => e.id === executionId);
-          if (!e) return;
-          const aiOutput = e.outputs.find(o => o.type === 'ai-response');
-          if (aiOutput && aiOutput.type === 'ai-response') {
-            aiOutput.content = content;
-            aiOutput.done = done;
-          }
-          if (done) endExecution(e, { reason: 'complete' });
-        });
-        return;
-      }
-    }
-  }
-
   function updateExecutionRenderState(
     executionId: string,
     update: Partial<ExecutionRenderState>,
@@ -676,7 +658,7 @@ export function createExecutionActions(ctx: DesktopContext) {
 
   function createPtyExecution(
     command: string,
-    ptyInfo: { command?: string; args: string[]; host?: string; psSessionId?: string; attachSessionId?: string; sessionManagerId?: string; cwd?: string }
+    ptyInfo: { command?: string; args: string[]; psSessionId?: string; attachSessionId?: string; sessionManagerId?: string; cwd?: string }
   ): string | null {
     const foregroundProcessId = ctx.getForegroundProcessId();
     if (!foregroundProcessId) return null;
@@ -691,7 +673,7 @@ export function createExecutionActions(ctx: DesktopContext) {
   function createPtyExecutionOn(
     target: ExecutionTarget,
     command: string,
-    ptyInfo: { command?: string; args: string[]; host?: string; psSessionId?: string; attachSessionId?: string; sessionManagerId?: string; cwd?: string }
+    ptyInfo: { command?: string; args: string[]; psSessionId?: string; attachSessionId?: string; sessionManagerId?: string; cwd?: string }
   ): string | null {
     if (!resolveTarget(target)) {
       reportDroppedCommand(command);
@@ -708,7 +690,7 @@ export function createExecutionActions(ctx: DesktopContext) {
   function createPtyExecutionForProcess(
     processId: string,
     command: string,
-    ptyInfo: { command?: string; args: string[]; host?: string; psSessionId?: string; attachSessionId?: string; sessionManagerId?: string; cwd?: string; respawnOf?: string; continueOf?: string }
+    ptyInfo: { command?: string; args: string[]; psSessionId?: string; attachSessionId?: string; sessionManagerId?: string; cwd?: string; cwdOf?: string; respawnOf?: string; continueOf?: string }
   ): string | null {
     const foregroundProcessId = processId;
     const ownerState = ctx.getProcessState(foregroundProcessId);
@@ -753,13 +735,13 @@ export function createExecutionActions(ctx: DesktopContext) {
         type: 'pty' as const,
         command: ptyInfo.command,
         args: ptyInfo.args,
-        host: ptyInfo.host,
         psSessionId: ptyInfo.psSessionId,
         attachSessionId: ptyInfo.attachSessionId,
         sessionManagerId: ptyInfo.sessionManagerId,
         cwd: ptyInfo.cwd,
         ...(ptyInfo.respawnOf ? { respawnOf: ptyInfo.respawnOf } : {}),
-        ...(ptyInfo.continueOf ? { continueOf: ptyInfo.continueOf } : {})
+        ...(ptyInfo.continueOf ? { continueOf: ptyInfo.continueOf } : {}),
+        ...(ptyInfo.cwdOf ? { cwdOf: ptyInfo.cwdOf } : {})
       }]
     };
 
@@ -802,7 +784,7 @@ export function createExecutionActions(ctx: DesktopContext) {
   function createDesktopPtyTerminal(
     processId: string,
     tile: TileCommandSource,
-    opts: { sessionManagerId: string; attachSessionId?: string; cwd?: string; continueOf?: string }
+    opts: { sessionManagerId: string; attachSessionId?: string; cwd?: string; cwdOf?: string; continueOf?: string }
   ): string | null {
     const argv = tileArgv(tile);
     return createPtyExecutionForProcess(processId, tileLabel(argv), {
@@ -811,6 +793,7 @@ export function createExecutionActions(ctx: DesktopContext) {
       sessionManagerId: opts.sessionManagerId,
       ...(opts.cwd ? { cwd: opts.cwd } : {}),
       ...(opts.continueOf ? { continueOf: opts.continueOf } : {}),
+      ...(opts.cwdOf ? { cwdOf: opts.cwdOf } : {}),
       ...(opts.attachSessionId ? { attachSessionId: opts.attachSessionId } : {})
     });
   }
@@ -910,7 +893,7 @@ export function createExecutionActions(ctx: DesktopContext) {
    * (`lost` — a restart reported by the reconnect or the interruption path).
    */
   function completePtyExecution(
-    executionId: string, exitCode: number | null | undefined, reason: EndReason = 'pty-exit'
+    executionId: string, exitCode: number | null | undefined, reason: EndReason = 'pty-exit', outcome?: RunOutcome
   ) {
     for (const [processId] of ctx.processStateEntries()) {
       const state = ctx.getProcessState(processId);
@@ -919,7 +902,7 @@ export function createExecutionActions(ctx: DesktopContext) {
       if (exec) {
         ctx.updateProcessState(processId, (s) => {
           const e = s.executions.find(e => e.id === executionId);
-          if (e) endExecution(e, { exit: exitCode ?? undefined, reason });
+          if (e) endExecution(e, { exit: exitCode ?? undefined, reason, outcome });
         });
         return;
       }
@@ -1196,6 +1179,7 @@ export function createExecutionActions(ctx: DesktopContext) {
                 turnIndex.dropped(pendingId);
               } else {
                 pendingExec.id = executionId;
+                pendingExec.submittedAt = pendingExec.startTime;
                 pendingExec.startTime = new Date();
                 // The same turn, renamed: it takes the server's id and its work key here.
                 turnIndex.started(pendingId, executionId, pendingExec.startTime.getTime());
@@ -1497,7 +1481,7 @@ export function createExecutionActions(ctx: DesktopContext) {
         // arrives before its `sm:exec:started` finds the turn still under its pending id, ends
         // nothing, and is held below; the replay after the rename ends it once.
         const reason: EndReason = payload.cancelled ? 'stopped' : 'complete';
-        const turn = turnIndex.finished(payload.executionId, { exit: payload.exitCode, reason });
+        const turn = turnIndex.finished(payload.executionId, { exit: payload.exitCode, reason, outcome: parseRunOutcome(payload.outcome) });
         // A dismissed block stays as the user left it: a late completion neither revives nor
         // re-ends it.
         if (stops.isDismissed(payload.executionId)) return;
@@ -1522,7 +1506,7 @@ export function createExecutionActions(ctx: DesktopContext) {
           const exec = state.executions.find((e) => e.id === payload.executionId);
           if (exec) {
             // Keeps an `endTime` backgrounding wrote; sets the exit and clears `backgrounded`.
-            endExecution(exec, { exit: payload.exitCode, reason });
+            endExecution(exec, { exit: payload.exitCode, reason, outcome: parseRunOutcome(payload.outcome) });
             // Distinct outcomes, rendered distinctly: a cancel that stopped it, and one it ignored.
             if (payload.cancelled) exec.cancelled = true;
             if (payload.abandoned) exec.abandoned = true;
@@ -1543,6 +1527,9 @@ export function createExecutionActions(ctx: DesktopContext) {
         // context and the sm execution session can diverge by id.) Without this
         // the sm:exec path never updates per-session cwd and the status bar
         // freezes at the value captured when the session was created.
+        // Where the shell now is, as a project · branch or folder (the daemon's place for the runspace location
+        // the command left): the tab is no daemon process, so this is the only way its row learns it.
+        if (payload.place) terminalPlaces.noteShell(processId, payload.place);
         if (payload.cwd) {
           const proc = ctx.getDesktops().flatMap((d) => d.processes).find((p) => p.id === processId);
           const sessionId = proc?.sessionId;
@@ -1583,8 +1570,6 @@ export function createExecutionActions(ctx: DesktopContext) {
     markBackgrounded,
     addSystemInfo,
     addSystemError,
-    createAiExecution,
-    updateAiExecution,
     updateExecutionRenderState,
     getExecutionRenderState,
     createPtyExecution,

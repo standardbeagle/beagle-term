@@ -1,10 +1,15 @@
 import { test, expect } from '../fixtures/shared';
-import { resetAppState, textarea, runCommand, assertTextOutput, newTabButton, closeAllSessions } from '../fixtures';
+import type { Page } from '@playwright/test';
+import { resetAppState, textarea, runCommand, assertTextOutput, openConnectionPicker, closeAllSessions, tabs, removeConsoleMachines } from '../fixtures';
 import { startSshTarpit, type SshTarpit } from '../fixtures/ssh-tarpit';
 
-// A tab stuck on "Connecting..." must be something the user can end, from the tab itself, and
-// ending it must clean up: the tab goes at once, nothing comes back when the abandoned connect
-// finally fails, and no "Connection failed" toast arrives for a tab the user already closed.
+// A machine stuck connecting must be something the user can end, and ending it must clean up. A host picked in the
+// Connection picker joins the current desktop's console (docs/features/cli.md, Decision 7): its connecting state is on
+// the console's target button and its row in the target dialog, and Cancel is on that row. Cancelled, the machine
+// stays in the console as `⊘ … cancelled` (its waiting commands fail, nothing runs elsewhere), nothing comes back
+// when the abandoned connect finally fails, and no "Connection failed" toast arrives for a connect the user ended.
+// A connect left to fail is surfaced the same way: `⊘` on the button, "couldn't connect" with Retry on the row, and
+// the toast.
 //
 // The host is a local tarpit (fixtures/ssh-tarpit.ts): it accepts the TCP connect and never
 // speaks, so the connect sits in the SSH handshake for the backend's full handshake budget (15s,
@@ -26,46 +31,94 @@ test.beforeEach(async ({ localPage }) => {
   tarpit = await startSshTarpit();
 });
 
-test.afterEach(async () => {
+test.afterEach(async ({ localPage }) => {
+  await removeConsoleMachines(localPage);
   await tarpit?.close();
 });
 
-test('a tab stuck connecting can be cancelled from its menu, and stays gone', async ({ localPage: page }) => {
+const target = (page: Page) => page.locator('.desktop-content:not(.hidden) [data-testid="console-target"]');
+
+/** Types the tarpit's address into the Connection picker's Host box and presses Enter: the machine joins the console. */
+async function addTarpitFromPicker(page: Page, port: number): Promise<string> {
+  const label = `beagle@127.0.0.1:${port}`;
+  await openConnectionPicker(page);
+  const box = page.locator('[data-testid="host-box"]');
+  await box.fill(label);
+  await expect(page.locator('[data-testid="host-resolved"]')).toHaveAttribute('data-uri', `workspace://${label}`, { timeout: 5_000 });
+  await box.press('Enter');
+  await expect(page.locator('.picker-popover')).toHaveCount(0, { timeout: 5_000 });
+  return label;
+}
+
+test('a machine stuck connecting can be cancelled from its row in the target dialog, and stays cancelled', async ({ localPage: page }) => {
   test.setTimeout(120_000);
+  const tabsBefore = await tabs(page).count();
 
-  await textarea(page).fill(`/workspace beagle@127.0.0.1:${tarpit.port}`);
-  await textarea(page).press('Enter');
-
-  const tab = page.locator('.children[data-active] [data-testid="process-row"]', { hasText: '127.0.0.1' });
-  await expect(tab, 'the connecting tab never appeared').toHaveCount(1, { timeout: 10_000 });
+  await addTarpitFromPicker(page, tarpit.port);
+  // No tab: the machine is the console's target, connecting.
+  // By its accessible name: the button's own text shortens a long label in the middle.
+  await expect(target(page), 'the picked host did not become the target').toHaveAttribute('aria-label', /Runs on 127\.0\.0\.1,/, { timeout: 10_000 });
+  await expect(target(page)).toHaveAttribute('data-status', 'connecting');
+  await expect(tabs(page)).toHaveCount(tabsBefore);
   // The connect has reached the host and is waiting in the handshake: what is cancelled below is
   // a live connect, not one that has not started or has already failed.
   await expect.poll(() => tarpit.accepted(), { timeout: 10_000, message: 'the connect never reached the host' })
     .toBeGreaterThan(0);
 
-  await tab.click({ button: 'right' });
-  const cancel = page.locator('.context-menu .context-menu-item', { hasText: 'Cancel connection and close' });
-  await expect(cancel, 'a connecting tab offers no way to cancel it').toBeVisible({ timeout: 5_000 });
-  await cancel.click();
+  await target(page).click();
+  const row = page.getByTestId('console-target-dialog').locator('[data-testid="console-machine-row"]', { hasText: '127.0.0.1' });
+  await expect(row).toHaveAttribute('data-status', 'connecting');
+  await expect(row).toContainText('connecting…');
+  await row.getByTestId('console-machine-cancel').click();
+  await expect(row, 'Cancel did not end the connect').toHaveAttribute('data-status', 'failed', { timeout: 5_000 });
+  await expect(row).toContainText('cancelled');
+  await expect(row.getByTestId('console-machine-retry')).toBeVisible();
+  await expect(target(page)).toHaveAttribute('data-status', 'failed');
+  await page.keyboard.press('Escape');
 
-  await expect(tab, 'Cancel did not close the connecting tab').toHaveCount(0, { timeout: 5_000 });
-
-  // Outlive the abandoned connect. Closing the tab abandons it (ProcessTaskbar): the backend runs
-  // it to its end, which against the tarpit is the handshake deadline, and the host sees the
-  // socket close then. That is the moment a failure would be reported, so it is what the checks
-  // below wait past. (The host is dialled once more after it: a failed bootstrap starts the
-  // backend's background doctor — WorkspaceMessageHandler.OnManagerBootstrapFailed — whose probe
-  // is not a reconnect and puts nothing on screen. So the accept count is not asserted.)
+  // Outlive the abandoned connect: the backend runs it to its end, which against the tarpit is the handshake deadline,
+  // and the host sees the socket close then. That is the moment a failure would be reported, so it is what the checks
+  // below wait past. (A failed bootstrap starts the backend's background doctor, whose probe dials the host once more
+  // and puts nothing on screen, so the accept count is not asserted.)
   await tarpit.idle(HANDSHAKE_BUDGET_MS + 10_000);
   // A deliberate window, not a stand-in for a signal: what is asserted is that NOTHING arrives
-  // after the connect ended — no resurrected tab, no failure toast for a tab already closed.
+  // after the connect ended — no machine coming back to life, no failure toast for a connect already cancelled.
   await page.waitForTimeout(2_000);
-  await expect(tab).toHaveCount(0);
+  await expect(target(page)).toHaveAttribute('data-status', 'failed');
   await expect(page.getByText('Connection failed')).toHaveCount(0);
+  await expect(tabs(page)).toHaveCount(tabsBefore);
 
-  // And the desktop is usable: the local session is in front and takes commands.
+  // And the console is usable: back on this computer (machine 1), it takes commands.
+  await textarea(page).focus();
+  await page.keyboard.press('Control+Alt+1');
+  await expect(target(page)).toHaveAttribute('data-status', 'ready', { timeout: 5_000 });
   await runCommand(page, 'Write-Output "after-connect-cancel"');
   await assertTextOutput(page, 'after-connect-cancel');
+});
+
+test('a machine whose connect fails says so on the button, its row and a toast, and offers Retry', async ({ localPage: page }) => {
+  test.setTimeout(120_000);
+  await addTarpitFromPicker(page, tarpit.port);
+  await expect(target(page)).toHaveAttribute('aria-label', /Runs on 127\.0\.0\.1,/, { timeout: 10_000 });
+  await expect(target(page)).toHaveAttribute('data-status', 'connecting');
+
+  // Left alone, the tarpit holds the connect for the handshake budget and the backend fails it.
+  await expect(target(page), 'a failed connect left the button connecting').toHaveAttribute('data-status', 'failed',
+    { timeout: HANDSHAKE_BUDGET_MS + 30_000 });
+  await expect(page.getByText('Connection failed').first()).toBeVisible({ timeout: 10_000 });
+  await target(page).click();
+  const row = page.getByTestId('console-target-dialog').locator('[data-testid="console-machine-row"]', { hasText: '127.0.0.1' });
+  await expect(row).toContainText("couldn't connect");
+  await expect(row).not.toContainText('cancelled');
+
+  // Retry connects again (the tarpit sees a new dial), and the row is connecting until it is cancelled.
+  const dialled = tarpit.accepted();
+  await row.getByTestId('console-machine-retry').click();
+  await expect(row).toHaveAttribute('data-status', 'connecting', { timeout: 5_000 });
+  await expect.poll(() => tarpit.accepted(), { timeout: 10_000, message: 'Retry never dialled the host' }).toBeGreaterThan(dialled);
+  await row.getByTestId('console-machine-cancel').click();
+  await expect(row).toHaveAttribute('data-status', 'failed', { timeout: 5_000 });
+  await page.keyboard.press('Escape');
 });
 
 test('a saved connection stuck connecting can be cancelled from the picker, whether or not the backend confirms', async ({ localPage: page }) => {
@@ -93,8 +146,7 @@ test('a saved connection stuck connecting can be cancelled from the picker, whet
 
   const item = page.locator(`.picker-popover [data-profile-id="${profileId}"]`);
   const openPicker = async () => {
-    await newTabButton(page).click();
-    await expect(page.locator('.picker-popover')).toBeVisible({ timeout: 5_000 });
+    await openConnectionPicker(page);
   };
   // Clicked away, as a user does. Escape only reaches the picker with focus inside it, and a
   // picker left open intercepts the next "+ New" click until the test times out.
@@ -121,11 +173,17 @@ test('a saved connection stuck connecting can be cancelled from the picker, whet
 
   try {
     // 1. Cancel, and the backend confirms it: the badge ends well before the local fallback.
+    const tabsBefore = await tabs(page).count();
     await startConnect();
+    // The profile's machine joined this desktop's console as its target; no desktop or tab was made for it.
+    await expect(target(page)).toHaveAttribute('aria-label', /Runs on __e2e_picker_cancel__,/, { timeout: 5_000 });
+    await expect(tabs(page)).toHaveCount(tabsBefore);
     await item.getByTestId('connection-cancel').click();
     await expect(item, 'a confirmed Cancel left the badge on Connecting')
       .not.toHaveAttribute('data-connection-state', /connecting|reconnecting/, { timeout: 8_000 });
     await closePicker();
+    // The console's machine was cancelled with it.
+    await expect(target(page)).toHaveAttribute('data-status', 'failed', { timeout: 5_000 });
 
     // 2. Cancel that never reaches the backend (a bridge that has stopped answering): the
     //    user's Cancel still ends the badge, on its own, and says the host did not confirm.
@@ -177,15 +235,22 @@ test('a saved connection stuck connecting can be cancelled from the picker, whet
       const socket = (window as unknown as Socketed).__beagleBackendSocket;
       socket.send(JSON.stringify({ type: 'profile:delete', payload: { id, correlationId: `e2e-del-${Date.now()}` } }));
     }, profileId).catch(() => {});
-    // The connects made desktops on the tarpit host; leave none for the specs that follow.
+    // The connects added the tarpit host to the console; leave nothing for the specs that follow.
+    await removeConsoleMachines(page);
     await closeAllSessions();
   }
 });
 
 test('every tab offers Close from its menu', async ({ localPage: page }) => {
   // Two processes so the taskbar shows; the second is local and connects at once.
-  await textarea(page).fill(`/workspace beagle@127.0.0.1:${tarpit.port}`);
-  await textarea(page).press('Enter');
+  // A shell tab connecting to the host, through the store's own path (see the first test).
+  await page.evaluate(async (port) => {
+    const m = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as {
+      desktopStore: { activeDesktopId: string | null; createAndConnectProcess(d: string, k: string, uri: string, name: string): string } };
+    if (m.desktopStore.activeDesktopId) {
+      m.desktopStore.createAndConnectProcess(m.desktopStore.activeDesktopId, 'ssh', `workspace://beagle@127.0.0.1:${port}`, `beagle@127.0.0.1:${port}`);
+    }
+  }, tarpit.port);
   const local = page.locator('.children[data-active] [data-testid="process-row"]').first();
   await expect(local).toBeVisible({ timeout: 10_000 });
   await local.click({ button: 'right' });

@@ -73,8 +73,10 @@ automatically. To submit:
    `New package: StandardBeagle.BeagleTerm version <version>` (later releases: `New version: …`).
 4. The winget-pkgs validation pipeline installs the package in a sandbox. Its first review can take days.
 
-Later versions repeat steps 1-3. `vedantmgoyal9/winget-releaser` could automate step 3 from this workflow once the
-package exists in winget-pkgs; it needs a token that can push to a fork, which this workflow does not hold.
+The release workflow does step 3 itself once the `WINGET_TOKEN` secret is set (its **Submit to winget** step, after
+the release is published); without it the step leaves a notice and the manifests stay an artifact. Scoop and Homebrew
+are generated and pushed the same way. The one-time setup for all three is in
+[release/package-managers.md](release/package-managers.md).
 
 Local dry run: `pwsh scripts/release-windows.ps1 -Version 0.0.1-test -PrivateKeyPath ~/.beagle-release/update-signing.key`
 (outputs to `releases/`, gitignored).
@@ -85,7 +87,7 @@ Local dry run: `pwsh scripts/release-windows.ps1 -Version 0.0.1-test -PrivateKey
 
 ## Not done yet
 
-Delta packages (full ~190 MB each time), Authenticode signing (SmartScreen warns on first install), macOS/Linux self-update
-(they ship as archives), Apple Developer ID signing and notarization (Gatekeeper blocks a browser-downloaded archive until
-its quarantine is cleared), a macOS `.app` bundle,
+Delta packages (full ~190 MB each time), Authenticode signing and Apple Developer ID signing with notarization (both wired
+into the release workflow and waiting only for their secrets: [release/signing.md](release/signing.md)), macOS/Linux
+self-update (they ship as archives; re-running `install.sh` upgrades), a macOS `.app` bundle,
 and a persistent in-app channel/auto-download preference.

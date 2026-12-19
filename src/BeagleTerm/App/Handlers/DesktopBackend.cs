@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using BeagleTerm.Layout;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.Store;
@@ -25,8 +26,19 @@ internal interface IDesktopBackend
     /// its own while the window has others' is not a reason to make anything.
     /// </summary>
     Task<LayoutSnapshot> GetLayoutAsync(string? host, bool makeATabIfNone = false);
-    /// <summary>One desktop wherever its owner is, or null when none is known by that id.</summary>
-    Task<DesktopSnapshot?> FindDesktopAsync(string id);
+    /// <summary>
+    /// The other hosts (connection URIs) this backend holds a live, subscribed bridge to: what a restore
+    /// lists besides this computer's daemon when the window names no hosts. Only live ones — asking a
+    /// host that is down connects it (or waits out the list budget), which a reload must never do.
+    /// </summary>
+    IReadOnlyCollection<string> ConnectedHosts { get; }
+    /// <summary>
+    /// One desktop wherever its owner is, or null when its owner has none by that id.
+    /// <paramref name="hostHint"/> is the host the window listed it from, used only when this backend has not
+    /// met the desktop (it restarted since): asking this computer's daemon instead answered "no such desktop",
+    /// which reads as already shut down.
+    /// </summary>
+    Task<DesktopSnapshot?> FindDesktopAsync(string id, string? hostHint = null);
     Task CreateAsync(string? host, string? name, string? id);
     Task DetachAsync(string id, string? replacementId, string? replacementName, DesktopCloseSummary? closeSummary = null);
     Task<ReattachResult> ReattachAsync(string id);
@@ -36,23 +48,26 @@ internal interface IDesktopBackend
     /// the records the caller already ended (on other hosts, or that only it could reach),
     /// <paramref name="onOwnerHost"/> the records the caller routed to the owner's own host and left
     /// to it, and <paramref name="force"/> forgets the rows without stopping anything (the user
-    /// confirmed abandoning unverifiable work).
+    /// confirmed abandoning unverifiable work). <paramref name="abandoned"/> names single records the user
+    /// confirmed abandoning: everything else is still ended, and only those may be left.
     /// </summary>
     Task ShutdownAsync(string id, DesktopSnapshot? expected, IReadOnlyCollection<string>? stoppedElsewhere = null,
-        bool force = false, IReadOnlyCollection<string>? onOwnerHost = null);
+        bool force = false, IReadOnlyCollection<string>? onOwnerHost = null, IReadOnlyCollection<string>? abandoned = null);
     /// <summary>
     /// The daemon that ends <paramref name="desktopId"/>'s own host's work on shutdown, or null when
     /// no daemon does (the GUI's own layout) and the caller must end every record itself.
     /// </summary>
     DesktopWorkOwner? WorkOwnerOf(string desktopId);
     Task RenameAsync(string id, string name);
+    /// <summary>The user's choice of the desktop's home machine (DesktopHomeHost): the only act that changes it.</summary>
+    Task SetHomeHostAsync(string id, string homeHostKey);
     Task ReorderAsync(int fromIndex, int toIndex);
     Task SetActiveAsync(string id);
     Task AddProcessAsync(string desktopId, DesktopProcess process);
     Task RemoveProcessAsync(string processId);
     Task SetForegroundAsync(string desktopId, string processId);
     Task UpdateProcessAsync(string processId, string? state, int? pid, string? cwd, string? daemonProcessId,
-        string? daemonInstanceId, string? sessionKey, string? name, string? command = null, string? nameSource = null);
+        string? daemonInstanceId, string? sessionKey, string? name, string? command = null, string? nameSource = null, string? place = null);
     Task RecordAttachmentAsync(string desktopId, string id, string kind, string? command, string? ownerProcessId,
         string? sourceKind, string? sourceUri, string? daemonInstanceId, string? payload);
     Task ForgetAttachmentAsync(string id);
@@ -62,6 +77,11 @@ internal interface IDesktopBackend
     Task SetPlacementAsync(string processId, string? placement, int? size, bool? pinned, string? column = null);
     /// <summary>A desktop's dock columns, in order (validated by the caller, <see cref="DockColumns.Validate"/>).</summary>
     Task SetDockColumnsAsync(string desktopId, IReadOnlyList<DockColumn> columns);
+    /// <summary>
+    /// A CLI op (<see cref="ConsoleOps"/>) on the owner of the console's desktop. Answers the op's result object;
+    /// throws <see cref="ConsoleOpException"/> (or <see cref="DesktopHostException"/> carrying the owner's refusal).
+    /// </summary>
+    Task<JsonElement> ConsoleAsync(string op, JsonElement payload);
     /// <summary>Test reset: forget every desktop.</summary>
     Task ClearAsync();
     /// <summary>
@@ -83,8 +103,22 @@ internal static class DesktopOrigin
 }
 
 /// <summary>A host could not be asked for its desktops. The message is fixed, client-safe text.</summary>
-internal sealed class DesktopHostException(string message, bool unsupported = false) : Exception(message)
+internal sealed class DesktopHostException(string message, bool unsupported = false, JsonRpcError? refusal = null) : Exception(message)
 {
+    /// <summary>The daemon's own refusal, when the host DID answer; null when it could not be asked.</summary>
+    public JsonRpcError? Refusal { get; } = refusal;
+
+    /// <summary>The refusal's <c>data.reason</c> word (<c>changed</c>, <c>work-running</c>, …), or null.</summary>
+    public string? Reason => Refusal?.Data is { ValueKind: JsonValueKind.Object } d && d.TryGetProperty("reason", out var r)
+        && r.ValueKind == JsonValueKind.String ? r.GetString() : null;
+
+    /// <summary>The ids of the records a refused <c>desktop.shutdown</c> could not end (<c>data.failures</c>).</summary>
+    public IReadOnlyList<string> FailedRecords => Refusal?.Data is { ValueKind: JsonValueKind.Object } d
+        && d.TryGetProperty("failures", out var f) && f.ValueKind == JsonValueKind.Array
+        ? f.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.Object && e.TryGetProperty("id", out var i) && i.ValueKind == JsonValueKind.String)
+            .Select(e => e.GetProperty("id").GetString()!).ToList()
+        : [];
+
     /// <summary>True when the host answered but has no desktop RPCs (an older daemon).</summary>
     public bool Unsupported { get; } = unsupported;
 }
@@ -93,7 +127,8 @@ internal sealed class DesktopHostException(string message, bool unsupported = fa
 internal sealed class LocalDesktopBackend(LayoutService layout) : IDesktopBackend
 {
     public Task<LayoutSnapshot> GetLayoutAsync(string? host, bool makeATabIfNone = false) => Task.FromResult(layout.GetLayout());
-    public Task<DesktopSnapshot?> FindDesktopAsync(string id) =>
+    public IReadOnlyCollection<string> ConnectedHosts => [];
+    public Task<DesktopSnapshot?> FindDesktopAsync(string id, string? hostHint = null) =>
         Task.FromResult(layout.GetLayout().Desktops.FirstOrDefault(d => d.Id == id));
     /// <summary>No daemon owns these desktops: the GUI ends every record itself.</summary>
     public DesktopWorkOwner? WorkOwnerOf(string desktopId) => null;
@@ -108,9 +143,10 @@ internal sealed class LocalDesktopBackend(LayoutService layout) : IDesktopBacken
     }
 
     public Task ShutdownAsync(string id, DesktopSnapshot? expected, IReadOnlyCollection<string>? stoppedElsewhere = null,
-        bool force = false, IReadOnlyCollection<string>? onOwnerHost = null)
+        bool force = false, IReadOnlyCollection<string>? onOwnerHost = null, IReadOnlyCollection<string>? abandoned = null)
     { layout.ShutdownDesktop(id, force ? null : expected); return Task.CompletedTask; }
     public Task RenameAsync(string id, string name) { layout.RenameDesktop(id, name); return Task.CompletedTask; }
+    public Task SetHomeHostAsync(string id, string homeHostKey) { layout.SetHomeHost(id, homeHostKey); return Task.CompletedTask; }
     public Task ReorderAsync(int fromIndex, int toIndex) { layout.ReorderDesktop(fromIndex, toIndex); return Task.CompletedTask; }
     public Task SetActiveAsync(string id) { layout.SetActiveDesktop(id); return Task.CompletedTask; }
     public Task AddProcessAsync(string desktopId, DesktopProcess process) { layout.AddProcess(desktopId, process); return Task.CompletedTask; }
@@ -118,10 +154,10 @@ internal sealed class LocalDesktopBackend(LayoutService layout) : IDesktopBacken
     public Task SetForegroundAsync(string desktopId, string processId) { layout.SetForeground(desktopId, processId); return Task.CompletedTask; }
 
     public Task UpdateProcessAsync(string processId, string? state, int? pid, string? cwd, string? daemonProcessId,
-        string? daemonInstanceId, string? sessionKey, string? name, string? command = null, string? nameSource = null)
+        string? daemonInstanceId, string? sessionKey, string? name, string? command = null, string? nameSource = null, string? place = null)
     {
         layout.UpdateProcess(processId, state: state, pid: pid, cwd: cwd, daemonProcessId: daemonProcessId,
-            daemonInstanceId: daemonInstanceId, sessionKey: sessionKey, name: name, command: command, nameSource: nameSource);
+            daemonInstanceId: daemonInstanceId, sessionKey: sessionKey, name: name, command: command, nameSource: nameSource, place: place);
         return Task.CompletedTask;
     }
 
@@ -150,6 +186,9 @@ internal sealed class LocalDesktopBackend(LayoutService layout) : IDesktopBacken
     public Task SetDockColumnsAsync(string desktopId, IReadOnlyList<DockColumn> columns)
     { layout.SetDockColumns(desktopId, columns); return Task.CompletedTask; }
     public Task ClearAsync() { layout.Clear(); return Task.CompletedTask; }
+    public Task<JsonElement> ConsoleAsync(string op, JsonElement payload) =>
+        Task.FromResult(JsonSerializer.SerializeToElement(ConsoleOps.Invoke(layout, op, payload).Result, ConsoleJson));
+    private static readonly JsonSerializerOptions ConsoleJson = new(JsonSerializerDefaults.Web);
     public Task<JsonElement> UnplacedAsync(string? host, IReadOnlyCollection<string> placed) =>
         throw new DesktopHostException("This store holds no processes", unsupported: true);
 }
@@ -238,7 +277,7 @@ internal sealed partial class DaemonDesktopBackend : IDesktopBackend
             DiagnosticLog.Log($"[DaemonDesktopBackend] {method} refused: {response.Error?.Code} {response.Error?.Message}");
             // -32601: an older daemon with no desktop RPCs. Its desktops cannot live there yet.
             if (response.Error?.Code == -32601) throw new DesktopHostException("That host cannot own desktops yet", unsupported: true);
-            throw new DesktopHostException("That host refused the request");
+            throw new DesktopHostException("That host refused the request", refusal: response.Error);
         }
         return response.Result ?? default;
     }
@@ -339,9 +378,9 @@ internal sealed partial class DaemonDesktopBackend : IDesktopBackend
         return new LayoutSnapshot(shaped, active);
     }
 
-    public async Task<DesktopSnapshot?> FindDesktopAsync(string id)
+    public async Task<DesktopSnapshot?> FindDesktopAsync(string id, string? hostHint = null)
     {
-        var host = OwnerOfDesktop(id);
+        var host = _desktopHost.TryGetValue(id, out var known) ? known : Normalize(hostHint);
         return (await ListAsync(host).ConfigureAwait(false)).FirstOrDefault(d => d.Id == id);
     }
 
@@ -384,7 +423,7 @@ internal sealed partial class DaemonDesktopBackend : IDesktopBackend
     public DesktopWorkOwner? WorkOwnerOf(string desktopId) => new(OwnerOfDesktop(desktopId));
 
     public async Task ShutdownAsync(string id, DesktopSnapshot? expected, IReadOnlyCollection<string>? stoppedElsewhere = null,
-        bool force = false, IReadOnlyCollection<string>? onOwnerHost = null)
+        bool force = false, IReadOnlyCollection<string>? onOwnerHost = null, IReadOnlyCollection<string>? abandoned = null)
     {
         // The owner's daemon ends the work its rows record on its own host and refuses to forget
         // anything it could not end; `expected` (what the user saw) makes it refuse a desktop that
@@ -398,13 +437,26 @@ internal sealed partial class DaemonDesktopBackend : IDesktopBackend
             Layout = null,
             Attachments = expected.Attachments?.Select(a => a with { Payload = null }).ToList(),
         };
-        await CallAsync(host, "desktop.shutdown",
-            new { id, expected = seen, stopped = stoppedElsewhere, onOwnerHost, force }).ConfigureAwait(false);
+        try
+        {
+            await CallAsync(host, "desktop.shutdown",
+                new { id, expected = seen, stopped = stoppedElsewhere, onOwnerHost, force, abandoned }).ConfigureAwait(false);
+        }
+        // A daemon from before `abandoned` ended everything it could, then refused over exactly the records the
+        // user agreed to leave. Only then are the rows forgotten without it: nothing else is left running.
+        catch (DesktopHostException ex) when (!force && abandoned is { Count: > 0 } && ex.Reason == "work-running"
+            && ex.FailedRecords is { Count: > 0 } failed && failed.All(abandoned.Contains))
+        {
+            await CallAsync(host, "desktop.shutdown", new { id, force = true }).ConfigureAwait(false);
+        }
         ForgetDesktop(id, expected);
         if (_activeId == id) _activeId = null;
     }
 
     public Task RenameAsync(string id, string name) => CallAsync(OwnerOfDesktop(id), "desktop.rename", new { id, name });
+
+    public Task SetHomeHostAsync(string id, string homeHostKey) =>
+        CallAsync(OwnerOfDesktop(id), "desktop.setHomeHost", new { id, homeHostKey });
 
     // Tab order is one list, but each daemon keeps its own. Reordering is applied to this
     // computer's daemon, whose desktops are the tabs a window always has.
@@ -469,9 +521,9 @@ internal sealed partial class DaemonDesktopBackend : IDesktopBackend
         CallAsync(OwnerOfDesktop(desktopId), "desktop.setForeground", new { desktopId, processId });
 
     public Task UpdateProcessAsync(string processId, string? state, int? pid, string? cwd, string? daemonProcessId,
-        string? daemonInstanceId, string? sessionKey, string? name, string? command = null, string? nameSource = null) =>
+        string? daemonInstanceId, string? sessionKey, string? name, string? command = null, string? nameSource = null, string? place = null) =>
         CallAsync(_processHost.TryGetValue(processId, out var h) ? h : null, "desktop.updateProcess",
-            new { processId, state, pid, cwd, daemonProcessId, daemonInstanceId, sessionKey, name, command, nameSource });
+            new { processId, state, pid, cwd, daemonProcessId, daemonInstanceId, sessionKey, name, command, nameSource, place });
 
     public async Task RecordAttachmentAsync(string desktopId, string id, string kind, string? command, string? ownerProcessId,
         string? sourceKind, string? sourceUri, string? daemonInstanceId, string? payload)
@@ -523,6 +575,24 @@ internal sealed partial class DaemonDesktopBackend : IDesktopBackend
 
     public Task<JsonElement> UnplacedAsync(string? host, IReadOnlyCollection<string> placed) =>
         CallAsync(host, "process.unplaced", new { placed }, host is null ? null : _listBudget);
+
+    /// <summary>
+    /// Relays a CLI op to the daemon that owns the console's desktop (found by the console, or by the extra shell
+    /// a fold names). The request's own ids stay in the window; the daemon gets the facts. Its answer is
+    /// <c>{result, rev}</c>; the result is what the window gets.
+    /// </summary>
+    public async Task<JsonElement> ConsoleAsync(string op, JsonElement payload)
+    {
+        var routeId = Str(payload, "consoleId") ?? Str(payload, "processId");
+        var host = routeId is not null && _processHost.TryGetValue(routeId, out var h) ? h : null;
+        var args = new JsonObject();
+        foreach (var property in payload.EnumerateObject())
+            if (property.Name is not ("correlationId" or "requestId" or "type" or "originRequestId"))
+                args[property.Name] = JsonNode.Parse(property.Value.GetRawText());
+        var reply = await CallAsync(host, "desktop." + op, args).ConfigureAwait(false);
+        return reply.ValueKind == JsonValueKind.Object && reply.TryGetProperty("result", out var r) ? r.Clone() : reply;
+    }
+
 
     public Task SetPlacementAsync(string processId, string? placement, int? size, bool? pinned, string? column = null) =>
         CallAsync(_processHost.TryGetValue(processId, out var h) ? h : null, "desktop.setPlacement",

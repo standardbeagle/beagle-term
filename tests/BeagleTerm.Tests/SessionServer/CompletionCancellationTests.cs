@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text.Json;
+using BeagleTerm.PowerShell;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.Tests.Integration;
 using Xunit;
@@ -16,9 +17,12 @@ namespace BeagleTerm.Tests.Sessions;
 /// 2s timeout; with one, the completion's pipeline is stopped and the command runs at once.
 ///
 /// <para>
-/// Through a real runspace, with <c>TabExpansion2</c> replaced by one that sleeps, so "a slow
-/// completion" is deterministic. Serial collection: the assertion is an elapsed-time upper bound
-/// (test-hygiene R3), with a wide margin — without the cancel the floor is ~1.7s.
+/// Through a real runspace, with <c>TabExpansion2</c> replaced by one that says when it is running and
+/// then waits for a release this test never gives, and with the engine's own 2s limit switched off.
+/// The cancel is then the only thing that can end the completion, so the next command finishing IS the
+/// proof, at any speed. It used to sleep past the 2s limit and cancel after 300 ms: on a runner that
+/// stalled for the difference, the limit answered first and there was nothing left to cancel.
+/// Serial collection: the limit's override is process-wide.
 /// </para>
 /// </summary>
 [Trait("Category", "Integration")]
@@ -32,8 +36,16 @@ public class CompletionCancellationTests : IAsyncLifetime
 
     public CompletionCancellationTests(ITestOutputHelper output) => _out = output;
 
+    private const string RunningKey = "CompletionCancellationTests.running";
+    private const string ReleaseKey = "CompletionCancellationTests.release";
+    private readonly TaskCompletionSource _running = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly ManualResetEventSlim _release = new();
+
     public async Task InitializeAsync()
     {
+        AppDomain.CurrentDomain.SetData(RunningKey, _running);
+        AppDomain.CurrentDomain.SetData(ReleaseKey, _release);
+        PowerShellCompletionEngine.CompletionTimeoutMsForTest = Timeout.Infinite;
         (_server, _bridge) = await InProcessSessionServer.CreateAsync();
         _bridge.NotificationReceived += (_, e) =>
         {
@@ -43,7 +55,15 @@ public class CompletionCancellationTests : IAsyncLifetime
         };
     }
 
-    public async Task DisposeAsync() => await _server.DisposeAsync();
+    public async Task DisposeAsync()
+    {
+        // A completion the cancel did not stop must not outlive the test, or keep the daemon from closing.
+        _release.Set();
+        PowerShellCompletionEngine.CompletionTimeoutMsForTest = null;
+        await _server.DisposeAsync();
+        AppDomain.CurrentDomain.SetData(RunningKey, null);
+        AppDomain.CurrentDomain.SetData(ReleaseKey, null);
+    }
 
     private TaskCompletionSource<JsonElement> Completion(string executionId)
         => _completes.GetOrAdd(executionId,
@@ -51,7 +71,10 @@ public class CompletionCancellationTests : IAsyncLifetime
 
     private async Task ExecAsync(string smId, string command)
     {
-        var exec = await _bridge.SendRequestAsync("sm.exec", new { command, sessionId = smId, bashMode = false });
+        // Bounded too: queued behind a completion that never ends, this request gets no answer, and the
+        // daemon's progress ticks keep restarting the bridge's own deadline.
+        var exec = await _bridge.SendRequestAsync("sm.exec", new { command, sessionId = smId, bashMode = false })
+            .WaitAsync(TestTimeouts.Hang);
         Assert.False(exec.IsError, exec.Error?.Message);
         var id = exec.Result!.Value.GetProperty("executionId").GetString()!;
         await Completion(id).Task.WaitAsync(TestTimeouts.Hang);
@@ -65,28 +88,35 @@ public class CompletionCancellationTests : IAsyncLifetime
         Assert.False(connect.IsError, connect.Error?.Message);
         var smId = connect.Result!.Value.GetProperty("sessionManagerId").GetString()!;
 
-        // A completion that takes as long as the engine allows (it stops TabExpansion2 at 2s).
-        await ExecAsync(smId,
-            "function global:TabExpansion2 { param($inputScript, $cursorColumn) Start-Sleep -Seconds 10 }");
+        await ExecAsync(smId, $$"""
+            function global:TabExpansion2 {
+                param($inputScript, $cursorColumn)
+                [AppDomain]::CurrentDomain.GetData('{{RunningKey}}').TrySetResult()
+                $release = [AppDomain]::CurrentDomain.GetData('{{ReleaseKey}}')
+                while (-not $release.Wait(20)) { }
+            }
+            """);
         await ExecAsync(smId, "$null"); // warm
 
         using var abandon = new CancellationTokenSource();
         var completion = _bridge.SendRequestAsync("sm.getCompletions",
             new { sessionManagerId = smId, input = "Get-Chi", cursorPosition = 7 }, abandon.Token);
-        await Task.Delay(300); // running: TabExpansion2 holds the runspace
+        // Running: TabExpansion2 holds the runspace, and cannot return. An answer before that is a completion
+        // that never ran, which would make the rest of this test prove nothing.
+        if (await Task.WhenAny(_running.Task, completion).WaitAsync(TestTimeouts.Hang) == completion)
+            Assert.Fail($"the completion answered without running TabExpansion2: {(await completion).Result}");
         abandon.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => completion.WaitAsync(TestTimeouts.Hang));
 
         var sw = Stopwatch.StartNew();
         await ExecAsync(smId, "'after'");
         sw.Stop();
+        Assert.False(_release.IsSet);
 
         var line = $"command after an abandoned running completion: {sw.Elapsed.TotalMilliseconds:F0} ms";
         _out.WriteLine(line);
         BeagleTerm.Tests.Perf.CommandPathLatencyProbe.AppendToReport([$"{DateTime.Now:yyyy-MM-dd HH:mm:ss}  {line}"]);
-        // A budget, reported when exceeded and never failed. Only time tells the regression apart here
-        // (a command that waited for the abandoned completion lands near the engine's 2s cap), so a
-        // repeated overrun on clean machines in test-results/perf-budgets.jsonl is the signal.
+        // How long stopping it took is a budget, reported when exceeded and never failed.
         PerfBudget.Check("command after an abandoned running completion", sw.Elapsed, TimeSpan.FromMilliseconds(1200));
     }
 }

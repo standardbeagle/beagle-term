@@ -132,10 +132,25 @@ internal sealed class ViewMessageHandler : IMessageHandler
         catch (Exception ex)
         {
             DiagnosticLog.Log($"[ViewMessageHandler] HandleViewOpen failed: {ex}");
+            // A session this backend cannot reach (an id minted before a daemon handover or a GUI
+            // restart, a host that is down) is not a fact about the file: it says so, so the viewer
+            // waits for its host instead of showing "Session '…' is not registered." as its content.
+            if (IsSessionUnavailable(ex))
+            {
+                // No `error`: the page's request layer reads one as a failed request, and this is
+                // not a failure of the request — it is "not yet".
+                _sender.ReplyAs("view:info", ids, Fields(
+                    ("path", path), ("exists", false), ("sessionUnavailable", true)));
+                return;
+            }
             _sender.ReplyAs("view:info", ids,
                 Fields(("path", path), ("exists", false), ("error", ErrorSanitizer.ForClient(ex))));
         }
     }
+
+    /// <summary>The request named a session this backend has no live route to.</summary>
+    internal static bool IsSessionUnavailable(Exception ex) =>
+        ex is UnknownSessionException or SessionRuntimeUnavailableException;
 
     private static Dictionary<string, object?> Fields(params (string Key, object? Value)[] pairs)
     {

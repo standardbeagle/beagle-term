@@ -174,8 +174,13 @@ const NOTE_VERB: Record<HostActName, string> = {
   'reconnect-now': 'reconnect now',
   cancel: 'cancel',
   diagnose: 'diagnose',
+  'copy-command': 'copy the command',
+  install: 'install what is missing',
+  'open-ssh': 'open a plain SSH terminal',
+  'open-psremote': 'use PowerShell remoting',
   'new-desktop': 'open a new desktop there',
-  disconnect: 'disconnect'
+  disconnect: 'disconnect',
+  connect: 'connect'
 };
 
 function nodeCandidate(desktop: FilterOpenDesktop, n: RailNode): Candidate {
@@ -203,7 +208,8 @@ export function filterCandidates(src: FilterSources): Candidate[] {
       key: `filter:desktop:${d.id}`,
       target: { to: 'desktop', desktopId: d.id },
       title: d.name,
-      meta: phrases(...d.hosts.map(said), said(d.branch), ...aggregatePhrases(d.aggregate).map(said)),
+      // `idle` is the row's word for nothing happening: no reason for a typed letter to match it.
+      meta: phrases(...d.hosts.map(said), said(d.branch), ...aggregatePhrases(d.aggregate).filter((p) => p !== 'idle').map(said)),
       crumb: null,
       verb: 'open'
     });

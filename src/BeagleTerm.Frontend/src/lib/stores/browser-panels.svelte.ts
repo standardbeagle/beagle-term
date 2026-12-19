@@ -1,3 +1,4 @@
+import { telemetryStore } from './telemetry.svelte';
 import { flushSync } from 'svelte';
 import { on, send } from '$lib/stores/messages';
 import { tryRequest } from '$lib/stores/rpc';
@@ -42,11 +43,12 @@ export interface BrowserLayout {
   /** The panel processes of a desktop, in tab order. */
   panelIdsOn(desktopId: string): string[];
   /**
-   * Adds the panel's process to a desktop, beside what is in front (or in front, past the pane
-   * limit), and persists it. `show: false` adds it docked out of the way — a legacy panel adopted on
-   * restore — without touching the front.
+   * Adds the panel's process to a desktop, as a pane beside `beside` (the pane of the terminal that
+   * asked) when given, else beside what is in front (or in front, past the pane limit), and persists
+   * it. `show: false` adds it docked out of the way — a legacy panel adopted on restore — without
+   * touching the front.
    */
-  add(desktopId: string, panel: { id: string; url: string; title: string }, opts?: { show?: boolean }): void;
+  add(desktopId: string, panel: { id: string; url: string; title: string }, opts?: { show?: boolean; beside?: string }): void;
   /** Records what the page is on now: its address (the row's command) and title (its name). */
   update(panelId: string, change: { url?: string; title?: string }): void;
   /** Ends the panel's process — the user's close. The process store then calls `forget`. */
@@ -100,10 +102,20 @@ interface BrowserCommand {
   args?: Record<string, unknown> | null;
   /**
    * The daemon process whose token proved the request (`window.call`'s caller), absent from the
-   * window's own control socket. It places an `open` on that terminal's desktop, and makes a
-   * localhost address of its host reachable here first (`CallerPlacement`).
+   * window's own control socket. It makes a localhost address of its host reachable here first
+   * (`CallerPlacement`). Where an `open` goes is the daemon's decision, in its args (`OpenDecision`).
    */
   callerProcessId?: string | null;
+}
+
+/**
+ * Where an open goes, as the daemon decided it (BrowserPanelReuse): the panel to navigate — or to open
+ * under that id when this window no longer has it — and the terminal to put it beside. Absent ids mean
+ * a fresh panel and the active desktop; this window never re-decides either.
+ */
+export interface OpenDecision {
+  reusePanelId?: string | null;
+  besideProcessId?: string | null;
 }
 
 /** What it took to make an address reachable from this machine (browser-open's `reachUrl`). */
@@ -119,8 +131,11 @@ export interface ReachedAddress {
  * this machine can actually reach.
  */
 export interface CallerPlacement {
-  /** The desktop showing that daemon process, if it is on screen. */
-  desktopOf(callerProcessId: string): string | undefined;
+  /**
+   * Where that daemon process is on screen: its desktop, and the desktop process whose pane shows it
+   * (a tile, or the tab whose block runs it). Undefined when no open desktop shows it.
+   */
+  paneOf(callerProcessId: string): { desktopId: string; processId?: string } | undefined;
   /** The address made reachable here for that process's host. */
   reach(url: string, callerProcessId: string): Promise<ReachedAddress>;
 }
@@ -158,15 +173,6 @@ function newPanelId(): string {
 
 function summarise(p: BrowserPanel) {
   return { id: p.id, url: p.url, title: p.title };
-}
-
-/** The origin of an address, or null when it has none. */
-function originOf(url: string): string | null {
-  try {
-    return new URL(url).origin;
-  } catch {
-    return null;
-  }
 }
 
 /**
@@ -257,16 +263,48 @@ function createBrowserPanelStore() {
 
   /**
    * Opens a panel on `desktopId` showing `url`: its page, and the `browser` process that places it
-   * beside what is in front. Throws when the address cannot be proxied (and adds nothing).
+   * beside `opts.beside` (else beside what is in front), under `opts.id` when the daemon named one.
+   * Throws when the address cannot be proxied (and adds nothing).
    */
-  async function open(desktopId: string, url: string): Promise<BrowserPanel> {
+  async function open(desktopId: string, url: string, opts: { id?: string; beside?: string } = {}): Promise<BrowserPanel> {
+    telemetryStore.note('panel.browser');
     if (!layout) throw new Error('Browser panels are not ready yet');
     const reply = await lookup(url);
-    const panel = newPage(newPanelId(), reply);
+    const panel = newPage(opts.id || newPanelId(), reply);
     setPage(panel);
-    layout.add(desktopId, { id: panel.id, url: panel.url, title: '' });
+    layout.add(desktopId, { id: panel.id, url: panel.url, title: '' }, opts.beside ? { beside: opts.beside } : undefined);
     flushSync();
     return panel;
+  }
+
+  /**
+   * One open as the daemon decided it (`OpenDecision`), for `window.call` and `$BROWSER` alike: the named
+   * panel navigates wherever it is now; otherwise a panel opens under that id beside the terminal that
+   * asked — on its desktop, in its column — or, when that terminal is not on screen here, on the active
+   * desktop, and the answer says so. `url` is the address already made reachable here.
+   */
+  async function show(url: string, decision: OpenDecision):
+    Promise<{ panel: BrowserPanel; desktopId: string; reused: boolean; notes: string[] }> {
+    const notes: string[] = [];
+    const id = decision.reusePanelId || null;
+    if (id && layout?.desktopOf(id)) {
+      const desktopId = layout.desktopOf(id)!;
+      // The process is there but its page never loaded (its server was down): load it now, in place.
+      if (!pages.has(id)) {
+        const panel = await restore(id, url);
+        if (!panel) throw new Error(`The address could not be opened in a browser panel`);
+        layout.update(id, { url: panel.url });
+        return { panel, desktopId, reused: true, notes };
+      }
+      return { panel: await navigate(id, url), desktopId, reused: true, notes };
+    }
+    const beside = decision.besideProcessId || null;
+    const at = beside && placement ? placement.paneOf(beside) : undefined;
+    if (beside && !at) notes.push('The terminal that asked is not on screen in this window: the panel was opened on the active desktop.');
+    const desktopId = at?.desktopId ?? layout?.activeDesktop() ?? null;
+    if (!desktopId) throw new Error('No desktop is open to show the panel on');
+    const panel = await open(desktopId, url, { ...(id ? { id } : {}), ...(at?.processId ? { beside: at.processId } : {}) });
+    return { panel, desktopId, reused: false, notes };
   }
 
   /**
@@ -457,17 +495,6 @@ function createBrowserPanelStore() {
     };
   }
 
-  /** The newest panel on a desktop already showing the site (same origin) an address is on. */
-  function showingSite(desktopId: string, url: string): BrowserPanel | null {
-    const origin = originOf(url);
-    if (!origin) return null;
-    const panels = panelsFor(desktopId);
-    for (let i = panels.length - 1; i >= 0; i--) {
-      if (originOf(panels[i].url) === origin) return panels[i];
-    }
-    return null;
-  }
-
   /** Runs one command (from the backend) and returns what to answer. */
   async function execute(command: BrowserCommand): Promise<unknown> {
     const cmd = command.cmd ?? '';
@@ -489,15 +516,15 @@ function createBrowserPanelStore() {
     if (cmd === 'open') {
       const url = typeof args.url === 'string' ? args.url : '';
       if (!url) throw new Error('url is required');
-      // Beside the terminal that asked, when it is on screen; else the desktop the user is looking at.
-      const desktop = (caller ? placement?.desktopOf(caller) : undefined) ?? layout?.activeDesktop() ?? null;
-      if (!desktop) throw new Error('No desktop is open to show the panel on');
       const reached = await reach(url);
-      // reuse: a panel on that desktop already showing the site takes the page (and reloads it), so a
-      // dev server opened again does not stack up panels.
-      const existing = args.reuse === true ? showingSite(desktop, reached.url) : null;
-      if (existing) return opened(await navigate(existing.id, reached.url), desktop, url, reached, true);
-      return opened(await open(desktop, reached.url), desktop, url, reached, false);
+      // Which panel, and beside whom, the daemon decided (BrowserPanelReuse); this only renders it.
+      const decision: OpenDecision = {
+        reusePanelId: typeof args.reusePanelId === 'string' ? args.reusePanelId : null,
+        besideProcessId: typeof args.besideProcessId === 'string' ? args.besideProcessId : null
+      };
+      const shown = await show(reached.url, decision);
+      const r = opened(shown.panel, shown.desktopId, url, reached, shown.reused);
+      return shown.notes.length ? { ...r, notes: [...reached.notes, ...shown.notes] } : r;
     }
 
     const panel = command.panelId ? locate(command.panelId)?.panel : defaultPanel();
@@ -598,7 +625,7 @@ function createBrowserPanelStore() {
   }
 
   return {
-    get, panelsFor, open, restore, adoptLegacy, navigate, close, forget, setModal, present, onPageEvent, registerCaller,
+    get, panelsFor, open, show, restore, adoptLegacy, navigate, close, forget, setModal, present, onPageEvent, registerCaller,
     execute, start,
     setCallerPlacement, closeDesktop, reset
   };

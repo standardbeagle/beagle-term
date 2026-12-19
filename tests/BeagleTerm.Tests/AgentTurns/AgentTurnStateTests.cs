@@ -7,7 +7,7 @@ namespace BeagleTerm.Tests.AgentTurns;
 
 /// <summary>
 /// The daemon's count of an agent's turns (B11, sidebar spec §3.7 with IMPL-NOTES 3, 4, 6, 7).
-/// Pure logic, so it lives in a gate-run namespace — never under <c>.Acp.</c>/<c>.Copilot.</c>,
+/// Pure logic, so it lives in a gate-run namespace — never under <c>.Acp.</c>,
 /// which the gate excludes.
 /// </summary>
 public class AgentTurnStateTests

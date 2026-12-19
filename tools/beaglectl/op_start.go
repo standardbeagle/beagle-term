@@ -141,7 +141,7 @@ func startOperation(client *Client, cwd string, command []string, env map[string
 
 // startSpawn is startOperation for a full spec: with a template, only its name and the task are sent —
 // the daemon of the host that runs it reads the template file and builds the argv.
-func startSpawn(client *Client, spec spawnSpec) (opID, processID string, err error) {
+func startSpawn(client caller, spec spawnSpec) (opID, processID string, err error) {
 	cwd, command, env, tags, secrets := spec.cwd, spec.command, spec.env, spec.tags, spec.secrets
 	if len(command) == 0 && spec.template == "" {
 		return "", "", fmt.Errorf("nothing to run")

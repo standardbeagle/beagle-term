@@ -57,7 +57,9 @@ internal sealed class InboxFollow : IDisposable
     internal Func<string, ActivityPublisher.TurnOutcome?> OutcomeOf { get; set; } = _ => null;
 
     /// <summary>Settles a terminal's ended turn (<see cref="ActivityPublisher.Settle"/>), once wired.</summary>
-    internal Func<string, bool> SettleOutcome { get; set; } = _ => false;
+    /// <remarks>Given the outcome's <c>at</c> (unix ms) that was checked: a turn that ended between the check and the settle
+    /// is not the one read, and stays (ActivityPublisher.Settle).</remarks>
+    internal Func<string, long?, bool> SettleOutcome { get; set; } = (_, _) => false;
 
     /// <param name="startTimer">False for tests that drive <see cref="Evaluate"/> themselves.</param>
     public InboxFollow(PostStore notices, TimeProvider? time = null, bool startTimer = true)
@@ -78,7 +80,7 @@ internal sealed class InboxFollow : IDisposable
         Apply(processId, InboxRule.Fact.Acted, n => n.UpdatedAt <= now);
         if (OutcomeOf(processId) is { } outcome && outcome.At <= now
             && InboxRule.ForTurn(outcome, InboxRule.Fact.Acted) != InboxRule.Verdict.None)
-            SettleOutcome(processId);
+            SettleOutcome(processId, ActivityPublisher.WireMs(outcome.At));
     }
 
     /// <summary>
@@ -189,7 +191,7 @@ internal sealed class InboxFollow : IDisposable
             // An ended turn is on the screen being looked at: read once the look counts.
             if (now - since >= LookDwell && OutcomeOf(processId) is { } outcome
                 && InboxRule.ForTurn(outcome, InboxRule.Fact.Looked) != InboxRule.Verdict.None)
-                SettleOutcome(processId);
+                SettleOutcome(processId, ActivityPublisher.WireMs(outcome.At));
         }
     }
 

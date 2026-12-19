@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { remoteTerminalCommand } from '$lib/utils/remote-terminal-command';
   import EmptyStateTip from './assist/EmptyStateTip.svelte';
   import { assistOn, assistTips } from '$lib/stores/assist-preferences.svelte';
   import { frontKindOf } from '$lib/utils/placeholder';
@@ -15,6 +16,7 @@
   import { interruptions } from '$lib/stores/interruptions.svelte';
   import { hiddenNeedingAttention } from '$lib/utils/hidden-attention';
   import { processActivity } from '$lib/stores/process-activity.svelte';
+  import { restoreStatus } from '$lib/stores/restore-status.svelte';
   import { processSuspension } from '$lib/stores/process-suspension.svelte';
   import { chatActivityState } from '$lib/stores/ai-chat.svelte';
   import { activityClock } from '$lib/stores/activity-clock.svelte';
@@ -38,21 +40,38 @@
   import { composeBlockCopy, copySourcesIn } from '$lib/utils/block-copy';
   import PaneInterruptionMarker from './PaneInterruptionMarker.svelte';
   import PaneControls from './PaneControls.svelte';
+  import ContextMenu, { type ContextMenuItem } from './ContextMenu.svelte';
+  import { portal } from '$lib/actions/portal';
+  import { endProcess } from '$lib/stores/process-close';
+  import { processConnectionKey } from '$lib/stores/connection.svelte';
+  import { hostLabelOf } from '$lib/utils/host-name';
+  import { desktopHomeHost } from '$lib/stores/desktop-home';
+  import { paneHeaderFacts, type PaneHeaderFacts } from '$lib/stores/pane-header';
+  import TileHeader from './TileHeader.svelte';
+  import CountMark from './marks/CountMark.svelte';
+  import { processMessages } from '$lib/stores/process-messages.svelte';
+  import { openMessages, terminalIdsOf } from '$lib/stores/terminal-marks';
+  import { unreadWords } from '$lib/utils/unread-messages';
   import PaneCloseButton from './PaneCloseButton.svelte';
-  import { processProjectName } from '$lib/stores/process-identity';
   import { closeTerminalBlockAct } from '$lib/stores/process-close';
   import { processDrag } from '$lib/stores/process-drag-live';
+  import { inputMode } from '$lib/stores/input-mode.svelte';
+  import { dropZoneAt } from '$lib/utils/pane-drop';
+  import ConsoleDropBar, { type BarTarget } from './ConsoleDropBar.svelte';
   import PaneSplitButtons from './PaneSplitButtons.svelte';
   import EndedProcessBar from './EndedProcessBar.svelte';
   import EndedTileActions from './EndedTileActions.svelte';
   import { resumeActionFor } from '$lib/stores/process-resume-action';
   import AgentHost from './AgentHost.svelte';
   import BrowserHost from './BrowserHost.svelte';
+  import ViewerHost from './ViewerHost.svelte';
   import { isViewProcess } from '$lib/types/desktop';
   import { clearActionFor } from '$lib/stores/process-clear';
   import ConnectionDoctor from './ConnectionDoctor.svelte';
   import DropZone from './DropZone.svelte';
   import { parseTransferCommand } from '$lib/utils/transfer-commands';
+  import { takeCwdOption } from '$lib/utils/agent-cwd-option';
+  import { resolveAgentStartDir } from '$lib/stores/agent-start-dir';
   import { parsePathArguments, parseSinglePathArgument } from '$lib/utils/path-arguments';
   import { transferStore, formatBytes } from '$lib/stores/transfer.svelte';
   import { resolveHostPath } from '$lib/utils/host-path';
@@ -60,8 +79,7 @@
   import { droppedFiles, isClaimedDrop } from '$lib/utils/host-file-transfer';
   import { appendToInput, attachFilesText } from '$lib/stores/file-attach';
   import { pickLocalPaths, type PickKind } from '$lib/utils/pick-local-paths';
-  import { parseAiCommand, classifyUnknownSlashCommand, slashHelpText } from '$lib/utils/ai-commands';
-  import { runAiCommand } from '$lib/terminal/ai-command';
+  import { classifyUnknownSlashCommand, slashHelpText } from '$lib/utils/ai-commands';
   import { parseCommandLine, stripShellPrefix } from '$lib/utils/command-line';
   import { launchArgv, type SpawnedLaunch } from '$lib/stores/launch';
   import { parseTileCommand, type TileArgv } from '$lib/utils/desktop-pty-tile';
@@ -72,10 +90,26 @@ import type { Execution } from '$lib/types';
   import type { ExecutionTarget, PtyRouteHandler } from '$lib/stores/execution-actions.svelte';
   import { queueStopControl, stopControlLabel } from '$lib/utils/execution-stop';
   import { reportDialog } from '$lib/stores/report-dialog.svelte';
+  import { feedbackDialog } from '$lib/stores/feedback-dialog.svelte';
   import LiveShelf from './LiveShelf.svelte';
+  import LiveStrip from './LiveStrip.svelte';
+  import ConsoleHeader from './ConsoleHeader.svelte';
+  import { cleanLine } from '$lib/utils/live-shelf';
+  import { consoleMoves, type MoveStub } from '$lib/stores/console-moves.svelte';
+  import { consoleStore, cliOf } from '$lib/stores/console.svelte';
+  import { addToActiveConsole } from '$lib/stores/console-add';
+  import { consoleUi } from '$lib/stores/console-ui.svelte';
+  import { consoleDispatch } from '$lib/stores/console-dispatch.svelte';
+  import { planList, lastOutputLine as lastLineOf, failureTail as failureTailOf } from '$lib/utils/console-list';
+  import { SvelteSet } from 'svelte/reactivity';
+  import { cardSizes, focusCeilingPx } from '$lib/utils/console-cards';
   import SurfaceStrip from './surfaces/SurfaceStrip.svelte';
+  import AgentCarousel from './surfaces/AgentCarousel.svelte';
+  import { agentDetail } from '$lib/stores/agent-detail.svelte';
   import { liveShelfVisibility, observeVisibility } from '$lib/stores/live-shelf.svelte';
   import { followsAfterResize } from '$lib/utils/live-shelf';
+  import { attachStickToBottom, STICK_THRESHOLD_PX, type StickToBottom } from '$lib/utils/stick-to-bottom';
+  import { endsWithNewBlock, submitTimes } from '$lib/utils/pane-follow';
   import { onRevealLatest, revealLatestAfterLayout } from '$lib/utils/reveal-latest';
   import type { DesktopOverlayState } from '$lib/stores/desktop-overlay.svelte';
 
@@ -83,15 +117,17 @@ import type { Execution } from '$lib/types';
   let doctorHost = $state<string | null>(null);
 
   // PTY command types for different modes
-  type PtyCommandType = 'shell' | 'claude' | 'pilot' | 'acp' | 'edit';
+  type PtyCommandType = 'shell' | 'claude' | 'acp' | 'edit';
 
   interface ParsedPtyCommand {
     type: PtyCommandType;
     command?: string;
     args: string[];
     label?: string; // Display label for the PTY header
-    initialPrompt?: string; // For /claude and /pilot commands
+    initialPrompt?: string; // For /claude (and Ctrl+H's /acp chat)
     host?: string; // Remote host URI for /ssh, /docker, /wsl
+    cwd?: string; // `--cwd <path>` for /claude and /acp, as typed (the host resolves it)
+    cwdError?: string; // Why a `--cwd` could not be read
   }
 
   /**
@@ -120,41 +156,36 @@ import type { Execution } from '$lib/types';
     // /claude command - Claude CLI interactive mode
     // Text after /claude becomes the initial prompt, not CLI args
     if (trimmed === '/claude' || trimmed.match(/^\/claude\s/)) {
-      const initialPrompt = trimmed.startsWith('/claude ') ? trimmed.slice(8).trim() : '';
+      // `/claude --cwd <path> [prompt]`: the agent starts there instead of the session's directory (§6.3).
+      const opt = takeCwdOption(trimmed.startsWith('/claude ') ? trimmed.slice(8) : '');
       return {
         type: 'claude',
         command: 'claude',
         args: [], // No extra CLI args - use standard JSON streaming mode
-        initialPrompt: initialPrompt || undefined,
-        label: 'Claude CLI'
-      };
-    }
-
-    // /pilot command - Copilot chat (via GitHub Copilot SDK)
-    if (trimmed === '/pilot' || trimmed.match(/^\/pilot\s/)) {
-      const initialPrompt = trimmed.startsWith('/pilot ') ? trimmed.slice(7).trim() : '';
-      return {
-        type: 'pilot',
-        command: 'copilot',
-        args: [],
-        initialPrompt: initialPrompt || undefined,
-        label: 'Copilot'
+        initialPrompt: opt.rest || undefined,
+        label: 'Claude CLI',
+        ...(opt.cwd ? { cwd: opt.cwd } : {}),
+        ...(opt.error ? { cwdError: opt.error } : {})
       };
     }
 
     // /acp command - Agent Client Protocol agent.
     // Everything after /acp is the CLI to attach the ACP pipe to: `/acp opencode` runs
     // opencode. The backend supplies that CLI's ACP activation flags from AcpAgentRegistry
-    // (opencode -> `acp`, gemini -> `--experimental-acp`) and honours any the user types
+    // (copilot -> `--acp --stdio`, agy -> `acp`, opencode -> `acp`, codex -> `codex-acp`, cursor -> `agent acp`) and honours any the user types
     // verbatim. Bare `/acp` falls back to BEAGLE_ACP_COMMAND, then the default agent (opencode).
     if (trimmed === '/acp' || trimmed.match(/^\/acp\s/)) {
-      const agentSpec = trimmed.startsWith('/acp ') ? trimmed.slice(5).trim() : '';
+      // `/acp --cwd <path> [agent]`: the agent starts there instead of the session's directory (§6.3).
+      const opt = takeCwdOption(trimmed.startsWith('/acp ') ? trimmed.slice(5) : '');
+      const agentSpec = opt.rest;
       const parts = agentSpec ? parseCommandLine(agentSpec) : [];
       return {
         type: 'acp',
         command: agentSpec || undefined,
         args: parts.slice(1),
-        label: parts[0] ? `ACP: ${parts[0]}` : 'ACP Agent'
+        label: parts[0] ? `ACP: ${parts[0]}` : 'ACP Agent',
+        ...(opt.cwd ? { cwd: opt.cwd } : {}),
+        ...(opt.error ? { cwdError: opt.error } : {})
       };
     }
 
@@ -182,42 +213,6 @@ import type { Execution } from '$lib/types';
         command: undefined, // Backend will resolve editor
         args: parts, // File path(s) to edit
         label: `Edit: ${parts[0]}`
-      };
-    }
-
-    // /ssh user@host [command] - SSH remote session
-    if (trimmed === '/ssh' || trimmed.match(/^\/ssh\s/)) {
-      const afterCmd = trimmed.startsWith('/ssh ') ? trimmed.slice(5).trim() : '';
-      const parts = afterCmd ? parseCommandLine(afterCmd) : [];
-      if (parts.length === 0) {
-        return null; // Let it fall through — no target specified
-      }
-      const target = parts[0]; // user@host or host
-      const remoteCmd = parts.slice(1);
-      return {
-        type: 'shell',
-        command: remoteCmd[0],
-        args: remoteCmd.slice(1),
-        host: target.includes('://') ? target : `ssh://${target}`,
-        label: `SSH: ${target}`
-      };
-    }
-
-    // /docker container [command] - Docker exec session
-    if (trimmed === '/docker' || trimmed.match(/^\/docker\s/)) {
-      const afterCmd = trimmed.startsWith('/docker ') ? trimmed.slice(8).trim() : '';
-      const parts = afterCmd ? parseCommandLine(afterCmd) : [];
-      if (parts.length === 0) {
-        return null;
-      }
-      const container = parts[0];
-      const remoteCmd = parts.slice(1);
-      return {
-        type: 'shell',
-        command: remoteCmd[0],
-        args: remoteCmd.slice(1),
-        host: `docker://${container}`,
-        label: `Docker: ${container}`
       };
     }
 
@@ -367,6 +362,9 @@ import type { Execution } from '$lib/types';
         // toast and a retry when it fails, and a disconnect if the tab is gone by the time it
         // lands. The hand-rolled connect this replaced had none of the three — `/wsl NoSuchDistro`
         // cleared the input and did nothing.
+        // One CLI per desktop (docs/features/cli.md): the machine joins the CLI and becomes its target. A daemon
+        // without console ops keeps the old tab.
+        if (addMachineToCli(command, { kind: 'wsl', uri, label: distro ?? 'WSL', detail: 'WSL' })) return true;
         desktopStore.createAndConnectProcess(desktopId, 'wsl', uri, distro ?? 'WSL');
         return true;
       }
@@ -393,6 +391,7 @@ import type { Execution } from '$lib/types';
         // `workspace://`, not `ssh://`: only the workspace scheme has a session server behind it
         // (ssh:// is raw-PTY-only), so the ssh:// this used to send was refused by sm:connect
         // every time — and with no failure handler, silently. See the /wsl case above.
+        if (addMachineToCli(command, { kind: 'ssh', uri: `workspace://${rest}`, label: rest, detail: 'SSH' })) return true;
         desktopStore.createAndConnectProcess(desktopId, 'ssh', `workspace://${rest}`, rest);
         return true;
       }
@@ -430,6 +429,11 @@ import type { Execution } from '$lib/types';
 
       case '/report': {
         reportDialog.show();
+        return true;
+      }
+
+      case '/feedback': {
+        feedbackDialog.show(trimmed.slice(cmd.length).trim());
         return true;
       }
 
@@ -572,7 +576,12 @@ import type { Execution } from '$lib/types';
       const where = outcome.localPath ? ` -> ${outcome.localPath}` : '';
       desktopStore.addSystemInfo(
         command,
-        `${verb} complete: ${name} (${formatBytes(outcome.entry.bytesTransferred)})${where}`,
+        `${verb} complete: ${name}${outcome.entry.folder ? '/' : ''} (${
+          outcome.entry.folder && typeof outcome.filesTransferred === 'number'
+            ? `${outcome.filesTransferred} file${outcome.filesTransferred === 1 ? '' : 's'}, ` : ''
+        }${formatBytes(outcome.entry.bytesTransferred)})${where}${
+          outcome.entry.skippedCount ? ` — ${outcome.entry.skippedCount} entr${outcome.entry.skippedCount === 1 ? 'y' : 'ies'} not copied (see the transfer panel)` : ''
+        }`,
         target
       );
     });
@@ -604,6 +613,30 @@ import type { Execution } from '$lib/types';
   }
 
   /**
+   * {@link launchPty} for `--cwd <path>`: the host of the tab the command was typed in resolves the path (captured at
+   * the keypress — the tab may change during the await), and the agent is started there.
+   */
+  async function launchPtyAt(params: ParsedPtyCommand, typedCwd: string): Promise<void> {
+    const ctx = getContextFor(desktopStore.captureExecutionTarget());
+    const dir = await resolveAgentStartDir(ctx.sessionManagerId, typedCwd);
+    if (!dir.ok) {
+      alert(dir.error);
+      return;
+    }
+    dispatchPtyRequest({
+      type: params.type,
+      command: params.command,
+      args: params.args,
+      label: params.label,
+      initialPrompt: params.initialPrompt,
+      host: params.host ?? ctx.host,
+      psSessionId: ctx.process?.sessionId ?? undefined,
+      sessionManagerId: ctx.sessionManagerId,
+      cwd: dir.cwd
+    });
+  }
+
+  /**
    * Get the active foreground process and its remote host URI (if any).
    * Centralizes the host-resolution logic used by both launchPty and createInlinePtyExecution.
    */
@@ -619,10 +652,12 @@ import type { Execution } from '$lib/types';
   function getContextFor(target: ExecutionTarget | null): { process: typeof desktopStore.ptyProcesses[0] | undefined; host: string | undefined; sessionManagerId: string | undefined } {
     const activeProc = target ? desktopStore.resolveExecutionTarget(target) : undefined;
 
-    const ctxSm = activeProc?.sessionManagerId ? sessionManagerStore.getSessionManager(activeProc.sessionManagerId) : undefined;
+    const smId = target?.shell?.sessionManagerId ?? activeProc?.sessionManagerId;
+    const ctxSm = smId ? sessionManagerStore.getSessionManager(smId) : undefined;
     const host = ctxSm?.connectionKind === 'wsl' ? ctxSm.connectionUri ?? undefined : undefined;
 
-    return { process: activeProc, host, sessionManagerId: activeProc?.sessionManagerId };
+    // A CLI command for another machine (target.shell) spawns its terminal there too.
+    return { process: activeProc, host, sessionManagerId: smId };
   }
 
   /**
@@ -635,7 +670,7 @@ import type { Execution } from '$lib/types';
    */
   function createInlinePtyExecution(
     command: string,
-    params: { command?: string; args: string[]; host?: string; psSessionId?: string; attachSessionId?: string; cwd?: string },
+    params: { command?: string; args: string[]; psSessionId?: string; attachSessionId?: string; cwd?: string },
     // Defaulted for the synchronous callers (slash commands run inside the keypress). A caller
     // that awaited anything must pass the target it captured before the await.
     target: ExecutionTarget | null = desktopStore.captureExecutionTarget(),
@@ -644,43 +679,9 @@ import type { Execution } from '$lib/types';
     const ctx = getContextFor(target);
     return desktopStore.createPtyExecutionOn(target, command, {
       ...params,
-      host: params.host ?? ctx.host,
       psSessionId: params.psSessionId ?? ctx.process?.sessionId ?? undefined,
       sessionManagerId: ctx.sessionManagerId
     });
-  }
-
-  /**
-   * Execute an AI command by creating a Copilot session, sending the prompt,
-   * and streaming the response into an inline execution block.
-   */
-  function executeAiCommand(command: string, aiCmd: import('$lib/utils/ai-commands').AiCommand, text: string): void {
-    if (!text) {
-      desktopStore.addSystemInfo(command, `Usage: /${aiCmd.name} <text>`);
-      return;
-    }
-
-    const executionId = desktopStore.createAiExecution(command);
-    if (!executionId) return;
-
-    // Combine system prompt and user message into a single initial prompt
-    // since the copilot:create API doesn't accept a custom system prompt.
-    const fullPrompt = aiCmd.buildSystemPrompt() + '\n\n' + aiCmd.buildUserMessage(text);
-
-    // The run owns the matching, the deadline and the close (lib/terminal/ai-command.ts); this
-    // only paints it. The block's Stop control ends it through the registered stopper.
-    let unregisterStop = () => {};
-    const run = runAiCommand({
-      prompt: fullPrompt,
-      sessionManagerId: getActiveContext().sessionManagerId,
-      onUpdate: (content, done) => {
-        desktopStore.updateAiExecution(executionId, content, done);
-        // From bus callbacks: paint now (flush-sync rule — mutate first, then flush).
-        flushSync();
-        if (done) unregisterStop();
-      }
-    });
-    unregisterStop = desktopStore.registerLocalStop(executionId, () => run.stop());
   }
 
   /**
@@ -791,19 +792,16 @@ import type { Execution } from '$lib/types';
       return true;
     }
 
+    // The ssh and docker clients, on this tab's host: the argv names the far end, so it cannot be lost.
+    const remote = remoteTerminalCommand(command);
+    if (remote) {
+      if ('error' in remote) desktopStore.addSystemError(command, remote.error);
+      else createInlinePtyExecution(command, { command: remote.command, args: remote.args });
+      return true;
+    }
+
     const parsed = parsePtyCommand(command);
     if (parsed === null) {
-      // /ssh and /docker require a target; parsePtyCommand returns null for the
-      // bare form. Report usage instead of letting "/ssh" reach PowerShell.
-      const first = command.trim().split(/\s+/)[0]?.toLowerCase();
-      if (first === '/ssh') {
-        desktopStore.addSystemError(command, 'Usage: /ssh <user@host> [command]');
-        return true;
-      }
-      if (first === '/docker') {
-        desktopStore.addSystemError(command, 'Usage: /docker <container> [command]');
-        return true;
-      }
       return false;
     }
 
@@ -812,20 +810,27 @@ import type { Execution } from '$lib/types';
       return true;
     }
 
-    // Claude, Copilot, ACP, and editor use the overlay PTY dispatch
-    if (parsed.type === 'claude' || parsed.type === 'pilot' || parsed.type === 'acp' || parsed.type === 'edit') {
+    // Claude, ACP, and editor use the overlay PTY dispatch
+    if (parsed.type === 'claude' || parsed.type === 'acp' || parsed.type === 'edit') {
+      if (parsed.cwdError) {
+        alert(`${parsed.cwdError}\nUsage: /${parsed.type} --cwd <directory> ${parsed.type === 'acp' ? '[agent]' : '[prompt]'}`);
+        return true;
+      }
+      if (parsed.cwd) {
+        void launchPtyAt(parsed, parsed.cwd);
+        return true;
+      }
       launchPty(parsed);
       return true;
     }
 
-    // `/x <command>` runs on this tab's host, which expands it; /ssh and /docker name another
-    // host with no session server to ask, and a bare `/x` is the shell.
-    if (parsed.type === 'shell' && !parsed.host && parsed.command) {
+    // `/x <command>` runs on this tab's host, which expands it; a bare `/x` is the shell.
+    if (parsed.type === 'shell' && parsed.command) {
       void startShellCommand(command, parsed);
       return true;
     }
 
-    // Shell-type PTY commands (/x, /ssh, /docker) create inline executions
+    // A bare /x: the tab's default shell, inline.
     createInlinePtyExecution(command, parsed);
     return true;
   }
@@ -845,10 +850,9 @@ import type { Execution } from '$lib/types';
   /**
    * Main command handler. Dispatches through a clear pipeline:
    * 1. PTY slash commands (/x, /claude, /edit, /ssh, /docker)
-   * 2. AI commands (/summarize, /explain, etc.)
-   * 3. Session management (/sessions, /attach, /detach, /kill, /rename, /bg, /fg, /wsl, /workspace, etc.)
-   * 4. Unknown slash commands (/foo) — report a clear error, don't leak to PowerShell
-   * 5. Everything else goes to the caller's `sm:exec`, which asks the backend to route it
+   * 2. Session management (/sessions, /attach, /detach, /kill, /rename, /bg, /fg, /wsl, /workspace, etc.)
+   * 3. Unknown slash commands (/foo) — report a clear error, don't leak to PowerShell
+   * 4. Everything else goes to the caller's `sm:exec`, which asks the backend to route it
    *    (`routePty`, with {@link ptyRouteFor} spawning a command that needs a terminal)
    *
    * `target` is the tab the command was typed into, captured by the caller at the keypress.
@@ -858,12 +862,6 @@ import type { Execution } from '$lib/types';
     target: ExecutionTarget | null = desktopStore.captureExecutionTarget()
   ): Promise<boolean> {
     if (handlePtySlashCommand(command)) return true;
-
-    const aiParsed = parseAiCommand(command);
-    if (aiParsed) {
-      executeAiCommand(command, aiParsed.command, aiParsed.text);
-      return true;
-    }
 
     if (executeSessionCommand(command)) return true;
 
@@ -893,6 +891,8 @@ import type { Execution } from '$lib/types';
     host?: string;
     psSessionId?: string;
     sessionManagerId?: string;
+    /** A directory on the session's host the agent starts in (`--cwd`, resolved by the host). */
+    cwd?: string;
   }
 
   interface Props {
@@ -958,6 +958,149 @@ import type { Execution } from '$lib/types';
   const parkedList = $derived(renderedExecutions.filter((r) => r.pane === 'parked'));
   const desktopForSplit = $derived(desktopId ? desktopStore.desktops.find((d) => d.id === desktopId) : undefined);
   const foregroundId = $derived(desktopForSplit?.foregroundProcessId ?? null);
+
+  // The CLI's list (docs/features/cli.md, Decision 2): when the desktop's CLI is in front, its rows are one feed
+  // across its machines in the daemon's order, finished rows fold away, and with the entry at the top the list is
+  // mirrored (newest first, anchored at the top).
+  const cliRow = $derived(cliOf(desktopForSplit));
+  const cliInFront = $derived(!!cliRow && foregroundId === cliRow.id);
+  const listAtTop = $derived(cliInFront && settingsStore.inputPosition === 'top');
+  const cliMachinesShown = $derived(cliInFront ? consoleStore.machinesOf(cliRow) : []);
+  const userOpenedRows = new SvelteSet<string>();
+  let earlierOpen = $state(false);
+  // `All │ Live`: Live hides finished rows, ended stubs and the fold, so the list becomes the running list.
+  let liveOnly = $state(false);
+  const cliStubs = $derived(cliInFront && cliRow ? consoleMoves.of(cliRow.id) : []);
+  const cliLive = $derived(cliInFront ? renderedExecutions.filter((r) => !r.parked && !r.execution.endTime).map((r) => r.execution) : []);
+  let liveStrip = $state<{ focusStrip: () => boolean; openLiveList: () => void } | undefined>(undefined);
+  const cliPlan = $derived(cliInFront
+    ? planList(renderedExecutions.filter((r) => !r.parked && (!liveOnly || !r.execution.endTime)), {
+        userOpened: userOpenedRows,
+        entryAtTop: listAtTop,
+        earlierOpen,
+        machineOf: (e) => e.hostKey ?? cliMachinesShown.find((m) => m.home)?.hostKey
+      })
+    : null);
+  const cliRowsShown = $derived(cliPlan
+    ? [...cliPlan.rows, ...renderedExecutions.filter((r) => r.parked)]
+    : renderedExecutions);
+  function machineLabelFor(execution: Execution): string | null {
+    if (!cliPlan?.machineColumn) return null;
+    const key = execution.hostKey ?? cliMachinesShown.find((m) => m.home)?.hostKey;
+    return cliMachinesShown.find((m) => m.hostKey === key)?.label ?? key ?? null;
+  }
+  const waitingRows = $derived(cliInFront && cliRow ? consoleUi.waitingOf(cliRow.id) : []);
+
+  // Card sizes (docs/features/cli.md, Decision 2): the only live item fills, the focused card is 60 % of the list's
+  // view, the other cards a 3-line glance. Each is a window onto a terminal that keeps its rows (InlinePtyTerminal
+  // `cardSize`), so focusing another card never resizes a running program.
+  let listViewHeight = $state(0);
+  /** The card the user last focused; it stays the focused size until another card is focused. */
+  let lastFocusedCard = $state<string | null>(null);
+  /** Cards the user sized (dragged their edge, or `⋯ → Fill the console`): left at that size. */
+  const userSizedCards = new SvelteSet<string>();
+  const cliCards = $derived(cliInFront && !splitActive
+    ? cliLive.filter((e) => e.outputs.some((o) => o.type === 'pty') && !!desktopStore.getLiveInlinePtySession(e.id))
+    : []);
+  // A terminal just started comes in front: the focus the user gave an older card does not hold the new one back.
+  let newestCard: string | null = null;
+  $effect(() => {
+    const newest = cliCards.length > 0 ? cliCards[cliCards.length - 1].id : null;
+    if (newest && newest !== newestCard && newestCard !== null) lastFocusedCard = null;
+    newestCard = newest;
+  });
+  const cardSizeMap = $derived(cardSizes(
+    cliCards.map((e) => ({ id: e.id, needsYou: processActivity.get(liveSessionOf(e.id))?.state === 'needs-input' })),
+    cliLive.length, lastFocusedCard, userSizedCards));
+  function cardSizeOf(executionId: string): { size: 'focus' | 'glance'; focusPx: number } | null {
+    const size = cardSizeMap.get(executionId);
+    return size === 'focus' || size === 'glance' ? { size, focusPx: focusCeilingPx(listViewHeight) } : null;
+  }
+
+  // An extra shell (a console from before one-console-per-desktop) in front: a notice naming the console, Fold into
+  // the console (refused, with the reason, when the console already has a shell on its machine), and Close.
+  const extraShell = $derived(foregroundId ? desktopForSplit?.processes.find((p) => p.id === foregroundId && p.cliRole === 'extra-shell') : undefined);
+  const foldBlocked = $derived(!!extraShell && !!cliRow && consoleStore.holdsMachineOf(cliRow, extraShell));
+  let foldError = $state<string | null>(null);
+  async function foldExtraShell() {
+    if (!extraShell || !cliRow || !desktopId) return;
+    const refused = await consoleStore.foldIntoCli(cliRow, extraShell);
+    if (refused) { foldError = refused.message; return; }
+    desktopStore.foldShellIntoCli(desktopId, extraShell.id, cliRow.id, processConnectionKey(extraShell));
+  }
+
+  // Move to (docs/features/cli.md, Decision 4): `m` on a focused block, Ctrl+Alt+M from anywhere. One menu with keys.
+  let moveMenu = $state<{ executionId: string; x: number; y: number } | null>(null);
+  const moveItems = $derived.by((): ContextMenuItem[] => {
+    const m = moveMenu;
+    if (!m || !desktopId) return [];
+    const id = m.executionId;
+    const others = desktopStore.desktops.filter((d) => d.id !== desktopId);
+    return [
+      { label: 'New pane right (r)', testId: 'move-pane-right', action: () => { const pid = liftBlock(id); if (pid) tileBeside(pid, 'h'); } },
+      { label: 'New pane below (b)', testId: 'move-pane-below', action: () => { const pid = liftBlock(id); if (pid) tileBeside(pid, 'v'); } },
+      { label: 'Dock (d)', testId: 'move-dock', action: () => dockBlock(id) },
+      ...others.slice(0, 9).map((d, i) => ({ label: `Desktop "${d.name}" (${i + 1})`, testId: 'move-desktop', action: () => moveBlock(id, d.id) })),
+      { label: 'New desktop (n)', testId: 'move-new-desktop', action: () => moveBlock(id, desktopStore.createDesktop()) }
+    ];
+  });
+  function onMoveMenuKey(e: KeyboardEvent) {
+    if (!moveMenu) return;
+    const keys: Record<string, string> = { r: 'move-pane-right', b: 'move-pane-below', d: 'move-dock', n: 'move-new-desktop' };
+    let item = keys[e.key] ? moveItems.find((x) => x.testId === keys[e.key]) : undefined;
+    if (!item && /^[1-9]$/.test(e.key)) item = moveItems.filter((x) => x.testId === 'move-desktop')[Number(e.key) - 1];
+    if (!item) return;
+    e.preventDefault();
+    e.stopPropagation();
+    moveMenu = null;
+    item.action();
+  }
+  $effect(() => {
+    if (!moveMenu) return;
+    window.addEventListener('keydown', onMoveMenuKey, true);
+    return () => window.removeEventListener('keydown', onMoveMenuKey, true);
+  });
+  /** Ctrl+Alt+M: the move menu for the focused inline terminal, else the CLI's newest live one. */
+  export function openMoveMenu(executionId?: string): boolean {
+    if (!cliInFront) return false;
+    const id = executionId ?? focusedPtyExecutionId ?? [...cliLive].reverse().find((e) => liveSessionOf(e.id))?.id;
+    if (!id || !liveSessionOf(id)) return false;
+    const el = outputContainer?.querySelector(`[data-execution-id="${CSS.escape(id)}"]`)?.getBoundingClientRect();
+    moveMenu = { executionId: id, x: el?.left ?? 100, y: (el?.top ?? 100) + 24 };
+    return true;
+  }
+  // The CLI's daemon-held rows come back into this window once (a reload, a second window): waiting rows run when
+  // their machine is up, old ones ask, and the move stubs return (console-dispatch.svelte.ts).
+  $effect(() => {
+    const c = cliRow;
+    if (!c || !desktopId || !consoleStore.settingsOf(c.id)) return;
+    const d = desktopId;
+    untrack(() => void consoleDispatch.resume(c, d, (target, command, bash) =>
+      desktopStore.executeOn(target, command, bash, undefined, ptyRouteFor(command, target)), overlay?.bashMode ?? true));
+  });
+  $effect(() => consoleDispatch.trackExits());
+  // Entry at the top: while the reader is at the top, the list stays anchored there through every height change
+  // (a new row, a streaming tail, Show all, an auto-collapse); scrolled away, the browser's scroll anchoring keeps
+  // their place. Only with the CLI in front (docs/features/cli.md, Decision 5).
+  $effect(() => {
+    const el = outputContainer;
+    if (!listAtTop || !el || typeof ResizeObserver !== 'function') return;
+    let atTop = el.scrollTop <= 2;
+    const onScroll = () => { atTop = el.scrollTop <= 2; };
+    const ro = new ResizeObserver(() => { if (atTop) el.scrollTop = 0; });
+    for (const child of Array.from(el.children)) ro.observe(child);
+    const mo = new MutationObserver(() => { for (const child of Array.from(el.children)) ro.observe(child); if (atTop) el.scrollTop = 0; });
+    mo.observe(el, { childList: true });
+    el.addEventListener('scroll', onScroll, { passive: true });
+    return () => { ro.disconnect(); mo.disconnect(); el.removeEventListener('scroll', onScroll); };
+  });
+  $effect(() => {
+    // Entry at the top: the newest row is at the top, so the view starts there (and the browser's scroll anchoring
+    // keeps a scrolled-away reader's place as rows are inserted above).
+    if (listAtTop && outputContainer) outputContainer.scrollTop = 0;
+  });
+  /** The desktop's home machine (Decision 3): tiles name it in plain text, any other machine as a chip. */
+  const homeHost = $derived(desktopHomeHost(desktopForSplit));
   const processById = $derived(new Map((desktopForSplit?.processes ?? []).map((p) => [p.id, p])));
   // An agent process (a chat) has no executions: its pane is the chat itself (AgentHost).
   const agentIds = $derived(new Set(
@@ -969,6 +1112,11 @@ import type { Execution } from '$lib/types';
     (desktopForSplit?.processes ?? []).filter((p) => p.type === 'browser').map((p) => p.id)));
   const isBrowser = (processId: string | null) => !!processId && browserIds.has(processId);
   const browserInFront = $derived(!splitActive && isBrowser(foregroundId));
+  // A viewer panel process likewise: its pane is the file or folder (ViewerHost), mounted in OverlayStack.
+  const viewerIds = $derived(new Set(
+    (desktopForSplit?.processes ?? []).filter((p) => p.type === 'viewer').map((p) => p.id)));
+  const isViewer = (processId: string | null) => !!processId && viewerIds.has(processId);
+  const viewerInFront = $derived(!splitActive && isViewer(foregroundId));
   /**
    * A shell (console) pane splits from the layout's pane title; a terminal tile, a chat and a page
    * split from their own header's PaneControls, so the title does not repeat them.
@@ -977,7 +1125,10 @@ import type { Execution } from '$lib/types';
     const p = processById.get(processId);
     return !!p && p.type !== 'pty' && !isViewProcess(p);
   };
-  /** A pane whose process is a terminal tile: its live terminal fills the pane to every edge. */
+  /**
+   * A pane whose process is a terminal tile: its live terminal fills the pane to every edge. Only as the
+   * pane's one block — it is laid over the pane, so a second one would be drawn on top of the first.
+   */
   const fillsPane = (processId: string, execution: Execution) =>
     processById.get(processId)?.type === 'pty' && hasLivePty(execution);
   let panesEl: HTMLDivElement | undefined = $state();
@@ -1008,17 +1159,20 @@ import type { Execution } from '$lib/types';
     return owners.filter((x): x is string => !!x);
   }
 
-  /**
-   * The project a pane's process is in, for its title (process-identity `processProjectName`, the
-   * Projects list's naming): tiles showed only their command, so two `claude` panes on two repos
-   * read the same. Left out when the process's own name already says it.
-   */
-  function paneProjectOf(processId: string): string | null {
+  /** A pane's own header (not a tile's): the same row, from the same accessors (pane-header.ts). */
+  function paneHeaderOf(processId: string): PaneHeaderFacts | null {
     const p = processById.get(processId);
     if (!p) return null;
-    const project = processProjectName(p, p.type === 'agent' ? overlay?.chatForProcess(processId) : undefined);
-    return project && project !== p.name ? project : null;
+    const live = p.type !== 'pty' && !isViewProcess(p) ? newestLivePty(processId) : undefined;
+    return paneHeaderFacts({
+      process: p,
+      chat: p.type === 'agent' ? overlay?.chatForProcess(processId) : undefined,
+      fronted: !!live && !!liveSessionOf(live.id),
+      state: paneStateOf(processId),
+      homeHost
+    });
   }
+
 
   const newestLivePty = (processId: string) => (paneLists.get(processId) ?? []).filter((e) => hasLivePty(e)).at(-1);
 
@@ -1031,7 +1185,7 @@ import type { Execution } from '$lib/types';
     const p = processById.get(processId);
     // A web page has no activity of its own: no ring, and never shrunk to a strip as "ready" — a
     // page drawn as a 200px strip showed only its title and address, its own bar parked with it.
-    if (!p || p.type === 'browser') return undefined;
+    if (!p || p.type === 'browser' || p.type === 'viewer') return undefined;
     let daemon = processActivity.get(p.daemonProcessId ?? p.id)?.state;
     let executing = desktopStore.isProcessExecuting(processId);
     if (p.type !== 'pty' && !isViewProcess(p)) {
@@ -1069,11 +1223,22 @@ import type { Execution } from '$lib/types';
   /** The layout as drawn: unpinned splits sized from focus and states. */
   /** Pages: a glance parks a page and shows only its address, so they keep a live size (pane-sizing). */
   const livePanes = $derived(new Set(paneIds.filter((id) => isBrowser(id))));
-  const drawnLayout = $derived(autoSizeLayout(paneLayout, { focus: foregroundId, states: paneStates, area: paneArea, live: livePanes }));
+  /**
+   * The focus the layout reads. A press focuses its pane at once (onpointerdown), but the pane sizes and the command
+   * bar keep what the press began under until it is released: moved under the pointer, the press and its release land
+   * on different elements and the click never happens — "Back to chat" in an unfocused chat moved 44px (the bar hid
+   * as the chat came to the front) between them and did nothing.
+   */
+  let pressFocus = $state<{ focus: string | null; inputHidden: boolean } | null>(null);
+  const sizingFocus = $derived(pressFocus ? pressFocus.focus : foregroundId);
+  // Released after the input's whole sequence (pointerup, mouseup, click) has been dispatched: a resize between them
+  // would move the click's target just the same.
+  const releasePress = () => { pressFocus = null; };
+  const drawnLayout = $derived(autoSizeLayout(paneLayout, { focus: sizingFocus, states: paneStates, area: paneArea, live: livePanes }));
   const paneBoxes = $derived(new Map(rects(drawnLayout).map((r) => [r.id, r])));
   const paneHandles = $derived(handles(drawnLayout));
   /** Live xterm, the daemon's screen as text, or a strip — by the size each pane is drawn at. */
-  const paneModeOf = $derived(paneModes(drawnLayout, paneArea, foregroundId));
+  const paneModeOf = $derived(paneModes(drawnLayout, paneArea, sizingFocus));
   const modeOf = (processId: string): PaneMode => paneModeOf.get(processId) ?? 'live';
 
   /** What a glance shows: a terminal's daemon screen, else the transcript's or the chat's last line. */
@@ -1081,7 +1246,7 @@ import type { Execution } from '$lib/types';
     const p = processById.get(processId);
     if (!p) return { fallback: '' };
     if (p.type === 'agent') return { fallback: overlay?.chatForProcess(processId)?.session.lastResponse ?? '' };
-    if (p.type === 'browser') return { fallback: p.command };
+    if (p.type === 'browser' || p.type === 'viewer') return { fallback: p.command };
     if (p.type === 'pty') return { screenId: p.daemonProcessId, sessionManagerId: p.sessionManagerId, fallback: '' };
     const live = newestLivePty(processId);
     if (live) return { screenId: liveSessionOf(live.id), sessionManagerId: p.sessionManagerId, fallback: live.command };
@@ -1284,8 +1449,13 @@ import type { Execution } from '$lib/types';
       return { kind: 'xterm', executionId: live[live.length - 1]?.execution.id ?? null };
     }
     if (newest && hasLivePty(newest.execution)) return { kind: 'xterm', executionId: newest.execution.id };
-    return { kind: 'input' };
+    return { kind: 'input', connecting: !fg.sessionId && !restoreStatus.connectFailure(fg.id) };
   });
+
+  /** The live terminal block in front (its execution), or null: the prompt, a chat or a page is. */
+  export function frontTerminal(): string | null {
+    return centerSpec.kind === 'xterm' ? centerSpec.executionId : null;
+  }
 
   serveCenterFocus({
     desktopId: () => desktopId ?? desktopStore.activeDesktopId,
@@ -1341,6 +1511,10 @@ import type { Execution } from '$lib/types';
     // inside it belong to that element.
     if (!header?.matches?.('[data-block-header]')) return;
     if (event.ctrlKey || event.metaKey || event.altKey) return;
+    if (event.key === 'm') {
+      const id = header.closest<HTMLElement>('.execution-block')?.dataset.executionId;
+      if (id && openMoveMenu(id)) { event.preventDefault(); event.stopPropagation(); return; }
+    }
 
     const action = keybindingsStore.matchBlockAction(event);
     if (!action) return;
@@ -1529,6 +1703,7 @@ import type { Execution } from '$lib/types';
 
   function handlePtyFocus(executionId: string) {
     focusedPtyExecutionId = executionId;
+    lastFocusedCard = executionId;
   }
 
   /**
@@ -1546,7 +1721,7 @@ import type { Execution } from '$lib/types';
    * disabled, saying "a terminal is in front"). It stays MOUNTED: its subscriptions, focus target
    * and per-desktop state survive, and it is back the moment the view is not single-terminal.
    */
-  const inputHidden = $derived.by(() => {
+  const inputHiddenNow = $derived.by(() => {
     if (fullscreenExecutionId !== null) return true;
     const desktop = desktopId
       ? desktopStore.desktops.find((d) => d.id === desktopId)
@@ -1557,6 +1732,8 @@ import type { Execution } from '$lib/types';
     const front = frontKindOf(fg);
     return front === 'terminal' || front === 'chat' || front === 'page';
   });
+  /** Held for a press like the pane sizes (`pressFocus`): pressing a chat's pane hid the bar under the pointer. */
+  const inputHidden = $derived(pressFocus ? pressFocus.inputHidden : inputHiddenNow);
   // The terminal gains (or gives back) the bar's height: refit it.
   let lastInputHidden: boolean | undefined;
   $effect(() => {
@@ -1590,21 +1767,170 @@ import type { Execution } from '$lib/types';
   }
 
   // A terminal block's placement acts (inline-pty-dock.ts); a refusal says why rather than nothing.
+  /** `/wsl`, `/workspace`: adds the machine to the desktop's CLI and targets it. False when the CLI cannot (an older daemon). */
+  function addMachineToCli(command: string, other: { kind: 'wsl' | 'ssh'; uri: string; label: string; detail: string }): boolean {
+    const added = addToActiveConsole(other);
+    if (!added) return false;
+    void added.then((r) => {
+      if ('message' in r) desktopStore.addSystemError(command, r.message);
+      else desktopStore.addSystemInfo(command, `Next command runs on ${other.label}. It connects in the background.`);
+    });
+    return true;
+  }
+
+  /**
+   * What a move out of the CLI leaves behind (docs/features/cli.md, Decision 4): a stub at the item's place in the
+   * list, its chip in the strip, and Undo for 10 s. Captured BEFORE the move, which takes the block out of the list.
+   */
+  function stubFor(executionId: string, place: MoveStub['place']): MoveStub | null {
+    if (!cliInFront || !cliRow) return null;
+    const row = renderedExecutions.find((r) => r.execution.id === executionId && r.processId === cliRow.id);
+    const daemonProcessId = liveSessionOf(executionId);
+    if (!row || !daemonProcessId) return null;
+    return {
+      daemonProcessId, consoleId: cliRow.id, executionId, name: cleanLine(row.execution.command, 40) || 'terminal',
+      ...(row.execution.hostKey ? { hostKey: row.execution.hostKey } : {}),
+      ...(row.execution.consoleSeq ? { seq: row.execution.consoleSeq } : {}),
+      place
+    };
+  }
+  function bringBack(stub: MoveStub): void {
+    const at = desktopStore.locateDaemonProcessPane(stub.daemonProcessId);
+    if (!at || !desktopId || at.desktopId !== desktopId || at.processId === cliRow?.id) {
+      desktopStore.addSystemError('bring back', 'Bring back works while the terminal is on this desktop. Show it, then move it here first.');
+      return;
+    }
+    const outcome = desktopStore.mergeTerminal(desktopId, at.processId);
+    if (outcome.ok) consoleMoves.forget(stub.daemonProcessId);
+    else desktopStore.addSystemError('bring back', outcome.reason);
+  }
+  function showMoved(target: { daemonProcessId?: string; executionId?: string }): void {
+    if (target.executionId) {
+      // As the shelf's jump did: the block comes into view and its header takes the keyboard (block keys, then on).
+      const block = outputContainer?.querySelector<HTMLElement>(`[data-execution-id="${CSS.escape(target.executionId)}"]`);
+      block?.scrollIntoView({ block: 'nearest' });
+      block?.querySelector<HTMLElement>('[data-block-header]')?.focus({ preventScroll: true });
+      return;
+    }
+    const at = target.daemonProcessId ? desktopStore.locateDaemonProcessPane(target.daemonProcessId) : undefined;
+    if (!at) return;
+    desktopStore.setActiveDesktop(at.desktopId);
+    desktopStore.foregroundProcess(at.desktopId, at.processId);
+  }
   function dockBlock(executionId: string) {
+    const stub = stubFor(executionId, { kind: 'dock' });
     const outcome = desktopStore.dockTerminal(executionId);
     if (!outcome.ok) desktopStore.addSystemError('dock', outcome.reason);
+    else if (stub) consoleMoves.record(stub, () => bringBack(stub));
   }
   function moveBlock(executionId: string, toDesktopId: string) {
+    const name = desktopStore.desktops.find((d) => d.id === toDesktopId)?.name;
+    const stub = stubFor(executionId, { kind: 'desktop', desktopId: toDesktopId, ...(name ? { desktopName: name } : {}) });
     const outcome = desktopStore.moveTerminal(executionId, toDesktopId);
     if (!outcome.ok) desktopStore.addSystemError('move', outcome.reason);
+    else if (stub) consoleMoves.record(stub, () => bringBack(stub));
   }
   /** A block carried by its grip becomes a tile at the release; the drop places it. */
   function liftBlock(executionId: string): string | null {
+    const stub = stubFor(executionId, { kind: 'pane' });
     const outcome = desktopStore.liftTerminal(executionId);
-    if (outcome.ok) return outcome.processId;
+    if (outcome.ok) {
+      if (stub) consoleMoves.record(stub, () => bringBack(stub));
+      return outcome.processId;
+    }
     desktopStore.addSystemError('move', outcome.reason);
     return null;
   }
+  /**
+   * A terminal placed beside the console: a real split of the console's pane, to its right (`h`) or under it (`v`)
+   * — desktop-panes `movePane`, tmux join-pane. Where the console cannot be split (no CLI row), the ordinary tiling.
+   */
+  function tileBeside(processId: string, dir: 'h' | 'v'): void {
+    if (!desktopId) return;
+    if (cliRow && cliRow.id !== processId && desktopStore.dropProcessOnPane(desktopId, processId, desktopId, cliRow.id, { dir })) return;
+    desktopStore.tileProcess(desktopId, processId);
+  }
+
+  // ── Drag drop zones (docs/features/cli.md, Decision 4) ──────────────────────
+  // While something is carried out of this console (a terminal block by its grip) or a tile of this desktop is
+  // dragged, the four big targets appear (ConsoleDropBar), and the console's list takes back a tile it started
+  // (its stub's `Back into this console`) — and says why it refuses any other.
+  const STAND_IN = 'block:';
+  const dragHere = $derived.by(() => {
+    const d = processDrag.current;
+    if (!d || !desktopId || !cliRow || d.desktopId !== desktopId || d.processId === cliRow.id) return null;
+    // The console is on screen: in front, or one of the panes of a split.
+    if (!cliInFront && !(splitActive && paneIds.includes(cliRow.id))) return null;
+    return d;
+  });
+  /** The block carried out of this console's list, while it is still inline. */
+  const liftingExecution = $derived(dragHere?.processId.startsWith(STAND_IN) ? dragHere.processId.slice(STAND_IN.length) : null);
+  /** Where the console is on screen, for the bar on its edge (read when the drag starts). */
+  let consoleRect = $state<{ left: number; top: number; width: number; height: number } | null>(null);
+  $effect(() => {
+    if (!dragHere) { consoleRect = null; return; }
+    if (consoleRect) return;
+    const el = consoleBoxEl();
+    const r = el?.getBoundingClientRect();
+    consoleRect = r ? { left: r.left, top: r.top, width: r.width, height: r.height } : null;
+  });
+  /** The console's box on screen: its whole pane in a split (header included; a pane that is not focused is short), else the list. */
+  function consoleBoxEl(): HTMLElement | undefined {
+    if (splitActive && cliRow) return paneEls[cliRow.id]?.closest<HTMLElement>('[data-testid="layout-pane"]') ?? paneEls[cliRow.id];
+    return outputContainer;
+  }
+  const barApplies = (d: { desktopId: string; processId: string }) => !!cliRow && d.processId !== cliRow.id
+    && (!d.processId.startsWith(STAND_IN) || renderedExecutions.some((r) => r.execution.id === d.processId.slice(STAND_IN.length)));
+  function dropOnBar(target: BarTarget, processId: string): boolean {
+    if (!desktopId) return false;
+    if (processId.startsWith(STAND_IN)) {
+      const executionId = processId.slice(STAND_IN.length);
+      if (target === 'dock') { dockBlock(executionId); return true; }
+      if (target === 'new-desktop') { moveBlock(executionId, desktopStore.createDesktop()); return true; }
+      const pid = liftBlock(executionId);
+      if (!pid) return false;
+      tileBeside(pid, target === 'pane-below' ? 'v' : 'h');
+      return true;
+    }
+    if (target === 'dock') { desktopStore.dockProcess(desktopId, processId); return true; }
+    if (target === 'new-desktop') return desktopStore.moveProcess(processId, desktopStore.createDesktop());
+    tileBeside(processId, target === 'pane-below' ? 'v' : 'h');
+    return true;
+  }
+  /** The live stub a tile left in this console, if it is one this console started. */
+  function stubOfTile(processId: string): MoveStub | undefined {
+    return (cliRow ? consoleMoves.of(cliRow.id) : []).find((st) => !st.endedAt && desktopStore.locateDaemonProcessPane(st.daemonProcessId)?.processId === processId);
+  }
+  const REFUSE_BACK = 'Started by another shell: it can go to a pane, the dock or a desktop';
+  $effect(() => {
+    if (!dragHere || !desktopId) return;
+    const id = desktopId;
+    return processDrag.registerZone({
+      id: 'console-list',
+      priority: 1,
+      result: 'console',
+      // The list's middle: its edge bands stay the pane drop's (split the console's pane on that side).
+      contains: (x, y) => {
+        const el = consoleBoxEl();
+        const r = el?.getBoundingClientRect();
+        return !!r && dropZoneAt({ left: r.left, top: r.top, width: r.width, height: r.height }, x, y) === 'center';
+      },
+      // A block still inline is not coming back: over its own list a release is a cancel (its slot says so). In a
+      // split, a tile this console did not start keeps the middle's swap; only the console alone says why it refuses.
+      applies: (d) => d.desktopId === id && !d.processId.startsWith(STAND_IN) && d.processId !== cliRow?.id
+        && (!splitActive || !!stubOfTile(d.processId)),
+      refusal: (d) => (stubOfTile(d.processId) ? null : REFUSE_BACK),
+      drop: (_d, processId) => {
+        const stub = stubOfTile(processId);
+        if (!stub) return false;
+        bringBack(stub);
+        return true;
+      }
+    });
+  });
+  const backOffer = $derived(dragHere?.zone?.id === 'console-list' ? dragHere.zone : null);
+  const backStub = $derived(backOffer && !backOffer.refused && dragHere ? stubOfTile(dragHere.processId) : undefined);
+
   function mergeTile(processId: string) {
     if (!desktopId) return;
     const outcome = desktopStore.mergeTerminal(desktopId, processId);
@@ -1671,42 +1997,116 @@ import type { Execution } from '$lib/types';
     return () => { if (spinnerTimer) { clearTimeout(spinnerTimer); spinnerTimer = null; } };
   });
 
-  // Follow new output — but only in a scroller that is already at its bottom. This effect re-runs
-  // whenever the desktop's execution list is re-derived, which several live terminals do
-  // constantly, and it used to pin every scroller to the bottom each time: with three xterms
-  // running, the history could not be scrolled up to the first one. A scroller the user moved
-  // away from stays where they put it; scrolling back to the bottom resumes following, and a new
-  // command (the list grows) follows again, as a terminal does when you press Enter.
-  const BOTTOM_SLACK_PX = 24;
-  const followsBottom = new WeakMap<HTMLElement, boolean>();
-  let lastExecCount = 0;
+  // --- Following the end of each scroller (stick-to-bottom.ts, the agent chats' rule) ---------------
+  // A pane follows its newest output until the user scrolls up, stays where they put it while output
+  // arrives, and follows again when they return to the end or a command is run in it. The rule watches
+  // SIZES: an inline terminal grows long after its block was added, with no change to the execution,
+  // and a pin made once per command left it running on under the pane's bottom edge.
+  const MAIN = 'main';
+  const sticks = new Map<HTMLElement, StickToBottom>();
+  const scrollerOf = (pane: string): HTMLElement | undefined => (pane === MAIN ? outputContainer : paneEls[pane]);
 
-  function isAtBottom(el: HTMLElement): boolean {
-    return el.scrollHeight - el.scrollTop - el.clientHeight <= BOTTOM_SLACK_PX;
-  }
-
-  function trackFollow(event: Event) {
-    const el = event.currentTarget as HTMLElement;
-    followsBottom.set(el, isAtBottom(el));
-  }
-
-  $effect(() => {
-    // Track executions array AND the output count of the last execution
-    // so we scroll on both new executions and new output within the current one
-    const execs = scopedExecutions;
-    const lastExec = execs[execs.length - 1];
-    if (lastExec) lastExec.outputs.length;
-    const newCommand = execs.length > lastExecCount;
-    lastExecCount = execs.length;
-
-    tick().then(() => {
-      for (const el of [outputContainer, ...Object.values(paneEls)]) {
-        if (!el || (!newCommand && followsBottom.get(el) === false)) continue;
-        el.scrollTop = el.scrollHeight;
-        followsBottom.set(el, true);
+  function followEnd(node: HTMLElement, pane: string) {
+    const stick = attachStickToBottom(node, ({ following }) => { if (following) settleShelf(pane); }, { watchChildren: false });
+    sticks.set(node, stick);
+    stick.jumpToEnd();
+    const measure = () => {
+      const id = coveringTerminal(node);
+      if (covering[pane] !== id) covering[pane] = id;
+    };
+    const sizes = typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : null;
+    sizes?.observe(node);
+    coverSizes.set(node, sizes);
+    node.addEventListener('scroll', measure, { passive: true });
+    return {
+      destroy() {
+        stick.dispose();
+        sticks.delete(node);
+        sizes?.disconnect();
+        coverSizes.delete(node);
+        node.removeEventListener('scroll', measure);
       }
-    });
+    };
+  }
+
+  // A running terminal of the standard size can still be taller than a small pane: at the end of the
+  // transcript it is then all the user can see, and a wheel or finger over it is its program's. Its header
+  // sticks to the top of the pane (ExecutionBlock) and offers "Earlier output", as a stretched one's does.
+  const covering: Record<string, string | null> = $state({});
+  const coverSizes = new Map<HTMLElement, ResizeObserver | null>();
+  function coveringTerminal(view: HTMLElement): string | null {
+    if (view.scrollTop <= 0 || view.clientHeight === 0) return null;
+    const v = view.getBoundingClientRect();
+    for (const block of view.querySelectorAll<HTMLElement>('.exec-slot:not(.parked) > .execution-block:not(.fullscreen)')) {
+      const b = block.getBoundingClientRect();
+      if (b.top < v.top && b.bottom >= v.bottom - STICK_THRESHOLD_PX)
+        return block.querySelector('.inline-pty:not(.exited)') ? block.dataset.executionId ?? null : null;
+    }
+    return null;
+  }
+
+  /** How long after a block ends its size is still followed: its last rows and lazily loaded views. */
+  const BLOCK_SETTLE_MS = 1000;
+
+  /**
+   * On an `.exec-slot` (no box of its own): its block's growth is followed while it runs. Not for the
+   * block's whole life: a finished listing the user unfolds grows too, and must not jump away from them.
+   */
+  function followBlock(node: HTMLElement, live: boolean) {
+    let release: (() => void) | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const start = () => {
+      clearTimeout(timer);
+      const host = node.closest<HTMLElement>('.pane, .output-container');
+      const block = node.firstElementChild;
+      if (release || !host || !block) return;
+      const unwatch = sticks.get(host)?.watch(block);
+      const sizes = coverSizes.get(host);
+      sizes?.observe(block);
+      release = () => { unwatch?.(); sizes?.unobserve(block); };
+    };
+    const settle = () => { timer = setTimeout(() => { release?.(); release = undefined; }, BLOCK_SETTLE_MS); };
+    // A microtask later: the scroller's own action runs after its children's. Not tick(), which flushes: that
+    // mounted a block's next state early, and a starting terminal then took the keyboard at another moment.
+    let gone = false;
+    queueMicrotask(() => { if (gone) return; start(); if (!live) settle(); });
+    return {
+      update(next: boolean) {
+        if (next === live) return;
+        live = next;
+        if (live) start(); else settle();
+      },
+      destroy() { gone = true; clearTimeout(timer); release?.(); }
+    };
+  }
+
+  // A command run in a pane takes that pane, and no other, back to its end. "New" is a last block the
+  // pane did not hold before (pane-follow.ts), never a longer list: at the history's cap a new block
+  // evicts the oldest and the count stays the same. Showing another process in the one scroller
+  // starts at its end too.
+  let seenBlocks = new Map<string, ReadonlySet<number>>();
+  let shownInMain: string | null = null;
+  $effect(() => {
+    const lists: [string, readonly Execution[]][] = splitActive
+      ? paneIds.map((id) => [id, paneLists.get(id) ?? []])
+      : [[MAIN, scopedExecutions]];
+    const resumed: string[] = [];
+    const next = new Map<string, ReadonlySet<number>>();
+    for (const [pane, list] of lists) {
+      const times = submitTimes(list);
+      if (endsWithNewBlock(seenBlocks.get(pane), list)) resumed.push(pane);
+      next.set(pane, times);
+    }
+    if (!splitActive && shownInMain !== foregroundId && !resumed.includes(MAIN)) resumed.push(MAIN);
+    shownInMain = foregroundId;
+    seenBlocks = next;
+    if (resumed.length === 0) return;
+    tick().then(() => { for (const pane of resumed) stickOf(pane)?.jumpToEnd(); });
   });
+  function stickOf(pane: string): StickToBottom | undefined {
+    const el = scrollerOf(pane);
+    return el && sticks.get(el);
+  }
 
   // A rail click on one of this desktop's CLIs shows its latest output: its scroller (its pane's,
   // in a pane layout) to the bottom, and the inline xterms in it to theirs — once layout has
@@ -1718,26 +2118,52 @@ import type { Execution } from '$lib/types';
       cancel?.();
       cancel = revealLatestAfterLayout(
         () => (splitActive ? paneEls[processId] : null) ?? outputContainer,
-        (el) => followsBottom.set(el, true));
+        (el) => sticks.get(el)?.jumpToEnd());
     });
     return () => { off(); cancel?.(); };
   });
 
   // --- Live shelf: what is still running but out of view (LiveShelf.svelte) ---
-  // A shelf takes its height from the scroller under it, so one that follows the bottom is
-  // re-pinned whenever a shelf's height changes, or the newest output sits under the fold. A
-  // scroller the user had left that the resize put back at the bottom follows again: a shrinking
-  // shelf grows the scroller without a scroll event (followsAfterResize).
-  function repinFollowing() {
+  // A shelf takes its height from the scroller under it. One that follows the end is re-pinned by its
+  // own size change; a scroller the user had left that the resize put back at the end follows again: a
+  // shrinking shelf grows the scroller without a scroll event (followsAfterResize).
+  //
+  // The stretched agent terminal is as tall as its scroller, and scrolling changes the shelf: the
+  // terminal itself gets a stub once it is out of view. That must not resize the program, so while the
+  // pane shows something else (the user scrolled up, or a later command's output is followed) the block
+  // is drawn taller by what the shelf took since the terminal was the view (`--shelf-took`).
+  const shelfHeight: Record<string, number> = {};
+  const shelfTook: Record<string, number> = $state({});
+  const shelfAtEnd: Record<string, number> = {};
+  /** The pane's end is its agent terminal, or it has none: the shelf as it is now is the one to size by. */
+  function settleShelf(pane: string) {
+    if (agentBlocks.get(pane)?.hasLater) return;
+    shelfAtEnd[pane] = shelfHeight[pane] ?? 0;
+    if (shelfTook[pane]) shelfTook[pane] = 0;
+  }
+  function shelfChanged(pane: string, height: number) {
+    shelfHeight[pane] = height;
+    if (stickOf(pane)?.following === false || agentBlocks.get(pane)?.hasLater) shelfTook[pane] = height - (shelfAtEnd[pane] ?? 0);
+    else settleShelf(pane);
     tick().then(() => {
-      for (const el of [outputContainer, ...Object.values(paneEls)]) {
-        if (!el) continue;
-        const follow = followsAfterResize(el, followsBottom.get(el), BOTTOM_SLACK_PX);
-        followsBottom.set(el, follow);
-        if (follow) el.scrollTop = el.scrollHeight;
-      }
+      const el = scrollerOf(pane);
+      const stick = el && sticks.get(el);
+      if (stick && followsAfterResize(el, stick.following, STICK_THRESHOLD_PX)) stick.jumpToEnd();
     });
   }
+  // With the console in front the live strip replaces the main pane's shelf (docs/features/cli.md, Decision 3). The
+  // shelf is unmounted then without telling its last height, and what it took would stay in `--shelf-took`: the
+  // full-pane agent card was drawn that much taller than its pane, so no scroll could bring its bottom into view.
+  // Its height is forgotten when the strip takes over (the strip does not change with scrolling, so it takes nothing).
+  $effect(() => {
+    if (!cliInFront || splitActive) return;
+    untrack(() => {
+      shelfHeight[MAIN] = 0;
+      shelfAtEnd[MAIN] = 0;
+      if (shelfTook[MAIN]) shelfTook[MAIN] = 0;
+    });
+  });
+
   // The shelf runs only while this terminal is on screen. A background desktop is mounted with
   // `display: none` and a covered terminal is `visibility: hidden`: listing their blocks would poll
   // previews and hold the clock for stubs nobody can see, and Ctrl+Alt+L would scroll a terminal
@@ -1751,6 +2177,75 @@ import type { Execution } from '$lib/types';
   let mainShelf: { jumpFirst: () => boolean } | undefined = $state();
   const paneShelves: Record<string, { jumpFirst: () => boolean }> = $state({});
   const liveSessionOf = (executionId: string) => desktopStore.getLiveInlinePtySession(executionId) ?? undefined;
+
+  // --- The agent detail view ---------------------------------------------------------------------
+  // A pane whose newest live terminal is an agent (the daemon's `agent` on its activity: claude, agy,
+  // codex, copilot, ...) shows that terminal stretched to every edge of what is left of the pane, under a
+  // top carousel of what the agent posted for the user (AgentCarousel). The terminal is as tall as the pane's
+  // scroller but stays IN the transcript: what ran before it is above it and what ran after is below, always
+  // a scroll away (it used to be laid over the pane with scrolling off, so that output could not be reached).
+  // It is the pane's default view, the
+  // same for every host (the rule is the program, never the transport). Nothing else is rearranged: a
+  // split keeps its boxes, Fullscreen still covers the whole view, and a terminal the user put back to the
+  // standard size stays there (agent-detail.svelte.ts, kept by the desktop's daemon).
+  //
+  // At most one block per pane is full size: the newest live terminal, when it is an agent's. The other
+  // terminals keep the standard size above it. It does not follow the focus: that would resize two programs
+  // on every click between them.
+  interface AgentBlock { executionId: string; daemonProcessId: string; stretched: boolean; hasEarlier: boolean; hasLater: boolean }
+  function agentBlockOf(pane: string): AgentBlock | null {
+    const shown = renderedExecutions.filter((r) => r.pane === pane && !r.parked);
+    const last = shown.findLast((r) => hasLivePty(r.execution));
+    if (!last) return null;
+    const owner = processById.get(last.processId);
+    const daemonProcessId = liveSessionOf(last.execution.id) ?? (owner?.type === 'pty' ? owner.daemonProcessId : undefined);
+    if (!daemonProcessId || !processActivity.get(daemonProcessId)?.agent) return null;
+    return { executionId: last.execution.id, daemonProcessId, stretched: agentDetail.stretched(desktopId, daemonProcessId), hasEarlier: shown[0] !== last,
+      hasLater: shown.at(-1) !== last };
+  }
+  /** Each pane's agent terminal, by pane (`main` when the desktop shows one process). */
+  const agentBlocks = $derived.by(() => {
+    const out = new Map<string, AgentBlock>();
+    if (!desktopId) return out;
+    for (const pane of splitActive ? paneIds : ['main']) {
+      const b = agentBlockOf(pane);
+      if (b) out.set(pane, b);
+    }
+    return out;
+  });
+  const agentBlockByExecution = $derived(new Map([...agentBlocks.values()].map((b) => [b.executionId, b])));
+  /** The pane holds its agent terminal stretched (and Fullscreen is not covering everything instead). */
+  const paneStretched = (pane: string) => {
+    const b = agentBlocks.get(pane);
+    return !!b && b.stretched && fullscreenExecutionId === null;
+  };
+  function toggleStretch(executionId: string) {
+    const b = agentBlockByExecution.get(executionId);
+    if (!b || !desktopId) return;
+    agentDetail.setStretched(desktopId, b.daemonProcessId, !b.stretched);
+    ptyRefreshToken++;
+    // Stretched from part-way up the transcript: show all of it. The block is exactly one view tall.
+    if (!b.stretched) tick().then(() => blockElement(executionId)?.scrollIntoView({ block: 'nearest' }));
+  }
+  const blockElement = (executionId: string) =>
+    outputContainer?.querySelector<HTMLElement>(`[data-execution-id="${CSS.escape(executionId)}"]`);
+
+  /**
+   * "Earlier output" on a terminal: a wheel or a finger over a terminal belongs to its program, so a
+   * terminal that covers the pane needs a way up that is not a scroll over it. Goes up most of a view,
+   * keeping the terminal's top edge in sight, and gives the keyboard to the block above: PageUp and the
+   * arrows carry on from there.
+   */
+  function showEarlier(executionId: string) {
+    const block = blockElement(executionId);
+    const view = block?.closest<HTMLElement>('.pane, .output-container');
+    if (!block || !view) return;
+    const top = block.getBoundingClientRect().top - view.getBoundingClientRect().top;
+    view.scrollTop += top - view.clientHeight * 0.85;
+    const headers = blockHeaders().filter((h) => view.contains(h));
+    const at = headers.findIndex((h) => block.contains(h));
+    headers[at - 1]?.focus({ preventScroll: true });
+  }
   // Blocks the full-screen terminal covers that need the user (hidden-attention.ts): its header
   // says so and leaves full screen, so a failed reattach is never hidden behind a docked terminal.
   const hiddenAttention = $derived(hiddenNeedingAttention(
@@ -1758,6 +2253,8 @@ import type { Execution } from '$lib/types';
 
   /** Jump to the first stub of the focused pane's shelf (Ctrl+Alt+L). False when it is empty. */
   export function jumpToLive(): boolean {
+    // With the CLI in front, Ctrl+Alt+L focuses its live strip (the strip replaced the shelf there).
+    if (cliInFront && !splitActive) return liveStrip?.focusStrip() ?? false;
     if (!shelfActive) return false;
     const shelf = splitActive && foregroundId ? paneShelves[foregroundId] : mainShelf;
     return shelf?.jumpFirst() ?? false;
@@ -1766,7 +2263,7 @@ import type { Execution } from '$lib/types';
   function handleKeyDown(event: KeyboardEvent) {
     // Every mounted desktop's Terminal shares this window-level keydown listener (desktops are
     // CSS-hidden, not unmounted). Only the active desktop's terminal must react — otherwise
-    // Ctrl+H/Ctrl+L/Ctrl+C fire once per open desktop (e.g. 3 desktops → 3 Copilot sessions).
+    // Ctrl+H/Ctrl+L/Ctrl+C fire once per open desktop (e.g. 3 desktops → 3 agent chats).
     if (desktopId && desktopId !== desktopStore.activeDesktopId) return;
 
     // Alt+Arrow walks the live panes: from inside one (a terminal included — terminal-focus.ts
@@ -1807,14 +2304,14 @@ import type { Execution } from '$lib/types';
       desktopStore.clear();
     }
 
-    // Ctrl+H - Quick Copilot help with current command input as context
+    // Ctrl+H - Quick agent help (an /acp chat, default agent) with current command input as context
     if (event.ctrlKey && event.key === 'h') {
       event.preventDefault();
       const currentInput = desktopStore.inputBuffer;
       const prompt = currentInput.trim()
         ? `Help me with this PowerShell command: ${currentInput}`
         : undefined;
-      launchPty({ type: 'pilot', command: 'copilot', args: [], initialPrompt: prompt, label: 'Copilot Help' });
+      launchPty({ type: 'acp', args: [], initialPrompt: prompt, label: 'Agent Help' });
     }
   }
 
@@ -1952,28 +2449,51 @@ import type { Execution } from '$lib/types';
   // groupOutputs moved to ExecutionBlock.svelte
 </script>
 
+<svelte:window
+  onpointerdowncapture={() => { pressFocus = { focus: foregroundId, inputHidden: inputHiddenNow }; }}
+  onpointerupcapture={() => setTimeout(releasePress)}
+  onpointercancelcapture={releasePress}
+  onblur={releasePress}
+/>
+
     <!-- A pane's header, herdr desktop's way: its name, and on hover or focus its layout buttons.
          It is the pane's handle: dragged, it goes onto another pane, the dock or a desktop
          (process-drag.svelte.ts) — never the body, where a drag selects text. A shell pane's blocks
          carry no placement controls of their own (a tile's, a chat's and a page's headers do), so
          its splits are here; `lone` is the header of a shell shown alone, which has no zoom. -->
+    <!-- Messages the pane's agents have not read, at the end of its title (every view's mark: CountMark). -->
+    {#snippet mailMark(processId: string)}
+      {@const process = processById.get(processId)}
+      {@const owners = process ? terminalIdsOf(process) : []}
+      {@const unread = processMessages.unread(owners)}
+      <CountMark kind="message" size="small" count={unread} label={unreadWords(unread)}
+        onopen={(el) => openMessages(owners, process?.name ?? 'this terminal', el)} />
+    {/snippet}
     {#snippet paneHeader(processId: string, focused: boolean, lone: boolean)}
-      <div class="pane-title pane-reveal-host" class:focused class:lone data-testid={lone ? 'lone-pane-title' : 'pane-title'}
+      {@const h = paneHeaderOf(processId)}
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+      <div class="pane-title tile-row pane-reveal-host" class:focused class:lone class:needs={h?.state.tone === 'needs'}
+        data-testid={lone ? 'lone-pane-title' : 'pane-title'}
         data-process-id={processId}
-        title={processById.get(processId)?.name ? `${processById.get(processId)?.name} · drag to a pane, the dock or another desktop` : ''}
+        role="group" tabindex="-1" aria-label={h?.label ?? ''}
         onpointerdown={(e) => { if (desktopId) processDrag.press(e, desktopId, processId, { el: e.currentTarget as HTMLElement }); }}
-        >{#if paneProjectOf(processId)}<span class="pane-project" data-testid="pane-project"
-          title={`Project: ${paneProjectOf(processId)}`}>{paneProjectOf(processId)}</span>{/if}<span
-          class="pane-name">{processById.get(processId)?.name ?? ''}</span>
+        >{#if h}<TileHeader title={h.title} nameTitle={`${h.name} · drag to a pane, the dock or another desktop`} headerState={h.state}
+          glyph={h.glyph} place={h.place} machine={h.machine} {desktopId} ownerProcessId={processId}
+          cwdTestId="pane-cwd" mail={paneMail} hover={paneHover} trailing={paneTrailing} />{/if}</div>
+      {#snippet paneMail()}{@render mailMark(processId)}{/snippet}
+      {#snippet paneHover()}
         {#if desktopId && splitsFromTitle(processId)}
           <PaneSplitButtons {desktopId} {processId} testIdPrefix="pane-title"
             zoom={lone ? undefined : { zoomed: paneLayout?.zoomed === processId, toggle: () => desktopStore.togglePaneZoom(desktopId!, processId) }} />
         {/if}
+      {/snippet}
+      {#snippet paneTrailing()}
         <!-- A page drawn small is a glance (its page parked): its own bar, with the ✕, is not on
              screen, so the title carries the one Close (process-close.ts). -->
-        {#if desktopId && !lone && isBrowser(processId) && modeOf(processId) !== 'live'}
+        {#if desktopId && !lone && (isBrowser(processId) || isViewer(processId)) && modeOf(processId) !== 'live'}
           <PaneCloseButton {desktopId} {processId} />
-        {/if}</div>
+        {/if}
+      {/snippet}
     {/snippet}
 
 <!-- svelte-ignore a11y_click_events_have_key_events -->
@@ -1989,14 +2509,45 @@ import type { Execution } from '$lib/types';
   ondragleave={handleDragLeave}
   ondrop={handleDrop}
 >
-  {#if !splitActive && desktopId && foregroundId && splitsFromTitle(foregroundId) && !agentInFront && !browserInFront}
+  {#if !splitActive && desktopId && foregroundId && splitsFromTitle(foregroundId) && !agentInFront && !browserInFront && !viewerInFront}
     {@render paneHeader(foregroundId, true, true)}
   {/if}
   {#if !splitActive}
-    <SurfaceStrip processId={foregroundId} owners={surfaceOwnersOf(foregroundId, 'main')} />
+    {#if agentBlocks.has('main')}
+      <AgentCarousel owners={surfaceOwnersOf(foregroundId, 'main')} {desktopId} />
+    {:else}
+      <SurfaceStrip processId={foregroundId} owners={surfaceOwnersOf(foregroundId, 'main')} />
+    {/if}
+    {#if !cliInFront}
     <LiveShelf bind:this={mainShelf} rendered={renderedExecutions} pane="main" paneProcessId={foregroundId}
       foregroundProcessId={foregroundId} scroller={() => outputContainer} {liveSessionOf} {overlay}
-      active={shelfActive} onHeightChange={repinFollowing} focusFallback={focusInput} />
+      active={shelfActive} onHeightChange={(h) => shelfChanged(MAIN, h)} focusFallback={focusInput} />
+    {/if}
+  {/if}
+  {#if cliInFront && !splitActive && cliRow}
+    <ConsoleHeader machines={cliMachinesShown} target={consoleStore.targetOf(cliRow)} live={cliLive.length}
+      needsYou={cliLive.filter((e) => processActivity.get(liveSessionOf(e.id))?.state === 'needs-input').length}
+      {liveOnly} finishedHidden={renderedExecutions.filter((r) => !r.parked && r.execution.endTime).length}
+      stubs={cliStubs} olderDaemon={consoleStore.isUnsupported(cliRow.id)}
+      onToggleFilter={() => (liveOnly = !liveOnly)} onOpenLiveList={() => liveStrip?.openLiveList()}
+      onShow={(st) => showMoved({ daemonProcessId: st.daemonProcessId })} onBringBack={bringBack}
+      onStopAll={() => { if (foregroundId && confirm('Stop everything running in this console?')) desktopStore.stopAllExecutions(foregroundId); }} />
+  {/if}
+  {#if extraShell && cliRow}
+    <div class="extra-shell-notice" data-testid="extra-shell-notice">
+      <span>This desktop's console is "{cliRow.name}". This shell keeps its history and running work.</span>
+      <button type="button" data-testid="fold-into-cli" disabled={foldBlocked}
+        title={foldBlocked ? `The console already has a ${hostLabelOf(processConnectionKey(extraShell))} shell.` : 'Make this the console\'s shell for its machine; nothing restarts'}
+        onclick={foldExtraShell}>Fold into the console</button>
+      {#if foldBlocked}<span class="why">The console already has a shell on this machine.</span>{/if}
+      <button type="button" data-testid="close-extra-shell" onclick={() => { if (desktopId && extraShell) endProcess(desktopId, extraShell.id); }}>Close this shell…</button>
+      {#if foldError}<span class="why" role="alert">{foldError}</span>{/if}
+    </div>
+  {/if}
+  {#if moveMenu}
+    <div use:portal data-testid="move-menu">
+      <ContextMenu items={moveItems} x={moveMenu.x} y={moveMenu.y} label="Move to" onClose={() => (moveMenu = null)} />
+    </div>
   {/if}
   {#if endedForeground}
     <EndedProcessBar process={endedForeground.process} action={endedForeground.action} resume={endedForeground.resume} />
@@ -2005,9 +2556,12 @@ import type { Execution } from '$lib/types';
   <div
     class="output-container"
     class:split={splitActive}
-    class:agent={agentInFront || browserInFront}
+    class:agent={agentInFront || browserInFront || viewerInFront}
+    class:stretched={!splitActive && paneStretched('main')}
+    style:--shelf-took="{shelfTook[MAIN] ?? 0}px"
     bind:this={outputContainer}
-    onscroll={trackFollow}
+    bind:clientHeight={listViewHeight}
+    use:followEnd={MAIN}
     oncopy={handleOutputCopy}
     onkeydown={handleBlockKeyDown}
     onfocusin={(e) => { blockCursorActive = !!(e.target as HTMLElement).matches?.('[data-block-header]'); }}
@@ -2019,16 +2573,54 @@ import type { Execution } from '$lib/types';
         sessionManagerId={unverifiedProcess.sessionManagerId}
       />
     {/if}
+    {#snippet earlierFold(count: number)}
+      <button type="button" class="earlier-fold" data-testid="earlier-fold" onclick={() => (earlierOpen = true)}>
+        ▸ {count} earlier command{count === 1 ? '' : 's'}
+      </button>
+    {/snippet}
+    {#snippet stubsList()}
+      {#each (liveOnly ? cliStubs.filter((st) => !st.endedAt) : cliStubs) as st (st.daemonProcessId)}
+        <div class="stub-row" class:drop-back={backStub?.daemonProcessId === st.daemonProcessId} data-testid="move-stub">
+          {#if backStub?.daemonProcessId === st.daemonProcessId}<span class="drop-back-line" data-testid="drop-back-line">Back into this console</span>{/if}
+          <span>↗ {st.name} · {st.endedAt ? 'ended' : 'in'} {st.place.kind === 'desktop' ? st.place.desktopName ?? 'another desktop' : st.place.kind}</span>
+          <span class="stub-actions">
+            {#if !st.endedAt}
+              <button type="button" onclick={() => showMoved({ daemonProcessId: st.daemonProcessId })}>Show</button>
+              <button type="button" data-testid="stub-bring-back" onclick={() => bringBack(st)}>Bring back</button>
+            {:else}
+              <button type="button" aria-label="Dismiss" onclick={() => consoleMoves.forget(st.daemonProcessId)}>✕</button>
+            {/if}
+          </span>
+        </div>
+      {/each}
+    {/snippet}
+    {#snippet waiting()}
+      {#each waitingRows as w (w.command + w.since)}
+        <div class="waiting-row" data-testid="waiting-row">
+          ◌ {w.command} · {w.question ?? `waiting for ${w.machine}`}
+          {#each w.actions ?? [] as a (a.label)}<button type="button" class="waiting-act" onclick={a.run}>{a.label}</button>{/each}
+        </div>
+      {/each}
+    {/snippet}
     {#snippet execSlot(execution: Execution, parked: boolean, fillsPane = false, ownerId = '')}
       {@const tile = desktopId && processById.get(ownerId)?.type === 'pty' ? ownerId : null}
       <!-- An inline terminal (started at a shell's prompt) gets the same controls, done to the block:
            it is the terminal the user is looking at, whatever process's transcript holds it. -->
       {@const inline = !tile && desktopId && ownerId && execution.outputs.some((o) => o.type === 'pty')
         && desktopStore.getLiveInlinePtySession(execution.id) ? ownerId : null}
-      <div class="exec-slot" class:parked use:observeVisibility={{ id: execution.id, parked }}>
+      <div class="exec-slot" class:parked class:lifting={liftingExecution === execution.id} use:observeVisibility={{ id: execution.id, parked }} use:followBlock={!parked && !execution.endTime}>
+      {#if liftingExecution === execution.id}
+        <div class="lift-label" data-testid="lift-label">Release here or press Esc to leave it</div>
+        {#if inputMode.touch && desktopId}
+          <ConsoleDropBar {desktopId} applies={barApplies} onDrop={dropOnBar} placement="inline" />
+        {/if}
+      {/if}
       <ExecutionBlock
         {execution}
         {fillsPane}
+        stretched={!fillsPane && !parked && fullscreenExecutionId === null && agentBlockByExecution.get(execution.id)?.stretched === true}
+        onToggleStretch={!fillsPane && agentBlockByExecution.has(execution.id) ? () => toggleStretch(execution.id) : undefined}
+        onShowEarlier={agentBlockByExecution.get(execution.id)?.hasEarlier || Object.values(covering).includes(execution.id) ? () => showEarlier(execution.id) : undefined}
         isFullscreen={fullscreenExecutionId === execution.id}
         hiddenAttention={fullscreenExecutionId === execution.id ? hiddenAttention : 0}
         refreshToken={ptyRefreshToken}
@@ -2044,19 +2636,38 @@ import type { Execution } from '$lib/types';
         closeControl={tile ? tileClose : inline ? inlineClose : undefined}
         endedControls={tile ? tileEnded : undefined}
         onHeaderDrag={tile && !execution.endTime ? (e, el) => processDrag.press(e, desktopId!, tile, { el }) : undefined}
+        focused={!!tile && !parked && (splitActive ? ownerId === foregroundId : true)}
+        {homeHost}
+        inShell={!tile}
+        headerTestId={tile && splitActive && !parked ? 'pane-title' : undefined}
+        mail={tile ? tileMail : undefined}
+        {desktopId}
+        ownerProcessId={ownerId || null}
+        autoCollapsed={!parked && !!cliPlan?.collapsed.has(execution.id)}
+        onUserToggle={cliPlan ? (open) => { if (open) userOpenedRows.add(execution.id); else userOpenedRows.delete(execution.id); } : undefined}
+        rowMachine={cliPlan && !parked ? machineLabelFor(execution) : null}
+        lastLine={cliPlan && execution.endTime ? lastLineOf(execution) : ''}
+        failureTail={cliPlan ? failureTailOf(execution) : []}
+        capLines={cliPlan && !parked && cliLive.length > 1 ? (listAtTop ? 6 : 12) : 0}
+        needsYou={!!cliPlan && processActivity.get(liveSessionOf(execution.id))?.state === 'needs-input'}
+        cardSize={!parked && cliPlan ? cardSizeOf(execution.id) : null}
+        onCardUserSized={() => userSizedCards.add(execution.id)}
       />
+      {#snippet tileMail()}{@render mailMark(tile!)}{/snippet}
       {#snippet tileEnded()}
         <!-- An exited tile's header: Resume its conversation, or Dismiss it — nothing to drag. -->
         <EndedTileActions desktopId={desktopId!} processId={tile!} />
       {/snippet}
-      {#snippet tileControls()}
+      {#snippet tileControls(extra: ContextMenuItem[])}
         <!-- A terminal tile is a desktop process like a chat or a browser panel: the same Move /
              Dock controls (pane-actions.ts), docked or not — a docked terminal's view had none, so
              it could neither be moved nor put back from where it was. Split right / down open a new
              terminal in the new half; there is no "Show beside what is in front" (noSplit): a
              terminal's place is the main panel, and "Into the main panel" is the way back there when
              a shell on its session can hold it (inline-pty-dock.ts mergeTile). -->
-        <PaneControls desktopId={desktopId!} processId={tile!} noSplit
+        <!-- Its header is the pane's one header: the messages mark is after its name (mail), and its own acts are
+             first in this ⋯ (extra), so the header has one ⋯. -->
+        <PaneControls desktopId={desktopId!} processId={tile!} noSplit recede extraItems={extra}
           merge={desktopStore.canMergeTerminal(desktopId!, tile!) ? () => mergeTile(tile!) : undefined} />
       {/snippet}
       {#snippet tileClose()}
@@ -2068,8 +2679,12 @@ import type { Execution } from '$lib/types';
         <PaneCloseButton desktopId={desktopId!} processId={inline!}
           close={closeTerminalBlockAct(execution.id, execution.command)} />
       {/snippet}
-      {#snippet inlineControls()}
-        <PaneControls desktopId={desktopId!} processId={inline!} inline={{
+      {#snippet inlineControls(extra: ContextMenuItem[])}
+        <PaneControls desktopId={desktopId!} processId={inline!} recede
+          extraItems={cardSizeOf(execution.id)
+            ? [{ label: 'Fill the console', testId: 'card-fill', action: () => userSizedCards.add(execution.id) }, ...extra]
+            : extra}
+          inline={{
           dock: () => dockBlock(execution.id),
           move: (to) => moveBlock(execution.id, to),
           drag: { id: `block:${execution.id}`, label: execution.command, lift: () => liftBlock(execution.id) }
@@ -2086,7 +2701,7 @@ import type { Execution } from '$lib/types';
         {#each paneIds as processId, i (processId)}
           {@const box = paneBoxes.get(processId)}
           {@const list = paneLists.get(processId) ?? []}
-          {@const fills = list.length > 0 && list.every((e) => fillsPane(processId, e))}
+          {@const fills = list.length === 1 && fillsPane(processId, list[0])}
           {@const mode = modeOf(processId)}
           {@const paneState = paneStates.get(processId)}
           <!-- The column takes the pointer, so a click on this pane's header or shelf focuses it too. -->
@@ -2099,12 +2714,19 @@ import type { Execution } from '$lib/types';
             onfocusin={() => (paneWithFocus = processId)}
             onfocusout={(e) => { if (paneWithFocus === processId && !(e.relatedTarget instanceof Node && (e.currentTarget as HTMLElement).contains(e.relatedTarget))) paneWithFocus = null; }}
             data-asking={highlightsQuestion(paneState, paneWithFocus === processId) ? '' : undefined}>
-            {#if paneState}<StateRing state={paneState} announce={false} seen={!highlightsQuestion(paneState, paneWithFocus === processId)} />{/if}
-            {@render paneHeader(processId, processId === foregroundId, false)}
-            {#if mode === 'live'}<SurfaceStrip {processId} owners={surfaceOwnersOf(processId, processId)} />{/if}
+            {#if paneState}<StateRing state={paneState} still announce={false} seen={!highlightsQuestion(paneState, paneWithFocus === processId)} />{/if}
+            <!-- A terminal tile's block header IS the pane's header (one row, Decision 2): no title strip above it. -->
+            {#if !(mode === 'live' && list.length === 1 && processById.get(processId)?.type === 'pty')}{@render paneHeader(processId, processId === foregroundId, false)}{/if}
+            {#if mode === 'live'}
+              {#if agentBlocks.has(processId)}
+                <AgentCarousel owners={surfaceOwnersOf(processId, processId)} {desktopId} />
+              {:else}
+                <SurfaceStrip {processId} owners={surfaceOwnersOf(processId, processId)} />
+              {/if}
+            {/if}
             <LiveShelf bind:this={paneShelves[processId]} rendered={renderedExecutions} pane={processId} paneProcessId={processId}
               foregroundProcessId={foregroundId} scroller={() => paneEls[processId]} {liveSessionOf} {overlay}
-              active={shelfActive && mode === 'live'} onHeightChange={repinFollowing} focusFallback={focusInput} />
+              active={shelfActive && mode === 'live'} onHeightChange={(h) => shelfChanged(processId, h)} focusFallback={focusInput} />
             <!-- A glance keeps the pane's blocks MOUNTED, hidden like a parked terminal: growing or
                  focusing it shows its terminal again with no re-attach, and while hidden its WebGL
                  context goes back to the page's budget (gpu-renderer.ts). -->
@@ -2114,9 +2736,12 @@ import type { Execution } from '$lib/types';
             {/if}
             <!-- svelte-ignore a11y_no_static_element_interactions -->
             <div class="pane" class:focused={processId === foregroundId} class:fill={fills} class:glanced={mode !== 'live'}
-              data-testid={paneTestId(i)} bind:this={paneEls[processId]} onscroll={trackFollow}>
+              class:stretched={!fills && paneStretched(processId)}
+              data-testid={paneTestId(i)} style:--shelf-took="{shelfTook[processId] ?? 0}px"
+              bind:this={paneEls[processId]} use:followEnd={processId}>
               {#if isAgent(processId)}<AgentHost {processId} {desktopId} {overlay} />{/if}
               {#if isBrowser(processId)}<BrowserHost {processId} {desktopId} />{/if}
+              {#if isViewer(processId)}<ViewerHost {processId} />{/if}
               {#each list as execution (execution.id)}{@render execSlot(execution, false, fills, processId)}{/each}
             </div>
           </div>
@@ -2139,8 +2764,13 @@ import type { Execution } from '$lib/types';
     {:else}
       {#if agentInFront}<AgentHost processId={foregroundId!} {desktopId} {overlay} />{/if}
       {#if browserInFront}<BrowserHost processId={foregroundId!} {desktopId} />{/if}
-      {#each renderedExecutions as { execution, parked, processId } (execution.id)}{@render execSlot(execution, parked, false, processId)}{/each}
-      {#if !agentInFront && !browserInFront && renderedExecutions.length === 0 && assistOn(assistTips)}<EmptyStateTip />{/if}
+      {#if viewerInFront}<ViewerHost processId={foregroundId!} />{/if}
+      {#if listAtTop}{@render waiting()}{@render stubsList()}{/if}
+      {#if cliPlan && cliPlan.earlier.length > 0 && !listAtTop}{@render earlierFold(cliPlan.earlier.length)}{/if}
+      {#each cliRowsShown as { execution, parked, processId } (execution.id)}{@render execSlot(execution, parked, false, processId)}{/each}
+      {#if cliPlan && cliPlan.earlier.length > 0 && listAtTop}{@render earlierFold(cliPlan.earlier.length)}{/if}
+      {#if !listAtTop}{@render stubsList()}{@render waiting()}{/if}
+      {#if !agentInFront && !browserInFront && !viewerInFront && renderedExecutions.length === 0 && assistOn(assistTips)}<EmptyStateTip />{/if}
     {/if}
 
 
@@ -2197,12 +2827,82 @@ import type { Execution } from '$lib/types';
     <DropZone label={dropZoneLabel} />
   {/if}
 
+  {#if dragHere && desktopId && !(inputMode.touch && liftingExecution)}
+    <ConsoleDropBar {desktopId} applies={barApplies} onDrop={dropOnBar} placement={listAtTop ? 'bottom' : 'top'} rect={consoleRect} />
+  {/if}
+  {#if backOffer?.refused}
+    <div class="drop-refused" role="status" data-testid="drop-refused">{backOffer.refused}</div>
+  {/if}
+
+  {#if cliInFront && !splitActive}
+    <div class="strip-slot">
+      <!-- (the strip) -->
+      <LiveStrip bind:this={liveStrip} live={cliLive} stubs={cliStubs} machines={cliMachinesShown} {liveOnly}
+        onToggleFilter={() => (liveOnly = !liveOnly)} onGoTo={showMoved} {liveSessionOf}
+        onStop={(executionId) => desktopStore.stopExecution(executionId)} />
+    </div>
+  {/if}
   <div class="command-input-slot" class:input-hidden={inputHidden} data-input-hidden={inputHidden || undefined}>
     <CommandInput bind:this={commandInputRef} {desktopId} />
   </div>
 </div>
 
 <style>
+  .extra-shell-notice {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 4px var(--spacing-md, 12px);
+    font-size: 12px;
+    color: var(--fg-muted, #9aa0a6);
+    border-bottom: 1px solid var(--border-color, #3c4043);
+  }
+
+  .extra-shell-notice button {
+    background: transparent;
+    border: 1px solid var(--border-color, #3c4043);
+    border-radius: 3px;
+    color: inherit;
+    cursor: pointer;
+  }
+
+  .extra-shell-notice .why {
+    color: var(--fg-faint, #6f7378);
+  }
+
+  .earlier-fold {
+    display: block;
+    width: 100%;
+    text-align: left;
+    height: 24px;
+    padding: 0 var(--spacing-md, 12px);
+    background: transparent;
+    border: 0;
+    color: var(--fg-muted, #9aa0a6);
+    font-size: 12px;
+    cursor: pointer;
+  }
+
+  .waiting-act {
+    margin-left: 6px;
+    background: transparent;
+    border: 1px solid var(--border-color, #3c4043);
+    border-radius: 3px;
+    color: inherit;
+    cursor: pointer;
+    font-size: 12px;
+  }
+
+  .waiting-row {
+    height: 24px;
+    line-height: 24px;
+    padding: 0 var(--spacing-md, 12px);
+    font-size: 13px;
+    font-family: var(--font-mono, monospace);
+    color: var(--fg-muted, #9aa0a6);
+  }
+
   .terminal {
     position: relative;
     height: 100%;
@@ -2220,7 +2920,7 @@ import type { Execution } from '$lib/types';
   .output-container.split { display: flex; flex-direction: column; overflow: hidden; }
   /* A chat in front fills the area and scrolls itself; parked blocks beside it take no room. */
   .output-container.agent { display: flex; flex-direction: column; overflow: hidden; }
-  .pane:has(> :global(.agent-host)), .pane:has(> :global(.browser-host)) { display: flex; flex-direction: column; overflow: hidden; }
+  .pane:has(> :global(.agent-host)), .pane:has(> :global(.browser-host)), .pane:has(> :global(.viewer-host)) { display: flex; flex-direction: column; overflow: hidden; }
   /* The layout's boxes are placed absolutely from pane-layout.ts's rects; each pane column is a
      flex column (title, strip, shelf, scroller) whose scroller takes the rest down to the box's
      bottom edge exactly. */
@@ -2236,26 +2936,24 @@ import type { Execution } from '$lib/types';
   .pane-col.glance { cursor: pointer; }
   /* Hidden, never unmounted: the pane's terminal stays attached while its glance is shown. */
   .pane.glanced { display: none; }
-  .pane-title { flex: 0 0 auto; font-size: 11px; line-height: 18px; padding: 0 6px; color: var(--fg-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: grab; touch-action: none; -webkit-user-select: none; user-select: none; }
-  .pane-title.focused { color: var(--fg-primary, inherit); }
-  .pane-title { display: flex; align-items: center; gap: 4px; }
-  .pane-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-  /* The project gives way first (shrink 10 to the name's 1), down to a few letters, then the name. */
-  .pane-project { flex: 0 10 auto; min-width: 4ch; max-width: 40%; overflow: hidden; text-overflow: ellipsis;
-    padding: 0 5px; border-radius: 3px; font-weight: 600; color: var(--fg-secondary, inherit);
-    background: color-mix(in srgb, var(--fg-muted) 14%, transparent); }
-  /* A shell shown alone keeps a header too (herdr's lone pane), a line above its transcript. */
-  .pane-title.lone { flex: 0 0 auto; line-height: 22px; padding: 0 8px; border-bottom: 1px solid var(--border-color); }
+  /* A pane's own header is a tile row (global.css `.tile-row`, TileHeader inside): the pane's drag handle. */
+  .pane-title { flex: 0 0 auto; cursor: grab; touch-action: none; }
+  .pane-title.lone { border-bottom: 1px solid var(--border-color); }
   .split-handle { position: absolute; z-index: 2; width: 6px; margin-left: -3px; cursor: col-resize; background: var(--border-color, #444); border-radius: 3px; opacity: 0; }
   .split-handle.horizontal { width: auto; height: 6px; margin-left: 0; margin-top: -3px; cursor: row-resize; }
   .split-handle:hover, .split-handle:focus-visible { opacity: 0.8; }
   /* scrollbar-gutter: the scroller's width must not change when its scrollbar appears. A block sizes
      its terminal to the width it sees; when the output then grew past the pane the scrollbar took
      that width back, and every finished block stuck out sideways (nested scrollbars on a long git pull). */
-  .pane { flex: 1 1 0; min-width: 0; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; border: 1px solid transparent; border-radius: 4px; padding: 0 var(--spacing-xs); }
-  .pane.focused { border-color: var(--accent, var(--border-color)); }
+  .pane { flex: 1 1 0; min-width: 0; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; border: 1px solid transparent; border-radius: 4px; padding: 0 var(--view-pad); --view-pad: var(--spacing-xs); }
+  /* Focus is not state (Decision 2): a neutral border, never the accent green or the needs-you amber. */
+  .pane.focused { border-color: var(--border-focus); box-shadow: 0 0 0 0.5px var(--border-focus); }
   /* A terminal tile's pane: its block is drawn full size inside it (ExecutionBlock fillsPane). */
   .pane.fill { position: relative; overflow: hidden; padding: 0; }
+  /* The agent detail view: the pane's agent terminal is drawn to every edge of what the carousel leaves
+     (ExecutionBlock stretched: in the flow, exactly one view tall). The pane keeps scrolling: the rest of the
+     transcript is above and below the terminal, never under it. */
+  .output-container.stretched::before { display: none; }
   /* No padding-top on the scroller: a sticky element sticks to the scroller's padding edge, not its
      top, so a listing's or table's sticky header (file-listing.css, ObjectTable) stuck 16px down,
      with the rows it had scrolled past showing above it. The gap is a spacer that scrolls away. */
@@ -2263,7 +2961,8 @@ import type { Execution } from '$lib/types';
     flex: 1;
     overflow-y: auto;
     scrollbar-gutter: stable;
-    padding: 0 var(--spacing-md);
+    --view-pad: var(--spacing-md);
+    padding: 0 var(--view-pad);
     min-height: 0;
   }
   .output-container::before {
@@ -2313,13 +3012,72 @@ import type { Execution } from '$lib/types';
      divider from a top border to a bottom border so it reads as a header. */
   .terminal.input-top .command-input-slot {
     display: block;
+    order: -2;
+  }
+
+  /* The strip sits on the entry's side: under it at the top, above it at the bottom. */
+  .terminal.input-top .strip-slot {
     order: -1;
   }
 
-  .terminal.input-top :global(.command-input) {
-    border-top: none;
-    border-bottom: 1px solid var(--border-color);
+  .exec-slot.lifting { opacity: 0.45; }
+  .lift-label {
+    font-size: 12px;
+    color: var(--fg-muted, #9aa0a6);
+    padding: 2px var(--spacing-md, 12px);
   }
+  .stub-row.drop-back { box-shadow: inset 0 2px 0 var(--accent, #8ab4f8); }
+  .drop-back-line { color: var(--accent, #8ab4f8); font-size: 12px; }
+  .drop-refused {
+    position: fixed;
+    left: 50%;
+    bottom: 64px;
+    transform: translateX(-50%);
+    z-index: 60;
+    padding: 6px 12px;
+    border-radius: 6px;
+    background: var(--bg-elevated, #202124);
+    border: 1px solid var(--border, #3c4043);
+    color: var(--fg-secondary, #c4c7c5);
+    font-size: 12px;
+    pointer-events: none;
+  }
+  .stub-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 24px;
+    padding: 0 var(--spacing-md, 12px);
+    font-size: 13px;
+    color: var(--fg-muted, #9aa0a6);
+  }
+
+  .stub-row .stub-actions {
+    display: flex;
+    gap: 4px;
+    opacity: 0;
+  }
+
+  .stub-row:hover .stub-actions,
+  .stub-row:focus-within .stub-actions {
+    opacity: 1;
+  }
+
+  .stub-row button {
+    background: transparent;
+    border: 1px solid var(--border-color, #3c4043);
+    border-radius: 3px;
+    color: inherit;
+    cursor: pointer;
+    font-size: 12px;
+  }
+
+  /* The shell's own header stays on top: the entry is inset INSIDE the frame, under its header, never above it
+     (then the entry, then the console's live strip). */
+  .terminal.input-top > .pane-title.lone {
+    order: -3;
+  }
+
 
   .executing {
     display: flex;

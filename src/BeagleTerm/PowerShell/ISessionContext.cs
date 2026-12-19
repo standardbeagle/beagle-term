@@ -97,7 +97,7 @@ public interface ISessionContext : IDisposable
     ISessionEnvironmentVariables EnvironmentVariables { get; }
 
     /// <summary>
-    /// The agent chats (Copilot, ACP) the session's host runs for it (see <see cref="Files"/> for
+    /// The agent chats (ACP) the session's host runs for it (see <see cref="Files"/> for
     /// why a sub-context). The default says the context cannot host agents — the honest answer for
     /// a test stub; every bridge-backed context can.
     /// </summary>
@@ -133,4 +133,15 @@ public interface ISessionContext : IDisposable
         IReadOnlyList<string> localPaths, string remoteDir,
         IProgress<Pty.Transport.TreeUploadProgress>? progress, CancellationToken ct = default)
         => throw new NotSupportedException("This session cannot receive uploaded trees");
+
+    /// <summary>
+    /// Copies the folder <paramref name="remotePath"/> on this session's host into
+    /// <see cref="Pty.Transport.TreeDownloadTarget.StagingDir"/> on the GUI machine, by whatever
+    /// mechanism the session's transport does that best (see <see cref="Pty.Transport.ITreeDownloader"/>).
+    /// The default says the context cannot.
+    /// </summary>
+    Task<Pty.Transport.TreeDownloadResult> DownloadTreeAsync(
+        string remotePath, Pty.Transport.TreeDownloadTarget target,
+        IProgress<Pty.Transport.TreeDownloadProgress>? progress, CancellationToken ct = default)
+        => throw new Pty.Transport.TreeDownloadException(Pty.Transport.TreeDownloadFailure.Unsupported);
 }

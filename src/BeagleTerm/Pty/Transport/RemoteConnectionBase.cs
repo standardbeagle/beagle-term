@@ -58,6 +58,9 @@ public abstract class RemoteConnectionBase : ISessionBridge
     /// </summary>
     public RemoteConnectPolicy ConnectPolicy { get; internal set; } = RemoteConnectPolicy.Full;
 
+    /// <summary>The stage of an attach-only connect that asked the host itself (a host not asked fails earlier).</summary>
+    internal const string AttachProbeStage = "attach:probe";
+
     /// <summary>True for <see cref="RemoteConnectPolicy.AttachOnly"/>.</summary>
     protected bool AttachOnly => ConnectPolicy == RemoteConnectPolicy.AttachOnly;
 
@@ -405,6 +408,24 @@ public abstract class RemoteConnectionBase : ISessionBridge
             localHash, LastKnownRemoteVersion, Utilities.ServerReplacementAnswer.Approved, userPhrase, liveRefused);
     }
 
+    /// <summary>What this connection reaches, for the terminal that can fix the host (<see cref="HostTerminal"/>).</summary>
+    private protected virtual TransportConfig? HostConfig => null;
+
+    /// <summary>The host cannot run the server: what it needs, and the terminal in which its user can run the command.</summary>
+    private protected ConnectionFailedException SetupNeeded(HostSetupProblem problem, string? detail, string stage) =>
+        ConnectionFailedException.HostSetupNeeded(
+            problem.Command is null ? problem : problem with { Terminal = HostTerminal.For(HostConfig, problem.Command) }, detail, stage, Host);
+
+    /// <summary>
+    /// The failure of a deploy that left no server to use: what the host needs when that is known
+    /// (<see cref="ConnectionFailureReason.HostSetupNeeded"/>), else the step that failed.
+    /// </summary>
+    private protected ConnectionFailedException DeployFailed(StagedDeploy.Report failure, string detail) =>
+        failure.Setup is { } setup
+            ? SetupNeeded(setup, detail, DeployStage)
+            : new ConnectionFailedException(ConnectionFailureReason.DeployFailed, detail,
+                stage: DeployStage, host: Host, hint: failure.UserPhrase());
+
     /// <summary>
     /// This connect's deploy may replace the serving daemon ONLY by a live upgrade: if the daemon refuses the handover
     /// at swap time, the install is put back and the daemon keeps serving (<see cref="StagedDeploy.SwapScript"/>'s
@@ -601,7 +622,7 @@ public abstract class RemoteConnectionBase : ISessionBridge
     private protected virtual Exception ServerNotFound(string rid) => DoesNotBootstrap();
 
     /// <summary>Runs a deploy-lock acquire script within the acquire budget, under the connect's token.</summary>
-    private protected virtual Task<string?> RunDeployLockScriptAsync(string script, CancellationToken ct) => throw DoesNotBootstrap();
+    private protected virtual Task<string?> RunHostScriptAsync(string script, CancellationToken ct) => throw DoesNotBootstrap();
 
     /// <summary>
     /// Runs a short host script on its own budget. Must still work once the connect has been
@@ -615,6 +636,35 @@ public abstract class RemoteConnectionBase : ISessionBridge
     /// the distro reads through <c>/mnt</c>). Runs with the lock held and renewed.
     /// </summary>
     private protected virtual Task DeployAndStartAsync(DeployStep step, CancellationToken ct) => throw DoesNotBootstrap();
+
+    /// <summary>
+    /// A deploy that stopped before it touched anything running: go on with the server already there, or
+    /// fail the connect naming <paramref name="failure"/> (<see cref="DeployFailed"/>).
+    /// </summary>
+    private protected virtual Task KeepPreviousServerAsync(DeployStep step, StagedDeploy.Report failure, CancellationToken ct) =>
+        throw DeployFailed(failure, $"{Host}: {failure.FailedDetail}");
+
+    /// <summary>
+    /// What the host has (<see cref="HostPreflight"/>). Never fails a connect by itself: an answer that did
+    /// not come is <see cref="HostPreflight.Verdict.Unknown"/>, and the deploy's own steps then report.
+    /// </summary>
+    private async Task<HostPreflight.Verdict> PreflightHostAsync(bool readOnly, CancellationToken ct)
+    {
+        try
+        {
+            return HostPreflight.Judge(await RunHostScriptAsync(
+                HostPreflight.Script(RemoteHostLayout.Current, readOnly), ct).ConfigureAwait(false),
+                arm64: Utilities.ServerDeployment.FindEmbeddedServerDir("linux-arm64") is not null);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException && !ct.IsCancellationRequested)
+        {
+            LogBridge($"{Host}: the host could not be checked before the deploy ({ex.GetType().Name}: {ex.Message}); going on");
+            return HostPreflight.Verdict.Unknown;
+        }
+    }
+
+    private static StagedDeploy.Report SetupFailure(HostSetupProblem problem) =>
+        new(null, "preflight", problem.Reason, null, null, null, null, [], problem);
 
     /// <summary>The progress stage the deploy steps report under.</summary>
     private protected virtual string DeployStage => "bootstrap:deploy";
@@ -673,6 +723,9 @@ public abstract class RemoteConnectionBase : ISessionBridge
                   $"needsDaemonStart={decision.NeedsDaemonStart} " +
                   $"local={Short(server.LocalHash)} remote={Short(remoteHash)}");
 
+        if (server.EmbeddedDir is null && !probe.BinaryExists && !probe.SocketRunning && probe.Rid == "linux-arm64")
+            throw SetupNeeded(HostSetup.Architecture("aarch64"),
+                "no linux-arm64 session server is embedded in this build", DeployStage);
         if (server.EmbeddedDir is null && !probe.BinaryExists && !probe.SocketRunning)
             throw ServerNotFound(probe.Rid);
 
@@ -703,7 +756,7 @@ public abstract class RemoteConnectionBase : ISessionBridge
         Task RunCleanup(string script) => RunHostCleanupAsync(script, CancellationToken.None);
 
         var deployLock = await TakeDeployLockAsync(
-            script => RunDeployLockScriptAsync(script, ct), RunCleanup, Log).ConfigureAwait(false);
+            script => RunHostScriptAsync(script, ct), RunCleanup, Log).ConfigureAwait(false);
         if (deployLock is null)
         {
             await WaitOutAnotherDeployerAsync(server, progress, ct).ConfigureAwait(false);
@@ -725,8 +778,34 @@ public abstract class RemoteConnectionBase : ISessionBridge
             // A stage that outlasts the stale bound (an upload over a slow link) must not have its
             // lock judged abandoned and stolen while it is still being written.
             await using var renewal = StartDeployLockRenewal(deployLock, RunHostCleanupAsync, Log);
-            await DeployAndStartAsync(new DeployStep(server, lockedDecision, deployLock, progress), ct)
-                .ConfigureAwait(false);
+            var step = new DeployStep(server, lockedDecision, deployLock, progress);
+
+            // Before tens of MB go anywhere: a host that cannot run the server says so now, in words.
+            if (lockedDecision.NeedsDeploy)
+            {
+                progress?.Report(new ConnectionProgress(DeployStage, "Checking what the host has..."));
+                var host = await PreflightHostAsync(readOnly: false, ct).ConfigureAwait(false);
+                foreach (var limit in host.Limits) Log($"{limit.Name} not found: {limit.Effect}");
+                if (host.Problem is { } problem)
+                {
+                    await KeepPreviousServerAsync(step, SetupFailure(problem), ct).ConfigureAwait(false);
+                    return;
+                }
+            }
+
+            try
+            {
+                await DeployAndStartAsync(step, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException && !ct.IsCancellationRequested
+                && ex is not ConnectionFailedException
+                { Reason: ConnectionFailureReason.HostSetupNeeded or ConnectionFailureReason.ServerDataNewer or ConnectionFailureReason.Timeout })
+            {
+                // A start that failed on an install from before something was removed: ask the host why.
+                if ((await PreflightHostAsync(readOnly: false, ct).ConfigureAwait(false)).Problem is { } problem)
+                    throw SetupNeeded(problem, ex.ToString(), DeployStage);
+                throw;
+            }
 
             // The approval did its job; it does not outlive the server it was about. Another GUI
             // putting its build back is a new question (IServerReplacementConfirmer.ReplacementPerformed).
@@ -755,8 +834,11 @@ public abstract class RemoteConnectionBase : ISessionBridge
             throw NoDaemonToAttach("attach:host", "the host is not running, so no session server can be");
 
         var probe = await ProbeForBootstrapAsync(progress, ct).ConfigureAwait(false);
+        if (!probe.SocketRunning && !probe.DaemonProcessAlive
+            && (await PreflightHostAsync(readOnly: true, ct).ConfigureAwait(false)).Problem is { } problem)
+            throw SetupNeeded(problem, "attach-only: the host cannot run the session server", AttachProbeStage);
         if (!probe.SocketRunning)
-            throw NoDaemonToAttach("attach:probe", probe.DaemonProcessAlive
+            throw NoDaemonToAttach(AttachProbeStage, probe.DaemonProcessAlive
                 ? "a session server process is alive without its socket; attaching needs the socket"
                 : "no session server socket for this instance");
 
@@ -1135,6 +1217,26 @@ public abstract class RemoteConnectionBase : ISessionBridge
     /// <summary>Printed by <see cref="DaemonStartScript"/> when the socket bound.</summary>
     internal const string DaemonStartedMarker = "RUNNING";
 
+    /// <summary>
+    /// Printed by <see cref="DaemonStartScript"/>, followed by a path, ahead of
+    /// <see cref="DaemonStartedMarker"/> when the daemon announced a bound socket at a path other
+    /// than the one the script computed. The daemon is left running: it is listening.
+    /// </summary>
+    internal const string DaemonBoundAtMarker = "BOUND_AT=";
+
+    /// <summary>The path a <see cref="DaemonBoundAtMarker"/> line names, or null.</summary>
+    internal static string? DaemonStartBoundElsewhere(string? report)
+    {
+        if (string.IsNullOrEmpty(report)) return null;
+        foreach (var line in report.Split('\n'))
+        {
+            var t = line.Trim();
+            if (t.StartsWith(DaemonBoundAtMarker, StringComparison.Ordinal) && t.Length > DaemonBoundAtMarker.Length)
+                return t[DaemonBoundAtMarker.Length..];
+        }
+        return null;
+    }
+
     /// <summary>Printed by <see cref="DaemonStartScript"/>, followed by the log's head, when it did not.</summary>
     internal const string DaemonStartFailedMarker = "FAILED: ";
 
@@ -1173,8 +1275,9 @@ public abstract class RemoteConnectionBase : ISessionBridge
         var log = layout.DaemonLogPath;
         // The daemon is told its instance, so it binds the socket RemoteSocketPathPrologue names
         // and keeps its data under that instance (see RemoteHostLayout.WithInstance).
-        var command = layout.WithInstance(serverCommand);
+        var command = layout.WithInstance(serverCommand, daemon: true);
         return
+            HostIcu.LaunchWordsScript($"$HOME/{layout.ServerDirName}") +
             $"_EXP=\"$(cd ~ && pwd)/{layout.ServerDirName}/{serverFile}\"; " +
             // _btd: the pids of THIS instance's daemons (its absolute install path + " --daemon")
             // that were not already running before the launch (_PRE). One fork per process to
@@ -1188,6 +1291,15 @@ public abstract class RemoteConnectionBase : ISessionBridge
             "printf '%s' \"$_c\" | grep -F -- ' --daemon' >/dev/null 2>&1 || continue; " +
             "_q=${_p#/proc/}; case \"$_PRE\" in *\" $_q \"*) continue;; esac; echo \"$_q\"; done; }; " +
             "_PRE=\" $(echo $(_btd)) \"; " +
+            // _bat: where the daemon SAYS it is listening (its announcement on the startup log,
+            // SocketPathBuilder.DaemonListeningPrefix), when that is a socket and not $SOCK. The
+            // daemon's word outranks this script's computation of it: the two have disagreed
+            // (WSL's XDG_RUNTIME_DIR named a directory WSLg had not made yet) and the start then
+            // stopped a daemon that was serving. Empty when there is no such announcement.
+            "_bat() { _b=$(sed -n " + PosixShell.Quote(
+                "s/^" + Utilities.SocketPathBuilder.DaemonListeningPrefix + "\\(.*\\) (pid [0-9]*)$/\\1/p") +
+            $" \"{log}\" 2>/dev/null | tail -n 1); " +
+            "[ -n \"$_b\" ] && [ \"$_b\" != \"$SOCK\" ] && [ -S \"$_b\" ] && printf '%s' \"$_b\"; return 0; }; " +
             // The previous start's output is kept as .log.1, not deleted: a restart is often the
             // answer to that daemon's failure, and its log is the evidence. One backup, so the
             // pair stays bounded by two daemons' lifetimes of startup output.
@@ -1207,13 +1319,19 @@ public abstract class RemoteConnectionBase : ISessionBridge
             $"while [ $_i -lt {Math.Max(1, waitSeconds) * 4} ]; do " +
             "[ -S \"$SOCK\" ] && break; " +
             // The liveness scan, throttled to every 4th 250ms tick: the daemon THIS start launched.
+            // The announcement is read on the same throttle: a daemon bound elsewhere ends the wait.
+            "if [ $((_i % 4)) -eq 0 ]; then [ -n \"$(_bat)\" ] && break; fi; " +
             "if [ $((_i % 4)) -eq 0 ] && [ -d /proc/self ]; then " +
             "if [ -n \"$(_btd)\" ]; then _ng=0; else _ng=$((_ng+1)); fi; " +
             "[ $_ng -ge 5 ] && break; " +
             "fi; " +
             "_i=$((_i+1)); sleep 0.25; " +
             "done; " +
+            "_BAT=; [ -S \"$SOCK\" ] || _BAT=$(_bat); " +
             $"if [ -S \"$SOCK\" ]; then echo {DaemonStartedMarker}; " +
+            // Bound, at a path other than $SOCK: never stopped. Said, so the GUI can log the
+            // disagreement, then reported as running — the daemon is up and listening.
+            $"elif [ -n \"$_BAT\" ]; then echo \"{DaemonBoundAtMarker}$_BAT\"; echo {DaemonStartedMarker}; " +
             "else " + StopUnboundDaemonScript +
             $"echo \"{DaemonStartFailedMarker}$_NOTE$(head -5 \"{log}\" 2>/dev/null)\"; fi";
     }

@@ -39,6 +39,9 @@ func main() {
 	}
 
 	if c := findCommand(cmd); c != nil {
+		if err := checkTargetFlags(c.name, args); err != nil {
+			fatal(err.Error())
+		}
 		c.run(args)
 		return
 	}
@@ -69,6 +72,7 @@ func init() {
 		{name: "status", run: cmdStatus},
 		{name: "widget", run: cmdWidget},
 		{name: "report", run: func([]string) { cmdReport() }},
+		{name: "feedback", run: cmdFeedback},
 		{name: "send", run: cmdSend},
 		// The GUI control socket never had exec.wait. Waiting is an operation on the daemon now.
 		{name: "wait", hidden: true, run: func([]string) {
@@ -85,6 +89,7 @@ func init() {
 		{name: "op", run: cmdOp},
 		{name: "check", run: cmdCheck},
 		{name: "templates", aliases: []string{"template"}, run: cmdTemplates},
+		{name: "shells", aliases: []string{"shell"}, run: cmdShells},
 		{name: "term", run: cmdTerm},
 		{name: "desktop", run: cmdDesktop},
 		{name: "browser", run: cmdBrowser},
@@ -97,11 +102,13 @@ func init() {
 		{name: "window", run: window("window")},
 		{name: "screenshot", run: func(a []string) { cmdWindow("window", append([]string{"screenshot"}, a...)) }},
 		{name: "http", run: cmdHTTP},
+		{name: "serve", run: cmdServe},
 		{name: "mcp", run: cmdMCP},
 		{name: "tmux", run: func(a []string) { os.Exit(tmuxMain(a)) }},
 		{name: "msg", run: cmdMsg},
 		{name: "events", run: cmdEvents},
 		{name: "shutdown", run: cmdShutdown},
+		{name: "procs", run: cmdProcs},
 		{name: "tag", run: cmdTag},
 		{name: "secret", run: cmdSecret},
 		{name: "fleet", run: cmdFleet},
@@ -157,10 +164,13 @@ Usage:
   beaglectl var <name>              Read a PowerShell variable value
   beaglectl list [sessions|bg|jobs] List active resources
   beaglectl status                  Terminal status (cwd, git, running state)
+  beaglectl status set|clear|list   This terminal's status-bar items (beaglectl status help)
   beaglectl widget <id>             Get widget data by ID
   beaglectl widget publish <name> --json <doc|-> | --file <path>   Publish a live table, list or chart into the
                                 window (replaced in place on each publish); widget remove <name>, widget list
   beaglectl report                  Open the problem-report form in the running window
+  beaglectl feedback [text...]      Open the Send feedback form in the running window, filled in with the text;
+                                    you review it and pick where it goes. With no window, prints a GitHub issue link
   beaglectl send <type> <json>      Send an arbitrary message
   beaglectl op start [--host <uri>] [--cwd <dir>] [--report-to <id|self>] [--end-with-parent] [--once] [--tag <t>]... [--wait [--timeout <s>]] -- <cmd> [args]   Run a command in the session server;
                                 it keeps running after this process exits ("--wait" mirrors its exit code;
@@ -168,7 +178,12 @@ Usage:
                                 after a server replace cuts it off - deploys, pushes)
   beaglectl op start --template <name> [--name <title>] [--cwd <dir>] [--host <uri>] "<task>"   Start an agent template:
                                 the host's daemon fills in its command and role, the task is one argument
+  beaglectl serve [list] [<path>] [--json]   What a folder or page can be served with (its web-app config's commands,
+                                a static server), as the file explorers' Serve menu shows it; serve run <entry> starts
+                                one as an operation there and prints its URL (beaglectl serve help)
   beaglectl templates [--json] [--host <uri>]   The agent templates on this host: name, description, command
+  beaglectl shells [--json] [--host <uri>]   The Windows shells a WSL host can open, and why one cannot be:
+                                start one with  op start -- windows:pwsh
   (every "op" command takes --host wsl://[Distro] | ssh://[user@]host[:port], or BEAGLE_HOST)
   beaglectl check list|get|report  Build/test/lint results the daemon recognised: counts, file:line diagnostics,
                                 failed tests (beaglectl check help)
@@ -194,10 +209,10 @@ Usage:
                                 Editors in the window, from any host: open a file of this host (relative
                                 paths are taken against your cwd), read or replace a buffer (write takes
                                 --text or stdin and leaves it unsaved), save, close (refused when unsaved)
-  beaglectl viewer open|list|close [<path|id>]   Viewer overlays (images, PDF, markdown …)
+  beaglectl viewer open|list|close [<path|id>]   Viewer overlays (images, video, PDF, markdown …); open --panel shows it beside the terminal
   beaglectl panel kinds|open|list|read|refresh|close [<kind|id>] [--repo dir] [--process id]
                                 Widget panels (git status, log, branches …) bound to a repository
-  beaglectl chat open|list|close [<acp|copilot|claude|id>]   Agent chat overlays
+  beaglectl chat open|list|close [<acp|claude|id>] [--agent copilot|agy|opencode|codex|cursor|<cmd>] [--permission ask|accept-edits|allow-all]   Agent chat overlays
   beaglectl overlay list|focus [<id>]       Everything shown over a desktop, and bring one forward
   beaglectl dock list|move|show|hide        The dock: its columns, and moving a terminal to one
   beaglectl screenshot [--out file.png] [--max-width N] [--desktop D]
@@ -254,6 +269,8 @@ Usage:
   beaglectl shutdown status|announce|cancel   Is this host's session server about to stop or be replaced, and
                                 which terminals are still working; announce and cancel are the user's and the
                                 operator's (beaglectl shutdown --help)
+  beaglectl procs leftover [--reap [--pid N]...] | mode [off|report|auto]   Processes this host's terminals'
+                                agents left running after they ended, and their clean-up (beaglectl procs --help)
   beaglectl events watch|query|emit   What happens on this host's daemon as it happens: terminals starting, changing
                                 state, exiting; messages, operations, desktops, panes; custom events (beaglectl events --help)
   beaglectl fleet lease|renew|release|status|resources   Take turns on shared machines (E2E boxes): wait for one,

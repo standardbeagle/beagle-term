@@ -299,6 +299,38 @@ public class WorkspaceMessageHandlerTests
         }
     }
 
+    [Fact]
+    public async Task ConnectionsList_SaysWhoAHostWithNoUserConnectsAs()
+    {
+        await Dispatch("connections:list", new { });
+        var result = GetMessages().First(m => m.Type == "connections:list:result");
+        Assert.Equal(Environment.UserName, result.Payload.GetProperty("localUser").GetString());
+    }
+
+    // ---- connections:resolve ----
+
+    [Fact]
+    public async Task ConnectionsResolve_AnswersWithTheUriItWouldConnectWith_EchoingTheRequestId()
+    {
+        await Dispatch("connections:resolve", new { correlationId = "cr-1", input = "beagle@203.0.113.9:2222" });
+        var result = GetMessages().First(m => m.Type == "connections:resolve:result");
+        var p = result.Payload;
+        Assert.Equal("cr-1", p.GetProperty("correlationId").GetString());
+        Assert.False(p.TryGetProperty("error", out var err) && err.ValueKind == JsonValueKind.String);
+        Assert.Equal("workspace://beagle@203.0.113.9:2222", p.GetProperty("uri").GetString());
+        Assert.Equal("beagle", p.GetProperty("user").GetString());
+        Assert.Equal(2222, p.GetProperty("port").GetInt32());
+    }
+
+    [Fact]
+    public async Task ConnectionsResolve_SaysWhyTextCannotBeConnectedTo()
+    {
+        await Dispatch("connections:resolve", new { correlationId = "cr-2", input = "host:99999" });
+        var p = GetMessages().First(m => m.Type == "connections:resolve:result").Payload;
+        Assert.Contains("port", p.GetProperty("error").GetString());
+        Assert.False(p.TryGetProperty("uri", out var uri) && uri.ValueKind == JsonValueKind.String);
+    }
+
     // ---- Progress delivery ----
 
     [Fact]

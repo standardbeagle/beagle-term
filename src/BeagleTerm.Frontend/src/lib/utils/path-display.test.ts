@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { baseName, collapseHome, isCaseInsensitivePlatform } from './path-display';
+import { baseName, collapseHome, formatPlacePath, isCaseInsensitivePlatform, middleElide } from './path-display';
 
 describe('baseName', () => {
   it('handles both separators', () => {
@@ -70,5 +70,36 @@ describe('isCaseInsensitivePlatform', () => {
     expect(isCaseInsensitivePlatform('Win32NT')).toBe(true);
     expect(isCaseInsensitivePlatform('Unix')).toBe(false);
     expect(isCaseInsensitivePlatform(undefined)).toBe(false); // unknown → case-sensitive
+  });
+});
+
+describe('formatPlacePath — keep the head and the end', () => {
+  it.each([
+    ['/home/dev/work/core/beagle-term', '/home/dev', 'linux', 40, '~/work/core/beagle-term'],
+    ['/home/dev/.beagle-term/agent-plugin/beagleterm/skills', '/home/dev', 'linux', 30, '~/…/beagleterm/skills'],
+    ['C:\\Users\\dev\\source\\repos\\client-site', null, 'windows', 24, 'C:\\…\\repos\\client-site'],
+    ['~/work/a-very-long-experimental-component-name', null, 'linux', 22, '~/…/a-very…ent-name'],
+    ['/srv/data/client-site', null, 'linux', 17, '/…/client-site'],
+    ['/srv/data/a-very-long-experimental-component-name', null, 'linux', 12, '…ent-name'],
+  ])('%s at %s ch', (path, home, platform, max, shown) => {
+    expect(formatPlacePath(path, home, platform, max)).toBe(shown);
+  });
+
+  it('never cuts the end, and collapses the home by the host platform', () => {
+    expect(formatPlacePath('C:\\USERS\\Dev\\repo', 'C:\\Users\\dev', 'Windows')).toBe('~\\repo');
+    expect(formatPlacePath('/home/dev/x', '/home/dev', 'linux')).toBe('~/x');
+    expect(formatPlacePath('', '/home/dev', 'linux')).toBe('');
+  });
+
+  it('keeps as many whole trailing segments as fit', () => {
+    expect(formatPlacePath('/a/b/c/dd/ee', null, 'linux', 10)).toBe('/…/c/dd/ee');
+    expect(formatPlacePath('/a/b/c/dd/ee', null, 'linux', 8)).toBe('/…/dd/ee');
+  });
+});
+
+describe('middleElide', () => {
+  it('keeps the distinguishing end of a branch', () => {
+    expect(middleElide('fix/inbox-reconnect', 13)).toBe('fix/in…onnect');
+    expect(middleElide('main', 13)).toBe('main');
   });
 });

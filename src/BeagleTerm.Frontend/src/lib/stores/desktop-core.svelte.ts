@@ -8,6 +8,7 @@ import { centerFocus } from './center-focus.svelte';
 import { flushSync } from 'svelte';
 import { send } from '$lib/stores/messages';
 import { tryRequest } from '$lib/stores/rpc';
+import { noteDesktopEdit } from './desktop-edits';
 import { sendLayoutCommand } from './layout-commands';
 import { notificationStore } from '$lib/stores/notifications.svelte';
 import { environmentStore } from '$lib/stores/environment.svelte';
@@ -16,6 +17,7 @@ import { getConnectionKind } from '$lib/utils/source';
 import type { Desktop } from '$lib/types/desktop';
 import type { ConnectionKind } from '$lib/types/session-models';
 import type { DesktopContext, DesktopCloseSummary } from './desktop-shared';
+import { outcomeAlerts } from '../utils/run-outcome';
 
 // --- Desktop construction ---
 
@@ -134,6 +136,7 @@ export function createDesktopCore(ctx: DesktopContext) {
       ]);
     });
 
+    noteDesktopEdit({ kind: 'closed', id, at: new Date().toISOString() });
     sendLayoutCommand('desktop:close', {
       id,
       ...(replacement ? { replacementId: replacement.id, replacementName: replacement.name } : {}),
@@ -301,7 +304,14 @@ export function createDesktopCore(ctx: DesktopContext) {
 
   function renameDesktop(id: string, name: string) {
     ctx.updateDesktop(id, (d) => ({ ...d, name }));
+    noteDesktopEdit({ kind: 'renamed', id, name });
     sendLayoutCommand('desktop:rename', { id, name });
+  }
+
+  /** The user's choice of the desktop's home machine (Decision 3): the only act that changes it. */
+  function setHomeHost(id: string, homeHostKey: string) {
+    ctx.updateDesktop(id, (d) => ({ ...d, homeHostKey }));
+    sendLayoutCommand('desktop:setHomeHost', { id, homeHostKey });
   }
 
   function isDesktopExecuting(desktopId: string): boolean {
@@ -325,12 +335,16 @@ export function createDesktopCore(ctx: DesktopContext) {
     return !!state && state.activeExecutionIds.length > 0;
   }
 
-  /** Did this process's most recent execution fail? Per-process twin of {@link hasDesktopError}. */
+  /**
+   * Did this process's most recent execution fail in a way that is the machinery's fault? Per-process twin of
+   * {@link hasDesktopError}. The daemon decides (`outcome.alerts`): a command that ran and exited non-zero —
+   * failing tests, a lint finding — delivered its result and is never shown as the terminal's error.
+   */
   function hasProcessError(processId: string): boolean {
     const state = ctx.getProcessState(processId);
     if (!state) return false;
     const lastExec = state.executions[state.executions.length - 1];
-    return !!lastExec && lastExec.exitCode !== undefined && lastExec.exitCode !== 0;
+    return !!lastExec && outcomeAlerts(lastExec.outcome);
   }
 
   function hasDesktopError(desktopId: string): boolean {
@@ -340,7 +354,7 @@ export function createDesktopCore(ctx: DesktopContext) {
       const state = ctx.getProcessState(proc.id);
       if (!state) continue;
       const lastExec = state.executions[state.executions.length - 1];
-      if (lastExec && lastExec.exitCode !== undefined && lastExec.exitCode !== 0) return true;
+      if (lastExec && outcomeAlerts(lastExec.outcome)) return true;
     }
     return false;
   }
@@ -370,6 +384,7 @@ export function createDesktopCore(ctx: DesktopContext) {
     setActiveDesktopByIndex,
     reorderDesktops,
     renameDesktop,
+    setHomeHost,
     isDesktopExecuting,
     isProcessExecuting,
     hasProcessError,

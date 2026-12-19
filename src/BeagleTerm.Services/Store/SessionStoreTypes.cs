@@ -28,6 +28,12 @@ public sealed record ConnectionProfile
     public string? Color { get; init; }
     public string? Icon { get; init; }
     public int SortOrder { get; init; }
+    /// <summary>
+    /// The host is always listed in the rail, in profile order, connected or not and whether or not
+    /// a desktop is open on it. Connecting stays the user's act: a pinned host is never connected
+    /// on its own.
+    /// </summary>
+    public bool AlwaysShow { get; init; }
     public DateTime CreatedAt { get; init; }
     public DateTime UpdatedAt { get; init; }
 }
@@ -64,6 +70,13 @@ public sealed record Desktop
     /// a desktop detached before the summary existed.
     /// </summary>
     public string? CloseSummaryJson { get; init; }
+
+    /// <summary>
+    /// The desktop's home machine: the host of its first terminal, as that terminal's row named it
+    /// (<c>local</c>, else its source URI — <see cref="BeagleTerm.Layout.DesktopHomeHost"/>). Fixed once
+    /// set; only the user changes it. Null for a desktop that has never held a terminal.
+    /// </summary>
+    public string? HomeHostKey { get; init; }
 }
 
 /// <summary>
@@ -143,6 +156,65 @@ public sealed record DesktopProcess
     /// what the program resolved to, which an alias or a wrapper makes differ from what was typed.
     /// </summary>
     public string? NameSource { get; init; }
+
+    /// <summary>
+    /// Where the process was last seen working (<see cref="ProcessPlaces"/>): its directory and the
+    /// repository it is in, as the host's daemon last reported them, recorded by the window that saw
+    /// it. Kept so a terminal whose host cannot be reached right now still says which project it is
+    /// in — the Projects lens grouped every one of them under "Unknown repository" while the host
+    /// was down, because the place was only ever read from the live session. Opaque JSON to the
+    /// layout; null = never reported.
+    /// </summary>
+    public string? Place { get; init; }
+
+    /// <summary>
+    /// This row is its desktop's CLI: the one console that spawns everything else on the desktop
+    /// (docs/features/cli.md). Assigned once per desktop by <c>LayoutService.Load</c>; at most one
+    /// row per desktop keeps it.
+    /// </summary>
+    public bool IsCli { get; init; }
+
+    /// <summary>
+    /// For a machine shell: the CLI it belongs to. A machine shell is an ordinary shell row on another
+    /// machine that the CLI runs commands in; it is never drawn as a tab. Null for every other row.
+    /// </summary>
+    public string? ConsoleOf { get; init; }
+
+    /// <summary>The CLI's machines, target and shell. Null for a non-CLI row, or a CLI that has none yet.</summary>
+    public ConsoleSettings? Console { get; init; }
+
+    /// <summary>
+    /// The next acceptance number (read-only here): written only by
+    /// <see cref="SessionStore.AcceptConsoleCommand"/>, never by the row upsert, so a stale model
+    /// cannot move it backwards.
+    /// </summary>
+    public long ConsoleNextSeq { get; init; } = 1;
+}
+
+/// <summary>
+/// The bound on <see cref="DesktopProcess.Place"/>. The layout stores the place as the window
+/// sent it and decides nothing about it, but it is the window's word, so it is held to a JSON
+/// object of bounded size: anything else is not stored.
+/// </summary>
+public static class ProcessPlaces
+{
+    /// <summary>The longest place kept: a path, a remote URL and a branch fit with room to spare.</summary>
+    public const int MaxChars = 4096;
+
+    /// <summary>A JSON object within <see cref="MaxChars"/>, else null.</summary>
+    public static string? Normalize(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value) || value.Length > MaxChars) return null;
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(value);
+            return doc.RootElement.ValueKind == System.Text.Json.JsonValueKind.Object ? value : null;
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return null;
+        }
+    }
 }
 
 /// <summary>The values of <see cref="DesktopProcess.NameSource"/>.</summary>
@@ -228,7 +300,7 @@ public sealed record DesktopAttachment
 
     /// <summary>
     /// What kind of thing this row names: <c>pty</c> (the original and the default, so every
-    /// pre-existing row keeps its meaning), an agent surface — <c>acp</c>, <c>copilot</c> — or
+    /// pre-existing row keeps its meaning), an agent surface — <c>acp</c>, <c>claude</c>, the legacy <c>copilot</c> — or
     /// <c>widget</c> for a panel binding. Restore dispatches on it; a row sent down the wrong
     /// path is looked up in an id-space that does not contain it, comes back "not found", and is
     /// silently forgotten.
@@ -261,7 +333,10 @@ public static class DesktopAttachmentKinds
     public const string Pty = "pty";
     /// <summary>An ACP agent chat, restored through <c>acp:attach</c>.</summary>
     public const string Acp = "acp";
-    /// <summary>A Copilot chat, restored through the Copilot surface.</summary>
+    /// <summary>
+    /// A GitHub Copilot SDK chat — legacy. The SDK is gone (Copilot CLI is an ACP agent now); a recorded one restores
+    /// read-only over its transcript (<c>copilot.transcript</c>) and has nothing running to stop.
+    /// </summary>
     public const string Copilot = "copilot";
     /// <summary>
     /// A Claude chat. Unlike the other agent chats it has no journal of its own — it rides a

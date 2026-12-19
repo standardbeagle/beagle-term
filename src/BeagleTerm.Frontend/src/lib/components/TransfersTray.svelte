@@ -40,7 +40,8 @@
   // A completed transfer has said what it needed to; it goes on its own.
   $effect(() => {
     for (const t of shown) {
-      if (t.status !== 'complete' || timers.has(t.transferId)) continue;
+      // A downloaded folder stays until dismissed: its "Open folder" is the point of looking.
+      if (t.status !== 'complete' || t.folder || timers.has(t.transferId)) continue;
       timers.set(t.transferId, setTimeout(() => {
         timers.delete(t.transferId);
         if (!destroyed) dismiss(t.transferId);
@@ -86,9 +87,19 @@
     right: 12px;
     bottom: 36px;
     z-index: 900;
-    width: min(380px, calc(100vw - 24px));
-    max-height: 40vh;
+    /* Sized to its rows: as wide as the widest name + summary + actions needs, up to a cap past
+       which each row's NAME gives way (ellipsis, full text in its tooltip) — never the summary,
+       the actions or the dismiss. The cap leaves a narrow window its margins. A fixed 380px box
+       was too small for a folder download's row, and the button drew over the text. */
+    box-sizing: border-box;
+    width: max-content;
+    min-width: min(240px, calc(100vw - 24px));
+    max-width: min(560px, max(40vw, 320px), calc(100vw - 24px));
+    /* Bottom: 36px clears the status bar; the height fits the rows, then scrolls. */
+    max-height: min(40vh, calc(100vh - 96px));
+    overflow-x: hidden;
     overflow-y: auto;
+    overscroll-behavior: contain;
     display: flex;
     flex-direction: column;
     gap: 6px;
@@ -100,23 +111,28 @@
   }
 
   .tray-header {
+    flex: 0 0 auto;
     color: var(--fg-secondary);
     font-size: 0.8em;
     font-weight: 600;
+    white-space: nowrap;
   }
 
   .tray-item {
     display: flex;
     align-items: flex-start;
     gap: 4px;
-  }
-
-  .tray-widget {
-    flex: 1;
     min-width: 0;
   }
 
+  .tray-widget {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  /* Its own column beside the row, never on top of a button in it. */
   .tray-dismiss {
+    flex: 0 0 auto;
     background: none;
     border: none;
     color: var(--fg-muted);

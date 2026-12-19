@@ -437,7 +437,10 @@ describe('FleetStats (the efficiency view)', () => {
     date, runs, kinds: { build: runs }, failures: 0, cpuHours: runs, wallHours: runs, bookedCoreHours: runs * 2,
     waited: runs, waitP50Seconds: p90 === undefined ? undefined : 0, waitP90Seconds: p90, capacityCores: 32, usedCores: 1, utilisation: 0.25
   });
-  const total = { ...day('', 30, 600), date: '' };
+  // cancelled: ended while queued; its own column. The fleet's faults apart from verdicts (failing tests, the work's
+  // result), with failures from before runs were classified shown as "+N?", never as fleet faults.
+  const total = { ...day('', 30, 600), date: '', failures: 3, cancelled: 4, fleetFaults: 1, infraFailureRate: 0.05,
+    infraCauses: { 'queue-timeout': 1 }, verdicts: 6, unclassifiedFailures: 2, bookedOverUsedCores: 2.04 };
 
   it("asks the daemon for its days and draws its answer: the trend, the chart and a row per host", async () => {
     answers['fleet:stats'] = async () => ({ ok: true, value: {
@@ -455,9 +458,12 @@ describe('FleetStats (the efficiency view)', () => {
     expect(q('[data-testid="fleet-stats-chart"]').querySelectorAll('rect.bar')).toHaveLength(2);
     const rows = [...host!.querySelectorAll<HTMLElement>('[data-testid="fleet-stats-host"]')];
     expect(rows.map((r) => [...r.querySelectorAll('td')].map((td) => td.textContent))).toEqual([
-      ['buildhost3', '15', '30', '0s', '10m', '25%', '0'],
-      ['All hosts', '15', '30', '0s', '10m', '25%', '0']
+      ['buildhost3', '15', '30', '0s', '10m', '25%', '2x', '1+2? (5%)', '6', '4'],
+      ['All hosts', '15', '30', '0s', '10m', '25%', '2x', '1+2? (5%)', '6', '4']
     ]);
+    const faults = q('[data-testid="fleet-stats-faults"]');
+    expect(faults.title).toBe('queue-timeout 1');
+    expect(faults.classList.contains('has-faults')).toBe(true);
     expect(host!.textContent).toContain('Not read: buildhost3: tman: unknown flag --all');
   });
 

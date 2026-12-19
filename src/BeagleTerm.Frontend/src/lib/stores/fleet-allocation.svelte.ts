@@ -15,10 +15,12 @@
  */
 import { flushSync } from 'svelte';
 import { tryRequest } from './rpc';
+import { pageVisibility, whileVisible } from './page-visibility.svelte';
 import { on } from './messages';
 import { fleetLeaseStore } from './fleet-leases.svelte';
 import { FLEET_OVERUSE_OWNER, type FleetAllocation, type FleetAllocationChanged, type FleetReserveParams, type FleetSnapshot } from '$lib/types/fleet';
 import { registerReviewHome } from '$lib/utils/review-homes';
+import { pinnedHosts, type PinnedHostSpec } from './pinned-hosts.svelte';
 
 /** A safety net under the pushes, while the window is visible. */
 export const FLEET_ALLOCATION_POLL_MS = 30_000;
@@ -46,7 +48,7 @@ function createFleetAllocationStore() {
   let error = $state<string | null>(null);
   let loading = $state(false);
   let viewers = 0;
-  let timer: ReturnType<typeof setInterval> | undefined;
+  let stopPoll: (() => void) | undefined;
   let stopEvents: (() => void) | undefined;
   let inFlight: Promise<void> | null = null;
 
@@ -85,7 +87,7 @@ function createFleetAllocationStore() {
   }
 
   function onVisible() {
-    if (typeof document === 'undefined' || document.visibilityState === 'visible') void refresh();
+    if (pageVisibility.isVisible()) void refresh();
   }
 
   function start(): () => void {
@@ -97,19 +99,17 @@ function createFleetAllocationStore() {
         apply(typeof next.rev === 'number' ? next : { ...next, rev: p.rev });
       });
       void refresh();
-      timer = setInterval(onVisible, FLEET_ALLOCATION_POLL_MS);
-      if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisible);
+      stopPoll = whileVisible(onVisible, FLEET_ALLOCATION_POLL_MS);
     }
     let stopped = false;
     return () => {
       if (stopped) return;
       stopped = true;
       if (--viewers === 0) {
-        clearInterval(timer);
-        timer = undefined;
+        stopPoll?.();
+        stopPoll = undefined;
         stopEvents?.();
         stopEvents = undefined;
-        if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisible);
       }
     };
   }
@@ -188,3 +188,20 @@ export const fleetPanel = {
 
 // The over-use question for a run no terminal here started is owned by the Fleet panel: the Inbox opens it there.
 registerReviewHome(FLEET_OVERUSE_OWNER, () => fleetPanel.open());
+
+/**
+ * The inventory's machines, as hosts the rail always lists (the generic pinned-hosts seam): each one
+ * the inventory gives an ssh destination, in inventory order, by the machine's own name. A Windows
+ * surface is left out (a window reaches a session server on Linux and macOS hosts), and so is one
+ * with no ssh destination (a WSL distro, a machine marked unreachable). This computer is the rail's
+ * own local row; the seam drops a host that resolves to it.
+ */
+export function inventoryHosts(snapshot: FleetSnapshot | null): PinnedHostSpec[] {
+  return (snapshot?.machines ?? [])
+    .filter((m) => typeof m.ssh === 'string' && m.ssh.length > 0 && m.os !== 'windows')
+    .map((m) => ({ uri: `workspace://${m.ssh}`, label: m.name }));
+}
+
+pinnedHosts.register('inventory', () => inventoryHosts(fleetAllocationStore.snapshot), {
+  start: () => fleetAllocationStore.start()
+});

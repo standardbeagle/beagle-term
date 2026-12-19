@@ -9,6 +9,11 @@ import (
 	"strings"
 )
 
+func init() {
+	declareTargets("desktop", map[string]int{"rename": 1, "close": 1, "attach": 1, "shutdown": 1, "move": 2,
+		"dock": 1, "undock": 1, "pin": 1, "focus": 1, "split": 1})
+}
+
 // cmdDesktop implements `beaglectl desktop …`: the desktops (the window's tabs) a session-server daemon
 // owns, edited from any host's terminal. A desktop belongs to the daemon it was made on, so these talk
 // to THIS host's daemon (or --host's); an edit naming a desktop another host owns is passed through the
@@ -20,7 +25,7 @@ import (
 //	rename <desktop> <name…>              rename a desktop
 //	close <desktop>                       stop showing it as a tab; its work keeps running (attach brings it back)
 //	attach <desktop>                      show a closed desktop as a tab again
-//	shutdown <desktop>                    end a desktop and everything in it (this host's desktops only)
+//	shutdown <desktop>                    end a desktop and everything in it (this host's desktops; its terminals on other hosts through the window)
 //	move <process> <desktop>              move a terminal to another desktop
 //	dock <process> [--size N] [--column C]   put a terminal in the desktop's dock, in column C (an id,
 //	                                      a 1-based position, or a type: preview|compact)

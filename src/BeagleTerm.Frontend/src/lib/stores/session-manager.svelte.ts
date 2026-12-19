@@ -6,6 +6,7 @@ import { notificationStore } from '$lib/stores/notifications.svelte';
 import type { ConnectionKind, SessionManagerState, SessionManagerModel } from '$lib/types/session-models';
 import type { DesktopProcess } from '$lib/types/desktop';
 import type { RepoIdentity } from '$lib/types';
+import type { PlaceDelivery } from '$lib/types/session-models';
 import { learnConnectionKey, managerConnectionKey } from '$lib/utils/connection';
 import type { EndingProcess } from '$lib/stores/desktop-shared';
 import { recordDiagnostic } from '$lib/utils/client-diagnostics';
@@ -42,6 +43,8 @@ interface SmConnectedPayload {
   repo?: RepoIdentity;
   /** The session's command sequence `repo` rides on. */
   repoSeq?: number;
+  /** Where `cwd` is as a project · branch, else a folder (the daemon's rule); absent from an older daemon. */
+  place?: PlaceDelivery;
 }
 
 interface SmStateChangedPayload {
@@ -245,11 +248,13 @@ function createSessionManagerStore() {
         daemonInstanceId: payload.daemonInstanceId,
         ...(opts.profileId ? { profileId: opts.profileId } : {}),
         ...(payload.repo ? { repo: payload.repo } : {}),
-        ...(typeof payload.repoSeq === 'number' ? { repoSeq: payload.repoSeq } : {})
+        ...(typeof payload.repoSeq === 'number' ? { repoSeq: payload.repoSeq } : {}),
+        ...(payload.place ? { place: payload.place } : {})
       };
 
       clearConnecting(payload.correlationId, payload.sessionManagerId);
       hostIdentity.learn(payload.connectionKey, payload.computerName);
+      hostIdentity.learnLabel(payload.connectionKey, payload.hostLabel);
       const next = new Map(managers);
       next.set(payload.sessionManagerId, model);
       managers = next;
@@ -367,12 +372,14 @@ function createSessionManagerStore() {
     // an unrouted `sm:error` no longer needs a special case here because the RPC layer already
     // refuses to match a reply that carries no correlation id.
     unsubscribes.push(
-      on<{ correlationId?: string; sessionManagerId?: string; stage: string; message: string; connectionKey?: string; connectionUri?: string }>(
+      on<{ correlationId?: string; sessionManagerId?: string; stage: string; message: string; connectionKey?: string; connectionUri?: string; hostLabel?: string }>(
         'sm:connecting',
         (payload) => {
           // The backend's key for the URI being connected: a tile that has no session manager yet
           // is keyed by that URI, and only the backend can say what it resolves to.
           learnConnectionKey(payload.connectionUri, payload.connectionKey);
+          // And its label: a host whose connect never succeeds is named by nothing else.
+          hostIdentity.learnLabel(payload.connectionKey, payload.hostLabel);
           flushSync(() => {
             if (payload.sessionManagerId) {
               const next = new Map(connectingByManager);
@@ -392,8 +399,9 @@ function createSessionManagerStore() {
     // A connect that FAILED names its key too — the failed tile is the one that most needs to be
     // found by the connection state reported under it.
     unsubscribes.push(
-      on<{ connectionKey?: string; connectionUri?: string }>('sm:error', (payload) => {
+      on<{ connectionKey?: string; connectionUri?: string; hostLabel?: string }>('sm:error', (payload) => {
         learnConnectionKey(payload?.connectionUri, payload?.connectionKey);
+        hostIdentity.learnLabel(payload?.connectionKey, payload?.hostLabel);
       })
     );
 
@@ -473,6 +481,7 @@ function createSessionManagerStore() {
    */
   function adoptSessionManager(model: SessionManagerModel): void {
     hostIdentity.learn(model.connectionKey, model.computerName);
+    hostIdentity.learnLabel(model.connectionKey, model.hostLabel);
     flushSync(() => {
       const next = new Map(managers);
       next.set(model.id, model);

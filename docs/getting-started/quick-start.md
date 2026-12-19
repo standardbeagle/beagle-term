@@ -52,7 +52,7 @@ Press `Tab` for intelligent completion:
 | `Ctrl+K` | Clear line after cursor |
 | `Ctrl+R` | Reverse search history |
 | `F7` | Show command history |
-| `Ctrl+Shift+D` | Send the process in front to the dock (works inside a running program too) |
+| `Ctrl+Shift+D` | Send the terminal you are using to the dock, or the process in front (works inside a running program too) |
 | `Ctrl+Shift+F` | Into the dock: arrows pick a docked process, `Enter` brings it back, `Delete` shuts it down, `Esc` returns |
 | `F1` | Every app shortcut |
 
@@ -102,14 +102,19 @@ A PTY block ends when its program exits. There is no `/exit` command.
 /claude "Review this PowerShell script"
 ```
 
-### GitHub Copilot Chat
+### ACP Agents (GitHub Copilot CLI, Antigravity, opencode)
 
 ```powershell
-# Start Copilot chat
-/copilot
+# GitHub Copilot CLI as an ACP agent (runs `copilot --acp --stdio`)
+/acp copilot
 
-# Ask a quick question
-/copilot "How do I filter a collection in PowerShell?"
+# Google Antigravity (`agy acp`), or opencode (`opencode acp`, the default for a bare /acp)
+/acp agy
+/acp
+
+# Codex (through `codex-acp`) or Cursor CLI (`agent acp`)
+/acp codex
+/acp cursor
 ```
 
 ## Managing Background Jobs

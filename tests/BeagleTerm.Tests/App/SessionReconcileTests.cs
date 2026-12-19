@@ -23,6 +23,23 @@ public sealed class SessionReconcileTests
 
     // ---- SessionReconciler: sm.reconcile -------------------------------------------------
 
+    /// <summary>A terminal the new daemon says still runs, unheld, is never a loss, whatever else the reply says.</summary>
+    [Theory]
+    [InlineData("""{"known":false,"daemonInstanceId":"d2","stillRunning":{"ids":["p1"],"unnamed":false}}""")]
+    [InlineData("""{"known":true,"daemonInstanceId":"d2","alive":[],"exited":[],"stillRunning":{"ids":["p1"],"unnamed":false}}""")]
+    public void ATerminalThatStillRuns_IsNotLost(string reply)
+    {
+        var result = System.Text.Json.JsonDocument.Parse(reply).RootElement;
+        var verdicts = SessionReconciler.FromSmReconcile(Ok(reply), ["p1", "p2"], recordedDaemonInstanceId: "d1");
+        Assert.StartsWith("Still running.", Assert.IsType<ReconcileVerdict.Unverified>(verdicts["p1"]).Reason);
+        Assert.IsType<ReconcileVerdict.DaemonRestarted>(verdicts["p2"]);
+        Assert.Equal(BeagleTerm.SessionServer.SessionServer.StillRunningMessage, LeftRunning.Reason);
+
+        var listed = SessionReconciler.FromProcessList(result, [new RecordedSession("p1", "d1"), new RecordedSession("p2", "d1")], null);
+        Assert.IsType<ReconcileVerdict.Unverified>(listed["p1"]);
+        Assert.IsType<ReconcileVerdict.DaemonRestarted>(listed["p2"]);
+    }
+
     [Fact]
     public void UnknownManager_IsADaemonRestart_ForEveryProcess_NeverAnExit()
     {
@@ -48,6 +65,52 @@ public sealed class SessionReconcileTests
         Assert.IsType<ReconcileVerdict.Alive>(verdicts["p1"]);
         Assert.Equal(3, Assert.IsType<ReconcileVerdict.Exited>(verdicts["p2"]).ExitCode);
         Assert.Null(Assert.IsType<ReconcileVerdict.Exited>(verdicts["p3"]).ExitCode);
+    }
+
+    [Fact]
+    public void AManagerASuccessorTookOver_UnlistedWasCutOff_NotAnExit()
+    {
+        const string reply = """{ "known": true, "daemonInstanceId": "d2", "alive": [ { "id": "p1" } ], "exited": [ { "id": "p2", "exitCode": 0 } ], "lost": [] }""";
+        var verdicts = SessionReconciler.FromSmReconcile(Ok(reply), ["p1", "p2", "p3"], recordedDaemonInstanceId: "d1");
+
+        Assert.IsType<ReconcileVerdict.Alive>(verdicts["p1"]);
+        Assert.IsType<ReconcileVerdict.Exited>(verdicts["p2"]);
+        Assert.Equal("d2", Assert.IsType<ReconcileVerdict.DaemonRestarted>(verdicts["p3"]).DaemonInstanceId);
+        // The daemon it was recorded under, still answering: it ended.
+        Assert.IsType<ReconcileVerdict.Exited>(SessionReconciler.FromSmReconcile(Ok(reply), ["p3"], recordedDaemonInstanceId: "d2")["p3"]);
+    }
+
+    [Fact]
+    public void WhatWentWithThePtyHost_IsALoss_NotAnExit_OnTheSameDaemon()
+    {
+        var reconciled = SessionReconciler.FromSmReconcile(
+            Ok("""{ "known": true, "daemonInstanceId": "d1", "alive": [], "exited": [ { "id": "p1", "exitCode": -1 } ], "lost": [], "lostWithHost": [ "p1", "p2" ] }"""),
+            ["p1", "p2", "p3"]);
+        Assert.IsType<ReconcileVerdict.DaemonRestarted>(reconciled["p1"]);
+        Assert.IsType<ReconcileVerdict.DaemonRestarted>(reconciled["p2"]);
+        Assert.IsType<ReconcileVerdict.Exited>(reconciled["p3"]);
+
+        using var list = JsonDocument.Parse("""{ "daemonInstanceId": "d1", "processes": [ { "id": "p1", "state": "exited" }, { "id": "p4", "state": "running" } ], "lostWithHost": [ "p1", "p2" ] }""");
+        var listed = SessionReconciler.FromProcessList(list.RootElement,
+            [new("p1", "d1"), new("p2", "d1"), new("p3", "d1"), new("p4", "d1")], null);
+        Assert.IsType<ReconcileVerdict.DaemonRestarted>(listed["p1"]);
+        Assert.IsType<ReconcileVerdict.DaemonRestarted>(listed["p2"]);
+        Assert.IsType<ReconcileVerdict.Exited>(listed["p3"]);
+        Assert.IsType<ReconcileVerdict.Alive>(listed["p4"]);
+    }
+
+    [Fact]
+    public void AnExitThatNamesWhatItWasLostWith_IsSentToThePageAsAnInterruption()
+    {
+        using var lost = JsonDocument.Parse("""{ "processId": "p1", "sessionManagerId": "sm", "exitCode": -1, "exitCodeKnown": false, "lostWith": "terminal-host" }""");
+        var fields = BridgeNotificationRouter.LostWith(lost.RootElement)!;
+        Assert.Equal(new[] { "p1" }, Assert.IsType<string?[]>(fields["processIds"]));
+        Assert.Equal("daemon-restarted", fields["reason"]);
+        Assert.Equal("terminal-host", fields["lostWith"]);
+        Assert.Equal("sm", fields["sessionManagerId"]);
+
+        using var exit = JsonDocument.Parse("""{ "processId": "p1", "exitCode": 0, "lostWith": null }""");
+        Assert.Null(BridgeNotificationRouter.LostWith(exit.RootElement));
     }
 
     [Fact]

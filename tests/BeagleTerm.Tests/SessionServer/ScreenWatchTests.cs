@@ -587,6 +587,30 @@ public class ScreenWatchTests
     }
 
     [Fact]
+    public async Task Watch_SaysWhenCtrlZStopsTheProgram_AndWhenItRunsAgain()
+    {
+        using var d = Daemon.Create();
+        var stopped = false;
+        d.Process.UnderJobParent = true;
+        d.Process.StoppedProbe = _ => stopped;
+        var (client, lines) = d.Connect();
+        await d.CallAsync(client, "process.watch", new { processId = d.Process.Id });
+        await UntilAsync(lines, ev => ev.Length > 0);
+
+        stopped = true;
+        Assert.True(d.Process.RefreshSuspended());
+        var e = await UntilAsync(lines, ev => ev.Any(x => StateOf(x) == "suspended"));
+        Assert.Contains(e, x => StateOf(x) == "suspended");
+
+        stopped = false;
+        Assert.True(d.Process.RefreshSuspended());
+        e = await UntilAsync(lines, ev => ev.Length > 0 && Type(ev[^1]) == "state" && StateOf(ev[^1]) != "suspended");
+        Assert.NotEqual("suspended", StateOf(e[^1]));
+
+        static string? StateOf(JsonElement x) => x.TryGetProperty("state", out var s) ? s.GetString() : null;
+    }
+
+    [Fact]
     public async Task AStalledWatcher_NeitherStallsTheTerminal_NorKeepsItsBacklog()
     {
         using var d = Daemon.Create();

@@ -8,6 +8,7 @@ import type { Desktop } from '$lib/types/desktop';
 export type WindowCommand =
   | { cmd: 'rename'; process: string; name: string }
   | { cmd: 'report' }
+  | { cmd: 'feedback'; text?: string }
   | { cmd: 'split'; process?: string; desktop?: string; off?: boolean };
 
 export interface WindowCommandDeps {
@@ -17,6 +18,8 @@ export interface WindowCommandDeps {
   splitWith: (desktopId: string, processId: string) => void;
   closeSplit: (desktopId: string) => void;
   openReport: () => void;
+  /** Opens Send feedback with the CLI's text filled in (`beaglectl feedback <text>`). Optional for callers with no window. */
+  openFeedback?: (text: string) => void;
 }
 
 /** A process is addressed by the daemon's id (what `term list` prints) or the desktop's own id. */
@@ -40,6 +43,11 @@ export function applyWindowCommand(c: WindowCommand, deps: WindowCommandDeps): s
     deps.openReport();
     return undefined;
   }
+  if (c.cmd === 'feedback') {
+    if (!deps.openFeedback) return 'feedback needs a window';
+    deps.openFeedback(typeof c.text === 'string' ? c.text.slice(0, 4000) : '');
+    return undefined;
+  }
   if (c.cmd === 'rename') {
     const name = (c.name ?? '').trim().slice(0, 80); // a tab title, not a document
     if (!name) return 'rename needs a non-empty name';
@@ -49,6 +57,8 @@ export function applyWindowCommand(c: WindowCommand, deps: WindowCommandDeps): s
     return undefined;
   }
   if (c.cmd === 'split') {
+    // A terminal that was named and is not here is an error, never "then the active desktop".
+    if (c.process != null && !locateProcess(deps.desktops(), c.process)) return `no terminal ${c.process}`;
     const desktopId = c.desktop ?? (c.process ? locateProcess(deps.desktops(), c.process)?.desktopId : undefined) ?? deps.activeDesktopId();
     if (!desktopId) return 'no desktop to split';
     if (c.off) {

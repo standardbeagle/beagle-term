@@ -126,7 +126,7 @@ internal sealed class AiRpcHandler : RpcHandlerBase
             return;
         }
 
-        // Owner-checked like acp.input / copilot.send: typing into a CLI another window holds is
+        // Owner-checked like acp.input: typing into a CLI another window holds is
         // a mutation of that window's conversation. A detached session has no holder and stays
         // usable by anyone, which is the reattach contract (see OwnershipGuard).
         if (await OwnershipGuard.RefuseIfForeignAsync(client, request, _journal.OwnerOf(sessionId), cancellationToken))

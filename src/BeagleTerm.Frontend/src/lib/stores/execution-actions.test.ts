@@ -887,6 +887,30 @@ describe('sm:exec:started handler', () => {
     return { ctx, actions };
   }
 
+  // The user queued a command and scrolled up to read: its start renames the block and restarts its
+  // clock, and the pane must not take that for a command just run (Terminal.svelte, pane-follow.ts).
+  it('a queued command that starts is the same block to the pane following its end', async () => {
+    const { endsWithNewBlock, submitTimes } = await import('$lib/utils/pane-follow');
+    vi.useFakeTimers();
+    try {
+      const { ctx, actions } = setup();
+      const list = () => ctx.processStates.get(processId)!.executions;
+      const before = submitTimes(list());
+      actions.executeOn({ desktopId, processId }, 'Get-Process', true);
+      expect(endsWithNewBlock(before, list())).toBe(true);
+      const queued = submitTimes(list());
+      const { id, startTime } = { ...list()[0] };
+
+      vi.advanceTimersByTime(60_000);
+      emit('sm:exec:started', { sessionId: 'sm-1', executionId: 'server-1', clientExecutionId: id });
+      expect(list()[0].id).toBe('server-1');
+      expect(list()[0].startTime.getTime()).toBeGreaterThan(startTime.getTime());
+      expect(endsWithNewBlock(queued, list())).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('measures fe.cmd.started from the keypress, so work before sm:exec is counted', () => {
     // The submit mark used to be taken in submit(), AFTER a pty:resolveCommand round trip had come
     // back — invisible to fe.cmd.*. Routing now rides sm:exec itself; the mark still starts at the
@@ -1155,7 +1179,6 @@ describe('createPtyExecution passes sessionManagerId', () => {
     const execId = actions.createPtyExecution('/x htop', {
       command: 'htop',
       args: ['--tree'],
-      host: 'wsl://Ubuntu',
       psSessionId: 'ps-1',
       sessionManagerId: 'sm-1'
     });
@@ -1167,7 +1190,6 @@ describe('createPtyExecution passes sessionManagerId', () => {
     if (ptyOutput.type === 'pty') {
       expect(ptyOutput.command).toBe('htop');
       expect(ptyOutput.args).toEqual(['--tree']);
-      expect(ptyOutput.host).toBe('wsl://Ubuntu');
       expect(ptyOutput.psSessionId).toBe('ps-1');
       expect(ptyOutput.sessionManagerId).toBe('sm-1');
     }

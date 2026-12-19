@@ -1,0 +1,260 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
+using BeagleTerm.Agents;
+
+namespace BeagleTerm.SessionServer;
+
+/// <summary>
+/// What the <c>/claude</c> queue adapter needs of the daemon's processes: a live chat's turn state, and a write
+/// into its stdin through the daemon's one input writer. <see cref="ProcessRpcHandler"/> implements it; tests fake it.
+/// </summary>
+internal interface IClaudeChatProcesses
+{
+    /// <summary>The turn state of a live <c>/claude</c> chat that can be written to now, or null (gone, exited, read-only).</summary>
+    AgentTurnSnapshot? TurnsOf(string processId);
+
+    /// <summary>
+    /// Writes <paramref name="bytes"/> to the chat's stdin; <paramref name="turnStart"/> makes it a turn's prompt (B11).
+    /// Throws when it was not written.
+    /// </summary>
+    void Write(string processId, byte[] bytes, bool turnStart);
+}
+
+/// <summary>
+/// The prompt queue's view of a <c>/claude</c> chat (design §6.1, D2b): a pipes <see cref="ManagedProcess"/> speaking
+/// stream-json. The daemon builds the stream-json user message itself and starts the turn through the turn tracking
+/// (<c>WriteTurnStart</c>, through <see cref="TerminalInputWriter"/>), so draining never depends on an attached window.
+///
+/// <para>
+/// The facts it turns into the queue's <c>On…</c> calls:
+/// <list type="bullet">
+/// <item>A turn's end (<see cref="OnTurnAnnounced"/>): the <c>result</c> line's outcome. A turn the daemon or the user
+/// asked to interrupt that ends with a <c>result</c> (whatever the result says — the CLI reports an interrupted turn as
+/// an error) ended <c>cancelled</c>; an exit is still an exit.</item>
+/// <item>Stop from a client (<see cref="OnClientInput"/>: a <c>control_request</c> <c>interrupt</c> on stdin): the
+/// queue pauses, as ACP's <c>acp.abort</c> does.</item>
+/// <item>A permission prompt (<c>can_use_tool</c>, which also carries <c>AskUserQuestion</c>) still unanswered after
+/// <see cref="PermissionGrace"/> pauses the queue. The window answers some prompts by itself (its auto-approve
+/// modes) within milliseconds; those are not the user's to decide and do not pause it. Answered, withdrawn
+/// (<c>control_cancel_request</c>) or ended with its turn, a prompt is no longer pending.</item>
+/// <item>A restart's adoption (<see cref="ExpectAdoption"/>): decided on the new CLI's <c>system/init</c> — the
+/// <c>--resume</c> it was spawned with is proven when the init names the same conversation.</item>
+/// </list>
+/// </para>
+/// </summary>
+internal sealed class ClaudeChatQueueAgent : IChatQueueAgent, IDisposable
+{
+    private readonly IClaudeChatProcesses _processes;
+    private readonly TimeProvider _time;
+    private ChatQueueService? _queue;
+
+    /// <summary>The turn ordinal an interrupt was asked of, per chat: that turn's end is a cancellation.</summary>
+    private readonly ConcurrentDictionary<string, long> _interrupted = new(StringComparer.Ordinal);
+
+    /// <summary>Unanswered permission prompts per chat, by request id, with the timer that pauses the queue.</summary>
+    private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, ITimer>> _pending = new(StringComparer.Ordinal);
+
+    /// <summary>A restart waiting for its CLI's init: new chat → (old chat, the conversation its <c>--resume</c> named).</summary>
+    private readonly ConcurrentDictionary<string, (string OldChat, string? ResumeSessionId)> _adoptions = new(StringComparer.Ordinal);
+
+    /// <summary>The conversation each chat's CLI announced in its init line (D8 hands that conversation to a terminal).</summary>
+    private readonly ConcurrentDictionary<string, string> _sessions = new(StringComparer.Ordinal);
+
+    private int _disposed;
+
+    public ClaudeChatQueueAgent(IClaudeChatProcesses processes, TimeProvider? time = null)
+    {
+        _processes = processes;
+        _time = time ?? TimeProvider.System;
+    }
+
+    /// <summary>How long a permission prompt may stay unanswered before it pauses the queue.</summary>
+    public TimeSpan PermissionGrace { get; set; } = TimeSpan.FromSeconds(2);
+
+    /// <summary>The queue this adapter feeds. Set once, right after the queue is built over this adapter.</summary>
+    public ChatQueueService Queue
+    {
+        get => _queue ?? throw new InvalidOperationException("The queue is not wired");
+        set => _queue = value;
+    }
+
+    // ---- IChatQueueAgent ------------------------------------------------------------------------------
+
+    public bool IsTurnRunning(string chatId) => _processes.TurnsOf(chatId)?.Running ?? false;
+
+    public bool HasPendingQuestion(string chatId) => _pending.TryGetValue(chatId, out var p) && !p.IsEmpty;
+
+    public void StartTurn(string chatId, string text, Action accepted)
+    {
+        var turns = _processes.TurnsOf(chatId) ?? throw new KeyNotFoundException("The chat is not running.");
+        if (turns.Running) throw new InvalidOperationException("Claude is still answering.");
+        // Claimed: what `accepted` sends (the prompt as the user's message) goes ahead of the turn's announcements.
+        accepted();
+        _processes.Write(chatId, UserMessage(text), turnStart: true);
+    }
+
+    public void Interrupt(string chatId)
+    {
+        if (_processes.TurnsOf(chatId) is { Running: true } turns) _interrupted[chatId] = turns.TurnOrdinal;
+        _processes.Write(chatId, InterruptRequest(), turnStart: false);
+    }
+
+    // ---- facts --------------------------------------------------------------------------------------------
+
+    /// <summary>A turn announcement of the chat's process (<see cref="ManagedProcess.TurnObserved"/>).</summary>
+    public void OnTurnAnnounced(string chatId, AgentTurnAnnouncement announcement)
+    {
+        if (announcement.Kind != AgentTurnKinds.Ended) return;
+        var state = announcement.State;
+        // An "ended"-kind change to an OPEN turn (it became uncertain, an error was noted) ended nothing.
+        if (state.CompletedOrdinal == 0 || state.Running) return;
+        // The outcome of the turn this announcement ended; one that ended none (a flag changed) has none.
+        var outcome = state.LastOutcome is { } last && last.Ordinal == state.CompletedOrdinal ? last.Outcome : null;
+        if (_interrupted.TryGetValue(chatId, out var asked) && asked <= state.CompletedOrdinal)
+        {
+            _interrupted.TryRemove(new KeyValuePair<string, long>(chatId, asked));
+            if (asked == state.CompletedOrdinal && outcome != AgentTurnOutcomes.Exited) outcome = AgentTurnOutcomes.Cancelled;
+        }
+        // A turn that ended took its prompts with it: nothing it asked can still be answered.
+        ClearPending(chatId);
+        Queue.Post(q => q.OnTurnEndedAsync(chatId, state.CompletedOrdinal, outcome));
+    }
+
+    /// <summary>A fact from the chat's stdout (<see cref="ClaudeStreamWatcher"/>).</summary>
+    public void OnOutputFact(string chatId, ClaudeFact fact)
+    {
+        switch (fact.Kind)
+        {
+            case ClaudeFactKind.Init:
+                if (fact.Id is { Length: > 0 } announced) _sessions[chatId] = announced;
+                if (_adoptions.TryRemove(chatId, out var adoption))
+                {
+                    var proven = adoption.ResumeSessionId is { } resumed
+                        && string.Equals(resumed, fact.Id, StringComparison.OrdinalIgnoreCase);
+                    Queue.Post(q => q.AdoptAsync(chatId, adoption.OldChat, proven));
+                }
+                break;
+            case ClaudeFactKind.PermissionAsked:
+                OnPermissionAsked(chatId, fact.Id!);
+                break;
+            case ClaudeFactKind.PermissionWithdrawn:
+                Settle(chatId, fact.Id!);
+                break;
+        }
+    }
+
+    /// <summary>
+    /// A client wrote <paramref name="bytes"/> to the chat's stdin. Called BEFORE the write, so a Stop is the queue's
+    /// fact before the CLI can answer it.
+    /// </summary>
+    public void OnClientInput(string chatId, ReadOnlySpan<byte> bytes)
+    {
+        foreach (var fact in ClaudeStreamFacts.ReadInput(bytes))
+        {
+            switch (fact.Kind)
+            {
+                case ClaudeFactKind.Interrupt:
+                    if (_processes.TurnsOf(chatId) is { Running: true } turns) _interrupted[chatId] = turns.TurnOrdinal;
+                    Queue.Post(q => q.OnUserStopAsync(chatId));
+                    break;
+                case ClaudeFactKind.Answered:
+                    Settle(chatId, fact.Id!);
+                    break;
+            }
+        }
+    }
+
+    /// <summary>The conversation the chat's CLI announced (its init's <c>session_id</c>), or null before the init.</summary>
+    public string? SessionIdOf(string chatId) => _sessions.TryGetValue(chatId, out var id) ? id : null;
+
+    /// <summary>The chat's CLI is gone. <paramref name="pauseReason"/>: why, when it is not just an exit (a handover).</summary>
+    public void OnExited(string chatId, string? pauseReason = null)
+    {
+        ClearPending(chatId);
+        _interrupted.TryRemove(chatId, out _);
+        _adoptions.TryRemove(chatId, out _);
+        _sessions.TryRemove(chatId, out _);
+        Queue.Post(q => q.OnAgentExitedAsync(chatId, pauseReason));
+    }
+
+    /// <summary>
+    /// <paramref name="newChat"/> restarts <paramref name="oldChat"/> and takes its queue once its CLI announces
+    /// itself: it drains when the init names <paramref name="resumeSessionId"/> (the <c>--resume</c> took), and pauses
+    /// otherwise ("fresh conversation"). Registered before the new process's first byte is read.
+    /// </summary>
+    public void ExpectAdoption(string newChat, string oldChat, string? resumeSessionId)
+        => _adoptions[newChat] = (oldChat, resumeSessionId);
+
+    /// <summary>
+    /// A restart waits to take <paramref name="oldChat"/>'s queue. The window forgets the chat it restarted once the
+    /// new CLI has announced itself — which the daemon has heard first — so its close must not delete what the
+    /// adoption is about to move.
+    /// </summary>
+    public bool AdoptionPendingFor(string oldChat) => _adoptions.Values.Any(a => a.OldChat == oldChat);
+
+    private void OnPermissionAsked(string chatId, string requestId)
+    {
+        if (Volatile.Read(ref _disposed) == 1) return;
+        var pending = _pending.GetOrAdd(chatId, _ => new ConcurrentDictionary<string, ITimer>(StringComparer.Ordinal));
+        var timer = _time.CreateTimer(_ =>
+        {
+            if (_pending.TryGetValue(chatId, out var still) && still.ContainsKey(requestId))
+                Queue.Post(q => q.OnPermissionRequestedAsync(chatId));
+        }, null, PermissionGrace, Timeout.InfiniteTimeSpan);
+        if (!pending.TryAdd(requestId, timer)) timer.Dispose();
+    }
+
+    private void Settle(string chatId, string requestId)
+    {
+        if (_pending.TryGetValue(chatId, out var pending) && pending.TryRemove(requestId, out var timer)) timer.Dispose();
+    }
+
+    private void ClearPending(string chatId)
+    {
+        if (!_pending.TryRemove(chatId, out var pending)) return;
+        foreach (var timer in pending.Values) timer.Dispose();
+    }
+
+    // ---- the stream-json the daemon writes ----------------------------------------------------------------
+
+    /// <summary>The stream-json user envelope the CLI reads a prompt from, one line.</summary>
+    internal static byte[] UserMessage(string text) => Line(w =>
+    {
+        w.WriteString("type", "user");
+        w.WriteStartObject("message");
+        w.WriteString("role", "user");
+        w.WriteString("content", text);
+        w.WriteEndObject();
+    });
+
+    /// <summary>A <c>control_request</c> <c>interrupt</c>, one line. Its id says it is the queue's own.</summary>
+    internal static byte[] InterruptRequest() => Line(w =>
+    {
+        w.WriteString("type", "control_request");
+        w.WriteString("request_id", "bt-queue-" + Guid.NewGuid().ToString("N"));
+        w.WriteStartObject("request");
+        w.WriteString("subtype", "interrupt");
+        w.WriteEndObject();
+    });
+
+    private static byte[] Line(Action<Utf8JsonWriter> body)
+    {
+        var buffer = new System.Buffers.ArrayBufferWriter<byte>();
+        using (var w = new Utf8JsonWriter(buffer, new JsonWriterOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }))
+        {
+            w.WriteStartObject();
+            body(w);
+            w.WriteEndObject();
+        }
+        var bytes = new byte[buffer.WrittenCount + 1];
+        buffer.WrittenSpan.CopyTo(bytes);
+        bytes[^1] = (byte)'\n';
+        return bytes;
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
+        foreach (var chat in _pending.Keys.ToList()) ClearPending(chat);
+    }
+}

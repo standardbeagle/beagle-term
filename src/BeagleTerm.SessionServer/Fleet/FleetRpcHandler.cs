@@ -10,14 +10,16 @@ namespace BeagleTerm.SessionServer.Fleet;
 /// <c>fleet.*</c> — agents take turns on shared machines (docs/features/fleet-leases.md).
 ///
 /// <para>
-/// <b>One owner: the daemon of the computer running the BeagleTerm window</b> (the <c>--local</c>
-/// daemon). Leases must be one table that every host's agents see, and daemons never talk to each
-/// other (<see cref="DesktopForwarding"/>): the window is the only thing that reaches every host, and
-/// the daemon beside it is the only one every window-relayed request can reach. So this handler runs
-/// in one of two modes. With a table (the local daemon) it decides. Without one (a WSL/SSH daemon) it
+/// <b>One owner</b> (<see cref="FleetHome"/>): the daemon on the inventory's hub when
+/// <c>machines.kdl</c> names one, else the daemon of the computer running the BeagleTerm window (the
+/// <c>--local</c> daemon). Leases must be one table that every host's agents see, and daemons never
+/// talk to each other (<see cref="DesktopForwarding"/>): the window is the only thing that reaches
+/// every host. So this handler runs in one of two modes. On the owner it decides — with or without a
+/// window, so the agents on the hub keep their leases while the user's computer sleeps. Elsewhere it
 /// proves the caller from its token, hands the request to ONE window as <c>fleet.forwardRequested</c>
 /// (<see cref="WindowRequests"/>, the mechanism <c>desktop.forward</c> and <c>window.call</c> share),
-/// and the window performs it on the local daemon on that caller's behalf.
+/// and the window performs it on the owner (<c>fleet.home</c> says which daemon that is) on that
+/// caller's behalf.
 /// </para>
 ///
 /// <para>
@@ -45,6 +47,8 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
     internal static readonly TimeSpan ForwardTimeout = TimeSpan.FromSeconds(30);
     internal static readonly TimeSpan MaxWait = TimeSpan.FromSeconds(25);
     internal static readonly TimeSpan SweepEvery = TimeSpan.FromSeconds(15);
+    /// <summary>How long a waiting lease outlives the connection that waited on it (a redial renews it from a new one).</summary>
+    internal static readonly TimeSpan WaiterGoneGrace = TimeSpan.FromSeconds(20);
 
     internal static readonly IReadOnlyDictionary<string, string> Reasons = new Dictionary<string, string>
     {
@@ -58,7 +62,7 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
         ["in-use"] = "That resource is leased or waited for; release it first",
         ["invalid"] = "That resource is not valid",
         ["not-saved"] = "The resource list could not be saved",
-        ["no-window"] = "The fleet's leases live with the BeagleTerm window, and no window is attached to this host's daemon",
+        ["no-window"] = "This host's daemon reaches the fleet's lease table through the BeagleTerm window, and no window is attached to it",
         ["timeout"] = "The BeagleTerm window did not answer in time",
         ["window-gone"] = "The BeagleTerm window closed before answering",
         ["unreachable"] = "The computer running the BeagleTerm window could not be reached",
@@ -68,10 +72,11 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
         ["not-here"] = "This daemon does not aggregate the fleet; the daemon beside the BeagleTerm window does",
         ["refused"] = "tman refused the reservation",
         ["cancelled"] = "The reservation was cancelled before its turn came",
+        ["ambiguous"] = "This terminal holds more than one lease, and other agents in it may be using them: name the one to release (beaglectl fleet release <id>), or release them all (--all)",
     };
 
     /// <summary>The fields a forwarded request may carry; anything else (a token, an onBehalfOf, force) stays here.</summary>
-    private static readonly string[] ForwardFields = ["target", "reason", "ttlMs", "waitMs", "leaseId", "all", "name", "kind", "capacity",
+    private static readonly string[] ForwardFields = ["target", "reason", "ttlMs", "waitMs", "leaseId", "all", "only", "name", "kind", "capacity",
         "machine", "allocationId", "queue", "cores", "memMb", "slots", "wait", "agentSession", "agentLabel", "parent", "days",
         "incident", "action", "note"];
 
@@ -83,6 +88,13 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
 
     private readonly FleetLeaseTable? _table;
     private readonly FleetResourceFile? _file;
+    private readonly FleetLeaseFile? _leaseFile;
+    private readonly FleetHome _home;
+    private volatile bool _restored;
+    // Owner: a queued lease whose waiter asked to tie it to its connection (whileConnected), by lease id → client id.
+    private readonly ConcurrentDictionary<string, string> _waitingOn = new(StringComparer.Ordinal);
+    // Elsewhere: the same, for a lease forwarded to the owner, by lease id → (client id, process id).
+    private readonly ConcurrentDictionary<string, (string ClientId, string ProcessId)> _forwardedWaits = new(StringComparer.Ordinal);
     private readonly WindowRequests _forwards;
     private readonly DesktopChangeFeed _feed;
     private readonly Func<string, bool> _isLive;
@@ -101,22 +113,36 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
     /// <summary>The window holding a process, preferred for its forwards. Set by the server.</summary>
     internal Func<string, string?>? HolderOf { get; set; }
 
-    /// <summary>Whether this daemon owns the lease table.</summary>
-    internal bool IsOwner => _table is not null;
+    /// <summary>Whether this daemon owns the lease table (false while that is still being decided).</summary>
+    internal bool IsOwner => _table is not null && _home.Owns;
+
+    /// <summary>Who owns the table, as this daemon decided it.</summary>
+    internal FleetHome Home => _home;
 
     internal FleetLeaseTable? Table => _table;
 
     /// <summary>Fleet allocation on this daemon (holds, the agent gate; the aggregator on the owner). Null when not wired.</summary>
     internal FleetAllocations? Allocations { get; }
 
-    /// <param name="table">The lease table on the owning (local) daemon; null on every other.</param>
+    /// <param name="table">The lease table on a daemon that may own it (<see cref="FleetHome.MayOwn"/>); null on every other.</param>
     /// <param name="file">Where the table's resources persist; null keeps them in memory (tests).</param>
+    /// <param name="home">Who owns the table; null means a daemon given a table owns it.</param>
+    /// <param name="leaseFile">Where the owner's leases persist across its restart; null puts them beside <paramref name="file"/> (in memory without one).</param>
     public FleetRpcHandler(FleetLeaseTable? table, FleetResourceFile? file, DesktopChangeFeed feed,
-        Func<string, bool> isLive, Func<string, string?> nameOf, TimeProvider? time = null, FleetAllocations? allocations = null)
+        Func<string, bool> isLive, Func<string, string?> nameOf, TimeProvider? time = null, FleetAllocations? allocations = null,
+        FleetHome? home = null, FleetLeaseFile? leaseFile = null)
     {
         _table = table;
+        _home = home ?? FleetHome.Fixed(table is not null);
+        _leaseFile = table is null ? null : leaseFile ?? (file is null ? null : FleetLeaseFile.Beside(file));
         Allocations = allocations;
-        if (allocations is not null) allocations.HoldChanged = AnnounceHold;
+        if (allocations is not null)
+        {
+            allocations.HoldChanged = AnnounceHold;
+            // The panel's lease rows: this daemon's table when it owns it, else the window's copy of the owner's.
+            allocations.Leases = PanelLeases;
+            allocations.Resources = PanelResources;
+        }
         _file = file;
         _feed = feed;
         _isLive = isLive;
@@ -125,8 +151,17 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
         _forwards = new WindowRequests(feed, MaxPendingForwards);
         if (_table is not null)
         {
-            _table.Changed = Announce;
+            _table.Changed = change =>
+            {
+                if (!_home.Owns) return;
+                if (change.Type == EventTypes.FleetReleased || change.Lease.State == "held") _waitingOn.TryRemove(change.Lease.Id, out _);
+                Announce(change);
+                Persist();
+            };
             _sweep = _time.CreateTimer(_ => _table.ExpireStale(), null, SweepEvery, SweepEvery);
+            var owner = _table;
+            if (_home.Decided.IsCompleted) { if (_home.Owns) TakeOwnership(owner); }
+            else _ = _home.Decided.ContinueWith(t => { if (t.IsCompletedSuccessfully && t.Result) TakeOwnership(owner); }, TaskScheduler.Default);
         }
         Register("fleet.lease", RpcWork.Plumbing, (c, r, ct) => Route(c, r, "fleet.lease", needsHolder: true, ct));
         Register("fleet.renew", RpcWork.Plumbing, (c, r, ct) => Route(c, r, "fleet.renew", needsHolder: true, ct));
@@ -136,6 +171,12 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
         Register("fleet.addResource", RpcWork.Plumbing, (c, r, ct) => Route(c, r, "fleet.addResource", needsHolder: false, ct));
         Register("fleet.removeResource", RpcWork.Plumbing, (c, r, ct) => Route(c, r, "fleet.removeResource", needsHolder: false, ct));
         Register("fleet.forwardResult", RpcWork.Plumbing, HandleForwardResult);
+        Register("fleet.leaseRows", RpcWork.Plumbing, HandleLeaseRows);
+        Register("fleet.home", RpcWork.Plumbing, async (c, r, ct) =>
+        {
+            await _home.OwnsAsync(ct).ConfigureAwait(false);
+            await c.ReplyAsync(r, _home.Wire(aggregates: Allocations?.Aggregates == true), ct).ConfigureAwait(false);
+        });
         Register("fleet.allocation", RpcWork.Plumbing, (c, r, ct) => RouteAllocation(c, r, "fleet.allocation", ct));
         Register("fleet.subscribe", RpcWork.Plumbing, (c, r, ct) => RouteAllocation(c, r, "fleet.subscribe", ct));
         Register("fleet.unsubscribe", RpcWork.Plumbing, (c, r, ct) => RouteAllocation(c, r, "fleet.unsubscribe", ct));
@@ -160,6 +201,8 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
     public void CleanupClient(string clientId)
     {
         _forwards.ForgetWindow(clientId);
+        ForgetWaiter(clientId);
+        ForgetMirror(clientId);
         Allocations?.Unsubscribe(clientId);
         Allocations?.Holds.ReleaseHolder(WindowHolder(clientId), "window-closed");
     }
@@ -177,11 +220,17 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
     internal void OnProcessGone(string processId)
     {
         Allocations?.OnProcessGone(processId);
-        if (_table is not null)
+        if (IsOwner)
         {
             _table.ReleaseHolder(new FleetHolder(FleetHolder.LocalHost, processId, null), "holder-exited");
             return;
         }
+        ForwardExit(processId);
+    }
+
+    /// <summary>Elsewhere: what <paramref name="processId"/> holds on the owner through the window is given up (each once).</summary>
+    private void ForwardExit(string processId)
+    {
         if (_forwardedReserves.TryRemove(processId, out _))
         {
             _ = Task.Run(async () =>
@@ -205,6 +254,60 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
     private static Task FailAsync(ServerClient client, JsonRpcRequest request, string reason, CancellationToken ct) =>
         client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, Reasons[reason], new { reason }, ct);
 
+    /// <summary>One of the caller's leases, as an <c>ambiguous</c> refusal lists it.</summary>
+    internal sealed record HeldLease(string Id, string? Resource, string? Target, string? State, string? Reason);
+
+    /// <summary>
+    /// The <c>ambiguous</c> refusal of a release with no id: nothing was released, and the message lists
+    /// the terminal's leases (ids, where, why — the caller's own, not secrets) so it can name its own.
+    /// </summary>
+    private static Task FailAmbiguousAsync(ServerClient client, JsonRpcRequest request, IReadOnlyList<HeldLease>? leases, CancellationToken ct)
+    {
+        var message = leases is { Count: > 1 } ? AmbiguousMessage(leases) : Reasons["ambiguous"];
+        return client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, message,
+            new { reason = "ambiguous", leases = (leases ?? []).Select(l => l.Id).ToList() }, ct);
+    }
+
+    /// <summary>"this terminal holds 2 leases (lease-a on basebox-win: e2e 1234; lease-b waiting for e2e-windows); name one: ..."</summary>
+    internal static string AmbiguousMessage(IReadOnlyList<HeldLease> leases)
+    {
+        var each = leases.Select(l =>
+        {
+            var where = l.State == "held" && !string.IsNullOrEmpty(l.Resource) ? $"on {l.Resource}" : $"waiting for {l.Target ?? l.Resource ?? "?"}";
+            return string.IsNullOrWhiteSpace(l.Reason) ? $"{l.Id} {where}" : $"{l.Id} {where}: {l.Reason}";
+        });
+        return $"Refused: this terminal holds {leases.Count} leases ({string.Join("; ", each)}), and other agents in it may be using them; "
+            + "name one: beaglectl fleet release <id>, or --all to release every one";
+    }
+
+    /// <summary>Elsewhere: the caller's leases on the owner, read through the window, for an <c>ambiguous</c> refusal's message. Null if unreadable.</summary>
+    private async Task<IReadOnlyList<HeldLease>?> ForwardedLeasesOfAsync(string processId, CancellationToken ct)
+    {
+        var answer = await ForwardAsync("fleet.status", new JsonObject(), processId, _nameOf(processId), ForwardTimeout, ct).ConfigureAwait(false);
+        if (answer is not { Ok: true, Result: { ValueKind: JsonValueKind.Object } r }
+            || !r.TryGetProperty("leases", out var ls) || ls.ValueKind != JsonValueKind.Array) return null;
+        var mine = new List<HeldLease>();
+        foreach (var l in ls.EnumerateArray())
+        {
+            if (l.ValueKind != JsonValueKind.Object || !l.TryGetProperty("mine", out var m) || m.ValueKind != JsonValueKind.True) continue;
+            if (Str(l, "id") is not { Length: > 0 and <= MaxIdChars } id) continue;
+            mine.Add(new HeldLease(id, BoundedId(Str(l, "resource")), BoundedId(Str(l, "target")), BoundedId(Str(l, "state")),
+                EventTypes.Bound(Str(l, "reason"), FleetLeaseTable.MaxReasonChars)));
+        }
+        return mine;
+    }
+
+    private static string? BoundedId(string? s) => EventTypes.Bound(s, MaxIdChars);
+
+    /// <summary>The ids a release's answer says it ended (<c>{released: [{id}]}</c>).</summary>
+    private static IEnumerable<string> ReleasedIds(JsonElement? result)
+    {
+        if (result is not { ValueKind: JsonValueKind.Object } r || !r.TryGetProperty("released", out var rel) || rel.ValueKind != JsonValueKind.Array)
+            yield break;
+        foreach (var l in rel.EnumerateArray())
+            if (l.ValueKind == JsonValueKind.Object && Str(l, "id") is { Length: > 0 } id) yield return id;
+    }
+
     private static string ReasonOrFailed(string? reason) => reason is not null && Reasons.ContainsKey(reason) ? reason : "failed";
 
     // ---- routing ----------------------------------------------------------------------------------
@@ -212,8 +315,13 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
     private async Task Route(ServerClient client, JsonRpcRequest request, string method, bool needsHolder, CancellationToken ct)
     {
         if (request.GetStringParam(ProcessTokens.Param) is null) client.TryDeclareWindow(request);
-        if (_table is not null)
+        if (_table is not null && await _home.OwnsAsync(ct).ConfigureAwait(false))
         {
+            // Not before the owner has taken its table on: the leases its last run held are not in it yet.
+            await _taken.Task.WaitAsync(ct).ConfigureAwait(false);
+#if STATEWALK_SEAMS
+            StatewalkSeams.At("fleet.route.owned");
+#endif
             await OwnAsync(client, request, method, needsHolder, ct).ConfigureAwait(false);
             return;
         }
@@ -235,11 +343,31 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
         var wait = method == "fleet.reserve" ? ReserveWaitOf(request, MaxForwardedReserveWait) : WaitOf(request);
         if (method == "fleet.reserve" && wait is { } w) args["waitMs"] = (long)w.TotalMilliseconds;
         var timeout = ForwardTimeout + (wait ?? TimeSpan.Zero);
+        // A waiter that asks about its lease again is its waiter from now, not from the answer: a renew long-polls
+        // the owner for up to 25 s, and the cleanup of the connection it replaced (a redial) found the lease still
+        // tied to the old one, scheduled its release after the 20 s grace, and gave the place up under the poll.
+        if (callerPid is not null && method == "fleet.renew" && WhileConnected(request)
+            && request.GetStringParam("leaseId") is { Length: > 0 and <= MaxIdChars } waitedOn)
+            TieForwardedWait(waitedOn, client.Id, callerPid);
+#if STATEWALK_SEAMS
+        StatewalkSeams.At("fleet.forward.sent");
+#endif
         var answer = await ForwardAsync(method, args, callerPid, callerPid is null ? null : _nameOf(callerPid), timeout, ct).ConfigureAwait(false);
         if (answer is null) { await FailAsync(client, request, "no-window", ct); return; }
+        if (!answer.Ok && answer.Reason == "ambiguous" && method == "fleet.release" && callerPid is not null)
+        {
+            await FailAmbiguousAsync(client, request, await ForwardedLeasesOfAsync(callerPid, ct).ConfigureAwait(false), ct).ConfigureAwait(false);
+            return;
+        }
         if (!answer.Ok) { await FailAsync(client, request, ReasonOrFailed(answer.Reason), ct); return; }
         if (callerPid is not null) Track(callerPid, method, args, answer.Result);
+        if (callerPid is not null) TrackWait(client.Id, callerPid, method, request, answer.Result);
         if (callerPid is not null && method == "fleet.reserve") _forwardedReserves[callerPid] = 0;
+        // The caller can have exited while its request was with the owner (a reservation waits up to 80 s): its exit then
+        // found nothing recorded to give up, and what the owner granted stood for nobody — a reservation, which has no
+        // TTL, until the aggregator's daemon exited. Recorded first, asked again now: an exit before this line is seen
+        // here, one after it finds the record.
+        if (callerPid is not null && method is "fleet.lease" or "fleet.reserve" && !_isLive(callerPid)) ForwardExit(callerPid);
         await client.ReplyAsync(request, answer.Result, ct).ConfigureAwait(false);
     }
 
@@ -252,12 +380,26 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
         {
             forwardId = id,
             method,
+            plane = PlaneOf(method),
             @params = args,
             processId,
             processName = EventTypes.Bound(processName, 128),
             timeoutMs = (long)timeout.TotalMilliseconds,
         }, timeout, prefer, ct);
     }
+
+    /// <summary>
+    /// Which daemon a forwarded method belongs to, said to the window as <c>fleet.forwardRequested</c>'s
+    /// <c>plane</c>: <c>allocation</c> for what lives with the aggregator (FleetAllocations.Aggregates —
+    /// the snapshot, reservations and cancels on other machines, run history, over-use incidents),
+    /// <c>lease</c> for the lease table's home. They are different daemons when the inventory names a hub
+    /// (the hub owns the table, the window's local daemon aggregates), so the window must not send both
+    /// to one: an over-use reply sent to the hub's lease home came straight back as <c>unreachable</c>.
+    /// </summary>
+    internal static string PlaneOf(string method) =>
+        method is "fleet.allocation" or "fleet.reserve" or "fleet.unreserve" or "fleet.cancel" or "fleet.stats" or "fleet.overuseReply"
+            ? "allocation"
+            : "lease";
 
     /// <summary>Remembers (or forgets) what this daemon's process holds on the owner, for its exit.</summary>
     private void Track(string processId, string method, JsonObject args, JsonElement? result)
@@ -269,6 +411,8 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
         {
             if (args["all"]?.GetValueKind() == JsonValueKind.True) set.Clear();
             else if (args["leaseId"]?.GetValue<string>() is { } leaseId2) set.TryRemove(leaseId2, out _);
+            // A release that named no lease ({only}) says in its answer which one it ended.
+            foreach (var released in ReleasedIds(result)) set.TryRemove(released, out _);
             if (set.IsEmpty) _forwarded.TryRemove(processId, out _);
         }
     }
@@ -330,8 +474,26 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
             {
                 var target = request.GetStringParam("target");
                 if (!FleetLeaseTable.IsName(target)) { await FailAsync(client, request, "bad-request", ct); return; }
+#if STATEWALK_SEAMS
+                StatewalkSeams.At("fleet.lease.proven");
+#endif
                 var (lease, error) = table.Request(holder!, target!, request.GetStringParam("reason"), TtlOf(request));
                 if (error is not null) { await FailAsync(client, request, error, ct); return; }
+#if STATEWALK_SEAMS
+                StatewalkSeams.At("fleet.lease.inserted");
+#endif
+                // The holder was proven live before the request went in, and its terminal can have exited in
+                // between: OnProcessGone then ended every lease it had — none yet — and this one would be held
+                // by nobody until its TTL ran out. A process leaves the index before OnProcessGone runs, so asking
+                // again now, after the lease is in the table, misses no exit: one before this answer is seen
+                // here, one after it ends the lease itself.
+                if (holder!.Host == FleetHolder.LocalHost && !_isLive(holder.ProcessId))
+                {
+                    table.ReleaseHolder(holder, "holder-exited");
+                    await FailAsync(client, request, "no-identity", ct);
+                    return;
+                }
+                BindWaiter(client, request, lease!);
                 await client.ReplyAsync(request, new { lease = Wire(lease!, holder) }, ct);
                 return;
             }
@@ -339,8 +501,16 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
             {
                 var leaseId = request.GetStringParam("leaseId");
                 if (string.IsNullOrEmpty(leaseId) || leaseId.Length > MaxIdChars) { await FailAsync(client, request, "bad-request", ct); return; }
-                var (lease, error) = table.Renew(leaseId, holder!, TtlOf(request));
+                FleetLeaseView? lease;
+                string? error;
+                // Renewed and tied as one step against a waiter's untie-and-shorten (ForgetWaiter).
+                lock (_waiterGate)
+                {
+                    (lease, error) = table.Renew(leaseId, holder!, TtlOf(request));
+                    if (error is null) BindWaiter(client, request, lease!);
+                }
                 if (error is not null) { await FailAsync(client, request, error, ct); return; }
+                Persist();
                 if (WaitOf(request) is { } wait && lease!.State == "queued")
                 {
                     await table.WaitForGrantAsync(leaseId, wait, ct).ConfigureAwait(false);
@@ -360,6 +530,21 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
                     if (holder is null) { await FailAsync(client, request, "bad-request", ct); return; }
                     var all = table.ReleaseHolder(holder, "released");
                     await client.ReplyAsync(request, new { released = all.Select(l => Wire(l, holder)).ToList() }, ct);
+                    return;
+                }
+                if (request.GetParam("only") is { ValueKind: JsonValueKind.True } && request.GetStringParam("leaseId") is null)
+                {
+                    // No id: this terminal's one lease. Several agents can share a terminal (and its
+                    // token), so with more than one it cannot be told which is the caller's: refuse.
+                    if (holder is null) { await FailAsync(client, request, "bad-request", ct); return; }
+                    var (one, holding) = table.ReleaseOnly(holder, "released");
+                    if (holding.Count > 1)
+                    {
+                        await FailAmbiguousAsync(client, request,
+                            holding.Select(l => new HeldLease(l.Id, l.Resource, l.Target, l.State, l.Reason)).ToList(), ct);
+                        return;
+                    }
+                    await client.ReplyAsync(request, new { released = one is null ? Array.Empty<object>() : new object[] { Wire(one, holder) } }, ct);
                     return;
                 }
                 var leaseId = request.GetStringParam("leaseId");

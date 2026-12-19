@@ -6,7 +6,31 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <RuntimeIdentifiers>win-x64;linux-x64;osx-x64;osx-arm64</RuntimeIdentifiers>
-    <CopilotSkipCliDownload>true</CopilotSkipCliDownload>
+  </PropertyGroup>
+
+  <!--
+    The daemon runs for days and is mostly idle, so its GC is told to keep the heap compact: with
+    ConserveMemory the GC compacts when fragmentation is high instead of growing, and gives committed
+    memory back. Measured on Windows with a working agent terminal, three shells and one /claude panel:
+    the daemon's private bytes 156 -> 111 MB visible, 135 -> 91 MB minimized (DOTNET_GCConserveMemory=7).
+    The cost is the occasional compacting gen2 collection, at the quiet points where it happens. An
+    environment variable (DOTNET_GCConserveMemory) still overrides it.
+  -->
+  <ItemGroup>
+    <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="7" />
+  </ItemGroup>
+
+  <!--
+    The statewalk configuration (tests/Statewalk/Driver builds with -c Statewalk): the daemon's pause points
+    (StatewalkSeams), which let the driver force one interleaving of two handlers at a time. Only this
+    configuration defines STATEWALK_SEAMS, so Debug, Release and every published package compile neither the
+    type nor a single call to it (StatewalkSeamsAbsentTests, scripts/verify-package.ps1). Its own
+    configuration name also gives it its own bin/ and obj/, so a seamed build never lands where a Release
+    build or a publish reads.
+  -->
+  <PropertyGroup Condition="'$(Configuration)' == 'Statewalk'">
+    <DefineConstants>$(DefineConstants);STATEWALK_SEAMS</DefineConstants>
+    <Optimize>true</Optimize>
   </PropertyGroup>
 
   <ItemGroup>
@@ -16,10 +40,11 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="BeagleTerm.Tests" />
+    <!-- The statewalk driver hosts the daemon's handlers in-process on a test clock (tests/Statewalk). -->
+    <InternalsVisibleTo Include="BeagleTerm.Statewalk.Driver" />
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="GitHub.Copilot.SDK" Version="0.1.*" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.6" />
     <PackageReference Include="Porta.Pty" Version="2.2.4" />
   </ItemGroup>
@@ -61,6 +86,35 @@
   </Target>
 
   <!--
+    What a REMOTE payload (any linux-* publish: the SC and FD payloads pushed to WSL/SSH hosts, and
+    the local daemon of a self-contained Linux archive) leaves out. Both are tooling for a debugger
+    attached on the host, which the daemon never needs to run:
+      - .pdb files (1.6 MB): ours and every package's. Stack traces in a remote server.log lose
+        their file:line suffixes; method names stay. The Windows local server already drops them
+        (publish-windows.ps1).
+      - in the self-contained payload only, the runtime pack's debugger and dump components
+        (4.2 MB): libmscordaccore.so (the DAC), libmscordbi.so (the debugger interface) and
+        createdump, which loads the DAC. Nothing in BeagleTerm writes a dump: a daemon crash is
+        recorded as text, by ServerLog and by the runtime's own unhandled-exception print to
+        stderr, which the launch sends to the daemon log (RemoteHostLayout.DaemonLogPath). DOTNET_HOST_TRACE lives in
+        libhostfxr/libhostpolicy, untouched. Gone with them: DOTNET_DbgEnableMiniDump and
+        `dotnet-dump collect` against a self-contained remote daemon (EventPipe tools —
+        dotnet-trace, dotnet-counters, dotnet-stack — still work). An FD daemon uses the host's
+        own runtime, which keeps all three.
+    scripts/verify-package.ps1 fails a package whose payloads carry any of them again.
+  -->
+  <PropertyGroup Condition="$(RuntimeIdentifier.StartsWith('linux'))">
+    <CopyOutputSymbolsToPublishDirectory>false</CopyOutputSymbolsToPublishDirectory>
+  </PropertyGroup>
+  <Target Name="TrimRemotePayload" AfterTargets="ComputeResolvedFilesToPublishList" Condition="$(RuntimeIdentifier.StartsWith('linux'))">
+    <ItemGroup>
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)" Condition="'%(Extension)' == '.pdb'" />
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)"
+                             Condition="'$(SelfContained)' == 'true' and ('%(Filename)%(Extension)' == 'libmscordaccore.so' or '%(Filename)%(Extension)' == 'libmscordbi.so' or '%(Filename)%(Extension)' == 'createdump')" />
+    </ItemGroup>
+  </Target>
+
+  <!--
     The dev daemon's tmux shim. In a package the shim is beaglectl copied to tmux-shim/tmux[.exe]
     (scripts/publish-windows.ps1, scripts/build.sh); the local daemon of a dev tree runs from this
     project's bin directory, which had no copy, so its terminals were never tmux panes
@@ -73,7 +127,7 @@
   </ItemGroup>
   <Target Name="BuildDevTmuxShim" AfterTargets="Build"
           Condition="'$(Configuration)' == 'Debug' and '$(RuntimeIdentifier)' == '' and '$(OS)' == 'Windows_NT' and '$(BEAGLE_SKIP_TMUX_SHIM)' != 'true'"
-          Inputs="@(_BeaglectlSource)" Outputs="$(OutDir)tmux-shim\tmux.exe">
+          Inputs="@(_BeaglectlSource)" Outputs="$(OutDir)tmux-shim\tmux.exe;$(OutDir)beaglectl.exe">
     <Exec Command="where go" IgnoreExitCode="true" StandardOutputImportance="low" StandardErrorImportance="low" EchoOff="true">
       <Output TaskParameter="ExitCode" PropertyName="_GoProbeExit" />
     </Exec>
@@ -84,6 +138,10 @@
     <!-- The same binary as program-ask, the Program Question Protocol's helper (PROGRAM_QUESTION_ASK). -->
     <Copy Condition="Exists('$(OutDir)tmux-shim\tmux.exe')" SourceFiles="$(OutDir)tmux-shim\tmux.exe"
           DestinationFiles="$(OutDir)program-ask.exe" ContinueOnError="WarnAndContinue" />
+    <!-- And as beaglectl itself (it dispatches on its own name), as a package ships it: an /acp chat is
+         offered `beaglectl mcp` from the daemon's tool directory (AcpMcpOffer), and a dev tree had none. -->
+    <Copy Condition="Exists('$(OutDir)tmux-shim\tmux.exe')" SourceFiles="$(OutDir)tmux-shim\tmux.exe"
+          DestinationFiles="$(OutDir)beaglectl.exe" ContinueOnError="WarnAndContinue" />
   </Target>
 
 </Project>

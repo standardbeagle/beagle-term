@@ -12,8 +12,7 @@ import {
   DESTRUCTIVE_WSL_SKIP_REASON,
   xtermContainer,
   focusXterm,
-  isWindows,
-} from '../fixtures';
+  isWindows, foregroundHostLabel } from '../fixtures';
 import { installBackendSocketSeam, waitForLayoutPersisted, waitForRestoreSettled } from '../fixtures/layout-signals';
 
 /**
@@ -99,7 +98,7 @@ test.describe('OSC 7577 program resume (WSL)', () => {
       // The pane holding the lost terminal is the WSL tab, and it is the one in front. The status
       // bar names the FOREGROUND process's host (the failed run's said "local").
       await expect(
-        page.locator('.status-bar .connection-indicator .connection-label'),
+        foregroundHostLabel(page),
         'the restored foreground is not the WSL tab that held the terminal',
       ).toContainText(distro!, { timeout: 120_000 });
       await expect(tombstones(page)).toHaveCount(1, { timeout: 120_000 });

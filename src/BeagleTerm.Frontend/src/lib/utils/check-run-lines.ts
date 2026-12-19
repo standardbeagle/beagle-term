@@ -13,6 +13,7 @@ import { runLineSources, type RunLineSource } from '$lib/stores/run-line-sources
 import { openChecksPanel } from './checks-open';
 import { countsLabel, type CheckRun } from './checks';
 import { epochMs, type RunLine } from './project-runs';
+import { outcomeAlerts } from './run-outcome';
 
 export const CHECK_RUN_SOURCE = 'check';
 
@@ -38,6 +39,7 @@ export function checkRunLine(run: CheckRun): RunLine | null {
     kind: run.kind,
     name: run.tool,
     state: run.state,
+    alerts: outcomeAlerts(run.outcome),
     detail: run.state === 'running' && !run.counts.passed && !run.counts.failed && !run.counts.errors ? 'running' : countsLabel(run),
     startedAt,
     endedAt: epochMs(run.endedAt ?? undefined),

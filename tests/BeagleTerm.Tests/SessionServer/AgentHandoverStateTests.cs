@@ -33,6 +33,8 @@ public class AgentHandoverStateTests
         public Stream WriterStream => Written;
         public int Pid => 1;
         public int ExitCode => 0;
+        /// <summary>The reader honours its token, so <see cref="ManagedProcess.FreezeAsync"/> can stop it.</summary>
+        public bool SupportsCancellableRead => true;
 #pragma warning disable CS0067
         public event EventHandler<PtyExitedEventArgs>? ProcessExited;
 #pragma warning restore CS0067
@@ -150,6 +152,10 @@ public class AgentHandoverStateTests
         var turnsBefore = donor.Turns!.Snapshot();
         Assert.Equal((1L, 0L), (turnsBefore.TurnOrdinal, turnsBefore.CompletedOrdinal));
 
+        // Frozen first, as the donor does (SessionServer.LiveUpgrade): the read loop appends a chunk to the ring and
+        // only then gives it to the turn reader, so a full ring does not mean the half line is held yet. Described in
+        // that gap, the state had no tail, and the adopter waited two minutes for a result it could never read.
+        Assert.True(await donor.FreezeAsync(TestTimeouts.Hang), "the donor's read did not stop");
         var state = OverTheWire(donor.DescribePipeState());
         var adopterPipe = new FeedablePipe();
         var adopter = NewProcess(adopterPipe, hasScreen: false);
@@ -172,5 +178,29 @@ public class AgentHandoverStateTests
     public void AScreenTerminal_HasNoLineProtocolState()
     {
         Assert.Throws<InvalidOperationException>(() => NewProcess(new FeedablePipe(), hasScreen: true).DescribePipeState());
+    }
+
+    /// <summary>
+    /// What the agent's hooks said is running crosses a live upgrade: an agent twenty minutes into a Bash call is still
+    /// running it on the adopter (never "quiet" a minute after the upgrade), and a start that fired before the donor's
+    /// last Stop still starts nothing.
+    /// </summary>
+    [Fact]
+    public void ARunningToolAndTheTurnsEnd_CrossALiveUpgrade()
+    {
+        var now = DateTime.UtcNow;
+        var donor = NewProcess(new FeedablePipe(), hasScreen: true);
+        donor.ReportLifecycle(ActivityClassifier.Working, "hook:UserPromptSubmit", null, now, now.AddSeconds(-30));
+        donor.ReportHook(new AgentHook("Stop", null, null, null, null, now.AddSeconds(-20)));
+        donor.ReportHook(new AgentHook("PreToolUse", "toolu_1", "Bash", null, null, now.AddSeconds(-10)));
+        donor.ReportHook(new AgentHook("SubagentStart", null, null, "a-1", "Explore", now.AddSeconds(-5)));
+        Assert.Equal((1, 1), (donor.AgentWorkForTest.Tools, donor.AgentWorkForTest.Subagents));
+
+        var adopter = NewProcess(new FeedablePipe(), hasScreen: true);
+        adopter.RestoreActivity(OverTheWire(donor.DescribeActivity()), now);
+        Assert.Equal((1, 1), (adopter.AgentWorkForTest.Tools, adopter.AgentWorkForTest.Subagents));
+        // A start that fired before the donor's Stop, landing on the adopter, starts nothing.
+        adopter.ReportHook(new AgentHook("PreToolUse", "toolu_0", "Read", null, null, now.AddSeconds(-25)));
+        Assert.Equal(1, adopter.AgentWorkForTest.Tools);
     }
 }

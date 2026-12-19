@@ -24,6 +24,10 @@ export interface ConnectionProfile {
    * for a profile with no session server (local, docker). Never derive it here.
    */
   connectionKey?: string;
+  /** The URI its connection is made by, from the backend; absent with `connectionKey`. */
+  uri?: string;
+  /** Its host is always listed in the rail, connected or not (`profile:pin`). */
+  alwaysShow?: boolean;
 }
 
 export interface ConnectionHistoryEntry {
@@ -31,6 +35,8 @@ export interface ConnectionHistoryEntry {
   connectionProfileId?: string;
   sourceKind: string;
   sourceUri?: string;
+  /** What the row names the host by, from the backend: an ssh config alias, user@host or host. Never the URI. */
+  label?: string | null;
   cwd?: string;
   command?: string;
   usedAt: string;
@@ -64,6 +70,8 @@ export interface ProfileConnectingPayload {
   transportKind: TransportKind;
   host: string;
   desktopId?: string;
+  /** `console`: the connect joins the current desktop's console; no tab is opened for it. */
+  into?: 'console';
 }
 
 export interface ProfileWslResultPayload {

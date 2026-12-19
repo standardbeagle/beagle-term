@@ -31,7 +31,7 @@ Use conventional commit prefixes (`feat`, `fix`, `docs`, `test`). Keep unrelated
 
 ## Documentation
 
-The user guide lives in `site/guide/` (Astro Starlight); the developer docs site in `site/devdocs/` (Docusaurus) renders `docs/`. Every claim about behaviour must match the code; link or name the source when you add one.
+The documentation site is `site/` (Astro Starlight): the user guide lives in `site/src/content/docs/guide/`, and the developer docs section renders `docs/` (except `docs/design/` and `docs/marketing/`). A page that moves gets its old path in `site/redirects.mjs`. Every claim about behaviour must match the code; link or name the source when you add one.
 
 ## CI runners
 
@@ -53,6 +53,11 @@ which a fork's pull request can edit:
 
 The `runs-on:` expressions in `.github/workflows/` send an honest fork pull request to hosted
 runners so it works. They do not stop a dishonest one.
+
+Self-hosted Linux jobs ask for the `buildhost3` label only when they need what those runners have:
+the shared test services, or speed measured there (svelte-check took 15 minutes elsewhere). The
+seconds-long jobs (`changes`, the lint, the no-op gate jobs) ask for any self-hosted Linux runner,
+so they never queue behind a long job on `buildhost3`.
 
 Releases (`release.yml`) run only for a `v*` tag pushed to this repository, in the `release`
 environment, which holds the update-signing key and the releases-repo token and requires a

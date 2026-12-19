@@ -1,0 +1,86 @@
+// An over-use incident's escalation against the agent's answer and the user's (FleetOveruse.AdvanceAsync, Ask, Reply,
+// TryAnswer). The agent was told; five minutes on, with no answer, the check's tick asks the user. The tick is one
+// thread (polls are serialised), while fleet.overuseReply (unordered: it runs on its own) and the user's answer to the
+// question (the surfaces' callback) run beside it, each under the check's lock.
+//
+// The tick's atomic steps: decide-and-mark (EscalationOf and Asked, one hold of the lock; a pause point after it),
+// post (the question goes up — the surfaces broadcast it at once — with its id already recorded on the incident; a
+// pause point after it), finish. The agent's reply is one hold of the lock: before the mark it stands the escalation
+// down, after it it is answered "asked". The user's Kill is one hold of the lock: it is taken if the question's id is
+// on the incident.
+//
+// Safety: an agent told its answer stood the escalation down ("replied") is never followed by the user being asked
+// (`handled-is-not-escalated`), and a question the user can see is a question the user can answer
+// (`posted-is-answerable`). Both were broken: the decision read the reply outside the lock and marked it later, so a
+// "finishing" in between was answered "replied" and the user asked anyway ("has not answered"); and the question's id
+// was recorded on the incident only after the broadcast, so a click in between was refused.
+//
+// Driven (tests/Statewalk/Driver/Fleet/EscalationDriver.cs): the tick runs as actor tick and parks at
+// `fleet.overuse.escalating` and `fleet.overuse.asked`.
+model "fleet-overuse-escalation-race"
+fixture "runner-a-agent-told"
+
+actor "daemon" role="daemon"
+
+machine "Tick" {
+    state "Before" initial=#true observe="the agent was told; the user has not been asked"
+    state "Marked" observe="the tick decided to ask (no-reply) and marked the incident asked; the question is not up"
+    state "Posted" observe="the question is up and recorded on the incident; the tick is finishing"
+    state "Done" terminal=#true observe="the tick that asked has finished"
+    state "Quiet" terminal=#true observe="five minutes passed and nobody was asked: the agent's answer stood it down"
+    instance "tick"
+
+    action "escalate" environment=#true description="polls until five minutes after the note: the tick decides no-reply and marks the incident" {
+        move from="Before" to="Marked"
+        roles "daemon"
+        requires "a1 is None" bound=#true
+    }
+    action "standDown" environment=#true description="the same five minutes after the agent answered: nothing is asked" {
+        move from="Before" to="Quiet"
+        roles "daemon"
+        requires "a1 is Replied" bound=#true
+    }
+    action "post" environment=#true description="the tick puts the question up (Ask)" {
+        move from="Marked" to="Posted"
+        roles "daemon"
+        effect instance="q" from="None" to="Answerable"
+    }
+    action "finish" environment=#true {
+        move from="Posted" to="Done"
+        roles "daemon"
+    }
+}
+
+machine "Reply" {
+    state "None" initial=#true terminal=#true observe="the agent has not answered"
+    state "Replied" terminal=#true observe="fleet.overuseReply finishing answered stage replied: the agent was told it stands the escalation down"
+    state "Late" terminal=#true observe="fleet.overuseReply finishing answered with the user's stage: asked, or their decision (cancelling, left)"
+    instance "a1"
+
+    action "replyFirst" environment=#true description="fleet.overuseReply {incident, action: finishing} before the tick marked the incident" {
+        move from="None" to="Replied"
+        roles "daemon"
+        requires "tick is Before" bound=#true
+    }
+    action "replyLate" environment=#true description="the same after the mark" {
+        move from="None" to="Late"
+        roles "daemon"
+        requires "tick in (Marked, Posted, Done)" bound=#true
+    }
+}
+
+machine "Question" {
+    state "None" initial=#true terminal=#true observe="no question about the incident"
+    state "Answerable" terminal=#true observe="the question is up, and Kill on it is taken"
+    state "Killed" terminal=#true observe="the user's Kill was taken: the run is cancelled"
+    state "Refused" terminal=#true observe="the user's Kill on a question that was up was refused"
+    instance "q"
+
+    action "userKills" environment=#true description="the user clicks Kill on the question (FleetOveruse.TryAnswer)" {
+        move from="Answerable" to="Killed"
+        roles "daemon"
+    }
+}
+
+invariant "handled-is-not-escalated" "not (a1 is Replied and q in (Answerable, Killed))"
+invariant "posted-is-answerable" "count(Question, Refused) == 0"

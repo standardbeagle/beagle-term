@@ -3,6 +3,8 @@
   import { tryRequest } from '$lib/stores/rpc';
   import { kindIcon, filterConnections, type ConnectionEntry } from '$lib/utils/connection-autocomplete';
   import { focusTrap } from '$lib/utils/focus-trap';
+  import { shellRows, withShells, type ShellHost, type ShellListing } from '$lib/utils/windows-shells';
+  import { isConnectable, looksLikeHost, resolutionTarget, tabName, type HostResolution } from '$lib/utils/host-box';
 
   type Connection = ConnectionEntry;
 
@@ -11,9 +13,11 @@
     onSelectConnection: (connection: Connection) => void;
     onRunCommand: (command: string) => void;
     onClose: () => void;
+    /** Connected hosts to ask for Windows shells (windows-shells.ts); read once, when the picker opens. */
+    shellHosts?: ShellHost[];
   }
 
-  let { mode, onSelectConnection, onRunCommand, onClose }: Props = $props();
+  let { mode, onSelectConnection, onRunCommand, onClose, shellHosts = [] }: Props = $props();
 
   let connections = $state<Connection[]>([]);
   let filter = $state('');
@@ -24,6 +28,24 @@
   /** Why no WSL distro is listed when WSL is unusable ("WSL isn't responding — …"); null when it is fine. */
   let wslNotice = $state<string | null>(null);
   let listAbort: AbortController | null = null;
+  /** Each host's Windows shells, in the order the hosts were given; they arrive as each host answers. */
+  let shells = $state<Record<string, Connection[]>>({});
+  let shellNotices = $state<Record<string, string>>({});
+  const shellsAbort = new AbortController();
+
+  async function loadShells(host: ShellHost) {
+    const outcome = await tryRequest<ShellListing>('shell:list', { sessionManagerId: host.sessionManagerId },
+      { signal: shellsAbort.signal });
+    // A host that cannot say (an older session server, a dropped link) offers none; its own row says it is down.
+    if (shellsAbort.signal.aborted || !outcome.ok) return;
+    const { rows, notice } = shellRows(host, outcome.value);
+    if (rows.length > 0) shells[host.uri] = rows;
+    if (notice) shellNotices[host.uri] = notice;
+  }
+
+  function choose(item: Connection) {
+    if (!item.disabled) onSelectConnection(item);
+  }
   let wslRetry: ReturnType<typeof setTimeout> | null = null;
   /**
    * The backend answers without WSL when WSL is slow to answer (`wslPending`), so a hung WSL never holds up the
@@ -67,15 +89,65 @@
 
   onMount(() => {
     void loadConnections();
+    for (const host of shellHosts) void loadShells(host);
     // Destroyed with the request still out: stop waiting for it (and tell the backend).
     return () => {
       listAbort?.abort();
       listAbort = null;
+      shellsAbort.abort();
       if (wslRetry !== null) clearTimeout(wslRetry);
     };
   });
 
-  const filteredItems = $derived(filterConnections(connections, filter));
+  /**
+   * Text that is plainly a host — `beagle@10.0.0.7`, `10.0.0.7`, `box.lan:2222` — gets a first row
+   * that connects to it, read by the backend exactly as the picker's Host box reads it. Without it
+   * such text ran as a PowerShell command and failed as one. A bare word is left to the command
+   * line: it could be either, and a ~/.ssh/config alias is already listed below.
+   */
+  let typedHost = $state<(HostResolution & { uri: string }) | null>(null);
+  let resolveAbort: AbortController | null = null;
+  let resolveTimer: ReturnType<typeof setTimeout> | null = null;
+
+  $effect(() => {
+    const text = filter.trim();
+    if (resolveTimer !== null) clearTimeout(resolveTimer);
+    resolveTimer = null;
+    resolveAbort?.abort();
+    typedHost = null;
+    if (!looksLikeHost(text)) return;
+    resolveTimer = setTimeout(async () => {
+      resolveTimer = null;
+      const abort = (resolveAbort = new AbortController());
+      const outcome = await tryRequest<HostResolution>('connections:resolve', { input: text }, {
+      signal: abort.signal,
+      // `error` is the answer here (why the text cannot be connected to), not a failed request.
+      errorField: false
+    });
+      if (abort.signal.aborted || !outcome.ok || filter.trim() !== text) return;
+      typedHost = isConnectable(outcome.value) ? outcome.value : null;
+    }, 120);
+  });
+
+  $effect(() => () => {
+    resolveAbort?.abort();
+    if (resolveTimer !== null) clearTimeout(resolveTimer);
+  });
+
+  /** The typed host's row; its label says what Enter does, its name is the tab's name. */
+  const hostItem = $derived<Connection | null>(typedHost
+    ? { kind: typedHost.kind ?? 'workspace', name: tabName(typedHost), uri: typedHost.uri }
+    : null);
+
+  const filteredItems = $derived.by(() => {
+    const listed = filterConnections(withShells(connections, shells), filter);
+    if (!hostItem) return listed;
+    return [hostItem, ...listed.filter((c) => c.uri !== hostItem.uri)];
+  });
+
+  function itemLabel(item: Connection): string {
+    return item === hostItem && typedHost ? `Connect to ${resolutionTarget(typedHost)}` : item.name;
+  }
 
   $effect(() => {
     filter;
@@ -97,7 +169,7 @@
       case 'Enter':
         event.preventDefault();
         if (filteredItems.length > 0 && selectedIndex < filteredItems.length) {
-          onSelectConnection(filteredItems[selectedIndex]);
+          choose(filteredItems[selectedIndex]);
         } else if (filter.trim()) {
           onRunCommand(filter.trim());
         }
@@ -127,15 +199,20 @@
     <div class="autocomplete-list">
       {#if filteredItems.length > 0}
         <div class="autocomplete-section">Connections</div>
-        {#each filteredItems as item, i (item.uri ?? item.kind + ':' + item.name)}
+        {#each filteredItems as item, i (item.uri ?? item.kind + ':' + (item.shell ? item.shell.host.uri + item.shell.command : item.name))}
           <button
             class="autocomplete-item"
             class:selected={i === selectedIndex}
-            onclick={() => onSelectConnection(item)}
+            aria-disabled={item.disabled || undefined}
+            class:unavailable={item.disabled}
+            data-shell={item.shell?.command}
+            onclick={() => choose(item)}
           >
             <span class="item-kind">{kindIcon(item.kind)}</span>
-            <span class="item-name">{item.name}</span>
-            {#if item.uri}
+            <span class="item-name">{itemLabel(item)}</span>
+            {#if item.detail}
+              <span class="item-uri">{item.detail}</span>
+            {:else if item.uri}
               <span class="item-uri">{item.uri}</span>
             {/if}
           </button>
@@ -146,6 +223,9 @@
       {#if wslNotice}
         <div class="autocomplete-wsl-notice" data-testid="wsl-notice">{wslNotice}</div>
       {/if}
+      {#each Object.values(shellNotices) as notice (notice)}
+        <div class="autocomplete-wsl-notice" data-testid="windows-shells-notice">{notice}</div>
+      {/each}
       {#if listError}
         <div class="autocomplete-error" role="alert">
           {listError}
@@ -166,15 +246,20 @@
       placeholder="Type a command or filter..."
     />
     <div class="autocomplete-list">
-      {#each filteredItems as item, i (item.uri ?? item.kind + ':' + item.name)}
+      {#each filteredItems as item, i (item.uri ?? item.kind + ':' + (item.shell ? item.shell.host.uri + item.shell.command : item.name))}
         <button
           class="autocomplete-item"
           class:selected={i === selectedIndex}
-          onclick={() => onSelectConnection(item)}
+          aria-disabled={item.disabled || undefined}
+          class:unavailable={item.disabled}
+          data-shell={item.shell?.command}
+          onclick={() => choose(item)}
         >
           <span class="item-kind">{kindIcon(item.kind)}</span>
-          <span class="item-name">{item.name}</span>
-          {#if item.uri}
+          <span class="item-name">{itemLabel(item)}</span>
+          {#if item.detail}
+            <span class="item-uri">{item.detail}</span>
+          {:else if item.uri}
             <span class="item-uri">{item.uri}</span>
           {/if}
         </button>
@@ -185,6 +270,9 @@
       {#if wslNotice}
         <div class="autocomplete-wsl-notice" data-testid="wsl-notice">{wslNotice}</div>
       {/if}
+      {#each Object.values(shellNotices) as notice (notice)}
+        <div class="autocomplete-wsl-notice" data-testid="windows-shells-notice">{notice}</div>
+      {/each}
       {#if listError}
         <div class="autocomplete-error" role="alert">
           {listError}
@@ -287,6 +375,25 @@
   .autocomplete-item.selected {
     background-color: var(--bg-tertiary);
     color: var(--text-primary);
+  }
+
+  /* A shell's name says everything; the host beside it, already the row above, gives way. */
+  .autocomplete-item[data-shell]:not(.unavailable) .item-name {
+    flex: 0 1 auto;
+  }
+
+  .autocomplete-item[data-shell]:not(.unavailable) .item-uri {
+    flex: 1 1 0;
+    min-width: 0;
+    text-align: right;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .autocomplete-item.unavailable {
+    opacity: 0.6;
+    cursor: default;
   }
 
   .item-kind {

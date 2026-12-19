@@ -140,7 +140,7 @@
     });
 
   /** Full terminal, Start agents, Transfer files or Approve for a device paired with a web host on another computer. */
-  const setOtherScope = (h: OtherComputer, w: OtherWebHost, d: Device, scope: 'terminal' | 'agents' | 'files' | 'approve', enabled: boolean) =>
+  const setOtherScope = (h: OtherComputer, w: OtherWebHost, d: Device, scope: 'terminal' | 'agents' | 'files' | 'chats' | 'approve', enabled: boolean) =>
     run(`scope:${otherKey(h, w)}:${d.id}`, async () => {
       const r = await request<{ devices: Device[] }>(
         'remote:hostSetScope',
@@ -176,6 +176,11 @@
   const setFiles = (d: Device, enabled: boolean) =>
     run(`files:${d.id}`, async () => {
       devices = (await request<{ devices: Device[] }>('remote:setFiles', { deviceId: d.id, enabled })).devices ?? [];
+    });
+  /** Agent chats: the device may see the /acp chats and take part in them (prompts, Stop, permission answers). */
+  const setChats = (d: Device, enabled: boolean) =>
+    run(`chats:${d.id}`, async () => {
+      devices = (await request<{ devices: Device[] }>('remote:setChats', { deviceId: d.id, enabled })).devices ?? [];
     });
   /** Approve: the device may answer consent cards, each answer verified on the phone (Face ID / fingerprint). */
   const setApprove = (d: Device, enabled: boolean) =>
@@ -357,6 +362,11 @@
                       Transfer files: attach files to a terminal’s computer and save files from it
                     </label>
                     <label class="ra-scope">
+                      <input type="checkbox" checked={d.scopes?.includes('chats') ?? false} disabled={busy !== null}
+                        onchange={(e) => setOtherScope(h, w, d, 'chats', e.currentTarget.checked)} data-testid="remote-other-chats" />
+                      Agent chats: see the /acp chats and answer them — prompts, Stop, permission requests
+                    </label>
+                    <label class="ra-scope">
                       <input type="checkbox" checked={d.scopes?.includes('approve') ?? false} disabled={busy !== null}
                         onchange={(e) => setOtherScope(h, w, d, 'approve', e.currentTarget.checked)} data-testid="remote-other-approve" />
                       Approve: answer “allow another client” cards from the phone, with Face ID or a fingerprint each time
@@ -402,6 +412,11 @@
               <input type="checkbox" checked={d.scopes?.includes('files') ?? false} disabled={busy !== null}
                 onchange={(e) => setFiles(d, e.currentTarget.checked)} data-testid="remote-files" />
               Transfer files: attach files to a terminal’s computer and save files from it
+            </label>
+            <label class="ra-scope">
+              <input type="checkbox" checked={d.scopes?.includes('chats') ?? false} disabled={busy !== null}
+                onchange={(e) => setChats(d, e.currentTarget.checked)} data-testid="remote-chats" />
+              Agent chats: see the /acp chats and answer them — prompts, Stop, permission requests
             </label>
             <label class="ra-scope">
               <input type="checkbox" checked={d.scopes?.includes('approve') ?? false} disabled={busy !== null}

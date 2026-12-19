@@ -15,7 +15,7 @@ BeagleTerm, a desktop terminal for running agents, routes all of that to one pla
 
 ## Four agents, one set of states
 
-Every long-running terminal in BeagleTerm reports the same five states: disconnected, needs input, stalled, working, or ready. Claude Code started through `/claude`, a Copilot chat, an ACP agent such as opencode or goose, and a bare `claude`, `codex` or `gemini` typed at a shell prompt all use the same set. For a bare CLI, BeagleTerm finds it among the shell's child processes and tells working from idle by how recently it wrote. Claude, Codex and Gemini also show needs-input when an approval prompt is on screen.
+Every long-running terminal in BeagleTerm reports the same five states: disconnected, needs input, stalled, working, or ready. Claude Code started through `/claude`, an ACP agent such as GitHub Copilot CLI, Antigravity or opencode started through `/acp`, and a bare `claude`, `codex` or `gemini` typed at a shell prompt all use the same set. For a bare CLI, BeagleTerm finds it among the shell's child processes and tells working from idle by how recently it wrote. Claude, Codex and Gemini also show needs-input when an approval prompt is on screen.
 
 States are ordered by what they ask of you. Disconnected outranks everything, and needs-input outranks working. A turn is still technically open while a permission prompt is up, and showing that as "working" is how a prompt ends up waiting behind a spinner for an hour.
 

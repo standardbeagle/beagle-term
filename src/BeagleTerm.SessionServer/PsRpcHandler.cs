@@ -1,6 +1,7 @@
 using BeagleTerm.PowerShell;
 using BeagleTerm.Sessions;
 using BeagleTerm.Terminal;
+using BeagleTerm.Utilities;
 
 namespace BeagleTerm.SessionServer;
 
@@ -350,6 +351,26 @@ internal sealed class PsRpcHandler : RpcHandlerBase
         RpcErrorScrub.LogFault(context, ex);
         return RpcErrorScrub.PublicInternalError;
     }
+
+    /// <summary>
+    /// The outcome of a command that threw, in the shared vocabulary (<see cref="RunOutcome"/>), the same split
+    /// <see cref="DescribeExecFault"/> makes: the user's own PowerShell error is the command's verdict
+    /// (<c>failed-verdict</c>, a finding, never a red terminal); a lost link, a busy or abandoned runspace, a cwd that
+    /// would not sync or an internal fault is the machinery's (<c>infra-failed</c>, which alerts).
+    /// </summary>
+    internal static RunOutcome ExecFaultOutcome(Exception ex) => ex switch
+    {
+        System.Management.Automation.Remoting.PSRemotingTransportException
+            or System.Management.Automation.Remoting.PSRemotingDataStructureException
+            or BeagleTerm.PowerShell.Remoting.PsRemoteException => new(RunOutcome.InfraFailed, "transport"),
+        RunspaceHost.RunspaceHostLostException => new(RunOutcome.InfraFailed, "lost"),
+        System.Management.Automation.RuntimeException => new(RunOutcome.FailedVerdict, "error"),
+        RunspaceBusyException => new(RunOutcome.InfraFailed, "session-busy"),
+        CwdSyncException => new(RunOutcome.InfraFailed, "sync"),
+        InvalidOperationException when ex.Message == SessionManagerInstance.StoppingMessage => new(RunOutcome.Cancelled, "session-stopping", RunOutcome.BySystem),
+        InvalidOperationException when ex.Message == SessionManagerInstance.RunspaceAbandonedMessage => new(RunOutcome.InfraFailed, "runspace-abandoned"),
+        _ => new(RunOutcome.InfraFailed, "internal"),
+    };
 
     /// <summary>
     /// Replies to a request whose handler faulted: "busy" is the one allowlisted runspace state;

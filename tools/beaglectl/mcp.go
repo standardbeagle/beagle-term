@@ -58,6 +58,7 @@ func cmdMCP(args []string) {
 			"Tools take an optional host (wsl://… | ssh://…); BEAGLE_HOST sets the default.")
 		return
 	}
+	noteStartExe() // which build this long-lived server is, so a later upgrade can be named (stale_binary.go)
 	s := newMCPServer(func(host string) (*Client, error) {
 		if host == "" {
 			host = os.Getenv("BEAGLE_HOST")
@@ -170,6 +171,9 @@ func (s *mcpServer) callTool(params json.RawMessage) map[string]any {
 	}
 	if p.Arguments == nil {
 		p.Arguments = map[string]any{}
+	}
+	if err := checkTargetArguments(p.Arguments); err != nil {
+		return toolError(err.Error())
 	}
 	if t.content != nil {
 		blocks, err := t.content(s, p.Arguments)
@@ -294,7 +298,7 @@ var readOnly = map[string]any{"readOnlyHint": true}
 var destructive = map[string]any{"destructiveHint": true}
 
 func mcpTools() []mcpTool {
-	return append(append(append(append(append(baseMCPTools(), noticeMCPTools()...), backlogMCPTools()...), shutdownMCPTools()...), provenanceMCPTools()...), capabilitiesMCPTool())
+	return append(append(append(append(append(append(baseMCPTools(), noticeMCPTools()...), backlogMCPTools()...), shutdownMCPTools()...), procsMCPTools()...), provenanceMCPTools()...), append(append(statusMCPTools(), serveMCPTools()...), capabilitiesMCPTool())...)
 }
 
 func baseMCPTools() []mcpTool {
@@ -543,7 +547,7 @@ func terminalMCPTools() []mcpTool {
 				"Use it instead of a background shell for builds, tests and servers: it outlives you, its results reach the window's Checks panel, and events_watch tells you when it ends.",
 			InputSchema: map[string]any{"type": "object", "properties": map[string]any{
 				"host":            schema(nil)["properties"].(map[string]any)["host"],
-				"command":         map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Program and arguments, e.g. [\"make\",\"test\"]. Not a shell line."},
+				"command":         map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Program and arguments, e.g. [\"make\",\"test\"]. Not a shell line. On a WSL host, [\"windows:pwsh\"] is a Windows shell there (shells_list)."},
 				"template":        str("Instead of command: an agent template's name (templates_list). The host's daemon fills in its program and role."),
 				"task":            str("With template: the agent's assignment, passed as one argument."),
 				"name":            str("The terminal's name (with template, default <template prefix>-<n>)."),
@@ -593,6 +597,19 @@ func terminalMCPTools() []mcpTool {
 					r, err := waitOperation(c, func() (*Client, error) { return s.dial(strArg(a, "host")) },
 						map[string]any{"operationId": opID, "timeoutMs": int(timeout * 1000)})
 					return string(r), err
+				})
+			},
+		},
+		{
+			Name: "shells_list",
+			Description: "The Windows shells a WSL host can open: PowerShell 7, Windows PowerShell 5.1, Command Prompt, with the computer's name, or why one is unavailable. " +
+				"Start one with run_command, its command name being the command (e.g. [\"windows:pwsh\"]). Empty on a host that is not WSL.",
+			InputSchema: schema(nil),
+			Annotations: readOnly,
+			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				return s.withClient(a, func(c *Client) (string, error) {
+					r, err := c.Call("shell.list", map[string]any{})
+					return string(r), shellsError(err)
 				})
 			},
 		},

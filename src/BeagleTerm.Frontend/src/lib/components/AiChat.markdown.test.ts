@@ -96,12 +96,37 @@ describe('AiChat markdown, loaded lazily', () => {
     // A user's own text is never rendered as markdown.
     expect(el.querySelector('.message.user strong')).toBeNull();
 
-    // More of the stream lands: it renders as markdown at once.
+    // More of the stream lands: it renders as markdown at the next paint the refresh rate allows (Normal: 8/s).
     session.messages = session.messages.map((m) =>
       m.id === 'a1' ? { ...m, content: m.content + '\n\n- one\n- two' } : m);
+    flushSync();
+    await new Promise((r) => setTimeout(r, 200));
     flushSync();
     await settle();
     expect(el.querySelectorAll('.message.assistant li')).toHaveLength(2);
     expect(el.querySelector('[data-testid="markdown-error"]')).toBeNull();
+  });
+
+  it('paints a streaming answer at the refresh rate, never every chunk, and the end of the turn at once', async () => {
+    const session = createAiChatSession();
+    session.open({});
+    session.messages = [{ id: 'a2', role: 'assistant', content: 'chunk 0', timestamp: new Date(), isStreaming: true }];
+    const el = mountChat(session);
+    await settle();
+    const text = () => el.querySelector('.message.assistant')?.textContent ?? '';
+    expect(text()).toContain('chunk 0');
+    // Twenty chunks in quick succession: the panel keeps showing what it painted until the interval ends.
+    for (let i = 1; i <= 20; i++) {
+      session.messages = [{ id: 'a2', role: 'assistant', content: `chunk ${i}`, timestamp: new Date(), isStreaming: true }];
+      flushSync();
+    }
+    expect(text()).toContain('chunk 0');
+    await new Promise((r) => setTimeout(r, 200));
+    flushSync();
+    expect(text()).toContain('chunk 20');
+    // The end of the turn is not more of the stream: shown at once.
+    session.messages = [{ id: 'a2', role: 'assistant', content: 'done', timestamp: new Date(), isStreaming: false }];
+    flushSync();
+    expect(text()).toContain('done');
   });
 });

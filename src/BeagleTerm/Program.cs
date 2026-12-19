@@ -110,6 +110,9 @@ public static class Program
             DiagnosticLogPath = SafeLogPath(),
         };
         var reportPath = report.Write();
+        // Counted only if the user agreed to usage statistics (and the service exists): the type and our
+        // own frames, never the message (docs/privacy/telemetry.md).
+        try { BeagleTerm.App.Telemetry.AppTelemetry.RecordCrash(ex); } catch { /* never in the crash path's way */ }
 
         var choice = CrashDialog.Show(explanation, ex, SafeRender(report), reportPath, running);
         if (choice == CrashDialog.Choice.TryAgain) CrashDialog.Relaunch();

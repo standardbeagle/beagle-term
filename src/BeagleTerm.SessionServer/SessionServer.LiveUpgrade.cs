@@ -6,6 +6,7 @@ using BeagleTerm.SessionServer.LiveUpgrade;
 using BeagleTerm.SessionServer.PtyHost;
 using BeagleTerm.Sessions;
 using BeagleTerm.Terminal;
+using BeagleTerm.Utilities;
 
 namespace BeagleTerm.SessionServer;
 
@@ -54,7 +55,9 @@ public sealed partial class SessionServer
     private volatile Task _handoverRebuild = Task.CompletedTask;
 
     /// <summary>How long an <c>sm.*</c> request waits for the rebuild: the donor-exit wait (30s) plus building the runspaces.</summary>
-    internal static readonly TimeSpan HandoverRebuildWait = TimeSpan.FromSeconds(60);
+    // Giving up here builds a second manager beside the one being rebuilt, and the window retires the first with its
+    // terminals. So it is long: the client hears $/progress meanwhile, and a busy machine took over a minute.
+    internal static readonly TimeSpan HandoverRebuildWait = TimeSpan.FromMinutes(5);
 
     /// <summary>
     /// Holds an <c>sm.*</c> request until the managers a handover carried are rebuilt. The GUI's reconnect lands
@@ -261,6 +264,8 @@ public sealed partial class SessionServer
             psi.FileName = argv[0];
             foreach (var a in argv.Skip(1)) psi.ArgumentList.Add(a);
         }
+        // This server started again: on a host without ICU it needs the same fallback to start at all.
+        GlobalizationFallback.ApplyTo(psi.Environment);
         using var process = Process.Start(psi) ?? throw new InvalidOperationException("the successor did not start");
         return process.Id;
     }
@@ -273,6 +278,10 @@ public sealed partial class SessionServer
     /// </summary>
     internal async Task<UpgradeOutcome> UpgradeAsync(Func<string, int> startAdopter, CancellationToken ct)
     {
+        // What a crash left is brought in first: a successor is handed what this server holds and looks for nothing else.
+        await _handoverRebuild.WaitAsync(ct).ConfigureAwait(false);
+        await RetryLeftAsync(ct).ConfigureAwait(false);
+        if (!NothingLeft) return new UpgradeOutcome(false, "preflight", "terminals from before a crash are still being reconnected");
         if (Interlocked.Exchange(ref _upgrading, 1) == 1) return new UpgradeOutcome(false, "preflight", "an upgrade is already in progress");
         try
         {
@@ -706,6 +715,14 @@ public sealed partial class SessionServer
                 PriorOperationIds = handed.PriorOperationIds ?? [],
             };
             managed.SeedScreen(handed.Screen);
+            if (package.Replays is { } replays)
+            {
+                // Its token first: a replay is raw output, and a token it holds is replaced on the screen as it always was.
+                ProcessTokens.Restore(handed.Id, handed.Token, handed.QuestionToken);
+                managed.SeedReplay(replays[index]);
+            }
+            // The seeded screen is the stream up to here: a crash note written before the next output must say so.
+            if (connection is HostPtyConnection hosted) managed.Pump.StreamResumesAt(hosted.Consumed);
             // After the screen: a snapshot can carry a reset, which clears what the program said.
             managed.RestoreProgramState(handed.Program);
             if (handed.CellWidth is { } w && handed.CellHeight is { } h) managed.RestoreCellSize(new CellPixelSize(w, h));
@@ -757,7 +774,11 @@ public sealed partial class SessionServer
                 ServerLog.Log($"live-upgrade: the donor did not hand session manager {Short(m.Id)}, which adopted terminals run under; rebuilding it without a session key");
         }
         _handedManagerIds = new HashSet<string>(managers.Select(m => m.Id), StringComparer.Ordinal);
-        _handoverRebuild = managers.Count == 0 ? Task.CompletedTask : RebuildManagersAsync(manifest.DonorPid, managers, byManager);
+        // On the pool, not on this thread: with no donor to wait for (a crash recovery, which runs before a client is
+        // accepted) nothing in it yields before a PowerShell session is built. That is seconds on a cold server, and the
+        // window gave up on servers that were only doing this, killed them and started others.
+        _handoverRebuild = managers.Count == 0 ? Task.CompletedTask
+            : Task.Run(() => RebuildManagersAsync(manifest.DonorPid, managers, byManager));
     }
 
     private static string Short(string id) => id[..Math.Min(8, id.Length)];

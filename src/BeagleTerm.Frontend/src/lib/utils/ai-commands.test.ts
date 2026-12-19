@@ -1,240 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import {
-	getAiCommand,
-	getAiCommandNames,
-	parseAiCommand,
 	getSlashCommandCompletions,
 	getAllSlashCommandNames,
 	isSlashCommandShape,
 	classifyUnknownSlashCommand,
-	registerAiCommand,
-	unregisterAiCommand,
 } from './ai-commands';
-import type { AiCommand } from './ai-commands';
-
-describe('getAiCommand', () => {
-	it('returns the summarize command', () => {
-		const cmd = getAiCommand('summarize');
-		expect(cmd).toBeDefined();
-		expect(cmd!.name).toBe('summarize');
-	});
-
-	it('returns undefined for unknown command', () => {
-		expect(getAiCommand('nonexistent')).toBeUndefined();
-	});
-});
-
-describe('getAiCommandNames', () => {
-	it('includes all registered AI commands', () => {
-		const names = getAiCommandNames();
-		expect(names).toContain('summarize');
-		expect(names).toContain('explain');
-		expect(names).toContain('fix');
-		expect(names).toContain('translate');
-		expect(names).toContain('rewrite');
-		expect(names).toContain('extract');
-	});
-
-	// (Removed "returns an array": getAiCommandNames is typed string[], so Array.isArray could
-	// never be false. The test above already exercises the array by reading from it.)
-});
-
-describe('parseAiCommand', () => {
-	it('parses /summarize with text', () => {
-		const result = parseAiCommand('/summarize Hello world');
-		expect(result).not.toBeNull();
-		expect(result!.command.name).toBe('summarize');
-		expect(result!.text).toBe('Hello world');
-	});
-
-	it('parses /summarize with no text', () => {
-		const result = parseAiCommand('/summarize');
-		expect(result).not.toBeNull();
-		expect(result!.command.name).toBe('summarize');
-		expect(result!.text).toBe('');
-	});
-
-	it('parses /summarize with leading/trailing whitespace', () => {
-		const result = parseAiCommand('  /summarize  some text  ');
-		expect(result).not.toBeNull();
-		expect(result!.text).toBe('some text');
-	});
-
-	it('returns null for unknown command', () => {
-		expect(parseAiCommand('/unknown text')).toBeNull();
-	});
-
-	it('returns null for non-slash input', () => {
-		expect(parseAiCommand('Get-Process')).toBeNull();
-	});
-
-	it('returns null for empty input', () => {
-		expect(parseAiCommand('')).toBeNull();
-	});
-
-	it('preserves multi-line text', () => {
-		const result = parseAiCommand('/summarize line1\nline2\nline3');
-		expect(result).not.toBeNull();
-		expect(result!.text).toBe('line1\nline2\nline3');
-	});
-});
-
-describe('summarize command', () => {
-	it('buildSystemPrompt returns non-empty string', () => {
-		const cmd = getAiCommand('summarize')!;
-		const prompt = cmd.buildSystemPrompt();
-		expect(prompt.length).toBeGreaterThan(0);
-		expect(prompt.toLowerCase()).toContain('summar');
-	});
-
-	it('buildUserMessage includes the input text', () => {
-		const cmd = getAiCommand('summarize')!;
-		const msg = cmd.buildUserMessage('Test input');
-		expect(msg).toContain('Test input');
-	});
-});
-
-describe('explain command', () => {
-	it('is registered and retrievable', () => {
-		const cmd = getAiCommand('explain');
-		expect(cmd).toBeDefined();
-		expect(cmd!.name).toBe('explain');
-	});
-
-	it('buildSystemPrompt mentions explaining', () => {
-		const cmd = getAiCommand('explain')!;
-		const prompt = cmd.buildSystemPrompt();
-		expect(prompt.length).toBeGreaterThan(0);
-		expect(prompt.toLowerCase()).toContain('explain');
-	});
-
-	it('buildUserMessage includes input text', () => {
-		const cmd = getAiCommand('explain')!;
-		const msg = cmd.buildUserMessage('What is a monad?');
-		expect(msg).toContain('What is a monad?');
-	});
-
-	it('is parseable via /explain', () => {
-		const result = parseAiCommand('/explain some error message');
-		expect(result).not.toBeNull();
-		expect(result!.command.name).toBe('explain');
-		expect(result!.text).toBe('some error message');
-	});
-});
-
-describe('fix command', () => {
-	it('is registered and retrievable', () => {
-		const cmd = getAiCommand('fix');
-		expect(cmd).toBeDefined();
-		expect(cmd!.name).toBe('fix');
-	});
-
-	it('buildSystemPrompt mentions fixing code', () => {
-		const cmd = getAiCommand('fix')!;
-		const prompt = cmd.buildSystemPrompt();
-		expect(prompt.length).toBeGreaterThan(0);
-		expect(prompt.toLowerCase()).toContain('fix');
-	});
-
-	it('buildUserMessage includes input text', () => {
-		const cmd = getAiCommand('fix')!;
-		const msg = cmd.buildUserMessage('TypeError: undefined is not a function');
-		expect(msg).toContain('TypeError: undefined is not a function');
-	});
-
-	it('is parseable via /fix', () => {
-		const result = parseAiCommand('/fix broken code here');
-		expect(result).not.toBeNull();
-		expect(result!.command.name).toBe('fix');
-		expect(result!.text).toBe('broken code here');
-	});
-});
-
-describe('translate command', () => {
-	it('is registered and retrievable', () => {
-		const cmd = getAiCommand('translate');
-		expect(cmd).toBeDefined();
-		expect(cmd!.name).toBe('translate');
-	});
-
-	it('buildSystemPrompt mentions translating and target language', () => {
-		const cmd = getAiCommand('translate')!;
-		const prompt = cmd.buildSystemPrompt();
-		expect(prompt.length).toBeGreaterThan(0);
-		expect(prompt.toLowerCase()).toContain('translat');
-		expect(prompt.toLowerCase()).toContain('target language');
-	});
-
-	it('buildUserMessage includes input text', () => {
-		const cmd = getAiCommand('translate')!;
-		const msg = cmd.buildUserMessage('to Python: for (int i = 0; i < 10; i++)');
-		expect(msg).toContain('to Python: for (int i = 0; i < 10; i++)');
-	});
-
-	it('is parseable via /translate', () => {
-		const result = parseAiCommand('/translate to Spanish: Hello world');
-		expect(result).not.toBeNull();
-		expect(result!.command.name).toBe('translate');
-		expect(result!.text).toBe('to Spanish: Hello world');
-	});
-});
-
-describe('rewrite command', () => {
-	it('is registered and retrievable', () => {
-		const cmd = getAiCommand('rewrite');
-		expect(cmd).toBeDefined();
-		expect(cmd!.name).toBe('rewrite');
-	});
-
-	it('buildSystemPrompt mentions rewriting', () => {
-		const cmd = getAiCommand('rewrite')!;
-		const prompt = cmd.buildSystemPrompt();
-		expect(prompt.length).toBeGreaterThan(0);
-		expect(prompt.toLowerCase()).toContain('rewrite');
-	});
-
-	it('buildUserMessage includes input text', () => {
-		const cmd = getAiCommand('rewrite')!;
-		const msg = cmd.buildUserMessage('make it shorter: long text here');
-		expect(msg).toContain('make it shorter: long text here');
-	});
-
-	it('is parseable via /rewrite', () => {
-		const result = parseAiCommand('/rewrite use async/await: callback code');
-		expect(result).not.toBeNull();
-		expect(result!.command.name).toBe('rewrite');
-		expect(result!.text).toBe('use async/await: callback code');
-	});
-});
-
-describe('extract command', () => {
-	it('is registered and retrievable', () => {
-		const cmd = getAiCommand('extract');
-		expect(cmd).toBeDefined();
-		expect(cmd!.name).toBe('extract');
-	});
-
-	it('buildSystemPrompt mentions structured data extraction', () => {
-		const cmd = getAiCommand('extract')!;
-		const prompt = cmd.buildSystemPrompt();
-		expect(prompt.length).toBeGreaterThan(0);
-		expect(prompt.toLowerCase()).toContain('extract');
-		expect(prompt.toLowerCase()).toContain('structured data');
-	});
-
-	it('buildUserMessage includes input text', () => {
-		const cmd = getAiCommand('extract')!;
-		const msg = cmd.buildUserMessage('Name: John, Age: 30, City: NYC');
-		expect(msg).toContain('Name: John, Age: 30, City: NYC');
-	});
-
-	it('is parseable via /extract', () => {
-		const result = parseAiCommand('/extract as JSON: key=value pairs');
-		expect(result).not.toBeNull();
-		expect(result!.command.name).toBe('extract');
-		expect(result!.text).toBe('as JSON: key=value pairs');
-	});
-});
 
 describe('getSlashCommandCompletions', () => {
 	it('returns all commands for "/" prefix', () => {
@@ -246,9 +16,10 @@ describe('getSlashCommandCompletions', () => {
 	});
 
 	it('filters by prefix', () => {
-		const results = getSlashCommandCompletions('/su');
+		const results = getSlashCommandCompletions('/cl');
 		expect(results.length).toBeGreaterThanOrEqual(1);
-		expect(results.some(r => r.name === '/summarize')).toBe(true);
+		expect(results.some(r => r.name === '/claude')).toBe(true);
+		expect(results.every(r => r.name.startsWith('/cl'))).toBe(true);
 	});
 
 	it('returns empty array for no match', () => {
@@ -267,14 +38,15 @@ describe('getSlashCommandCompletions', () => {
 		expect(classifyUnknownSlashCommand('/db /tmp/app.sqlite')).toBeNull();
 	});
 
-	it('includes AI commands', () => {
-		const results = getSlashCommandCompletions('/summ');
-		expect(results.some(r => r.name === '/summarize')).toBe(true);
+	it('offers no Copilot SDK commands: /pilot and the one-shot AI commands are gone', () => {
+		expect(getSlashCommandCompletions('/pi')).toEqual([]);
+		expect(getSlashCommandCompletions('/cop')).toEqual([]);
+		expect(getSlashCommandCompletions('/summ')).toEqual([]);
 	});
 
 	it('is case-insensitive', () => {
-		const results = getSlashCommandCompletions('/SUM');
-		expect(results.some(r => r.name === '/summarize')).toBe(true);
+		const results = getSlashCommandCompletions('/CLA');
+		expect(results.some(r => r.name === '/claude')).toBe(true);
 	});
 
 	it('each completion has name and description', () => {
@@ -295,15 +67,10 @@ describe('getAllSlashCommandNames', () => {
 	it('includes built-in commands with leading slash', () => {
 		const names = getAllSlashCommandNames();
 		expect(names).toContain('/claude');
-		expect(names).toContain('/pilot');
 		expect(names).toContain('/acp');
 		expect(names).toContain('/help');
-	});
-
-	it('includes registered AI commands', () => {
-		const names = getAllSlashCommandNames();
-		expect(names).toContain('/summarize');
-		expect(names).toContain('/explain');
+		expect(names).not.toContain('/pilot');
+		expect(names).not.toContain('/copilot');
 	});
 
 	it('every name starts with a slash', () => {
@@ -342,7 +109,26 @@ describe('classifyUnknownSlashCommand', () => {
 	it('returns null for a known command', () => {
 		expect(classifyUnknownSlashCommand('/claude')).toBeNull();
 		expect(classifyUnknownSlashCommand('/acp')).toBeNull();
-		expect(classifyUnknownSlashCommand('/summarize some text')).toBeNull();
+		expect(classifyUnknownSlashCommand('/acp copilot')).toBeNull();
+	});
+
+	it('reports /pilot and /copilot as unknown commands (agents are chosen inside /acp)', () => {
+		for (const typed of ['/pilot', '/pilot explain this', '/copilot', '/copilot hi']) {
+			const result = classifyUnknownSlashCommand(typed);
+			expect(result).not.toBeNull();
+			expect(result!.name).toBe(typed.split(' ')[0]);
+			// Did-you-mean only ever names real commands; /acp is the only agent it could offer.
+			for (const s of result!.suggestions) expect(getAllSlashCommandNames()).toContain(s);
+			expect(result!.suggestions).not.toContain('/pilot');
+		}
+	});
+
+	it('the /acp row names the agents it can open', async () => {
+		const { getAllSlashCommands } = await import('./ai-commands');
+		const acp = getAllSlashCommands().find((c) => c.name === '/acp');
+		expect(acp?.usage).toBe('[--cwd <dir>] [agent]');
+		for (const agent of ['copilot', 'agy', 'opencode', 'codex', 'cursor']) expect(acp?.description).toContain(agent);
+		expect(acp?.description).not.toMatch(/gemini/i);
 	});
 
 	it('returns null for non-slash input', () => {
@@ -372,9 +158,9 @@ describe('classifyUnknownSlashCommand', () => {
 	});
 
 	it('suggests a near-exact typo correction', () => {
-		const result = classifyUnknownSlashCommand('/summarize'.replace('rize', 'rise')); // /summarise
+		const result = classifyUnknownSlashCommand('/workspaec');
 		expect(result).not.toBeNull();
-		expect(result!.suggestions).toContain('/summarize');
+		expect(result!.suggestions).toContain('/workspace');
 	});
 
 	it('does not emit noisy suggestions for a short unmatched name', () => {
@@ -391,50 +177,13 @@ describe('classifyUnknownSlashCommand', () => {
 	});
 });
 
-describe('registerAiCommand', () => {
-	it('allows registering a new command', () => {
-		const testCmd: AiCommand = {
-			name: '_test_cmd',
-			description: 'Test command',
-			buildSystemPrompt: () => 'test prompt',
-			buildUserMessage: (input: string) => input,
-		};
-		registerAiCommand(testCmd);
-		expect(getAiCommand('_test_cmd')).toBe(testCmd);
-		expect(getAiCommandNames()).toContain('_test_cmd');
-	});
-
-	it('registered command appears in slash completions', () => {
-		const results = getSlashCommandCompletions('/_test');
-		expect(results.some(r => r.name === '/_test_cmd')).toBe(true);
-	});
-
-	it('unregisters test-only custom commands for isolated slash command tests', () => {
-		const testCmd: AiCommand = {
-			name: '_ephemeral_cmd',
-			description: 'Ephemeral test command',
-			buildSystemPrompt: () => 'test prompt',
-			buildUserMessage: (input: string) => input,
-		};
-
-		registerAiCommand(testCmd);
-		expect(getSlashCommandCompletions('/_ephemeral')).toEqual([
-			{ name: '/_ephemeral_cmd', description: 'Ephemeral test command' }
-		]);
-
-		unregisterAiCommand('_ephemeral_cmd');
-		expect(getAiCommand('_ephemeral_cmd')).toBeUndefined();
-		expect(getSlashCommandCompletions('/_ephemeral')).toEqual([]);
-	});
-});
-
 describe('/help text', () => {
 	it('lists every command completion offers, with its argument hint', async () => {
 		const { slashHelpText, getAllSlashCommands } = await import('./ai-commands');
 		const help = slashHelpText();
 		for (const c of getAllSlashCommands()) expect(help).toContain(c.name);
-		expect(help).toMatch(/\/acp \[agent\]/);
+		expect(help).toMatch(/\/acp \[--cwd <dir>\] \[agent\]/);
 		expect(help).toMatch(/\/browser <url>/);
-		expect(help).toMatch(/\/summarize/);
+		expect(help).not.toMatch(/\/pilot|\/summarize/);
 	});
 });

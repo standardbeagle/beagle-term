@@ -44,7 +44,7 @@ const secretUsage = `beaglectl secret — use and add the keys the user stores i
                                                   and that host unless --hosts says otherwise (local, host:<key>, hosts:*)
   beaglectl secret import <VAR>... [--description d] [--hosts scope,...] [--replace]
                                                   store each variable from this environment under its own name:
-                                                  devkey run b2 -- beaglectl secret import B2_APPLICATION_KEY_ID B2_APPLICATION_KEY
+                                                  direnv exec . beaglectl secret import B2_APPLICATION_KEY_ID B2_APPLICATION_KEY
   beaglectl secret git-helper [--secret <name>] [--username <u>] get
                                                   a git credential helper: git config credential.https://github.com.helper
                                                   '!beaglectl secret git-helper --secret GITHUB_TOKEN'

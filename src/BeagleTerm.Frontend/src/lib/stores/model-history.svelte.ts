@@ -1,8 +1,8 @@
 /**
  * Which models you have actually used, per agent provider, most recent first.
  *
- * Every provider offers a long list — Copilot's model catalogue, an ACP agent's model/mode/effort
- * options — and a user works with two or three of them. Without a memory the picker reopens as an
+ * Every provider offers a long list — an ACP agent's model/mode/effort options, Claude's
+ * models — and a user works with two or three of them. Without a memory the picker reopens as an
  * undifferentiated list every time, so choosing a model is a search rather than a recall, and a
  * model chosen once has to be found again from scratch.
  *
@@ -10,7 +10,7 @@
  * reload, a restart, and a machine that went to sleep with a chat open — the case where an
  * in-memory list is exactly as useless as no list.
  *
- * Keyed by PROVIDER, not by session: "the models I use with Copilot" is a fact about the user,
+ * Keyed by PROVIDER, not by session: "the models I use with opencode" is a fact about the user,
  * and a fresh chat is precisely when a suggestion is most useful. The selection ITSELF still
  * belongs to its session — this store never decides what a session is running, only what to
  * offer first.

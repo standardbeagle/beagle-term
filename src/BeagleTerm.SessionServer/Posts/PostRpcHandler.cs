@@ -606,13 +606,30 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         if (id is not null) ids = [id];
         else if (key is not null)
         {
-            var project = ResolveProject(request.GetStringParam("project"), request.GetStringParam("cwd"), DescribeProcess(pid)?.LaunchCwd);
-            if (project.Key is null)
+            // Where the key is looked up. A host notice (`notice post --scope host`) is filed under the host's queue,
+            // not under the project the poster stands in, so a lookup of the project alone never found it (#437).
+            // Named: --scope host is the host's queue alone, --project that project alone. Unnamed: the caller's
+            // project AND the host's queue, since the key is the caller's own either way (the filter below takes
+            // only its own posts); a caller standing in no project still reaches its host notices.
+            var reference = request.GetStringParam("project");
+            var scope = request.GetStringParam("scope");
+            if (scope is not null && scope != "project" && scope != Post.HostScope)
+            { await BadAsync(client, request, "scope is project or host", ct); return; }
+            if (scope == Post.HostScope && reference is not null)
+            { await BadAsync(client, request, "A host notice names no project", ct); return; }
+            var keys = new List<string>(2);
+            if (scope != Post.HostScope)
             {
-                await RefuseAsync(client, request, project.Message!, new { reason = project.Reason }, ct);
-                return;
+                var project = ResolveProject(reference, request.GetStringParam("cwd"), DescribeProcess(pid)?.LaunchCwd);
+                if (project.Key is not null) keys.Add(project.Key);
+                else if (reference is not null || scope == "project")
+                {
+                    await RefuseAsync(client, request, project.Message!, new { reason = project.Reason }, ct);
+                    return;
+                }
             }
-            ids = Store.List(project.Key).Where(n => n.Key == key).Select(n => n.Id).ToArray();
+            if (scope == Post.HostScope || (scope is null && reference is null)) keys.Add(Post.HostProjectKey);
+            ids = keys.SelectMany(k => Store.List(k)).Where(n => n.Key == key).Select(n => n.Id).ToArray();
         }
         else { await BadAsync(client, request, "id or key is required", ct); return; }
         // Only its own, in the queue: a terminal takes down what it posted, never another's. A surface's post goes

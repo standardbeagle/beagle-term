@@ -63,6 +63,7 @@ import {
   type TurnFacts
 } from '$lib/utils/rail-nodes';
 import type { DaemonActivity } from './process-activity.svelte';
+import type { Quiet } from '$lib/utils/activity-state';
 import { railSources } from './rail-sources';
 
 /** A chat slot as the graph reads it; `AgentChatSlot` satisfies it. */
@@ -84,6 +85,8 @@ export interface ChatSlotLike {
 export interface ActivityLike {
   state: DaemonActivity;
   since: number;
+  /** Working but gone quiet, as the daemon decided it; absent otherwise. */
+  quiet?: Quiet | null;
 }
 
 export interface FailureLike {
@@ -209,14 +212,14 @@ class KeyedCells<V> implements CellTarget<V> {
   }
 }
 
-/** A chat's structural name: its prompt, else the agent command or model, else the provider. */
+/** A chat's structural name: its prompt, else the agent command, else the provider. */
 export function chatTitle(slot: ChatSlotLike): string {
   const init = slot.session.init ?? {};
   const prompt = typeof init.initialPrompt === 'string' ? init.initialPrompt.trim() : '';
   if (prompt) return prompt;
-  const named = slot.kind === 'acp' ? init.command : slot.kind === 'copilot' ? init.model : undefined;
+  const named = slot.kind === 'acp' ? init.command : undefined;
   if (typeof named === 'string' && named) return named;
-  return slot.kind === 'claude' ? 'Claude' : slot.kind === 'acp' ? 'ACP agent' : 'Copilot';
+  return slot.kind === 'claude' ? 'Claude' : slot.kind === 'acp' ? 'ACP agent' : 'Copilot (legacy)';
 }
 
 function chatFacts(slot: ChatSlotLike): ChatFacts {

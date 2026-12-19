@@ -63,7 +63,7 @@ print to a terminal: never run them by hand.
 
 ## Moving a key into BeagleTerm (only when the user asks)
 
-    devkey run b2 -- beaglectl secret import B2_APPLICATION_KEY_ID B2_APPLICATION_KEY
+    direnv exec . beaglectl secret import B2_APPLICATION_KEY_ID B2_APPLICATION_KEY
     beaglectl secret set OPENAI_API_KEY --from-env OPENAI_API_KEY --description "evals"
     pass show deploy/token | beaglectl secret set DEPLOY_TOKEN
     beaglectl secret set ANTHROPIC_API_KEY --from-env ANTHROPIC_API_KEY --alias CLAUDE_API_KEY

@@ -38,6 +38,12 @@ export interface UrlRequestedPayload {
   /** Injected by the bridge router when one manager is served; the same id under its wire name. */
   sessionId?: string | null;
   /**
+   * The daemon's decision for a panel (BrowserPanelReuse, `process.openUrl`): the panel this page goes
+   * to, and the terminal — proven by its token — it goes beside. Absent from in-app links.
+   */
+  reusePanelId?: string | null;
+  besideProcessId?: string | null;
+  /**
    * An in-app link's origin when it does not know its session manager: a notification's
    * `sourceId`, a PTY session id or a daemon process id. Resolved through `sessionManagerOf`.
    */
@@ -55,7 +61,11 @@ export interface BrowserOpenDeps {
   ensurePort(sessionManagerId: string, remotePort: number): Promise<EnsuredPort>;
   /** The user's own browser (`browser:openExternal`). */
   openExternal(url: string): Promise<void>;
-  openPanel(desktopId: string, url: string): Promise<void>;
+  /**
+   * Shows the page in a panel as the daemon decided (`reusePanelId`, `besideProcessId`), falling back to
+   * `desktopId` (the requesting terminal's desktop, else the active one) when it named no terminal.
+   */
+  openPanel(url: string, where: { desktopId: string; reusePanelId?: string | null; besideProcessId?: string | null }): Promise<void>;
   /**
    * Where a request that names no target opens: the user's setting (`browser.openPagesIn`).
    * Absent means the system browser, the behaviour before the setting existed.
@@ -222,7 +232,7 @@ export async function handleUrlRequested(payload: UrlRequestedPayload, deps: Bro
     if (panel) {
       const desktopId = deps.desktopFor(payload.processId);
       if (!desktopId) throw new Error('no desktop is open');
-      await deps.openPanel(desktopId, url);
+      await deps.openPanel(url, { desktopId, reusePanelId: payload.reusePanelId, besideProcessId: payload.besideProcessId });
     } else {
       await deps.openExternal(url);
     }

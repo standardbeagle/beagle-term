@@ -1,0 +1,156 @@
+using BeagleTerm.SessionServer.Capabilities;
+using BeagleTerm.SessionServer.Fleet;
+using Microsoft.Extensions.Time.Testing;
+using Xunit;
+
+namespace BeagleTerm.Tests.Fleet;
+
+/// <summary>
+/// Free disk per fleet machine (FleetDisk): <c>df -Pk</c> read into a figure, the figure judged by HostHealth's bars
+/// into a volume level and a <c>disk</c> alert on the snapshot, and unknown kept unknown — no reading is never drawn
+/// as fine, and a failed read never keeps the figure before it.
+/// </summary>
+public sealed class FleetDiskTests
+{
+    private static readonly DateTimeOffset Now = DateTimeOffset.Parse("2026-12-16T03:00:00Z", System.Globalization.CultureInfo.InvariantCulture);
+
+    [Fact]
+    public void Df_IsReadByItsCapacityColumn_InMb()
+    {
+        const string output = """
+            Filesystem     1024-blocks      Used Available Capacity Mounted on
+            /dev/nvme0n1p2   490617784 465012340   691220     100% /
+            """;
+        Assert.Equal(new FleetDiskReading("/", 479118, 675), FleetDisk.Parse(output));
+    }
+
+    [Fact]
+    public void Df_WithSpacesInTheNames_StillParses_AndTheLastFilesystemWins()
+    {
+        const string output = "Filesystem 1024-blocks Used Available Capacity Mounted on\n"
+            + "tmpfs 1024 0 1024 0% /run\n"
+            + "My Volume 2097152 1048576 1048576 50% /mnt/work disk\n";
+        Assert.Equal(new FleetDiskReading("/mnt/work disk", 2048, 1024), FleetDisk.Parse(output));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("'sh' is not recognized as an internal or external command,")]
+    [InlineData("Filesystem 1024-blocks Used Available Capacity Mounted on\n")]
+    [InlineData("/dev/sda1 0 0 0 0% /")]
+    public void AnythingThatIsNotDf_IsUnknown(string? output) => Assert.Null(FleetDisk.Parse(output));
+
+    [Theory]
+    [InlineData(500 * 1024L, 200 * 1024L, "ok", null)]
+    [InlineData(500 * 1024L, 15 * 1024L, "warning", "warning")]     // under 20 GB
+    [InlineData(500 * 1024L, 2 * 1024L, "error", "error")]          // under 5 GB
+    [InlineData(479118L, 675L, "error", "error")]                   // the full root of the incident
+    public void TheLevelAndAlert_AreHostHealths(long totalMb, long freeMb, string level, string? alert)
+    {
+        var v = FleetDisk.Volume(new FleetDiskReading("/", totalMb, freeMb), HostHealthThresholds.Default);
+        Assert.Equal(level, v.Level);
+        var alerts = FleetDisk.Alerts(v, HostHealthThresholds.Default);
+        if (alert is null) { Assert.Empty(alerts); return; }
+        var a = Assert.Single(alerts);
+        Assert.Equal(("disk", alert), (a.Kind, a.Level));
+        Assert.StartsWith("/ ", a.Reason, StringComparison.Ordinal);
+    }
+
+    private static FleetSnapshotWire Snapshot(params (string Name, MachinePoll Poll)[] machines) =>
+        FleetAggregator.Build(new FleetFacts("inst", Now, "hub",
+            machines.Select(m => (new FleetMachineSpec(m.Name, "ssh", m.Name, null, "runner", "cpu", null, m.Name, "linux", "native", null), m.Poll)).ToList(),
+            [], [], [], [], new Dictionary<string, string>()), 1);
+
+    private static MachinePoll Ok(FleetDiskReading? disk) => new("ok", null, Now, null, null, TmanCaps.Unknown, disk);
+
+    [Fact]
+    public void TheSnapshot_CarriesEachMachinesDisk_AndADiskAlertUnderTheFloor_AndNothingWhereItIsUnknown()
+    {
+        var snap = Snapshot(
+            ("runner-a", Ok(new FleetDiskReading("/", 479118, 675))),
+            ("runner-b", Ok(new FleetDiskReading("/home", 1024 * 1024, 600 * 1024))),
+            ("runner-c", Ok(null)));
+
+        var a = snap.Machines.Single(m => m.Name == "runner-a");
+        Assert.Equal(("/", 479118L, 675L, "error"), (a.Volumes![0].Mount, a.Volumes[0].TotalMb, a.Volumes[0].FreeMb, a.Volumes[0].Level));
+        Assert.Equal("error", Assert.Single(a.Alerts!).Level);
+
+        var b = snap.Machines.Single(m => m.Name == "runner-b");
+        Assert.Equal("ok", Assert.Single(b.Volumes!).Level);
+        Assert.Null(b.Alerts);
+
+        // Unknown is absent, never an ok volume or an alert.
+        var c = snap.Machines.Single(m => m.Name == "runner-c");
+        Assert.Null(c.Volumes);
+        Assert.Null(c.Alerts);
+    }
+
+    [Fact]
+    public void TheThresholds_AreTheDaemons()
+    {
+        var bars = HostHealthThresholds.Default with { DiskLowGb = 700 };
+        var snap = FleetAggregator.Build(new FleetFacts("inst", Now, "hub",
+            [(new FleetMachineSpec("runner-b", "ssh", "runner-b", null, "runner", "cpu", null, "runner-b", "linux", "native", null),
+              Ok(new FleetDiskReading("/home", 4 * 1024 * 1024, 600 * 1024)))],
+            [], [], [], [], new Dictionary<string, string>(), DiskThresholds: bars), 1);
+        Assert.Equal("warning", Assert.Single(snap.Machines[0].Alerts!).Level);
+    }
+
+    private sealed class FakeTransport(string machine) : ITmanTransport
+    {
+        public string Machine { get; } = machine;
+        public bool ViaSsh => true;
+        public (string File, IReadOnlyList<string> Args) CommandFor(IReadOnlyList<string> tmanArgs) => ("tman", tmanArgs);
+    }
+
+    [Fact]
+    public async Task ThePoller_ReadsTheDiskOnItsOwnCadence_AFailedReadIsUnknown_AndAnUnreachableMachineHasNone()
+    {
+        var time = new FakeTimeProvider(Now);
+        var queue = new TmanResult(0, """{"queues":[{"name":"default","budget":{"cores":8,"memMb":16384},"booked":{"cores":0,"memMb":0},"free":{"cores":8,"memMb":16384}}]}""", "", false, false);
+        var answer = queue;
+        var reads = 0;
+        FleetDiskReading? next = new("/", 1000, 900);
+        var changed = 0;
+        using var poller = new FleetMachinePoller(new FakeTransport("runner-a"), TimeSpan.FromSeconds(15), time)
+        {
+            Run = (_, args, _, _) => Task.FromResult(args[0] == "queue" ? answer : new TmanResult(0, args[0] == "ls" ? "{\"runs\":[]}" : "", "", false, false)),
+            ReadDisk = _ => { reads++; return Task.FromResult(next); },
+            Changed = () => changed++,
+        };
+
+        Assert.Equal(new FleetDiskReading("/", 1000, 900), (await poller.PollOnceAsync(CancellationToken.None)).Disk);
+        next = new FleetDiskReading("/", 1000, 10);
+        time.Advance(TimeSpan.FromSeconds(15));
+        Assert.Equal(900, (await poller.PollOnceAsync(CancellationToken.None)).Disk!.FreeMb); // not due yet
+        Assert.Equal(1, reads);
+
+        time.Advance(FleetMachinePoller.DiskEvery);
+        var low = await poller.PollOnceAsync(CancellationToken.None);
+        Assert.Equal(10, low.Disk!.FreeMb);
+        Assert.Equal(2, reads);
+        Assert.Equal(2, changed); // the first poll, and the disk moving: a change the panel must hear about
+
+        // A read that fails: unknown, not the last figure.
+        next = null;
+        time.Advance(FleetMachinePoller.DiskEvery + TimeSpan.FromSeconds(1));
+        Assert.Null((await poller.PollOnceAsync(CancellationToken.None)).Disk);
+
+        // A machine that stops answering: once it is unreachable it has no disk figure at all.
+        answer = new TmanResult(-1, "", "", TimedOut: true, StartFailed: false);
+        time.Advance(TimeSpan.FromMinutes(5));
+        var gone = await poller.PollOnceAsync(CancellationToken.None);
+        Assert.Equal("unreachable", gone.State);
+        Assert.Null(gone.Disk);
+    }
+
+    [Fact]
+    public void AWindowsMachineOverSsh_HasNoReader_SoItsDiskIsUnknown()
+    {
+        var win = new FleetMachineSpec("runner-win", "ssh", "runner-win", null, "e2e", null, null, "runner-win", "windows", "native", null);
+        Assert.Null(FleetDisk.ReaderFor(new SshTmanTransport("runner-win", "runner-win"), win));
+        var linux = win with { Os = "linux" };
+        Assert.NotNull(FleetDisk.ReaderFor(new SshTmanTransport("runner-a", "runner-a"), linux));
+    }
+}

@@ -80,23 +80,57 @@ async function openTile(page: Page, script: string, ready: string): Promise<Loca
 }
 
 
+/** A UI step that races a clear: the question it acts on can go between being seen and being acted on. */
+const RACING_ACTION_MS = 1_000;
+
+/**
+ * Opens `p`'s questions queue from the pill, or returns null when no pill is shown (nothing asks). The pill can go
+ * between being counted and being pressed — that is the very moment a clear is polled for — and an unbounded press
+ * then waited for it until the test timed out, so a poll with a 5 s budget failed "waiting on the predicate" in a
+ * window that had already cleared (#448). Each press and wait is bounded, and the pill's absence is the answer.
+ */
+async function openQueue(p: Page): Promise<Locator | null> {
+  const pill = p.getByTestId('questions-pill');
+  const queue = p.getByTestId('question-queue');
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (await queue.isVisible()) return queue;
+    if ((await pill.count()) === 0) return null;
+    // The queue opens from its ≡ beside the count where the window has one (the count itself then cycles to the next
+    // waiting tile), else from the count. A press that could not land means it went (or something covered it): look
+    // again at once.
+    const opener = p.getByTestId('questions-queue-open');
+    const press = (await opener.count()) > 0 ? opener : pill;
+    if (!(await press.click({ timeout: RACING_ACTION_MS }).then(() => true, () => false))) continue;
+    if (await queue.waitFor({ state: 'visible', timeout: RACING_ACTION_MS }).then(() => true, () => false)) return queue;
+  }
+  throw new Error('the questions pill is shown, but pressing it does not open the queue');
+}
+
+/** Closes the queue if it is still up (it may have closed itself on the last question going). */
+async function closeQueue(queue: Locator): Promise<void> {
+  if (await queue.isVisible()) await queue.getByTestId('question-queue-close').click({ timeout: RACING_ACTION_MS }).catch(() => {});
+}
+
 /**
  * The window's questions queue (the "? N questions" pill): every question waiting on the user, from every terminal,
  * drawn one at a time. A question asked by a pane that is not in front is answered here, as the user would.
  * `find` opens it on the question whose text has `text` and returns the queue, or null (closing it) when none has.
  */
 async function findQuestion(p: Page, text: string): Promise<Locator | null> {
-  const pill = p.getByTestId('questions-pill');
-  if ((await pill.count()) === 0) return null;
-  const queue = p.getByTestId('question-queue');
-  if (!(await queue.isVisible())) await pill.click();
-  await expect(queue).toBeVisible({ timeout: 10_000 });
-  const total = Number(/of (\d+)/.exec(await queue.getByTestId('question-queue-position').innerText())?.[1] ?? '1');
-  for (let i = 0; i < total; i++) {
-    if ((await queue.innerText()).includes(text)) return queue;
-    if (i < total - 1) await queue.getByRole('button', { name: 'Next question' }).click();
+  const queue = await openQueue(p);
+  if (!queue) return null;
+  // "All caught up" has no position: the last question went while the queue opened.
+  const position = await queue.getByTestId('question-queue-position').innerText({ timeout: RACING_ACTION_MS }).catch(() => null);
+  if (position === null) {
+    await closeQueue(queue);
+    return null;
   }
-  await queue.getByTestId('question-queue-close').click();
+  const total = Number(/of (\d+)/.exec(position)?.[1] ?? '1');
+  for (let i = 0; i < total; i++) {
+    if ((await queue.innerText({ timeout: RACING_ACTION_MS })).includes(text)) return queue;
+    if (i < total - 1) await queue.getByRole('button', { name: 'Next question' }).click({ timeout: RACING_ACTION_MS }).catch(() => {});
+  }
+  await closeQueue(queue);
   return null;
 }
 
@@ -132,8 +166,9 @@ const consentShown = (p: Page) => p.locator(`${active} [data-testid^="surface-be
 
 /** Whether `p`'s questions queue holds a question with `text` (it is left closed). */
 async function asks(p: Page, text: string): Promise<boolean> {
-  const q = await findQuestion(p, text).catch(() => null);
-  if (q) await q.getByTestId('question-queue-close').click().catch(() => {});
+  // An error is not an answer: it used to read as "not asked", which is what a clear is polled for.
+  const q = await findQuestion(p, text);
+  if (q) await closeQueue(q);
   return q !== null;
 }
 const phoneRow = (phone: Page, section: 'needs' | 'done', surfaceId: string) =>

@@ -24,6 +24,36 @@ file without downloading all of it first. To change a text file instead, use `/e
 You can also open a file from a directory listing: run `ls` (or `Get-ChildItem`) and use the
 View or Edit action on a file row.
 
+## View a file or folder beside the terminal
+
+The viewer opens over the desktop. To keep typing in the terminal while you look at a file, show it
+as a panel beside the terminal instead. A video keeps playing while you type.
+
+- **Shift+click** (or middle-click) a file path a program printed. The file opens in a panel next to
+  that terminal.
+- **Right-click** a file path and choose **Open in panel beside**, or **Open its folder in panel**.
+- In the viewer, choose **Open in panel** on a video, image, PDF or folder. A video or audio
+  carries on from the moment it was at, still playing if it was playing.
+
+A folder panel lists the folder. Open a file in it (click it, or use its View action) and the file opens in a panel beside the
+folder. Each file you open from that folder replaces the one before it, so a folder of videos
+does not fill the screen with panels. The folder remembers that panel after you reload the window,
+so the next file still opens in it.
+
+A panel is a pane like any terminal: you can resize it, dock it, move it to another desktop or close
+it. It stays open when you reload the window. It shows the file again from the same host.
+Splitting, unsplitting or docking a panel does not reload it: a PDF stays on its page, a video keeps
+playing and a folder keeps its scroll position. Moving it to another desktop opens it again there.
+
+If the terminal a viewer reads through reconnects (its host dropped, or the window reloaded), the
+viewer says it is waiting for that host, then reads the file again once the host is back. This is
+true of a panel and of the viewer over the desktop.
+
+A video or audio panel has a **Copy time** button. It copies the file name and the time now playing,
+for example `take1.mp4 @ 1:23`, so you can paste it into a comment to an agent.
+
+Agents can do the same with `beaglectl viewer open <path> --panel`.
+
 ## Download a file
 
 ```text
@@ -38,7 +68,51 @@ Downloads arrive in 4 MiB pieces, and the transfer panel shows progress as each 
 is no size limit. If a download fails or you cancel it, the partly written file is deleted.
 
 From a directory listing on a remote session, each file row has a **Download** action.
-Downloading a whole directory is not available yet; `/sync down` says so.
+
+## Download a folder
+
+```text
+/sync down remote-dir [local-dir]
+```
+
+This copies the whole folder, with everything inside it, from the session's host to this computer.
+A relative `remote-dir` is resolved against the session's working directory. Without `local-dir`,
+the folder lands in the `Downloads` folder under your user profile, under its own name. If a folder
+or file of that name is already there, the new one is called `name (2)`, then `name (3)`, and so on.
+An existing folder is never merged into or overwritten.
+
+You can also start a folder download from:
+
+- the **Download** action on a directory row of a listing (`ls`, `Get-ChildItem`), on any session,
+  local ones included;
+- the file tree: right-click a folder (or press **Shift+F10** or the **Menu** key on it) and choose
+  **Download folder**.
+
+The transfer panel shows the bytes and the number of files as they arrive, and a **Cancel** button.
+When the download finishes, the panel keeps the entry and offers **Open folder**.
+
+The folder is written to a hidden staging folder next to its destination and renamed into place
+only when all of it has arrived. A failed or cancelled download deletes the staging folder, so
+nothing half-written is left behind.
+
+| Session | How the folder is copied |
+| --- | --- |
+| Local | Copied directly. |
+| WSL | A script inside the distro writes it to the Windows disk through `/mnt`, with `rsync -a`, or `cp -a` if the distro has no `rsync`. |
+| SSH | `tar czf -` on the host, streamed over the connection the session already holds and unpacked here. |
+
+**Symbolic links.** On a local or WSL session, a link inside the folder is copied as a link, with
+the same target; it is never followed. On Windows, creating a link needs Developer Mode; a link
+Windows refuses to create is skipped and listed. On an SSH session, links are never created on this
+computer. They are skipped, and the completion summary lists how many there were. Hard links to a
+file inside the folder become copies of it.
+
+**Limits and safety.** Before anything is copied, the host reports how big the folder is, and the
+download is refused if it holds more than 64 GiB or 500,000 files and folders, or if this computer
+does not have enough free space for it. The same limits are checked again while the files arrive.
+An SSH archive is unpacked without trusting it: an entry with an absolute path or `..`, or one that
+would land outside the download folder, stops the download and nothing is kept. Devices, pipes, and
+names that Windows cannot store (such as `a:b` or `CON`) are skipped and listed.
 
 ## Save to this computer
 
@@ -57,8 +131,9 @@ Right-click a web address, an OSC 8 link, or a file path a program printed (with
 `:line`) to see what you can do with it.
 
 - **Web address:** open it in the BeagleTerm browser or in the system browser, or copy it.
-- **File path:** open it in the viewer or the editor, save it to this computer, copy it, insert it at
-  the prompt, or show it in the file tree.
+- **File path:** open it in the viewer, in a panel beside the terminal, or in the editor; open its
+  folder in a panel; save it to this computer, copy it, insert it at the prompt, or show it in the
+  file tree.
 
 With the keyboard, press **Shift+F10**, the **Menu** key, or **Ctrl+Shift+L** in a terminal. A list
 of the links on screen appears; choose one to get its menu. On a touch screen with no mouse, each
@@ -108,4 +183,6 @@ closed, the command is rejected rather than guessed at.
 ## When a download fails
 
 A failed download shows "Could not download the file" with a **Retry** button, and the partly
-written file is removed.
+written file is removed. A failed folder download says why (the folder was not found, it is too
+large, there is not enough free space, some files could not be read on the host) and also has a
+**Retry** button; its staging folder is removed.

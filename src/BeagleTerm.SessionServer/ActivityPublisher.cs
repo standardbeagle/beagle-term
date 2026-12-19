@@ -56,7 +56,7 @@ internal sealed class ActivityPublisher : IDisposable
     private static readonly ManagedProcess.Surface EmptySurface = new(null, null, null);
     // Heard: the clients that have been told this state; a client in the audience that is not in it (a
     // new window, a new owner) is told on the next tick, and a change resets it to the audience.
-    private readonly Dictionary<string, (string State, bool InBackground, ManagedProcess.Surface Surface, ActivityClassifier.BackgroundWork? Background, TurnOutcome? Outcome, string? Agent, bool Ended, TerminalNaming.Result Name, string? Holder, HashSet<string> Heard)> _sent = new();
+    private readonly Dictionary<string, (string State, bool InBackground, ManagedProcess.Surface Surface, ActivityClassifier.BackgroundWork? Background, TurnOutcome? Outcome, string? Agent, bool Ended, TerminalNaming.Result Name, string? Holder, TerminalPlace Place, int? Mail, ActivityQuiet.Quiet? Quiet, HashSet<string> Heard)> _sent = new();
 
     /// <summary>
     /// A turn shorter than this is not news. The classifier reports working on ANY output, including the echo of
@@ -109,6 +109,10 @@ internal sealed class ActivityPublisher : IDisposable
     /// <summary>The daemon's event bus, once wired; null emits nothing.</summary>
     internal Events.EventBus? Bus { get; set; }
 
+    /// <summary>The optional state summarizer (<see cref="StateSummary.ScreenStateSummarizer"/>); null when it is off.</summary>
+    internal StateSummary.ScreenStateSummarizer? Summarizer { get => Volatile.Read(ref _summarizer); set => Volatile.Write(ref _summarizer, value); }
+    private StateSummary.ScreenStateSummarizer? _summarizer;
+
     // processId -> (state, outcome) last EMITTED as an event. Independent of owners: an event is about the
     // process, and is raised once per change whether or not any window is attached.
     private readonly Dictionary<string, (string State, TurnOutcome? Outcome)> _emitted = new();
@@ -128,17 +132,26 @@ internal sealed class ActivityPublisher : IDisposable
         processes.OutcomeOf = OutcomeOf;
     }
 
-    /// <summary>The user read this process's ended turn. False when it had none to settle.</summary>
-    internal bool Settle(string processId)
+    /// <summary>
+    /// The user read this process's ended turn. False when it had none to settle — or when the one it has is not the one
+    /// that was read (<paramref name="readAtMs"/>, the outcome's <c>at</c> as the reader was shown it): a read decided in a
+    /// window lands later, and a turn that ended meanwhile is news nobody has seen. Clearing whatever was there took that
+    /// second outcome out of every Inbox at once. Null (an older client) settles whatever is there, as before.
+    /// </summary>
+    internal bool Settle(string processId, long? readAtMs = null)
     {
         lock (_turnsLock)
         {
             if (!_turns.TryGetValue(processId, out var turn) || turn.Outcome is null) return false;
+            if (readAtMs is { } read && read != WireMs(turn.Outcome.At)) return false;
             turn.Outcome = null;
         }
         Nudge();
         return true;
     }
+
+    /// <summary>A time as the wire carries it (unix ms): what a reader names an outcome by.</summary>
+    internal static long WireMs(DateTime at) => new DateTimeOffset(DateTime.SpecifyKind(at, DateTimeKind.Utc)).ToUnixTimeMilliseconds();
 
     /// <summary>The process's unread ended turn, or null.</summary>
     internal TurnOutcome? OutcomeOf(string processId)
@@ -216,6 +229,8 @@ internal sealed class ActivityPublisher : IDisposable
         try
         {
             var seen = new HashSet<string>();
+            // Every window hears every terminal: listed once a tick, not once per terminal.
+            var windows = _processes.WindowClients().ToList();
             foreach (var process in _processes.LiveProcesses())
             {
                 var id = process.Model.Id;
@@ -252,12 +267,15 @@ internal sealed class ActivityPublisher : IDisposable
                     outcome = null;
                 }
                 EmitChanges(process, verdict, outcome);
+                // A terminal whose own word is missing or stale may get a model's guess from its screen (off the tick).
+                try { Summarizer?.Observe(process, verdict, now); }
+                catch (Exception ex) { ServerLog.Log($"state summary observe failed: {ex.GetType().Name}"); }
                 // A linked child that started waiting on someone tells its parent (once per wait).
                 _processes.ObserveLinkedActivity(process, verdict, surface, now);
                 // An agent that became idle with mail owed is told so (MailboxPing). Never throws into the tick.
                 try { _processes.MailboxActivity?.Invoke(process, verdict); }
                 catch (Exception ex) { ServerLog.Log($"Mailbox ping observe failed: {ex.GetType().Name}"); }
-                var audience = Audience(owner);
+                var audience = Audience(windows, owner);
                 var had = _sent.TryGetValue(id, out var previous);
                 // A read-only terminal's feed ending is news even when its state was already idle.
                 var ended = process.Feed is { IsEnded: true };
@@ -265,11 +283,25 @@ internal sealed class ActivityPublisher : IDisposable
                 var name = _processes.TerminalNameOf(process);
                 // Who holds it (ProcessHolding): a window refused it ("held in another window") is told when that ends.
                 var holder = process.LiveHolderId;
+                // Where it works (project · branch, else folder), from the same read as the name. Part of the record: a
+                // shell that cd's into another repository is news, and a silent one is announced for it at all.
+                var place = _processes.PlaceWireOf(process);
+                // Unread messages in its mailbox: an arrival or a read is news whatever the program is doing.
+                var mail = _processes.UnreadMailOf?.Invoke(process);
+                // Gone quiet while working, decided here (ActivityQuiet): stable while it holds, so it is news once.
+                var quiet = process.QuietOf(verdict, now);
+                // A surface that differs only in when a status record was last re-stated is the same surface (SaysTheSame):
+                // it is kept as it was, so the next comparison is against what the window was told.
+                if (had && previous.Surface != surface && SameSurface(previous.Surface, surface)) surface = previous.Surface;
                 var same = had && previous.State == verdict.State && previous.InBackground == verdict.InBackground && previous.Surface == surface
                     && previous.Background == verdict.Background && previous.Outcome == outcome && previous.Agent == agent
-                    && previous.Ended == ended && previous.Name == name && previous.Holder == holder;
-                // A read-only terminal is announced before it draws anything: the window marks it read-only.
-                if (!had && verdict.State == ActivityClassifier.Unknown && surface == EmptySurface && agent is null && !process.IsReadOnly) continue;
+                    && previous.Ended == ended && previous.Name == name && previous.Holder == holder && previous.Place == place
+                    && previous.Mail == mail && previous.Quiet == quiet;
+                // A read-only terminal is announced before it draws anything: the window marks it read-only. A terminal
+                // that has said nothing is still announced once it is somewhere: a shell started after a window's listing
+                // (`/x pwsh` running a silent command) was never pushed, so the window never learned its name or project.
+                if (!had && verdict.State == ActivityClassifier.Unknown && surface == EmptySurface && agent is null && !process.IsReadOnly
+                    && place.Project is null && place.Folder is null && mail is null or 0) continue;
                 List<ServerClient> targets;
                 if (same)
                 {
@@ -281,7 +313,7 @@ internal sealed class ActivityPublisher : IDisposable
                 else
                 {
                     targets = audience;
-                    _sent[id] = (verdict.State, verdict.InBackground, surface, verdict.Background, outcome, agent, ended, name, holder, audience.Select(c => c.Id).ToHashSet());
+                    _sent[id] = (verdict.State, verdict.InBackground, surface, verdict.Background, outcome, agent, ended, name, holder, place, mail, quiet, audience.Select(c => c.Id).ToHashSet());
                 }
                 if (targets.Count == 0) continue;
                 // One frame per way a recipient sees the holder: the rest of it is the same for all.
@@ -298,6 +330,9 @@ internal sealed class ActivityPublisher : IDisposable
                     phase = PhaseOf(verdict),
                     evidence = verdict.Evidence,
                     lastOutputAt = process.LastOutputAt,
+                    // Gone quiet while working (ActivityQuiet): {since, why}, or null. The window's "no output for a while"
+                    // is this and only this — lastOutputAt above is as of this frame, and frames are sent on change.
+                    quiet = ActivityQuiet.Wire(quiet),
                     status = surface.Status,
                     progress = surface.Progress,
                     progressState = surface.ProgressState,
@@ -307,15 +342,27 @@ internal sealed class ActivityPublisher : IDisposable
                     name = name.Name,
                     nameSource = name.Source,
                     commandLine = name.CommandLine,
-                    // The project it is in now (the same read the name used, from where it is): a terminal started after a window's
-                    // listing is in no listing, so without this its card never learns its project.
-                    project = _processes.ProjectOf(process) is { } started ? new { key = started.Key, name = started.Name } : null,
+                    // Where it is now (the same read the name used, from where it is): project {key, name, branch}, else a
+                    // folder label — the listing's shape. A terminal started after a window's listing is in no listing, so
+                    // without this its card never learns its project.
+                    project = place.Project is { } projectName && place.ProjectKey is { } projectKey
+                        ? new { key = projectKey, name = projectName, branch = place.Branch } : null,
+                    folder = place.Project is null ? place.Folder : null,
+                    // The directory itself and which fact said it (PlaceObserver): the running program's own place first,
+                    // the shell's report only while the shell is in front, a far host's report behind ssh, else unknown.
+                    cwd = place.Where?.Cwd,
+                    cwdSource = place.Where?.Source,
+                    cwdHost = place.Where?.Host,
+                    cwdObservedAgoMs = place.Where?.AgoMs(DateTime.UtcNow),
+                    startedIn = place.Where?.StartedIn,
                     // When the current turn began ("time on task"); null when it is not working.
                     turnStartedAt = TurnStartedAt(id) is { } began
                         ? new DateTimeOffset(DateTime.SpecifyKind(began, DateTimeKind.Utc)).ToUnixTimeMilliseconds() : (long?)null,
                     // The agent CLI the pane runs (AgentProcessDetector), or null: what the dock card's
                     // mark names. The window keeps no list of agents; it shows this word.
                     agent,
+                    // How many messages wait unread in its mailbox (ProcessMailboxes): 0 says it has read them all.
+                    mail = ProcessRpcHandler.MailWire(mail),
                     // OSC 1337 SetUserVar, kept by the daemon (UserVarMap): display-only text.
                     userVars = surface.UserVars,
                     // A read-only terminal (process.createReadonly): input is refused, and `ended` once its
@@ -328,6 +375,8 @@ internal sealed class ActivityPublisher : IDisposable
                     // The program's own status records (OSC 7501 and its aliases; ProgramStatus.cs): the documented
                     // public shape, root first. Untrusted display text — never markup.
                     programStatus = ProgramStatusActivity.Wire(surface.ProgramStatus),
+                    // A model's guess from the screen, marked inferred; absent whenever the program's own word is newer.
+                    inferred = surface.Inferred?.Wire(),
                     background = BackgroundPayload(verdict.Background),
                     outcome = outcome is null ? null : new
                     {
@@ -349,6 +398,7 @@ internal sealed class ActivityPublisher : IDisposable
             // heard it is told so (the owner hears process.exited; this covers everyone else).
             foreach (var id in _sent.Keys.Where(k => !seen.Contains(k)).ToList())
             {
+                Summarizer?.Forget(id);
                 var gone = JsonRpcProtocol.SerializeNotification("process.activity", new { processId = id, state = ActivityClassifier.Unknown, gone = true, held = ProcessHolding.None });
                 foreach (var c in _processes.WindowClients())
                     if (_sent[id].Heard.Contains(c.Id)) _ = c.WriteLineAsync(gone, CancellationToken.None);
@@ -372,15 +422,21 @@ internal sealed class ActivityPublisher : IDisposable
         }
     }
 
+    /// <summary>Two surfaces that differ at most in when their status records were last re-stated.</summary>
+    internal static bool SameSurface(ManagedProcess.Surface a, ManagedProcess.Surface b) =>
+        a with { ProgramStatus = null } == b with { ProgramStatus = null } && ProgramStatusView.SameContent(a.ProgramStatus, b.ProgramStatus);
+
     private bool HeardOutcome(string processId, TurnOutcome outcome) =>
         (_sent.TryGetValue(processId, out var sent) && sent.Outcome == outcome)
         || (_emitted.TryGetValue(processId, out var emitted) && emitted.Outcome == outcome);
 
     /// <summary>Who hears a process's activity: its owner, if any, and every window.</summary>
-    private List<ServerClient> Audience(ServerClient? owner)
+    private static List<ServerClient> Audience(List<ServerClient> windows, ServerClient? owner)
     {
-        var list = _processes.WindowClients().ToList();
-        if (owner is not null && !list.Any(c => c.Id == owner.Id)) list.Add(owner);
+        if (owner is null || windows.Any(c => c.Id == owner.Id)) return windows;
+        var list = new List<ServerClient>(windows.Count + 1);
+        list.AddRange(windows);
+        list.Add(owner);
         return list;
     }
 
@@ -430,6 +486,8 @@ internal sealed class ActivityPublisher : IDisposable
         _statusEmitted.TryGetValue(id, out var last);
         last ??= [];
         if (ReferenceEquals(last, records) || (last.Count == 0 && records.Count == 0)) return;
+        // Re-stated, not changed: renewed records are no event (SaysTheSame), and what was emitted stays the baseline.
+        if (ProgramStatusView.SameContent(last, records)) return;
         _statusEmitted[id] = records;
         if (Bus is not { } bus) return;
         var before = last.ToDictionary(v => v.Record.Id ?? "", StringComparer.Ordinal);
@@ -437,7 +495,7 @@ internal sealed class ActivityPublisher : IDisposable
         var sent = 0;
         foreach (var v in records)
         {
-            if (before.TryGetValue(v.Record.Id ?? "", out var was) && was == v) continue;
+            if (before.TryGetValue(v.Record.Id ?? "", out var was) && was.SaysTheSame(v)) continue;
             if (sent++ >= MaxStatusEventsPerTick) return;
             bus.Emit(ProgramStatusEventType, _processes.EventSubjectOf(process), ProgramStatusEventData(v));
         }

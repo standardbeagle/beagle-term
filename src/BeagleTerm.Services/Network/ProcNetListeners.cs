@@ -33,6 +33,24 @@ internal static class ProcNetListeners
         }
     }
 
+    /// <summary>
+    /// The listening TCP sockets only (both families), or null when neither table can be read. What the port
+    /// watcher reads every poll to tell whether anything changed: two small files, no process started.
+    /// </summary>
+    public static List<ListenerEntry>? ReadTcp()
+    {
+        List<ListenerEntry>? all = null;
+        foreach (var (file, protocol) in new[] { ("/proc/net/tcp", NetworkProtocol.Tcp), ("/proc/net/tcp6", NetworkProtocol.Tcp6) })
+        {
+            string text;
+            try { text = File.ReadAllText(file); }
+            catch (IOException) { continue; }          // no IPv6 on this host, for one
+            catch (UnauthorizedAccessException) { continue; }
+            (all ??= []).AddRange(Parse(text, protocol));
+        }
+        return all;
+    }
+
     /// <summary>Parses one <c>/proc/net</c> table. Pure, so it is tested without a Linux host.</summary>
     public static List<ListenerEntry> Parse(string table, NetworkProtocol protocol)
     {

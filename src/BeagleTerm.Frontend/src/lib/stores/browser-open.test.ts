@@ -9,6 +9,7 @@ function deps(ports: Record<number, EnsuredPort | Error> = {}) {
     ensured: [] as Array<[string, number]>,
     external: [] as string[],
     panels: [] as Array<[string, string]>,
+    decisions: [] as Array<{ reusePanelId?: string | null; besideProcessId?: string | null }>,
     notes: [] as Array<{ title: string; body: string; severity: string }>
   };
   const d: BrowserOpenDeps = {
@@ -20,7 +21,10 @@ function deps(ports: Record<number, EnsuredPort | Error> = {}) {
       return answer;
     },
     openExternal: async (url) => { calls.external.push(url); },
-    openPanel: async (desktop, url) => { calls.panels.push([desktop, url]); },
+    openPanel: async (url, where) => {
+      calls.panels.push([where.desktopId, url]);
+      calls.decisions.push({ reusePanelId: where.reusePanelId, besideProcessId: where.besideProcessId });
+    },
     desktopFor: (pid) => (pid === 'p-on-d2' ? 'd2' : 'd1'),
     notify: (title, body, severity) => { calls.notes.push({ title, body, severity }); }
   };
@@ -50,6 +54,16 @@ describe('loopback addresses', () => {
 });
 
 describe('handleUrlRequested', () => {
+  it('a panel open carries the daemon\'s decision: which panel, and beside which terminal', async () => {
+    const { d, calls } = deps();
+    await handleUrlRequested({
+      url: 'http://localhost:8765/open.html', target: 'panel', processId: 'p-on-d2',
+      reusePanelId: 'browser-rabc', besideProcessId: 'p-on-d2'
+    }, d);
+    expect(calls.panels).toEqual([['d2', 'http://localhost:8765/open.html']]);
+    expect(calls.decisions).toEqual([{ reusePanelId: 'browser-rabc', besideProcessId: 'p-on-d2' }]);
+  });
+
   const ssh: UrlRequestedPayload = { url: 'http://localhost:5173/', sessionManagerId: 'sm-ssh', processId: 'p1' };
 
   it('forwards the page port and opens the system browser on the local port', async () => {

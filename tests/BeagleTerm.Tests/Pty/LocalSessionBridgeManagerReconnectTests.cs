@@ -30,7 +30,11 @@ public sealed class LocalSessionBridgeManagerReconnectTests
         public event EventHandler<TransportDisconnectedEventArgs>? Disconnected;
 
         public Task<JsonRpcResponse> SendRequestAsync(string method, object? @params = null,
-            CancellationToken ct = default) => throw new NotSupportedException();
+            CancellationToken ct = default)
+            => Hung ? new TaskCompletionSource<JsonRpcResponse>().Task : Task.FromResult(new JsonRpcResponse(1L, null, null));
+
+        /// <summary>The server is there and answers nothing.</summary>
+        public volatile bool Hung;
 
         public Task SendNotificationAsync(string method, object? @params = null,
             CancellationToken ct = default) => Task.CompletedTask;
@@ -281,6 +285,208 @@ public sealed class LocalSessionBridgeManagerReconnectTests
         Assert.Equal(1, Volatile.Read(ref reconnected));
         Assert.Same(rpcBridge, announced);
         Assert.Same(rpcBridge, manager.CurrentBridge);
+    }
+
+    /// <summary>Asked about a bridge as it is published: the moment at which it is lost here.</summary>
+    private sealed class LosesItOnceAsked(Func<int, bool> when, Action lose) : BeagleTerm.Utilities.IServerReplacementConfirmer
+    {
+        private int _asked;
+        public bool AutoUpgradesLive
+        {
+            get { if (when(Interlocked.Increment(ref _asked))) lose(); return false; }
+        }
+        public Task<bool> ConfirmReplaceAsync(string connectionKey, BeagleTerm.Utilities.ServerReplacementContext context, CancellationToken ct) => Task.FromResult(false);
+    }
+
+    [Fact]
+    public async Task AServerLostTheMomentItIsConnected_IsReconnected()
+    {
+        // The loop that published it was still running and was taken for the one that would reconnect; it was ending, and
+        // the window stayed without a server.
+        var built = 0;
+        using var manager = NewManager(_ => { Interlocked.Increment(ref built); return Task.FromResult<ISessionBridge?>(new FakeBridge()); });
+        Assert.True(await manager.TryInitializeAsync());
+        var first = (FakeBridge)manager.CurrentBridge!;
+        manager.ReplacementConfirmer = new LosesItOnceAsked(
+            n => n == 2, () => ((FakeBridge)manager.CurrentBridge!).RaiseDisconnected()); // 1: the bridge there is; 2: the next one
+        ISessionBridge? announced = null;
+        manager.BridgeReconnected += (_, e) => Volatile.Write(ref announced, e.NewBridge);
+        first.RaiseDisconnected();
+
+        Assert.True(await WaitFor(() => Volatile.Read(ref built) == 3 && manager.IsAvailable), "nobody reconnected");
+        Assert.True(await WaitFor(() => ReferenceEquals(Volatile.Read(ref announced), manager.CurrentBridge)), "the server that is there was never announced");
+    }
+
+    /// <summary>Loses the server <paramref name="times"/> times, waiting for its replacement in between (not after the last).</summary>
+    private static async Task LoseAsync(LocalSessionBridgeManager manager, int times)
+    {
+        for (var i = 0; i < times; i++)
+        {
+            Assert.True(await WaitFor(() => manager.IsAvailable), $"no server to lose ({i})");
+            ((FakeBridge)manager.CurrentBridge!).RaiseDisconnected();
+        }
+    }
+
+    [Fact]
+    public async Task AServerThatKeepsStopping_IsLeftStopped_SaidSo_AndNotStartedByARequestEither()
+    {
+        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider();
+        var built = 0;
+        using var manager = NewManager(_ => { Interlocked.Increment(ref built); return Task.FromResult<ISessionBridge?>(new FakeBridge()); });
+        manager.Clock = clock;
+        var states = new System.Collections.Concurrent.ConcurrentQueue<ConnectionStateChangedEventArgs>();
+        manager.ConnectionStateChanged += (_, e) => states.Enqueue(e);
+        Assert.True(await manager.TryInitializeAsync());
+
+        await LoseAsync(manager, LocalSessionBridgeManager.MaxRestarts);
+
+        Assert.True(manager.KeepsStopping);
+        Assert.Equal(LocalSessionBridgeManager.MaxRestarts, Volatile.Read(ref built)); // the first, and one for each loss but the last
+        var last = states.Last();
+        Assert.Equal(ConnectionStateKind.Failed, last.State);
+        Assert.Contains("stopped 5 times", last.Error);
+        var refused = await Assert.ThrowsAsync<LocalServerUnavailableException>(() => manager.GetOrCreateBridgeAsync(new LocalTransportConfig()));
+        Assert.Contains("stopped 5 times", refused.Message);
+        Assert.Equal(LocalSessionBridgeManager.MaxRestarts, Volatile.Read(ref built));
+
+        // Not for ever: work that nobody is watching (an agent, an overnight build) gets its server back.
+        clock.Advance(LocalSessionBridgeManager.RestartCoolDown);
+        Assert.NotNull(await manager.GetOrCreateBridgeAsync(new LocalTransportConfig()));
+    }
+
+    /// <summary>
+    /// Only a server the window was CONNECTED to and lost counts. One that was slow to start, or that the window stopped
+    /// waiting for, is not a crash: a single crash on a slow machine must not end with BeagleTerm stopped.
+    /// </summary>
+    [Fact]
+    public async Task ServersThatAreSlowToStart_DoNotCountAsStopping()
+    {
+        var attempts = 0;
+        var answers = false;
+        var bridge = new FakeBridge();
+        using var manager = NewManager(_ =>
+        {
+            Interlocked.Increment(ref attempts);
+            return Volatile.Read(ref answers) ? Task.FromResult<ISessionBridge?>(bridge)
+                : Task.FromException<ISessionBridge?>(LocalServerUnavailableException.StillStarting());
+        });
+        var first = new FakeBridge();
+        Volatile.Write(ref answers, true);
+        bridge = first;
+        Assert.True(await manager.TryInitializeAsync());
+        Volatile.Write(ref answers, false);
+        first.RaiseDisconnected();
+        for (var i = 0; i < 2 * LocalSessionBridgeManager.MaxRestarts; i++) Assert.False(await manager.TryInitializeAsync());
+
+        Assert.False(manager.KeepsStopping);
+        var said = await Assert.ThrowsAsync<LocalServerUnavailableException>(() => manager.GetOrCreateBridgeAsync(new LocalTransportConfig()));
+        Assert.Contains("still starting", said.Message);
+        Assert.Contains("left running", said.Message);
+
+        bridge = new FakeBridge();
+        Volatile.Write(ref answers, true);
+        Assert.True(await manager.TryInitializeAsync(), "and it connects when the server answers");
+    }
+
+    [Fact]
+    public async Task LossesFarApart_AreNotALoop()
+    {
+        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider();
+        using var manager = NewManager(_ => Task.FromResult<ISessionBridge?>(new FakeBridge()));
+        manager.Clock = clock;
+        Assert.True(await manager.TryInitializeAsync());
+        for (var i = 0; i < LocalSessionBridgeManager.MaxRestarts * 2; i++)
+        {
+            await LoseAsync(manager, 1);
+            clock.Advance(LocalSessionBridgeManager.RestartWindow / 2);
+        }
+        Assert.True(await WaitFor(() => manager.IsAvailable));
+        Assert.False(manager.KeepsStopping);
+    }
+
+    [Fact]
+    public async Task StartItAgain_ClearsTheBound_AndAnnouncesTheNewServer()
+    {
+        using var manager = NewManager(_ => Task.FromResult<ISessionBridge?>(new FakeBridge()));
+        Assert.True(await manager.TryInitializeAsync());
+        await LoseAsync(manager, LocalSessionBridgeManager.MaxRestarts);
+        Assert.True(manager.KeepsStopping);
+        var reconnected = 0;
+        manager.BridgeReconnected += (_, _) => Interlocked.Increment(ref reconnected);
+
+        Assert.False(manager.TriggerReconnect("user@host:22")); // not its key
+        Assert.True(manager.TriggerReconnect(LocalSessionBridgeManager.LocalKey));
+
+        Assert.True(await WaitFor(() => Volatile.Read(ref reconnected) == 1));
+        Assert.True(manager.IsAvailable);
+        Assert.False(manager.KeepsStopping);
+        // Pressed again with a server there: answered, and nothing is started beside it.
+        var current = manager.CurrentBridge;
+        Assert.True(manager.TriggerReconnect(LocalSessionBridgeManager.LocalKey));
+        Assert.Same(current, manager.CurrentBridge);
+    }
+
+    /// <summary>Runs the clock until <paramref name="done"/>, a second at a time; returns how far it ran.</summary>
+    private static async Task<TimeSpan> RunClock(Microsoft.Extensions.Time.Testing.FakeTimeProvider clock, Func<bool> done, TimeSpan limit)
+    {
+        var ran = TimeSpan.Zero;
+        while (!done() && ran < limit)
+        {
+            clock.Advance(TimeSpan.FromSeconds(1));
+            ran += TimeSpan.FromSeconds(1);
+            await Task.Delay(5); // the watch runs on the pool
+        }
+        return ran;
+    }
+
+    [Fact]
+    public async Task AServerThatStopsAnswering_IsSaidAfterHalfAMinute_NeverRestartedByItself_AndTakenBackWhenItAnswers()
+    {
+        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider();
+        var bridge = new FakeBridge();
+        var ended = 0;
+        using var manager = NewManager(_ => Task.FromResult<ISessionBridge?>(bridge));
+        manager.Clock = clock;
+        manager.EndServer = _ => { Interlocked.Increment(ref ended); return null; };
+        Assert.True(await manager.TryInitializeAsync());
+        await RunClock(clock, () => manager.NotAnswering is not null, TimeSpan.FromSeconds(60));
+        Assert.Null(manager.NotAnswering); // it answers
+
+        bridge.Hung = true;
+        var ran = await RunClock(clock, () => manager.NotAnswering is not null, TimeSpan.FromMinutes(5));
+        Assert.NotNull(manager.NotAnswering);
+        Assert.True(ran >= TimeSpan.FromSeconds(20), $"said after {ran.TotalSeconds:0} s: a busy moment is not a hang");
+        await RunClock(clock, () => false, TimeSpan.FromMinutes(2));
+        Assert.Equal(0, Volatile.Read(ref ended));
+        Assert.Same(bridge, manager.CurrentBridge);
+
+        bridge.Hung = false;
+        await RunClock(clock, () => manager.NotAnswering is null, TimeSpan.FromMinutes(1));
+        Assert.Null(manager.NotAnswering);
+        Assert.False((await manager.RestartNotAnsweringAsync(CancellationToken.None)).Restarted);
+        Assert.Equal(0, Volatile.Read(ref ended));
+    }
+
+    [Fact]
+    public async Task RestartIt_EndsTheServer_AndTheNextOneIsConnected_WithoutCountingAsACrash()
+    {
+        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider();
+        var hung = new FakeBridge();
+        var built = 0;
+        using var manager = NewManager(_ => Task.FromResult<ISessionBridge?>(Interlocked.Increment(ref built) == 1 ? hung : new FakeBridge()));
+        manager.BackoffMs = [0, 0, 0];
+        manager.Clock = clock;
+        manager.EndServer = _ => { hung.RaiseDisconnected(); return null; };
+        Assert.True(await manager.TryInitializeAsync());
+        hung.Hung = true;
+        await RunClock(clock, () => manager.NotAnswering is not null, TimeSpan.FromMinutes(5));
+
+        var restart = manager.RestartNotAnsweringAsync(CancellationToken.None);
+        await RunClock(clock, () => restart.IsCompleted, TimeSpan.FromMinutes(1)); // it is asked once more first
+        Assert.True((await restart).Restarted);
+        Assert.True(await WaitFor(() => manager.IsAvailable && !ReferenceEquals(manager.CurrentBridge, hung)));
+        Assert.Null(manager.NotAnswering);
+        Assert.False(manager.KeepsStopping);
     }
 
     [Fact]

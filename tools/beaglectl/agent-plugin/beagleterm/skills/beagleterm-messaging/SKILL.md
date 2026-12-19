@@ -10,6 +10,8 @@ a tmux pane, by its `%N` pane id), and you are one of them (`BEAGLE_PROCESS_ID`,
 Processes can leave each other messages through the daemon. A message waits in the recipient's
 mailbox until it is read, so it survives the recipient being busy, the window closing and the GUI
 reconnecting. It does not survive a restart of the session server: mailboxes live in its memory.
+Until you read yours, the user sees an envelope with the unread count on your terminal in every view,
+and can open the messages; their looking never takes one from you.
 
 Instead of `terminal_send` / `tmux send-keys` into another agent's prompt, or asking the user to
 relay a question, send `message_send` and wait with `message_read {wait_seconds: 300}` - or
@@ -125,6 +127,18 @@ line into your terminal and presses Enter:
 
 It is not a message and not the user: it means **call `message_read` (or `beaglectl msg recv`) now**
 and act on what you find. Nothing to answer to the line itself.
+
+It is not your task either. Read the mail first, then go on with what you were doing, and keep
+your status about that work (beagleterm-operations, "Your status is a promise"):
+
+- Do not name your terminal or your status record after the line, and do not start a `working`
+  record for "reading mail". If the mail gives you new work, give that work a title of its own.
+- Reading marks the message read, and acking (`message_ack`, `beaglectl msg ack`) removes what
+  you handled. The envelope on your terminal goes when nothing is unread. BeagleTerm never uses the
+  line as your terminal's name, even if your agent CLI titles its session from it, so nothing is
+  left to clear.
+- Ack what you handled in the same turn you handled it. Mail read and never acked stays in your
+  mailbox for the next read, and the sender's `message_status` never says it was handled.
 
 - It comes once per batch. If you do not read, you are not pinged again until new mail arrives;
   reading or acking re-arms it for whatever you left unread.

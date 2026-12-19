@@ -28,7 +28,11 @@
   import { createHoverCard } from '$lib/utils/hover-card.svelte';
   import { INTERRUPTION_LABEL, processHoverRows, processIdentity, processRingState } from '$lib/stores/process-identity';
   import { surfaces } from '$lib/stores/surfaces.svelte';
-  import { isInterview } from '$lib/stores/interview-popup.svelte';
+  import { interviewIsLive } from '$lib/stores/interview-popup.svelte';
+  import CountMark from './marks/CountMark.svelte';
+  import { openMessages, terminalIdsOf } from '$lib/stores/terminal-marks';
+  import { processMessages } from '$lib/stores/process-messages.svelte';
+  import { unreadWords } from '$lib/utils/unread-messages';
   import InterviewChip from './surfaces/interview/InterviewChip.svelte';
   import PostMarker from './posts/PostMarker.svelte';
   import { surfaceRoute } from '$lib/utils/post-open';
@@ -36,8 +40,10 @@
   import { posts } from '$lib/stores/posts.svelte';
   import ActivityBadges from './ActivityBadges.svelte';
   import ContextMenu, { type ContextMenuItem } from './ContextMenu.svelte';
-  import { previewScale } from '$lib/utils/dock-tile';
+  import { markHoverRows, previewScale } from '$lib/utils/dock-tile';
   import { recordLine, rootRecord, showsProgress, stateLabel, taskLines, type ProgramStatusState } from '$lib/terminal/program-status';
+  import ChatPlaceChip from './ChatPlaceChip.svelte';
+  import { chatPlaces } from '$lib/stores/chat-places.svelte';
 
   /** A task line's mark, by its record's state (read out as `stateLabel`). */
   const TASK_MARK: Record<ProgramStatusState, string> = { working: '●', blocked: '!', done: '✓', error: '✗', idle: '○' };
@@ -249,6 +255,7 @@
 
   // ── Who it is and what it is on: the one derivation the rail row also reads (process-identity.ts).
   const identity = $derived(processIdentity(process, chat));
+  const chatPlace = $derived(chat ? chatPlaces.get(chat.session.sessionId) : null);
 
   // ── The hover card (hover-card.svelte.ts, shared with the rail row) ──────────────────────────
   let cardEl = $state<HTMLElement | undefined>(undefined);
@@ -258,12 +265,17 @@
     if (dragging) hover.cancel();
   });
 
+  /** Messages its terminals' agents have not read (the daemon's count). */
+  const mailIds = $derived(terminalIdsOf(process));
+  const unread = $derived(processMessages.unread(mailIds));
   const hoverRows = $derived(
-    hover.open ? processHoverRows(process, { identity, state: ringState, chat, desktopName }) : []
+    hover.open
+      ? [...processHoverRows(process, { identity, state: ringState, chat, desktopName }), ...markHoverRows({ unread })]
+      : []
   );
 
   const accessibleName = $derived(
-    `${identity.who}: ${identity.lead}${identity.branch ? `, ${identity.branch}` : ''} — ${ACTIVITY_STATE_LABEL[ringState]}`
+    `${identity.who}: ${identity.lead}${identity.branch ? `, ${identity.branch}` : ''} — ${ACTIVITY_STATE_LABEL[ringState]}${unread ? `, ${unreadWords(unread)}` : ''}`
   );
 
   /**
@@ -273,7 +285,7 @@
    */
   const interviews = $derived(
     surfaces.forProcess(process.id, undefined, process.daemonProcessId, { includeAnswered: true })
-      .filter((s) => isInterview(s) && surfaceRoute(s) !== 'post')
+      .filter((s) => interviewIsLive(s) && surfaceRoute(s) !== 'post')
   );
   /** What this process asks the user, as posts: a marker that opens the post column (never the post here). */
   const asksPosts = $derived(askingPostsOf(posts.all, [process.daemonProcessId]).length > 0);
@@ -287,6 +299,7 @@
 <div
   class="dock-card"
   data-testid="dock-card"
+  data-state={ringState}
   data-view={screenMode === 'scaled' ? 'preview' : null}
   data-process-type={process.type}
   data-process-id={process.id}
@@ -329,15 +342,17 @@
     }
     onContextMenu?.(e);
   }}
-  onpointerenter={(e) => {
-    if (e.pointerType !== 'touch') hover.enter('anchor');
-  }}
+  onpointerenter={(e) => hover.pointerEnter(e)}
   onpointerleave={() => hover.leave('anchor')}
   onpointerdown={() => hover.cancel()}
   onfocusin={onFocusIn}
   onfocusout={() => hover.leave('focus')}
 >
   <StateRing state={ringState} announce={false} tooltip={false} />
+  {#if collapsed}
+    <span class="corner"><CountMark kind="message" size="small" count={unread} label={unreadWords(unread)}
+      onopen={(el) => { hover.cancel(); openMessages(mailIds, displayName, el); }} /></span>
+  {/if}
 
   <!-- Who runs: the agent's mark in its colour, or a plain program's monogram (dock-identity.ts). -->
   <span
@@ -345,7 +360,7 @@
     data-testid="dock-mark"
     data-agent={identity.agent}
     data-mark={identity.mark}
-    data-kind={process.type === 'agent' ? 'agent' : process.type === 'browser' ? 'browser' : sourceKind}
+    data-kind={process.type === 'agent' ? 'agent' : process.type === 'browser' ? 'browser' : process.type === 'viewer' ? 'viewer' : sourceKind}
     aria-hidden="true"
   ></span>
 
@@ -356,8 +371,16 @@
         {#if sourceKind !== 'local'}
           <span class="dock-host" data-testid="dock-host" data-kind={sourceKind}>{sourceKind === 'workspace' ? 'ssh' : sourceKind}</span>
         {/if}
+        <CountMark kind="message" size="small" count={unread} label={unreadWords(unread)}
+          onopen={(el) => { hover.cancel(); openMessages(mailIds, displayName, el); }} />
       </span>
-      {#if identity.branch || identity.task}
+      {#if chatPlace}
+        <!-- An agent chat's place, as its daemon reads it (§6.3): branch and git state in one line. -->
+        <span class="dock-sub" data-testid="dock-sub">
+          <ChatPlaceChip place={chatPlace} compact />
+          {#if identity.task}<span class="dock-task">{identity.task}</span>{/if}
+        </span>
+      {:else if identity.branch || identity.task}
         <span class="dock-sub" data-testid="dock-sub">
           {#if identity.branch}<span class="dock-branch" data-testid="dock-branch">{identity.branch}</span>{/if}
           {#if identity.task}<span class="dock-task">{identity.task}</span>{/if}
@@ -366,6 +389,9 @@
       {#if process.type === 'browser'}
         <!-- A page's card: its title is the lead; its address is what the miniature is for a terminal. -->
         <span class="dock-detail browser-url" data-testid="dock-browser-url" title={process.command}>{process.command}</span>
+      {:else if process.type === 'viewer'}
+        <!-- A viewer's card: the file's name is the lead; its path is under it. -->
+        <span class="dock-detail browser-url" data-testid="dock-viewer-path" title={process.command}>{process.command}</span>
       {:else if process.type === 'agent'}
         {#if !chat}
           <span class="dock-detail interrupted">chat not attached</span>
@@ -385,6 +411,11 @@
         <span class="dock-detail">exited{process.exitCode !== undefined ? ` (${process.exitCode})` : ''}</span>
       {:else if status}
         <span class="dock-detail status" title={status}>{status}</span>
+      {:else if daemonActivity?.inferred}
+        <!-- A model's guess from the screen (the daemon's state summarizer): marked as one, never the state. -->
+        <span class="dock-detail inferred" data-testid="dock-inferred"
+          title={`Inferred from the screen by ${daemonActivity.inferred.model || 'a model'} — not the program's own report`}
+        >≈ {daemonActivity.inferred.title}<span class="inferred-mark"> · inferred</span></span>
       {:else if process.source?.cwd && identity.leadKind !== 'project'}
         <span class="dock-detail">{process.source.cwd}</span>
       {/if}
@@ -487,7 +518,7 @@
 
   <!--
     A bar only when it says something the ring does not: a percentage, or an error. "Busy, no
-    percentage" is what the ring's working pulse already shows, and a sliding bar on top of it was
+    percentage" is what the ring's running light already shows, and a sliding bar on top of it was
     motion for nothing on every busy card. A static bar never moves; only its width changes.
   -->
   {#if showPreview && progressState && progressState !== 'clear' && (progress !== undefined || progressState === 'error')}
@@ -568,13 +599,16 @@
 {/if}
 
 <style>
+  /* A collapsed card is its ring and mark: the messages mark takes the corner, over nothing that moves. */
+  .corner { position: absolute; top: 0; right: 0; z-index: 6; display: flex; }
+
   .dock-card {
     position: relative; /* StateRing anchors to this */
     display: flex;
     align-items: center;
     gap: var(--spacing-sm, 6px);
     padding: 6px 8px;
-    border-radius: 4px;
+    border-radius: 8px;
     background-color: var(--bg-primary);
     border: 1px solid var(--border-color);
     cursor: pointer;
@@ -598,6 +632,13 @@
   }
 
   /* Selected (the desktop's foreground process): the accent border, with a soft glow that eases in. */
+  /* Waiting on the user: the card says so with its edge and a tint of the needs colour, as the docs site's
+     "needs you" card does, beside the ring. The needs colour, not the accent: the accent means working. */
+  .dock-card[data-state='needs-input']:not(.foreground) {
+    border-color: var(--st-needs);
+    background-color: color-mix(in srgb, var(--st-needs) 8%, var(--bg-primary));
+  }
+
   .dock-card.foreground {
     border-color: var(--accent, #4a9eff);
     box-shadow: 0 0 0 1px var(--accent, #4a9eff), 0 0 10px -2px var(--accent, #4a9eff);
@@ -633,6 +674,16 @@
 
   .dock-detail.status {
     opacity: 0.85;
+  }
+
+  /* A guess, not the program's word: quieter and slanted, and says so in words (the mark), not only in style. */
+  .dock-detail.inferred {
+    opacity: 0.7;
+    font-style: italic;
+  }
+
+  .dock-detail.inferred .inferred-mark {
+    opacity: 0.8;
   }
 
   .dock-tasks {
@@ -818,6 +869,8 @@
     gap: 5px;
     min-width: 0;
   }
+
+  .dock-head :global(.count-mark) { margin: -1px 0 -1px auto; }
 
   .dock-name {
     font-size: 12px;

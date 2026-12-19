@@ -69,10 +69,13 @@ describe('project summary: words and marks', () => {
     expect(agoText(null, NOW)).toBe('');
   });
 
-  it('badges lead with what needs the user and always say how many terminals', () => {
+  // Decision 7: words, not `1/1A 1T`; the terminal count is in the agents badge's tooltip.
+  it('badges lead with what needs the user, and say how many agents in words', () => {
     const web = mergeProjects(parseSummaryHosts(fixtureReply()))[0];
-    expect(countBadges(web.counts).map((b) => b.id)).toEqual(['waiting', 'notices', 'agents', 'running', 'failed', 'terminals']);
-    expect(countBadges({ terminals: 1 } as never).map((b) => b.text)).toEqual(['1T']);
+    expect(countBadges(web.counts).map((b) => b.id)).toEqual(['waiting', 'notices', 'agents', 'running', 'failed']);
+    expect(countBadges({ terminals: 1, agents: 0 } as never).map((b) => b.text)).toEqual(['1 terminal']);
+    expect(countBadges({ terminals: 3, agents: 2, agentsWorking: 1 } as never).find((b) => b.id === 'agents'))
+      .toMatchObject({ text: '2 agents', label: '1 of 2 agents working · 3 terminals' });
   });
 
   it('bars are oldest first, as tall as their duration, a running one a stub', () => {

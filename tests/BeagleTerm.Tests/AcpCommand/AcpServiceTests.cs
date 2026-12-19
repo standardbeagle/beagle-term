@@ -64,8 +64,8 @@ public class AcpServiceTests
     {
         // Unregistered agent: launched bare. Dedicated ACP adapters speak the protocol on
         // stdio immediately and take no activation flag.
-        var (cmd, args) = AcpService.ResolveAgentCommand("claude-code-acp");
-        Assert.Equal("claude-code-acp", cmd);
+        var (cmd, args) = AcpService.ResolveAgentCommand("my-agent-acp");
+        Assert.Equal("my-agent-acp", cmd);
         Assert.Empty(args);
     }
 
@@ -100,11 +100,19 @@ public class AcpServiceTests
     }
 
     [Fact]
-    public void ResolveAgentCommand_ExplicitArgsWinOverRegistry()
+    public void ResolveAgentCommand_AKnownAgentsOptions_FollowItsAcpModeArgs()
     {
-        // An explicit invocation is authoritative — the registry never overrides what was typed.
+        // Options are not a mode: without `acp` opencode starts its TUI and never speaks the protocol.
         var (cmd, args) = AcpService.ResolveAgentCommand("opencode --serve --port 9000");
         Assert.Equal("opencode", cmd);
+        Assert.Equal(new[] { "acp", "--serve", "--port", "9000" }, args);
+    }
+
+    [Fact]
+    public void ResolveAgentCommand_AnUnknownAgentsArgs_AreHonouredVerbatim()
+    {
+        var (cmd, args) = AcpService.ResolveAgentCommand("my-agent --serve --port 9000");
+        Assert.Equal("my-agent", cmd);
         Assert.Equal(new[] { "--serve", "--port", "9000" }, args);
     }
 
