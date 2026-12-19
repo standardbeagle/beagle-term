@@ -59,7 +59,8 @@ export interface WindowCommandDeps {
     closeEditor(overlay: WindowOverlay): void;
     updateEditorBuffer(overlay: WindowOverlay, content: string, dirty: boolean): void;
     editorController(overlay: WindowOverlay): EditorController | undefined;
-    openViewer(overlay: WindowOverlay, path: string, opts: { ownerProcessId: string; focus?: boolean }): void;
+    /** `hostKey`: the connection key of the host the path is on (the calling host). */
+    openViewer(overlay: WindowOverlay, path: string, opts: { ownerProcessId: string; hostKey?: string; focus?: boolean }): void;
     closeViewer(overlay: WindowOverlay, opts?: { all?: boolean }): void;
     handlePtyRequest(overlay: WindowOverlay, event: PtyRequestEvent, opts?: { focus?: boolean }): void;
   };
@@ -86,7 +87,8 @@ export interface WindowCommandDeps {
    * Absent where the window has none: `viewer open --panel` is then unsupported.
    */
   viewerPanels?: {
-    open(desktopId: string, path: string, opts: { owner: string; beside: string }): string | null;
+    /** `hostKey`: the connection key of the host the path is on (the calling host), recorded as the panel's host. */
+    open(desktopId: string, path: string, opts: { owner: string; beside: string; hostKey: string }): string | null;
     close(desktopId: string, processId: string): void;
   };
   dock: {
@@ -379,15 +381,20 @@ export function createWindowCommandDomains(deps: WindowCommandDeps): Record<stri
     open(args, ctx) {
       const path = required(args, 'path');
       const desktop = targetDesktop(deps, args, ctx);
+      // A flag that is not a boolean is refused, never read as "no": `panel: "true"` used to open the
+      // overlay (id `viewer:<desktop>`) when the caller asked for a panel.
+      if (args.panel !== undefined && typeof args.panel !== 'boolean') throw new WindowCommandError('invalid', 'panel must be true or false');
       const owner = sessionOnHost(deps, desktop, args, ctx);
+      // The file is on the host the call came from; the viewer records it, so it reads there even
+      // when its owner terminal is gone or not connected yet — never on this machine.
       if (args.panel === true) {
         // Beside the caller's terminal, not over the desktop: the user keeps typing while it shows.
         if (!deps.viewerPanels) throw new WindowCommandError('unsupported', 'this window cannot show viewer panels');
-        const id = deps.viewerPanels.open(desktop.id, path, { owner: owner.id, beside: owner.id });
+        const id = deps.viewerPanels.open(desktop.id, path, { owner: owner.id, beside: owner.id, hostKey: ctx.host });
         if (!id) throw new WindowCommandError('failed', 'the panel could not be added');
         return { id, path, desktop: desktop.id, panel: true };
       }
-      deps.overlays.openViewer(deps.ensureOverlay(desktop.id), path, { ownerProcessId: owner.id, focus: false });
+      deps.overlays.openViewer(deps.ensureOverlay(desktop.id), path, { ownerProcessId: owner.id, hostKey: ctx.host, focus: false });
       return { id: `viewer:${desktop.id}`, path, desktop: desktop.id };
     },
     list(args) {
