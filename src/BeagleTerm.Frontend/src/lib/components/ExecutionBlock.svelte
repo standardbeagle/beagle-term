@@ -374,6 +374,7 @@
   class:xterm-card={inShell && hasPty}
   class:recovered={!!execution.recovered}
   data-execution-id={execution.id}
+  data-command={execution.command}
   data-session-manager-id={execution.sessionManagerId || undefined}
 >
   <!--

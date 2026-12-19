@@ -121,7 +121,13 @@ if [ -n "${BEAGLE_VERSION:-}" ]; then VERSION_ARGS=("-p:Version=$BEAGLE_VERSION"
 # A fleet runner's booking (FLEET_RUN_CORES, exported by fleet-run): -m:N holds every build and publish
 # below to its MSBuild nodes (scripts/fleet-cores.ps1 does the same for the pwsh paths). Nothing when unset.
 FLEET_MSBUILD_ARGS=()
-if [[ "${FLEET_RUN_CORES:-}" =~ ^[1-9][0-9]*$ ]]; then FLEET_MSBUILD_ARGS=("-m:$FLEET_RUN_CORES"); fi
+if [[ "${FLEET_RUN_CORES:-}" =~ ^[1-9][0-9]*$ ]]; then
+    FLEET_MSBUILD_ARGS=("-m:$FLEET_RUN_CORES")
+    # And every compiler's own fan-out: lowered to the booking, never raised (see fleet-cores.ps1).
+    if ! [[ "${DOTNET_PROCESSOR_COUNT:-}" =~ ^[1-9][0-9]*$ ]] || [ "$DOTNET_PROCESSOR_COUNT" -gt "$FLEET_RUN_CORES" ]; then
+        export DOTNET_PROCESSOR_COUNT=$FLEET_RUN_CORES
+    fi
+fi
 
 # The date of the commit being built, stamped into every assembly (Directory.Build.props, BuildInfo.CommitDate)
 # for the window's build chip. The commit's date, not the clock's, so a rebuild stays byte-identical and the
