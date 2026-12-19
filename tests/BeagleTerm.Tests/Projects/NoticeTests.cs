@@ -265,6 +265,35 @@ public sealed class NoticeTests : IDisposable
     }
 
     [Fact]
+    public async Task A_host_notice_is_withdrawn_by_its_key_from_where_it_was_posted()
+    {
+        // #437: a host notice is filed under the host's queue, not the poster's project; withdraw --key looked in the
+        // project alone and answered 0 for a notice posted with that very key from the same terminal.
+        var repo = Repo("fleet-views");
+        var rig = NewRig();
+        Result(await CallAsync(rig, rig.Agent, "notice.post", new { cwd = repo, key = "disk", title = "Disk 95% full", scope = "host" }));
+        Result(await CallAsync(rig, rig.Agent, "notice.post", new { cwd = repo, key = "build", title = "building" }));
+        Assert.Equal(Post.HostProjectKey, rig.Handler.Store.List().Single(p => p.Key == "disk").ProjectKey);
+
+        Assert.Equal(1, Result(await CallAsync(rig, rig.Agent, "notice.withdraw", new { cwd = repo, key = "disk" })).GetProperty("withdrawn").GetInt32());
+        Assert.Equal("build", rig.Handler.Store.List().Single().Key);
+
+        // Named, the lookup is the one queue: a project's key is not taken back by --scope host, nor a host's by --project.
+        Result(await CallAsync(rig, rig.Agent, "notice.post", new { cwd = repo, key = "disk", title = "Disk 96% full", scope = "host" }));
+        Assert.Equal(0, Result(await CallAsync(rig, rig.Agent, "notice.withdraw", new { cwd = repo, key = "build", scope = "host" })).GetProperty("withdrawn").GetInt32());
+        Assert.Equal(0, Result(await CallAsync(rig, rig.Agent, "notice.withdraw", new { cwd = repo, key = "disk", project = repo })).GetProperty("withdrawn").GetInt32());
+        Assert.Equal(1, Result(await CallAsync(rig, rig.Agent, "notice.withdraw", new { key = "disk", scope = "host" })).GetProperty("withdrawn").GetInt32());
+        Assert.True((await CallAsync(rig, rig.Agent, "notice.withdraw", new { key = "disk", scope = "host", project = repo })).TryGetProperty("error", out _));
+
+        // A caller standing in no project still reaches its host notices; another terminal's host notice is never its.
+        Result(await CallAsync(rig, rig.Agent, "notice.post", new { key = "disk", title = "Disk 97% full", scope = "host" }));
+        rig.Handler.Store.Add(new Post("", Post.HostProjectKey, "host", "update", "info", null, "disk", "theirs",
+            null, null, [], new PostFrom("p-other", "other", null), default, default, null, null, Scope: Post.HostScope));
+        Assert.Equal(1, Result(await CallAsync(rig, rig.Agent, "notice.withdraw", new { key = "disk" })).GetProperty("withdrawn").GetInt32());
+        Assert.Equal("theirs", rig.Handler.Store.List().Single(p => p.Key == "disk").Title);
+    }
+
+    [Fact]
     public async Task Unread_notices_survive_a_restart_and_an_html_page_is_written_for_the_viewer()
     {
         var repo = Repo("reports");
