@@ -1,7 +1,7 @@
 // Strata styling: each object result has a Grid / Styled / Text switch; Styled draws it through a
-// user stylesheet (Settings > Object styles) where an object is an element named by its type
+// user stylesheet (≡ menu > Settings > Object styles) where an object is an element named by its type
 // (Process) and its properties are attributes ([CPU > 1]). A type can be set to open Styled.
-import {start, lastBlock, clickOn, runCommand, frame} from '../../lib/ps.mjs';
+import {start, lastBlock, clickOn, runCommand, frame, openSettings} from '../../lib/ps.mjs';
 
 const SHEET = [
   'Process[CPU > 1]              { color: red; font-weight: bold; }',
@@ -28,7 +28,7 @@ export default async (d) => {
   await vo;
   vo = d.say('n2', {wait: false});
   // Write the stylesheet: Settings > Object styles. It is checked as you type.
-  await clickOn(page, page.locator('button.settings-btn'));
+  await openSettings(page);
   await clickOn(page, page.locator('nav.nav .nav-item', {hasText: 'Object styles'}));
   const editor = page.locator('[data-testid="stylesheet-editor"]');
   await editor.waitFor({state: 'visible', timeout: 10_000});
@@ -59,7 +59,7 @@ export default async (d) => {
   await vo;
   vo = d.say('n4', {wait: false});
   // Remember Styled for this type: every process result now opens styled.
-  await clickOn(page, page.locator('button.settings-btn'));
+  await openSettings(page);
   await clickOn(page, page.locator('nav.nav .nav-item', {hasText: 'Object styles'}));
   const typeName = page.locator('[data-testid="type-view-name"]');
   await typeName.scrollIntoViewIfNeeded();

@@ -48,8 +48,11 @@ if (docker('image', 'inspect', image).status !== 0) {
 }
 docker('rm', '-f', host);
 docker('network', 'rm', net);
-must(docker('network', 'create', net), 'docker network create');
-must(docker('run', '-d', '--rm', '--name', host, '--hostname', 'build-server', '--network', net,
+// Labelled with their owner and tman run, as the stack container is, so a run killed before its
+// cleanup leaves something its owner can find and remove.
+const labels = ['--label', 'owner=bt-demo-video', '--label', `tman.run=${process.env.TMAN_RUN_ID || ''}`];
+must(docker('network', 'create', ...labels, net), 'docker network create');
+must(docker('run', '-d', '--rm', ...labels, '--name', host, '--hostname', 'build-server', '--network', net,
   '--network-alias', 'build-server', '--memory', '768m', '-e', 'SSH_AUTH_MODE=keyauth', image), 'docker run ssh host');
 log(`ssh host ${host} up on ${net}`);
 

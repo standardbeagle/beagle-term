@@ -6,6 +6,35 @@ import {ACTIVE, sel, clickOn, glide, runCommand, openApp, installCursor, waitRea
 
 export {ACTIVE, sel, clickOn, glide, runCommand, openApp, installCursor, waitReady};
 
+/**
+ * Open Settings the way a user does now: the ≡ app menu at the top left of the rail, then Settings…
+ * (the status bar's ⚙ button is gone). Resolves once the dialog is up.
+ */
+export async function openSettings(page) {
+  const list = page.getByTestId('app-menu-list');
+  if (!(await list.isVisible().catch(() => false))) await clickOn(page, page.getByTestId('app-menu').first());
+  await list.waitFor({timeout: 5_000});
+  await clickOn(page, list.getByTestId('app-menu-settings'));
+  await page.getByRole('dialog', {name: /Settings/i}).waitFor({timeout: 10_000});
+}
+
+/**
+ * Put the active desktop's console back on its home machine (this computer) when another machine is
+ * its target: the target button, then the home row of its dialog. A no-op when it already is.
+ */
+export async function targetHome(page, {pause = 0} = {}) {
+  const target = page.locator(`${ACTIVE}[data-testid="console-target"]`);
+  if (!(await target.isVisible().catch(() => false))) return;
+  if (!(await target.evaluate((e) => e.classList.contains('other')).catch(() => false))) return;
+  const dialog = page.getByTestId('console-target-dialog');
+  if (!(await dialog.isVisible().catch(() => false))) await clickOn(page, target);
+  await dialog.waitFor({state: 'visible', timeout: 10_000});
+  if (pause) await page.waitForTimeout(pause);
+  await clickOn(page, dialog.getByTestId('console-machine-row').filter({hasText: 'home'}).first().getByRole('gridcell').first());
+  await page.locator(`${ACTIVE}[data-testid="console-target"]:not(.other)`).waitFor({timeout: 15_000});
+  await waitReady(page, 30_000);
+}
+
 /** The newest execution block on the active desktop. */
 export const lastBlock = (page) => page.locator(sel.block).last();
 

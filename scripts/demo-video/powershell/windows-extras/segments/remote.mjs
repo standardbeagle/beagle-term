@@ -1,7 +1,9 @@
-// Local and SSH side by side: a second desktop on an SSH host (its session server deployed on
-// first connect), PowerShell objects from the remote machine, and a folder dropped on a REMOTE
-// listing — streamed to the host over the session's own SSH connection.
-import {guardSay, installCursor, openApp, clickOn, waitReady, sel, lastBlock, runCommand, frame, dropPaths} from '../../lib/ps.mjs';
+// Local and SSH side by side: an SSH host added to the desktop's console from its target button
+// (its session server deployed on first connect), PowerShell objects from the remote machine, and a
+// folder dropped on a REMOTE listing — streamed to the host over the session's own SSH connection.
+// The rail's + makes a local desktop now; another machine joins the CURRENT console and becomes its
+// target (docs/features/cli.md), which is the path this beat shows.
+import {guardSay, installCursor, openApp, clickOn, waitReady, ACTIVE, lastBlock, runCommand, frame, dropPaths, targetHome} from '../../lib/ps.mjs';
 import {stackSh} from '../../../lib/stack.mjs';
 import {spawnSync} from 'node:child_process';
 
@@ -33,7 +35,7 @@ export default async (d) => {
   }));
   await installCursor(page);
   await openApp(page, d.env.UPSTREAM_URL);
-  // The SSH config's hosts become profiles in the "+ New" picker.
+  // The SSH config's hosts become profiles in the connection picker.
   await page.evaluate(async () => {
     const m = await import('/src/lib/stores/session.svelte.ts');
     await m.sessionStore.importSshConfig();
@@ -42,22 +44,28 @@ export default async (d) => {
   await d.sleep(400);
 
   let vo = d.say('n3', {wait: false});
-  const before = await page.locator(sel.tabs).count();
-  await clickOn(page, sel.newDesktop);
+  // The console's target button -> Connect to another machine… -> the picker's build-server profile.
+  const target = page.locator(`${ACTIVE}[data-testid="console-target"]`);
+  await clickOn(page, target);
+  const dialog = page.getByTestId('console-target-dialog');
+  await dialog.waitFor({state: 'visible', timeout: 10_000});
+  await d.sleep(700);
+  await clickOn(page, dialog.getByRole('gridcell', {name: 'Connect to another machine…'}));
   const picker = page.locator('.picker-popover');
   await picker.waitFor({state: 'visible', timeout: 10_000});
   await d.sleep(900);
   await clickOn(page, picker.locator('.picker-item', {hasText: 'build-server'}).first());
   await d.mark('connecting');
-  await page.waitForFunction(([s, n]) => document.querySelectorAll(s).length > n, [sel.tabs, before], {timeout: 15_000});
   try {
-    await waitReady(page, 240_000);
+    // The button wears .other while another machine is the target ("Runs on build-server, …"), and
+    // data-status="ready" once that machine's shell is up (the first connect deploys its server).
+    await page.locator(`${ACTIVE}[data-testid="console-target"].other`).waitFor({state: 'visible', timeout: 15_000});
+    await page.locator(`${ACTIVE}[data-testid="console-target"].other[data-status="ready"]`).waitFor({state: 'visible', timeout: 240_000});
+    await waitReady(page, 60_000);
   } catch (e) {
     await explainStuckConnect(page, frames);
     throw e;
   }
-  await page.locator('.desktop-content:not(.hidden) .connection-badge, .connection-badge').first()
-    .waitFor({state: 'visible', timeout: 60_000}).catch(() => {});
   await d.mark('connected');
   await d.sleep(1200);
 
@@ -78,11 +86,12 @@ export default async (d) => {
   await d.mark('remote-landed');
   await d.sleep(1200);
 
-  // Back to the local desktop: both live, side by side in the rail.
-  await clickOn(page, page.locator(sel.tabs).first());
-  await d.sleep(1600);
-  await clickOn(page, page.locator(sel.tabs).nth(before));
+  // Both machines live in one console: its target dialog lists this computer and build-server, and
+  // one click on the home row runs the next command here again.
+  await clickOn(page, target);
+  await dialog.waitFor({state: 'visible', timeout: 10_000}).catch(() => {});
   await d.mark('switch');
+  await targetHome(page, {pause: 2200});
   await vo;
   await d.sleep(800);
 };

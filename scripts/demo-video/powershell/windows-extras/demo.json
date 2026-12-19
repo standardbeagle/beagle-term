@@ -116,7 +116,7 @@
       },
       {
         "id": "n3",
-        "text": "Open an SSH host from the new-desktop menu. It sits beside your local one, and gives back the same objects."
+        "text": "Add an SSH host to BeagleTerm's console from its target button. It sits beside your local machine, and gives back the same objects."
       },
       {
         "id": "n4",
