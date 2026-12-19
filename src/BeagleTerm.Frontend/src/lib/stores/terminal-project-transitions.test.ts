@@ -1,7 +1,7 @@
 /**
  * Where a terminal works — its project — walked through every transition it goes through, asserting what each
- * surface reads after each step: the daemon's place (`placeOf`, the Projects lens and the pane header read it) and
- * the project name a row or a pane title falls back to (`daemonProjectName`). A transition table in the statewalk
+ * surface reads after each step: the daemon's place (`placeOf`, the Projects lens reads it), the terminal's own block
+ * header (`terminalPlaceOf`) and the project name a row falls back to (`daemonProjectName`). A transition table in the statewalk
  * style: the daemon recomputes the place from where the terminal IS on every read, so the page must never keep a
  * value an event after it has replaced.
  *
@@ -26,10 +26,9 @@ const tryRequest = vi.fn();
 vi.mock('./rpc', () => ({ tryRequest: (...args: unknown[]) => tryRequest(...args), request: vi.fn() }));
 
 const { processActivity } = await import('./process-activity.svelte');
-const { daemonProjectName, paneTerminalProject } = await import('./process-identity');
+const { daemonProjectName, terminalPlaceOf } = await import('./process-identity');
 
 const ID = 'dp-agent';
-const SHELL_PROJECT = 'site';
 type Place = { project?: { key: string; name: string; branch?: string | null }; folder?: string };
 const inRepo = (name: string, branch = 'main'): Place => ({ project: { key: `origin:example.com/acme/${name}`, name, branch } });
 const inFolder = (folder: string): Place => ({ folder });
@@ -69,7 +68,8 @@ describe('a terminal\'s project after each transition (transition table)', () =>
         branch: place?.project ? place.project.branch : undefined,
         folder: place?.folder ?? null,
         rowName: daemonProjectName(ID),
-        paneTitle: paneTerminalProject(ID, SHELL_PROJECT)
+        // The terminal's own block header (terminalPlaceOf); the shell pane around it never takes this.
+        blockHeader: { project: terminalPlaceOf(ID).project, branch: terminalPlaceOf(ID).branch }
       };
       expect.soft(got).toEqual({
         event: step.event,
@@ -77,7 +77,7 @@ describe('a terminal\'s project after each transition (transition table)', () =>
         branch: step.project ? step.branch ?? null : undefined,
         folder: step.project ? null : step.folder ?? null,
         rowName: step.project,
-        paneTitle: step.project ? [step.project, step.branch].filter(Boolean).join(' · ') : null
+        blockHeader: { project: step.project, branch: step.project ? step.branch ?? null : null }
       });
     }
   });

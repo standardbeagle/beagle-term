@@ -15,7 +15,7 @@ import { notificationStore } from '$lib/stores/notifications.svelte';
 import { restoreStatus } from '$lib/stores/restore-status.svelte';
 import { processSuspension } from '$lib/stores/process-suspension.svelte';
 import { interruptions } from '$lib/stores/interruptions.svelte';
-import type { AgentProcessKind, DesktopProcess } from '$lib/types/desktop';
+import type { AgentProcessKind, DesktopProcess, ProcessSource } from '$lib/types/desktop';
 import { agentProcesses } from './agent-processes.svelte';
 import { browserPanelStore } from './browser-panels.svelte';
 import { viewerSourceOf } from './viewer-host-lookup';
@@ -703,11 +703,14 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
   /**
    * Adds the `viewer` process that shows a file or folder as a pane, placed as a browser panel is:
    * beside the terminal that asked (`beside`), else beside what is in front. `owner` is the desktop
-   * process whose session reads the file (its host's file); absent reads it on this machine.
+   * process whose session reads the file (its host's file); absent reads it on this machine. `host`
+   * is the host the file is on when the caller knows it better than the owner can say — the folder
+   * panel a file was opened from, the host a `viewer open --panel` came from — and wins over the
+   * owner's: an owner that has not connected yet, or has gone, still names no host.
    */
   function addViewerProcess(
     desktopId: string,
-    viewer: { id?: string; path: string; name: string; owner?: string | null },
+    viewer: { id?: string; path: string; name: string; owner?: string | null; host?: ProcessSource | null },
     opts: { show?: boolean; beside?: string } = {}
   ): string | null {
     // The host the file is on, recorded on the viewer's own row: the owner's process id is the
@@ -716,7 +719,8 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     const ownerProcess = viewer.owner
       ? ctx.getDesktops().flatMap((d) => d.processes).find((p) => p.id === viewer.owner)
       : undefined;
-    const host = viewerSourceOf(ownerProcess);
+    const named = viewer.host && viewer.host.kind !== 'local' && viewer.host.uri ? viewer.host : undefined;
+    const host = named ?? viewerSourceOf(ownerProcess);
     return addTileProcess(desktopId, {
       id: viewer.id ?? crypto.randomUUID(), type: 'viewer', name: viewer.name, command: viewer.path,
       ...(viewer.owner ? { viewerOwnerProcessId: viewer.owner } : {}),

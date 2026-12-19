@@ -31,3 +31,29 @@ export function viewerSourceOf(
   }
   return undefined;
 }
+
+/**
+ * The host a `window.call` came from (its connection key) as a source a viewer row records: a live or
+ * known session manager on that host says its URI. Undefined for this machine, or a host this page
+ * holds no manager for.
+ */
+export function viewerSourceForHostKey(hostKey: string | null | undefined): (ProcessSource & { uri: string }) | undefined {
+  if (!hostKey || hostKey === 'local') return undefined;
+  const sm = sessionManagerStore.managersOn(hostKey).find((m) => m.connectionKind !== 'local' && m.connectionUri);
+  return sm?.connectionUri ? { kind: sm.connectionKind, uri: sm.connectionUri } : undefined;
+}
+
+/**
+ * The host a viewer looked on, as a person names it, for "Not found on <host>": the host of the
+ * session it read through, else the host it is bound to, else this machine.
+ */
+export function viewerHostLabel(
+  sessionId: string | null | undefined,
+  host?: Pick<ProcessSource, 'kind' | 'uri'> | null
+): string {
+  const sm = sessionId ? sessionManagerStore.getSessionManager(sessionId) : undefined;
+  if (sm) return hostLabelOf(managerConnectionKey(sm) ?? 'local', sm.hostLabel);
+  const key = liveViewerHosts.hostKeyOf(host);
+  if (key) return liveViewerHosts.hostLabel(key);
+  return hostLabelOf('local');
+}

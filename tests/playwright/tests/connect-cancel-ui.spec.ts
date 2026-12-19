@@ -33,8 +33,15 @@ test.afterEach(async () => {
 test('a tab stuck connecting can be cancelled from its menu, and stays gone', async ({ localPage: page }) => {
   test.setTimeout(120_000);
 
-  await textarea(page).fill(`/workspace beagle@127.0.0.1:${tarpit.port}`);
-  await textarea(page).press('Enter');
+  // A shell TAB connecting to the host. `/workspace` adds a machine to the desktop's console now (docs/features/cli.md),
+  // so the tab is opened through the store's own path — the one `/workspace` used to take.
+  await page.evaluate(async (port) => {
+    const m = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as {
+      desktopStore: { activeDesktopId: string | null; createAndConnectProcess(d: string, k: string, uri: string, name: string): string } };
+    if (m.desktopStore.activeDesktopId) {
+      m.desktopStore.createAndConnectProcess(m.desktopStore.activeDesktopId, 'ssh', `workspace://beagle@127.0.0.1:${port}`, `beagle@127.0.0.1:${port}`);
+    }
+  }, tarpit.port);
 
   const tab = page.locator('.children[data-active] [data-testid="process-row"]', { hasText: '127.0.0.1' });
   await expect(tab, 'the connecting tab never appeared').toHaveCount(1, { timeout: 10_000 });
@@ -183,8 +190,14 @@ test('a saved connection stuck connecting can be cancelled from the picker, whet
 
 test('every tab offers Close from its menu', async ({ localPage: page }) => {
   // Two processes so the taskbar shows; the second is local and connects at once.
-  await textarea(page).fill(`/workspace beagle@127.0.0.1:${tarpit.port}`);
-  await textarea(page).press('Enter');
+  // A shell tab connecting to the host, through the store's own path (see the first test).
+  await page.evaluate(async (port) => {
+    const m = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as {
+      desktopStore: { activeDesktopId: string | null; createAndConnectProcess(d: string, k: string, uri: string, name: string): string } };
+    if (m.desktopStore.activeDesktopId) {
+      m.desktopStore.createAndConnectProcess(m.desktopStore.activeDesktopId, 'ssh', `workspace://beagle@127.0.0.1:${port}`, `beagle@127.0.0.1:${port}`);
+    }
+  }, tarpit.port);
   const local = page.locator('.children[data-active] [data-testid="process-row"]').first();
   await expect(local).toBeVisible({ timeout: 10_000 });
   await local.click({ button: 'right' });

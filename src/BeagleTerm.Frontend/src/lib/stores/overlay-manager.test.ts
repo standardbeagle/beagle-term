@@ -379,6 +379,38 @@ describe('overlay lifetime across detach and shutdown', () => {
     expect(overlay.viewerFilePath).toBeNull();
   });
 
+  it('a file opened from a remote folder keeps the folder\'s host, and going back restores it', () => {
+    // An agent on another host opened the folder (the host its call came from is named); the owner
+    // is not a terminal this page can resolve. A file opened from the folder must read on THAT host.
+    const manager = createOverlayManager(() => {});
+    const overlay = manager.getOrCreateOverlay('d1');
+    const hub = { kind: 'workspace' as const, uri: 'workspace://me@hub' };
+    manager.openViewer(overlay, '/home/me/mockups', { ownerProcessId: 'agent-term', host: hub, focus: false });
+    expect(overlay.viewerHost).toEqual(hub);
+
+    manager.openViewer(overlay, '/home/me/mockups/after-states.png',
+      { ownerProcessId: overlay.viewerOwnerProcessId, host: overlay.viewerHost, fromViewer: true });
+    expect(overlay.viewerFilePath).toBe('/home/me/mockups/after-states.png');
+    expect(overlay.viewerOwnerProcessId).toBe('agent-term');
+    expect(overlay.viewerHost).toEqual(hub);
+
+    manager.closeViewer(overlay);
+    expect(overlay.viewerFilePath).toBe('/home/me/mockups');
+    expect(overlay.viewerHost).toEqual(hub);
+    manager.closeViewer(overlay);
+    expect(overlay.viewerHost).toBeNull();
+  });
+
+  it('a viewer opened with no host and an owner this page does not know records none (this machine)', () => {
+    const manager = createOverlayManager(() => {});
+    const overlay = manager.getOrCreateOverlay('d1');
+    manager.openViewer(overlay, '/tmp/x.md', { ownerProcessId: 'nobody' });
+    expect(overlay.viewerHost).toBeNull();
+    // A local "host" is no host.
+    manager.openViewer(overlay, '/tmp/y.md', { ownerProcessId: 'nobody', host: { kind: 'local', uri: '' } });
+    expect(overlay.viewerHost).toBeNull();
+  });
+
   it('goes back one folder at a time, and a /view from outside starts a fresh viewer', () => {
     const manager = createOverlayManager(() => {});
     const overlay = manager.getOrCreateOverlay('d1');

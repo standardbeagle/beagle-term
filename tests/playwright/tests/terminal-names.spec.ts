@@ -78,10 +78,12 @@ async function systemName(page: Page): Promise<string> {
 
 /** What the window shows for the terminal, surface by surface. */
 async function windowNames(page: Page, project: string): Promise<void> {
-  const header = page.locator('.desktop-content:not(.hidden) [data-block-header] [data-testid="pane-name"]').filter({ hasText: TOPIC });
-  await expect(header, 'the pane header never showed the name').toHaveCount(1, { timeout: 60_000 });
-  // The command line is the header's tooltip, never its text.
-  await expect(header).toHaveAttribute('title', /claude/);
+  // The header's title is its template (project, branch, machine by default); the name is in its accessible name
+  // and its tooltip.
+  const header = page.locator(`.desktop-content:not(.hidden) [data-block-header][aria-label*="${TOPIC}"]`);
+  await expect(header, 'the pane header never named the terminal').toHaveCount(1, { timeout: 60_000 });
+  // The command line is the title's tooltip, never its text.
+  await expect(header.getByTestId('tile-title')).toHaveAttribute('title', /claude/);
 
   await openLens(page, 'inbox');
   const card = desktopSidebar(page).locator('[data-testid="inbox-working"] li.row').filter({ hasText: TOPIC });
