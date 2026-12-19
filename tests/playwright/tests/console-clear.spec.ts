@@ -111,7 +111,11 @@ async function setMode(page: Page, mode: 'bash' | 'PS') {
   await expect(toggle).toContainText(mode === 'bash' ? 'ps-bash' : 'pwsh');
 }
 
-/** Puts output on screen, clears with `command`, and asserts the console is empty and still works. */
+/**
+ * Puts output on screen, clears with `command`, and asserts every ENDED block left the view. A clear
+ * folds the view and ends nothing (utils/console-clear.ts), so a terminal block still running — the
+ * split's own pwsh, while it lasts — stays where it is.
+ */
 async function clearsWith(page: Page, command: string, marker: string) {
   await runCommand(page, `Write-Output "${marker}"`);
   await expect(blocks(page).last()).toContainText(marker, { timeout: 30_000 });
@@ -120,7 +124,8 @@ async function clearsWith(page: Page, command: string, marker: string) {
   await textarea(page).fill(command);
   await textarea(page).press('Enter');
 
-  await expect(blocks(page), `"${command}" left the console's blocks on screen`).toHaveCount(0, { timeout: 15_000 });
+  const ended = blocks(page).filter({ hasNot: page.locator('.inline-pty:not(.exited)') });
+  await expect(ended, `"${command}" left the console's ended blocks on screen`).toHaveCount(0, { timeout: 15_000 });
   const text = (await page.locator(active).innerText()).replace(/\s+/g, ' ');
   expect(text).not.toContain(marker);
   expect(text, `"${command}" ran for real instead of clearing`).not.toMatch(/CursorPosition|does not support user interaction/i);
