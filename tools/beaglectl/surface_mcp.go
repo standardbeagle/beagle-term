@@ -77,7 +77,8 @@ func postedSurfaceMCPTools() []mcpTool {
 	actionsProp := map[string]any{
 		"type": "array",
 		"description": "Buttons: [{id, label, key?, style?: primary|danger, effect?}]. effect {type:\"event\"} (default) " +
-			"comes back to you through surface_wait_event; {type:\"open\", target:url-or-path} opens it for the user; " +
+			"comes back to you through surface_wait_event; {type:\"open\", target:url-or-path} opens it for the user: " +
+			"an http(s) URL in their browser (your localhost ports forwarded), a path on your host in the window's viewer; " +
 			"{type:\"command\", command:\"…\"} proposes one command line the user must confirm before it is typed " +
 			"into your terminal. Nothing ever runs without the user pressing it.",
 		"items": map[string]any{"type": "object"},

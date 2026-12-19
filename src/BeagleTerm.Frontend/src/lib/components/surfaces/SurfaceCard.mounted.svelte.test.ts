@@ -14,7 +14,13 @@ const mockTryRequest = vi.hoisted(() => vi.fn());
 vi.mock('$lib/stores/rpc', () => ({ tryRequest: (...a: unknown[]) => mockTryRequest(...a) }));
 // What a press would reach; not under test here.
 vi.mock('$lib/stores/process.svelte', () => ({ processStore: { sendInput: vi.fn() } }));
-vi.mock('$lib/stores/browser-open', () => ({ openPage: vi.fn() }));
+const mockOpenPage = vi.hoisted(() => vi.fn(async () => null as string | null));
+vi.mock('$lib/stores/browser-open', () => ({ openPage: (...a: unknown[]) => mockOpenPage(...(a as [])) }));
+vi.mock('$lib/stores/desktop.svelte', () => ({
+  desktopStore: { desktops: [], locateDaemonProcessPane: () => undefined, activeDesktopId: 'd1', setActiveDesktop: vi.fn() }
+}));
+vi.mock('$lib/stores/connection.svelte', () => ({ processConnectionKey: () => 'local' }));
+vi.mock('$lib/stores/session-manager.svelte', () => ({ sessionManagerStore: { getSessionManager: () => undefined } }));
 
 import { mount, unmount, tick } from 'svelte';
 import SurfaceCard from './SurfaceCard.svelte';
@@ -128,5 +134,52 @@ describe('SurfaceCard: a published widget', () => {
     });
     expect([...el.querySelectorAll('th')].map((th) => th.textContent)).toEqual(['name', 'size']);
     expect(el.querySelector('tbody td')?.textContent?.trim()).toBe('a');
+  });
+});
+
+describe('SurfaceCard: an open action', () => {
+  const card = (target: string) => ({
+    id: 'sb-glow', ownerProcessId: 'p1', kind: 'markdown', placement: 'panel', state: 'fresh', seq: 1,
+    data: { markdown: 'Contact sheet' },
+    actions: [{ id: 'open', label: 'Open it', effect: { type: 'open', target } }]
+  });
+  const pressOpen = async (el: HTMLElement) => {
+    [...el.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Open it')!.click();
+    // The press imports the desktop store and awaits the opener; settle until the button is free again.
+    await vi.waitFor(async () => {
+      await tick();
+      expect(el.querySelector('.actions button')?.hasAttribute('disabled')).toBe(false);
+    });
+    await new Promise((r) => setTimeout(r, 0));
+    await tick();
+  };
+
+  beforeEach(() => mockOpenPage.mockClear());
+
+  it('a web address goes to the page opener with the surface host', async () => {
+    const { el } = await render(card('https://github.com/standardbeagle/beagle-term/pull/250'));
+    await pressOpen(el);
+    expect(mockOpenPage).toHaveBeenCalledWith({ url: 'https://github.com/standardbeagle/beagle-term/pull/250', sessionManagerId: 'sm1' });
+    expect(el.querySelector('.error')).toBeNull();
+  });
+
+  it('a page that did not open is shown on the card', async () => {
+    mockOpenPage.mockResolvedValueOnce('The page could not be opened.');
+    const { el } = await render(card('https://example.com/'));
+    await pressOpen(el);
+    expect(el.querySelector('.error')?.textContent).toBe('The page could not be opened.');
+  });
+
+  it('a target it cannot open is an error on the card, not a silent no-op', async () => {
+    const { el } = await render(card('mailto:me@example.com'));
+    await pressOpen(el);
+    expect(el.querySelector('[role="alert"]')?.textContent).toContain('cannot be opened');
+    expect(mockOpenPage).not.toHaveBeenCalled();
+  });
+
+  it('a path with no viewer mounted says so rather than doing nothing', async () => {
+    const { el } = await render(card('/home/dev/contact-sheet.png'));
+    await pressOpen(el);
+    expect(el.querySelector('[role="alert"]')?.textContent).toBe('Files cannot be opened from here.');
   });
 });
