@@ -128,6 +128,14 @@ describe('terminal block header', () => {
     expect(q('.badge.exit-code')).toBeNull();
   });
 
+  it('a block read back from the saved record says "before restart", never "recovered"', async () => {
+    render({ liveSessionId: undefined }, { endTime: new Date(), recovered: true });
+    await tick();
+    const badge = q('[data-testid="recovered-execution"]');
+    expect(badge?.textContent).toBe('before restart');
+    expect(badge?.getAttribute('title')).toBe('Ran before the background service restarted; this is the saved record.');
+  });
+
   it('a command the machinery failed (the daemon says it alerts) is red with its code', async () => {
     render({ liveSessionId: undefined }, {
       endTime: new Date(), exitCode: 127, outcome: { outcome: 'infra-failed', cause: 'tool-missing', alerts: true }

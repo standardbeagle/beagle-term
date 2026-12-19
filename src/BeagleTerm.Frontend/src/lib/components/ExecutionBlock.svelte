@@ -437,8 +437,8 @@
       <span
         class="badge recovered"
         data-testid="recovered-execution"
-        title="Recovered from the previous session daemon's transcript — this ran before the daemon restarted"
-      >recovered</span>
+        title="Ran before the background service restarted; this is the saved record."
+      >before restart</span>
     {/if}
     {#if readonlyState}
       <span
@@ -1136,13 +1136,16 @@
     font-style: italic;
   }
 
+  /* Muted, never a warning colour: nothing broke — this is history read back from the saved record. */
   .badge.recovered {
     color: var(--fg-muted);
+    background: var(--bg-tertiary, transparent);
     font-size: 0.75em;
     padding: 0 0.4em;
-    border: 1px dashed var(--fg-muted);
+    border: 1px solid var(--border-color, var(--fg-muted));
     border-radius: 3px;
     letter-spacing: 0.02em;
+    white-space: nowrap;
   }
 
   .badge.readonly {

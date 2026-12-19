@@ -254,7 +254,7 @@
     <div class="ended" data-testid="chat-ended">
       <p class="muted">
         {chat.closed ? 'This chat was closed.' : chat.recovered
-          ? 'Recovered conversation: the agent ended when its computer’s session server restarted.'
+          ? 'Saved record from before restart: the agent ended when its computer’s background service restarted.'
           : 'The agent has ended.'}
       </p>
       {#if onresume && !chat.closed}
