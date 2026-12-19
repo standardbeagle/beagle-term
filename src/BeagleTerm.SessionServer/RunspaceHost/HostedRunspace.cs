@@ -103,15 +103,18 @@ internal sealed class HostedRunspace : IAsyncDisposable
     /// </summary>
     public async Task<ExecutionResult> ExecuteAsync(string executionId, string command, string? syncCwd, bool xray,
         Action<OutputBlock> onOutput, Action<ObjectData> onObject, Action<string> onError,
-        Action<BeagleTerm.PowerShell.Xray.XrayReport>? onXray, CancellationToken ct)
+        Action<BeagleTerm.PowerShell.Xray.XrayReport>? onXray, CancellationToken ct, bool bashMode = false)
     {
         var sink = new ExecutionSink { OnOutput = onOutput, OnObject = onObject, OnError = onError, OnXray = onXray };
         if (!_executions.TryAdd(executionId, sink)) throw new InvalidOperationException("execution id in use");
         try
         {
+            // bashMode: the host judges the exit by bash's status (BashExitStatus). Additive — a host that predates it
+            // ignores the field and judges by PowerShell's.
             await _client.CallAsync("exec", new JsonObject
             {
                 ["executionId"] = executionId, ["command"] = command, ["syncCwd"] = syncCwd, ["xray"] = xray,
+                ["bashMode"] = bashMode,
             }, ReadDeadline, CancellationToken.None).ConfigureAwait(false);
             return await AwaitCompletionAsync(executionId, sink, ct).ConfigureAwait(false);
         }

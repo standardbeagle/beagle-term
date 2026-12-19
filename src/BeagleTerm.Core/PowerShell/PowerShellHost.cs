@@ -736,10 +736,26 @@ public sealed class PowerShellHost : IDisposable
     /// recognized", and <c>$env:FOO = …</c> set nothing. The trailer is bookkeeping, not evidence,
     /// so it is removed before looking.
     /// </para>
+    /// <para>
+    /// The other evidence is a builtin the transpiler writes inline instead of calling a cmdlet for: <c>cd</c>,
+    /// <c>true</c>, <c>false</c>, <c>exit N</c>, <c>return</c>, <c>if</c>. Each sets the status with a literal
+    /// <c>$global:LASTEXITCODE = N</c>, which a PowerShell line never transpiles to (a PowerShell assignment becomes
+    /// <c>&amp; (Resolve-BashCommand …) = …</c>, rejected above). Without it <c>cd ../no/such</c> in bash mode ran as
+    /// ps-bash's MODULE-mode alias (<c>Invoke-BashCd</c> → <c>Set-Location</c>), which prints PowerShell's "Cannot find
+    /// path" and leaves the status at 0, so a failed cd showed ✓; the transpiled cd says
+    /// <c>cd: ../no/such: No such file or directory</c> and sets 1, as bash does.
+    /// </para>
     /// </summary>
-    internal static bool IsGenuineBashTranspilation(string transpiled) =>
-        SignalPollTrailer.Replace(transpiled, string.Empty)
-            .Contains("Invoke-Bash", StringComparison.Ordinal);
+    internal static bool IsGenuineBashTranspilation(string transpiled)
+    {
+        var body = SignalPollTrailer.Replace(transpiled, string.Empty);
+        return body.Contains("Invoke-Bash", StringComparison.Ordinal) || InlineBuiltinStatus.IsMatch(body);
+    }
+
+    private static readonly System.Text.RegularExpressions.Regex InlineBuiltinStatus = new(
+        @"\$global:LASTEXITCODE\s*=\s*\d",
+        System.Text.RegularExpressions.RegexOptions.CultureInvariant |
+        System.Text.RegularExpressions.RegexOptions.Compiled);
 
     private static readonly System.Text.RegularExpressions.Regex SignalPollTrailer = new(
         @"if\s*\(\s*\[PsBash\.Cmdlets\.ShellSignalPoll\]::Pending\s*\)\s*\{\s*Invoke-BashPendingSignals\s*\}",

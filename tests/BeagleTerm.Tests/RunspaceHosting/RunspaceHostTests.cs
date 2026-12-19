@@ -151,6 +151,23 @@ public sealed class RunspaceHostTests(ITestOutputHelper output) : IAsyncLifetime
         await Assert.ThrowsAsync<System.Management.Automation.RuntimeException>(() => RunAsync(sm, "throw 'boom'"));
     }
 
+    /// <summary>
+    /// Bash mode reaches the host: <c>false</c> is a failure there too (bash's status, BashExitStatus), and the same
+    /// command in PowerShell mode keeps PowerShell's verdict on it.
+    /// </summary>
+    [Fact]
+    public async Task HostedSession_BashMode_IsJudgedByBashsStatus()
+    {
+        var sm = await ManagerAsync();
+        var command = sm.TranspileBash("false") ?? "false";
+
+        await sm.ExecuteAsync(command, _ => { }, _ => { }, _ => { }, bashMode: true).WaitAsync(TestTimeouts.Hang);
+        Assert.Equal(1, sm.LastExitCode);
+
+        await sm.ExecuteAsync("Write-Output ok", _ => { }, _ => { }, _ => { }, bashMode: true).WaitAsync(TestTimeouts.Hang);
+        Assert.Equal(0, sm.LastExitCode);
+    }
+
     [Fact]
     public async Task HostedSession_StreamsInOrder_AcrossTextObjectsAndErrors()
     {

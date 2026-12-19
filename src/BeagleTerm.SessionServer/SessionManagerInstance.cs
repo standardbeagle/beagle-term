@@ -686,7 +686,8 @@ internal sealed class SessionManagerInstance : IDisposable
         string? syncCwd = null,
         Action<BeagleTerm.PowerShell.Xray.XrayReport>? onXray = null,
         string? executionId = null,
-        BeagleTerm.PowerShell.Prompts.IConsolePromptHandler? prompts = null)
+        BeagleTerm.PowerShell.Prompts.IConsolePromptHandler? prompts = null,
+        bool bashMode = false)
     {
         if (ConnectionKind is not (ConnectionKind.Local or ConnectionKind.PsRemote))
         {
@@ -721,7 +722,7 @@ internal sealed class SessionManagerInstance : IDisposable
                 try
                 {
                     var result = await hosted.ExecuteAsync(executionId ?? Guid.NewGuid().ToString("N"), command, syncCwd,
-                        onXray is not null, onOutput, onObject, onError, onXray, cancellationToken).ConfigureAwait(false);
+                        onXray is not null, onOutput, onObject, onError, onXray, cancellationToken, bashMode).ConfigureAwait(false);
                     LastExitCode = result.ExitCode;
                 }
                 finally
@@ -745,8 +746,14 @@ internal sealed class SessionManagerInstance : IDisposable
             if (CapturesExitCode)
             {
                 _host.SetVariable(ExitCaptureVar, null);
+                // Bash status is read from $LASTEXITCODE, which ps-bash sets and PowerShell's $? does not
+                // see (BashExitStatus). Only a local runspace: a remote one has no ps-bash and no transpile.
+                var bashMark = bashMode && _remote is null ? BashExitStatus.Mark(_host) : null;
                 await _host.ExecuteAsync(command + ExitCaptureSuffix, onOutput, onObject, onError, cancellationToken, onXray, prompts);
-                LastExitCode = ReadCapturedExitCode();
+                var snapshot = _host.GetVariable(ExitCaptureVar) as System.Management.Automation.PSObject;
+                LastExitCode = bashMark is not null
+                    ? BashExitStatus.Settle(_host, bashMark, CapturedSucceeded(snapshot))
+                    : ReadCapturedExitCode(snapshot);
             }
             else
             {
@@ -2222,16 +2229,19 @@ internal sealed class SessionManagerInstance : IDisposable
     /// PREVIOUS command had left in the variable.
     /// </para>
     /// </summary>
-    private int ReadCapturedExitCode()
+    private static int ReadCapturedExitCode(System.Management.Automation.PSObject? snapshot)
     {
-        if (_host.GetVariable(ExitCaptureVar) is not System.Management.Automation.PSObject snapshot)
+        if (snapshot is null)
             return 1;
 
-        var succeeded = snapshot.Properties["Ok"]?.Value is bool ok && ok;
-        if (succeeded)
+        if (CapturedSucceeded(snapshot) == true)
             return 0;
         return snapshot.Properties["Code"]?.Value is int code && code != 0 ? code : 1;
     }
+
+    /// <summary>The snapshot's <c>$?</c>, or null when there is none (the command ended before the suffix ran).</summary>
+    private static bool? CapturedSucceeded(System.Management.Automation.PSObject? snapshot) =>
+        snapshot is null ? null : snapshot.Properties["Ok"]?.Value is bool ok && ok;
 
     private void SetCwd(string cwd)
     {
