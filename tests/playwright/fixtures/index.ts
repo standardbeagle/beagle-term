@@ -1946,3 +1946,17 @@ export async function setupDockerSession(browser: Browser): Promise<{
     connected,
   };
 }
+
+/**
+ * The console's shell (docs/features/cli.md): the entry's target button reads `{machine} · {shell} ▾`, and the shell
+ * is changed in its dialog. Switches between `ps-bash` and `pwsh` — what the old PS / bash toggle's click did.
+ */
+export async function toggleShell(page: Page): Promise<void> {
+  const button = page.locator('.desktop-content:not(.hidden) [data-testid="console-target"]');
+  const now = ((await button.textContent()) ?? '').includes('ps-bash') ? 'ps-bash' : 'pwsh';
+  await button.click();
+  const dialog = page.getByTestId('console-target-dialog');
+  await dialog.getByTestId(`console-shell-${now === 'ps-bash' ? 'pwsh' : 'ps-bash'}`).click();
+  await dialog.getByTestId('console-target-apply').click();
+  await expect(dialog).toHaveCount(0);
+}

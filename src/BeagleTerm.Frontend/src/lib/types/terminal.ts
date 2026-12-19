@@ -253,6 +253,13 @@ export interface Execution {
   id: string;
   command: string;
   sessionId: string;
+  /**
+   * The CLI's machine this ran on, when it ran in one of the CLI's machine shells (docs/features/cli.md); absent
+   * for the process's own shell. The list's machine column reads it.
+   */
+  hostKey?: string;
+  /** The CLI order the desktop owner's daemon gave it (desktop:consoleAccept): what the list sorts by. */
+  consoleSeq?: number;
   /** Session-manager id of the process that produced this execution. Routes follow-up
    *  RPCs (e.g. sm:children for tree expansion) to the SAME host that produced the
    *  output — sessionId diverges from sessionManagerId on remote channels (WSL/SSH/

@@ -54,6 +54,8 @@ export type KeybindingAction =
   | 'goto:blocked'
   | 'questions:open'
   | 'shelf:jump'
+  | 'console:target'
+  | `console:machine-${number}`
   | 'pane:split'
   | 'desktop:kill-all'
   // Sidebar (prefix b; Ctrl+B is the prefix key now)
@@ -222,6 +224,14 @@ const GLOBAL_BINDINGS: KeyBinding<KeybindingAction>[] = [
   { keys: 'Ctrl+Alt+G', action: 'goto:open', description: 'Go to any terminal (filter by state, search)', context: 'global', tier: 3 },
   { keys: 'Ctrl+Alt+J', action: 'goto:blocked', description: 'Go to the next thing that needs you', context: 'global', tier: 3 },
   { keys: 'Ctrl+Alt+Q', action: 'questions:open', description: 'Questions: open the ones waiting on you, or put the keyboard in the notice column', context: 'global', tier: 3 },
+  { keys: 'Ctrl+Alt+H', action: 'console:target', description: 'Change the machine or shell the next command runs on', context: 'global', tier: 3 },
+  ...Array.from({ length: 9 }, (_, i) => ({
+    keys: `Ctrl+Alt+${i + 1}`,
+    action: `console:machine-${i + 1}` as KeybindingAction,
+    description: `Run the next command on machine ${i + 1} (numbers are in the target dialog)`,
+    context: 'global' as KeyContext,
+    tier: 3 as const
+  })),
   { keys: 'Ctrl+Alt+L', action: 'shelf:jump', description: 'Jump to what is still running out of view (the live shelf)', context: 'global', tier: 3 },
   { keys: 'Ctrl+Alt+S', action: 'pane:split', description: 'Split: show the next terminal beside this one (again to close)', context: 'global', tier: 3 },
   { keys: 'Ctrl+Alt+K', action: 'desktop:kill-all', description: 'Kill all processes', context: 'global', tier: 3 },

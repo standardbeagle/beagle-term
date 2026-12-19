@@ -116,6 +116,7 @@
   import { environmentStore } from '$lib/stores/environment.svelte';
   import { ptyStore } from '$lib/stores/pty.svelte';
   import { notificationStore } from '$lib/stores/notifications.svelte';
+  import { consoleUi } from '$lib/stores/console-ui.svelte';
   import { restoreStatus } from '$lib/stores/restore-status.svelte';
   import { modelHistoryStore } from '$lib/stores/model-history.svelte';
   import { keybindingsStore } from '$lib/stores/keybindings.svelte';
@@ -420,6 +421,9 @@
     if (waiting.length !== pendingLaunches.length) pendingLaunches = waiting;
   });
 
+  // The target dialog's `Connect to another machine…` is the Connection picker's Host box.
+  consoleUi.setConnectOther(() => { showConnectionPopup = true; });
+
   // --- Keybinding dispatch ---
   function handleKeybindingAction(action: string) {
     const desktop = desktopStore.activeDesktop;
@@ -449,6 +453,11 @@
           notificationStore.showToast('Nothing out of view', 'Nothing running in this pane has scrolled out of sight.', 'info');
         }
         break;
+      case 'console:target':
+        if (!consoleUi.openTarget()) {
+          notificationStore.showToast('No console here', 'Bring the desktop\'s console to the front to change where commands run.', 'info');
+        }
+        break;
       case 'pane:split':
         if (desktopStore.activeDesktopId) {
           desktopStore.toggleSplit(desktopStore.activeDesktopId);
@@ -469,6 +478,9 @@
         else notificationStore.showToast('All caught up', 'Nothing is waiting on you.', 'info');
         break;
       }
+    }
+    if (action.startsWith('console:machine-')) {
+      void consoleUi.retarget(parseInt(action.slice('console:machine-'.length), 10));
     }
     if (action.startsWith('desktop:switch-')) {
       const n = parseInt(action.split('-')[1], 10);

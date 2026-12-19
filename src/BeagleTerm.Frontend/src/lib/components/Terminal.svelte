@@ -630,10 +630,12 @@ import type { Execution } from '$lib/types';
   function getContextFor(target: ExecutionTarget | null): { process: typeof desktopStore.ptyProcesses[0] | undefined; host: string | undefined; sessionManagerId: string | undefined } {
     const activeProc = target ? desktopStore.resolveExecutionTarget(target) : undefined;
 
-    const ctxSm = activeProc?.sessionManagerId ? sessionManagerStore.getSessionManager(activeProc.sessionManagerId) : undefined;
+    const smId = target?.shell?.sessionManagerId ?? activeProc?.sessionManagerId;
+    const ctxSm = smId ? sessionManagerStore.getSessionManager(smId) : undefined;
     const host = ctxSm?.connectionKind === 'wsl' ? ctxSm.connectionUri ?? undefined : undefined;
 
-    return { process: activeProc, host, sessionManagerId: activeProc?.sessionManagerId };
+    // A CLI command for another machine (target.shell) spawns its terminal there too.
+    return { process: activeProc, host, sessionManagerId: smId };
   }
 
   /**
