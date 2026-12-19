@@ -187,7 +187,8 @@ internal static class OveruseRule
     /// in. Judged alone it is "N cores against 0 booked" — the false incident this exists to stop. So a nested run is
     /// charged to its outermost listed ancestor, the subject's use is the larger of that ancestor's own measure and
     /// the sum of its running nested runs' (whether tman's tree of the outer run includes the nested ones or not,
-    /// neither is counted twice), and only the outer booking is compared against it. The outer booking is a running
+    /// neither is counted twice; a run nested in a running nested run is in that run's tree, so only the nearest
+    /// are summed), and only the outer booking is compared against it. The outer booking is a running
     /// run, or an admitted hold that has a nested run running in it (a <c>fleet-run hold</c>; tman measures nothing
     /// for a hold itself). A nested run under an agent's slot is that slot's, which this check does not judge; one
     /// whose parent is not listed (it exited, or is another machine's) is judged on its own.
@@ -228,16 +229,24 @@ internal static class OveruseRule
             if (a.State != "running") continue;
             (nestedOf.TryGetValue(IdOf(root), out var l) ? l : nestedOf[IdOf(root)] = []).Add(a);
         }
+        // A run nested in a RUNNING nested run is inside that run's tree, so its use is already in its parent's measure:
+        // summing both counted a chain twice. fleet-run's `tman gate` -> the gate's shimmed `dotnet test` read 8.9 cores
+        // against 2 booked on runner-a (2026-12-19) while the job's scope held all of it to a 4.5-core quota. Only the
+        // nested runs nearest the root are summed, and one whose nested parent is not running (it ended, so the child
+        // left its tree) stands for itself.
+        bool Summed(FleetAllocationWire n, string rootId) =>
+            ParentOf(n) is not { } p || p == rootId || byId[p].State != "running";
         var use = new Dictionary<string, (FleetAllocationWire Run, int Nested, double? Cpu, double? Cores, long? Mem)>(StringComparer.Ordinal);
         foreach (var root in roots)
         {
             var nested = nestedOf.GetValueOrDefault(IdOf(root)) ?? [];
             var judged = Eligible(root) || (root.Hold && root.State == "held" && nested.Count > 0 && !AgentSlot(root));
             if (!judged) continue;
+            var summed = nested.Where(n => Summed(n, IdOf(root))).ToList();
             use[IdOf(root)] = (root, nested.Count,
-                Larger(root.CpuSeconds, Sum(nested.Select(n => n.CpuSeconds))),
-                Larger(root.CurrentCores, Sum(nested.Select(n => n.CurrentCores))),
-                Larger(root.CurrentMemMb, Sum(nested.Select(n => n.CurrentMemMb))));
+                Larger(root.CpuSeconds, Sum(summed.Select(n => n.CpuSeconds))),
+                Larger(root.CurrentCores, Sum(summed.Select(n => n.CurrentCores))),
+                Larger(root.CurrentMemMb, Sum(summed.Select(n => n.CurrentMemMb))));
         }
         // A booked run inside another run's tree: what it uses is not the enclosing run's to answer for.
         var carved = use.ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal);
