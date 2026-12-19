@@ -80,6 +80,28 @@ test.describe('Alias PTY routing', () => {
     }
   });
 
+  // `cdsp -c` must continue the conversation: the words typed after a wrapper reach the program
+  // after the flags it pins, as the function would receive them in $args.
+  test('the words typed after a wrapper reach the program in the terminal', async ({ browser }) => {
+    test.setTimeout(180_000);
+    const ctx = await browser.newContext();
+    const page = await ctx.newPage();
+    try {
+      await waitForSession(page, '/?auto-session');
+      await runCommand(page, `function bt-cdsp-args { node "${MOCK_TUI}" --skip-permissions @args }`);
+      await page.waitForTimeout(1_000);
+
+      await runCommand(page, `bt-cdsp-args -c 'two words'`);
+
+      await expect(ptyBlock(page)).toBeVisible({ timeout: 60_000 });
+      await expect
+        .poll(async () => await readXtermContent(page), { timeout: 60_000 })
+        .toContain('ARGV:--skip-permissions -c two words');
+    } finally {
+      await ctx.close();
+    }
+  });
+
   test('an alias for a cmdlet still runs as PowerShell', async ({ browser }) => {
     // The other half of the contract, and why "unknown → PTY" is not good enough on its own:
     // following aliases must not drag genuine PowerShell into a PTY and cost its rich output.
