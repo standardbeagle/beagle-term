@@ -15,13 +15,12 @@ import { test, expect } from '../fixtures/shared';
 import {
   resetAppState,
   textarea,
-  tabs,
   runCommand,
   PS_TEMP_DIR,
   checkWslFixture,
   checkWslSessionServer,
   getDefaultWslDistro,
-  clickNewDesktop,
+  addDesktop,
 } from '../fixtures';
 import type { Page } from '@playwright/test';
 
@@ -117,16 +116,7 @@ test.describe('failed cd on a WSL session', () => {
   });
 
   test('the daemon on the WSL host reports the failed cd, and a good cd clears it', async ({ localPage: page }) => {
-    test.setTimeout(180_000);
-    const tabsBefore = await tabs(page).count();
-    await clickNewDesktop(page);
-    await expect(tabs(page)).toHaveCount(tabsBefore + 1, { timeout: 10_000 });
-    await tabs(page).nth(tabsBefore).click();
-    const autocomplete = page.locator('.autocomplete-input');
-    await expect(autocomplete).toBeVisible({ timeout: 5_000 });
-    await autocomplete.fill(`wsl://${distro}`);
-    await autocomplete.press('Enter');
-    await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 150_000 });
+    await addDesktop(page, `wsl://${distro}`, 150_000);
 
     await runCommand(page, 'cd /tmp');
     await expect(promptCwd(page)).toHaveAttribute('title', '/tmp', { timeout: 10_000 });
