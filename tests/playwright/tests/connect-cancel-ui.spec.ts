@@ -1,5 +1,5 @@
 import { test, expect } from '../fixtures/shared';
-import { resetAppState, textarea, runCommand, assertTextOutput, newTabButton, closeAllSessions } from '../fixtures';
+import { resetAppState, textarea, runCommand, assertTextOutput, openConnectionPicker, closeAllSessions } from '../fixtures';
 import { startSshTarpit, type SshTarpit } from '../fixtures/ssh-tarpit';
 
 // A tab stuck on "Connecting..." must be something the user can end, from the tab itself, and
@@ -93,8 +93,7 @@ test('a saved connection stuck connecting can be cancelled from the picker, whet
 
   const item = page.locator(`.picker-popover [data-profile-id="${profileId}"]`);
   const openPicker = async () => {
-    await newTabButton(page).click();
-    await expect(page.locator('.picker-popover')).toBeVisible({ timeout: 5_000 });
+    await openConnectionPicker(page);
   };
   // Clicked away, as a user does. Escape only reaches the picker with focus inside it, and a
   // picker left open intercepts the next "+ New" click until the test times out.

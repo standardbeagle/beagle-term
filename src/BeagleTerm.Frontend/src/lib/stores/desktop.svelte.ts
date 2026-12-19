@@ -412,6 +412,27 @@ function createDesktopStore() {
   }
 
   /**
+   * An extra shell folded into the desktop's CLI (docs/features/cli.md, Decision 7): its row is now the CLI's machine
+   * shell on its owner's daemon (desktop:foldIntoCli), so here it stops being a tab — locally, nothing is sent and
+   * nothing stops — and its executions join the CLI's list, marked with its machine and as `order approximate`.
+   * Its session manager keeps running; the console store holds it from now on.
+   */
+  function foldShellIntoCli(desktopId: string, shellId: string, cliId: string, hostKey: string) {
+    const moved = processStates.get(shellId)?.executions ?? [];
+    updateProcessStateFn(cliId, (s) => {
+      const have = new Set(s.executions.map((e) => e.id));
+      for (const e of moved) if (!have.has(e.id)) s.executions.push({ ...e, hostKey, orderApproximate: true });
+    });
+    // Output still arriving for its running commands now lands in the CLI's list.
+    for (const e of moved) runtime.bind(e.id, cliId);
+    updateDesktop(desktopId, (d) => {
+      const processes = d.processes.filter((p) => p.id !== shellId);
+      return { ...d, processes, foregroundProcessId: d.foregroundProcessId === shellId ? cliId : d.foregroundProcessId };
+    });
+    panes.forgetProcess(desktopId, shellId);
+  }
+
+  /**
    * Forgets everything the page holds for a process that is gone: every execution's runtime state
    * (process-runtime.ts — routes, live terminal bindings, spawns in flight, retry requests, held
    * frames) and its transcript. Never kills: the paths that mean to end its work (killProcess,
@@ -2353,6 +2374,7 @@ function createDesktopStore() {
     renderableExecutionsForDesktop,
     splitWith,
     tileProcess,
+    foldShellIntoCli,
     focusSplitPane,
     closeSplit,
     splitPairFor,
