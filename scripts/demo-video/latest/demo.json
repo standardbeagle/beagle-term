@@ -18,7 +18,7 @@
      "script": "./segments/columns.mjs", "keep": [["mark:go-0.2", "end"]]},
 
     {"id": "card-rail", "type": "card", "dur": 2.2, "kicker": "2 · Rail lenses",
-     "title": "Fleet and Projects live in the left rail", "sub": "Opened from the slim status bar; rows lead with their project."},
+     "title": "Fleet and Projects live in the left rail", "sub": "Opened from the status bar's ⋯ menu; rows lead with their project."},
     {"id": "rail", "type": "browser", "raw": true, "contentFrame": "top", "url": "http://127.0.0.1:5373/",
      "script": "./segments/rail.mjs", "keep": [["mark:go-0.2", "end"]]},
 
@@ -57,7 +57,7 @@
       {"id": "n2", "text": "Move a card to a compact column, and it becomes an icon with its state ring and badges."},
       {"id": "n3", "text": "Hover an icon for one card that says it all."},
       {"id": "n4", "text": "Background work waits on a strip with a count. The dock never jumps."},
-      {"id": "n5", "text": "The status bar is slimmer: state on the left, the main entries on the right."},
+      {"id": "n5", "text": "The status bar is slimmer: state on the left, and one menu on the right for the rest."},
       {"id": "n6", "text": "Fleet opens in the left rail: machines, agents and builds at a glance."},
       {"id": "n7", "text": "So does Projects, headed by each project's live gauges."},
       {"id": "n8", "text": "And every session row leads with its project."},

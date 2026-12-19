@@ -10,7 +10,7 @@ export default async (d) => {
   await openApp(page, d.env.UPSTREAM_URL);
   await page.waitForTimeout(4000);
   d.mark('go');
-  // The slim bar: state on the left, the main entries on the right.
+  // The slim bar: state on the left, the ⋯ menu on the right.
   await spotlight(page, page.locator('.status-bar'), {ms: 2600, pad: 2});
   await say(d, 'n5');
 
