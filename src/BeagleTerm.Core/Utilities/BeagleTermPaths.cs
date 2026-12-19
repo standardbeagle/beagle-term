@@ -117,6 +117,12 @@ public static class BeagleTermPaths
     public static string LeftoverSettingsPath => Path.Combine(DataDirectory, "leftovers.json");
 
     /// <summary>
+    /// The smart <c>cd</c>'s own frecency record (docs/features/smart-cd.md): the directories this host's terminals and
+    /// consoles visited, ranked as zoxide ranks them, used when the host has no <c>zoxide</c>. Bounded; per instance.
+    /// </summary>
+    public static string SmartCdPath => Path.Combine(DataDirectory, "smart-cd.json");
+
+    /// <summary>
     /// Usage statistics (docs/privacy/telemetry.md): the consent answer, the random install id, the
     /// bounded queue of finished days and the local log of everything sent. Written only by the GUI
     /// backend of the desktop window, the one process that sends. Per instance, so a dev or E2E

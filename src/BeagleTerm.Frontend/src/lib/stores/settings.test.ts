@@ -124,6 +124,20 @@ describe('settingsStore initial load', () => {
     expect(mockSend).toHaveBeenCalledWith('ui:pref:set', { key: 'settings.claude.tui', value: 'off' });
   });
 
+  it('defaults the smart cd to on, loads a stored mode, ignores junk, and persists a change', async () => {
+    settingsStore.initialize();
+    expect(settingsStore.smartCd).toBe('on');
+    for (const [key, id] of gets()) {
+      emit('ui:pref:value', { key, value: key === 'settings.console.smartCd' ? 'zoxide' : null, correlationId: id });
+    }
+    await flush();
+    expect(settingsStore.smartCd).toBe('zoxide');
+
+    settingsStore.setSmartCd('off');
+    expect(settingsStore.smartCd).toBe('off');
+    expect(mockSend).toHaveBeenCalledWith('ui:pref:set', { key: 'settings.console.smartCd', value: 'off' });
+  });
+
   it('tile title templates: the defaults, stored ones loaded, a change persisted, empty back to the default', async () => {
     settingsStore.setTileTitle('terminal', '');
     settingsStore.setTileTitle('shell', '');

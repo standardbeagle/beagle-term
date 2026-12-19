@@ -353,6 +353,9 @@ internal static class DispatchOrdering
         // Provenance (Provenance/ProvenanceRpcHandler): reads of /proc and lookups relayed through the window; a forward
         // result settles a pending lookup and must never queue behind the window's other requests. No stream.
         Add(Unordered, "provenance.of", "provenance.describe", "provenance.bySocket", "provenance.forwardResult");
+        // The smart cd across hosts (SmartCd/SmartCdRpcHandler): a lookup reads thread-safe stores (and maybe runs zoxide);
+        // a forward result settles a pending lookup and must never queue behind the window's other requests. No stream.
+        Add(Unordered, "smartcd.lookup", "smartcd.forwardResult");
         // A one-shot command owns no stream: it runs a child to completion and returns its output.
         Add(Unordered, "process.run");
 

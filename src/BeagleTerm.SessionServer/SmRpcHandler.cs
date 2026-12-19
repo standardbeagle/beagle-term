@@ -239,6 +239,13 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
     }
 
     /// <summary>
+    /// Records the window's smart cd setting (<c>smartCd</c>: on / off / zoxide) on this daemon's engine. One user, one
+    /// choice: the latest connect's word holds for every session of this daemon. None sent leaves it as it was.
+    /// </summary>
+    private static void ApplySmartCd(JsonRpcRequest request) =>
+        SmartCd.SmartCdEngine.Current?.ApplySetting(request.GetStringParam("smartCd"));
+
+    /// <summary>
     /// The check-build-publish half of <c>sm.connect</c>, run under this index key's gate. Split
     /// out only so the gate can wrap it without re-indenting the body.
     /// </summary>
@@ -266,6 +273,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             // Hand the manager over from whoever held it.
             HandOver(client, existing);
             ApplyClaudeTui(existing, request);
+            ApplySmartCd(request);
 
             var envInfo = existing.GetEnvironmentInfo();
             await client.WriteResponseAsync(request.Id, new
@@ -488,6 +496,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         }
 
         ApplyClaudeTui(sm, request);
+        ApplySmartCd(request);
         ReleaseIfClientIsGone(client, sm);
 
         var info = sm.GetEnvironmentInfo();
@@ -2112,6 +2121,11 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
     /// <summary>sm.exec executions registered (queued or running), for <c>health</c>.</summary>
     internal int TrackedExecutionCount => _runningExecutions.Count;
 
+    private static readonly SmartCd.SmartCdPowerShellService SmartCdDisplay = new();
+
+    /// <summary>A manager whose runspace is another host's (PowerShell remoting) is not this daemon's to complete for.</summary>
+    private static bool RunsOnThisHost(SessionManagerInstance sm) => sm.Remote is null;
+
     private async Task HandleSmGetCompletions(ServerClient client, JsonRpcRequest request,
         CancellationToken cancellationToken)
     {
@@ -2128,6 +2142,13 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             return;
         }
 
+        // The smart cd's frecency matches for a cd / z argument (SmartCdCompletions): answered by the daemon beside the
+        // runspace's completion, never behind it — so they are offered while a command holds the runspace too.
+        var smartCd = SmartCd.SmartCdEngine.Current is { Enabled: true } engine && RunsOnThisHost(sm)
+            && SmartCd.SmartCdCompletions.Parse(input, cursorPosition) is { } smartRequest
+            ? (Request: smartRequest, Items: SmartCd.SmartCdCompletions.ItemsAsync(engine, smartRequest, sm.Cwd, SmartCdDisplay, cancellationToken))
+            : ((SmartCd.SmartCdCompletions.Request Request, Task<List<BeagleTerm.PowerShell.Types.TabCompletionItem>> Items)?)null;
+
         // Run completions on a thread pool thread to avoid blocking the RPC handler
         var result = await Task.Run(() =>
         {
@@ -2140,6 +2161,10 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 return null;
             }
         }, cancellationToken);
+
+        if (smartCd is { } frecency && result is null or BeagleTerm.PowerShell.Types.TabCompletionResult)
+            result = SmartCd.SmartCdCompletions.Merge(frecency.Request, await frecency.Items.ConfigureAwait(false),
+                result as BeagleTerm.PowerShell.Types.TabCompletionResult);
 
         await client.WriteResponseAsync(request.Id, new { result }, cancellationToken);
     }

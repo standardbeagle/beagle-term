@@ -294,6 +294,7 @@ public sealed class PowerShellHost : IDisposable
         var injectMs = Split();
 
         ImportPsBashModule(modulePath);
+        InstallSmartCd();
         var psbashMs = Split();
 
         // Source ~/.psbashrc (bash, transpiled) into the runspace so the user's
@@ -1174,6 +1175,28 @@ public sealed class PowerShellHost : IDisposable
         catch (Exception ex)
         {
             Console.Error.WriteLine($"[ps-bash] {label}: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Puts the smart cd's <c>cd</c> alias in front of ps-bash's (docs/features/smart-cd.md), when its functions were
+    /// injected: after ps-bash's import, whose module alias would otherwise replace it, and before the user's rc, which
+    /// may replace it in turn. ps-bash's own <c>cd</c> stays the plain cd it runs first.
+    /// </summary>
+    private void InstallSmartCd()
+    {
+        try
+        {
+            using var ps = System.Management.Automation.PowerShell.Create();
+            ps.Runspace = _runspace;
+            ps.AddScript("if (Test-Path -LiteralPath Function:Install-BeagleSmartCd) { Install-BeagleSmartCd }");
+            ps.Invoke();
+            if (ps.HadErrors)
+                foreach (var error in ps.Streams.Error) Console.Error.WriteLine($"[smart-cd] {error}");
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[smart-cd] {ex.Message}");
         }
     }
 

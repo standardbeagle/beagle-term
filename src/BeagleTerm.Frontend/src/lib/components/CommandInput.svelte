@@ -35,6 +35,9 @@
   import { completeMachine, matchMachine, parseOneShot, type ConsoleMachine } from '$lib/utils/console-target';
   import { historyAcrossMachines, targetHistory } from '$lib/utils/console-history';
   import { parseCommandLine } from '$lib/utils/command-line';
+  import { groupCompletions } from '$lib/utils/completion-groups';
+  import { onSmartCdJump, cdLineFor, retargetForJump, type SmartCdJump } from '$lib/stores/smart-cd-jumps';
+  import { sessionStore } from '$lib/stores/session.svelte';
   import { splitOptionsFor } from '$lib/stores/pane-actions';
   import { sessionManagerStore as smStore } from '$lib/stores/session-manager.svelte';
 
@@ -240,6 +243,28 @@
       name: command, ...(source ? { source } : {}), beside: cliRow.id, split: splitOptionsFor('right')
     });
   }
+
+  /**
+   * The smart cd decided a place on another host (smart-cd-jumps.ts): this console retargets to that host — adding it,
+   * through its saved connection when there is one, and connecting it in the background when it is not one of the
+   * console's machines — and runs the cd there. A command for a machine still connecting waits for it (dispatch).
+   */
+  async function performSmartCdJump(processId: string, jump: SmartCdJump) {
+    const cliRow = cli;
+    if (!cliRow || (consoleStore.shellInfo(processId)?.cliId ?? processId) !== cliRow.id) return;
+    const line = cdLineFor(jump.path);
+    const outcome = await retargetForJump(cliRow, jump, {
+      machinesOf: (c) => consoleStore.machinesOf(c),
+      setTarget: (c, hostKey) => consoleStore.setTarget(c, hostKey, null),
+      addMachine: (c, other) => consoleStore.addMachine(c, other),
+      profileIdFor: (hostKey) => sessionStore.profiles.find((p) => p.connectionKey === hostKey)?.id
+    });
+    if ('message' in outcome) { desktopStore.addSystemError(line, outcome.message); return; }
+    const target = desktopStore.captureExecutionTarget();
+    if (!target) return;
+    await dispatch(target, outcome.machine, line, performance.now());
+  }
+  $effect(() => onSmartCdJump((processId, jump) => { void performSmartCdJump(processId, jump); }));
 
   /** What the entry asks before sending anything (an unknown `@word`, a disconnected target). Never silent. */
   let entryQuestion = $state<{ text: string; actions: { label: string; run: () => void }[] } | null>(null);
@@ -1064,14 +1089,6 @@
     inputElement?.focus();
   }
 
-  function isPipelineCompletion(item: CompletionItem): boolean {
-    return item.completionKind != null && item.completionKind.startsWith('pipeline');
-  }
-
-  function isHistoryCompletion(item: CompletionItem): boolean {
-    return item.completionKind === 'history';
-  }
-
   function getCompletionIcon(resultType: string): string {
     switch (resultType) {
       case 'command': return '⌘';
@@ -1092,53 +1109,6 @@
       case 'history': return '↺';
       default: return '·';
     }
-  }
-
-  function getCompletionKindLabel(kind: string | undefined): string {
-    switch (kind) {
-      case 'pipelineFilter': return 'filters';
-      case 'pipelineProperty': return 'properties';
-      case 'pipelineSort': return 'sort keys';
-      case 'pipelineForEach': return 'transforms';
-      case 'history': return 'history';
-      default: return 'suggestions';
-    }
-  }
-
-  // Group completions: smart pipeline completions first, then history, then native
-  function getGroupedCompletions(list: CompletionItem[]): {
-    smartGroup: { typeName: string; kindLabel: string; items: { item: CompletionItem; globalIndex: number }[] } | null;
-    historyGroup: { items: { item: CompletionItem; globalIndex: number }[] } | null;
-    nativeItems: { item: CompletionItem; globalIndex: number }[];
-  } {
-    const smart: { item: CompletionItem; globalIndex: number }[] = [];
-    const history: { item: CompletionItem; globalIndex: number }[] = [];
-    const native: { item: CompletionItem; globalIndex: number }[] = [];
-    let typeName = '';
-    let completionKind: string | undefined;
-
-    for (let i = 0; i < list.length; i++) {
-      const item = list[i];
-      if (isPipelineCompletion(item)) {
-        smart.push({ item, globalIndex: i });
-        if (!typeName && item.sourceTypeName) {
-          typeName = item.sourceTypeName;
-        }
-        if (!completionKind && item.completionKind) {
-          completionKind = item.completionKind;
-        }
-      } else if (isHistoryCompletion(item)) {
-        history.push({ item, globalIndex: i });
-      } else {
-        native.push({ item, globalIndex: i });
-      }
-    }
-
-    return {
-      smartGroup: smart.length > 0 ? { typeName: typeName || 'Pipeline', kindLabel: getCompletionKindLabel(completionKind), items: smart } : null,
-      historyGroup: history.length > 0 ? { items: history } : null,
-      nativeItems: native
-    };
   }
 
   const bashMode = $derived(overlayManager.activeOverlay?.bashMode ?? false);
@@ -1389,7 +1359,7 @@
 
   {#if (showDropdown && completions.length > 1) || ghostCompletions.length > 1}
     {@const live = showDropdown && completions.length > 1}
-    {@const grouped = getGroupedCompletions(live ? completions : ghostCompletions)}
+    {@const grouped = groupCompletions(live ? completions : ghostCompletions)}
     <div
       class="completion-dropdown"
       class:ghost={!live}
@@ -1398,6 +1368,32 @@
       style:max-height="{dropdownMaxHeight}px"
       role="listbox"
     >
+      {#if grouped.frecencyGroup}
+        <div class="completion-group-header" data-testid="completion-frecency-header">
+          <span class="group-type-badge frecency-badge">★</span>
+          <span class="group-label">frequent places</span>
+        </div>
+        {#each grouped.frecencyGroup.items as { item, globalIndex }}
+          <button
+            type="button"
+            class="completion-item frecency-completion"
+            class:selected={globalIndex === selectedIndex}
+            role="option"
+            aria-selected={globalIndex === selectedIndex}
+            title={item.toolTip || ''}
+            data-testid="completion-frecency-item"
+            onclick={() => handleCompletionClick(globalIndex)}
+            onmouseenter={() => { selectedIndex = globalIndex; updatePhantomText(); }}
+          >
+            <span class="completion-icon">★</span>
+            <span class="completion-text">{item.listItemText}</span>
+            <span class="completion-type">frecent</span>
+          </button>
+        {/each}
+        {#if grouped.smartGroup || grouped.historyGroup || grouped.nativeItems.length > 0}
+          <div class="completion-separator"></div>
+        {/if}
+      {/if}
       {#if grouped.smartGroup}
         <div class="completion-group-header">
           <span class="group-type-badge">{grouped.smartGroup.typeName}</span>
@@ -1952,6 +1948,11 @@
   .history-badge {
     color: var(--intent-warning);
     background: color-mix(in srgb, var(--intent-warning) 15%, var(--bg-secondary));
+  }
+
+  .frecency-badge {
+    color: var(--accent-blue);
+    background: color-mix(in srgb, var(--accent-blue) 15%, var(--bg-secondary));
   }
 
   .history-completion .completion-type {
