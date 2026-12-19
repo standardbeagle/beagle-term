@@ -21,7 +21,7 @@ import { browserPanelStore } from './browser-panels.svelte';
 import { servedPageLinks } from './served-page-links.svelte';
 import { viewerSourceOf } from './viewer-host-lookup';
 import type { DesktopContext } from './desktop-shared';
-import { endingOf, processPresence, successorForegroundProcessId } from './desktop-shared';
+import { endingOf, inlinePtyProcessOf, processPresence, successorForegroundProcessId } from './desktop-shared';
 import type { ConnectionKind } from '$lib/types/session-models';
 import type { TileCommandSource } from '$lib/utils/desktop-pty-tile';
 import type { OpenSessionRequest } from './process-session';
@@ -486,8 +486,9 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
 
   /** The daemon ids of the live inline terminals `processId`'s blocks hold (facts for `endingOf`). */
   function liveInlineDaemonIds(processId: string): string[] {
+    // A block not yet on screen since a reload has no live binding but still runs its terminal.
     return (ctx.getProcessState(processId)?.executions ?? [])
-      .map((e) => ctx.getLiveInlinePtySession(e.id))
+      .map((e) => inlinePtyProcessOf(ctx, e))
       .filter((id): id is string => !!id);
   }
 

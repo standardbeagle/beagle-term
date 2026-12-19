@@ -26,6 +26,7 @@
   import { onMount, tick, setContext, flushSync, untrack } from 'svelte';
   import { isPaneNavChord, inPaneLayout, shouldYieldToTerminal } from '$lib/utils/terminal-focus';
   import { desktopStore } from '$lib/stores/desktop.svelte';
+  import { inlinePtyProcessOf } from '$lib/stores/desktop-shared';
   import { browserPanelStore } from '$lib/stores/browser-panels.svelte';
   import { normalizeBrowserAddress } from '$lib/utils/browser-bridge-client';
   import { keybindingsStore } from '$lib/stores/keybindings.svelte';
@@ -2608,6 +2609,9 @@ import type { Execution } from '$lib/types';
            it is the terminal the user is looking at, whatever process's transcript holds it. -->
       {@const inline = !tile && desktopId && ownerId && execution.outputs.some((o) => o.type === 'pty')
         && desktopStore.getLiveInlinePtySession(execution.id) ? ownerId : null}
+      <!-- Its × also when the page holds no live binding yet (a restored block not on screen since):
+           the block still runs its terminal, and the × is how it is ended (inlinePtyProcessOf). -->
+      {@const closeable = inline ?? (!tile && desktopId && ownerId && inlinePtyProcessOf(desktopStore, execution) ? ownerId : null)}
       <div class="exec-slot" class:parked class:lifting={liftingExecution === execution.id} use:observeVisibility={{ id: execution.id, parked }} use:followBlock={!parked && !execution.endTime}>
       {#if liftingExecution === execution.id}
         <div class="lift-label" data-testid="lift-label">Release here or press Esc to leave it</div>
@@ -2633,7 +2637,7 @@ import type { Execution } from '$lib/types';
         onStop={() => desktopStore.stopExecution(execution.id)}
         onDock={() => dockBlock(execution.id)}
         placementControls={tile ? tileControls : inline ? inlineControls : undefined}
-        closeControl={tile ? tileClose : inline ? inlineClose : undefined}
+        closeControl={tile ? tileClose : closeable ? inlineClose : undefined}
         endedControls={tile ? tileEnded : undefined}
         onHeaderDrag={tile && !execution.endTime ? (e, el) => processDrag.press(e, desktopId!, tile, { el }) : undefined}
         focused={!!tile && !parked && (splitActive ? ownerId === foregroundId : true)}
@@ -2676,7 +2680,7 @@ import type { Execution } from '$lib/types';
       {/snippet}
       {#snippet inlineClose()}
         <!-- A running block's ×: ends its terminal and removes the block (process-close.ts). -->
-        <PaneCloseButton desktopId={desktopId!} processId={inline!}
+        <PaneCloseButton desktopId={desktopId!} processId={closeable!}
           close={closeTerminalBlockAct(execution.id, execution.command)} />
       {/snippet}
       {#snippet inlineControls(extra: ContextMenuItem[])}

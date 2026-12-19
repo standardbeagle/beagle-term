@@ -315,6 +315,82 @@ describe('inline PTY lifecycle', () => {
 });
 
 /**
+ * A block restored after a reload (or reattached by a reconnect) carries its process id
+ * (`attachSessionId`) but has no LIVE binding until its terminal mounts — another tab, another
+ * desktop, a card not yet on screen. Every end of it used to ask the live binding alone: Stop went
+ * straight to Dismiss with nothing sent, Dismiss and Close sent nothing, and the block read
+ * "Stopped" while the agent in it ran on in the daemon (a claude left working after its user shut
+ * it down). Ending such a block ends its process.
+ */
+describe('ending an inline terminal the page has not mounted since a reload', () => {
+  function restoredAgentBlock(processId = 'process:claude'): string {
+    const executionId = desktopStore.createPtyExecution('cdsp -c', {
+      command: 'claude', args: ['--dangerously-skip-permissions', '-c'], attachSessionId: processId, sessionManagerId: 'sm-1'
+    })!;
+    expect(executionId).toBeTruthy();
+    expect(desktopStore.getLiveInlinePtySession(executionId)).toBeUndefined();
+    return executionId;
+  }
+
+  it('Stop kills its process instead of offering Dismiss for nothing', () => {
+    restoreTwoDesktops();
+    const executionId = restoredAgentBlock();
+    mockSend.mockClear();
+
+    desktopStore.stopExecution(executionId);
+
+    expect(sent('process:kill')).toEqual([expect.objectContaining({ processId: 'process:claude', sessionManagerId: 'sm-1' })]);
+    const block = desktopStore.executionsForDesktop('d1').find((e) => e.id === executionId)!;
+    expect(block.stopEscalated).toBeFalsy();
+  });
+
+  it('Dismiss kills its process and forgets its restore record', () => {
+    restoreTwoDesktops();
+    const executionId = restoredAgentBlock();
+    mockSend.mockClear();
+
+    desktopStore.dismissExecution(executionId);
+
+    expect(sent('process:kill')).toEqual([expect.objectContaining({ processId: 'process:claude' })]);
+    expect(sent('desktop:forgetAttachment')).toEqual([{ id: 'process:claude' }]);
+  });
+
+  it('its × (Close: ends the terminal) kills its process', () => {
+    restoreTwoDesktops();
+    const executionId = restoredAgentBlock();
+    mockSend.mockClear();
+
+    desktopStore.closeTerminalBlock(executionId);
+
+    expect(sent('process:kill')).toEqual([expect.objectContaining({ processId: 'process:claude' })]);
+    expect(sent('desktop:forgetAttachment')).toEqual([{ id: 'process:claude' }]);
+  });
+
+  it('closing the shell it runs in kills it', () => {
+    restoreTwoDesktops();
+    restoredAgentBlock();
+    mockSend.mockClear();
+
+    desktopStore.killProcess('d1', 'd1-p0');
+
+    expect(sent('process:kill')).toEqual([expect.objectContaining({ processId: 'process:claude' })]);
+    expect(sent('desktop:forgetAttachment')).toContainEqual({ id: 'process:claude' });
+  });
+
+  it('a block that already ended names nothing: clearing it sends no kill', () => {
+    restoreTwoDesktops();
+    const executionId = restoredAgentBlock('process:done');
+    emit('process:exited', { processId: 'process:done', exitCode: 0 });
+    expect(desktopStore.executionsForDesktop('d1').find((e) => e.id === executionId)!.endTime).toBeDefined();
+    mockSend.mockClear();
+
+    desktopStore.clear();
+
+    expect(sent('process:kill')).toEqual([]);
+  });
+});
+
+/**
  * A spawn is a component's act, but the component can go away before the reply lands — a
  * foreground switch during spawn latency is enough. Its `process:spawned` listener dies with it,
  * and a replacement mounted for the same block used to spawn AGAIN: the first process then ran

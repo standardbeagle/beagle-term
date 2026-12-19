@@ -188,6 +188,27 @@ export function processPresence(
 }
 
 /**
+ * The daemon process an unended inline terminal block runs: the page's live binding, else the one
+ * the block itself records (`attachSessionId`, stamped by its spawn or set by a restore).
+ *
+ * The live binding is filled only when the block's terminal mounts and binds, so a restored block
+ * that has not been on screen since (another tab, another desktop, a reload) had none — and every
+ * end of it (Stop, Dismiss, ×, Close, clear) asked the live binding alone, found nothing and sent
+ * nothing: the block read "Stopped" while its agent ran on in the daemon. A block that has ended, or
+ * whose process a daemon restart took (`lostSessionId`), runs nothing, so it names nothing here.
+ */
+export function inlinePtyProcessOf(
+  ctx: Pick<DesktopContext, 'getLiveInlinePtySession'>,
+  execution: Pick<Execution, 'id' | 'outputs' | 'endTime' | 'lostSessionId'>
+): string | undefined {
+  const live = ctx.getLiveInlinePtySession(execution.id);
+  if (live) return live;
+  if (execution.endTime || execution.lostSessionId) return undefined;
+  const pty = execution.outputs.find((o) => o.type === 'pty');
+  return pty && pty.type === 'pty' ? pty.attachSessionId || undefined : undefined;
+}
+
+/**
  * The process an `sm:disconnect` is ending — FACTS about it, never a verdict about the manager.
  *
  * Which ids that names (its daemon terminal, the inline terminals recorded as its own, its shell when
