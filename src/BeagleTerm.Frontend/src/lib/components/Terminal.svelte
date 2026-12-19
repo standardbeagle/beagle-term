@@ -85,6 +85,10 @@ import type { Execution } from '$lib/types';
   import { reportDialog } from '$lib/stores/report-dialog.svelte';
   import { feedbackDialog } from '$lib/stores/feedback-dialog.svelte';
   import LiveShelf from './LiveShelf.svelte';
+  import { consoleStore, cliOf } from '$lib/stores/console.svelte';
+  import { consoleUi } from '$lib/stores/console-ui.svelte';
+  import { planList, lastOutputLine as lastLineOf, failureTail as failureTailOf } from '$lib/utils/console-list';
+  import { SvelteSet } from 'svelte/reactivity';
   import SurfaceStrip from './surfaces/SurfaceStrip.svelte';
   import AgentCarousel from './surfaces/AgentCarousel.svelte';
   import { agentDetail } from '$lib/stores/agent-detail.svelte';
@@ -936,6 +940,38 @@ import type { Execution } from '$lib/types';
   const parkedList = $derived(renderedExecutions.filter((r) => r.pane === 'parked'));
   const desktopForSplit = $derived(desktopId ? desktopStore.desktops.find((d) => d.id === desktopId) : undefined);
   const foregroundId = $derived(desktopForSplit?.foregroundProcessId ?? null);
+
+  // The CLI's list (docs/features/cli.md, Decision 2): when the desktop's CLI is in front, its rows are one feed
+  // across its machines in the daemon's order, finished rows fold away, and with the entry at the top the list is
+  // mirrored (newest first, anchored at the top).
+  const cliRow = $derived(cliOf(desktopForSplit));
+  const cliInFront = $derived(!!cliRow && foregroundId === cliRow.id);
+  const listAtTop = $derived(cliInFront && settingsStore.inputPosition === 'top');
+  const cliMachinesShown = $derived(cliInFront ? consoleStore.machinesOf(cliRow) : []);
+  const userOpenedRows = new SvelteSet<string>();
+  let earlierOpen = $state(false);
+  const cliPlan = $derived(cliInFront
+    ? planList(renderedExecutions.filter((r) => !r.parked), {
+        userOpened: userOpenedRows,
+        entryAtTop: listAtTop,
+        earlierOpen,
+        machineOf: (e) => e.hostKey ?? cliMachinesShown.find((m) => m.home)?.hostKey
+      })
+    : null);
+  const cliRowsShown = $derived(cliPlan
+    ? [...cliPlan.rows, ...renderedExecutions.filter((r) => r.parked)]
+    : renderedExecutions);
+  function machineLabelFor(execution: Execution): string | null {
+    if (!cliPlan?.machineColumn) return null;
+    const key = execution.hostKey ?? cliMachinesShown.find((m) => m.home)?.hostKey;
+    return cliMachinesShown.find((m) => m.hostKey === key)?.label ?? key ?? null;
+  }
+  const waitingRows = $derived(cliInFront && cliRow ? consoleUi.waitingOf(cliRow.id) : []);
+  $effect(() => {
+    // Entry at the top: the newest row is at the top, so the view starts there (and the browser's scroll anchoring
+    // keeps a scrolled-away reader's place as rows are inserted above).
+    if (listAtTop && outputContainer) outputContainer.scrollTop = 0;
+  });
   /** The desktop's home machine (Decision 3): tiles name it in plain text, any other machine as a chip. */
   const homeHost = $derived(desktopHomeHost(desktopForSplit?.processes));
   const processById = $derived(new Map((desktopForSplit?.processes ?? []).map((p) => [p.id, p])));
@@ -2217,6 +2253,16 @@ import type { Execution } from '$lib/types';
         sessionManagerId={unverifiedProcess.sessionManagerId}
       />
     {/if}
+    {#snippet earlierFold(count: number)}
+      <button type="button" class="earlier-fold" data-testid="earlier-fold" onclick={() => (earlierOpen = true)}>
+        ▸ {count} earlier command{count === 1 ? '' : 's'}
+      </button>
+    {/snippet}
+    {#snippet waiting()}
+      {#each waitingRows as w (w.command + w.since)}
+        <div class="waiting-row" data-testid="waiting-row">◌ {w.command} · waiting for {w.machine}</div>
+      {/each}
+    {/snippet}
     {#snippet execSlot(execution: Execution, parked: boolean, fillsPane = false, ownerId = '')}
       {@const tile = desktopId && processById.get(ownerId)?.type === 'pty' ? ownerId : null}
       <!-- An inline terminal (started at a shell's prompt) gets the same controls, done to the block:
@@ -2252,6 +2298,11 @@ import type { Execution } from '$lib/types';
         mail={tile ? tileMail : undefined}
         {desktopId}
         ownerProcessId={ownerId || null}
+        autoCollapsed={!parked && !!cliPlan?.collapsed.has(execution.id)}
+        onUserToggle={cliPlan ? (open) => { if (open) userOpenedRows.add(execution.id); else userOpenedRows.delete(execution.id); } : undefined}
+        rowMachine={cliPlan && !parked ? machineLabelFor(execution) : null}
+        lastLine={cliPlan && execution.endTime ? lastLineOf(execution) : ''}
+        failureTail={cliPlan ? failureTailOf(execution) : []}
       />
       {#snippet tileMail()}{@render mailMark(tile!)}{/snippet}
       {#snippet tileEnded()}
@@ -2361,7 +2412,11 @@ import type { Execution } from '$lib/types';
       {#if agentInFront}<AgentHost processId={foregroundId!} {desktopId} {overlay} />{/if}
       {#if browserInFront}<BrowserHost processId={foregroundId!} {desktopId} />{/if}
       {#if viewerInFront}<ViewerHost processId={foregroundId!} />{/if}
-      {#each renderedExecutions as { execution, parked, processId } (execution.id)}{@render execSlot(execution, parked, false, processId)}{/each}
+      {#if listAtTop}{@render waiting()}{/if}
+      {#if cliPlan && cliPlan.earlier.length > 0 && !listAtTop}{@render earlierFold(cliPlan.earlier.length)}{/if}
+      {#each cliRowsShown as { execution, parked, processId } (execution.id)}{@render execSlot(execution, parked, false, processId)}{/each}
+      {#if cliPlan && cliPlan.earlier.length > 0 && listAtTop}{@render earlierFold(cliPlan.earlier.length)}{/if}
+      {#if !listAtTop}{@render waiting()}{/if}
       {#if !agentInFront && !browserInFront && !viewerInFront && renderedExecutions.length === 0 && assistOn(assistTips)}<EmptyStateTip />{/if}
     {/if}
 
@@ -2425,6 +2480,28 @@ import type { Execution } from '$lib/types';
 </div>
 
 <style>
+  .earlier-fold {
+    display: block;
+    width: 100%;
+    text-align: left;
+    height: 24px;
+    padding: 0 var(--spacing-md, 12px);
+    background: transparent;
+    border: 0;
+    color: var(--fg-muted, #9aa0a6);
+    font-size: 12px;
+    cursor: pointer;
+  }
+
+  .waiting-row {
+    height: 24px;
+    line-height: 24px;
+    padding: 0 var(--spacing-md, 12px);
+    font-size: 13px;
+    font-family: var(--font-mono, monospace);
+    color: var(--fg-muted, #9aa0a6);
+  }
+
   .terminal {
     position: relative;
     height: 100%;

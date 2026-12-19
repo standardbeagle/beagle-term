@@ -121,3 +121,21 @@ and makes the choice sticky; the polite live region says so.
 - **Couldn't connect / disconnected**: Enter runs nothing and asks — `Pick another machine` or `Dismiss`.
 
 Every dispatch claims its accepted row (`waiting → started`) before it runs, so a command runs once.
+
+## The list
+
+While the CLI is in front, its list is one feed of every command it ran, on any of its machines, sorted by the
+daemon's `seq` (`console-list.ts`); a row from before the upgrade keeps its place after the row before it. After a
+reload each machine shell's history (`sm.getHistory`, which carries `consoleSeq`) joins the CLI's list with its
+machine.
+
+- A finished row **collapses** once a newer command has started, unless you opened it; the newest finished one stays
+  open until then. Collapsed, it shows its last output line, faint.
+- A **failed** row keeps its last three lines in view under its header, so the reason shows without a click.
+- With two or more machines, **every** row shows its machine in a fixed, right-aligned column; with one, there is
+  no column.
+- Past 12 finished rows on the far side of the oldest live one, the oldest fold under `▸ N earlier commands`.
+- Nothing live is ever collapsed or folded. Commands waiting for a machine that is still connecting show as
+  `◌ cargo test · waiting for build-a` until they start.
+- **Entry at the top** mirrors the list: newest first, anchored at the top. A new row appears directly under the entry;
+  a reader scrolled away keeps their place (the browser's scroll anchoring compensates for rows inserted above).

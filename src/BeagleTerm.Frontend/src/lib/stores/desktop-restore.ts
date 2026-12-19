@@ -1918,6 +1918,28 @@ export function createDesktopRestore(deps: RestoreDeps) {
    * all). A failure leaves the tab as it already was — history is a record of the past, and not
    * getting it deletes nothing.
    */
+  /**
+   * A CLI machine shell's history joins the CLI's list (docs/features/cli.md): each command keeps its machine and the
+   * CLI order its daemon stored with it. Only commands the CLI does not already show are added; nothing is replaced.
+   */
+  consoleStore.onShellSettled((shellId) => {
+    const info = consoleStore.shellInfo(shellId);
+    if (!info?.sessionManagerId) return;
+    const sessionManagerId = info.sessionManagerId;
+    listRequest<{ entries: HistoryEntryWire[] | null; recovered?: HistoryRecoveryWire | null }>(
+      'sm:get-history', 'sm:history', ['sm:error'], { sessionManagerId }, sessionManagerId, (outcome) => {
+        if (!outcome.ok || !Array.isArray(outcome.value.entries) || outcome.value.entries.length === 0) return;
+        const rebuilt = rebuildExecutionsFromHistory(outcome.value.entries, sessionManagerId, sessionManagerId, outcome.value.recovered);
+        ctx.updateProcessState(info.cliId, (state) => {
+          const have = new Set(state.executions.map((e) => e.id));
+          for (const e of rebuilt) {
+            if (have.has(e.id) || isStillRunning(e)) continue;
+            state.executions.push({ ...e, hostKey: info.hostKey });
+          }
+        });
+      });
+  });
+
   function restoreTranscript(processId: string, sessionManagerId: string) {
     // A command still running when the history was read comes back open (see `isStillRunning`).
     // If it finishes while the reply is in flight, its `sm:complete` reaches a page that has no

@@ -126,6 +126,17 @@
      * the block header leaves the place out, so it is said once.
      */
     placeShownByPane?: boolean;
+    /**
+     * The CLI's list (docs/features/cli.md, Decision 2): the rule says this finished row is collapsed (a newer
+     * command has started). The user's own toggle wins and is reported with `onUserToggle`.
+     */
+    autoCollapsed?: boolean;
+    onUserToggle?: (open: boolean) => void;
+    /** The machine it ran on, shown in a fixed column when the CLI has two or more machines. */
+    rowMachine?: string | null;
+    /** Collapsed: the last output line, faint; a failure's last three lines stay in view. */
+    lastLine?: string;
+    failureTail?: string[];
   }
 
   let {
@@ -134,13 +145,20 @@
     onPtySessionCreated, onPtySessionExited, liveSessionId, onStop, onDock, placementControls, closeControl, endedControls, onHeaderDrag, fillsPane = false, hiddenAttention = 0,
     stretched = false, onToggleStretch, onShowEarlier,
     focused = false, homeHost = null, headerTestId, mail, desktopId = null, ownerProcessId = null,
-    placeShownByPane = false
+    placeShownByPane = false,
+    autoCollapsed = false, onUserToggle, rowMachine = null, lastLine = '', failureTail = []
   }: Props = $props();
 
   // Drawn full size: the user's Fullscreen, a pane the block fills, or an agent terminal stretched to its pane.
   const filled = $derived(isFullscreen || fillsPane || stretched);
 
   let collapsed = $state(false);
+  // The list's rule collapses a finished row until the user opens or closes it themselves.
+  let userToggled = $state(false);
+  $effect(() => {
+    const auto = autoCollapsed;
+    if (!userToggled) collapsed = auto;
+  });
 
   // Read off the execution, so it survives a desktop switch (no-dom-state rule).
   const stopControl = $derived(onStop ? stopControlFor(execution) : null);
@@ -501,7 +519,7 @@
     <button
       type="button"
       class="collapse-toggle"
-      onclick={() => { collapsed = !collapsed; }}
+      onclick={() => { collapsed = !collapsed; userToggled = true; onUserToggle?.(!collapsed); }}
       title={collapsed ? 'Expand' : 'Collapse'}
       aria-label={collapsed ? 'Expand the output' : 'Collapse the output'}
       aria-expanded={!collapsed}
@@ -516,6 +534,12 @@
         <HelpCard line={execution.command} sessionManagerId={execution.sessionManagerId} onClose={() => { showHelpCard = false; }} />
       {/if}
     </span>
+    {#if collapsed && lastLine && !failureTail.length}
+      <span class="last-line" title={lastLine}>{lastLine}</span>
+    {/if}
+    {#if rowMachine}
+      <span class="machine-col" data-testid="row-machine" title={rowMachine}>{rowMachine}</span>
+    {/if}
     {#if execution.dismissed || execution.abandoned || execution.cancelled || execution.backgrounded}
       {@render lifecycleBadge()}
     {:else if execution.endTime && execution.exitCode !== undefined}
@@ -658,7 +682,12 @@
     collapsed is still cheaper than a re-attach round trip and a screen repaint on expand.
     Non-PTY outputs are cheap to keep mounted while hidden.
   -->
-  {#if hasPty || !collapsed}
+  {#if collapsed && failureTail.length > 0}
+    <pre class="failure-tail" data-testid="failure-tail">{failureTail.join('\n')}</pre>
+  {/if}
+  <!-- A row the list's rule collapsed stays mounted (hidden): its output is still the block's text, for find, copy and
+       anything that reads the transcript; only a row the user collapsed is unmounted, as before. -->
+  {#if hasPty || !collapsed || (autoCollapsed && !userToggled)}
     <div class="content" class:collapsed={collapsed} class:pty-fullscreen-content={hasPty && filled}>
       {#if explaining}
         <ExplainPanel line={execution.command} sessionManagerId={execution.sessionManagerId} />
@@ -798,6 +827,36 @@
 
   .earlier-btn {
     white-space: nowrap;
+  }
+
+  .last-line {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 12px;
+    color: var(--fg-faint, #6f7378);
+  }
+
+  .machine-col {
+    flex: 0 0 76px;
+    width: 76px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    text-align: right;
+    font-size: 12px;
+    color: var(--fg-muted, #9aa0a6);
+  }
+
+  .failure-tail {
+    margin: 0 0 0 24px;
+    padding: 2px 8px;
+    font-size: 12px;
+    color: var(--fg-faint, #6f7378);
+    border-left: 1px solid var(--state-fail, #e06c75);
+    white-space: pre-wrap;
   }
 
   .content.collapsed {

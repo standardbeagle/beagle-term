@@ -46,7 +46,20 @@ function launcher(dir: string, name: string, args: string): string {
 }
 
 /** Whether `text` (a whole printed line) is inside its scroller and nothing is drawn over it. */
-function seen(page: Page, text: string): Promise<boolean> {
+/**
+ * The console's list folds finished output away (docs/features/cli.md, Decision 2): a finished row collapses once a
+ * newer command starts, and the oldest go under "N earlier commands". These cases are about reaching output by
+ * scrolling, so the reader opens the rows first — as a user does — and then scrolls.
+ */
+async function openRows(page: Page): Promise<void> {
+  await page.evaluate((sel) => {
+    for (const fold of document.querySelectorAll<HTMLElement>(`${sel} [data-testid="earlier-fold"]`)) fold.click();
+    for (const t of document.querySelectorAll<HTMLElement>(`${sel} .execution-block .collapse-toggle[aria-expanded="false"]`)) t.click();
+  }, active);
+}
+
+async function seen(page: Page, text: string): Promise<boolean> {
+  await openRows(page);
   return page.evaluate(({ sel, text }) => {
     for (const root of document.querySelectorAll(`${sel} .output-container`)) {
       const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
@@ -306,6 +319,7 @@ test.describe('output above a terminal stays reachable', () => {
         await new Promise((done) => setTimeout(done, 2));
       }
     });
+    await openRows(page);
     await expect(page.locator(`${active} .execution-block`)).toHaveCount(500, { timeout: 30_000 });
     await scrollUp(page);
     await textarea(page).fill(slowly('late', 60));
