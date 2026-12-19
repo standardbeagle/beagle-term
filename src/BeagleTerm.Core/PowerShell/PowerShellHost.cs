@@ -330,6 +330,9 @@ public sealed class PowerShellHost : IDisposable
             ? sessionEnvironment.ResolveExecutable
             : NativeExeAliases.FindOnProcessPath);
 
+        // `bc` for bctl, with the user's profile only and only where the host has no bc (BctlShortName).
+        if (!noPsBashProfile) DefineBctlShortName(sessionEnvironment);
+
         StageLogger?.Invoke(
             $"PowerShellHost '{Name}' constructed in {sw.ElapsedMilliseconds}ms " +
             $"(iss={issMs} psbashExtract={extractMs} " +
@@ -1043,6 +1046,28 @@ public sealed class PowerShellHost : IDisposable
         catch (Exception ex)
         {
             Console.Error.WriteLine($"[ps-bash] shell aliases: {ex.Message}");
+        }
+    }
+
+    /// <summary>Whether this session defined <c>bc</c> as bctl (BctlShortName); false where the host has its own bc.</summary>
+    public bool DefinedBctlShortName { get; private set; }
+
+    private void DefineBctlShortName(SessionEnvironment? sessionEnvironment)
+    {
+        try
+        {
+            Func<string, string?> resolve = sessionEnvironment is not null
+                ? sessionEnvironment.ResolveExecutable
+                : name => BctlShortName.FindOnPath(name, Environment.GetEnvironmentVariable("PATH"),
+                    Environment.GetEnvironmentVariable("PATHEXT"), OperatingSystem.IsWindows());
+            var taken = IsTranspilerCommand(BctlShortName.Name) || BctlShortName.DefinedIn(_runspace);
+            if (BctlShortName.TargetFor(resolve, taken, Utilities.ServerImage.ToolDirectory) is not { } target) return;
+            BctlShortName.Define(_runspace, target);
+            DefinedBctlShortName = true;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[beagleterm] bc short name: {ex.Message}");
         }
     }
 
