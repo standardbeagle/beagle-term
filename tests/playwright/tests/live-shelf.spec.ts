@@ -31,8 +31,12 @@ async function startLongTerminal(page: Page) {
     `/x pwsh -NoProfile -NoLogo -EncodedCommand ${encodedPwsh("Write-Output 'shelf-marker'; Start-Sleep -Seconds 300")}`
   );
   await textarea(page).press('Enter');
-  const block = page.locator(`${ACTIVE} .exec-slot:not(.parked) .execution-block`).filter({ hasText: '/x pwsh' });
+  // By its command: the inset card's header title is a template (project first, #450). Its Stop is a hover control of
+  // the card's header (mouse/pen), so the header is hovered first, as a user reaching for it does.
+  const block = page.locator(`${ACTIVE} .exec-slot:not(.parked) .execution-block[data-command*="EncodedCommand"]`);
   const stop = block.locator('[data-testid="execution-stop"]');
+  await expect(block.locator('.xterm')).toBeVisible({ timeout: 30_000 });
+  await block.locator('[data-block-header]').hover();
   await expect(stop).toBeVisible({ timeout: 30_000 });
   return { block, stop };
 }
@@ -60,7 +64,8 @@ test('a running block has a chip in the strip that brings it back into view, and
   await chip.click();
   await expect(block).toBeInViewport({ timeout: 5_000 });
 
-  // End it: nothing live is left, so the strip goes.
+  // End it: nothing live is left, so the strip goes. Its Stop is a hover control of the card's header.
+  await block.locator('[data-block-header]').hover();
   await stop.click();
   await expect(stop).toHaveCount(0, { timeout: 30_000 });
   await expect(stripOf(page)).toHaveCount(0, { timeout: 10_000 });
