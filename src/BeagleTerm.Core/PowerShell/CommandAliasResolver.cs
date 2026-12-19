@@ -463,12 +463,17 @@ public static class CommandAliasResolver
 
         var pinnedArgs = "";
         var pinnedEnv = "";
+        // The program as the innermost wrapper names it. A wrapper that names it by path
+        // (`& '/opt/agent/claude' @args`) means THAT file: the command's Name is only its file name,
+        // and spawning the bare name ran whatever PATH found under it, or nothing.
+        string? namedAs = null;
         for (var depth = 0; depth < 8 && info is not null; depth++)
         {
             switch (info)
             {
                 case System.Management.Automation.AliasInfo alias:
                     // Set-Alias cannot carry arguments, so only the head changes.
+                    namedAs = alias.Definition;
                     info = alias.ResolvedCommand ?? LookupCommand(alias.Definition, runspace);
                     continue;
 
@@ -495,6 +500,7 @@ public static class CommandAliasResolver
                             : $"{wrapperArgs} {pinnedArgs}";
                     }
 
+                    namedAs = head;
                     info = LookupCommand(head, runspace);
                     continue;
                 }
@@ -518,7 +524,8 @@ public static class CommandAliasResolver
         // the user's own arguments were typed as bash.
         var parts = new List<string>();
         if (pinnedEnv.Length > 0) { parts.Add("env"); parts.Add(pinnedEnv); }
-        parts.Add(BashAliasExpansion.Quote(info.Name));
+        parts.Add(BashAliasExpansion.Quote(
+            namedAs is not null && namedAs.IndexOfAny(['/', '\\']) >= 0 ? namedAs : info.Name));
         if (pinnedArgs.Length > 0) parts.Add(pinnedArgs);
         if (userArgs.Length > 0) parts.Add(userArgs);
         return string.Join(' ', parts);
