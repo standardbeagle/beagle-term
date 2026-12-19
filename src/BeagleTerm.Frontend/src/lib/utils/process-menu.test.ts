@@ -24,6 +24,15 @@ describe('buildProcessMenu', () => {
     expect(labels(facts())).toEqual(['Rename', 'Dock to right rail', 'Close']);
   });
 
+  // Decision 2: the place card is in the rail row's context menu, as `⋯ → Location…` is on the tile.
+  it('offers Location… after Rename when the row can open the place card', () => {
+    const r = recorder();
+    const items = buildProcessMenu(facts(), { ...r.acts, location: () => { r.calls.push('location'); } });
+    expect(items.map((i) => i.label)).toEqual(['Rename', 'Location…', 'Dock to right rail', 'Close']);
+    items[1].action();
+    expect(r.calls).toEqual(['location']);
+  });
+
   it('says Restore from dock for a docked process', () => {
     expect(labels(facts({ docked: true }))).toEqual(['Rename', 'Restore from dock', 'Close']);
   });

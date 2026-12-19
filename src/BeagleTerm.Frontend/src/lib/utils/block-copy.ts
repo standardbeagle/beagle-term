@@ -2,7 +2,7 @@
  * Copying a selection that runs across command blocks.
  *
  * The browser copies what the DOM holds, and a terminal block's output is not in the DOM: xterm draws it on a
- * canvas. A drag over a column of `devkey approve` blocks therefore highlighted the command lines and copied
+ * canvas. A drag over a column of `acmectl approve` blocks therefore highlighted the command lines and copied
  * them with the block's chrome (the fold arrow, the ✓, the host chip, "Fullscreen") — and none of the output.
  *
  * A terminal registers how to read its own text (`registerCopySource`). When a selection touches one, or spans

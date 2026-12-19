@@ -303,7 +303,7 @@ public sealed class MessageRouter : IDisposable
         // window.call's typed desktop reference is resolved by the one rule, over every host.
         _browserHub.Windows.ResolveDesktop = desktopBackend.ResolveDesktopRefAsync;
         // sm:disconnect names what a process ends from the desktop's layout record (DesktopStopNames).
-        _smHandler.FindDesktop = desktopBackend.FindDesktopAsync;
+        _smHandler.FindDesktop = id => desktopBackend.FindDesktopAsync(id);
         _terminalHandler = new TerminalExecutionHandler(
             _dispatcher.Sender, _sessionManager, _services.SessionContextManager,
             _services.BackgroundManager, _services.PtySessionManager, _services.NotificationService,
@@ -313,6 +313,13 @@ public sealed class MessageRouter : IDisposable
                 _smHandler.WireIfNeeded(bridge);
                 _processHandler.WireIfNeeded(bridge);
             });
+
+        var layoutHandler = new LayoutHandler(_dispatcher.Sender, desktopBackend,
+            stopDesktop: new DesktopShutdown(_services.LocalBridgeManager, transportResolver,
+                _sessionTransportRegistry,
+                id => DesktopShutdown.StopRawPtyAsync(_services.PtySessionManager, id)).StopAsync);
+        // A shutdown a CLI asked its own daemon for, whose desktop has work on hosts only this window reaches.
+        desktopBackend.ShutdownForwarded = layoutHandler.ShutdownForwardedAsync;
 
         IMessageHandler?[] domainHandlers =
         [
@@ -327,6 +334,9 @@ public sealed class MessageRouter : IDisposable
             // W5: a paired phone's terminal view and input (screen:*, msg:send); the web host's gate decides who may send them.
             _screenHandler = new ScreenHandler(_dispatcher.Sender, runtimeResolver, _sessionTransportRegistry,
                 () => _sessionTransportRegistry.DefaultSessionManagerId) { Window = _window },
+            // A paired phone's /acp chats (chat:*): watched, never attached, so the window keeps the chats it shows.
+            _agentChatHandler = new AgentChatHandler(_dispatcher.Sender, runtimeResolver, _sessionTransportRegistry,
+                () => _sessionTransportRegistry.DefaultSessionManagerId) { Window = _window },
             // Files to and from a terminal's host — a file dropped, pasted or attached into a terminal, and a phone's
             // download (files:*); the web host's gate gives them to a device only with the files scope.
             new FileTransferHandler(_dispatcher.Sender, runtimeResolver, () => _sessionTransportRegistry.DefaultSessionManagerId),
@@ -340,6 +350,13 @@ public sealed class MessageRouter : IDisposable
                     (bridge, sessionManagerId) => _smHandler.WireIfNeeded(bridge, sessionManagerId),
                     nameof(ProjectMessageHandler)),
                 () => _sessionTransportRegistry.DefaultSessionManagerId) { Window = _window },
+            // An /acp chat's permission level, from the chat header and from a paired phone (acp:setPermission,
+            // routed to its host); the host decides who may set Allow all.
+            new AcpPermissionMessageHandler(_dispatcher.Sender,
+                new BridgeRequestPipeline(runtimeResolver,
+                    (bridge, sessionManagerId) => _smHandler.WireIfNeeded(bridge, sessionManagerId),
+                    nameof(AcpPermissionMessageHandler)),
+                () => _sessionTransportRegistry.DefaultSessionManagerId) { Window = _window },
             new BacklogMessageHandler(_dispatcher.Sender,
                 new BridgeRequestPipeline(runtimeResolver,
                     (bridge, sessionManagerId) => _smHandler.WireIfNeeded(bridge, sessionManagerId),
@@ -350,10 +367,13 @@ public sealed class MessageRouter : IDisposable
                     (bridge, sessionManagerId) => _smHandler.WireIfNeeded(bridge, sessionManagerId),
                     nameof(CheckMessageHandler)),
                 () => _sessionTransportRegistry.DefaultSessionManagerId),
-            new LayoutHandler(_dispatcher.Sender, desktopBackend,
-                stopDesktop: new DesktopShutdown(_services.LocalBridgeManager, transportResolver,
-                    _sessionTransportRegistry,
-                    id => DesktopShutdown.StopRawPtyAsync(_services.PtySessionManager, id)).StopAsync),
+            // Status-bar items (docs/features/status-items.md): each host's pushed and configured items.
+            new StatusMessageHandler(_dispatcher.Sender,
+                new BridgeRequestPipeline(runtimeResolver,
+                    (bridge, sessionManagerId) => _smHandler.WireIfNeeded(bridge, sessionManagerId),
+                    nameof(StatusMessageHandler)),
+                () => _sessionTransportRegistry.DefaultSessionManagerId) { Window = _window },
+            layoutHandler,
             new UiPreferencesHandler(_dispatcher.Sender, _services.SessionStore),
             new ObjectStyleHandler(_dispatcher.Sender),
 
@@ -383,9 +403,12 @@ public sealed class MessageRouter : IDisposable
 
             new FileTreeMessageHandler(_dispatcher.Sender, _services.SessionContextManager),
 
+            // "Serve" in the file explorers: what the session's host can serve a file or folder with (serve.detect).
+            new ServeMessageHandler(_dispatcher.Sender, _services.SessionContextManager),
+
             _acpHandler = new AcpMessageHandler(
                 _dispatcher.Sender, _services.AcpService,
-                _services.SessionContextManager),
+                _services.SessionContextManager) { Window = _window },
 
             new JobMessageHandler(_dispatcher.Sender, runtimeResolver),
 
@@ -426,6 +449,9 @@ public sealed class MessageRouter : IDisposable
             new PerfMessageHandler(_dispatcher.Sender, CollectionCounts),
 
             new ReportMessageHandler(_dispatcher.Sender),
+
+            // The window's build chip: this process's build plus the local daemon's build.status (docs/features/build-status.md).
+            new BuildStatusHandler(_dispatcher.Sender, LocalDaemonBuildStatusAsync),
 
             // Usage statistics and feedback: the window's router only (MessageRouterOptions.Telemetry). The
             // service is created on the page's first telemetry message, never by building a router.
@@ -494,6 +520,13 @@ public sealed class MessageRouter : IDisposable
         var credentialPrompt = new CredentialPromptService(
             _dispatcher.Sender, CredentialPromptState.Shared);
         WorkspaceConnectionManager.Default.PasswordProviderFor = credentialPrompt.CreateCancellablePasswordProvider;
+        // "Remember this password" on an SSH login prompt keeps it in this computer's vault, so a
+        // window that has no local vault of its own (a remote window) offers nothing to remember.
+        if (!_options.RemoteWindow)
+        {
+            WorkspaceConnectionManager.Default.QuestionProviderFor = credentialPrompt.CreateQuestionProvider;
+            SshLoginPasswords.Vault = VaultBridgeAsync;
+        }
 
         // A bare ssh:// PTY builds its transport straight from TransportFactory, outside any
         // connection manager, so it had no provider at all: password and encrypted-key auth
@@ -523,8 +556,9 @@ public sealed class MessageRouter : IDisposable
         {
             var requestId = p.TryGetProperty("requestId", out var rid) ? rid.GetString() : null;
             var credential = p.TryGetProperty("credential", out var cred) ? cred.GetString() : null;
+            var remember = p.TryGetProperty("remember", out var rem) && rem.ValueKind == JsonValueKind.True;
             if (requestId is not null)
-                credentialPrompt.HandleResponse(requestId, credential);
+                credentialPrompt.HandleResponse(requestId, credential, remember);
             return Task.CompletedTask;
         });
 
@@ -566,6 +600,18 @@ public sealed class MessageRouter : IDisposable
     internal ServiceContainer Services => _services;
 
     /// <summary>
+    /// The local daemon's <c>build.status</c> result, or null: no daemon yet, an older daemon without the method, or an
+    /// error reply. Exceptions from the bridge propagate to <see cref="BuildStatusHandler"/>, which reports them as
+    /// <c>daemon-unavailable</c>.
+    /// </summary>
+    private async Task<JsonElement?> LocalDaemonBuildStatusAsync(CancellationToken ct)
+    {
+        if (_disposed || _services.LocalBridgeManager.CurrentBridge is not { } bridge) return null;
+        var response = await bridge.SendRequestAsync("build.status", null, ct).ConfigureAwait(false);
+        return response.IsError || response.Result is not { } r ? null : r;
+    }
+
+    /// <summary>
     /// The local daemon's usage counts (<c>telemetry.drain</c>, which resets them there), or null: no daemon
     /// yet, an older daemon without the method, or no answer in time. Never throws.
     /// </summary>
@@ -604,6 +650,7 @@ public sealed class MessageRouter : IDisposable
         _smHandler?.Dispose();
         _processHandler?.Dispose();
         _screenHandler?.Dispose();
+        _agentChatHandler?.Dispose();
         // Subscribes to the WorkspaceConnectionManager.Default singleton, which outlives this
         // router — without this every reconnect adds another reconcile/doctor listener.
         _workspaceHandler?.Dispose();
@@ -662,6 +709,7 @@ public sealed class MessageRouter : IDisposable
         _services.LocalBridgeManager.GetOrCreateBridgeAsync(new LocalTransportConfig(), ct);
     private ProcessHandler _processHandler = null!;
     private ScreenHandler? _screenHandler;
+    private AgentChatHandler? _agentChatHandler;
     private AcpMessageHandler _acpHandler = null!;
     private PortForwardMessageHandler _portForwardHandler = null!;
     private ProcessWatchHandler _processWatchHandler = null!;

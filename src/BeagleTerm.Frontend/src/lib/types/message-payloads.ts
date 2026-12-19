@@ -73,6 +73,8 @@ export interface BackgroundProcess {
   exitCode?: number;
   isRunning: boolean;
   wasCancelled: boolean;
+  /** How it ended, as classified where it ran (run-outcome.ts); absent while running or from an older build. */
+  outcome?: unknown;
   outputCount: number;
   /** Oldest outputs discarded to stay within the retention cap. >0 means the view is a tail. */
   droppedOutputCount?: number;
@@ -96,6 +98,7 @@ export interface BackgroundCompletedPayload {
   processId: string;
   exitCode: number;
   cancelled: boolean;
+  outcome?: unknown;
 }
 
 export interface BackgroundOutputStreamPayload {

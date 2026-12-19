@@ -39,7 +39,7 @@ jobs:
   # passed. So the workflow always runs, and the job below is skipped when nothing it checks changed.
   # Fails open: any doubt (API error, 3000+ files, a push or dispatch) runs the checks.
   changes:
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64", "buildhost3"]') }}
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64"]') }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -115,12 +115,12 @@ jobs:
           if command -v pwsh >/dev/null; then pwsh -NoProfile -File scripts/perf-budgets.ps1 -Annotate
           else echo "pwsh not on this runner; overruns are in test-results/perf-budgets.jsonl"; fi
 
-  # The one-line installers (scripts/install.sh, install-beaglectl.sh) against a fake curl, and the install
-  # links in the docs, offline. Seconds; no network, no build.
+  # The one-line installers (scripts/install.sh, install-beaglectl.sh) against a fake curl, the install
+  # links in the docs, and the E2E spec platform manifest, offline. Seconds; no network, no build.
   installers:
     needs: changes
     if: needs.changes.outputs.relevant == 'true'
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64", "buildhost3"]') }}
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64"]') }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -130,5 +130,11 @@ jobs:
         run: bash scripts/tests/install.test.sh
       - name: install-beaglectl.sh
         run: bash scripts/tests/install-beaglectl.test.sh
+      - name: push-windows.sh target lock
+        run: bash scripts/tests/push-windows-lock.test.sh
       - name: Install links in the docs
         run: bash scripts/check-install-links.sh
+      # Every Playwright spec says where it runs (linux, or windows: <why>), and no linux one drives WSL:
+      # bt-e2e sends each tier to its machines by this file. Node only, no install.
+      - name: E2E spec platforms
+        run: node tests/playwright/scripts/check-e2e-platforms.mjs

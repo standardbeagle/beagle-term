@@ -4,6 +4,7 @@
  * This is a sub-store of the desktop facade. It receives shared state accessors
  * via the context object and must not own any $state signals directly.
  */
+import { connectFailedStatus, setupOf } from '$lib/utils/host-setup';
 import { send } from '$lib/stores/messages';
 import { sendLayoutCommand } from './layout-commands';
 import { environmentStore } from '$lib/stores/environment.svelte';
@@ -14,9 +15,10 @@ import { notificationStore } from '$lib/stores/notifications.svelte';
 import { restoreStatus } from '$lib/stores/restore-status.svelte';
 import { processSuspension } from '$lib/stores/process-suspension.svelte';
 import { interruptions } from '$lib/stores/interruptions.svelte';
-import type { AgentProcessKind, DesktopProcess } from '$lib/types/desktop';
+import type { AgentProcessKind, DesktopProcess, ProcessSource } from '$lib/types/desktop';
 import { agentProcesses } from './agent-processes.svelte';
 import { browserPanelStore } from './browser-panels.svelte';
+import { viewerSourceOf } from './viewer-host-lookup';
 import type { DesktopContext } from './desktop-shared';
 import { endingOf, processPresence, successorForegroundProcessId } from './desktop-shared';
 import type { ConnectionKind } from '$lib/types/session-models';
@@ -33,7 +35,7 @@ export interface ProcessStateDeps {
   createDesktopPtyTerminal(
     processId: string,
     tile: TileCommandSource,
-    opts: { sessionManagerId: string; attachSessionId?: string; cwd?: string }
+    opts: { sessionManagerId: string; attachSessionId?: string; cwd?: string; cwdOf?: string }
   ): string | null;
   /** Show `processId` beside the desktop's foreground process (desktop.svelte `splitWith`). */
   splitWith?(desktopId: string, processId: string): void;
@@ -42,6 +44,8 @@ export interface ProcessStateDeps {
    * limit, when it stays a tab.
    */
   addPane?(desktopId: string, processId: string, targetId: string | null, opts?: SplitOptions): boolean;
+  /** Whether `processId` is one of the desktop's panes now (desktop-panes `layoutOf`). */
+  isPane?(desktopId: string, processId: string): boolean;
   /** Opens a PowerShell process's session as a correlated request (process-session.ts). */
   openSession(processId: string, request: OpenSessionRequest): void;
   /**
@@ -163,8 +167,19 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
      * `profileId`: the saved profile this tab opens. It is recorded on the process (so the
      * restore and the retry connect through it too) and sent with the connect, which the
      * backend then serves from the profile rather than from `uri`.
+     *
+     * `onConnected`: called once the connect succeeded and the tab holds its session (the Host
+     * box records a typed host in the history then, so a typo that never connected is not kept).
+     * `onFailed`: called when the connect failed for a tab still open (the Host box opens the
+     * connection test on it, so a failure says which step broke and what to do).
      */
-    opts: { removeOnFailure?: boolean; failureTitle?: string; profileId?: string } = {}
+    opts: {
+      removeOnFailure?: boolean;
+      failureTitle?: string;
+      profileId?: string;
+      onConnected?: () => void;
+      onFailed?: () => void;
+    } = {}
   ): string {
     const processId = crypto.randomUUID();
     const hostname = uriHost(uri);
@@ -181,6 +196,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     };
 
     ctx.addProcess(desktopId, stub);
+    console.debug(`[connect-stub] ${processId} added to ${desktopId} for ${uri}`);
 
     // The process id doubles as the session key, exactly as the local paths above do: this tab
     // gets its OWN runspace on the host (its own cwd and variables) and reattaches to that same
@@ -189,6 +205,8 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
       ? sessionManagerStore.createSessionManager(kind, uri, undefined, processId, { profileId: opts.profileId })
       : sessionManagerStore.createSessionManager(kind, uri, undefined, processId);
     connect.then((result) => {
+      console.debug(`[connect-stub] ${processId} connected (${result.sessionManagerId}); ` +
+        `presence=${processPresence(ctx.getDesktops(), desktopId, processId)}`);
       // The stub was killed (or its desktop closed) while the connect was out. Nothing will ever
       // address this session manager again — it is keyed on a process id no record holds — so
       // stop it rather than open a tab for a removed stub or leave its runspace running.
@@ -198,11 +216,15 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
       }
       ctx.updateProcess(desktopId, processId, (p) => ({ ...p, sessionManagerId: result.sessionManagerId, connectionStatus: undefined }));
       deps.openSession(processId, { sessionManagerId: result.sessionManagerId, host: uri });
+      opts.onConnected?.();
     }).catch((err: Error) => {
+      console.debug(`[connect-stub] ${processId} connect failed: ${err.message}; ` +
+        `presence=${processPresence(ctx.getDesktops(), desktopId, processId)}`);
       // The user closed the tab while it was connecting: they cancelled it. Its connect then
       // failing (or timing out) is not news, and a "Connection failed" toast for a tab they
       // already dismissed reads as a second, unrelated problem.
       if (processPresence(ctx.getDesktops(), desktopId, processId) === 'killed') return;
+      opts.onFailed?.();
       if (opts.removeOnFailure) {
         // A request that did not happen leaves nothing behind but the toast that says why.
         if (processPresence(ctx.getDesktops(), desktopId, processId) === 'present') {
@@ -212,7 +234,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
           { demand: 'Decide', groupKey: 'connection:failed' });
         return;
       }
-      ctx.updateProcess(desktopId, processId, (p) => ({ ...p, connectionStatus: `Connection failed: ${err.message}` }));
+      ctx.updateProcess(desktopId, processId, (p) => ({ ...p, connectionStatus: connectFailedStatus(err) }));
       // Recorded where every other failed connect is (desktop.svelte.ts `failPendingConnect`,
       // restore's `connectProcess`). The status text alone told nothing else that no session is
       // coming: a launcher command queued against this tab waited for good, and the tab had no
@@ -223,6 +245,8 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
           processId,
           desktopId,
           message: err.message,
+          setup: setupOf(err),
+          host: displayName || hostname,
           retry: () => { void ctx.rebindProcess?.(processId); }
         });
       }
@@ -262,6 +286,11 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
       source?: { kind: ConnectionKind; uri: string };
       /** The directory the shell starts in, on the tile's host. */
       cwd?: string;
+      /**
+       * The daemon id of the terminal this one is opened beside (a pane's Split): the daemon starts the new shell
+       * where THAT terminal is now, and `cwd` is only the fallback when it cannot say (WorkCwd.ForSpawn).
+       */
+      cwdOf?: string;
       /**
        * Open the tile BESIDE this process instead of in front of it: the process keeps the
        * foreground (and the keyboard) and the tile takes the split — "Terminal here" from a chat.
@@ -348,7 +377,8 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     }
     deps.createDesktopPtyTerminal(resolvedProcessId, { command: process.command, args: process.args }, {
       sessionManagerId,
-      ...(options?.cwd ? { cwd: options.cwd } : {})
+      ...(options?.cwd ? { cwd: options.cwd } : {}),
+      ...(options?.cwdOf ? { cwdOf: options.cwdOf } : {})
     });
 
     return resolvedProcessId;
@@ -373,7 +403,8 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     if (ctx.getDesktops().find((d) => d.id === desktopId)?.foregroundProcessId === processId) {
       // Never null: docking a tab's only process used to empty the front, and the input then
       // read "Connecting..." for good with nothing connecting (successorForegroundProcessId).
-      const nextId = successorForegroundProcessId(desktop.processes, processId);
+      const nextId = successorForegroundProcessId(desktop.processes, processId,
+        (id) => deps.isDocked?.(desktopId, id) ?? false);
       if (nextId !== processId) {
         ctx.setForeground(desktopId, nextId);
         const next = desktop.processes.find((p) => p.id === nextId);
@@ -610,20 +641,6 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
 
   // --- Convenience methods for foreground process ---
 
-  /**
-   * Ctrl+Shift+D: the active desktop's front process goes to the dock (dockProcess picks what
-   * takes the front next). Returns the desktop it acted on, so the caller can hand the keyboard to
-   * the new front, or null when there was nothing in front to dock. A process already docked (a
-   * tab's only process stays the front while docked) is not docked again.
-   */
-  function dockForegroundProcess(): string | null {
-    const desktop = ctx.getActiveDesktop();
-    const front = desktop?.foregroundProcessId;
-    if (!desktop || !front || deps.isDocked?.(desktop.id, front)) return null;
-    dockProcess(desktop.id, front);
-    return desktop.id;
-  }
-
   function killForegroundProcess() {
     const desktop = ctx.getActiveDesktop();
     if (!desktop?.foregroundProcessId) return;
@@ -683,30 +700,85 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
   function addBrowserProcess(
     desktopId: string,
     panel: { id: string; url: string; name: string },
-    opts: { show?: boolean } = {}
+    opts: { show?: boolean; beside?: string } = {}
+  ): string | null {
+    return addTileProcess(desktopId, { id: panel.id, type: 'browser', name: panel.name, command: panel.url }, opts);
+  }
+
+  /**
+   * Adds the `viewer` process that shows a file or folder as a pane, placed as a browser panel is:
+   * beside the terminal that asked (`beside`), else beside what is in front. `owner` is the desktop
+   * process whose session reads the file (its host's file); absent reads it on this machine. `host`
+   * is the host the file is on when the caller knows it better than the owner can say — the folder
+   * panel a file was opened from, the host a `viewer open --panel` came from — and wins over the
+   * owner's: an owner that has not connected yet, or has gone, still names no host.
+   */
+  function addViewerProcess(
+    desktopId: string,
+    viewer: { id?: string; path: string; name: string; owner?: string | null; host?: ProcessSource | null },
+    opts: { show?: boolean; beside?: string } = {}
+  ): string | null {
+    // The host the file is on, recorded on the viewer's own row: the owner's process id is the
+    // durable binding, and when the owner is gone the viewer falls back to any live session on that
+    // host — never to this machine, where the same path is another file (viewer-owner.ts).
+    const ownerProcess = viewer.owner
+      ? ctx.getDesktops().flatMap((d) => d.processes).find((p) => p.id === viewer.owner)
+      : undefined;
+    const named = viewer.host && viewer.host.kind !== 'local' && viewer.host.uri ? viewer.host : undefined;
+    const host = named ?? viewerSourceOf(ownerProcess);
+    return addTileProcess(desktopId, {
+      id: viewer.id ?? crypto.randomUUID(), type: 'viewer', name: viewer.name, command: viewer.path,
+      ...(viewer.owner ? { viewerOwnerProcessId: viewer.owner } : {}),
+      ...(host?.uri ? { viewerHost: { kind: host.kind, uri: host.uri } } : {})
+    }, opts);
+  }
+
+  /** Points a viewer process at another file or folder (a folder panel navigating, a pin to the resolved path). */
+  function updateViewerProcess(processId: string, change: { path: string; name?: string }): void {
+    const owner = ctx.getDesktops().find((d) => d.processes.some((p) => p.id === processId && p.type === 'viewer'));
+    const proc = owner?.processes.find((p) => p.id === processId);
+    if (!owner || !proc) return;
+    const name = change.name?.trim() || proc.name;
+    if (proc.command === change.path && proc.name === name) return;
+    ctx.updateProcess(owner.id, processId, (p) => ({ ...p, command: change.path, name }));
+    sendLayoutCommand('desktop:updateProcess', { processId, command: change.path, name });
+  }
+
+  /**
+   * A view tile (a browser panel, a viewer): shown as a pane beside what is in front — the keyboard
+   * stays where it was — or in front when there is nothing beside it to show or the pane limit is
+   * reached. `show: false` adds it docked, leaving the desktop as it was.
+   */
+  function addTileProcess(
+    desktopId: string,
+    row: Pick<DesktopProcess, 'id' | 'type' | 'name' | 'command' | 'viewerOwnerProcessId' | 'viewerHost'>,
+    opts: { show?: boolean; beside?: string } = {}
   ): string | null {
     const desktop = ctx.getDesktops().find((d) => d.id === desktopId);
-    if (!desktop || desktop.processes.some((p) => p.id === panel.id)) return null;
+    if (!desktop || desktop.processes.some((p) => p.id === row.id)) return null;
     const previous = desktop.foregroundProcessId;
     const show = opts.show !== false;
     ctx.addProcess(desktopId, {
-      id: panel.id,
-      type: 'browser',
-      name: panel.name,
-      command: panel.url,
+      ...row,
       state: show ? 'running' : 'backgrounded',
       startedAt: new Date().toISOString()
     });
     if (!show) {
       if (previous) ctx.setForeground(desktopId, previous);
-      deps.dock(desktopId, panel.id);
-      return panel.id;
+      deps.dock(desktopId, row.id);
+      return row.id;
     }
-    if (previous && previous !== panel.id) {
+    if (previous && previous !== row.id) {
       ctx.setForeground(desktopId, previous);
-      if (!deps.addPane?.(desktopId, panel.id, previous)) foregroundProcess(desktopId, panel.id);
+      // Beside the terminal that opened it (its pane, its column), when it is on this desktop; never
+      // beside whatever happens to be focused instead.
+      // A terminal behind another tab or on the dock is not on screen: splitting it would make a layout
+      // without the foreground, which shows nothing new, so the tile then goes beside the foreground.
+      const beside = opts.beside && opts.beside !== row.id
+        && (opts.beside === previous || deps.isPane?.(desktopId, opts.beside)) ? opts.beside : previous;
+      if (!deps.addPane?.(desktopId, row.id, beside)) foregroundProcess(desktopId, row.id);
     }
-    return panel.id;
+    return row.id;
   }
 
   /** Records where a browser panel's page is now: its address (the row's command) and title (its name). */
@@ -741,6 +813,8 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     addAgentProcess,
     addBrowserProcess,
     updateBrowserProcess,
+    addViewerProcess,
+    updateViewerProcess,
     bindAgentChat,
     createPowerShellProcess,
     createAndConnectProcess,
@@ -750,6 +824,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     killProcess,
     canDismissProcess,
     processHoldsRunningWork,
+    liveInlineDaemonIds,
     dismissProcess,
     renameProcess,
     closePtySession,
@@ -758,7 +833,6 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     renamePtySession,
     dockPtySession,
     foregroundPtySession,
-    dockForegroundProcess,
     killForegroundProcess,
     killAllProcesses
   };

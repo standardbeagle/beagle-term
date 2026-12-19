@@ -34,8 +34,10 @@ describe('terminal cards speak the shared activity vocabulary', () => {
     expect(cardState(act({ state: 'needs-input' }), NOW)).toBe('needs-input');
     expect(cardState(act({ state: 'idle', outcome: { at: NOW, said: 'Commit it?', kind: 'asked' } }), NOW)).toBe('needs-input');
     expect(cardState(act({ state: 'working', lastOutputAt: NOW - 1000 }), NOW)).toBe('working');
-    expect(cardState(act({ state: 'working', lastOutputAt: NOW - 60_000 }), NOW)).toBe('stalled');
-    expect(cardState(act({ state: 'working', background: true, lastOutputAt: NOW - 60_000 }), NOW)).toBe('working');
+    // Stalled is the daemon's word (quiet), never a timer over lastOutputAt: that is as of the last frame.
+    expect(cardState(act({ state: 'working', lastOutputAt: NOW - 60 * 60_000 }), NOW)).toBe('working');
+    expect(cardState(act({ state: 'working', quiet: { since: NOW - 60_000 } }), NOW)).toBe('stalled');
+    expect(cardState(act({ state: 'working', background: true, quiet: { since: NOW - 60_000 } }), NOW)).toBe('working');
     expect(cardState(act({ state: 'idle' }), NOW)).toBe('ready');
     expect(cardState(act({ state: 'unknown' as TerminalActivity['state'] }), NOW)).toBe('ready');
     expect(cardState(act({ state: 'needs-input' }), NOW, false)).toBe('disconnected');

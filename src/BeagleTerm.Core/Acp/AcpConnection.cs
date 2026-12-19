@@ -405,7 +405,12 @@ internal sealed class AcpConnection : IDisposable
                 if (root.TryGetProperty("error", out var err))
                 {
                     var msg = err.TryGetProperty("message", out var m) ? m.GetString() : "unknown error";
-                    tcs.TrySetException(new InvalidOperationException($"ACP error: {msg}"));
+                    // Typed so a caller can read the code (ACP's -32000 "auth required" is the one that
+                    // matters today); the message keeps its "ACP error: " prefix for every existing reader.
+                    int? code = err.ValueKind == JsonValueKind.Object
+                        && err.TryGetProperty("code", out var c) && c.ValueKind == JsonValueKind.Number
+                        && c.TryGetInt32(out var n) ? n : null;
+                    tcs.TrySetException(new AcpRpcErrorException(code, msg));
                 }
                 else if (root.TryGetProperty("result", out var res))
                 {

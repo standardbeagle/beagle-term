@@ -17,7 +17,7 @@
   import { posts } from '$lib/stores/posts.svelte';
   import { surfaces, surfaceKey } from '$lib/stores/surfaces.svelte';
   import { agentDetail } from '$lib/stores/agent-detail.svelte';
-  import { isInterview } from '$lib/stores/interview-popup.svelte';
+  import { interviewIsLive, isInterview } from '$lib/stores/interview-popup.svelte';
   import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
   import { surfaceRoute } from '$lib/utils/post-open';
   import { noticeHeadline } from '$lib/utils/notice-acts';
@@ -49,7 +49,7 @@
   const mine = $derived(ownerIds.length ? surfaces.forProcess(null, undefined, ownerIds, { includeAnswered: true }) : []);
   const items = $derived(carouselItems(posts.all, mine, ownerIds, surfaceRoute));
   // An old host's interviews (it keeps no posts) are chips in the bar, as the strip drew them.
-  const legacyInterviews = $derived(mine.filter((s) => isInterview(s) && surfaceRoute(s) !== 'post'));
+  const legacyInterviews = $derived(mine.filter((s) => interviewIsLive(s) && surfaceRoute(s) !== 'post'));
 
   // A collapse with no desktop to remember it (a chat outside a desktop) lasts as long as the view.
   let localCollapsed = $state(false);
@@ -251,10 +251,11 @@
       </div>
       {#if shown}
         {@const interview = interviewOf(shown)}
-        <div class="viewport" use:swipePanel={{ enabled: items.length > 1 || !!dismissible, onSwipe }}
+        {@const page = !interview && shown.kind === 'surface' && shown.surface.kind === 'frame'}
+        <div class="viewport" class:page use:swipePanel={{ enabled: items.length > 1 || !!dismissible, onSwipe }}
           style:min-height={tallest > 0 ? `min(${tallest + 4}px, calc(33vh - 28px))` : null}>
           {#key shown.key}
-            <div class="slide" bind:clientHeight={slideHeight} class:back={direction < 0} role="group" aria-roledescription="slide"
+            <div class="slide" bind:clientHeight={slideHeight} class:back={direction < 0} class:page role="group" aria-roledescription="slide"
               aria-label={`${index + 1} of ${items.length}: ${labelOf(shown)}`}
               data-testid="agent-carousel-slide" data-kind={shown.kind} data-key={shown.key} data-needs={shown.needsYou ? '' : undefined}>
               {#if interview}
@@ -265,7 +266,7 @@
               {:else if shown.kind === 'post'}
                 <PostCard post={shown.post} {overlays} />
               {:else}
-                <SurfaceCard surface={shown.surface} />
+                <SurfaceCard surface={shown.surface} fit={page} />
               {/if}
             </div>
           {/key}
@@ -369,6 +370,21 @@
     overflow-x: hidden;
     padding: 0 var(--spacing-sm) 4px;
     touch-action: pan-y;
+    overscroll-behavior: contain;
+  }
+  /* A page (a frame surface) is the card's one scroller: the viewport, the slide and the card shrink to the
+     carousel's height and the frame takes what is left, scrolling inside itself (SurfaceCard fit). Without
+     this the frame, the card's body and this viewport each scrolled, three bars deep in one panel. */
+  .viewport.page {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .slide.page {
+    display: flex;
+    flex-direction: column;
+    flex: 0 1 auto;
+    min-height: 0;
   }
   .slide {
     animation: slide-in 0.18s ease-out;

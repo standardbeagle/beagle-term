@@ -1082,7 +1082,7 @@ describe('retiring what the page holds for removed blocks', () => {
     const done = desktopStore.shutdownDesktop('d1');
     const [request] = sent('desktop:shutdown');
     emit('desktop:shutdown:result', { correlationId: request.correlationId });
-    expect(await done).toBe(true);
+    expect(await done).toEqual({ ok: true });
 
     expect(desktopStore.getLiveInlinePtySession(executionId)).toBeUndefined();
     expect(desktopStore.executionsForDesktop('d1')).toEqual([]);

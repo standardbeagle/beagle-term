@@ -72,7 +72,7 @@ internal sealed partial class FleetAllocations : IDisposable
     public string LocalMachine => _localMachine;
     private volatile string _localMachine;
 
-    /// <summary>Whether this daemon aggregates the fleet (the lease-table owner).</summary>
+    /// <summary>Whether this daemon aggregates the fleet: the window's local daemon (not the lease-table owner when the inventory names a hub).</summary>
     public bool Aggregates { get; }
 
     /// <summary>Done once the inventory has been read and its machines' pollers made.</summary>
@@ -100,8 +100,18 @@ internal sealed partial class FleetAllocations : IDisposable
     {
         if (!Aggregates || !FleetOveruse.EnabledByEnvironment || _overuse is not null) return;
         var overuse = new FleetOveruse(new FleetOveruseHost(this, processes, messages, surfaces.Store, bus));
-        AddAnnotation(overuse.Annotate);
         _overuseQuestions = surfaces.RegisterDaemonQuestions(FleetOveruse.QuestionIdPrefix, overuse.TryAnswer);
+        UseOveruse(overuse);
+    }
+
+    /// <summary>
+    /// Makes <paramref name="overuse"/> this daemon's over-use check: it marks the snapshot, and agents' replies
+    /// (<c>fleet.overuseReply</c>) go to it. <see cref="StartOveruseCheck"/> builds one on the daemon's own host; the
+    /// statewalk driver (tests/Statewalk/fleet) builds one on a fake tman and a test clock.
+    /// </summary>
+    internal void UseOveruse(FleetOveruse overuse)
+    {
+        AddAnnotation(overuse.Annotate);
         _overuse = overuse;
     }
 
@@ -150,7 +160,7 @@ internal sealed partial class FleetAllocations : IDisposable
     private readonly Func<FleetMachineSpec, ITmanTransport?> _transportOf;
     private readonly bool _startPolling;
 
-    /// <param name="aggregates">True on the lease-table owner.</param>
+    /// <param name="aggregates">True on the window's local daemon.</param>
     /// <param name="inventoryPath">The machine inventory; null reads none (only this host).</param>
     /// <param name="startPolling">False for tests that drive polls themselves; the inventory is then read at once.</param>
     /// <param name="isMe">Whether an ssh destination is this machine; by address when null (<see cref="FleetLocality"/>).</param>
@@ -189,50 +199,13 @@ internal sealed partial class FleetAllocations : IDisposable
 
         if (aggregates && inventoryPath is not null)
         {
+            _inventory = new InventorySource(inventoryPath, name, os, isMe);
             // Off the daemon's start: deciding which entry is this machine runs `ssh -G` and name lookups.
-            void Load() => LoadInventory(inventoryPath, name, os, isMe ?? FleetLocality.ForThisMachine(name));
-            InventoryLoaded = startPolling ? Task.Run(Load) : Task.CompletedTask;
-            if (!startPolling) Load();
+            InventoryLoaded = startPolling ? Task.Run(() => RefreshInventory(force: true)) : Task.CompletedTask;
+            if (!startPolling) RefreshInventory(force: true);
         }
         else InventoryLoaded = Task.CompletedTask;
-        if (aggregates) _push = _time.CreateTimer(_ => PushIfChanged(), null, PushEvery, PushEvery);
-    }
-
-    private void LoadInventory(string path, string localName, string os, Func<string, bool> isMe)
-    {
-        try
-        {
-            var (machines, problem) = FleetInventory.Load(path, localName, os, isMe);
-            _inventoryProblem = problem;
-            if (problem is not null) ServerLog.Log($"fleet: {problem}");
-            var self = machines.First(m => m.Reach == "local");
-            if (!string.Equals(self.Name, _localMachine, StringComparison.OrdinalIgnoreCase))
-            {
-                // The inventory names this host: its poller answers to that name too, and the old one stays an alias.
-                var existing = _pollers[_localMachine];
-                if (_transportOf(self) is { } transport)
-                {
-                    var renamed = NewPoller(transport, self);
-                    _pollers[self.Name] = renamed;
-                    _pollers[_localMachine] = renamed;
-                    existing.Dispose();
-                    if (_startPolling) renamed.Start();
-                }
-                _localMachine = self.Name;
-            }
-            foreach (var spec in machines)
-            {
-                if (_pollers.ContainsKey(spec.Name)) continue;
-                if (AddPoller(spec) is { } poller && _startPolling) poller.Start();
-            }
-            // Every inventory surface is shown: one this daemon cannot poll is kept, marked unreachable with why.
-            _specs = machines;
-            MarkDirty();
-        }
-        catch (Exception ex)
-        {
-            ServerLog.Log($"fleet: reading the machine inventory failed: {ex.GetType().Name}");
-        }
+        if (aggregates) _push = _time.CreateTimer(_ => { PushIfChanged(); CheckInventory(); }, null, PushEvery, PushEvery);
     }
 
     /// <summary>
@@ -245,6 +218,10 @@ internal sealed partial class FleetAllocations : IDisposable
 
     /// <summary>The machines the snapshot shows (this host alone until the inventory is read).</summary>
     internal IReadOnlyList<FleetMachineSpec> Machines => _specs;
+
+    /// <summary>A machine's spec as the inventory reads now.</summary>
+    private FleetMachineSpec? SpecOf(string machine) =>
+        _specs.FirstOrDefault(s => string.Equals(s.Name, machine, StringComparison.OrdinalIgnoreCase));
 
     private FleetMachinePoller? AddPoller(FleetMachineSpec spec)
     {
@@ -262,16 +239,18 @@ internal sealed partial class FleetAllocations : IDisposable
         var interval = spec.Reach != "local" ? RemoteInterval : Aggregates ? LocalInterval : IdleLocalInterval;
         poller = new FleetMachinePoller(transport, interval, _time)
         {
+            // Free disk is read by a real daemon only: a test that drives its own polls sets its own reader.
+            ReadDisk = _startPolling ? FleetDisk.ReaderFor(transport, spec) : null,
             Active = () => spec.Reach == "local" || Interested,
             Polled = p =>
             {
                 if (!Aggregates) return;
                 if (Usage.Record(spec.Name, p)) MarkDirty();
-                if (_startPolling) Runs?.OnPolled(spec, transport, p);
+                if (_startPolling) Runs?.OnPolled(SpecOf(spec.Name) ?? spec, transport, p);
             },
             Changed = () =>
             {
-                if (poller!.Last.Queue is { } report) Holds?.ApplyReport(spec.Name, report);
+                if (poller!.Last is { Queue: { } report } last) Holds?.ApplyReport(spec.Name, report, last.PolledAt);
                 MarkDirty();
             },
         };
@@ -336,13 +315,16 @@ internal sealed partial class FleetAllocations : IDisposable
         return snap with { Rev = _rev };
     }
 
+    /// <summary>The bars a machine's free disk is held to: those of a host BeagleTerm measures itself (<c>BEAGLE_DISK_*</c>).</summary>
+    private static readonly BeagleTerm.SessionServer.Capabilities.HostHealthThresholds DiskThresholds = BeagleTerm.SessionServer.Capabilities.HostHealthThresholds.FromEnvironment();
+
     internal (FleetSnapshotWire Snapshot, string Content) Build(long rev)
     {
         var machines = _specs.Select(s => (s, _pollers.TryGetValue(s.Name, out var p) ? p.Last : Unpolled(s))).ToList();
         var agents = Agents().Select(a => a.AgentSession is null && _sessions.TryGetValue(a.ProcessId, out var s) ? a with { AgentSession = s } : a).ToList();
         var facts = new FleetFacts(SessionServer.InstanceId, _time.GetUtcNow(), LocalMachine, machines,
             Aggregates ? Leases() : [], Aggregates ? Resources() : [], Holds.List(), agents,
-            new Dictionary<string, string>(_wrapped), _inventoryProblem, Aggregates ? Usage : null);
+            new Dictionary<string, string>(_wrapped), _inventoryProblem, Aggregates ? Usage : null, DiskThresholds: DiskThresholds);
         var snap = FleetAggregator.Build(facts, rev);
         if (Annotate is { } annotate) snap = annotate(snap);
         // What changed, without the clock: the poll times and the snapshot's own time move every poll.
@@ -446,7 +428,7 @@ internal sealed partial class FleetAllocations : IDisposable
             {
                 if (!first && poller.Last is { Queue: { } report } last)
                 {
-                    Holds.ApplyReport(LocalMachine, report);
+                    Holds.ApplyReport(LocalMachine, report, last.PolledAt);
                     // Only a fresh report can show room: a stale one (the machine stopped answering) is kept for its place alone.
                     if (last.State == "ok" && hold.Generation == seenGeneration
                         && policy.Observe(SlotRoom.For(report, QueueOf(hold), hold.Label), _time.GetUtcNow()) is { } why)
@@ -516,7 +498,7 @@ internal sealed partial class FleetAllocations : IDisposable
         if (poller is null) return new RetryOutcome(false, "unknown", null);
         var poll = await poller.PollOnceAsync(ct).ConfigureAwait(false);
         if (poll is not { State: "ok", Queue: { } report }) return new RetryOutcome(false, "unreachable", null);
-        Holds.ApplyReport(hold.Spec.Machine, report);
+        Holds.ApplyReport(hold.Spec.Machine, report, poll.PolledAt);
         var room = SlotRoom.For(report, QueueOf(hold), hold.Label);
         if (!room.Fits) return new RetryOutcome(false, room.State == "full" ? "no-room" : room.State, room);
         var retaken = await Holds.RetakeAsync(id, "retry").ConfigureAwait(false);
@@ -566,5 +548,6 @@ internal sealed partial class FleetAllocations : IDisposable
         _push?.Dispose();
         Holds.Dispose();
         foreach (var p in _pollers.Values.Distinct()) p.Dispose();
+        // Not disposed: a background load may still hold it, and an undisposed SemaphoreSlim with no waiters holds nothing.
     }
 }

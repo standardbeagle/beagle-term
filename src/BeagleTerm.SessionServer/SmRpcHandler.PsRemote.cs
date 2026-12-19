@@ -77,7 +77,7 @@ internal sealed partial class SmRpcHandler
             var code = ex.Reason == PsRemoteFailure.AuthFailed && config.Credential == PsRemoteCredentialKind.Prompt
                 ? JsonRpcProtocol.CredentialRequired
                 : JsonRpcProtocol.InternalError;
-            await client.WriteErrorAsync(request.Id, code, ex.Message, CredentialData(config, ex.Reason), ct);
+            await client.WriteErrorAsync(request.Id, code, ex.Message, CredentialData(config, ex.Reason, ex.Setup), ct);
             return;
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
@@ -230,12 +230,13 @@ internal sealed partial class SmRpcHandler
     }
 
     /// <summary>What the GUI needs to prompt: the host, the user, and why. Never a secret.</summary>
-    private static object CredentialData(PsRemoteTransportConfig config, PsRemoteFailure reason) => new
+    private static object CredentialData(PsRemoteTransportConfig config, PsRemoteFailure reason, HostSetupProblem? setup = null) => new
     {
         reason = reason.ToString(),
         connectionKey = config.ConnectionKey,
         host = config.HostLabel,
         user = config.Username,
+        setup = setup?.ForClient(),
     };
 
     /// <summary>

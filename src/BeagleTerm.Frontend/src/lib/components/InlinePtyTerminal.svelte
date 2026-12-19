@@ -39,6 +39,8 @@
   import { tryRequest } from '$lib/stores/rpc';
   import { isAbsolutePath, resolveAgentPath, type PathMatch } from '$lib/utils/agent-path-links';
   import { findSessionProcess } from '$lib/utils/object-actions';
+  import { viewerPanels } from '$lib/stores/viewer-panels';
+  import { parentDirectory } from '$lib/utils/host-path';
   import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { notificationStore } from '$lib/stores/notifications.svelte';
@@ -52,7 +54,8 @@
   import { ptyReattach } from '$lib/stores/pty-reattach';
   import { createPtyInstance, visibleRows, calculateDimensions, measureCellDimensions, computeShrinkHeight, type PtyInstance } from '$lib/utils/pty-setup';
   import { noteCellSize } from '$lib/terminal/cell-pixels';
-  import { computeLiveFitHeight, nextMaxCursorY, hasDrawn } from '$lib/utils/pty-shrink';
+  import { computeLiveFitHeight, nextMaxCursorY, hasDrawn, cardWindow } from '$lib/utils/pty-shrink';
+  import { GLANCE_ROWS, FOCUS_MIN_ROWS } from '$lib/utils/console-cards';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { processStore } from '$lib/stores/process.svelte';
   import { slotWaitStore } from '$lib/stores/slot-waits.svelte';
@@ -84,12 +87,16 @@
   interface Props {
     command?: string;
     args?: string[];
-    host?: string;
     psSessionId?: string;
     attachSessionId?: string;
     sessionManagerId?: string;
     /** Where the process starts (an isolated task's worktree). Applies to a fresh spawn only; a reattach keeps its own. */
     cwd?: string;
+    /**
+     * A terminal opened beside another (a pane's Split): that terminal's daemon id. The daemon starts this one where
+     * that one is NOW (`process:spawn {cwdOf}`), which `cwd` — where it was first started — is not. Fresh spawn only.
+     */
+    cwdOf?: string;
     /** "Start again": the daemon spawns the request it kept under this id; command/args/cwd only label it. */
     respawnOf?: string;
     /** A restart of a terminal a stop or replace cut off: its id on the daemon that went (`process:spawn {continueOf}`). */
@@ -105,13 +112,21 @@
     onSessionExited?: (sessionId: string, exitCode: number | null) => void;
     onFocus?: () => void;
     onBlur?: () => void;
+    /**
+     * The console's card size for this running terminal (docs/features/cli.md, Decision 2): `focus` is a window of
+     * at most `focusPx` (at least 12 rows), `glance` its last 3 rows. Null: as tall as it is (the only live item,
+     * or a card the user sized). A window onto the terminal, never a resize: the PTY keeps its rows.
+     */
+    cardSize?: { size: 'focus' | 'glance'; focusPx: number } | null;
+    /** The user dragged this card's bottom edge: they chose its size, so the console stops sizing it. */
+    onUserSized?: () => void;
   }
 
   let {
-    command, args = [], host: _host, psSessionId: _psSessionId, attachSessionId, sessionManagerId, cwd, respawnOf, continueOf,
+    command, args = [], psSessionId: _psSessionId, attachSessionId, sessionManagerId, cwd, cwdOf, respawnOf, continueOf,
     fromCommand = false, executionId: _executionId, isFullscreen = false, completed = false,
     refreshToken = 0,
-    onSessionCreated, onSessionExited, onFocus, onBlur
+    onSessionCreated, onSessionExited, onFocus, onBlur, cardSize = null, onUserSized
   }: Props = $props();
 
   let containerRef: HTMLDivElement;
@@ -350,12 +365,22 @@
     return target;
   }
 
-  async function openPath(match: PathMatch, editor = false) {
+  /**
+   * `where`: 'panel' shows the file as a pane beside this terminal (a `viewer` process — a video plays
+   * on while the user types here), 'folder' shows the folder it is in that way; else the overlay.
+   */
+  async function openPath(match: PathMatch, editor = false, where: 'overlay' | 'panel' | 'folder' = 'overlay') {
     const overlay = overlayManager?.activeOverlay;
     const smId = routeManager(processId);
     if (!overlay || !overlayManager) return;
     const owner = smId ? findSessionProcess(desktopStore.desktops, desktopStore.activeDesktopId, smId) : null;
     const target = await resolvePrinted(match);
+    if (!editor && where !== 'overlay') {
+      const desktopId = owner?.desktopId ?? desktopStore.activeDesktopId;
+      const path = where === 'folder' ? parentDirectory(target) || target : target;
+      if (desktopId) viewerPanels.open(desktopId, path, { owner: owner?.processId ?? null, ...(owner ? { beside: owner.processId } : {}) });
+      return;
+    }
     if (editor) {
       overlayManager.openEditor(overlay, target, {
         ownerProcessId: owner?.processId ?? null,
@@ -380,6 +405,7 @@
         surface: 'desktop',
         canType: !readonlyState && !exited && !completed,
         hasOverlays: !!overlayManager,
+        hasPanels: !!overlayManager,
         canSave: !!smId,
         hasFileTree: !!smId
       },
@@ -393,6 +419,8 @@
     const smId = routeManager(processId);
     switch (action) {
       case 'open-viewer': return openPath(match);
+      case 'open-viewer-panel': return openPath(match, false, 'panel');
+      case 'open-folder-panel': return openPath(match, false, 'folder');
       case 'open-editor': return openPath(match, true);
       case 'copy-path':
         await navigator.clipboard?.writeText(link.path).catch(() => {});
@@ -423,7 +451,8 @@
 
   function linkContext() {
     return {
-      ...(overlayManager ? { onPath: (match: PathMatch) => { void openPath(match); } } : {}),
+      // Shift+click (or a middle click) opens it as a panel beside this terminal, as for a web page.
+      ...(overlayManager ? { onPath: (match: PathMatch, event: MouseEvent) => { void openPath(match, false, event?.shiftKey || event?.button === 1 ? 'panel' : 'overlay'); } } : {}),
       onLink: (uri: string, event: MouseEvent) => { void openLink(uri, linkOrigin(), targetFromModifiers(event)); },
       onLinkMenu: (uri: string, at: { x: number; y: number }) => linkMenu.show(uri, linkOrigin(), at),
       onPathMenu: (match: PathMatch, at: { x: number; y: number }) => linkMenu.showPath(menuLinkOf(match), pathMenuContext(), at),
@@ -659,7 +688,7 @@
   // from the bottom and touches layout. Its answer only matters once per painted frame.
   let liveFitFrameId: number | null = null;
   function scheduleGrowLiveFit() {
-    if (!liveFit || liveFitFrameId !== null || destroyed) return;
+    if ((!liveFit && !cardWindowOn && !cardSize) || liveFitFrameId !== null || destroyed) return;
     liveFitFrameId = requestAnimationFrame(() => {
       liveFitFrameId = null;
       if (!destroyed) growLiveFit();
@@ -710,6 +739,7 @@
   });
 
   function growLiveFit() {
+    if (cardWindowOn || (cardSize && !exited)) { applyCardWindow(); return; }
     if (!liveFit || !pty || !wrapperRef || !cellHeight) return;
     const buf = pty.terminal.buffer.active;
     const { usedLines } = computeShrinkHeight(buf, cellHeight, 0, maxCursorY);
@@ -729,6 +759,70 @@
       wrapperRef.style.height = keepHeight && shown > 0 ? `${Math.round(shown)}px` : '';
     }
   }
+
+  // ── Card window ─────────────────────────────────────────────────────────────
+  // The console sizes its interactive cards (focused 60 %, others a 3-line glance). Shrinking the terminal's box
+  // would resize the PTY on every focus change, so a card size is a WINDOW instead: the terminal's container is
+  // pinned at the height it has (the ResizeObserver never fires, the program keeps its rows), the wrapper clips it,
+  // and the container is slid up so the last drawn row and the cursor sit at the window's bottom. Leaving the card
+  // size puts back exactly what was there. A transform moves the canvas and its hit-testing together, so clicks,
+  // selection and links land where they are drawn.
+  let cardWindowOn = false;
+  let cardSaved: { wrapperH: string; wrapperMin: string; containerH: string } | null = null;
+  let cardShown = $state<'focus' | 'glance' | null>(null);
+
+  function cardCeilingPx(): number | null {
+    if (!cardSize || !cellHeight) return null;
+    if (cardSize.size === 'glance') return GLANCE_ROWS * cellHeight;
+    return Math.max(cardSize.focusPx, FOCUS_MIN_ROWS * cellHeight);
+  }
+
+  function applyCardWindow() {
+    if (destroyed || !wrapperRef || !containerRef || !pty) return;
+    const ceiling = exited || isFullscreen ? null : cardCeilingPx();
+    if (ceiling === null) { releaseCardWindow(); return; }
+    if (!cardWindowOn) {
+      const pinned = containerRef.getBoundingClientRect().height;
+      // No box (a parked or hidden desktop): nothing to window yet; the next write or prop change tries again.
+      if (pinned < 30) return;
+      cardSaved = { wrapperH: wrapperRef.style.height, wrapperMin: wrapperRef.style.minHeight, containerH: containerRef.style.height };
+      containerRef.style.height = `${Math.round(pinned)}px`;
+      wrapperRef.style.minHeight = '0';
+      cardWindowOn = true;
+    }
+    const buf = pty.terminal.buffer.active;
+    const { usedLines } = computeShrinkHeight(buf, cellHeight, 0, maxCursorY);
+    const win = cardWindow({ rows: pty.terminal.rows, usedLines, baseY: buf.baseY, cursorY: buf.cursorY }, cellHeight, ceiling);
+    const chrome = wrapperBorderH() + aboveTerminalH();
+    wrapperRef.style.height = `${Math.ceil(win.heightPx + chrome)}px`;
+    containerRef.style.transform = win.offsetPx > 0 ? `translateY(-${win.offsetPx}px)` : '';
+    cardShown = cardSize?.size ?? null;
+  }
+
+  function releaseCardWindow() {
+    if (!cardWindowOn) return;
+    cardWindowOn = false;
+    cardShown = null;
+    if (containerRef) {
+      containerRef.style.transform = '';
+      containerRef.style.height = cardSaved?.containerH ?? '';
+    }
+    if (wrapperRef) {
+      wrapperRef.style.height = cardSaved?.wrapperH ?? '';
+      wrapperRef.style.minHeight = cardSaved?.wrapperMin ?? '';
+    }
+    cardSaved = null;
+    // A running block resumes following its output from where it is now.
+    if (liveFit) scheduleGrowLiveFit();
+  }
+
+  $effect(() => {
+    void cardSize?.size;
+    void cardSize?.focusPx;
+    void exited;
+    void isFullscreen;
+    untrack(applyCardWindow);
+  });
 
   // Full screen is owned by the layout: let go of the inline fit.
   $effect(() => {
@@ -849,8 +943,10 @@
     // Reject clearly-bogus transient layout ticks; a wide monitor legitimately
     // exceeds the old 200-col ceiling, so only fence off nonsense values.
     if (dims.cols < 10 || dims.rows < 2 || dims.cols > 1000 || dims.rows > 1000) return;
+    // Cleared before the comparison: a box that shrank and came back within the delay has nothing to
+    // apply, and the pending size of its middle must not be.
+    if (resizeTimeoutId !== null) { clearTimeout(resizeTimeoutId); resizeTimeoutId = null; }
     if (dims.cols === lastCols && dims.rows === lastRows) return;
-    if (resizeTimeoutId !== null) clearTimeout(resizeTimeoutId);
     resizeTimeoutId = setTimeout(() => {
       resizeTimeoutId = null;
       if (!pty || !processId || destroyed) return;
@@ -1159,7 +1255,9 @@
         outputFlow?.end(false);
         outputFlow = null;
         focused = false;
-        // shrinkToContent sets the final height itself; just release the live fit's pixel lock.
+        // A card window first (it restores what the live fit had), then the live fit's pixel lock: shrinkToContent
+        // sets the final height itself.
+        releaseCardWindow();
         endLiveFit(true);
         resizeObserver?.disconnect();
         resizeObserver = null;
@@ -1358,13 +1456,13 @@
             spawnAdopted = true;
           } else {
             spawnCorrelationId = processStore.spawnProcess(sessionManagerId!, command ?? '', lastCols, lastRows, args, true, cwd, respawnOf,
-              desktopStore.inlineSpawnPlacement(_executionId), continueOf);
+              desktopStore.inlineSpawnPlacement(_executionId), continueOf, undefined, cwdOf);
             slotCorrelationId = spawnCorrelationId;
             // With what was asked for, so the store can send it again if the daemon answers that it
             // no longer knows the session manager (see desktopStore.respawnAfterSessionManagerGone).
             desktopStore.registerInlineSpawn(_executionId, spawnCorrelationId,
               { command: command ?? '', args, cols: lastCols, rows: lastRows, cwd, ...(respawnOf ? { respawnOf } : {}),
-                ...(continueOf ? { continueOf } : {}) });
+                ...(continueOf ? { continueOf } : {}), ...(cwdOf ? { cwdOf } : {}) });
           }
         }
       }
@@ -1619,6 +1717,10 @@
     e.preventDefault();
     e.stopPropagation();
 
+    // The user is choosing this card's size: the console stops sizing it, and the drag starts from the terminal's
+    // own height, not from the card's window onto it.
+    if (cardWindowOn) { releaseCardWindow(); onUserSized?.(); }
+    else if (cardSize) onUserSized?.();
     const startY = e.clientY;
     const startHeight = wrapperRef.getBoundingClientRect().height;
     // The user is choosing a size now: stop fitting to the output (and keep what is on screen).
@@ -1697,6 +1799,8 @@
   class:fullscreen={isFullscreen}
   class:focused
   class:exited
+  class:card-glance={cardShown === 'glance'}
+  data-card-size={cardShown ?? undefined}
   style:--pty-bg={textTheme.background}
   bind:this={wrapperRef}
   onclick={handleContainerClick}
@@ -1838,6 +1942,12 @@
     border-top: 1px solid var(--border-color);
     font-size: 12px;
     white-space: pre-wrap;
+  }
+
+  /* A 3-line glance of a card that is not in front: a click or focus brings it to the focused size. */
+  .inline-pty.card-glance {
+    cursor: pointer;
+    border-style: dashed;
   }
 
   .inline-pty {

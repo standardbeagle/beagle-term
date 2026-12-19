@@ -15,6 +15,9 @@
   - Search appears once the list is long enough to need it.
   - Results ("Saved OPENAI_API_KEY") are announced to screen readers; focus goes back to where the
     user was.
+  - A list whose order means something (`reorder`) is reordered by dragging a row's handle, or from the
+    keyboard with the row's Move up / Move down buttons or Alt+↑ / Alt+↓ anywhere in the row. Focus stays
+    on the moved item and the new place is read out. Not while the list is filtered or an editor is open.
 -->
 <script lang="ts" generics="T, D extends object">
   import { onDestroy, tick, type Snippet } from 'svelte';
@@ -69,12 +72,15 @@
     loading?: boolean;
     /** A list-level problem (could not load). */
     error?: string | null;
+    /** Moves the item at `from` to index `to` (both in `items`). Given: the list can be reordered. Resolve to
+        an error message for the user, or null on success. */
+    reorder?: (from: number, to: number) => Promise<string | null>;
   }
 
   let {
     items, getKey, noun, nounPlural = `${noun}s`, itemLabel, searchText, searchThreshold = 6, empty,
     createDraft, editDraft, validate, save, savedText, remove, removeWarning, undoRemove, addAction, row, editor,
-    loading = false, error = null,
+    loading = false, error = null, reorder,
   }: Props = $props();
 
   let editing = $state<{ mode: EditMode; key: string | null } | null>(null);
@@ -114,6 +120,68 @@
     if (!q || !searchText) return items;
     return items.filter((i) => searchText(i).toLowerCase().includes(q));
   });
+
+  /** Reordering is offered on the whole, unfiltered list, with no editor open (indices then mean `items`). */
+  const canReorder = $derived(!!reorder && !editing && !query.trim() && items.length > 1);
+  let dragFrom = $state<number | null>(null);
+  let dropAt = $state<number | null>(null);
+  let reorderError = $state<string | null>(null);
+  let moving = false;
+
+  async function move(from: number, to: number, focusKey?: string) {
+    if (!reorder || moving || from === to || to < 0 || to >= items.length) return;
+    const label = itemLabel(items[from]);
+    moving = true;
+    reorderError = null;
+    const failure = await reorder(from, to);
+    moving = false;
+    if (failure) {
+      reorderError = failure;
+      announce(failure);
+      return;
+    }
+    announce(`Moved ${label} to position ${to + 1} of ${items.length}`);
+    if (focusKey) {
+      await tick();
+      // Back to the moved item: its Move up, or Move down where up no longer applies.
+      const row = rootEl?.querySelector<HTMLElement>(`[data-sk-key="${CSS.escape(focusKey)}"]`);
+      const target = row?.querySelector<HTMLButtonElement>('[data-sk-move="up"]:not(:disabled)')
+        ?? row?.querySelector<HTMLButtonElement>('[data-sk-move="down"]:not(:disabled)');
+      target?.focus();
+    }
+  }
+
+  function onRowKey(e: KeyboardEvent, index: number, key: string) {
+    if (!canReorder || !e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
+    e.preventDefault();
+    void move(index, e.key === 'ArrowUp' ? index - 1 : index + 1, key);
+  }
+
+  function onDragStart(e: DragEvent, index: number) {
+    if (!canReorder) return;
+    dragFrom = index;
+    e.dataTransfer?.setData('text/plain', String(index));
+    if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';
+  }
+
+  function onDragOver(e: DragEvent, index: number) {
+    if (dragFrom === null) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+    dropAt = index;
+  }
+
+  function onDrop(e: DragEvent, index: number) {
+    if (dragFrom === null) return;
+    e.preventDefault();
+    const from = dragFrom;
+    dragFrom = dropAt = null;
+    void move(from, index);
+  }
+
+  function onDragEnd() {
+    dragFrom = dropAt = null;
+  }
 
   const unregister = unsaved.register({
     label: () => (editing?.mode === 'create' ? `the new ${noun}` : editingItem ? itemLabel(editingItem) : noun),
@@ -311,6 +379,7 @@
   </div>
 
   {#if error}<div class="sk-error list-error" role="alert">{error}</div>{/if}
+  {#if reorderError}<div class="sk-error list-error" role="alert">{reorderError}</div>{/if}
 
   {#if undoNotice}
     <div class="undo" role="status">
@@ -340,14 +409,30 @@
       {#each filtered as item (getKey(item))}
         {@const key = getKey(item)}
         {@const label = itemLabel(item)}
-        <li class="sk-item" class:editing={editing?.mode === 'edit' && editing.key === key}>
+        {@const index = canReorder ? items.indexOf(item) : -1}
+        <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+        <li class="sk-item" class:editing={editing?.mode === 'edit' && editing.key === key} data-sk-key={key}
+          class:dragging={dragFrom !== null && dragFrom === index} class:drop-target={dropAt !== null && dropAt === index && dragFrom !== index}
+          onkeydown={(e) => onRowKey(e, index, key)}
+          ondragover={(e) => onDragOver(e, index)} ondrop={(e) => onDrop(e, index)}>
           {#if editing?.mode === 'edit' && editing.key === key}
             {@render editorFrame()}
           {:else}
             <div class="item-row">
+              {#if canReorder}
+                <span class="drag-handle" draggable="true" role="img" aria-label="Drag to reorder {label}" title="Drag to reorder"
+                  data-testid="collection-drag-handle"
+                  ondragstart={(e) => onDragStart(e, index)} ondragend={onDragEnd}>⠿</span>
+              {/if}
               <div class="item-main">{@render row(item)}</div>
               {#if confirmRemoveKey !== key}
                 <div class="item-actions">
+                  {#if canReorder}
+                    <button type="button" class="sk-btn sk-btn-quiet sk-move" data-sk-move="up" aria-label="Move {label} up"
+                      title="Move up (Alt+↑)" disabled={index === 0} onclick={() => void move(index, index - 1, key)}>↑</button>
+                    <button type="button" class="sk-btn sk-btn-quiet sk-move" data-sk-move="down" aria-label="Move {label} down"
+                      title="Move down (Alt+↓)" disabled={index === items.length - 1} onclick={() => void move(index, index + 1, key)}>↓</button>
+                  {/if}
                   {#if editDraft && editor}
                     <button type="button" class="sk-btn sk-btn-quiet sk-item-first" aria-label="Edit {label}"
                       onclick={(e) => { const t = e.currentTarget; guarded(() => void open('edit', item, t)); }}>Edit</button>
@@ -399,6 +484,10 @@
   .item-row:hover { background-color: color-mix(in srgb, var(--bg-hover) 50%, transparent); }
   .item-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
   .item-actions { display: flex; gap: 2px; flex-shrink: 0; }
+  .drag-handle { cursor: grab; color: var(--text-subtle); user-select: none; padding: 2px 0; line-height: 1.4; }
+  .sk-item.dragging { opacity: 0.5; }
+  .sk-item.drop-target { box-shadow: inset 0 2px 0 var(--accent); }
+  .sk-move { min-width: 2em; }
   .confirm {
     display: flex;
     align-items: center;

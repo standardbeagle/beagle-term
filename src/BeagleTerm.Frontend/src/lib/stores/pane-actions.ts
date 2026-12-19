@@ -23,6 +23,12 @@ export function splitOptionsFor(side: PaneSplitSide): SplitOptions {
 export interface NewTerminalPlace {
   source?: { kind: ConnectionKind; uri: string };
   cwd?: string;
+  /**
+   * The pane's own terminal, by its daemon id, when the pane is one: the daemon opens the new terminal where that
+   * terminal is NOW (`process:spawn {cwdOf}`). Only the daemon can see that — a shell that has `cd`'d, or a live
+   * upgrade since — and `cwd` is then only its fallback.
+   */
+  cwdOf?: string;
 }
 
 /**
@@ -32,7 +38,7 @@ export interface NewTerminalPlace {
  * directory a terminal tile was started in. A pane with no session (a browser page) opens locally.
  */
 export function newTerminalPlaceFor(
-  process: Pick<DesktopProcess, 'sessionManagerId' | 'startCwd'> | undefined,
+  process: Pick<DesktopProcess, 'sessionManagerId' | 'startCwd'> & Partial<Pick<DesktopProcess, 'type' | 'daemonProcessId'>> | undefined,
   sessionManager: { connectionKind: ConnectionKind; connectionUri: string | null } | undefined,
   cwdOf: (sessionManagerId: string) => string | undefined
 ): NewTerminalPlace {
@@ -41,7 +47,9 @@ export function newTerminalPlaceFor(
     ? { kind: sessionManager.connectionKind, uri: sessionManager.connectionUri }
     : undefined;
   const cwd = (process.sessionManagerId ? cwdOf(process.sessionManagerId) : undefined) ?? process.startCwd;
-  return { ...(source ? { source } : {}), ...(cwd ? { cwd } : {}) };
+  // A terminal tile names itself: the daemon reads where it is now (WorkCwd.ForSpawn), and `cwd` is the fallback.
+  const beside = process.type === 'pty' && process.daemonProcessId ? process.daemonProcessId : undefined;
+  return { ...(source ? { source } : {}), ...(cwd ? { cwd } : {}), ...(beside ? { cwdOf: beside } : {}) };
 }
 
 export interface PaneActionDeps {

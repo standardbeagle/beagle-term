@@ -57,6 +57,7 @@ import {
 } from './process.svelte';
 import { interruptions } from './interruptions.svelte';
 import { noteCellSize, resetCellSizeForTests } from '$lib/terminal/cell-pixels';
+import { autoContinueSetting } from './auto-continue.svelte';
 
 describe('processStore', () => {
   beforeEach(() => {
@@ -86,6 +87,23 @@ describe('processStore', () => {
 
       const [, payload] = mockSend.mock.calls[0];
       expect(payload.args).toEqual(['-l', '--norc']);
+    });
+
+    it("a restart of what an upgrade cut off carries the user's auto-continue setting, only when it is off", () => {
+      processStore.spawnProcess('sm-1', 'claude', 80, 24, [], false, undefined, undefined, undefined, 'old-proc');
+      expect(mockSend.mock.calls[0][1]).toMatchObject({ continueOf: 'old-proc' });
+      expect(mockSend.mock.calls[0][1]).not.toHaveProperty('autoContinue');
+
+      autoContinueSetting.apply(false);
+      try {
+        processStore.spawnProcess('sm-1', 'claude', 80, 24, [], false, undefined, undefined, undefined, 'old-proc');
+        expect(mockSend.mock.calls[1][1]).toMatchObject({ continueOf: 'old-proc', autoContinue: false });
+        // Not a restart: nothing to continue, nothing to say.
+        processStore.spawnProcess('sm-1', 'bash', 80, 24);
+        expect(mockSend.mock.calls[2][1]).not.toHaveProperty('autoContinue');
+      } finally {
+        autoContinueSetting.apply(true);
+      }
     });
 
     it('returns the correlationId for matching spawned responses', () => {
@@ -965,6 +983,20 @@ describe('processStore', () => {
       expect(sm1!.processIds.sort()).toEqual(['proc-a', 'proc-b']);
       expect(sm2!.processIds).toEqual(['proc-c']);
     });
+
+    it.each(['connection:daemonRestarted', 'connection:daemonUpgraded'])(
+      'asks on %s for this computer too: the page\'s own link never dropped', (event) => {
+        spawnLive('sm-1', 'chat-1');
+        mockSend.mockClear();
+
+        emit(event, { connectionKey: 'me@host:22', previousDaemonInstanceId: 'd-x' });
+        expect(mockSend).not.toHaveBeenCalled();
+
+        emit(event, { connectionKey: 'local', daemonInstanceId: 'd-2', previousDaemonInstanceId: 'd-1' });
+        expect(mockSend).toHaveBeenCalledWith('session:reconcile', {
+          sessions: [{ sessionManagerId: 'sm-1', processIds: ['chat-1'], daemonInstanceId: 'd-1' }]
+        });
+      });
 
     it('excludes remote session managers (reconciled via the workspace path)', () => {
       remoteManagerIds.add('sm-remote');

@@ -117,6 +117,23 @@ test.describe('folder download lands on this computer', () => {
       const tray = page.getByTestId('transfers-tray');
       await expect(tray.getByTestId('transfer-open-folder'), 'the finished folder download offers Open folder')
         .toBeVisible({ timeout: 60_000 });
+      // The tray fits its row: the name, the summary, Open folder and the dismiss each have their
+      // own space inside the card. A fixed-width card drew the button over the text and the ×
+      // over the button.
+      const item = tray.locator('[data-testid="transfers-tray-item"][data-status="complete"]').first();
+      const boxes = await Promise.all([
+        tray, item.getByTestId('transfer-name'), item.locator('.transfer-detail'),
+        item.getByTestId('transfer-open-folder'), item.getByTestId('transfers-tray-dismiss')
+      ].map(async (l) => (await l.boundingBox())!));
+      const [card, ...parts] = boxes;
+      const overlaps = (a: typeof card, b: typeof card) =>
+        a.x < b.x + b.width - 0.5 && b.x < a.x + a.width - 0.5 && a.y < b.y + b.height - 0.5 && b.y < a.y + a.height - 0.5;
+      for (let i = 0; i < parts.length; i++) {
+        expect(parts[i].x, `part ${i} starts inside the card`).toBeGreaterThanOrEqual(card.x - 0.5);
+        expect(parts[i].x + parts[i].width, `part ${i} ends inside the card`).toBeLessThanOrEqual(card.x + card.width + 0.5);
+        for (let j = i + 1; j < parts.length; j++) expect(overlaps(parts[i], parts[j]), `parts ${i} and ${j} overlap`).toBe(false);
+      }
+      await expect(item.getByTestId('transfer-name')).toHaveAttribute('title', 'proj/');
       await expect(page.locator('.desktop-content:not(.hidden)').getByText(/Sync complete: proj\/ \(4 files/))
         .toBeVisible({ timeout: 10_000 });
 

@@ -157,8 +157,8 @@
     else announcement = 'Skipped';
   }
 
-  /** The project's queue, the column's "panels" for J/K: newest first, as the rail lists them. */
-  const panels = $derived(ref?.windowKey ? notices.forProject(ref.windowKey) : []);
+  /** The project's current notices, the column's "panels" for J/K: the rail's list, the one shown here included. */
+  const panels = $derived(ref?.windowKey ? notices.listsFor(ref.windowKey, desktopId).current : []);
 
   function stepPanel(to: 'next' | 'prev' | 'first' | 'last') {
     if (!panels.length || !ref) return;

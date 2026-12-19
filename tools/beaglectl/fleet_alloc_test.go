@@ -122,9 +122,9 @@ func TestFleetHook_OffUnlessOptedIn(t *testing.T) {
 
 const statsReply = `{"days":2,"from":"2026-12-03","to":"2026-12-04","timeZone":"UTC","at":1764849600000,
  "hosts":[{"host":"buildhost3","machines":["buildhost3"],"capacityCores":32,
-   "days":[{"date":"2026-12-03","runs":15,"kinds":{"build":10,"test":5},"failures":1,"cpuHours":96,"wallHours":4,"bookedCoreHours":120,"waited":15,"waitP50Seconds":0,"waitP90Seconds":300,"capacityCores":32,"usedCores":4,"utilisation":0.126},
+   "days":[{"date":"2026-12-03","runs":15,"kinds":{"build":10,"test":5},"failures":1,"cancelled":4,"cpuHours":96,"wallHours":4,"bookedCoreHours":120,"waited":15,"waitP50Seconds":0,"waitP90Seconds":300,"capacityCores":32,"usedCores":4,"utilisation":0.126},
            {"date":"2026-12-04","runs":0,"kinds":{},"failures":0,"cpuHours":0,"wallHours":0,"bookedCoreHours":0,"waited":0,"capacityCores":32,"usedCores":0,"utilisation":0}],
-   "total":{"date":"total","runs":15,"kinds":{"build":10,"test":5},"failures":1,"cpuHours":96,"wallHours":4,"bookedCoreHours":120,"waited":15,"waitP50Seconds":0,"waitP90Seconds":300,"utilisation":0.0833}}],
+   "total":{"date":"total","runs":15,"kinds":{"build":10,"test":5},"failures":1,"cancelled":4,"cpuHours":96,"wallHours":4,"bookedCoreHours":120,"waited":15,"waitP50Seconds":0,"waitP90Seconds":300,"utilisation":0.0833}}],
  "fleet":{"host":"fleet","machines":["buildhost3"],"capacityCores":32,"days":[],"total":{"date":"total","runs":15,"kinds":{},"failures":1,"cpuHours":96,"wallHours":4,"bookedCoreHours":120,"waited":15}},
  "trend":{"verdict":"not-enough-data","windowDays":0},
  "collection":[{"machine":"buildhost3","collectedAt":1764849000000,"attemptedAt":1764849000000,"counted":3},{"machine":"mac","attemptedAt":1764849000000,"error":"tman: unknown flag --all","counted":0}],
@@ -141,10 +141,36 @@ func TestFleetStats_PrintsEachHostsDays_TheTrend_AndWhatWasNotRead(t *testing.T)
 	}
 	s := out.String()
 	for _, want := range []string{"BUILDHOST3 (32 cores)", "2026-12-03", "build 10, test 5", "13%", "5m", "not enough history yet",
-		"2 stored hours, kept 400 days.", "mac: tman: unknown flag --all"} {
+		"2 stored hours, kept 400 days.", "mac: tman: unknown flag --all",
+		// a daemon from before outcomes: its failures cannot be split, so they print as "+N?", never as fleet faults
+		"RUNS   INFRA INFRA% VERDICT CANCL", "2026-12-03    15    0+1?      -       0     4", "+N?: failures recorded before"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("stats lacks %q:\n%s", want, s)
 		}
+	}
+}
+
+const statsOutcomeReply = `{"days":1,"from":"2026-12-04","to":"2026-12-04","timeZone":"UTC",
+ "hosts":[],
+ "fleet":{"host":"fleet","machines":["build-x"],"capacityCores":32,"days":[],"total":{"date":"total","runs":40,"kinds":{"test":40},"failures":5,"cancelled":2,
+   "cpuHours":10,"wallHours":4,"bookedCoreHours":21,"waited":15,"passed":20,"verdicts":15,"infraFailures":4,"infraCauses":{"queue-timeout":3,"lost":1},
+   "cancelledBySystem":1,"fleetFaults":5,"infraFailureRate":0.119,"unclassifiedRuns":0,"unclassifiedFailures":0,"bookedOverUsedCores":2.1,"bookedOverPeakMem":3.4}},
+ "trend":{"verdict":"steady","windowDays":3},"collection":[],"storedHours":1,"retentionDays":400}`
+
+func TestFleetStats_ShowsFleetFaultsApartFromVerdicts_AndTheirCauses(t *testing.T) {
+	f := &fakeFleet{replies: map[string][]string{"fleet.stats": {statsOutcomeReply}}}
+	cli, out, errOut := newFleetCLI(f)
+	if code := cli.run([]string{"stats"}); code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	s := out.String()
+	for _, want := range []string{"total         40       5    12%      15     2", "2.1x   3.4x", "fleet faults by cause: lost 1, queue-timeout 3"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("stats lacks %q:\n%s", want, s)
+		}
+	}
+	if strings.Contains(s, "+N?") {
+		t.Errorf("a classified day was called unsplit:\n%s", s)
 	}
 }
 
@@ -160,5 +186,37 @@ func TestFleetStats_Json_IsTheDaemonsAnswer_AndABadDaysIsRefused(t *testing.T) {
 	cli, _, errOut := newFleetCLI(f)
 	if code := cli.run([]string{"stats", "--days", "soon"}); code == 0 || !strings.Contains(errOut.String(), "--days") {
 		t.Fatalf("exit %d: %s", code, errOut)
+	}
+}
+
+const diskSnapshot = `{"rev":5,"at":1764590400000,"machines":[
+ {"name":"runner-a","role":"runner","reach":"ssh","state":"ok","host":"runner-a","os":"linux","surface":"native","queues":[],
+  "volumes":[{"mount":"/","totalMb":479118,"freeMb":675,"level":"error"}],
+  "alerts":[{"kind":"disk","level":"error","reason":"/ 675 MB free (0.1%)"}]},
+ {"name":"runner-b","role":"runner","reach":"ssh","state":"ok","host":"runner-b","os":"linux","surface":"native","queues":[],
+  "volumes":[{"mount":"/home","totalMb":1048576,"freeMb":614400,"level":"ok"}]},
+ {"name":"runner-win","role":"e2e","reach":"ssh","state":"ok","host":"runner-win","os":"windows","surface":"native","queues":[]}],
+ "allocations":[]}`
+
+func TestFleetTop_ShowsEachMachinesFreeDisk_TheDaemonsWarning_AndUnknownAsUnknown(t *testing.T) {
+	f := &fakeFleet{replies: map[string][]string{"fleet.allocation": {diskSnapshot}}}
+	cli, out, errOut := newFleetCLI(f)
+	cli.now = func() time.Time { return time.UnixMilli(1764590400000) }
+	if code := cli.run([]string{"top"}); code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	s := out.String()
+	for _, want := range []string{"DISK", "675 MB free [error]", "600.0 GB free ", "error runner-a disk: / 675 MB free (0.1%)"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("top lacks %q:\n%s", want, s)
+		}
+	}
+	for _, line := range strings.Split(s, "\n") {
+		if strings.HasPrefix(line, "runner-win") && !strings.Contains(line, "unknown") {
+			t.Errorf("a disk the daemon could not read must read unknown: %q", line)
+		}
+		if strings.HasPrefix(line, "runner-b") && strings.Contains(line, "[") {
+			t.Errorf("an ok disk carries no level: %q", line)
+		}
 	}
 }

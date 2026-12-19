@@ -265,6 +265,19 @@ public class ProgramResumeTests
     }
 
     [Fact]
+    public void TheOwnerOfTheRecordIsTheVerifiedReporter_AndNoneForASynthesisedOne()
+    {
+        var rig = new Rig();
+        Assert.Null(rig.Tracker.CurrentOwner);
+        rig.Tracker.Synthesize(new ResumeCommand(["claude", "--resume", "0f8fad5b-d9cb-469f-a165-70867728950e"], "/w"));
+        Assert.Null(rig.Tracker.CurrentOwner); // BeagleTerm built it: no process to end
+        rig.Report(300, Argv("claude", "--resume", "0f8fad5b-d9cb-469f-a165-70867728950e"));
+        Assert.Equal(new ProcIdentity(300, 30), rig.Tracker.CurrentOwner);
+        rig.Report(400, Argv("claude")); // not a descendant: never an owner
+        Assert.Equal(300, rig.Tracker.CurrentOwner!.Value.Pid);
+    }
+
+    [Fact]
     public void TheRootItselfMayReport()
     {
         var rig = new Rig();

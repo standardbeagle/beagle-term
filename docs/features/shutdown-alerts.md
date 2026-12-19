@@ -122,10 +122,17 @@ anything (`Shutdown/ShutdownLedger.cs`, the daemon's decision; the window only c
   during the wait, and a stopped thing never comes back. A cancelled plan drops its records and tells each agent that was
   working to carry on. A stop with no plan (`server.shutdown {immediately}`) records at its final step.
 - **Decided by the next daemon.** Restore's `sm.reconcile` / `sm.listProcesses` (with `resumeFor`) answers
-  `continuable: { <old id>: { restart, continue, why, cut, action } }` beside `resumable`, for records stamped with another
+  `continuable: { <old id>: { restart, continue, why, cut, action, cwd } }` beside `resumable`, for records stamped with another
   daemon's instance id. `restart`: on (`BEAGLE_AUTO_RESTART`, default on) and re-runnable. `continue`: an agent that was
   not idle at the announcement - working, waiting on the user, or unknown (a stray "continue" at an idle prompt costs
   little; a stranded agent is what this exists to end).
+- **Back where the work was.** Each record keeps the directory its work was in at the cut (`WorkCwd`, decided by
+  the daemon): a terminal spawned as an agent (`claude -c`) where it started; a shell with an agent inside where that
+  agent runs; anything else where it is now (its shell's OSC 7, else its foreground program's directory, else its own).
+  A spawn naming `continueOf` starts there whatever `cwd` the window sends - the window only knows where the terminal
+  was first STARTED, and `claude --continue` / `agy --continue` pick the newest conversation of the directory they start
+  in. A directory that no longer exists falls back to the window's `cwd`. `cwd` on `continuable` spares the user the
+  "Restart in..." question when the window recorded no start directory.
 - **Re-run by default.** Builds, test runs, lints and checks start over. Not re-run: a spawn with `once`
   (`beaglectl op start --once`), and command lines matching `RerunPolicy` (`git push`, `gh pr merge`, `gh release create`,
   `tman push-win`, `tman install-win`, `npm`/`pnpm`/`cargo publish`, `dotnet nuget push`, `docker push`, plus
@@ -179,6 +186,15 @@ logged with its reason. `BEAGLE_AUTO_RESTART=off` stops all of it.
   (`ChatContinuation`, `*.created {continued}`). A chat that was done stays recovered until the user acts. `/claude`
   (a pipes process) gets the same: the restart names the old process (`continueOf`) and `process:spawned` carries
   `continue.text`, which the chat sends once.
+- **Only a proven resume is continued.** The continuation goes only to a conversation the agent took back: ACP after
+  `session/load` answered (`AcpService.ContextRestoredOf`; `acp.created {contextRestored}` says which — `false` is a
+  fresh session in place of the one asked for, and the chat says so above its first message), `/claude` once the CLI
+  resumed with `--resume` has announced itself (its init; a CLI that refuses the id exits first and the chat starts
+  fresh with the same notice). A fresh conversation told to "continue what you were doing" has nothing to continue
+  and invents something. The record is taken either way. The user's setting (Settings > Shell > Agent chats >
+  "Continue after an upgrade", `settings.agents.autoContinue`) is a fact on the restart, `autoContinue: false` on
+  `acp.create` / `process.spawn`: the record is still taken and the chat still resumed (a claude in a shell is still
+  typed back), but nothing is sent or typed to continue it.
 - **Claude inside a shell tile.** A Claude the user started at a bash prompt has no resume record of its own. At the
   announcement the daemon finds it under the shell and its conversation - the id in its argv, else the newest
   conversation of the directory it runs in (`Shutdown/ShellAgentResume.cs`) - and records `claude … --resume <id>`. The

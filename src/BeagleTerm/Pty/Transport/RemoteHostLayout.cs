@@ -155,9 +155,29 @@ internal sealed class RemoteHostLayout
     /// leftovers are swept by the daemon. The daemon removes the variable from its own environment
     /// at startup, so the user's shells and their programs never inherit it.
     /// </para>
+    /// <para>
+    /// A relay (the default) also runs without cultures (<see cref="GlobalizationFallback.RelayWord"/>),
+    /// so it starts on a host with no ICU. The daemon's words depend on the host and are in
+    /// <c>$_GENV</c>: pass <paramref name="daemon"/> only in a script that ran
+    /// <see cref="HostIcu.LaunchWordsScript"/> first.
+    /// </para>
     /// </summary>
-    public string WithInstance(string command) =>
-        $"env {BeagleTermPaths.InstanceVariable}={Instance} {MallocArenaMax} {DaemonLaunchEnvironment.DisableDebugger} {command}";
+    public string WithInstance(string command, bool daemon = false) =>
+        WithInstance(command, Environment.GetEnvironmentVariable(MinimalShells.Variable), daemon);
+
+    /// <summary>
+    /// <see cref="WithInstance(string)"/> with this GUI's <see cref="MinimalShells.Variable"/> passed in.
+    /// An E2E backend's remote daemons start their shells minimal too, so a WSL or SSH fixture's
+    /// <c>~/.bashrc</c> is no more part of a run than the local box's profile; the daemon itself
+    /// still ignores it on the default instance, and so does this prefix.
+    /// </summary>
+    internal string WithInstance(string command, string? minimalShellsFlag, bool daemon = false)
+    {
+        var minimal = MinimalShells.LaunchAssignment(minimalShellsFlag, IsDefault) is { } m ? m + " " : "";
+        var globalization = daemon ? "$_GENV" : GlobalizationFallback.RelayWord;
+        return $"env {BeagleTermPaths.InstanceVariable}={Instance} {MallocArenaMax} {DaemonLaunchEnvironment.DisableDebugger} " +
+               $"{globalization} {minimal}{command}";
+    }
 
     /// <summary>The glibc arena cap every remote daemon and relay is launched with.</summary>
     public const string MallocArenaMax = "MALLOC_ARENA_MAX=2";

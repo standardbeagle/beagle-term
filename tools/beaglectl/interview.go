@@ -993,6 +993,10 @@ Start with 3-5 questions; each answer says the active "seconds" it took, and "ne
 next round. Questions the user did not get to come back "skipped": ask them in a later round.
 The id defaults to "interview" (or pass --id). Every command takes --host and --as.`
 
+func init() {
+	declareTargets("interview", map[string]int{"ask": 1, "wait": 1, "summary": 1, "close": 1}, "--id")
+}
+
 func cmdInterview(args []string) {
 	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" || args[0] == "help" {
 		fmt.Fprintln(os.Stderr, interviewUsage)

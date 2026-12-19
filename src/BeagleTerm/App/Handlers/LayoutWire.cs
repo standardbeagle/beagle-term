@@ -64,6 +64,9 @@ internal static class LayoutWire
         // What was live and blocked in it when it was closed: { live: { kind: n }, blocked: { kind: n } }.
         // Null while it is a tab, and for a desktop detached before this was recorded.
         closeSummary = d.CloseSummary is { } summary ? new { live = summary.Live, blocked = summary.Blocked } : null,
+        // The desktop's home machine (DesktopHomeHost): `local` or its first terminal's source URI. Null for a desktop
+        // that never held a terminal, and from a daemon that predates it.
+        homeHostKey = d.HomeHostKey,
         processes = d.Processes.Select(p => new
         {
             id = p.Id,
@@ -90,6 +93,9 @@ internal static class LayoutWire
             // Where the name came from ("user" | "auto"; null for an older row): the rail and the
             // dock lead with a chosen name, and with the project for an automatic one.
             nameSource = p.NameSource,
+            // Where it was last seen working (JSON the window recorded): the Projects lens keeps a
+            // terminal under its project while its host cannot be reached. Null = never reported.
+            place = p.Place,
             // Pane or drawer, a pinned size, and the dock column: the daemon's, applied by restore
             // exactly as desktop.changed rows are. Null = never placed = a pane.
             placement = p.Placement is { } pl

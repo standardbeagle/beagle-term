@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using BeagleTerm.SessionServer.WindowsShells;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using BeagleTerm.PowerShell;
@@ -1567,6 +1568,9 @@ internal sealed class SessionManagerInstance : IDisposable
     /// </summary>
     internal Func<string?> JobControlBash { get; set; } = () => JobControlParent.FindBash();
 
+    /// <summary>This host's Windows side (a seam for tests, like <see cref="JobControlBash"/>).</summary>
+    internal WindowsShellHost WindowsHost { get; set; } = WindowsShellHost.Current;
+
     public async Task<ManagedProcess> SpawnProcessAsync(
         string command, string[]? args, int cols, int rows,
         Action<string, string, int>? onExited,
@@ -1678,12 +1682,24 @@ internal sealed class SessionManagerInstance : IDisposable
                     claudeResume = ProgramResumeTracker.SynthesisOnly(Save, stopping);
                 }
             }
+            // A Windows shell on a WSL host (docs/features/windows-shells.md): found, checked and given its
+            // folder now, on every start, a restart's included. Nothing of this terminal's crosses into Windows.
+            WindowsShellLaunch? windows = null;
+            if (WindowsShellCommand.Is(program))
+            {
+                windows = await WindowsHost.ResolveAsync(program, programArgs, cwd, cancellationToken);
+                WindowsShellHost.ApplyEnvironment(env, windows.InteropSocket);
+                (program, programArgs, cwd) = (windows.Executable, windows.Args, windows.Cwd);
+            }
             (var resolvedCommand, var resolvedArgs) = AiCliOverride.Resolve(program, programArgs);
             // A bare name is found the way the user's shell would find it (~/.bashrc PATH
             // entries the non-interactive daemon never inherited) — see SpawnCommandResolver.
             // `env` carries this session's own PATH (SessionEnvironment overlay), which is
             // searched first, so a directory the user added with $env:PATH is honoured.
             var executable = SpawnCommandResolver.Resolve(resolvedCommand, env, Log);
+            // E2E only: a shell starts without the box's profile or rc files (MinimalShells). After
+            // resolution, so a full path is recognised; the recorded command and args stay as asked.
+            (executable, resolvedArgs) = MinimalShellPolicy.Apply(executable, resolvedArgs);
 
             // A terminal program gets a job-control parent where the host has one, so Ctrl+Z
             // suspends it instead of being discarded (JobControlParent). Decided after resolution,
@@ -1692,7 +1708,8 @@ internal sealed class SessionManagerInstance : IDisposable
             // stop of the job is honoured and the parent then stops ITSELF until process.resume — which
             // nobody sends to an operation, so the whole tree sits in state T (a fleet build did, for
             // fifty minutes). Launched directly, the program's group is orphaned and the stop is discarded.
-            var jobParent = usePty && jobControl ? JobControlBash() : null;
+            // Nor for a Windows shell: Ctrl+Z is that shell's own key, and nothing on this side can be suspended.
+            var jobParent = usePty && jobControl && windows is null ? JobControlBash() : null;
 
             try
             {
@@ -1742,7 +1759,9 @@ internal sealed class SessionManagerInstance : IDisposable
             };
             managed = new ManagedProcess(model, ptyConnection, onExited, hasScreen: usePty)
             {
-                UnderJobParent = jobParent is not null
+                UnderJobParent = jobParent is not null,
+                ShellTitle = windows?.Title,
+                OpeningQuery = windows is not null && usePty ? new OpeningCursorQuery() : null,
             };
             if (resume is not null) managed.BindResume(resume);
             if (claudeResume is not null) managed.BindClaudeResume(claudeResume, spawnArgv, cwd);
@@ -2401,7 +2420,8 @@ internal sealed class ConsoleProcess
 
     /// <summary>The on-disk shape of one entry. <c>Data</c> stays a JsonElement on the way back.</summary>
     private sealed record PersistedEntry(
-        string Id, long Seq, DateTime Timestamp, string Kind, JsonElement? Data, string? ExecutionId);
+        string Id, long Seq, DateTime Timestamp, string Kind, JsonElement? Data, string? ExecutionId,
+        long? ConsoleSeq = null, string? AcceptId = null);
 
     internal const string TranscriptKind = "console";
 
@@ -2539,7 +2559,9 @@ internal sealed class ConsoleProcess
                     Timestamp = p.Timestamp,
                     Kind = kind,
                     Data = p.Data,
-                    ExecutionId = p.ExecutionId
+                    ExecutionId = p.ExecutionId,
+                    ConsoleSeq = p.ConsoleSeq,
+                    AcceptId = p.AcceptId,
                 }, ConsoleHistoryBudget.SeededEntryBytes(line.Length, p.ExecutionId), line));
             }
             catch (JsonException) { unreadable.Add(line); /* one bad line does not cost the transcript */ }
@@ -2577,7 +2599,7 @@ internal sealed class ConsoleProcess
             _history.Enqueue((new HistoryEntryModel
             {
                 Id = e.Id, Seq = _nextSeq++, Timestamp = e.Timestamp, Kind = e.Kind,
-                Data = e.Data, ExecutionId = e.ExecutionId
+                Data = e.Data, ExecutionId = e.ExecutionId, ConsoleSeq = e.ConsoleSeq, AcceptId = e.AcceptId
             }, bytes));
             _bytes += bytes;
         }
@@ -2616,7 +2638,7 @@ internal sealed class ConsoleProcess
     {
         id = e.Id, seq = e.Seq, timestamp = e.Timestamp,
         kind = e.Kind.ToString().ToLowerInvariant(),
-        data = payload, executionId = e.ExecutionId
+        data = payload, executionId = e.ExecutionId, consoleSeq = e.ConsoleSeq, acceptId = e.AcceptId
     }, PersistJson);
 
     /// <param name="maxHistoryBytes">The timeline's byte budget; null takes <see cref="ConsoleHistoryBudget.MaxBytes"/>.</param>
@@ -2693,9 +2715,11 @@ internal sealed class ConsoleProcess
     }
 
     /// <summary>Marks the start of an execution: the command line as the user typed it.</summary>
-    public HistoryEntryModel AppendCommand(string command, string executionId)
+    /// <param name="consoleSeq">The CLI order it was accepted under (<see cref="HistoryEntryModel.ConsoleSeq"/>), if any.</param>
+    /// <param name="acceptId">The CLI accept id, if any.</param>
+    public HistoryEntryModel AppendCommand(string command, string executionId, long? consoleSeq = null, string? acceptId = null)
     {
-        return Append(HistoryEntryKind.Command, command, executionId);
+        return Append(HistoryEntryKind.Command, command, executionId, consoleSeq is > 0 ? (consoleSeq, acceptId) : null);
     }
 
     /// <summary>Marks the end of an execution with its exit code.</summary>
@@ -2838,7 +2862,8 @@ internal sealed class ConsoleProcess
         return (throughSeq, cleared);
     }
 
-    private HistoryEntryModel Append(HistoryEntryKind kind, object? data, string? executionId = null)
+    private HistoryEntryModel Append(HistoryEntryKind kind, object? data, string? executionId = null,
+        (long? Seq, string? AcceptId)? consoleOrder = null)
     {
         // The payload — the only part that can be expensive — is serialized BEFORE a seq is
         // taken, outside the lock. The seq, the envelope and the enqueue then happen in ONE
@@ -2870,7 +2895,7 @@ internal sealed class ConsoleProcess
 
         lock (_lock)
         {
-            var entry = AppendLocked(kind, data, executionId, bytes);
+            var entry = AppendLocked(kind, data, executionId, bytes, consoleOrder);
             // Ordered against a whole-file rewrite too: an entry the rewrite already covers — or
             // dropped — must not be appended after it. See _persistedThroughSeq. The enqueue never
             // blocks (the store's writer does the I/O).
@@ -2896,7 +2921,7 @@ internal sealed class ConsoleProcess
     /// (<see cref="Append"/>); null weighs it here, for the daemon's own small system entries.
     /// </param>
     private HistoryEntryModel AppendLocked(HistoryEntryKind kind, object? data, string? executionId = null,
-        long? bytes = null)
+        long? bytes = null, (long? Seq, string? AcceptId)? consoleOrder = null)
     {
         var entry = new HistoryEntryModel
         {
@@ -2905,7 +2930,9 @@ internal sealed class ConsoleProcess
             Timestamp = DateTime.UtcNow,
             Kind = kind,
             Data = data,
-            ExecutionId = executionId
+            ExecutionId = executionId,
+            ConsoleSeq = consoleOrder?.Seq,
+            AcceptId = consoleOrder?.AcceptId,
         };
         var size = bytes ?? ConsoleHistoryBudget.EntryBytes(data);
         _history.Enqueue((entry, size));

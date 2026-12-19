@@ -56,6 +56,10 @@ func cmdWidgetPublish(args []string) {
 	os.Exit(runWidget(c, args[0], rest, readStdin, os.ReadFile, os.Stdout, os.Stderr))
 }
 
+func init() {
+	declareTargets("widget", map[string]int{"publish": 1, "remove": 1, "rm": 1})
+}
+
 func runWidget(c caller, sub string, args []string, stdin func() (string, error),
 	readFile func(string) ([]byte, error), out, errOut io.Writer) int {
 	fail := func(format string, a ...any) int {

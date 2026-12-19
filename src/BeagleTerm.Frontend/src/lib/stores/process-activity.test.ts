@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { processActivity } from './process-activity.svelte';
+import { processActivity, readInferred } from './process-activity.svelte';
 
 describe('processActivity', () => {
   beforeEach(() => processActivity.reset());
@@ -15,6 +15,22 @@ describe('processActivity', () => {
     processActivity.apply({ processId: 'p1', state: 'working' });
     expect(processActivity.get('p1')?.state).toBe('working');
     expect(processActivity.get('p1')?.evidence).toBeUndefined();
+  });
+
+  it('keeps the daemon\'s inferred guess as display text, and drops one it cannot read', () => {
+    processActivity.apply({
+      processId: 'p1', state: 'idle', agent: 'codex',
+      inferred: { state: 'needs-input', title: 'Asks to approve the deploy', at: 5, model: 'claude-haiku-5-5', inferred: true }
+    });
+    expect(processActivity.get('p1')?.inferred).toEqual({ state: 'needs-input', title: 'Asks to approve the deploy', at: 5, model: 'claude-haiku-5-5' });
+    // The guess never changes the state: the daemon's verdict stands.
+    expect(processActivity.get('p1')?.state).toBe('idle');
+    // Gone from the next push (the program spoke for itself): gone here.
+    processActivity.apply({ processId: 'p1', state: 'working', agent: 'codex' });
+    expect(processActivity.get('p1')?.inferred).toBeUndefined();
+    expect(readInferred({ state: 'busy', title: 'x' })).toBeUndefined();
+    expect(readInferred({ state: 'idle', title: '  ' })).toBeUndefined();
+    expect(readInferred('idle')).toBeUndefined();
   });
 
   it('keeps the daemon\'s background phase, and its other-task count, only on a working state', () => {

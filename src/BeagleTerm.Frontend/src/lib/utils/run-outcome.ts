@@ -1,0 +1,95 @@
+/**
+ * How a finished command, terminal, operation or check ended — the session daemon's `outcome`
+ * (RunOutcome.cs): `passed`, `failed-verdict`, `infra-failed`, `cancelled`, `unknown`.
+ *
+ * A failing test is a success for the terminal: a run that executed and delivered a verdict
+ * (failing tests, lint findings, a build error in the user's code) is a FINDING, shown plainly —
+ * never a red terminal, a red tab, an alarm or an attention escalation. Only the machinery's own
+ * faults alert, and the daemon says which (`alerts`). This module only reads what it sent; it
+ * never re-decides from an exit code. Pure, so the rendering rules are tested without a component.
+ */
+
+export type RunOutcomeKind = 'passed' | 'failed-verdict' | 'infra-failed' | 'cancelled' | 'unknown';
+
+export interface RunOutcome {
+  outcome: RunOutcomeKind;
+  /** A short word for why (`tests-failed`, `tool-missing`, `lost`, …), or null. */
+  cause?: string | null;
+  /** For a cancel: `owner`, `system` or `relocated`. */
+  cancelledBy?: string | null;
+  /** The daemon's answer to "is this the machinery's fault": an infra failure, or a cancel by the system. */
+  alerts: boolean;
+}
+
+const KINDS: ReadonlySet<string> = new Set(['passed', 'failed-verdict', 'infra-failed', 'cancelled', 'unknown']);
+
+/** The outcome off the wire, or undefined when there is none (still running, or an older daemon). */
+export function parseRunOutcome(raw: unknown): RunOutcome | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.outcome !== 'string' || !KINDS.has(r.outcome)) return undefined;
+  return {
+    outcome: r.outcome as RunOutcomeKind,
+    cause: typeof r.cause === 'string' ? r.cause : null,
+    cancelledBy: typeof r.cancelledBy === 'string' ? r.cancelledBy : null,
+    alerts: r.alerts === true
+  };
+}
+
+/** Whether to alarm: only what the daemon said was the machinery's fault. No outcome never alarms. */
+export function outcomeAlerts(o: RunOutcome | undefined | null): boolean {
+  return o?.alerts === true;
+}
+
+/**
+ * How a result is drawn: `success` (green tick), `finding` (a verdict to read — neutral, informative),
+ * `alarm` (the machinery failed — red), `muted` (cancelled, not known, or no outcome sent).
+ */
+export type OutcomeTone = 'success' | 'finding' | 'alarm' | 'muted';
+
+export function outcomeTone(o: RunOutcome | undefined | null): OutcomeTone {
+  if (!o) return 'muted';
+  if (o.alerts) return 'alarm';
+  if (o.outcome === 'passed') return 'success';
+  if (o.outcome === 'failed-verdict') return 'finding';
+  return 'muted';
+}
+
+const CAUSE_WORDS: Record<string, string> = {
+  'tests-failed': 'tests failed',
+  vacuous: 'no tests ran',
+  errors: 'errors found',
+  'harness-unreadable': 'test harness could not read its results',
+  'report-unreadable': 'test report unreadable',
+  usage: 'invoked wrongly',
+  missing: 'a dependency is missing',
+  'host-busy': 'host too busy to judge',
+  tempfail: 'host busy, nothing ran',
+  timeout: 'timed out',
+  'tool-missing': 'program not found',
+  'killed-sigkill': 'killed',
+  lost: 'lost',
+  transport: 'connection lost',
+  'session-busy': 'session busy',
+  sync: 'could not change directory',
+  internal: 'internal error',
+  'runspace-abandoned': 'session given up',
+  'session-stopping': 'session stopping',
+  interrupted: 'interrupted',
+  cancelled: 'cancelled',
+  abandoned: 'did not stop',
+  'exit-unknown': 'exit status not known',
+  'record-evicted': 'record dropped'
+};
+
+/** The cause in words for a tooltip ("tests failed", "program not found"), or null. */
+export function causeWords(o: RunOutcome | undefined | null): string | null {
+  const c = o?.cause;
+  if (!c) return null;
+  if (CAUSE_WORDS[c]) return CAUSE_WORDS[c];
+  const exit = /^exit-(-?\d+)$/.exec(c);
+  if (exit) return `exit ${exit[1]}`;
+  const sig = /^signal-(\d+)$/.exec(c);
+  if (sig) return `signal ${sig[1]}`;
+  return c.replace(/-/g, ' ');
+}

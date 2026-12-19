@@ -102,3 +102,29 @@ export function hasDrawn(buf: ShrinkBuffer & { readonly type?: 'normal' | 'alter
   }
   return false;
 }
+
+/**
+ * A card-sized window onto a running terminal (docs/features/cli.md, Decision 2: the focused card's 60 % and the
+ * others' 3-line glance). The terminal keeps its full size — its rows, and so the PTY's, never change for a card
+ * size — and this says how tall the visible window is and how far the terminal is slid up inside it, so the rows
+ * that matter (the last drawn row and the cursor, whichever is lower) sit at the window's bottom.
+ *
+ * @param rows        the terminal's row count (the PTY's)
+ * @param usedLines   rows drawn, counted over the whole buffer (computeShrinkHeight)
+ * @param baseY       the first row of the live screen within the buffer (scrollback above it)
+ * @param cursorY     the cursor's row within the live screen
+ * @param maxPx       the window's ceiling (the card's size), terminal area only
+ */
+export function cardWindow(
+  view: { rows: number; usedLines: number; baseY: number; cursorY: number },
+  cellHeight: number,
+  maxPx: number
+): { heightPx: number; offsetPx: number } {
+  if (!(cellHeight > 0) || !(view.rows > 0)) return { heightPx: Math.max(0, maxPx), offsetPx: 0 };
+  const lastDrawn = view.usedLines - 1 - view.baseY;
+  const bottom = Math.min(view.rows - 1, Math.max(0, view.cursorY, lastDrawn));
+  const contentPx = (bottom + 1) * cellHeight;
+  const ceiling = Math.max(cellHeight, Math.floor(maxPx / cellHeight) * cellHeight);
+  const heightPx = Math.min(contentPx, ceiling);
+  return { heightPx, offsetPx: contentPx - heightPx };
+}

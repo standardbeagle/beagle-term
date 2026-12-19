@@ -51,14 +51,21 @@ export class ObjectRowActions {
   #destroyed = false;
 
   readonly #inViewer: () => boolean;
+  readonly #onView: () => ((path: string) => void) | undefined;
 
   /**
    * `inViewer`: the rows are shown inside the file viewer (its folder view), so a file they open
    * goes back to this folder when it is closed rather than closing the viewer.
    */
-  constructor(getSessionManagerId: () => string | undefined, inViewer: () => boolean = () => false) {
+  constructor(
+    getSessionManagerId: () => string | undefined,
+    inViewer: () => boolean = () => false,
+    /** Where a file's View goes instead of the viewer overlay (a folder shown as a panel: a panel beside it). */
+    onView: () => ((path: string) => void) | undefined = () => undefined
+  ) {
     this.#getSessionManagerId = getSessionManagerId;
     this.#inViewer = inViewer;
+    this.#onView = onView;
   }
 
   /** The session these rows belong to: the one that produced them, when the caller said. */
@@ -119,6 +126,11 @@ export class ObjectRowActions {
         // Opens the overlay directly, owned by the process whose session listed the file — the
         // same state `/edit` and `/view` use.
         if (!resolved) break;
+        const onView = action.actionType === 'view' ? this.#onView() : undefined;
+        if (onView) {
+          onView(resolved);
+          break;
+        }
         const overlay = this.#overlayManager.activeOverlay;
         const target = this.producingProcess();
         if (!target) return this.#refuse(action, SESSION_GONE);

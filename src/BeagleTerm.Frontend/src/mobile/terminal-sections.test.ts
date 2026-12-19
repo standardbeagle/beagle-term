@@ -61,7 +61,7 @@ describe('Terminals sections', () => {
       card({ processId: 'idle', state: 'idle' }),
       card({ processId: 'ask', state: 'needs-input' }),
       card({ processId: 'busy', state: 'working', lastOutputAt: NOW - 1000 }),
-      card({ processId: 'stuck', state: 'working', lastOutputAt: NOW - 10 * 60_000 }),
+      card({ processId: 'stuck', state: 'working', lastOutputAt: NOW - 10 * 60_000, quiet: { since: NOW - 10 * 60_000 } }),
       card({ processId: 'gone', state: 'idle' }, NOW, false)
     ];
     expect(ids(cards)).toEqual([

@@ -59,7 +59,8 @@ export interface WindowCommandDeps {
     closeEditor(overlay: WindowOverlay): void;
     updateEditorBuffer(overlay: WindowOverlay, content: string, dirty: boolean): void;
     editorController(overlay: WindowOverlay): EditorController | undefined;
-    openViewer(overlay: WindowOverlay, path: string, opts: { ownerProcessId: string; focus?: boolean }): void;
+    /** `hostKey`: the connection key of the host the path is on (the calling host). */
+    openViewer(overlay: WindowOverlay, path: string, opts: { ownerProcessId: string; hostKey?: string; focus?: boolean }): void;
     closeViewer(overlay: WindowOverlay, opts?: { all?: boolean }): void;
     handlePtyRequest(overlay: WindowOverlay, event: PtyRequestEvent, opts?: { focus?: boolean }): void;
   };
@@ -81,6 +82,15 @@ export interface WindowCommandDeps {
     opensBare(kind: string): boolean;
   };
   browsers: { panelsFor(desktopId: string): readonly { id: string; url: string; title: string }[] };
+  /**
+   * File and folder viewers shown as panes beside the terminal (`viewer` processes, viewer-panels.ts).
+   * Absent where the window has none: `viewer open --panel` is then unsupported.
+   */
+  viewerPanels?: {
+    /** `hostKey`: the connection key of the host the path is on (the calling host), recorded as the panel's host. */
+    open(desktopId: string, path: string, opts: { owner: string; beside: string; hostKey: string }): string | null;
+    close(desktopId: string, processId: string): void;
+  };
   dock: {
     dockedFor(desktopId: string): readonly string[];
     /** The desktop's dock columns (dock-columns.ts) and the column a docked process is in. */
@@ -251,11 +261,18 @@ export function createWindowCommandDomains(deps: WindowCommandDeps): Record<stri
     });
   }
 
-  function viewers(args: Record<string, unknown>) {
-    return listedDesktops(deps, args).flatMap((desktop) => {
+  type ViewerEntry = { id: string; desktop: Desktop; path: string; paths: string[]; overlay?: WindowOverlay; panel: boolean };
+
+  /** The viewer overlay of each desktop, then its viewer panels (by their process id). */
+  function viewers(args: Record<string, unknown>): ViewerEntry[] {
+    return listedDesktops(deps, args).flatMap((desktop): ViewerEntry[] => {
       const overlay = deps.overlayOf(desktop.id);
       const path = overlay?.viewerFilePath;
-      return overlay && path ? [{ id: `viewer:${desktop.id}`, desktop, overlay, path, paths: [path] }] : [];
+      const out: ViewerEntry[] = overlay && path ? [{ id: `viewer:${desktop.id}`, desktop, overlay, path, paths: [path], panel: false }] : [];
+      for (const p of desktop.processes) {
+        if (p.type === 'viewer') out.push({ id: p.id, desktop, path: p.command, paths: [p.command], panel: true });
+      }
+      return out;
     });
   }
 
@@ -364,17 +381,33 @@ export function createWindowCommandDomains(deps: WindowCommandDeps): Record<stri
     open(args, ctx) {
       const path = required(args, 'path');
       const desktop = targetDesktop(deps, args, ctx);
+      // A flag that is not a boolean is refused, never read as "no": `panel: "true"` used to open the
+      // overlay (id `viewer:<desktop>`) when the caller asked for a panel.
+      if (args.panel !== undefined && typeof args.panel !== 'boolean') throw new WindowCommandError('invalid', 'panel must be true or false');
       const owner = sessionOnHost(deps, desktop, args, ctx);
-      deps.overlays.openViewer(deps.ensureOverlay(desktop.id), path, { ownerProcessId: owner.id, focus: false });
+      // The file is on the host the call came from; the viewer records it, so it reads there even
+      // when its owner terminal is gone or not connected yet — never on this machine.
+      if (args.panel === true) {
+        // Beside the caller's terminal, not over the desktop: the user keeps typing while it shows.
+        if (!deps.viewerPanels) throw new WindowCommandError('unsupported', 'this window cannot show viewer panels');
+        const id = deps.viewerPanels.open(desktop.id, path, { owner: owner.id, beside: owner.id, hostKey: ctx.host });
+        if (!id) throw new WindowCommandError('failed', 'the panel could not be added');
+        return { id, path, desktop: desktop.id, panel: true };
+      }
+      deps.overlays.openViewer(deps.ensureOverlay(desktop.id), path, { ownerProcessId: owner.id, hostKey: ctx.host, focus: false });
       return { id: `viewer:${desktop.id}`, path, desktop: desktop.id };
     },
     list(args) {
-      return { viewers: viewers(args).map((v) => ({ id: v.id, path: v.path, desktop: v.desktop.id })) };
+      return { viewers: viewers(args).map((v) => ({ id: v.id, path: v.path, desktop: v.desktop.id, ...(v.panel ? { panel: true } : {}) })) };
     },
     close(args) {
       const ref = str(args.id) ?? str(args.path);
       if (!ref) throw new WindowCommandError('invalid', 'id or path is required');
       const v = pickByIdOrPath(viewers(args), ref, 'viewer');
+      if (v.panel || !v.overlay) {
+        deps.viewerPanels?.close(v.desktop.id, v.id);
+        return { id: v.id, closed: true };
+      }
       // a command's close means closed: not back to a folder the viewer was showing before
       deps.overlays.closeViewer(v.overlay, { all: true });
       return { id: v.id, closed: true };
@@ -459,11 +492,31 @@ export function createWindowCommandDomains(deps: WindowCommandDeps): Record<stri
       const before = new Set(overlay.allChats().map((s) => s.id));
       // Exactly what typing `/claude` (or `/acp <agent>`) in that terminal does. `agent` names the
       // ACP agent (copilot, agy, opencode, codex, cursor, or any ACP CLI command line); `command` is its older name.
+      // `cwd` (acp, claude): a directory on that host, made absolute by the caller; the host refuses one that is not there.
       const command = type === 'acp' ? (str(args.agent) ?? str(args.command)) : str(args.command);
-      deps.overlays.handlePtyRequest(overlay, { type, args: [], command, sessionManagerId }, { focus: false });
+      const cwd = str(args.cwd);
+      // `permission` (acp): the level asked for. The caller's host checked it and, for Allow all from anything but a
+      // window, asked the user first and stamped `permissionConsent` (ChatOpenPermission); unstamped Allow all is
+      // refused here rather than quietly opened at a lower level the caller did not ask for.
+      const permission = str(args.permission);
+      const permissionConsent = str(args.permissionConsent);
+      if (permission && type !== 'acp') throw new WindowCommandError('invalid', 'permission applies to an acp chat only');
+      if (permission === 'allow-all' && permissionConsent !== 'user') {
+        throw new WindowCommandError('refused', 'Allow all needs the user’s consent; ask for it through a BeagleTerm terminal');
+      }
+      deps.overlays.handlePtyRequest(overlay, {
+        type, args: [], command, sessionManagerId, ...(cwd ? { cwd } : {}),
+        ...(permission ? { permission } : {}),
+        // Not the user's own act unless they said Allow: the host then never starts it at Allow all, whether from a
+        // flag in `agent`, a remembered level or the default.
+        ...(type === 'acp' && permissionConsent !== 'user' ? { openedByCaller: true } : {})
+      }, { focus: false });
       const slot = overlay.allChats().find((s) => !before.has(s.id));
       if (!slot) throw new WindowCommandError('failed', 'the chat did not open');
-      return { id: slot.id, kind, desktop: desktop.id };
+      // Say which agent started, so a caller can see its choice arrived: an `agent` lost on the way
+      // (an older beaglectl dropped arguments it did not know) used to open the default agent with
+      // nothing in the reply to tell the two apart.
+      return { id: slot.id, kind, desktop: desktop.id, ...(type === 'acp' ? { agent: command ?? 'default' } : {}) };
     },
     list(args) {
       return {
@@ -484,7 +537,7 @@ export function createWindowCommandDomains(deps: WindowCommandDeps): Record<stri
   function overlayEntries(args: Record<string, unknown>): OverlayEntry[] {
     const out: OverlayEntry[] = [];
     for (const e of editors(args)) out.push({ id: e.id, type: 'editor', label: e.path, desktop: e.desktop });
-    for (const v of viewers(args)) out.push({ id: v.id, type: 'viewer', label: v.path, desktop: v.desktop });
+    for (const v of viewers(args)) out.push({ id: v.id, type: 'viewer', label: v.path, desktop: v.desktop, ...(v.panel ? { processId: v.id } : {}) });
     for (const { desktop, panel: p } of panels(args)) {
       const title = deps.panelKinds.kinds.find((k) => k.kind === p.kind)?.title ?? p.kind;
       out.push({ id: p.id, type: 'panel', label: `${title} ${p.target.repoPath}`, desktop });

@@ -36,7 +36,19 @@ internal sealed record AutoLiveUpgradeSteps(
     IServerReplacementConfirmer Confirmer,
     Action<LiveUpgradePhase, string?> Status,
     Action<string> Log,
-    bool AlwaysAsk = false);
+    bool AlwaysAsk = false)
+{
+    /// <summary>
+    /// Waits for the host's working chats: starts the daemon's until-idle LIVE replace plan that asks back after the given
+    /// time (<c>askAfterSeconds</c>) and returns how it ended, WITHOUT replacing anything (the caller does). Registered by
+    /// the manager so the user's "Upgrade now" (<c>connection:replaceServer</c>) reaches it. Null: the transport cannot
+    /// wait, and an upgrade that would wait asks instead.
+    /// </summary>
+    public Func<TimeSpan, CancellationToken, Task<ShutdownNegotiation.IdleWaitOutcome>>? WaitForChats { get; init; }
+
+    /// <summary>Takes back the pending plan a <see cref="WaitForChats"/> started (<c>server.cancelShutdown</c>). Best effort.</summary>
+    public Func<CancellationToken, Task>? CancelPlan { get; init; }
+}
 
 /// <summary>
 /// "When you can live upgrade a server without impacting agents or tasks, just do it with a status indicator on the UI and
@@ -70,35 +82,136 @@ internal static class AutoLiveUpgrade
         if (impact is { NoImpact: true } && !s.AlwaysAsk)
         {
             s.Log($"{s.Key}: nothing would be cut off — upgrading the session server live, without asking");
-            s.Status(LiveUpgradePhase.Upgrading, null);
-            LiveUpgradeAttempt attempt;
-            try { attempt = await s.UpgradeLiveOnly(ct).ConfigureAwait(false); }
-            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
-            {
-                s.Log($"{s.Key}: the live upgrade did not complete ({ex.GetType().Name}: {ex.Message})");
-                attempt = new(LiveUpgradeAttemptOutcome.Failed, "the host could not be reconnected after the upgrade");
-            }
-            switch (attempt.Outcome)
-            {
-                case LiveUpgradeAttemptOutcome.Upgraded:
-                    s.Status(LiveUpgradePhase.Upgraded, null);
-                    return;
-                case LiveUpgradeAttemptOutcome.Refused:
-                    // Kept serving, on the old build. A restart would cut off everything it holds: that is a question.
-                    s.Status(LiveUpgradePhase.Failed, attempt.Why);
-                    impact = await ReadImpactAsync(s, live: false, ct).ConfigureAwait(false);
-                    await AskAsync(s, impact, attempt.Why ?? "it could not be upgraded live", liveOnly: false, ct).ConfigureAwait(false);
-                    return;
-                default:
-                    // Its own error path (the older-server notice with its reason) already told the user.
-                    s.Status(LiveUpgradePhase.Failed, attempt.Why);
-                    return;
-            }
+            await UpgradeAsync(s, ct).ConfigureAwait(false);
+            return;
+        }
+
+        // Only chats in the middle of a turn stand in the way: wait for their turns to end instead of asking.
+        if (impact is { Defer: true } && !s.AlwaysAsk && s.WaitForChats is { } wait)
+        {
+            await DeferAsync(s, impact, wait, ct).ConfigureAwait(false);
+            return;
         }
 
         await AskAsync(s, impact, impact is { Live: false, LiveUnavailable: { } why } ? $"it cannot be upgraded live: {why}" : null,
             liveOnly: impact?.Live == true, ct).ConfigureAwait(false);
     }
+
+    /// <summary>The live-only upgrade with its status, and a question if the daemon refuses it at swap time.</summary>
+    private static async Task UpgradeAsync(AutoLiveUpgradeSteps s, CancellationToken ct)
+    {
+        s.Status(LiveUpgradePhase.Upgrading, null);
+        LiveUpgradeAttempt attempt;
+        try { attempt = await s.UpgradeLiveOnly(ct).ConfigureAwait(false); }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            s.Log($"{s.Key}: the live upgrade did not complete ({ex.GetType().Name}: {ex.Message})");
+            attempt = new(LiveUpgradeAttemptOutcome.Failed, "the host could not be reconnected after the upgrade");
+        }
+        switch (attempt.Outcome)
+        {
+            case LiveUpgradeAttemptOutcome.Upgraded:
+                s.Status(LiveUpgradePhase.Upgraded, null);
+                return;
+            case LiveUpgradeAttemptOutcome.Refused:
+                // Kept serving, on the old build. A restart would cut off everything it holds: that is a question.
+                s.Status(LiveUpgradePhase.Failed, attempt.Why);
+                var impact = await ReadImpactAsync(s, live: false, ct).ConfigureAwait(false);
+                await AskAsync(s, impact, attempt.Why ?? "it could not be upgraded live", liveOnly: false, ct).ConfigureAwait(false);
+                return;
+            default:
+                // Its own error path (the older-server notice with its reason) already told the user.
+                s.Status(LiveUpgradePhase.Failed, attempt.Why);
+                return;
+        }
+    }
+
+    /// <summary>
+    /// "A working chat delays the upgrade until its turn ends, with only a status tag." The daemon holds the wait (an
+    /// until-idle live plan, which waits out working and waiting chats as well as terminals); the tag says what it waits
+    /// for and offers "Upgrade now". When it may go, what it would cut is read AGAIN: anything that appeared meanwhile
+    /// and is a question (a chat that would start over, a terminal that cannot move) makes it one. After
+    /// <see cref="LiveUpgradePolicy.DeferAskAfter"/> the daemon says the wait is overdue and the user is asked.
+    /// </summary>
+    private static async Task DeferAsync(AutoLiveUpgradeSteps s, UpgradeImpact impact,
+        Func<TimeSpan, CancellationToken, Task<ShutdownNegotiation.IdleWaitOutcome>> wait, CancellationToken ct)
+    {
+        var chats = impact.ChatClasses?.Defers ?? 0;
+        s.Log($"{s.Key}: {chats} chat(s) are mid-turn — the upgrade waits for their turns to end");
+        s.Status(LiveUpgradePhase.Pending, PendingDetail(chats));
+        ShutdownNegotiation.IdleWaitOutcome outcome;
+        try { outcome = await wait(LiveUpgradePolicy.DeferAskAfter, ct).ConfigureAwait(false); }
+        // Cancelled from the window (its Cancel takes the daemon's plan back and offers the server itself).
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { outcome = ShutdownNegotiation.IdleWaitOutcome.Abandoned; }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            s.Log($"{s.Key}: waiting for the chats failed ({ex.GetType().Name})");
+            outcome = ShutdownNegotiation.IdleWaitOutcome.Abandoned;
+        }
+
+        switch (outcome)
+        {
+            case ShutdownNegotiation.IdleWaitOutcome.Replace:
+            {
+                // The turns ended (or the user said Upgrade now). What would be cut now? A chat still working is one the
+                // user chose to cut; anything else that would be a question is asked.
+                UpgradeImpact? now;
+                using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct))
+                {
+                    timeout.CancelAfter(PreviewTimeout);
+                    now = await ReadImpactAsync(s, live: true, timeout.Token).ConfigureAwait(false);
+                }
+                if (now is { NoImpact: true } or { Defer: true })
+                {
+                    s.Log($"{s.Key}: the chats are done — upgrading the session server live");
+                    await UpgradeAsync(s, ct).ConfigureAwait(false);
+                    return;
+                }
+                await TakeBackAsync(s, ct).ConfigureAwait(false);
+                s.Status(LiveUpgradePhase.Failed, null);
+                await AskAsync(s, now, "something that would be cut off started while it waited", liveOnly: now?.Live == true, ct)
+                    .ConfigureAwait(false);
+                return;
+            }
+            case ShutdownNegotiation.IdleWaitOutcome.Overdue:
+            {
+                await TakeBackAsync(s, ct).ConfigureAwait(false);
+                s.Status(LiveUpgradePhase.Failed, null);
+                var now = await ReadImpactAsync(s, live: true, ct).ConfigureAwait(false);
+                var minutes = (int)LiveUpgradePolicy.DeferAskAfter.TotalMinutes;
+                await AskAsync(s, now, $"it waited {minutes} minutes for working agent chats to finish their turns. " +
+                    "A chat waiting for your answer would have to ask again", liveOnly: now?.Live == true, ct).ConfigureAwait(false);
+                return;
+            }
+            case ShutdownNegotiation.IdleWaitOutcome.Keep:
+                // Someone took the plan back (beaglectl shutdown cancel, the window's Cancel): the server stays, offered.
+                s.Status(LiveUpgradePhase.Failed, null);
+                s.Later();
+                return;
+            default:
+                // The bridge broke: the daemon still holds the plan; the next connection's check starts over.
+                s.Status(LiveUpgradePhase.Failed, null);
+                return;
+        }
+    }
+
+    private static async Task TakeBackAsync(AutoLiveUpgradeSteps s, CancellationToken ct)
+    {
+        if (s.CancelPlan is not { } cancel) return;
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(10));
+            await cancel(timeout.Token).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            s.Log($"{s.Key}: taking back the waiting upgrade failed ({ex.GetType().Name})");
+        }
+    }
+
+    /// <summary>The tag's detail while an upgrade waits: "waiting for 1 chat" / "waiting for 3 chats".</summary>
+    internal static string PendingDetail(int chats) => chats == 1 ? "waiting for 1 chat" : $"waiting for {chats} chats";
 
     private static async Task<UpgradeImpact?> ReadImpactAsync(AutoLiveUpgradeSteps s, bool live, CancellationToken ct)
     {

@@ -8,6 +8,12 @@ namespace BeagleTerm.Pty.Transport;
 /// </summary>
 public static class TransportConfigProfileFactory
 {
+    private static IReadOnlyList<(string Alias, SshHostConfig Config)> SshHostsOrNone()
+    {
+        try { return TransportConfig.ListSshHosts(); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return []; }
+    }
+
     /// <summary>
     /// Creates a TransportConfig from a persisted ConnectionProfile.
     /// </summary>
@@ -56,6 +62,11 @@ public static class TransportConfigProfileFactory
                     HostAlias = !string.IsNullOrEmpty(profile.SshConfigHost)
                         && !string.Equals(profile.SshConfigHost, profile.Hostname, StringComparison.OrdinalIgnoreCase)
                         ? profile.SshConfigHost : null,
+                    // A profile made by hand for a host no Host block names is a host typed by
+                    // hand: its first key is shown and trusted on the person's say-so, as the Host
+                    // box's connect does (HostKeyGate). An imported profile is its block's.
+                    AskBeforeTrustingNewHostKey = string.IsNullOrEmpty(profile.SshConfigHost)
+                        && HostInputResolver.BlockNaming(profile.Hostname, profile.Port, SshHostsOrNone()) is null,
                 };
 
             case "wsl":

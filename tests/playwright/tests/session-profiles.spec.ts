@@ -29,8 +29,9 @@ async function openConnectionEditor(page: import('@playwright/test').Page): Prom
 
   // The "+" button only shows the picker (with "Manage Connections...") when profiles exist.
   // Check if we can get to the picker or need to seed a profile first.
-  const newBtn = page.locator('.sidebar .tab-new');
-  await newBtn.click();
+  // The picker is reached from the console's target dialog now (the rail's "+" makes a desktop at once).
+  await page.locator('.desktop-content:not(.hidden) [data-testid="console-target"]').click();
+  await page.getByTestId('console-target-dialog').getByRole('gridcell', { name: 'Connect to another machine…' }).click();
 
   // If a picker-popover appeared, click "Manage Connections..."
   const pickerPopover = page.locator('.picker-popover');

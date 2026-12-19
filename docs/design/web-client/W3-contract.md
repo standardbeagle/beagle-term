@@ -238,6 +238,7 @@ refused whatever the device's scopes.
 | `prompt:get` `{ promptId, sessionManagerId? }` | what a PowerShell console prompt asks (message, fields, choices, `sensitive`), for the card its host notice is drawn as; never an answer, never a masked field's default |
 | `process:look` | "the user is looking at these terminals" (settles turn outcomes; reads, never acts) |
 | `process:listActivity` `{ needsInput? }` | every live terminal's activity now (§3.4); display fields only, no pid or command line |
+| `process:messages` `{ processId }` | the messages waiting unread in a terminal's mailbox, to look at; it cannot take one. Its reply goes to the asking socket only |
 | `surface:list`, `surface:listArchive`, `surface:getArchived` | agents' surfaces |
 | `notice:list`, `notice:get`, `post:list`, `post:get`, `project:list` | the notice queue |
 | `screen:watch` `{ processId, sessionManagerId? }`, `screen:unwatch` `{ watchId }` | W5: a terminal's screen, read-only (§3.6) |
@@ -253,6 +254,7 @@ refused whatever the device's scopes.
 | `post:answer`, `post:action`, `post:dismiss`, `post:read` | the same, under the new name |
 | `process:settle-outcome` `{ processId, sessionManagerId? }` | clear an agent's ended turn (the inbox's "Finished its turn" row): the desktop window's own read, so it leaves every window and stays gone after a reload; it changes no terminal |
 | `screen:input` `{ processId, data, force? }` | W5: keys into an **agent's** terminal (§3.6) |
+| `screen:resume` `{ processId }` | continues a program Ctrl+Z stopped (`process.resume`); the watch's state said `suspended` |
 | `msg:send` `{ processId, text, force? }` | W5: the compose box, typed into an **agent's** terminal when it is ready (§3.6) |
 
 **terminal** (Full terminal, W5) — type into plain shells too:
@@ -261,7 +263,8 @@ refused whatever the device's scopes.
 | --- | --- |
 | `screen:inputAny` `{ processId, data, force? }` | keys into any terminal the device may type into, plain shells included (§3.6) |
 | `prompt:answer` `{ promptId, values? \| choices? \| cancel?, sessionManagerId? }` | answer a PowerShell console command's prompt (`Read-Host`, `PromptForChoice`, `-Confirm`) — typing into that shell by another road. The session server refuses (`verification-required`) an answer that is a secret (a masked field, `Get-Credential`): that one goes through `/api/prompt/answer` with a fresh WebAuthn assertion. First answer wins; a later one is refused `answered` with `on` (`desktop` / `web`) |
-| `process:spawnInProject` `{ project, sessionManagerId? }` | "New terminal here": the user's shell started in a project's folder on its host (§3.6). A new shell is as much power as typing into any shell, so it is this scope's and no other's |
+| `shell:list` `{ sessionManagerId? }` | the Windows shells a WSL host can open (docs/features/windows-shells.md), offered beside "New terminal here" |
+| `process:spawnInProject` `{ project, shell?, sessionManagerId? }` | "New terminal here": the user's shell (or, with `shell`, one of the host's `shell:list` names) started in a project's folder on its host (§3.6). A new shell is as much power as typing into any shell, so it is this scope's and no other's |
 
 **agents** ("Start agents") — start an agent in a project:
 
@@ -340,7 +343,7 @@ request that names no host still goes to this computer.
 
 | Ask | Returns |
 | --- | --- |
-| `hosts:list {}` (observe) | `{ hosts: [{ sessionManagerId, connectionKey, hostLabel, computerName, state, why }], scan: { state, candidates, unread } }` |
+| `hosts:list {}` (observe) | `{ hosts: [{ sessionManagerId, connectionKey, hostLabel, computerName, state, why, setup }], scan: { state, candidates, unread } }` |
 
 **Which hosts.** The ones the desktop window shows: first the hosts this computer's desktops run work on (the
 local daemon's `desktop.list` — each process's and attachment's recorded source URI, the record the window keys
@@ -353,7 +356,8 @@ it changes, including an empty one, and one per attach outcome.
 
 `state` is `connecting`, `online` or `offline`; `why` (offline only) is `not-running` (no daemon serving — open
 BeagleTerm on the computer and connect), `sign-in` (credentials need a prompt), `too-old` (the daemon predates
-remote windows) or `unreachable`. No address beyond the connection key and no credential is ever in it.
+remote windows), `needs-setup` (the host answers and lacks something the session server needs; `setup` is the
+sentence that says what, with the command that fixes it) or `unreachable`. No address beyond the connection key and no credential is ever in it.
 
 **As the user's remote window.** Before declaring anything, the watch asks `server.capabilities` and requires the
 `window.remote` feature: an older daemon would take the relay for the user's LOCAL window, so it stays offline as
@@ -374,7 +378,7 @@ On every (re)connect a device asks for the state it shows; each of these also (r
 | --- | --- |
 | `post:list {}` | every open post (notices and agent questions), then `post:changed` / `post:removed` (§3.5) |
 | `surface:list {}` | every pinned surface (agent questions, plans, notes), then `surface:changed` / `surface:removed` |
-| `process:listActivity {}` (`{ needsInput: true }` for only what waits on the user) | `{ processes: [{ processId, sessionManagerId, name, state, phase, startedAt, lastOutputAt, evidence, background, tags, readonly, ended, badges, programStatus, agent, title, status, outcome, project, folder, pane }], daemonInstanceId }` |
+| `process:listActivity {}` (`{ needsInput: true }` for only what waits on the user) | `{ processes: [{ processId, sessionManagerId, name, state, phase, startedAt, lastOutputAt, evidence, background, tags, readonly, ended, badges, programStatus, agent, title, mail, status, outcome, project, folder, pane }], daemonInstanceId }` |
 | `project:list {}` | the host's projects, then `project:changed` / `project:removed` |
 
 The web host also makes itself a (remote) window on the daemon and subscribes to surfaces, posts and projects as
@@ -447,14 +451,14 @@ it: an older one (a remote host not yet upgraded) would ignore the flag and appl
 allow plain shells and password prompts. Typing there is refused `{ code: "too-old" }`; watching still works.
 
 Every typing request goes to the session server with `device: true`, and the session server decides
-(`InputPolicy.RemoteUserKeys` / `RemoteFullTerminalKeys`, `DeviceMessageWhenReady`) — the web host only checks the
+(`InputPolicy.RemoteUserKeys` / `RemoteFullTerminalKeys`, `DeviceMessage`) — the web host only checks the
 type against the scope:
 
 | Request | Daemon call | Allowed into |
 | --- | --- | --- |
 | `screen:input { processId, data (base64), force? }` (respond) | `process.input { device: true }` | an agent's terminal (`DetectedAgent`) |
 | `screen:inputAny { … }` (terminal) | `process.input { device: true, fullTerminal: true }` | any terminal |
-| `msg:send { processId, text, force? }` (respond) | `msg.send { mode: "typed", whenReady: true, device: true }` | an agent's terminal; typed as the user's own words (no `[from …]` header), held until the agent is at its prompt, its Enter confirmed |
+| `msg:send { processId, text, force? }` (respond) | `msg.send { mode: "typed", interrupt: true, device: true }` | an agent's terminal; typed now as the user's own words (no `[from …]` header), whatever the agent is doing — a terminal is never queued by BeagleTerm, a busy TUI queues the line itself — its Enter confirmed; refused beside an unsent line at the computer |
 
 Refused, with `<type>:error { error, code, … }` (the session server's words; `code` is its reason):
 

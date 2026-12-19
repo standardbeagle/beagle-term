@@ -145,6 +145,17 @@ internal sealed class AdoptedPtyConnection : IPtyConnection, IExitStatusKnowledg
         if (!HasExited || entireProcessTree) Signal(UnixHandles.SigKill, entireProcessTree);
     }
 
+    /// <summary>
+    /// Signals the child through its pidfd, so never a reused pid; 0 only asks whether it still exists.
+    /// False when it has gone, or there is no pidfd to name it by.
+    /// </summary>
+    internal bool SignalChild(int signal)
+    {
+        // Counted like a master transfer: Release closes the pidfd too, and its number must not be reissued under this.
+        try { return _pidfd >= 0 && WithMaster(_ => UnixHandles.PidfdSendSignal(_pidfd, signal) == 0); }
+        catch (ObjectDisposedException) { return false; }
+    }
+
     private int Signal(int signal, bool group)
     {
         // forkpty made the child the leader of its own session and process group, so its pid is the

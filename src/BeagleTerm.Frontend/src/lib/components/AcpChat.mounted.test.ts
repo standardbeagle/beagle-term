@@ -34,9 +34,12 @@ vi.mock('$lib/stores/notifications.svelte', () => ({
   notificationStore: { showToast: (...args: string[]) => toasts.push(args), record: () => ({}) }
 }));
 
+// No xterm in unit tests (AGENTS.md): an agent terminal's block attaches one.
+vi.mock('./InlinePtyTerminal.svelte', () => ({ default: () => {} }));
+
 import AcpChat from './AcpChat.svelte';
 import { agentTurns } from '$lib/stores/agent-turns.svelte';
-import { createAiChatSession, type AiChatSession } from '$lib/stores/ai-chat.svelte';
+import { createAiChatSession, chatActivityState, type AiChatSession } from '$lib/stores/ai-chat.svelte';
 
 let host: HTMLElement | null = null;
 let mounted: Record<string, unknown> | null = null;
@@ -124,6 +127,35 @@ describe('AcpChat permission prompt', () => {
     expect(el.querySelector('[data-testid="acp-permission-failure"]')?.textContent).toContain('bridge down');
     expect(button(el, 'Allow')).toBeTruthy();
     expect(session.blockedOnUser).toBe(true);
+  });
+
+  it("shows the agent's question as a form and sends the answer on the permission path", async () => {
+    const { el, session } = await liveChat('acp-1');
+    deliver('acp:permissionRequest', {
+      sessionId: 'acp-1',
+      request: JSON.stringify({
+        requestId: 'q-1', kind: 'elicitation', options: [], toolCall: { title: 'Codex needs your input to continue.' },
+        elicitation: {
+          mode: 'form', message: 'Codex needs your input to continue.',
+          requestedSchema: { type: 'object', properties: { color: { type: 'string', title: 'Which color?', oneOf: [{ const: 'Red', title: 'Red' }, { const: 'Blue', title: 'Blue' }] } }, required: ['color'] }
+        }
+      })
+    });
+    await settle();
+
+    expect(el.querySelector('[data-testid="acp-question"]')).not.toBeNull();
+    expect(session.blockedOnUser).toBe(true);
+    const blue = [...el.querySelectorAll<HTMLInputElement>('input[type="radio"]')].find((r) => r.value === 'Blue')!;
+    blue.checked = true;
+    blue.dispatchEvent(new Event('change', { bubbles: true }));
+    await settle();
+    el.querySelector<HTMLButtonElement>('[data-testid="acp-question-submit"]')!.click();
+    await settle();
+
+    expect(sent('acp:permissionResponse')[0]).toEqual({
+      sessionId: 'acp-1', requestId: 'q-1', answer: { action: 'accept', content: { color: 'Blue' } }
+    });
+    expect(el.querySelector('[data-testid="acp-question"]')).toBeNull();
   });
 
   it('a restored prompt can be dismissed without sending anything', async () => {
@@ -241,57 +273,162 @@ describe('AcpChat Stop', () => {
   });
 });
 
-describe('AcpChat tool calls left open when the turn ends', () => {
-  const callTime = (el: HTMLElement) => el.querySelector('.call .call-time')?.textContent?.trim() ?? '';
-
-  async function runningTool() {
-    const chat = await liveChat('acp-1');
-    deliver('acp:update', {
-      sessionId: 'acp-1', kind: 'tool_call',
-      update: { toolCallId: 't1', title: 'build', kind: 'execute', status: 'in_progress' }
-    });
+describe('AcpChat compaction and turn usage', () => {
+  it('writes one line per compaction, started and then settled', async () => {
+    const { session } = await liveChat('acp-1');
+    deliver('acp:update', { sessionId: 'acp-1', kind: 'compaction_update', update: { compactionId: 'c1', status: 'in_progress' } });
     await settle();
-    expect(chat.el.querySelector('.call-in_progress')).not.toBeNull();
-    return chat;
-  }
+    deliver('acp:update', { sessionId: 'acp-1', kind: 'compaction_summary_chunk', update: { compactionId: 'c1', content: { type: 'text', text: 'secret summary' } } });
+    deliver('acp:update', { sessionId: 'acp-1', kind: 'compaction_update', update: { compactionId: 'c1', status: 'completed' } });
+    await settle();
 
-  it('the agent going idle stops the clock and says the call was interrupted', async () => {
-    vi.useFakeTimers();
-    try {
-      const { el } = await runningTool();
-      deliver('acp:idle', { sessionId: 'acp-1' });
-      await settle();
-      expect(el.querySelector('.call-in_progress')).toBeNull();
-
-      // Finished calls fold into the done bar; open it to read the row.
-      (el.querySelector('.done-bar') as HTMLButtonElement).click();
-      await settle();
-      const frozen = callTime(el);
-      expect(frozen).toContain('interrupted after');
-
-      vi.advanceTimersByTime(30_000);
-      await settle();
-      expect(callTime(el)).toBe(frozen);
-    } finally {
-      vi.useRealTimers();
-    }
+    const lines = session.messages.filter((m) => m.id === 'compaction:c1');
+    expect(lines).toHaveLength(1);
+    expect(lines[0].content).toMatch(/^Conversation compacted/);
+    expect(session.messages.some((m) => m.content.includes('secret summary'))).toBe(false);
   });
 
-  it('a Stop the agent never confirms ends them the same way', async () => {
-    vi.useFakeTimers();
-    try {
-      const { el } = await runningTool();
-      deliver('acp:delta', { sessionId: 'acp-1', content: 'working' });
-      await settle();
-      (el.querySelector('[data-testid="chat-stop"]') as HTMLButtonElement).click();
-      await settle();
-      vi.advanceTimersByTime(5_001);
-      await settle();
-      expect(el.querySelector('.call-in_progress')).toBeNull();
-      expect(el.querySelector('.call-interrupted, .done-bar')).not.toBeNull();
-    } finally {
-      vi.useRealTimers();
-    }
+  it("adds a turn's token counts to the stats", async () => {
+    const { session } = await liveChat('acp-1');
+    deliver('acp:update', { sessionId: 'acp-1', kind: '_turn_usage', update: { inputTokens: 100, outputTokens: 20, cachedReadTokens: 50 } });
+    await settle();
+    expect(session.stats.inputTokens).toBe(100);
+    expect(session.stats.outputTokens).toBe(20);
+    expect(session.stats.cacheReadTokens).toBe(50);
+  });
+
+  it('offers Compact only when the agent advertises /compact, and sends it', async () => {
+    const { el, session } = await liveChat('acp-1');
+    expect(el.querySelector('[data-testid="chat-compact"]')).toBeNull();
+    deliver('acp:update', {
+      sessionId: 'acp-1', kind: 'available_commands_update',
+      update: { availableCommands: [{ name: 'compact', description: 'Compact the conversation' }] }
+    });
+    await settle();
+    const button = el.querySelector<HTMLButtonElement>('[data-testid="chat-compact"]');
+    expect(button).not.toBeNull();
+    button!.click();
+    await settle();
+    expect(sent('acp:input').at(-1)).toMatchObject({ sessionId: 'acp-1', content: '/compact' });
+    expect(session.messages.at(-1)?.content).toBe('/compact');
+  });
+});
+
+/** The daemon's work fold (design §4.6): this chat renders what it is sent and reduces nothing itself. */
+describe('AcpChat turn work fold', () => {
+  function fold(state: string, rows: Record<string, unknown>[], extra: Record<string, unknown> = {}) {
+    return {
+      ordinal: 1, state, startedAt: 0, endedAt: state === 'running' ? null : 41_000,
+      elapsedMs: 41_000,
+      counts: { tools: rows.length, edits: 0, commands: rows.length, commandsFailed: rows.filter((r) => r.status === 'failed').length,
+        reads: 0, searches: 0, fetches: 0, other: 0, failed: rows.filter((r) => r.status === 'failed').length },
+      latest: rows.length ? { id: rows[rows.length - 1].id, kind: 'execute', title: rows[rows.length - 1].title, status: rows[rows.length - 1].status } : null,
+      rows, rowsOmitted: 0, segments: [], anchorSegment: 0, hasFold: true, awaitingUser: false,
+      ...extra
+    };
+  }
+  const row = (id: string, title: string, status: string, folded: boolean) =>
+    ({ id, kind: 'execute', title, status, afterSeg: 1, folded, ms: 1000 });
+
+  it('a running turn shows its latest call; the settled one folds into counts and opens on click', async () => {
+    const { el } = await liveChat('acp-1');
+    deliver('acp:delta', { sessionId: 'acp-1', content: 'Looking.', segKey: '1:0' });
+    deliver('acp:turnFold', { sessionId: 'acp-1', fold: fold('running', [row('t1', 'npm test', 'in_progress', false)], {
+      segments: [{ key: '1:0', index: 0, folded: true }] }) });
+    await settle();
+    expect(el.querySelector('[data-testid="turn-fold-latest"]')?.textContent).toContain('npm test');
+
+    deliver('acp:delta', { sessionId: 'acp-1', content: 'All green.', segKey: '1:1' });
+    deliver('acp:turnFold', { sessionId: 'acp-1', fold: fold('completed', [row('t1', 'npm test', 'completed', true)], {
+      segments: [{ key: '1:0', index: 0, folded: true }, { key: '1:1', index: 1, folded: false }] }) });
+    deliver('acp:idle', { sessionId: 'acp-1' });
+    await settle();
+
+    const toggle = el.querySelector('[data-testid="turn-fold-toggle"]') as HTMLButtonElement;
+    expect(toggle.textContent).toContain('Ran 1 command');
+    expect(toggle.textContent).toContain('41s');
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    // The short narration is inside the fold; the answer is in front.
+    expect(el.textContent).not.toContain('Looking.');
+    expect(el.textContent).toContain('All green.');
+
+    toggle.click();
+    await settle();
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(el.querySelector('[data-testid="turn-fold-body"]')?.textContent).toContain('Looking.');
+    expect(el.querySelectorAll('[data-testid="turn-fold-row"]').length).toBe(1);
+  });
+
+  it('a failed call is never folded: the line turns red and the row stays under it', async () => {
+    const { el } = await liveChat('acp-1');
+    deliver('acp:turnFold', { sessionId: 'acp-1', fold: fold('completed', [
+      row('t1', 'npm test', 'failed', false), row('t2', 'ls', 'completed', true)]) });
+    await settle();
+    const foldEl = el.querySelector('[data-testid="turn-fold"]')!;
+    expect(foldEl.classList.contains('failed')).toBe(true);
+    const rows = [...el.querySelectorAll('[data-testid="turn-fold-row"]')];
+    expect(rows.map((r) => r.textContent)).toEqual([expect.stringContaining('npm test')]);
+  });
+
+  it('a running fold replayed before acp:attached is history; the attach states the current one', async () => {
+    const session = openSession();
+    const el = mountChat(session, { attachSessionId: 'acp-r' });
+    await settle();
+    deliver('acp:created', { sessionId: 'acp-r', correlationId: sent('acp:attach')[0].correlationId });
+    deliver('acp:turnFold', { sessionId: 'acp-r', fold: fold('running', [row('old', 'stale call', 'in_progress', false)]) });
+    await settle();
+    expect(el.querySelector('[data-testid="turn-fold"]')).toBeNull();
+
+    deliver('acp:attached', { sessionId: 'acp-r', busy: true,
+      turnFold: fold('running', [row('now', 'current call', 'in_progress', false)]) });
+    await settle();
+    expect(el.querySelector('[data-testid="turn-fold-latest"]')?.textContent).toContain('current call');
+  });
+
+  // An agent's command runs as a real terminal in the chat (ACP client terminals), under the call that ran it.
+  const block = (el: HTMLElement) => el.querySelector<HTMLElement>('[data-testid="acp-terminal"]');
+  const runs = (id: string, status: string, folded: boolean, ...terminals: string[]) => ({ ...row(id, 'node ticker', status, folded), terminals });
+
+  it("shows the agent's terminal in its call, and not an id the agent made up", async () => {
+    const { el } = await liveChat('acp-1');
+    deliver('acp:terminal', { sessionId: 'acp-1', terminalId: 'p1', state: 'running', command: 'node ticker' });
+    deliver('acp:turnFold', { sessionId: 'acp-1', fold: fold('running', [runs('t1', 'in_progress', false, 'p1', 'exec-123')]) });
+    await settle();
+    expect(el.querySelectorAll('[data-testid="acp-terminal"]')).toHaveLength(1);
+    expect(block(el)!.dataset.state).toBe('running');
+  });
+
+  it('a command still running keeps its call in front after the turn ends, and folds away once it ends', async () => {
+    const { el, session } = await liveChat('acp-1');
+    deliver('acp:terminal', { sessionId: 'acp-1', terminalId: 'p1', state: 'running', command: 'node ticker' });
+    deliver('acp:turnFold', { sessionId: 'acp-1', fold: fold('completed', [runs('t1', 'completed', true, 'p1')]) });
+    deliver('acp:idle', { sessionId: 'acp-1' });
+    await settle();
+    expect(block(el)!.dataset.state).toBe('running');
+    expect(session.backgroundWork).toBe(1);
+
+    deliver('acp:terminal', { sessionId: 'acp-1', terminalId: 'p1', state: 'exited', exitCode: 0, screen: 'tick 9' });
+    await settle();
+    expect(block(el)).toBeNull();
+    expect(el.querySelector('[data-testid="turn-fold-row"]')).toBeNull();
+
+    // Its last screen is still there to read: open the work, then the call.
+    (el.querySelector('[data-testid="turn-fold-toggle"]') as HTMLButtonElement).click();
+    await settle();
+    (el.querySelector('.row-toggle') as HTMLButtonElement).click();
+    await settle();
+    expect(block(el)!.dataset.state).toBe('exited');
+    expect(block(el)!.textContent).toContain('exit 0');
+  });
+
+  it('a stopped turn says so, with what it had done', async () => {
+    const { el } = await liveChat('acp-1');
+    deliver('acp:turnFold', { sessionId: 'acp-1', fold: fold('stopped', [row('t1', 'build', 'interrupted', true)], {
+      elapsedMs: 130_000 }) });
+    await settle();
+    const text = el.querySelector('[data-testid="turn-fold-toggle"]')?.textContent ?? '';
+    expect(text).toContain('You stopped after 2m 10s');
+    expect(text).toContain('Ran 1 command');
   });
 });
 
@@ -489,10 +626,13 @@ describe('AcpChat remounted while its agent streams', () => {
 
     await destroy();
     deliver('acp:delta', { sessionId: 'acp-1', content: 'world' });
-    deliver('acp:update', {
-      sessionId: 'acp-1', kind: 'tool_call',
-      update: { toolCallId: 'call-1', title: 'Read notes.md', kind: 'read', status: 'in_progress' }
-    });
+    deliver('acp:turnFold', { sessionId: 'acp-1', fold: {
+      ordinal: 1, state: 'running', startedAt: 0, endedAt: null, elapsedMs: 0,
+      counts: { tools: 1, edits: 0, commands: 0, commandsFailed: 0, reads: 1, searches: 0, fetches: 0, other: 0, failed: 0 },
+      latest: { id: 'call-1', kind: 'read', title: 'Read notes.md', status: 'in_progress' },
+      rows: [{ id: 'call-1', kind: 'read', title: 'Read notes.md', status: 'in_progress', afterSeg: 0, folded: false, ms: 0 }],
+      rowsOmitted: 0, segments: [], anchorSegment: 0, hasFold: true, awaitingUser: false
+    } });
     deliver('acp:permissionRequest', permissionRequest());
     // Another agent's events are not this chat's.
     deliver('acp:delta', { sessionId: 'acp-other', content: 'NOT MINE' });
@@ -507,7 +647,7 @@ describe('AcpChat remounted while its agent streams', () => {
     expect(el.querySelector('.acp-permission-title')?.textContent).toBe('Run rm');
     expect(session.blockedOnUser).toBe(true);
     expect(el.querySelector('.state-ring')?.getAttribute('data-state')).toBe('needs-input');
-    // The tool call made in the gap is in the transcript where it happened.
+    // The daemon's fold for the tool call made in the gap is in the transcript where it happened.
     expect(session.messages.filter((m) => m.role === 'tools')).toHaveLength(1);
     expect(el.textContent).toContain('Read notes.md');
 
@@ -588,5 +728,130 @@ describe('AcpChat turn state', () => {
     expect(agentTurns.stateOf('acp-t2')).toBeUndefined();
     deliver('acp:attached', { sessionId: 'acp-t2', busy: false, turnState: turn(5, 3, 3) });
     expect(agentTurns.stateOf('acp-t2')).toMatchObject({ turnOrdinal: 3, completedOrdinal: 3, running: false });
+  });
+});
+
+describe('AcpChat signed out (D9)', () => {
+  const signedOut = {
+    sessionId: 'acp-1',
+    reason: 'auth-required',
+    agentId: 'opencode',
+    agentName: 'opencode',
+    loginCommand: 'opencode auth login',
+    methods: [{ id: 'oauth', name: 'Sign in', description: 'Run `opencode auth login` in the terminal' }],
+    message: 'opencode is signed out. Run `opencode auth login` in a terminal, then Retry.'
+  };
+
+  it('shows the card naming what to run, and the ring reads needs-input', async () => {
+    const { el, session } = await liveChat('acp-1');
+    deliver('acp:signedOut', signedOut);
+    await settle();
+
+    const card = el.querySelector('[data-testid="acp-signin-card"]');
+    expect(card).not.toBeNull();
+    expect(card!.querySelector('[data-testid="acp-signin-title"]')?.textContent).toContain('opencode is signed out');
+    expect(card!.querySelector('[data-testid="acp-signin-command"]')?.textContent).toBe('opencode auth login');
+    expect(session.blockedOnUser).toBe(true);
+    expect(chatActivityState(session, Date.now())).toBe('needs-input');
+    expect(session.status).toBe('Signed out');
+  });
+
+  it('ignores a card for some other session', async () => {
+    const { el, session } = await liveChat('acp-1');
+    deliver('acp:signedOut', { ...signedOut, sessionId: 'acp-other' });
+    await settle();
+    expect(el.querySelector('[data-testid="acp-signin-card"]')).toBeNull();
+    expect(session.blockedOnUser).toBe(false);
+  });
+
+  it('a replayed card survives the attach that ends the replay', async () => {
+    const session = openSession();
+    const el = mountChat(session, { attachSessionId: 'acp-1' });
+    await settle();
+    const attach = sent('acp:attach')[0];
+    deliver('acp:created', { sessionId: 'acp-1', correlationId: attach.correlationId });
+    deliver('acp:signedOut', signedOut);
+    deliver('acp:attached', { sessionId: 'acp-1', busy: false });
+    await settle();
+    expect(el.querySelector('[data-testid="acp-signin-card"]')).not.toBeNull();
+    expect(session.status).toBe('Signed out');
+    expect(session.blockedOnUser).toBe(true);
+  });
+
+  it('Retry re-creates the chat with the same agent, directory and prompt', async () => {
+    const onRestart = vi.fn();
+    const { el } = await liveChat('acp-1', {
+      onRestart, command: 'opencode', cwd: '/work/p', initialPrompt: 'fix the bug'
+    });
+    deliver('acp:signedOut', signedOut);
+    await settle();
+    (el.querySelector('[data-testid="acp-signin-retry"]') as HTMLButtonElement).click();
+    expect(onRestart).toHaveBeenCalledWith({ command: 'opencode', cwd: '/work/p', initialPrompt: 'fix the bug' });
+  });
+
+  it('without a host that can reopen it, the card informs and offers no Retry', async () => {
+    const { el } = await liveChat('acp-1');
+    deliver('acp:signedOut', signedOut);
+    await settle();
+    expect(el.querySelector('[data-testid="acp-signin-retry"]')).toBeNull();
+  });
+});
+
+describe('AcpChat resumed conversation', () => {
+  const userChunk = (text: string) => ({
+    sessionId: 'acp-1', kind: 'user_message_chunk',
+    update: { sessionUpdate: 'user_message_chunk', content: { type: 'text', text } }
+  });
+  const transcript = (session: AiChatSession) =>
+    session.messages.filter((m) => m.role === 'user' || m.role === 'assistant').map((m) => `${m.role}: ${m.content}`);
+
+  // What agy 1.5.30 sends for a two-turn conversation on session/load (and what the host's journal
+  // replays on a reattach): each prompt as user_message_chunk, each reply as agent_message_chunk.
+  it('shows both sides of a replayed conversation, each turn once and in order', async () => {
+    const session = openSession();
+    session.open({ resumeAgentSessionId: 'agent-conv-1' });
+    mountChat(session);
+    await settle();
+    deliver('acp:created', { sessionId: 'acp-1', correlationId: sent('acp:create')[0].correlationId, contextRestored: true });
+    deliver('acp:update', userChunk('Reply with exactly: alpha'));
+    deliver('acp:delta', { sessionId: 'acp-1', content: 'alpha' });
+    deliver('acp:update', userChunk('Reply with exactly: beta'));
+    deliver('acp:delta', { sessionId: 'acp-1', content: 'beta' });
+    deliver('acp:idle', { sessionId: 'acp-1' });
+    await settle();
+
+    expect(transcript(session)).toEqual([
+      'user: Reply with exactly: alpha',
+      'assistant: alpha',
+      'user: Reply with exactly: beta',
+      'assistant: beta'
+    ]);
+    expect(session.messages.some((m) => m.isStreaming)).toBe(false);
+    expect(session.isProcessing).toBe(false);
+
+    // The conversation carries on below its history, not inside the last reply.
+    deliver('acp:delta', { sessionId: 'acp-1', content: 'gamma' });
+    await settle();
+    expect(transcript(session).at(-1)).toBe('assistant: gamma');
+  });
+
+  it('joins a prompt sent in several chunks into one message', async () => {
+    const { session } = await liveChat('acp-1');
+    deliver('acp:update', userChunk('Reply with '));
+    deliver('acp:update', userChunk('exactly: alpha'));
+    deliver('acp:delta', { sessionId: 'acp-1', content: 'alpha' });
+    deliver('acp:update', userChunk('again'));
+    await settle();
+    expect(transcript(session)).toEqual(['user: Reply with exactly: alpha', 'assistant: alpha', 'user: again']);
+  });
+
+  it("shows the agent's title for the conversation", async () => {
+    const { el } = await liveChat('acp-1');
+    deliver('acp:update', {
+      sessionId: 'acp-1', kind: 'session_info_update',
+      update: { sessionUpdate: 'session_info_update', title: 'Alpha Request Response' }
+    });
+    await settle();
+    expect(el.querySelector('[data-testid="acp-session-title"]')?.textContent).toBe('Alpha Request Response');
   });
 });

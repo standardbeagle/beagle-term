@@ -64,7 +64,8 @@ public sealed class FleetRpcHandlerTests : IDisposable
         public EventBus Bus { get; } = new();
         public FleetLeaseTable? Table { get; }
 
-        public Rig(FleetRpcHandlerTests t, bool owner, string? file = null, FakeTimeProvider? time = null, FleetHome? home = null)
+        public Rig(FleetRpcHandlerTests t, bool owner, string? file = null, FakeTimeProvider? time = null, FleetHome? home = null,
+            Func<string, bool>? isLive = null, FleetAllocations? allocations = null)
         {
             var resources = new FleetResourceFile(file ?? Path.Combine(t._dir, "fleet-resources.json"));
             var hasTable = home?.MayOwn ?? owner;
@@ -77,7 +78,7 @@ public sealed class FleetRpcHandlerTests : IDisposable
                     Table.AddResource(new FleetResource("basebox2-win", "e2e-windows"));
                 }
             }
-            Handler = new FleetRpcHandler(Table, hasTable ? resources : null, Feed, t._live.Contains, pid => "name of " + pid, time, home: home)
+            Handler = new FleetRpcHandler(Table, hasTable ? resources : null, Feed, isLive ?? t._live.Contains, pid => "name of " + pid, time, allocations, home: home)
             {
                 Bus = Bus,
             };
@@ -171,6 +172,73 @@ public sealed class FleetRpcHandlerTests : IDisposable
         var released = await Call(rig, window, "fleet.release", new { leaseId = id, force = "user" });
         Assert.Equal(id, released.GetProperty("result").GetProperty("released")[0].GetProperty("id").GetString());
         Assert.Empty(rig.Table!.Leases());
+    }
+
+    // ---- a release that names no lease -------------------------------------------------------------
+    //
+    // One terminal hosts many agents (a session's subagents share its terminal and its token), so a
+    // release with no id ends the terminal's lease only when it is the only one. With several it is
+    // refused and nothing ends: a bare release once ended two other agents' leases mid-run.
+
+    [Fact]
+    public async Task ReleaseOnly_WithOneLease_ReleasesIt_AndWithNoneReleasesNothing()
+    {
+        using var rig = new Rig(this, owner: true);
+        var (_, token) = Terminal();
+        var (_, other) = Terminal();
+        var id = Lease(await Call(rig, rig.NewPeer(), "fleet.lease", new { target = "basebox-win", callerToken = token })).GetProperty("id").GetString();
+        var theirs = Lease(await Call(rig, rig.NewPeer(), "fleet.lease", new { target = "basebox2-win", callerToken = other })).GetProperty("id").GetString();
+
+        var released = (await Call(rig, rig.NewPeer(), "fleet.release", new { only = true, callerToken = token })).GetProperty("result").GetProperty("released");
+        Assert.Equal(id, Assert.Single(released.EnumerateArray()).GetProperty("id").GetString());
+        Assert.Equal(theirs, Assert.Single(rig.Table!.Leases()).Id);
+
+        var none = (await Call(rig, rig.NewPeer(), "fleet.release", new { only = true, callerToken = token })).GetProperty("result").GetProperty("released");
+        Assert.Equal(0, none.GetArrayLength());
+        Assert.Equal(theirs, Assert.Single(rig.Table!.Leases()).Id);
+        Assert.Equal("no-identity", Reason(await Call(rig, rig.NewPeer(), "fleet.release", new { only = true })));
+    }
+
+    [Fact]
+    public async Task ReleaseOnly_WithSeveralLeases_RefusesAndListsThem_AndEveryOneStaysHeld()
+    {
+        using var rig = new Rig(this, owner: true);
+        var (_, token) = Terminal();
+        var a = Lease(await Call(rig, rig.NewPeer(), "fleet.lease", new { target = "e2e-windows", reason = "e2e 1234", callerToken = token })).GetProperty("id").GetString()!;
+        var b = Lease(await Call(rig, rig.NewPeer(), "fleet.lease", new { target = "e2e-windows", reason = "build", callerToken = token })).GetProperty("id").GetString()!;
+        var c = Lease(await Call(rig, rig.NewPeer(), "fleet.lease", new { target = "e2e-windows", callerToken = token }));
+        Assert.Equal("queued", c.GetProperty("state").GetString());
+        var queued = c.GetProperty("id").GetString()!;
+
+        var reply = await Call(rig, rig.NewPeer(), "fleet.release", new { only = true, callerToken = token });
+        Assert.Equal("ambiguous", Reason(reply));
+        var message = reply.GetProperty("error").GetProperty("message").GetString()!;
+        Assert.Contains("holds 3 leases", message);
+        Assert.Contains($"{a} on basebox-win: e2e 1234", message);
+        Assert.Contains($"{b} on basebox2-win: build", message);
+        Assert.Contains($"{queued} waiting for e2e-windows", message);
+        Assert.Contains("beaglectl fleet release <id>", message);
+        Assert.Equal(new[] { a, b, queued }, reply.GetProperty("error").GetProperty("data").GetProperty("leases").EnumerateArray().Select(e => e.GetString()!).ToArray());
+
+        Assert.Equal(3, rig.Table!.Leases().Count);
+        Assert.DoesNotContain(rig.Bus.Recent(EventFilter.Everything), e => e.Type == EventTypes.FleetReleased);
+    }
+
+    [Fact]
+    public async Task ReleaseAll_StillReleasesEveryLeaseOfTheTerminal()
+    {
+        using var rig = new Rig(this, owner: true);
+        var (_, token) = Terminal();
+        var (_, other) = Terminal();
+        await Call(rig, rig.NewPeer(), "fleet.lease", new { target = "basebox-win", callerToken = token });
+        await Call(rig, rig.NewPeer(), "fleet.lease", new { target = "basebox2-win", callerToken = token });
+        var theirs = Lease(await Call(rig, rig.NewPeer(), "fleet.lease", new { target = "e2e-windows", callerToken = other })).GetProperty("id").GetString();
+
+        var released = (await Call(rig, rig.NewPeer(), "fleet.release", new { all = true, callerToken = token })).GetProperty("result").GetProperty("released");
+        Assert.Equal(2, released.GetArrayLength());
+        var left = Assert.Single(rig.Table!.Leases());
+        Assert.Equal(theirs, left.Id);
+        Assert.Equal("held", left.State);
     }
 
     /// <summary>
@@ -275,7 +343,7 @@ public sealed class FleetRpcHandlerTests : IDisposable
             Assert.Equal("invalid", Reason(await Call(first, first.NewPeer(), "fleet.addResource", new { name = "bad name", kind = "k" })));
         }
         Assert.True(File.Exists(file));
-        Assert.False(File.Exists(file + ".tmp"));
+        Assert.False(File.Exists(FleetFiles.StagePath(file)));
         Assert.True(File.Exists(Path.Combine(_dir, "fleet-leases.json")));
 
         // A restarted owner (a live upgrade keeps the terminals): the same resources, the same leases, in the same order.
@@ -352,6 +420,7 @@ public sealed class FleetRpcHandlerTests : IDisposable
 
         var req = await Requested(window, 0, replying);
         Assert.Equal("fleet.lease", req.GetProperty("method").GetString());
+        Assert.Equal("lease", req.GetProperty("plane").GetString());
         Assert.Equal(pid, req.GetProperty("processId").GetString());
         Assert.Equal("name of " + pid, req.GetProperty("processName").GetString());
         var raw = req.GetRawText();
@@ -525,6 +594,80 @@ public sealed class FleetRpcHandlerTests : IDisposable
     }
 
     [Fact]
+    public async Task ATerminalThatExitsWhileItsLeaseIsBeingGranted_HoldsNothing()
+    {
+        // The exit lands between the proof that the caller is live and the table taking its request: ProcessGone ends
+        // the holder's leases — none yet — and the lease it then got stood for its TTL, held by nobody.
+        var (pid, token) = Terminal();
+        FleetRpcHandler? handler = null;
+        bool Live(string p)
+        {
+            if (p != pid || !_live.Contains(p)) return _live.Contains(p);
+            // The first look says live; then the process leaves the index and ProcessGone runs, before the table is asked.
+            _live.Remove(p);
+            handler!.OnProcessGone(p);
+            return true;
+        }
+        using var rig = new Rig(this, owner: true, isLive: Live);
+        handler = rig.Handler;
+
+        var reply = await Call(rig, rig.NewPeer(), "fleet.lease", new { target = "basebox-win", callerToken = token });
+        Assert.Equal("no-identity", Reason(reply));
+        Assert.Empty(rig.Table!.Leases());
+        Assert.Contains("holder-exited", JsonSerializer.Serialize(
+            Assert.Single(rig.Bus.Recent(EventFilter.Everything), e => e.Type == EventTypes.FleetReleased).Data));
+    }
+
+    [Fact]
+    public async Task Elsewhere_AWaiterThatRedials_KeepsItsPlace_WhenItsOldConnectionIsCleanedUpDuringTheNewOnesLongPoll()
+    {
+        // The old connection's cleanup runs after a bounded drain, so it lands while the renew from the new connection
+        // is still long-polling the owner (25 s): it used to find the lease tied to the old connection and give the
+        // place up after the 20 s grace, under the poll.
+        var time = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        using var rig = new Rig(this, owner: false, time: time);
+        var (_, token) = Terminal();
+        var window = rig.NewWindow();
+        var broken = rig.NewPeer();
+        var leasing = Call(rig, broken, "fleet.lease", new { target = "e2e-windows", callerToken = token, whileConnected = true });
+        var req = await Requested(window, 0, leasing);
+        await Answer(rig, window, req.GetProperty("forwardId").GetString()!, new { ok = true, result = new { lease = new { id = "lease-9", state = "queued" } } });
+        await leasing.WaitAsync(Bound);
+
+        var renewing = Call(rig, rig.NewPeer(), "fleet.renew", new { leaseId = "lease-9", callerToken = token, waitMs = 25_000, whileConnected = true });
+        var renew = await Requested(window, 1, renewing);
+        rig.Handler.CleanupClient(broken.Client.Id);
+        time.Advance(FleetRpcHandler.WaiterGoneGrace + TimeSpan.FromSeconds(1));
+        await Task.Delay(200);
+        Assert.DoesNotContain(window.Frames(), f => f.TryGetProperty("method", out var m) && m.GetString() == "fleet.forwardRequested"
+            && f.GetProperty("params").GetProperty("method").GetString() == "fleet.release");
+
+        await Answer(rig, window, renew.GetProperty("forwardId").GetString()!, new { ok = true, result = new { lease = new { id = "lease-9", state = "queued" } } });
+        await renewing.WaitAsync(Bound);
+    }
+
+    [Fact]
+    public async Task Elsewhere_AReservationWhoseHolderExitsWhileItIsWithTheOwner_IsGivenUp()
+    {
+        // fleet.reserve waits on the aggregator for up to 80 s. A holder that exited meanwhile found nothing recorded to
+        // give up, and the reservation — which has no TTL — stood until the aggregator's daemon exited.
+        using var rig = new Rig(this, owner: false,
+            allocations: await FleetAllocationRpcTests.NewAllocations(new FleetAllocationRpcTests.FakeLauncher(), aggregates: false));
+        var (pid, token) = Terminal();
+        var window = rig.NewWindow();
+        var reserving = Call(rig, rig.NewPeer(), "fleet.reserve", new { machine = "builder", cores = 2, callerToken = token });
+        var req = await Requested(window, 0, reserving);
+        _live.Remove(pid);
+        rig.Handler.OnProcessGone(pid);
+        await Answer(rig, window, req.GetProperty("forwardId").GetString()!, new { ok = true, result = new { allocation = new { id = "h-1" } } });
+        await reserving.WaitAsync(Bound);
+
+        var undo = await Requested(window, 1);
+        Assert.Equal("fleet.unreserve", undo.GetProperty("method").GetString());
+        Assert.Equal(pid, undo.GetProperty("processId").GetString());
+    }
+
+    [Fact]
     public async Task Elsewhere_AWaiterKilledWhileQueued_GivesItsPlaceUpOnTheOwner()
     {
         var time = new FakeTimeProvider(DateTimeOffset.UtcNow);
@@ -545,5 +688,68 @@ public sealed class FleetRpcHandlerTests : IDisposable
         Assert.Equal("fleet.release", release.GetProperty("method").GetString());
         Assert.Equal(pid, release.GetProperty("processId").GetString());
         Assert.Equal("lease-9", release.GetProperty("params").GetProperty("leaseId").GetString());
+    }
+
+    [Fact]
+    public async Task Elsewhere_ReleaseOnly_IsPassedOn_TheRefusalNamesTheLeases_AndWhatItEndedIsForgotten()
+    {
+        using var rig = new Rig(this, owner: false);
+        var (pid, token) = Terminal();
+        var window = rig.NewWindow();
+        var n = 0;
+        async Task<JsonElement> Forwarded(Task pending, object answer)
+        {
+            var req = await Requested(window, n++, pending);
+            await Answer(rig, window, req.GetProperty("forwardId").GetString()!, answer);
+            return req;
+        }
+
+        foreach (var id in new[] { "lease-1", "lease-2" })
+        {
+            var leasing = Call(rig, rig.NewPeer(), "fleet.lease", new { target = "e2e-windows", callerToken = token });
+            await Forwarded(leasing, new { ok = true, result = new { lease = new { id, state = "held" } } });
+            await leasing.WaitAsync(Bound);
+        }
+
+        // Two leases on the owner: it refuses, and this daemon reads them back to name them.
+        var refusing = Call(rig, rig.NewPeer(), "fleet.release", new { only = true, callerToken = token });
+        var release = await Forwarded(refusing, new { ok = false, reason = "ambiguous" });
+        Assert.Equal("fleet.release", release.GetProperty("method").GetString());
+        Assert.True(release.GetProperty("params").GetProperty("only").GetBoolean());
+        Assert.False(release.GetProperty("params").TryGetProperty("all", out _));
+        var status = await Forwarded(refusing, new
+        {
+            ok = true,
+            result = new
+            {
+                leases = new object[]
+                {
+                    new { id = "lease-1", resource = "basebox-win", target = "e2e-windows", state = "held", reason = "e2e 1234", mine = true },
+                    new { id = "lease-2", resource = "basebox2-win", target = "e2e-windows", state = "held", mine = true },
+                    new { id = "lease-x", resource = "basebox3-win", target = "e2e-windows", state = "held", mine = false },
+                },
+            },
+        });
+        Assert.Equal("fleet.status", status.GetProperty("method").GetString());
+        Assert.Equal(pid, status.GetProperty("processId").GetString());
+        var refused = await refusing.WaitAsync(Bound);
+        Assert.Equal("ambiguous", Reason(refused));
+        var message = refused.GetProperty("error").GetProperty("message").GetString()!;
+        Assert.Contains("lease-1 on basebox-win: e2e 1234", message);
+        Assert.Contains("lease-2 on basebox2-win", message);
+        Assert.DoesNotContain("lease-x", message);
+
+        // By id, then the one left with no id: both are forgotten, so the exit forwards nothing.
+        var byId = Call(rig, rig.NewPeer(), "fleet.release", new { leaseId = "lease-2", callerToken = token });
+        await Forwarded(byId, new { ok = true, result = new { released = new[] { new { id = "lease-2" } } } });
+        await byId.WaitAsync(Bound);
+        var only = Call(rig, rig.NewPeer(), "fleet.release", new { only = true, callerToken = token });
+        await Forwarded(only, new { ok = true, result = new { released = new[] { new { id = "lease-1" } } } });
+        Assert.Equal("lease-1", (await only.WaitAsync(Bound)).GetProperty("result").GetProperty("released")[0].GetProperty("id").GetString());
+
+        var before = window.Frames().Length;
+        rig.Handler.OnProcessGone(pid); // decides synchronously whether anything is left to release
+        await Task.Delay(100);
+        Assert.Equal(before, window.Frames().Length);
     }
 }

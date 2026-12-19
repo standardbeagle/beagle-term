@@ -15,9 +15,30 @@ export interface HoverCard {
   readonly anchor: { top: number; left: number; right: number; bottom: number };
   readonly id: string;
   enter(source: HoverSource): void;
+  /**
+   * The pointer is over the anchor. Counts only once the pointer has MOVED there: a card that appears
+   * under a still pointer (docking from a header's button puts it just there) was not pointed at, and
+   * its details opened over the terminal beside it, on top of that terminal's own buttons.
+   */
+  pointerEnter(e: PointerEvent): void;
   leave(source: HoverSource): void;
   cancel(): void;
 }
+
+/** Where the pointer last really was. A browser's enter for an element that moved under it repeats this. */
+let pointerAt: { x: number; y: number } | null = null;
+// From the start, not from the first card: the first card of a window can be the one that appears under the
+// pointer, and then nothing would have seen where the pointer was.
+if (typeof window !== 'undefined') {
+  const note = (e: PointerEvent) => { pointerAt = { x: e.clientX, y: e.clientY }; };
+  // Enter comes before the move that caused it, so at an enter this still holds the place before.
+  window.addEventListener('pointermove', note, { capture: true, passive: true });
+  window.addEventListener('pointerdown', note, { capture: true, passive: true });
+}
+
+/** The same place: a press and a browser's own enter round the fractions a move carries. */
+const still = (at: { x: number; y: number }, e: PointerEvent) =>
+  Math.abs(at.x - e.clientX) <= 1 && Math.abs(at.y - e.clientY) <= 1;
 
 export function createHoverCard(anchorEl: () => HTMLElement | undefined, prefix = 'dock-hover'): HoverCard {
   let open = $state(false);
@@ -33,7 +54,27 @@ export function createHoverCard(anchorEl: () => HTMLElement | undefined, prefix 
       open = next;
     }
   });
-  $effect(() => () => intent.dispose());
+  /** Waiting for the pointer to move on the anchor it has not moved onto. */
+  let stopWaiting: (() => void) | null = null;
+  function forgetWait() {
+    stopWaiting?.();
+    stopWaiting = null;
+  }
+  function pointerEnter(e: PointerEvent) {
+    if (e.pointerType === 'touch') return;
+    forgetWait();
+    const el = anchorEl();
+    const at = pointerAt;
+    if (!el || !at || !still(at, e)) { intent.enter('anchor'); return; }
+    const moved = (m: PointerEvent) => {
+      if (still(at, m)) return;
+      forgetWait();
+      intent.enter('anchor');
+    };
+    el.addEventListener('pointermove', moved);
+    stopWaiting = () => el.removeEventListener('pointermove', moved);
+  }
+  $effect(() => () => { forgetWait(); intent.dispose(); });
   $effect(() => {
     if (!open) return;
     return activityClock.acquire();
@@ -43,7 +84,8 @@ export function createHoverCard(anchorEl: () => HTMLElement | undefined, prefix 
     get anchor() { return anchor; },
     id,
     enter: (s) => intent.enter(s),
-    leave: (s) => intent.leave(s),
-    cancel: () => intent.cancel()
+    pointerEnter,
+    leave: (s) => { if (s === 'anchor') forgetWait(); intent.leave(s); },
+    cancel: () => { forgetWait(); intent.cancel(); }
   };
 }

@@ -20,9 +20,11 @@ namespace BeagleTerm.App.Handlers;
 /// daemon's device policy (<c>InputPolicy.RemoteUserKeys</c>) holds them to an agent's terminal unless Full
 /// terminal, refuses a secret prompt, refuses while someone has an unsent line at the computer, and writes a
 /// terminal another client holds only with that holder named in <c>force</c>.</item>
-/// <item><c>msg:send {processId, text, force?}</c> (respond) → <c>msg.send {mode: typed, whenReady: true, device:
-/// true}</c>: the compose box. Held until the agent is at its prompt with no unsent line of the user's, typed as the
-/// user's own words, its Enter confirmed; the reply says queued, sent, or not submitted.</item>
+/// <item><c>msg:send {processId, text, force?}</c> (respond) → <c>msg.send {mode: typed, interrupt: true, device:
+/// true}</c>: the compose box. Typed into the terminal NOW as the user's own words, whatever it is doing, its Enter
+/// confirmed; the reply says sent or not submitted. A terminal is never queued by BeagleTerm: a TUI that is busy
+/// (Claude Code mid-turn) queues typed input itself. BeagleTerm's prompt queue is the chat surfaces' (<c>/acp</c>,
+/// <c>/claude</c>), never a terminal's. An unsent line at the computer refuses it (<c>draft-present</c>).</item>
 /// </list>
 ///
 /// <para>
@@ -106,6 +108,7 @@ internal sealed class ScreenHandler : IMessageHandler, IDisposable
         register("screen:unwatch", HandleUnwatchAsync);
         register("screen:input", p => HandleInputAsync("screen:input", p, fullTerminal: false));
         register("screen:inputAny", p => HandleInputAsync("screen:inputAny", p, fullTerminal: true));
+        register("screen:resume", HandleResumeAsync);
         register("msg:send", HandleSendAsync);
         register("screen:commands", HandleCommandsAsync);
         register("prompt:get", HandlePromptGetAsync);
@@ -310,6 +313,33 @@ internal sealed class ScreenHandler : IMessageHandler, IDisposable
         scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal) { ["watchId"] = watchId, ["unwatched"] = unwatched });
     }
 
+    /// <summary>
+    /// <c>screen:resume {processId}</c> → <c>process.resume</c>: continues a program Ctrl+Z stopped. The watch's
+    /// <c>state</c> says when one is (<c>suspended</c>) and when it runs again.
+    /// </summary>
+    private async Task HandleResumeAsync(JsonElement payload)
+    {
+        var (sessionManagerId, scope) = Begin("screen:resume", payload);
+        if (Id(payload, "processId") is not { } processId)
+        {
+            scope.Error("Missing 'processId'", "bad-request");
+            return;
+        }
+        var reply = await _pipeline.SendAsync(sessionManagerId, "process.resume",
+            Window.Into(new Dictionary<string, object?> { ["processId"] = processId }), scope);
+        if (Refused(reply, scope, "process.resume", processId)) return;
+        if (!reply.TryGetResult(out var result))
+        {
+            scope.Error(BridgeRefusals.NoResult("process.resume"));
+            return;
+        }
+        scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["processId"] = processId,
+            ["suspended"] = result.TryGetProperty("suspended", out var s) && s.ValueKind == JsonValueKind.True,
+        });
+    }
+
     private async Task HandleInputAsync(string method, JsonElement payload, bool fullTerminal)
     {
         var (sessionManagerId, scope) = Begin(method, payload);
@@ -361,7 +391,8 @@ internal sealed class ScreenHandler : IMessageHandler, IDisposable
             ["to"] = processId,
             ["text"] = text,
             ["mode"] = "typed",
-            ["whenReady"] = true,
+            // Now, never when ready: the terminal's own program decides what a line typed mid-turn does.
+            ["interrupt"] = true,
             ["device"] = true,
             ["label"] = "phone",
         });

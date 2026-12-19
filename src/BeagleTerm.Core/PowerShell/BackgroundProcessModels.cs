@@ -24,6 +24,15 @@ public sealed class BackgroundProcess
     public bool WasCancelled { get; private set; }
 
     /// <summary>
+    /// How it ended (<see cref="BeagleTerm.Utilities.RunOutcome"/>), null while it runs: a cancel is its owner's;
+    /// otherwise its exit code decides — a command that ran and failed its tests delivered a verdict, not an error.
+    /// </summary>
+    public BeagleTerm.Utilities.RunOutcome? Outcome =>
+        IsRunning ? null
+        : WasCancelled ? new(BeagleTerm.Utilities.RunOutcome.Cancelled, "cancelled", BeagleTerm.Utilities.RunOutcome.ByOwner)
+        : BeagleTerm.Utilities.RunOutcome.FromExit(ExitCode, Command);
+
+    /// <summary>
     /// Bound on retained output so a long-running background command (a build, a tail) can't grow
     /// the GUI's heap without limit — completed processes are only evicted by explicit user action,
     /// so this buffer is otherwise unbounded in both size and time. Matches the frontend

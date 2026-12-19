@@ -1,0 +1,185 @@
+// An over-use incident (docs/features/fleet-allocation.md, "Over-use", the policy of PR #394): a tman run
+// on runner-a booked 2 cores and keeps far more busy. BeagleTerm tells the agent that started it, and asks
+// the user only when it merits it: the agent asked for the user (needs-user), nobody answered within
+// 5 minutes, the agent said killed and 5 minutes later the run is still over, or the incident is severe
+// (oom-risk: memory at least twice its booking and a quarter of the machine), which is asked at once,
+// whatever the agent says. A run nobody can be told about is left running and watched (runner-a's tman
+// measures its load, so there is nothing to raise) unless it is severe.
+//
+// One incident, i1, the over-use of one run. Its detection decides what it is: with or without an agent
+// terminal to tell (the run's btproc label), severe or not. Observed through the snapshot the Fleet panel
+// draws (`fleet.allocation`): the run's `overuse` mark (stage, escalated, reply) while the incident is
+// open; and the `fleet.overuse` event `ended` once it ends, when the mark goes.
+//
+// Environment (the one place the driver reaches past the public surface): the run's readings, through a
+// fake tman whose runs burn the cores the driver sets; time, through a test clock, polled every 15 s;
+// the agent's terminal, idle. The agent answers with `fleet.overuseReply`; the user answers the question
+// the daemon posted (its daemon-question callback).
+//
+// Not modelled: a raise (only offered where tman cannot measure the host's load, a Windows machine), an
+// agent that is busy (mailbox now, one typed nudge later), an agent on another host, a run nested in
+// another run's tree, the machine's unattributed load, the hold an automatic raise places and resizes.
+model "fleet-overuse"
+fixture "runner-a-one-run"
+
+actor "agent" role="agent"
+actor "user" role="user"
+
+machine "Incident" {
+    state "None" unborn=#true observe="the run carries no overuse mark, and no fleet.overuse started event names it"
+    state "Told" observe="mark stage told: the agent got the note; the user is not asked"
+    state "Replied" observe="mark stage replied: the agent is handling it (finishing, fixed-future, restarting)"
+    state "RepliedKilled" observe="mark stage replied, reply killed: the user is asked if it still runs over in 5 minutes"
+    state "Watching" observe="mark stage watching, auto: nobody to tell, not severe, left running"
+    state "Asked" observe="mark stage asked: the user's question is up; escalated says why"
+    state "Left" observe="mark stage left: the user let it finish"
+    state "Cancelling" observe="mark stage cancelling: the user killed it; tman took the kill, and the next poll (any environment step) ends the incident"
+    state "Ended" terminal=#true observe="no mark; fleet.overuse ended for the incident"
+
+    field "escalated" type="string" initial="" observe="the mark's escalated ('' while null)"
+    field "reply" type="string" initial="" observe="the mark's reply ('' while null)"
+
+    instance "i1" initial="None"
+
+    action "detect" creates=#true environment=#true description="over 60 s across 2+ polls, an agent terminal to tell, not severe: it is told and the user is not asked" {
+        move from="None" to="Told"
+        roles "agent"
+    }
+    action "detectSevere" creates=#true environment=#true description="severe (oom-risk) with an agent: told, and the user is asked at once" {
+        move from="None" to="Asked"
+        roles "agent"
+        set "escalated" "'oom-risk'"
+    }
+    action "detectOrphan" creates=#true environment=#true description="nobody to tell, not severe: left running and watched, without asking" {
+        move from="None" to="Watching"
+        roles "agent"
+    }
+    action "detectOrphanSevere" creates=#true environment=#true description="nobody to tell, severe: the user is asked at once" {
+        move from="None" to="Asked"
+        roles "agent"
+        set "escalated" "'oom-risk'"
+    }
+
+    // The agent's answers (fleet.overuseReply {incident, action}). Naming the incident is what lets one
+    // through; a later answer replaces an earlier; an answer to an ended incident is accepted and changes
+    // nothing; one after the user was asked, or decided, is recorded and changes nothing else.
+    action "replyFinishing" description="--action finishing: the agent lets it finish; the user is not asked" {
+        move from="Told" to="Replied"
+        move from="Replied" to="Replied"
+        move from="RepliedKilled" to="Replied"
+        move from="Watching" to="Replied"
+        move from="Asked" to="Asked"
+        move from="Left" to="Left"
+        move from="Cancelling" to="Cancelling"
+        move from="Ended" to="Ended"
+        roles "agent"
+        no-route "user"
+        set "reply" "'finishing'"
+        refusal "no-incident" from="None" reason="state" text="No such over-use incident: use the id from BeagleTerm's message"
+    }
+    action "replyFixedFuture" description="--action fixed-future" {
+        move from="Told" to="Replied"
+        move from="Replied" to="Replied"
+        move from="RepliedKilled" to="Replied"
+        move from="Watching" to="Replied"
+        move from="Asked" to="Asked"
+        move from="Left" to="Left"
+        move from="Cancelling" to="Cancelling"
+        move from="Ended" to="Ended"
+        roles "agent"
+        no-route "user"
+        set "reply" "'fixed-future'"
+        refusal "no-incident" from="None" reason="state"
+    }
+    action "replyRestarting" description="--action restarting" {
+        move from="Told" to="Replied"
+        move from="Replied" to="Replied"
+        move from="RepliedKilled" to="Replied"
+        move from="Watching" to="Replied"
+        move from="Asked" to="Asked"
+        move from="Left" to="Left"
+        move from="Cancelling" to="Cancelling"
+        move from="Ended" to="Ended"
+        roles "agent"
+        no-route "user"
+        set "reply" "'restarting'"
+        refusal "no-incident" from="None" reason="state"
+    }
+    action "replyKilled" description="--action killed: believed for 5 minutes" {
+        move from="Told" to="RepliedKilled"
+        move from="Replied" to="RepliedKilled"
+        move from="RepliedKilled" to="RepliedKilled"
+        move from="Watching" to="RepliedKilled"
+        move from="Asked" to="Asked"
+        move from="Left" to="Left"
+        move from="Cancelling" to="Cancelling"
+        move from="Ended" to="Ended"
+        roles "agent"
+        no-route "user"
+        set "reply" "'killed'"
+        refusal "no-incident" from="None" reason="state"
+    }
+    action "replyNeedsUser" description="--action needs-user: the user is asked on the next poll" {
+        move from="Told" to="Asked" { set "escalated" "'needs-user'"; }
+        move from="Replied" to="Asked" { set "escalated" "'needs-user'"; }
+        move from="RepliedKilled" to="Asked" { set "escalated" "'needs-user'"; }
+        move from="Watching" to="Asked" { set "escalated" "'needs-user'"; }
+        move from="Asked" to="Asked"
+        move from="Left" to="Left"
+        move from="Cancelling" to="Cancelling"
+        move from="Ended" to="Ended"
+        roles "agent"
+        no-route "user"
+        set "reply" "'needs-user'"
+        refusal "no-incident" from="None" reason="state"
+    }
+
+    // The user's answer to the question (Kill it now / Let it finish). There is no question to answer
+    // before one is asked, or after it was answered.
+    action "userLetsFinish" description="Let it finish" {
+        move from="Asked" to="Left"
+        roles "user"
+        no-route "agent"
+        refusal "no-question" from="Told,Replied,RepliedKilled,Watching,Left,Cancelling,Ended" reason="state"
+    }
+    action "userKills" description="Kill it now: tman kill on runner-a" {
+        move from="Asked" to="Cancelling"
+        roles "user"
+        no-route "agent"
+        refusal "no-question" from="Told,Replied,RepliedKilled,Watching,Left,Cancelling,Ended" reason="state"
+    }
+
+    action "fiveMinutes" environment=#true description="5 minutes of polls with the run still over" {
+        move from="Told" to="Asked" { set "escalated" "'no-reply'"; }
+        move from="RepliedKilled" to="Asked" { set "escalated" "'not-killed'"; }
+        move from="Replied" to="Replied"
+        move from="Watching" to="Watching"
+        move from="Asked" to="Asked"
+        move from="Left" to="Left"
+        move from="Cancelling" to="Ended"
+        roles "agent"
+        clock by="PT5M"
+    }
+    action "turnsSevere" environment=#true description="its memory grows to oom-risk: the user is asked, whatever the agent said" {
+        move from="Told" to="Asked" { set "escalated" "'oom-risk'"; }
+        move from="Replied" to="Asked" { set "escalated" "'oom-risk'"; }
+        move from="RepliedKilled" to="Asked" { set "escalated" "'oom-risk'"; }
+        move from="Watching" to="Asked" { set "escalated" "'oom-risk'"; }
+        move from="Asked" to="Asked"
+        move from="Left" to="Left"
+        move from="Cancelling" to="Ended"
+        roles "agent"
+    }
+    action "excessEnds" environment=#true description="two readings in a row under the threshold, or the run exits: the incident ends" {
+        move from="Told" to="Ended"
+        move from="Replied" to="Ended"
+        move from="RepliedKilled" to="Ended"
+        move from="Watching" to="Ended"
+        move from="Asked" to="Ended"
+        move from="Left" to="Ended"
+        move from="Cancelling" to="Ended"
+        roles "agent"
+    }
+
+    invariant "asked-says-why" "self is Asked => escalated != ''"
+}

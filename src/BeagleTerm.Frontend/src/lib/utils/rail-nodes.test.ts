@@ -1,9 +1,7 @@
 import { describe, it, expect, afterEach } from 'vitest';
-import { STALL_AFTER_MS } from './activity-state';
 import {
   aggregateNodes,
   buildDesktopNodes,
-  desktopHomeHost,
   closedSummaryPhrases,
   closeSummaryOf,
   closeToastText,
@@ -14,6 +12,7 @@ import {
   LEAF_ORB,
   LEAF_TONE,
   liveLeafOrb,
+  stalledWord,
   lostReason,
   leafStatus,
   visibleChildren,
@@ -249,7 +248,15 @@ describe('buildDesktopNodes', () => {
       proc('b', { hostKey: 'dev@100.64.0.13:22', hostLabel: '100.64.0.13' })
     ) }));
     expect(r.nodes.map((n) => n.hostLabel)).toEqual([null, null]);
-    expect(desktopHomeHost(['dev@100.64.0.13:22', 'dev@buildhost3:22', 'local'])).toBe('dev@100.64.0.13:22');
+  });
+
+  it("names the rows off the desktop's STORED home, not whichever terminal is first now", () => {
+    // Decision 3: the home is fixed when the first terminal is added; closing that terminal does not move it.
+    const r = buildDesktopNodes(input({ structure: { ...structure(
+      proc('b', { hostKey: 'wsl:U', hostLabel: 'Ubuntu' }),
+      proc('c')
+    ), homeHostKey: 'local' } }));
+    expect(r.nodes.map((n) => n.hostLabel)).toEqual(['Ubuntu', null]);
   });
 
   it("carries a shell's last failed command until the next one starts", () => {
@@ -313,7 +320,7 @@ describe('aggregate and close summary', () => {
   }, { dp: 'needs-input' })).nodes;
 
   it('counts children by state', () => {
-    expect(aggregateNodes(nodes)).toEqual({ total: 6, needs: 2, working: 3, failed: 0, disconnected: 0, unverified: 0 });
+    expect(aggregateNodes(nodes)).toEqual({ total: 6, needs: 2, working: 3, quiet: 0, failed: 0, disconnected: 0, unverified: 0 });
   });
 
   it('summarises what is live and what is blocked by node kind; a quiet shell is neither', () => {
@@ -356,12 +363,27 @@ describe('row text (§5.3, §7.4)', () => {
     expect(shortAge(t + 1000, t)).toBe('now');
   });
 
+  // Decision 7: worst first (disconnected, needs you, failed, working), and `idle` rather than nothing.
   it('aggregatePhrases counts what the desktop row says aloud', () => {
-    expect(aggregatePhrases(EMPTY_AGGREGATE)).toEqual([]);
-    expect(aggregatePhrases({ total: 5, needs: 2, working: 1, failed: 1, disconnected: 0, unverified: 1 }))
-      .toEqual(['2 need you', '1 working', '1 failed', "1 can't be verified"]);
-    expect(aggregatePhrases({ total: 1, needs: 1, working: 0, failed: 0, disconnected: 0, unverified: 0 }))
+    expect(aggregatePhrases(EMPTY_AGGREGATE)).toEqual(['idle']);
+    expect(aggregatePhrases({ total: 5, needs: 2, working: 1, quiet: 0, failed: 1, disconnected: 1, unverified: 1 }))
+      .toEqual(['1 disconnected', '2 need you', '1 failed', '1 working', "1 can't be verified"]);
+    expect(aggregatePhrases({ total: 1, needs: 1, working: 0, quiet: 0, failed: 0, disconnected: 0, unverified: 0 }))
       .toEqual(['1 needs you']);
+    expect(aggregatePhrases({ total: 3, needs: 0, working: 1, quiet: 2, failed: 0, disconnected: 0, unverified: 0 }))
+      .toEqual(['2 quiet', '1 working']);
+  });
+
+  // Decision 7's `N quiet`: the daemon's quiet fact rides the node, so the row counts it instead of calling it working.
+  it('carries the daemon\'s quiet fact on a working node and counts it as quiet, not working', () => {
+    const quiet = { since: 50 };
+    const r = buildDesktopNodes({
+      ...input({ structure: structure(tile('a', 'da'), tile('b', 'db')) }),
+      activityOf: (id) => (id === 'da' ? { state: 'working', since: 1, quiet } : id === 'db' ? { state: 'working', since: 1 } : undefined)
+    });
+    expect(r.nodes.find((n) => n.key === 'process:a')?.quiet).toEqual(quiet);
+    expect(r.nodes.find((n) => n.key === 'process:b')?.quiet).toBeUndefined();
+    expect(aggregateNodes(r.nodes)).toMatchObject({ working: 1, quiet: 1 });
   });
 
   it('a child names what it is, its state, its failure and what Enter does', () => {
@@ -369,7 +391,7 @@ describe('row text (§5.3, §7.4)', () => {
     const n = nodes[0];
     expect(nodeAccessibleName(n, null)).toBe('npm test, shell. Enter to open.');
     const failed = { ...n, lastFailure: { exit: 1, reason: 'exit' } } as RailNode;
-    expect(nodeAccessibleName(failed, '4m')).toBe('npm test, shell, last command failed, exit 1, 4m. Enter to open.');
+    expect(nodeAccessibleName(failed, '4m')).toBe('npm test, shell, last command failed to run, exit 1, 4m. Enter to open.');
     const needs = { ...n, status: 'needs', hostLabel: 'devbox' } as RailNode;
     expect(nodeAccessibleName(needs, 'now')).toBe('npm test, shell, needs you, on devbox. Enter to open.');
   });
@@ -384,16 +406,19 @@ describe('row text (§5.3, §7.4)', () => {
 
 describe('stalled is drawn, not stored (§2.4)', () => {
   const now = 10_000_000;
-  it('draws a working leaf silent past STALL_AFTER_MS as stalled, as the tab ring does', () => {
-    expect(liveLeafOrb('working', now - STALL_AFTER_MS - 1, now)).toBe('stalled');
-    expect(liveLeafOrb('working', now - STALL_AFTER_MS, now)).toBe('working');
-    expect(isStalled('working', now - STALL_AFTER_MS - 1, now)).toBe(true);
+  it('draws a working leaf stalled when, and only when, the daemon says it has gone quiet', () => {
+    expect(liveLeafOrb('working', { since: now - 60_000, why: 'no tool or subagent is running' })).toBe('stalled');
+    expect(isStalled('working', { since: now - 60_000 })).toBe(true);
+    expect(liveLeafOrb('working', null)).toBe('working');
+    expect(liveLeafOrb('working', undefined)).toBe('working');
   });
-  it('never calls a leaf with no output time, or one that is not working, stalled', () => {
-    expect(liveLeafOrb('working', null, now)).toBe('working');
-    expect(liveLeafOrb('working', undefined, now)).toBe('working');
-    expect(liveLeafOrb('needs', 0, now)).toBe('needs');
-    expect(liveLeafOrb('quiet', 0, now)).toBeNull();
+  it('never calls a leaf that is not working stalled', () => {
+    expect(liveLeafOrb('needs', { since: 0 })).toBe('needs');
+    expect(liveLeafOrb('quiet', { since: 0 })).toBeNull();
+  });
+  it('says how long it has been quiet, from the daemon\'s last sign of life', () => {
+    expect(stalledWord({ since: now - 12 * 60_000 }, now)).toBe('no output for 12m');
+    expect(stalledWord({ since: now - 20_000 }, now)).toBe('no output for a while');
   });
 });
 

@@ -116,6 +116,7 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
         register("workspace:doctor", HandleWorkspaceDoctorAsync);
         register("workspace:doctor:fix", HandleWorkspaceDoctorFixAsync);
         register("connections:list", HandleConnectionsListAsync);
+        register("connections:resolve", HandleConnectionsResolveAsync);
 
         // Named methods (not lambdas) so the tracker's `-=` can actually remove them: an anonymous
         // lambda keeps no reference and is unremovable even manually.
@@ -130,11 +131,15 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
 
     private void OnManagerReconnected(object? sender, WorkspaceReconnectedEventArgs e)
     {
+        // The daemon the sessions were recorded under, read NOW, while the reconnect is being
+        // announced: EventBridge's handler for the same reconnect asks the new daemon who it is
+        // and records the answer in this ledger, and a read after that is the successor's id.
+        var recordedDaemon = _registry.Daemons.For(e.Key);
         _ = Task.Run(async () =>
         {
             try
             {
-                await ReconcileSessionsAsync(e.Key, e.NewConnection);
+                await ReconcileSessionsAsync(e.Key, e.NewConnection, recordedDaemon);
             }
             catch (Exception ex)
             {
@@ -197,7 +202,9 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
                 status = r.Status.ToString().ToLowerInvariant(),
                 message = r.Message,
                 fix = r.Fix,
-                fixAction = r.FixAction
+                fixAction = r.FixAction,
+                command = r.Command,
+                terminal = r.Terminal
             }));
 
         try
@@ -569,7 +576,9 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
                 status = r.Status.ToString().ToLowerInvariant(),
                 message = r.Message,
                 fix = r.Fix,
-                fixAction = r.FixAction
+                fixAction = r.FixAction,
+                command = r.Command,
+                terminal = r.Terminal
             }));
 
         try
@@ -586,7 +595,9 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
                     status = r.Status.ToString().ToLowerInvariant(),
                     message = r.Message,
                     fix = r.Fix,
-                    fixAction = r.FixAction
+                    fixAction = r.FixAction,
+                    command = r.Command,
+                    terminal = r.Terminal
                 })
             });
         }
@@ -631,7 +642,10 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
 
         try
         {
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+            // Adding a login key waits on the person for the password (the prompt's own budget).
+            using var cts = new CancellationTokenSource(fixAction.StartsWith(ConnectionDoctor.InstallLoginKeyAction, StringComparison.Ordinal)
+                ? TimeSpan.FromMilliseconds(CredentialPrompter.DefaultPromptTimeoutMs) + TimeSpan.FromSeconds(60)
+                : TimeSpan.FromSeconds(60));
             var result = await doctor.FixAsync(transport!, fixAction, cts.Token);
 
             _sender.Send("workspace:doctor:fix:result", new
@@ -690,7 +704,31 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
         }
         catch { /* SSH config unavailable */ }
 
+        // Hosts reached before with ssh, for someone with no ~/.ssh/config: a suggestion each,
+        // resolved the way the Host box resolves it, after every Host block (which wins).
+        try
+        {
+            var sshHosts = TransportConfig.ListSshHosts();
+            var listed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var (alias, cfg) in sshHosts)
+            {
+                listed.Add(alias);
+                if (cfg.HostName is { } hn) listed.Add(hn);
+            }
+            foreach (var (host, port) in KnownHostsReader.ListHosts(KnownHostsReader.DefaultPath()))
+            {
+                if (listed.Contains(host)) continue;
+                var typed = port is null ? host : host.Contains(':') ? $"[{host}]:{port}" : $"{host}:{port}";
+                var resolved = HostInputResolver.Resolve(typed, sshHosts, Environment.UserName);
+                if (resolved.Error is not null || resolved.Uri is null) continue;
+                connections.Add(new { kind = "workspace", name = typed, uri = resolved.Uri, source = "known_hosts" });
+            }
+        }
+        catch (Exception ex) { DiagnosticLog.Log($"[WorkspaceMessageHandler] known_hosts listing skipped: {ex.Message}"); }
+
         var reply = new Dictionary<string, object?>();
+        // Who a host typed with no user@ connects as: shown in the Host box, as ssh would use it.
+        reply["localUser"] = Environment.UserName;
         if (wslTask is not null)
         {
             BeagleTerm.Utilities.WslHealthReport? wsl = null;
@@ -711,11 +749,62 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
     }
 
     /// <summary>
+    /// What a line typed into the "Connect to a host" box means (<see cref="HostInputResolver"/>):
+    /// answered as the person types, so the box can show "beagle@10.0.0.7:22, through Host build4"
+    /// before anything connects. Reads ~/.ssh/config; contacts nothing.
+    /// </summary>
+    private async Task HandleConnectionsResolveAsync(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        await Task.Yield();
+        var input = payload.TryGetProperty("input", out var inputEl) && inputEl.ValueKind == JsonValueKind.String
+            ? inputEl.GetString()
+            : null;
+        if (input is { Length: > 1024 }) input = input[..1024];
+
+        IReadOnlyList<(string Alias, SshHostConfig Config)> sshHosts;
+        try { sshHosts = TransportConfig.ListSshHosts(); }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[WorkspaceMessageHandler] connections:resolve could not read the SSH config: {ex.Message}");
+            sshHosts = [];
+        }
+
+        var r = HostInputResolver.Resolve(input, sshHosts, Environment.UserName);
+        _sender.Reply("connections:resolve", ids, new Dictionary<string, object?>
+        {
+            ["input"] = input,
+            ["error"] = r.Error,
+            ["kind"] = r.Kind,
+            ["uri"] = r.Uri,
+            ["host"] = r.Host,
+            ["user"] = r.User,
+            ["userIsDefault"] = r.UserIsDefault,
+            ["port"] = r.Port,
+            ["portIsDefault"] = r.PortIsDefault,
+            ["alias"] = r.Alias,
+            ["match"] = r.Match,
+            ["suggestedName"] = r.SuggestedName,
+        });
+    }
+
+    /// <summary>
     /// After a workspace reconnect, queries the remote daemon for its live sessions
     /// and reconciles against our known remote sessions. Sends a session:reconciled
     /// message to the frontend with alive/lost session lists.
     /// </summary>
-    internal async Task ReconcileSessionsAsync(string connectionKey, ISessionBridge connection)
+    internal Task ReconcileSessionsAsync(string connectionKey, ISessionBridge connection)
+        => ReconcileSessionsAsync(connectionKey, connection, _registry.Daemons.For(connectionKey));
+
+    /// <param name="recordedDaemon">
+    /// The daemon the sessions were last seen under, captured when the reconnect was announced and
+    /// never read after the list is asked for: the reconnect's other handlers record the NEW daemon
+    /// while the list is in flight, and a "before" read then is the "after". A live upgrade's
+    /// successor then looked like the daemon that owned the sessions, and a manager it was still
+    /// rebuilding, unlisted for that moment, was reported as a proven exit ("Session lost").
+    /// </param>
+    internal async Task ReconcileSessionsAsync(string connectionKey, ISessionBridge connection,
+        string? recordedDaemon)
     {
         var knownSessions = _sessionContextManager.GetSessionsByConnectionKey(connectionKey);
         if (knownSessions.Count == 0)
@@ -736,8 +825,6 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
             failure = ex.Message;
         }
 
-        // The daemon these sessions were recorded under, read BEFORE this answer replaces it.
-        var recordedDaemon = _registry.Daemons.For(connectionKey);
         // Each registration is asked about under the id the DAEMON lists it by. Those are not the
         // registration ids for an attached PTY: it is registered under the GUI's local PTY id,
         // which no session.list can name, so asking about that id reported a PTY the daemon was

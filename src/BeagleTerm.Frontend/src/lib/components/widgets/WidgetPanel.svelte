@@ -3,6 +3,8 @@
   import { repoLabel, type WidgetPanel } from '$lib/stores/widget-panels.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { panelKinds, type PanelArgs } from '$lib/stores/widget-panel-kinds.svelte';
+  import { managerConnectionKey } from '$lib/utils/connection';
+  import { hostLabelOf, hostTitleOf, isThisComputer } from '$lib/utils/host-name';
 
   interface Props {
     panel: WidgetPanel;
@@ -15,21 +17,41 @@
     onOpen?: (panelId: string, path: string, line?: number) => void;
     /** Open another panel on the same binding. */
     onSpawn?: (panelId: string, kind: string, args: PanelArgs | null) => void;
+    /**
+     * The host its owner terminal is on, for a panel that wants its connection and has no session yet (after a reload,
+     * before the owner's host is back): it says `Waiting for <host>…` with Retry instead of `frozen` (Decision 7).
+     */
+    ownerHostKey?: string | null;
+    /** That host's connect has failed: the waiting line turns red (`Could not reach <host>`). */
+    ownerHostFailed?: boolean;
+    /** Retry: connect the owner's host again. */
+    onRetryHost?: (hostKey: string) => void;
   }
 
-  let { panel, onDisconnect, onReconnect, onClose, onData, onOpen, onSpawn }: Props = $props();
+  let { panel, onDisconnect, onReconnect, onClose, onData, onOpen, onSpawn, ownerHostKey = null, ownerHostFailed = false, onRetryHost }: Props = $props();
 
   const kindLabel = $derived(panelKinds.titleOf(panel.kind));
 
   const repo = $derived(repoLabel(panel.target.repoPath));
 
-  // Host label, so two panels on same-named repos on different machines are distinguishable.
-  // Local sessions get no prefix — naming the local host adds noise to the common case.
-  const host = $derived.by(() => {
+  // Host label, so two panels on same-named repos on different machines are distinguishable. By THE host-name rule
+  // (Decision 3), never the connection's URI. Local sessions get no prefix — naming this computer adds noise to the
+  // common case.
+  const hostKey = $derived.by(() => {
     const sm = sessionManagerStore.getSessionManager(panel.target.sessionManagerId);
-    if (!sm || sm.connectionKind === 'local') return null;
-    return sm.connectionUri ?? sm.connectionKind;
+    if (sm) return sm.connectionKind === 'local' ? null : managerConnectionKey(sm) ?? null;
+    return ownerHostKey && !isThisComputer(ownerHostKey) ? ownerHostKey : null;
   });
+  const host = $derived(hostKey ? hostLabelOf(hostKey) : null);
+
+  /**
+   * Waiting for its host (Decision 7): the user did not freeze it, it simply has no session yet. Muted, with Retry;
+   * red only once the host's connect has failed.
+   */
+  const waiting = $derived(panel.wantsConnection && !panel.connected);
+  const waitKey = $derived(ownerHostKey ?? 'local');
+  const waitLabel = $derived(hostLabelOf(waitKey));
+  const waitFailed = $derived(waiting && ownerHostFailed);
 
   // The full binding, spelled out. The title is deliberately short, so the tooltip is the place
   // that answers "which repo on which host is this actually talking to".
@@ -47,11 +69,18 @@
     <div class="panel-identity" title={boundTo}>
       <span class="panel-kind">{kindLabel}</span>
       <span class="panel-repo">{repo}</span>
-      {#if host}<span class="panel-host">{host}</span>{/if}
+      {#if host && hostKey}<span class="panel-host" title={hostTitleOf(hostKey)}>{host}</span>{/if}
     </div>
 
     <div class="panel-status" aria-live="polite">
-      {#if !panel.connected}
+      {#if waiting}
+        <span class="waiting" class:failed={waitFailed} data-testid="widget-panel-waiting" title={hostTitleOf(waitKey)}>
+          {waitFailed ? `Could not reach ${waitLabel}` : `Waiting for ${waitLabel}…`}
+        </span>
+        {#if onRetryHost}
+          <button type="button" class="retry" data-testid="widget-panel-retry" onclick={() => onRetryHost?.(waitKey)}>Retry</button>
+        {/if}
+      {:else if !panel.connected}
         <span class="badge frozen-badge">
           {panel.stale ? 'frozen · repo changed' : 'frozen'}
         </span>
@@ -75,7 +104,7 @@
           onclick={() => onReconnect(panel.id)}
         >↻</button>
       {/if}
-      {#if panel.connected}
+      {#if panel.connected || waiting}
         <button
           type="button"
           class="panel-btn"
@@ -189,6 +218,24 @@
     color: var(--intent-error, #e06c6c);
   }
 
+  .waiting {
+    color: var(--fg-muted);
+    font-size: 0.85em;
+    white-space: nowrap;
+  }
+  .waiting.failed { color: var(--tx-error, var(--state-fail)); }
+  .retry {
+    margin-left: 6px;
+    padding: 0 6px;
+    border: 1px solid var(--border-color, #444);
+    border-radius: 3px;
+    background: none;
+    color: var(--fg-secondary);
+    font: inherit;
+    font-size: 0.85em;
+    cursor: pointer;
+  }
+  .retry:hover { background: var(--surface-hover-scrim); }
   .frozen-badge {
     background: var(--intent-warning-bg, #3a3320);
     color: var(--intent-warning, #d8b25c);

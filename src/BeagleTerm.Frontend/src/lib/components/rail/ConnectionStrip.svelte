@@ -20,7 +20,7 @@
   let { rows, open, collapsed, onToggle, el = $bindable() }: Props = $props();
 
   const summary = $derived(stripSummary(rows.map((r) => ({
-    key: r.key, label: r.label, state: r.state, recovering: hostRecovery.recoveringOn(r.key)
+    key: r.key, label: r.label, state: r.state, failureReason: r.failureReason, recovering: hostRecovery.recoveringOn(r.key), idle: r.idle
   }))));
   const orb = $derived<OrbState>(
     !summary.worst ? (summary.restoring ? 'working' : 'done')

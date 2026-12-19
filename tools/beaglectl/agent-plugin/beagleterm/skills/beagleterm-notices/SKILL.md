@@ -101,6 +101,8 @@ something the user must do (add buttons or a `question`, never only words). Seve
 (default), `warning` or `error`; a category names the source, `<tool>.<kind>` lowercase (`ci.e2e`).
 The queue and the Inbox show only a row - kind, `title`, who, when - and the `summary` under it (one
 line, up to 200 characters); the user clicks it to read the body in a column beside the terminals.
+A notice the user has read leaves the list (it is kept, under "Earlier"); a question, or an `action`
+not yet acted on, stays there until it is answered, dismissed or withdrawn.
 
     notice_post {kind: "answer", title: "Why the deploy failed", body: "The lock on the host was ..."}
     notice_post {title: "Gate green", summary: "4012 passed; two known network flakes skipped.", category: "ci.e2e"}
@@ -112,6 +114,23 @@ so a running status stays one line in the queue:
 
     beaglectl notice post --key build --title "Build: compiling (2/5)"
     beaglectl notice post --key build --title "Build: green" --body "All 4012 tests passed."
+
+## A glanceable value on the status bar
+
+A number or state the user glances at, not reads - spend, quota, a watched build, a queue depth - goes on
+the window's status bar instead of the queue. One short line (cut at 80 characters), replaced in place
+by setting the same key again, as often as every few seconds; no Inbox entry, no attention:
+
+    beaglectl status set usage '$3.20 today' --title 'Claude $2.10, Codex $1.10' --tone ok
+    beaglectl status set build 'web: 2 failing' --tone bad --click 'tman gate'
+    beaglectl status clear usage
+    beaglectl status list --json
+
+MCP: `status_set`, `status_clear`, `status_list`. The item is your terminal's and goes when your
+terminal ends. `--click` is a command run in a new terminal on your host when the user clicks the item;
+without it a click brings your terminal forward. A watch loop is fine:
+`while :; do beaglectl status set usage "$(ai-usage)"; sleep 10; done`. Anything the user must act on is
+still a notice or a question.
 
 ## A full report
 
@@ -221,11 +240,26 @@ A kind-`action` notice with no question and no buttons can only be answered in f
 something the user cannot answer in place. The reply's `hint` says so for both: repost with
 `question.options`, or several decisions as `interview_ask`.
 
+## Keep the queue true
+
+A notice is a promise like a status record: the user acts on what it says. Keep it current.
+
+- A running status gets a `key`, and you post the same key again when it changes: "Build:
+  compiling", then "Build: green" or "Build: 2 failures". Never leave "compiling" up after the
+  build ended.
+- Take back what no longer holds: `beaglectl notice withdraw --key <key>` for a status or a question that
+  events overtook (the work was cancelled, you found the answer, the user answered in the terminal).
+- A question you need answered before you can go on: post it with `wait_seconds` (or wait with
+  `notice_wait`). While you wait, your terminal shows needs-input. A question left only in your
+  reply text, with background work still running, reads as "working in background", and the user
+  cannot tell you are waiting for them.
+
 ## Read and take back
 
     beaglectl notice list                      # this project: when, kind, title, from, read/unread
     beaglectl notice list --all --unread --json
     beaglectl notice withdraw --key build      # or --id; only your own notices
+                                               # --key finds it in this project or the host's queue
 
 `notice_list` returns the same as JSON, including which action the user pressed and each
 question's `answer` and `state` (`open`, `answered`, `dismissed`, `withdrawn`). Withdrawing a

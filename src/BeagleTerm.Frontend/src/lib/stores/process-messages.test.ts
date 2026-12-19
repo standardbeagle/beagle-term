@@ -1,56 +1,104 @@
-import { describe, it, expect, beforeEach } from 'vitest';
-import { processMessages, MAX_KEPT_PER_PROCESS } from './process-messages.svelte';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 
-const payload = (n: number, extra: Record<string, unknown> = {}) => ({
-  messageId: `m${n}`,
-  thread: 'm1',
-  mode: 'mailbox',
-  from: { address: '%1', paneId: '%1', name: 'lead' },
-  to: '%2',
-  toProcessId: 'p2',
-  text: `hello ${n}`,
-  sentAt: '2026-11-22T00:00:00Z',
-  ...extra
+const mockTryRequest = vi.hoisted(() => vi.fn());
+vi.mock('./rpc', () => ({ tryRequest: (...a: unknown[]) => mockTryRequest(...a) }));
+
+import { processMessages } from './process-messages.svelte';
+
+const push = (unread?: number, extra: Record<string, unknown> = {}) =>
+  processMessages.activity({ processId: 'p2', sessionManagerId: 'sm', ...(unread === undefined ? {} : { mail: { unread } }), ...extra });
+const reply = (unread: number, ids: string[] = []) => ({
+  ok: true,
+  value: { unread, messages: ids.map((messageId) => ({ messageId, text: `t ${messageId}`, from: { paneId: '%1', name: 'lead' }, sentAt: '2026-12-01T00:00:00Z' })) }
 });
+const settle = async () => { for (let i = 0; i < 6; i++) await Promise.resolve(); };
 
-describe('processMessages', () => {
-  beforeEach(() => processMessages.reset());
-
-  it('says nothing about a process that was sent nothing', () => {
-    expect(processMessages.recent('p2')).toEqual([]);
-    expect(processMessages.latest(undefined)).toBeUndefined();
+describe('unread messages: the daemon counts, the window shows', () => {
+  beforeEach(() => {
+    processMessages.reset();
+    mockTryRequest.mockReset();
   });
 
-  it('records what reached a process, oldest first, with its sender', () => {
-    processMessages.apply(payload(1));
-    processMessages.apply(payload(2, { mode: 'typed', replyTo: 'm1' }));
-    const recent = processMessages.recent('p2');
-    expect(recent.map((m) => m.messageId)).toEqual(['m1', 'm2']);
-    expect(processMessages.latest('p2')).toMatchObject({ mode: 'typed', replyTo: 'm1', from: { paneId: '%1' } });
+  it('shows what the daemon says, up and down, and asks nothing', () => {
+    expect(processMessages.unread('p2')).toBe(0);
+    push(3);
+    expect(processMessages.unread('p2')).toBe(3);
+    push(0);
+    expect(processMessages.unread('p2')).toBe(0);
+    processMessages.arrived({ toProcessId: 'p2', mode: 'mailbox' });
+    expect(mockTryRequest).not.toHaveBeenCalled();
+    expect(processMessages.unread('p2')).toBe(0);
   });
 
-  it('ignores a frame that names no recipient, no id or no text', () => {
-    processMessages.apply(payload(1, { toProcessId: null }));
-    processMessages.apply(payload(2, { messageId: undefined }));
-    processMessages.apply(payload(3, { text: undefined }));
-    expect(processMessages.recent('p2')).toEqual([]);
+  it('sums the terminals one row stands for, each once', () => {
+    push(2);
+    processMessages.activity({ processId: 'p3', mail: { unread: 1 } });
+    expect(processMessages.unread(['p2', 'p3', 'p2', null, undefined])).toBe(3);
   });
 
-  it('keeps a bounded number per process', () => {
-    for (let i = 1; i <= MAX_KEPT_PER_PROCESS + 5; i++) processMessages.apply(payload(i));
-    const recent = processMessages.recent('p2');
-    expect(recent).toHaveLength(MAX_KEPT_PER_PROCESS);
-    expect(recent[0].messageId).toBe('m6');
+  it('is right after a reload from the listing, unless a push has said something newer', () => {
+    const asked = processMessages.mark();
+    processMessages.listed({ processId: 'p2', mail: { unread: 4 } }, 'sm', asked);
+    expect(processMessages.unread('p2')).toBe(4);
+    const late = processMessages.mark();
+    push(1);
+    processMessages.listed({ processId: 'p2', mail: { unread: 4 } }, 'sm', late);
+    expect(processMessages.unread('p2')).toBe(1);
   });
 
-  it('forgets a process that exited', () => {
-    processMessages.apply(payload(1));
+  it('forgets a process that exited or is gone', () => {
+    push(2);
     processMessages.exited('p2');
-    expect(processMessages.recent('p2')).toEqual([]);
+    expect(processMessages.unread('p2')).toBe(0);
+    push(2);
+    push(undefined, { gone: true });
+    expect(processMessages.unread('p2')).toBe(0);
   });
 
-  it('reads an unknown mode as mailbox, never as typed', () => {
-    processMessages.apply(payload(1, { mode: 'carrier-pigeon' }));
-    expect(processMessages.latest('p2')?.mode).toBe('mailbox');
+  it('loads what waits through its host, and corrects the count from the answer', async () => {
+    push(2);
+    mockTryRequest.mockResolvedValueOnce(reply(1, ['m2']));
+    const got = await processMessages.load('p2');
+    expect(mockTryRequest).toHaveBeenCalledWith('process:messages', { processId: 'p2', sessionManagerId: 'sm' });
+    expect(got).toMatchObject({ ok: true, messages: [{ messageId: 'm2', from: 'lead', alert: false }] });
+    expect(processMessages.unread('p2')).toBe(1);
+  });
+
+  it('a push that lands while it loads wins over the older answer', async () => {
+    push(1);
+    let answer!: (v: unknown) => void;
+    mockTryRequest.mockReturnValueOnce(new Promise((r) => (answer = r)));
+    const loading = processMessages.load('p2');
+    push(0);
+    answer(reply(1, ['m1']));
+    await loading;
+    expect(processMessages.unread('p2')).toBe(0);
+  });
+
+  describe('a host whose daemon predates the count', () => {
+    it('is asked when a message arrives, and again when the terminal does something', async () => {
+      mockTryRequest.mockResolvedValueOnce(reply(1, ['m1']));
+      processMessages.arrived({ toProcessId: 'p2', mode: 'mailbox', sessionId: 'sm' });
+      await settle();
+      expect(processMessages.unread('p2')).toBe(1);
+
+      mockTryRequest.mockResolvedValueOnce(reply(0));
+      push(undefined, { state: 'working' });
+      await settle();
+      expect(processMessages.unread('p2')).toBe(0);
+
+      // Nothing waits: its activity asks nothing more.
+      push(undefined, { state: 'idle' });
+      expect(mockTryRequest).toHaveBeenCalledTimes(2);
+    });
+
+    it('never counts a typed message, nor an arrival it could not confirm', async () => {
+      processMessages.arrived({ toProcessId: 'p2', mode: 'typed' });
+      expect(mockTryRequest).not.toHaveBeenCalled();
+      mockTryRequest.mockResolvedValueOnce({ ok: false, error: new Error('unsupported') });
+      processMessages.arrived({ toProcessId: 'p2', mode: 'mailbox' });
+      await settle();
+      expect(processMessages.unread('p2')).toBe(0);
+    });
   });
 });

@@ -34,11 +34,17 @@
   import { dockStore } from '$lib/stores/dock.svelte';
   import DockCard from './DockCard.svelte';
   import DockIcon from './DockIcon.svelte';
+  import { processTitle } from '$lib/stores/process-title';
+  import { messagesMenuItem, terminalIdsOf } from '$lib/stores/terminal-marks';
   import ContextMenu, { type ContextMenuItem } from './ContextMenu.svelte';
   import {
     DOCK_COLUMN_COLLAPSED_WIDTH,
     DOCK_COLUMN_LABEL,
+    DOCK_VIEWS,
+    DOCK_VIEW_LABEL,
     MAX_DOCK_COLUMNS,
+    drawnColumns,
+    isViewColumn,
     type DockColumn,
     type DockColumnType
   } from '$lib/utils/dock-columns';
@@ -58,7 +64,12 @@
   import { projectSummaryStore } from '$lib/stores/project-summary.svelte';
   import { send } from '$lib/stores/messages';
   import { processActivityState } from '$lib/utils/process-activity-state';
-  import type { DaemonActivity } from '$lib/stores/process-activity.svelte';
+  import { processRingState } from '$lib/stores/process-identity';
+  import { askingPostsOf } from '$lib/utils/post-placement';
+  import { posts } from '$lib/stores/posts.svelte';
+  import { processActivity, type DaemonActivity } from '$lib/stores/process-activity.svelte';
+  import { openTerminalAsChat } from '$lib/stores/claude-handover';
+  import { notificationStore } from '$lib/stores/notifications.svelte';
   import { keybindingsStore } from '$lib/stores/keybindings.svelte';
   import { entrySelection, moveSelection, selectionAfterRemoval } from '$lib/utils/dock-nav';
   import { tick, untrack } from 'svelte';
@@ -129,6 +140,19 @@
   }
 
   /** The × for a running card: the one Close (process-close.ts), which asks first when it ends running work. */
+  /** "Open as chat panel": the daemon moves the terminal's Claude conversation into a /claude chat beside it. */
+  async function openAsChat(proc: DesktopProcess, terminalId: string) {
+    await openTerminalAsChat({ processId: terminalId, sessionManagerId: proc.sessionManagerId }, {
+      confirm: (question) => confirm(question),
+      open: (chatProcessId, sessionManagerId) => {
+        overlayManager?.getOrCreateOverlay(desktop.id).openChat('claude',
+          { attachProcessId: chatProcessId, ...(sessionManagerId ? { sessionManagerId } : {}) },
+          { ownerProcessId: proc.id });
+      },
+      notify: (message) => notificationStore.showToast('Could not open Claude as a chat', message, 'error')
+    });
+  }
+
   function shutDown(proc: DesktopProcess) {
     endProcess(desktop.id, proc.id);
   }
@@ -205,8 +229,26 @@
       .filter((p): p is NonNullable<typeof p> => p !== undefined);
   }
 
-  /** Each column's docked processes, in the user's order. */
-  const byColumn = $derived(columns.map((c) => ({ column: c, processes: live(dockStore.dockedInColumn(desktop.id, c.id)) })));
+  /** This desktop's process in hand, over the dock or not (see "Dropping a full-size process here"). */
+  const drop = $derived(processDrag.current?.desktopId === desktop.id ? processDrag.current : null);
+
+  /** Each drawn column's docked processes, in the user's order (dock-columns.ts drawnColumns: the view, less what is closed). */
+  const drawnList = $derived(dockStore.drawnFor(desktop.id));
+  /** Every column is closed: while a process is in hand, one still comes out to take it. */
+  const noneDrawn = $derived(drawnList.length === 0);
+  const byColumn = $derived((noneDrawn && drop ? drawnColumns(columns, dockStore.view, []).slice(0, 1) : drawnList)
+    .map((d) => ({ column: d.column, processes: live(dockStore.dockedInDrawn(desktop.id, d)) })));
+
+  /** Docked, and in no drawn column: counted in the status bar, which brings them back, and says when one needs the user. */
+  const undrawn = $derived.by(() => {
+    const shown = new Set(drawnList.flatMap((d) => dockStore.dockedInDrawn(desktop.id, d)));
+    return live(dockStore.dockedFor(desktop.id)).filter((p) => !shown.has(p.id));
+  });
+  const undrawnNeeding = $derived(undrawn.filter((p) => askingPostsOf(posts.all, [p.daemonProcessId]).length > 0
+    || processRingState(p, {
+      chat: p.type === 'agent' ? overlayManager?.overlayStates.get(desktop.id)?.chatForProcess(p.id) : undefined,
+      executing: false
+    }) === 'needs-input').length);
 
   /** Every docked process, column by column: the keyboard walks them in this order. */
   const dockedProcesses = $derived(byColumn.flatMap((c) => c.processes));
@@ -214,21 +256,26 @@
   // --- Columns: menus, resize, collapse, moves (dockStore; the daemon keeps the columns) ---------
 
   function columnName(c: DockColumn, i: number): string {
-    return columns.length > 1 ? `${DOCK_COLUMN_LABEL[c.type]} ${i + 1}` : DOCK_COLUMN_LABEL[c.type];
+    if (isViewColumn(c.id)) return c.type === 'compact' ? 'Icons' : 'Minis';
+    // Its place among the desktop's columns, the same while another is closed.
+    const at = columns.findIndex((x) => x.id === c.id);
+    return columns.length > 1 ? `${DOCK_COLUMN_LABEL[c.type]} ${(at < 0 ? i : at) + 1}` : DOCK_COLUMN_LABEL[c.type];
   }
 
   /** A tile's menu: move it to another column (the keyboard and touch way), bring it back, end it. */
   function tileMenu(proc: DesktopProcess): ContextMenuItem[] {
     const here = dockStore.columnOf(desktop.id, proc.id);
+    // A view draws every column as one: moving between them would show nothing.
+    const movable = dockStore.view === 'both';
     const items: ContextMenuItem[] = columns
       .map((c, i) => ({ c, i }))
-      .filter(({ c }) => c.id !== here)
+      .filter(({ c }) => movable && c.id !== here)
       .map(({ c, i }) => ({
         label: `Move to ${columnName(c, i)}`,
         testId: `dock-move-to-${c.id}`,
         action: () => dockStore.moveToColumn(desktop.id, proc.id, c.id)
       }));
-    if (columns.length < MAX_DOCK_COLUMNS) {
+    if (movable && columns.length < MAX_DOCK_COLUMNS) {
       for (const type of ['preview', 'compact'] as DockColumnType[]) {
         items.push({
           label: `Move to a new ${DOCK_COLUMN_LABEL[type]} column`,
@@ -241,15 +288,25 @@
       }
     }
     items.push({ label: 'Bring to front', testId: 'dock-tile-restore', action: () => undockToFront(proc) });
+    // A terminal the daemon says runs Claude Code: continue its conversation as a /claude chat. The daemon decides
+    // whether it may (not mid-turn; background work only once the user saw what stops) and ends the CLI itself.
+    for (const terminalId of terminalIdsOf(proc)) {
+      if (processActivity.get(terminalId)?.agent !== 'claude') continue;
+      items.push({ label: 'Open as chat panel', testId: 'dock-open-as-chat', action: () => { void openAsChat(proc, terminalId); } });
+    }
     const clear = clearActionFor(desktop.id, proc.id);
     if (clear) items.push({ label: clear.label, testId: 'dock-clear', action: clear.run });
     else items.push({ label: 'Shut down…', testId: 'dock-shutdown', action: () => shutDown(proc) });
-    return items;
+    const card = () => document.querySelector<HTMLElement>(`[data-testid="dock-card"][data-process-id="${CSS.escape(proc.id)}"]`);
+    return [...messagesMenuItem(terminalIdsOf(proc), processTitle(proc), card), ...items];
   }
 
   /** A column's menu: its type, its place, a new column, collapse, and removing it. */
-  function columnMenu(c: DockColumn, i: number): ContextMenuItem[] {
+  function columnMenu(c: DockColumn, at: number): ContextMenuItem[] {
     const items: ContextMenuItem[] = [];
+    const hide = { label: 'Hide this column', testId: 'dock-column-menu-hide', action: () => dockStore.hideColumn(desktop.id, c.id) };
+    if (isViewColumn(c.id)) return [hide];
+    const i = Math.max(at, columns.findIndex((x) => x.id === c.id));
     for (const type of ['preview', 'compact'] as DockColumnType[]) {
       if (type !== c.type) {
         items.push({ label: `Show as ${DOCK_COLUMN_LABEL[type]}`, testId: `dock-column-type-${type}`,
@@ -262,8 +319,9 @@
       items.push({ label: 'Add a Preview column', testId: 'dock-column-add-preview', action: () => dockStore.addColumn(desktop.id, 'preview') });
       items.push({ label: 'Add a Compact column', testId: 'dock-column-add-compact', action: () => dockStore.addColumn(desktop.id, 'compact') });
     }
+    items.push(hide);
     items.push({
-      label: dockStore.isColumnCollapsed(c.id) ? 'Expand column' : 'Collapse column',
+      label: dockStore.isColumnCollapsed(c.id) ? 'Expand column' : 'Collapse column to a strip',
       action: () => dockStore.setColumnCollapsed(c.id, !dockStore.isColumnCollapsed(c.id))
     });
     if (columns.length > 1) {
@@ -274,6 +332,28 @@
       });
     }
     return items;
+  }
+
+  /** The dock's own menu: what it shows, and putting it away. The column heads speak only for their column. */
+  function dockMenu(): ContextMenuItem[] {
+    return [
+      ...DOCK_VIEWS.map((v) => ({
+        label: `${dockStore.view === v && undrawn.length === 0 ? '✓ ' : ''}${DOCK_VIEW_LABEL[v]}`,
+        testId: `dock-view-${v}`,
+        action: () => dockStore.setView(v)
+      })),
+      ...(hiddenCount > 0 ? [{ label: `Show the ${hiddenCount} hidden`, testId: 'dock-show-hidden', action: () => dockStore.showHidden(desktop.id) }] : []),
+      { label: backgroundDrawn ? 'Hide the Background column' : 'Show the Background column', testId: 'dock-menu-background',
+        action: () => dockStore.setBackgroundColumn(backgroundDrawn ? 'hidden' : 'shown') }
+    ];
+  }
+
+  function openDockMenu(e: MouseEvent) {
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    columnMenuAt = {
+      x: r.left, y: r.bottom + 2, label: 'What the dock shows',
+      items: [...dockMenu(), ...(sole ? columnMenu(sole.column, 0) : [])]
+    };
   }
 
   let columnMenuAt = $state<{ x: number; y: number; items: ContextMenuItem[]; label: string } | null>(null);
@@ -437,17 +517,24 @@
   /** Background work that is not a docked process: commands and jobs. A docked agent chat is a
    *  docked process, so it is a card above, not a background item. */
   const backgroundCount = $derived(processTotal + jobTotal);
+  /** What is docked, drawn or not: closing every column must not read as an empty dock, which puts itself away. */
+  const dockedHere = $derived(dockedProcesses.length + undrawn.length);
   /** Notifications are not counted: they have the bell, and they are not running work. */
-  const contentCount = $derived(dockedProcesses.length + taskCount + backgroundCount + unplacedCount);
+  const contentCount = $derived(dockedHere + taskCount + backgroundCount + unplacedCount);
   /** What the Background column holds: its strip's badge. */
   const backgroundItems = $derived(taskCount + backgroundCount + unplacedCount);
-  /** The Background column as the user set it. What it holds never changes this (dockStore.backgroundColumn). */
+  /** How the user wants the Background column; whether it takes any room is `backgroundDrawn`. */
   const backgroundMode = $derived(dockStore.backgroundColumn);
+  const backgroundDrawn = $derived(dockStore.backgroundDrawn);
+  /** Everything hidden here: docked terminals in closed columns, and what a hidden Background column holds. */
+  const hiddenCount = $derived(undrawn.length + dockStore.backgroundHiddenItems);
+  const unplacedNeeding = $derived(unplacedHosts.flatMap((h) => h.processes).filter((p) => p.state === 'needs-input').length);
+  $effect(() => dockStore.setHiddenDocked(hiddenCount, undrawnNeeding + (dockStore.backgroundHiddenItems > 0 ? unplacedNeeding : 0)));
 
   // The status bar reads the count for its indicator; the store shows the rail only for what the
   // user put there (docked processes, tasks) — never for work that comes and goes with process state.
   $effect(() => {
-    dockStore.setContentCount(contentCount, desktop.id, dockedProcesses.length + taskCount, backgroundItems);
+    dockStore.setContentCount(contentCount, desktop.id, dockedHere + taskCount, backgroundItems);
   });
 
   function stopAll() {
@@ -466,11 +553,17 @@
   // A pane's title, a panel's grip or a rail row carries a process over the dock; a release here
   // docks it through dockProcess (the Ctrl+Shift+D path) at the place it was dropped. Only this
   // desktop's process counts: the dock shows the active desktop.
-  const drop = $derived(processDrag.current?.desktopId === desktop.id ? processDrag.current : null);
   /** Put away, the dock comes out as its strip while a process is in hand, so there is a place to drop it. */
-  const dropOnly = $derived(!!drop && !dockStore.visible);
+  const dropOnly = $derived(!!drop && (!dockStore.visible || noneDrawn));
   /** Drawn as the strip: collapsed by choice, put away with docked processes, or out only for a drop. */
   const narrow = $derived(dockStore.collapsed || dropOnly);
+  /** Nothing of the dock is drawn: put away, or every column closed with no background work to show. */
+  const away = $derived((!dockStore.visible || (noneDrawn && (dockStore.collapsed || !backgroundDrawn))) && !drop);
+  /**
+   * One column on screen: its head and the dock's bar would say the same thing twice, one above the other. The bar then
+   * speaks for both — the column's name and count, one menu with both sets of lines — and the head is not drawn.
+   */
+  const sole = $derived(byColumn.length === 1 && !narrow && !dockStore.isColumnCollapsed(byColumn[0].column.id) ? byColumn[0] : null);
   /** Where a process carried in from a pane lands: a column, before one of its cards. */
   function insertAtIn(columnId: string, ids: readonly string[]): number | null {
     const target = drop?.overDock ? drop.column : null;
@@ -521,7 +614,7 @@
 <aside
   bind:this={asideEl}
   class="dock-sidebar"
-  class:hidden={!dockStore.visible && !drop}
+  class:hidden={away}
   class:collapsed={narrow}
   class:resizing
   class:drop-ready={!!drop}
@@ -530,8 +623,38 @@
   data-testid="dock-sidebar"
   data-drop-target={drop?.overDock || undefined}
   aria-label={drop ? 'Dock: release to dock this process here' : 'Dock'}
-  aria-hidden={!dockStore.visible && !drop}
+  aria-hidden={away}
 >
+  {#if !dropOnly && !noneDrawn}
+    <!-- The dock's own controls, over all of it: each column's head speaks only for that column. -->
+    <div class="dock-bar" class:strip={narrow} class:tight={sole?.column.type === 'compact'} data-testid="dock-bar" data-sole={sole ? '' : undefined}>
+      {#if !narrow}
+        {#if sole?.column.type === 'compact'}
+          <!-- An icon wide: the count alone; what it is, is in the tooltip and the menu. -->
+          <span class="dock-count bar-fill" title="{columnName(sole.column, 0)}: {sole.processes.length} docked">{sole.processes.length}</span>
+        {:else if sole}
+          <span class="dock-title">{columnName(sole.column, 0)}</span>
+          <span class="dock-count" title="{sole.processes.length} docked here">{sole.processes.length}</span>
+        {:else}
+          <span class="dock-title">Dock</span>
+        {/if}
+        <button type="button" class="dock-icon-btn" data-testid="dock-view-menu" aria-haspopup="menu"
+          aria-label={`What the dock shows: ${DOCK_VIEW_LABEL[dockStore.view]}`}
+          title={`Shows: ${DOCK_VIEW_LABEL[dockStore.view]}`} onclick={openDockMenu}>⋯</button>
+      {/if}
+      <button type="button" class="dock-icon-btn dock-collapse" data-testid="dock-collapse"
+        title={narrow ? 'Expand the dock' : 'Collapse the whole dock to a strip'}
+        aria-label={narrow ? 'Expand dock' : 'Collapse dock'} aria-expanded={!narrow}
+        onclick={() => dockStore.setCollapsed(!dockStore.collapsed)}>{narrow ? '«' : '»'}</button>
+      {#if !narrow}
+        <!-- Put the whole dock away. It stays away — across a reload and whatever arrives — until you ask for it:
+             the status bar's ⋯ menu, Ctrl+Shift+F, or docking something yourself. -->
+        <button type="button" class="dock-icon-btn dock-hide" data-testid="dock-hide"
+          title="Hide the dock, all of it (⋯ > Show the dock in the status bar, or Ctrl+Shift+F, brings it back)"
+          aria-label="Hide dock" onclick={() => dockStore.hide()}>{@render cross()}</button>
+      {/if}
+    </div>
+  {/if}
   <!-- Docked cards sort by dragging (the whole card, or its handle) or Alt+Up/Down, and move between
        columns by dragging across or from their ⋯ menu. The arrows, Home/End, Enter, Delete and Esc
        are the dock's key context (onDockKey). -->
@@ -564,6 +687,7 @@
             title="Drag to resize · double-click to reset"
           ></div>
         {/if}
+        {#if !sole}
         <div class="dock-column-head">
           {#if !collapsedCol}
             <!-- A compact column is an icon wide: its name is in the tooltip and the menu, not the head. -->
@@ -574,45 +698,20 @@
               title="Column type, add or remove a column"
               onclick={(e) => openColumnMenu(e, column, ci)}>⋯</button>
           {/if}
+          {#if collapsedCol && !narrow}
+            <button type="button" class="dock-icon-btn dock-column-collapse" data-testid="dock-column-collapse"
+              title="Expand this column" aria-label={`Expand ${columnName(column, ci)} column`}
+              onclick={() => toggleColumn(column)}>‹</button>
+          {/if}
           {#if !narrow}
-            <button
-              type="button"
-              class="dock-icon-btn dock-column-collapse"
-              data-testid="dock-column-collapse"
-              title={collapsedCol ? 'Expand this column' : 'Collapse this column to a strip'}
-              aria-label={collapsedCol ? `Expand ${columnName(column, ci)} column` : `Collapse ${columnName(column, ci)} column`}
-              onclick={() => toggleColumn(column)}
-            >{collapsedCol ? '‹' : '›'}</button>
-          {/if}
-          {#if ci === 0 && !dropOnly}
-            <!-- The whole dock to a strip and back (a window preference, as before columns). -->
-            <button
-              type="button"
-              class="dock-icon-btn dock-collapse"
-              data-testid="dock-collapse"
-              title={narrow ? 'Expand the dock' : 'Collapse the dock to a strip'}
-              aria-label={narrow ? 'Expand dock' : 'Collapse dock'}
-              aria-expanded={!narrow}
-              onclick={() => dockStore.setCollapsed(!dockStore.collapsed)}
-            >{narrow ? '«' : '»'}</button>
-          {/if}
-          {#if ci === 0 && !dropOnly && !collapsedCol}
-            <!-- Put the dock away. It stays away — across a reload and whatever arrives — until you ask
-                 for it: the status bar's ⋯ menu, Ctrl+Shift+F, or docking something yourself. -->
-            <button
-              type="button"
-              class="dock-icon-btn dock-hide"
-              data-testid="dock-hide"
-              title="Hide the dock (⋯ > Show the dock in the status bar, or Ctrl+Shift+F, brings it back)"
-              aria-label="Hide dock"
-              onclick={() => dockStore.hide()}
-            >
-              <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false">
-                <path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
-              </svg>
-            </button>
+            <!-- This column only: it takes no room, and nothing in it moves or ends. The status bar brings it back. -->
+            <button type="button" class="dock-icon-btn" data-testid="dock-column-hide"
+              title="Hide this column: its terminals keep running, and the status bar brings it back"
+              aria-label={`Hide ${columnName(column, ci)} column`}
+              onclick={() => dockStore.hideColumn(desktop.id, column.id)}>{@render cross()}</button>
           {/if}
         </div>
+        {/if}
         <div class="dock-column-body">
           <SortableList
             items={processes}
@@ -673,15 +772,16 @@
     {/each}
 
     <!-- The Background column: work out of the way that is not a docked terminal. Mounted always
-         (the lists subscribe in onMount). How it is drawn — in full, a strip with a count, or not at
-         all — is the user's choice alone, at a fixed width: it used to appear whenever it held
-         something, so a terminal going back into the CLI flow (an Unplaced row for a moment)
-         dropped it in and out and reflowed the desktop. -->
+         (the lists subscribe in onMount). Empty, it takes no room. Holding something, it is as the user left it: in full,
+         a strip with a count, or hidden and counted in the status bar. It comes and goes only once that has settled
+         (BACKGROUND_SETTLE_MS): a terminal going back into the CLI flow is an Unplaced row for a moment, and following
+         that dropped the column in and out and reflowed the desktop. -->
     <section
       class="dock-column dock-background"
       data-testid="dock-background"
       data-mode={backgroundMode}
-      class:hidden-section={narrow || backgroundMode === 'hidden'}
+      data-drawn={backgroundDrawn && !narrow ? '' : undefined}
+      class:hidden-section={narrow || !backgroundDrawn}
       class:collapsed={backgroundMode === 'collapsed'}
       aria-label="Background work, {backgroundItems} {backgroundItems === 1 ? 'item' : 'items'}"
       style:width="{backgroundMode === 'collapsed' ? DOCK_COLUMN_COLLAPSED_WIDTH : dockStore.width}px"
@@ -694,6 +794,10 @@
           {#if backgroundItems > 0}
             <span class="dock-background-badge" data-testid="dock-background-badge" aria-hidden="true">{backgroundItems}</span>
           {/if}
+          <button type="button" class="dock-icon-btn" data-testid="dock-background-hide"
+            aria-label="Hide the Background column (the status bar brings it back)"
+            title="Hide: what runs here keeps running, and the status bar brings it back"
+            onclick={() => dockStore.setBackgroundColumn('hidden')}>{@render cross()}</button>
         {:else}
         <span class="dock-title">Background</span>
         {#if backgroundCount > 0}
@@ -760,6 +864,12 @@
   </div>
 </aside>
 
+{#snippet cross()}
+  <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false">
+    <path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+  </svg>
+{/snippet}
+
 {#if columnMenuAt}
   <ContextMenu items={columnMenuAt.items} x={columnMenuAt.x} y={columnMenuAt.y} label={columnMenuAt.label}
     onClose={() => { columnMenuAt = null; }} />
@@ -773,6 +883,7 @@
     position: relative;
     flex-shrink: 0;
     display: flex;
+    flex-direction: column;
     max-width: min(75%, calc(100vw - 260px));
     min-height: 0;
     background-color: var(--bg-secondary);
@@ -790,6 +901,26 @@
   .dock-sidebar.drop-target {
     box-shadow: inset 0 0 0 2px var(--accent, #4a9eff);
   }
+
+  /* As wide as the columns under it, never wider: it must not hold the dock open. */
+  .dock-bar {
+    flex: none;
+    position: sticky;
+    left: 0;
+    width: 0;
+    min-width: 100%;
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    padding: 2px 4px 2px 8px;
+    border-bottom: 1px solid var(--border-color);
+  }
+  .dock-bar .dock-title { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dock-bar .bar-fill { flex: 1 1 0; min-width: 0; overflow: hidden; }
+  /* An icon column may be no wider than its three buttons. */
+  .dock-bar.tight { padding: 2px; }
+  .dock-bar.strip { justify-content: center; padding: 2px; }
 
   .dock-columns {
     display: flex;

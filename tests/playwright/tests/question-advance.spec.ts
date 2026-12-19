@@ -90,7 +90,7 @@ const onScreen = (page: Page, text: string) => expect(queue(page).locator('[data
 async function clearQuestions(page: Page): Promise<void> {
   const pill = page.getByTestId('questions-pill');
   for (let i = 0; i < 40 && (await pill.isVisible()); i++) {
-    if (!(await queue(page).isVisible())) await pill.click();
+    if (!(await queue(page).isVisible())) await page.getByTestId('questions-queue-open').click();
     const card = queue(page).locator('[data-testid="post-card"]');
     const dismiss = card.getByRole('button', { name: 'Dismiss', exact: true });
     if ((await dismiss.count()) === 0) break;
@@ -105,7 +105,7 @@ async function clearQuestions(page: Page): Promise<void> {
 
 /** Opens the queue on the question titled `text` (stepping with Next). */
 async function showQuestion(page: Page, text: string): Promise<void> {
-  if (!(await queue(page).isVisible())) await page.getByTestId('questions-pill').click();
+  if (!(await queue(page).isVisible())) await page.getByTestId('questions-queue-open').click();
   await expect(queue(page)).toBeVisible();
   for (let i = 0; i < 12 && !(await queue(page).innerText()).includes(text); i++) {
     await queue(page).getByTestId('question-queue-next').click();
@@ -195,7 +195,7 @@ test.describe('question panels: the next one opens, and Skip', () => {
     // Esc on a question closes the queue and answers nothing: it still asks.
     await page.keyboard.press('Escape');
     await expect(queue(page)).toBeHidden();
-    await expect(page.getByTestId('questions-pill')).toContainText('1 question');
+    await expect(page.getByTestId('questions-pill')).toContainText('1 needs you');
 
     // Back by keyboard (closing gave the keyboard back to where it was, a terminal: leave it first), the key list,
     // and the last answer: All caught up.

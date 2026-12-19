@@ -6,17 +6,44 @@
  * Absence means "unknown", never "idle": an older daemon sends nothing, and a program the
  * classifier does not recognise is not reported at all.
  */
-import { flushSync } from 'svelte';
+import { flushSync, untrack } from 'svelte';
 import { SvelteMap } from 'svelte/reactivity';
 import { on } from './messages';
 import { tryRequest } from './rpc';
+import { processMessages } from './process-messages.svelte';
 import { readUserVars, sameUserVars } from '$lib/terminal/user-vars';
 import { readBadges, sameBadges, type ActivityBadge } from '$lib/terminal/activity-badges';
 import { readProgramStatus, sameProgramStatus, type ProgramStatusRecord } from '$lib/terminal/program-status';
 import type { PlaceDelivery } from '$lib/types/session-models';
+import type { Quiet } from '$lib/utils/activity-state';
 import { terminalPlaces, type TerminalPlace } from './terminal-places.svelte';
 
 export type DaemonActivity = 'needs-input' | 'working' | 'idle' | 'unknown';
+
+/** The daemon's `inferred` (StateSummary): a model's guess from the screen. */
+export interface InferredStatus {
+  state: 'needs-input' | 'working' | 'idle' | 'done';
+  title: string;
+  /** Epoch ms of the screen it was read from. */
+  at: number;
+  model: string;
+}
+
+const INFERRED_STATES = new Set(['needs-input', 'working', 'idle', 'done']);
+
+/** The wire's `inferred`, re-checked: a known state and a bounded, non-empty title; anything else is none. */
+export function readInferred(raw: unknown): InferredStatus | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.state !== 'string' || !INFERRED_STATES.has(r.state)) return undefined;
+  if (typeof r.title !== 'string' || !r.title.trim()) return undefined;
+  return {
+    state: r.state as InferredStatus['state'],
+    title: r.title.trim().slice(0, 120),
+    at: typeof r.at === 'number' ? r.at : 0,
+    model: typeof r.model === 'string' ? r.model.slice(0, 64) : ''
+  };
+}
 
 export interface ProcessActivity {
   state: DaemonActivity;
@@ -28,7 +55,13 @@ export interface ProcessActivity {
   phase?: 'background';
   /** The screen line that justified it (the question being asked), shown so a wrong guess is visible. */
   evidence?: string;
+  /** As of the frame that carried it: frames are sent on change, so this is never "how long has it been quiet". */
   lastOutputAt?: string;
+  /**
+   * Gone quiet while working, as the daemon decided it (`ActivityQuiet.cs`): its last sign of life and what it checked
+   * before saying so. The one source of "no output for a while" for a terminal; absent when it is not quiet.
+   */
+  quiet?: Quiet;
   /** The program's own one-line status (`OSC 1337;BeagleStatus=`, or `process.reportActivity {status}`). */
   status?: string;
   /** 0-100 when the program reports determinate progress. */
@@ -62,8 +95,14 @@ export interface ProcessActivity {
    */
   programStatus?: ProgramStatusRecord[];
   /**
-   * The project the process was started in, as the daemon names it from its launch directory
-   * (`process.listActivity` only — a push does not carry it, so it is kept across pushes). The
+   * A cheap model's guess at what the terminal is doing, read from its screen by the daemon's optional state
+   * summarizer — sent only while the program has said nothing newer of itself, so its own word always wins.
+   * Display text marked as a guess; never the state above, never acted on.
+   */
+  inferred?: InferredStatus;
+  /**
+   * The project the process is in, as the daemon names it (a listing row or a push; a push into no project
+   * clears it). Prefer `placeOf`, which a listing refreshes for a known process too. The
    * daemon's word, read wherever the page has no directory of its own for the process: a terminal
    * docked from an inline block, or the block itself.
    */
@@ -123,6 +162,7 @@ interface ActivityPayload {
   phase?: string | null;
   evidence?: string | null;
   lastOutputAt?: string | null;
+  quiet?: { since?: unknown; why?: unknown } | null;
   status?: string | null;
   progress?: number | null;
   progressState?: string | null;
@@ -132,12 +172,21 @@ interface ActivityPayload {
   userVars?: unknown;
   badges?: unknown;
   programStatus?: unknown;
+  inferred?: unknown;
   project?: { key?: string | null; name?: string | null; branch?: string | null } | null;
   folder?: string | null;
   name?: string | null;
   nameSource?: string | null;
   commandLine?: string | null;
   turnStartedAt?: number | null;
+  /** Unread messages in its mailbox (`process-messages` reads it). */
+  mail?: unknown;
+}
+
+function quietOfPayload(q: ActivityPayload['quiet']): Quiet | undefined {
+  if (!q || typeof q.since !== 'number' || !Number.isFinite(q.since)) return undefined;
+  const why = typeof q.why === 'string' && q.why.trim() ? q.why.trim().slice(0, 200) : undefined;
+  return { since: q.since, ...(why ? { why } : {}) };
 }
 
 function projectOf(p: ActivityPayload): ProcessActivity['project'] {
@@ -206,18 +255,25 @@ export interface StatusCell {
   state: DaemonActivity;
   /** When this state began — carried across updates that do not change the state. */
   since: number;
+  /**
+   * Working but gone quiet (the daemon's `quiet`), carried here as well as on the telemetry so the rail's derivations
+   * (a desktop's `N quiet`) read it from the state relay. Changes once per stall, so it costs the relay nothing.
+   */
+  quiet?: Quiet;
 }
 
 /** The leaf telemetry: what one row shows and nothing derives from. */
 export type TelemetryCell = Omit<ProcessActivity, 'state'>;
 
 function sameTelemetry(a: TelemetryCell, b: TelemetryCell): boolean {
-  return a.lastOutputAt === b.lastOutputAt && a.evidence === b.evidence && a.phase === b.phase && a.status === b.status
+  return a.lastOutputAt === b.lastOutputAt && a.quiet?.since === b.quiet?.since && a.quiet?.why === b.quiet?.why
+    && a.evidence === b.evidence && a.phase === b.phase && a.status === b.status
     && a.progress === b.progress && a.progressState === b.progressState && a.title === b.title
     && a.agent === b.agent && a.turnStartedAt === b.turnStartedAt && a.project?.key === b.project?.key
     && sameBackground(a.background, b.background) && a.outcome?.at === b.outcome?.at
     && sameUserVars(a.userVars, b.userVars) && sameBadges(a.badges, b.badges)
-    && sameProgramStatus(a.programStatus, b.programStatus);
+    && sameProgramStatus(a.programStatus, b.programStatus)
+    && a.inferred?.at === b.inferred?.at && a.inferred?.title === b.inferred?.title && a.inferred?.state === b.inferred?.state;
 }
 
 /** Told of every change, in order — for a consumer that reacts to transitions, not to the latest value. */
@@ -228,7 +284,10 @@ export interface ProcessActivityListener {
 }
 
 function createProcessActivityStore() {
-  let byProcess = $state<Record<string, ProcessActivity>>({});
+  // Keyed reactivity (SvelteMap): an update to one process wakes the readers of THAT process. It was a record replaced
+  // whole on every push (`{ ...byProcess, [id]: next }`), which copied every process's entry and woke every reader of
+  // any process — each card, row and ring re-derived on every other terminal's push, O(terminals) per event.
+  const byProcess = new SvelteMap<string, ProcessActivity>();
   /** Each terminal's name as its daemon resolved it; replaced only when it changes, so a read wakes on a rename. */
   const names = new SvelteMap<string, TerminalNameFacts>();
 
@@ -253,7 +312,7 @@ function createProcessActivityStore() {
   let held = $state<Record<string, ProcessActivity>>({});
 
   function effective(id: string): ProcessActivity | undefined {
-    return held[id] ?? byProcess[id];
+    return held[id] ?? byProcess.get(id);
   }
   const statusCells = new SvelteMap<string, StatusCell>();
   const telemetryCells = new SvelteMap<string, TelemetryCell>();
@@ -261,7 +320,10 @@ function createProcessActivityStore() {
   /** Sets each cell only when it changed — a `set` notifies even with an equal value. */
   function writeCells(id: string, next: ProcessActivity, now: number) {
     const status = statusCells.get(id);
-    if (!status || status.state !== next.state) statusCells.set(id, { state: next.state, since: now });
+    if (!status || status.state !== next.state || status.quiet?.since !== next.quiet?.since) {
+      const since = status && status.state === next.state ? status.since : now;
+      statusCells.set(id, { state: next.state, since, ...(next.quiet ? { quiet: next.quiet } : {}) });
+    }
     const { state: _state, ...telemetry } = next;
     const held = telemetryCells.get(id);
     if (!held || !sameTelemetry(held, telemetry)) telemetryCells.set(id, telemetry);
@@ -306,16 +368,19 @@ function createProcessActivityStore() {
     seeding.add(sessionManagerId);
     listingsInFlight++;
     const asked = clock;
+    const mailAsked = processMessages.mark();
     try {
       const outcome = await tryRequest<ListActivityResult>('process:listActivity', { sessionManagerId });
       // A host whose daemon predates the listing has nothing to add; the pushes still come.
       if (!outcome.ok) return;
       for (const row of outcome.value.processes ?? []) {
         const id = row?.processId;
+        // Its unread messages, for every terminal: a count can have moved while nothing else about it did.
+        processMessages.listed(row, sessionManagerId, mailAsked);
         // The name is always the listing's to give: a known terminal's push may have come from a daemon that
         // named it before the user renamed it from another client.
         if (id && (touched.get(id) ?? 0) <= asked) noteName(id, row, true);
-        if (!id || id in byProcess || (touched.get(id) ?? 0) > asked) continue;
+        if (!id || byProcess.has(id) || (touched.get(id) ?? 0) > asked) continue;
         apply(row);
       }
     } finally {
@@ -349,6 +414,7 @@ function createProcessActivityStore() {
       ...(known && payload.state === 'working' && payload.phase === 'background' ? { phase: 'background' as const } : {}),
       evidence: payload.evidence ?? undefined,
       lastOutputAt: payload.lastOutputAt ?? undefined,
+      ...(known && payload.state === 'working' ? { quiet: quietOfPayload(payload.quiet) } : {}),
       status: payload.status ?? undefined,
       progress: typeof payload.progress === 'number' ? payload.progress : undefined,
       progressState: payload.progressState ?? undefined,
@@ -359,15 +425,17 @@ function createProcessActivityStore() {
       userVars,
       badges,
       programStatus,
-      // A listing says it; a push does not, and keeps what the listing said.
-      project: projectOf(payload) ?? byProcess[id]?.project,
+      inferred: readInferred(payload.inferred),
+      // A push that settles the place (a folder: it is in no project now) replaces it; one silent on the place keeps it.
+      // Surfaces read the place (`placeOf`), which a listing also refreshes for a terminal already known.
+      project: projectOf(payload) ?? ('folder' in payload ? undefined : untrack(() => byProcess.get(id))?.project),
       ...(typeof payload.turnStartedAt === 'number' && payload.turnStartedAt > 0 ? { turnStartedAt: payload.turnStartedAt } : {})
     };
-    byProcess = { ...byProcess, [id]: next };
+    byProcess.set(id, next);
     if (id in held) return;
     writeCells(id, next, Date.now());
     flushSync();
-    for (const l of listeners) l.activity?.(id, byProcess[id]);
+    for (const l of listeners) l.activity?.(id, next);
   }
 
   function hold(id: string, evidence: string) {
@@ -384,7 +452,7 @@ function createProcessActivityStore() {
     if (!(id in held)) return;
     const { [id]: _gone, ...rest } = held;
     held = rest;
-    const daemon = byProcess[id];
+    const daemon = byProcess.get(id);
     if (daemon) writeCells(id, daemon, Date.now());
     else dropCells(id);
     flushSync();
@@ -406,9 +474,8 @@ function createProcessActivityStore() {
 
   function forget(id: string) {
     touch(id);
-    if (!(id in byProcess)) return;
-    const { [id]: _gone, ...rest } = byProcess;
-    byProcess = rest;
+    if (!byProcess.has(id)) return;
+    byProcess.delete(id);
     // Typing into the terminal does not answer a question the GUI is holding open for it.
     if (id in held) return;
     dropCells(id);
@@ -429,7 +496,7 @@ function createProcessActivityStore() {
     forget(id);
     names.delete(id);
     terminalPlaces.forget(id);
-    if (!(id in byProcess)) dropCells(id);
+    if (!byProcess.has(id)) dropCells(id);
     if (!(id in notifications)) return;
     const { [id]: _gone, ...rest } = notifications;
     notifications = rest;
@@ -513,7 +580,7 @@ function createProcessActivityStore() {
     },
     /** Test seam. */
     reset() {
-      byProcess = {};
+      byProcess.clear();
       held = {};
       notifications = {};
       statusCells.clear();

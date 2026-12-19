@@ -240,6 +240,174 @@ public sealed class AutoLiveUpgradeTests
         Assert.Equal(1, run.Laters);
     }
 
+    // ---- chats are sorted, not counted -------------------------------------------------------------------------------
+
+    [Theory]
+    [InlineData(true, true, true, ChatUpgradeClass.Moves)]      // a /claude in the PTY host: moves even mid-turn
+    [InlineData(true, false, false, ChatUpgradeClass.Moves)]
+    [InlineData(false, true, true, ChatUpgradeClass.Defers)]    // mid-turn and does not move: wait for the turn
+    [InlineData(false, true, false, ChatUpgradeClass.Defers)]
+    [InlineData(false, false, true, ChatUpgradeClass.Resumes)]  // idle with a resume identity: silent, back ready
+    [InlineData(false, false, false, ChatUpgradeClass.Asks)]    // idle, would start over: a question
+    public void EachChat_HasOneClass_TheFirstThatApplies(bool moves, bool busy, bool resumable, ChatUpgradeClass expected)
+        => Assert.Equal(expected, LiveUpgradePolicy.ClassifyChat(moves, busy, resumable));
+
+    [Fact]
+    public void AChatThatResumes_IsNoImpact_OneThatDefersOrAsks_Is()
+    {
+        Assert.True(LiveUpgradePolicy.IsNoImpact(true, 0, 0, 0, 0, new ChatClassCounts(Defers: 0, Resumes: 3, Asks: 0)));
+        Assert.False(LiveUpgradePolicy.IsNoImpact(true, 0, 0, 0, 0, new ChatClassCounts(1, 0, 0)));
+        Assert.False(LiveUpgradePolicy.IsNoImpact(true, 0, 0, 0, 0, new ChatClassCounts(0, 0, 1)));
+    }
+
+    [Fact]
+    public void AnUpgradeDefers_OnlyWhenWorkingChatsAreAllThatStandsInTheWay()
+    {
+        Assert.True(LiveUpgradePolicy.Defers(live: true, 0, 0, new ChatClassCounts(Defers: 2, Resumes: 1, Asks: 0)));
+        Assert.False(LiveUpgradePolicy.Defers(live: true, 0, 0, new ChatClassCounts(0, 2, 0)));           // nothing to wait for
+        Assert.False(LiveUpgradePolicy.Defers(live: true, 0, 0, new ChatClassCounts(1, 0, Asks: 1)));     // one would start over: ask
+        Assert.False(LiveUpgradePolicy.Defers(live: true, cutTerminals: 1, 0, new ChatClassCounts(1, 0, 0)));
+        Assert.False(LiveUpgradePolicy.Defers(live: true, 0, commands: 1, new ChatClassCounts(1, 0, 0)));
+        Assert.False(LiveUpgradePolicy.Defers(live: false, 0, 0, new ChatClassCounts(1, 0, 0)));
+    }
+
+    [Fact]
+    public void ClassesOf_SortsTheCutChats()
+    {
+        var classes = ShutdownPlanner.ClassesOf(
+        [
+            (ActivityClassifier.Working, true), (ActivityClassifier.NeedsInput, false), (ActivityClassifier.Idle, true),
+            (ActivityClassifier.Idle, false), (ActivityClassifier.Unknown, true),
+        ]);
+        Assert.Equal(new ChatClassCounts(Defers: 2, Resumes: 2, Asks: 1), classes);
+    }
+
+    [Fact]
+    public void Impact_ReadsTheSortedChats_AndPhrasesOnlyTheOnesThatAreNews()
+    {
+        var impact = Impact(new
+        {
+            total = 0, liveUpgrade = true, chats = 4, defer = false,
+            chatClasses = new { defers = 1, resumes = 2, asks = 1 },
+            cuts = new object[] { new { kind = "chat", count = 4 } },
+        })!;
+        Assert.Equal(new ChatClassCounts(1, 2, 1), impact.ChatClasses);
+        Assert.False(impact.Defer);
+        Assert.Equal(
+            [
+                "1 working agent chat would be cut off (the conversation resumes and continues)",
+                "1 agent chat would restart with a fresh conversation (its transcript is kept)",
+            ],
+            impact.Phrases());
+        Assert.True(Impact(new { total = 0, liveUpgrade = true, defer = true, chatClasses = new { defers = 1 } })!.Defer);
+        // An older daemon never says defer, so nothing waits on it.
+        Assert.False(Impact(new { total = 0, liveUpgrade = true, chats = 1 })!.Defer);
+    }
+
+    [Fact]
+    public async Task WorkingChats_DeferTheUpgrade_WithOnlyAStatus_ThenItRunsLive()
+    {
+        var run = new Run(Defer(1), Preview(new { total = 0, liveUpgrade = true, noImpact = true }))
+        { WaitOutcome = ShutdownNegotiation.IdleWaitOutcome.Replace };
+
+        await AutoLiveUpgrade.RunAsync(run.Steps(), CancellationToken.None);
+
+        Assert.Empty(run.Confirmer.Asked);
+        Assert.Equal([LiveUpgradeAutoAskAfter], run.Waits);
+        Assert.Equal([LiveUpgradePhase.Pending, LiveUpgradePhase.Upgrading, LiveUpgradePhase.Upgraded], run.Statuses);
+        Assert.Equal("waiting for 1 chat", run.Details[0]);
+        Assert.Equal(1, run.Upgrades);
+        Assert.Equal(0, run.Cancels);
+    }
+
+    [Fact]
+    public async Task UpgradeNow_OverAChatStillWorking_IsTheUsersChoice_AndRunsLive()
+    {
+        // The daemon's plan proceeded on the user's word while the chat still works: the second preview still defers.
+        var run = new Run(Defer(2), Defer(2)) { WaitOutcome = ShutdownNegotiation.IdleWaitOutcome.Replace };
+
+        await AutoLiveUpgrade.RunAsync(run.Steps(), CancellationToken.None);
+
+        Assert.Empty(run.Confirmer.Asked);
+        Assert.Equal(1, run.Upgrades);
+    }
+
+    [Fact]
+    public async Task WhatStartedDuringTheWait_IsCheckedAgain_AndAChatThatWouldStartOver_IsAQuestion()
+    {
+        var run = new Run(Defer(1), Preview(new { total = 0, liveUpgrade = true, noImpact = false, chats = 1,
+            chatClasses = new { defers = 0, resumes = 0, asks = 1 } }))
+        { WaitOutcome = ShutdownNegotiation.IdleWaitOutcome.Replace, Answer = ServerReplacementAnswer.Declined };
+
+        await AutoLiveUpgrade.RunAsync(run.Steps(), CancellationToken.None);
+
+        Assert.Equal(0, run.Upgrades);
+        Assert.Equal(1, run.Cancels);
+        var (_, context) = Assert.Single(run.Confirmer.Asked);
+        Assert.Equal(["1 agent chat would restart with a fresh conversation (its transcript is kept)"], context.Impact);
+        Assert.Equal(1, run.Laters);
+    }
+
+    [Fact]
+    public async Task AWaitTheDaemonCallsOverdue_IsTakenBack_AndAsked()
+    {
+        var run = new Run(Defer(1), Defer(1))
+        { WaitOutcome = ShutdownNegotiation.IdleWaitOutcome.Overdue, Answer = ServerReplacementAnswer.Approved };
+
+        await AutoLiveUpgrade.RunAsync(run.Steps(), CancellationToken.None);
+
+        Assert.Equal(1, run.Cancels);
+        var (_, context) = Assert.Single(run.Confirmer.Asked);
+        Assert.Contains("30 minutes", context.Detail);
+        Assert.Contains("would have to ask again", context.Detail);
+        Assert.Equal([(ServerReplaceMode.Warned, true)], run.Replaces);
+        Assert.Equal(0, run.Upgrades);
+    }
+
+    [Fact]
+    public async Task AWaitCancelledFromTheWindow_EndsTheStatus_AndAsksNothing()
+    {
+        var run = new Run(Defer(1)) { WaitOutcome = ShutdownNegotiation.IdleWaitOutcome.Abandoned };
+
+        await AutoLiveUpgrade.RunAsync(run.Steps(), CancellationToken.None);
+
+        Assert.Empty(run.Confirmer.Asked);
+        Assert.Equal([LiveUpgradePhase.Pending, LiveUpgradePhase.Failed], run.Statuses);
+        Assert.Equal(0, run.Upgrades);
+    }
+
+    [Fact]
+    public async Task ATransportThatCannotWait_AsksAsBefore()
+    {
+        var run = new Run(Defer(1)) { CanWait = false, Answer = ServerReplacementAnswer.Declined };
+
+        await AutoLiveUpgrade.RunAsync(run.Steps(), CancellationToken.None);
+
+        var (_, context) = Assert.Single(run.Confirmer.Asked);
+        Assert.Equal(["1 working agent chat would be cut off (the conversation resumes and continues)"], context.Impact);
+        Assert.Empty(run.Waits);
+    }
+
+    [Fact]
+    public async Task AlwaysAsk_AsksInsteadOfWaiting()
+    {
+        var run = new Run(Defer(1)) { AlwaysAsk = true };
+
+        await AutoLiveUpgrade.RunAsync(run.Steps(), CancellationToken.None);
+
+        Assert.Single(run.Confirmer.Asked);
+        Assert.Empty(run.Waits);
+    }
+
+    private static readonly TimeSpan LiveUpgradeAutoAskAfter = LiveUpgradePolicy.DeferAskAfter;
+
+    private static JsonElement Defer(int chats) => Preview(new
+    {
+        total = 0, liveUpgrade = true, noImpact = false, defer = true, chats,
+        chatClasses = new { defers = chats, resumes = 0, asks = 0 },
+        cuts = new object[] { new { kind = "chat", count = chats } },
+    });
+
     // ---- fixtures ---------------------------------------------------------------------------------------------------
 
     private static JsonElement Preview(object o) => JsonSerializer.SerializeToElement(o);
@@ -266,6 +434,21 @@ public sealed class AutoLiveUpgradeTests
     {
         public Run(JsonElement preview) : this(_ => preview) { }
 
+        /// <summary>Each read of the preview answers the next of these; the last repeats.</summary>
+        public Run(params JsonElement[] previews) : this(Sequence(previews)) { }
+
+        private static Func<bool, JsonElement?> Sequence(JsonElement[] previews)
+        {
+            var i = 0;
+            return _ => previews[Math.Min(i++, previews.Length - 1)];
+        }
+
+        public ShutdownNegotiation.IdleWaitOutcome WaitOutcome = ShutdownNegotiation.IdleWaitOutcome.Replace;
+        public bool CanWait = true;
+        public readonly List<TimeSpan> Waits = [];
+        public readonly List<string?> Details = [];
+        public int Cancels;
+
         public readonly Confirmer Confirmer = new();
         public ServerReplacementAnswer Answer { set => Confirmer.Answer = value; }
         public LiveUpgradeAttempt Attempt = new(LiveUpgradeAttemptOutcome.Upgraded);
@@ -282,8 +465,12 @@ public sealed class AutoLiveUpgradeTests
             Replace: (mode, liveOnly) => { Replaces.Add((mode, liveOnly)); return true; },
             Later: () => Laters++,
             Confirmer: Confirmer,
-            Status: (phase, _) => Statuses.Add(phase),
+            Status: (phase, detail) => { Statuses.Add(phase); Details.Add(detail); },
             Log: _ => { },
-            AlwaysAsk: AlwaysAsk);
+            AlwaysAsk: AlwaysAsk)
+        {
+            WaitForChats = CanWait ? (after, _) => { Waits.Add(after); return Task.FromResult(WaitOutcome); } : null,
+            CancelPlan = _ => { Cancels++; return Task.CompletedTask; },
+        };
     }
 }

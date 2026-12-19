@@ -7,6 +7,7 @@
  */
 import { flushSync } from 'svelte';
 import { tryRequest } from './rpc';
+import { pageVisibility, whileVisible } from './page-visibility.svelte';
 import type { HostResourcesReply } from '$lib/types/host-resources';
 
 export const HOST_RESOURCES_POLL_MS = 15_000;
@@ -15,7 +16,7 @@ function createHostResourcesStore() {
   let reply = $state<HostResourcesReply | null>(null);
   let error = $state<string | null>(null);
   let viewers = 0;
-  let timer: ReturnType<typeof setInterval> | undefined;
+  let stopPoll: (() => void) | undefined;
   let inFlight: Promise<void> | null = null;
 
   async function askNow() {
@@ -35,21 +36,21 @@ function createHostResourcesStore() {
   }
 
   function onTick() {
-    if (typeof document === 'undefined' || document.visibilityState === 'visible') void refresh();
+    if (pageVisibility.isVisible()) void refresh();
   }
 
   function start(): () => void {
     if (viewers++ === 0) {
       void refresh();
-      timer = setInterval(onTick, HOST_RESOURCES_POLL_MS);
+      stopPoll = whileVisible(onTick, HOST_RESOURCES_POLL_MS);
     }
     let stopped = false;
     return () => {
       if (stopped) return;
       stopped = true;
       if (--viewers === 0) {
-        clearInterval(timer);
-        timer = undefined;
+        stopPoll?.();
+        stopPoll = undefined;
       }
     };
   }

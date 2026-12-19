@@ -1,0 +1,85 @@
+// UNPROTECTED VARIANT of mailbox-ids.kdl (ids m1, m2, … from every daemon) — must FAIL `statewalk check`.
+// Message ids across daemon lifetimes (ProcessMailboxes.NextId). The mailbox lives in the daemon's memory, and a
+// live upgrade (silent, automatic) or a restart starts a new daemon with a new store. The lead mails the mate a
+// question (q, minted by the first daemon); the mate reads it. Later, maybe after the upgrade, something else is
+// mailed (n): the mate's own note, minted by whichever daemon is serving then. The mate answers q by its id
+// alone (msg.send {replyTo: q}, no `to`), which routes to the sender the serving daemon recalls for that id.
+//   protection: every store mints ids with its own random mark (m<seq>-<epoch>), so the second daemon does not
+//   know q's id: the answer is refused (no-recipient) and the mate names its recipient. Before (2026-12-17),
+//   both daemons minted m1, m2, … and n took q's id after an upgrade: the answer went to n's sender
+//   (unprotected/mailbox-ids-sequential.kdl). Seen on the hub: the daemon log reuses m1..m3 after 14:51's upgrade.
+// Checked only: the handler tests (MessageRpcTests: a reply to a message from before a restart; ProcessMailboxesTests:
+// ids from two lifetimes) drive the same interleaving through two real stores.
+model "mailbox-ids-sequential"
+fixture "lead-mate-across-an-upgrade"
+actor "lead" role="sender"
+actor "mate" role="reader"
+actor "daemon" role="host"
+
+machine "Daemon" {
+    state "First" initial=#true terminal=#true observe="health's instanceId is the first daemon's"
+    state "Second" terminal=#true observe="health's instanceId is the upgraded daemon's"
+    instance "d"
+
+    action "upgrade" environment=#true description="live upgrade: the terminals are handed over, the mailbox store is not" {
+        move from="First" to="Second"
+        roles "host"
+    }
+}
+
+machine "Question" {
+    state "Unsent" initial=#true terminal=#true observe="nothing asked"
+    state "Read" terminal=#true observe="the mate has read q (minted by the first daemon)"
+    instance "q"
+
+    action "ask" description="msg.send {to: mate} from the lead, then msg.recv by the mate" {
+        move from="Unsent" to="Read"
+        roles "sender"
+        requires "d is First"
+    }
+}
+
+machine "Note" {
+    state "None" initial=#true terminal=#true observe="no other message"
+    state "SameDaemon" terminal=#true observe="n was minted by the daemon that minted q: a later number"
+    state "NewDaemon" terminal=#true observe="n was minted by the upgraded daemon: its own mark"
+    instance "n"
+
+    action "noteBefore" environment=#true description="the mate mails itself a note before the upgrade" {
+        move from="None" to="SameDaemon"
+        roles "reader"
+        requires "d is First and q is Read"
+    }
+    action "noteAfter" environment=#true description="the mate mails itself a note after the upgrade" {
+        move from="None" to="NewDaemon"
+        roles "reader"
+        requires "d is Second"
+    }
+}
+
+machine "Answer" {
+    state "Unsent" initial=#true terminal=#true observe="the mate has not answered"
+    state "ToLead" terminal=#true observe="msg.send {replyTo: q} delivered to the lead, in q's thread"
+    state "Refused" terminal=#true observe="msg.send {replyTo: q} refused: no-recipient (the daemon does not know q)"
+    state "Misrouted" terminal=#true observe="the answer went to whoever sent the message that now has q's id"
+    instance "a"
+
+    action "replySameDaemon" {
+        move from="Unsent" to="ToLead"
+        roles "reader"
+        requires "q is Read and d is First"
+    }
+    action "replyAfterUpgradeNoClash" description="sequential ids, and the new daemon has not minted q's number yet" {
+        move from="Unsent" to="Refused"
+        roles "reader"
+        requires "q is Read and d is Second and not (n is NewDaemon)"
+    }
+    action "replyAfterUpgradeClash" description="sequential ids: the new daemon's first message took q's number (m1)" {
+        move from="Unsent" to="Misrouted"
+        roles "reader"
+        requires "q is Read and d is Second and n is NewDaemon"
+    }
+}
+
+// An answer reaches the asker or is refused; it is never delivered to someone else.
+invariant "answers-never-misrouted" "not (a is Misrouted)"

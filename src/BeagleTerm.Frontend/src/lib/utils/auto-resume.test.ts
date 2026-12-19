@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { continuedPrompt, shouldAutoResume } from './auto-resume';
+import { continuedPrompt, shouldAutoResume, contextRestored, freshConversationNotice } from './auto-resume';
 import { rerunsOf } from './transcript-restore';
 
 describe('auto-resume', () => {
@@ -10,6 +10,14 @@ describe('auto-resume', () => {
     // No conversation to resume: starting over is the user's choice.
     expect(shouldAutoResume({ restart: true, continue: true }, false)).toBe(false);
     expect(shouldAutoResume(null, true)).toBe(false);
+  });
+
+  it('an idle chat an upgrade cut comes back ready when its conversation resumes, and never starts over by itself', () => {
+    expect(shouldAutoResume({ restart: true, continue: false, ready: true, why: 'agent-was-idle' }, true)).toBe(true);
+    // The window has no resume record for it after all: the user decides.
+    expect(shouldAutoResume({ restart: true, continue: false, ready: true }, false)).toBe(false);
+    // Auto-restart off: nothing comes back by itself.
+    expect(shouldAutoResume({ restart: false, continue: false, ready: true }, true)).toBe(false);
   });
 
   it('reads the continuation a resumed chat was created with', () => {
@@ -34,5 +42,20 @@ describe('rerunsOf', () => {
     ]);
     expect(rerunsOf(null)).toEqual([]);
     expect(rerunsOf({ throughSeq: 1 } as never)).toEqual([]);
+  });
+});
+
+describe('honest resume', () => {
+  it("reads the daemon's verdict on a resume: restored, fresh, or nothing asked", () => {
+    expect(contextRestored({ contextRestored: true })).toBe(true);
+    expect(contextRestored({ contextRestored: false })).toBe(false);
+    expect(contextRestored({ continued: 'x' })).toBeNull();
+    expect(contextRestored(null)).toBeNull();
+  });
+
+  it('says plainly that the agent does not remember the messages above', () => {
+    expect(freshConversationNotice('Claude')).toBe(
+      'Claude could not resume the previous conversation, so this is a new session. The messages above are kept here, but Claude does not remember them.');
+    expect(freshConversationNotice('the agent')).toMatch(/^The agent could not resume .* but the agent does not remember them\.$/);
   });
 });

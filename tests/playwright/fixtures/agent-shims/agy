@@ -1,0 +1,14 @@
+#!/bin/sh
+# E2E stand-in for Antigravity's `agy` as an ACP agent. Like the real CLI it speaks ACP only as
+# `agy acp [flags]`: any other first argument is its interactive mode, which on a pipe answers
+# nothing — the hang `/acp agy --dangerously-skip-permissions` produced when the user's flag
+# replaced `acp` (AcpAgentRegistry.Resolve). Only on the backend's PATH when the runner puts it
+# there (BEAGLE_E2E_AGENT_SHIMS) — never install it anywhere a real user's PATH would find it.
+dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+if [ "$1" = "acp" ]; then
+  # Report agy's own modes (default / accept-edits / plan), as the real one does at session/new.
+  export MOCK_ACP_MODES=agy
+  exec node "$dir/../../../BeagleTerm.Tests/Fixtures/mock-acp.js"
+fi
+# Interactive mode on a pipe: read and say nothing until stdin closes.
+exec cat >/dev/null

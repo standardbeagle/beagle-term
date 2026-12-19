@@ -241,6 +241,7 @@ public sealed class AppHost : IDisposable
     {
         if (_minimized == minimized) return;
         _minimized = minimized;
+        _probe?.SetMinimized(minimized);
         _transport.Send(WindowStateMessage(minimized));
     }
 

@@ -27,7 +27,7 @@ const notice = (id: string, extra: Record<string, unknown> = {}) => ({
 
 const counts = (unreadNotices: number): ProjectCounts => ({
   terminals: 1, agents: 0, agentsWorking: 0, agentsNeedsInput: 0, agentsIdle: 0, agentsUnknown: 0, unreadNotices,
-  operationsRunning: 0, operationsDone: 0, operationsFailed: 0, operationsCancelled: 0, checksRunning: 0
+  operationsRunning: 0, operationsDone: 0, operationsFailed: 0, operationsCancelled: 0, checksRunning: 0, operationsWithFindings: 0
 });
 /** The summary as the last poll left it: two unread. */
 const view = (hostKeys: string[] = ['local']): Pick<ProjectView, 'key' | 'counts' | 'parts'> => ({

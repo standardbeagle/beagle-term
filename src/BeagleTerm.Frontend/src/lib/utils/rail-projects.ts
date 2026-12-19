@@ -20,6 +20,12 @@
  * - Runs (§6.6): each build/test/lint/CI run the window knows of is attributed to a project here, by
  *   the key its path resolved to, else (a run that names only its repository) by a project
  *   name only one project has; `selectRunLines` decides which of a project's runs are shown.
+ * - A terminal is filed under ITS OWN project: the store binds a tile or an inline terminal by the place its
+ *   daemon read for it (`processActivity.placeOf`), not its parent shell's. Such a binding may know the
+ *   project and branch but not the checkout's root; it joins the checkout of that host and branch.
+ * - A shell and a terminal started at its prompt are two rows, each under its own project: the shell (the CLI
+ *   wrapper) under the shell's, the terminal (`claude` typed at it) under the terminal's. Neither stands in for the
+ *   other — the shell's row was once hidden when it only hosted an agent, which lost the wrapper from the tree.
  */
 import type { RailNode } from './rail-nodes';
 import type { RepoIdentity } from '$lib/types';
@@ -36,6 +42,11 @@ export interface ProjectMember {
   /** Undefined until the daemon has said: "Unknown repository". */
   repo: RepoIdentity | undefined;
   desktopName: string;
+  /**
+   * The project's name as the daemon gave it: set exactly when the binding came from the daemon's place for the
+   * terminal, which may name no checkout root (then it joins its host and branch's checkout).
+   */
+  projectName?: string;
 }
 
 /** A pin (§6.3): the host and path it was made on, and the project key it was made for. */
@@ -193,6 +204,28 @@ export function buildProjects(
     g.members.push(m);
   };
 
+  const deferred: Array<{ m: ProjectMember; p: ProjectGroup; repo: RepoIdentity; key: string }> = [];
+  const checkoutFor = (p: ProjectGroup, key: string, m: ProjectMember, repo: RepoIdentity, root: string) => {
+    const cKey = `${key}#${m.hostKey ?? 'local'}|${root}`;
+    let c = checkouts.get(cKey);
+    if (!c) {
+      c = {
+        key: cKey,
+        hostKey: m.hostKey,
+        hostLabel: m.hostLabel,
+        root,
+        branch: repo.branch,
+        detached: repo.detached,
+        isLinkedWorktree: !!repo.isLinkedWorktree,
+        showPath: false,
+        members: []
+      };
+      checkouts.set(cKey, c);
+      p.checkouts.push(c);
+    }
+    return c;
+  };
+
   for (const m of members) {
     const repo = m.repo;
     const key = projectKeyOf(repo, m.hostKey);
@@ -225,28 +258,20 @@ export function buildProjects(
     }
     let p = projects.get(key);
     if (!p) {
-      p = { key, kind: 'git', name: projectNameOf(repo), originUrl: repo.originUrl, pinned: false, checkouts: [], registry: [], runs: [], moreRuns: 0 };
+      p = { key, kind: 'git', name: m.projectName || projectNameOf(repo), originUrl: repo.originUrl, pinned: false, checkouts: [], registry: [], runs: [], moreRuns: 0 };
       projects.set(key, p);
+    } else if (!p.name && m.projectName) p.name = m.projectName;
+    // Only the project and branch are known (the daemon's place names no path): placed once every rooted checkout is.
+    if (!repo.root && m.projectName !== undefined) {
+      deferred.push({ m, p, repo, key });
+      continue;
     }
-    const root = repo.root ?? repo.mainRoot ?? m.path ?? '';
-    const cKey = `${key}#${m.hostKey ?? 'local'}|${root}`;
-    let c = checkouts.get(cKey);
-    if (!c) {
-      c = {
-        key: cKey,
-        hostKey: m.hostKey,
-        hostLabel: m.hostLabel,
-        root,
-        branch: repo.branch,
-        detached: repo.detached,
-        isLinkedWorktree: !!repo.isLinkedWorktree,
-        showPath: false,
-        members: []
-      };
-      checkouts.set(cKey, c);
-      p.checkouts.push(c);
-    }
-    c.members.push(m);
+    checkoutFor(p, key, m, repo, repo.root ?? repo.mainRoot ?? m.path ?? '').members.push(m);
+  }
+  // A rootless binding joins the checkout of its host and branch; with none, it is a checkout of its own.
+  for (const { m, p, repo, key } of deferred) {
+    const same = p.checkouts.find((c) => (c.hostKey ?? 'local') === (m.hostKey ?? 'local') && c.branch === repo.branch && !!c.detached === !!repo.detached);
+    (same ?? checkoutFor(p, key, m, repo, repo.mainRoot ?? m.path ?? '')).members.push(m);
   }
 
   for (const pin of pins) {

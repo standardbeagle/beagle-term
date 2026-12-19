@@ -24,6 +24,7 @@ export type LayoutCommand =
   | 'desktop:create'
   | 'desktop:close'
   | 'desktop:rename'
+  | 'desktop:setHomeHost'
   | 'desktop:reorder'
   | 'desktop:addProcess'
   | 'desktop:removeProcess'

@@ -1,6 +1,10 @@
+using BeagleTerm.Utilities;
 namespace BeagleTerm.SessionServer.Fleet;
 
-/// <summary>A run counted into an hour, kept while that hour can still gain runs: the dedupe key and its wait.</summary>
+/// <summary>
+/// A run counted into an hour, kept while that hour can still gain runs: the dedupe key and its wait. A cancelled run
+/// and a wrapper counted under its inner run are listed too (with no wait), so a re-read counts them nothing either.
+/// </summary>
 internal sealed record FleetRunSeen(string Id, double? Wait);
 
 /// <summary>
@@ -19,7 +23,39 @@ internal sealed class FleetRunHour
     public int Runs { get; set; }
     /// <summary>Runs per kind label (<c>build</c>, <c>test</c>, <c>lint</c>, <c>e2e</c>, <c>review</c>, <c>ci</c>, <c>job</c>, <c>other</c>).</summary>
     public Dictionary<string, int> Kinds { get; set; } = new(StringComparer.Ordinal);
+    /// <summary>
+    /// Fleet faults: on a classified hour (<see cref="OutcomeVersion"/> ≥ 1) exactly <see cref="InfraFailures"/> +
+    /// <see cref="CancelledBySystem"/>; on an older hour, every nonzero exit and tman-imposed end alike — a test
+    /// failure among them — which is why such hours are reported as unclassified rather than split after the fact.
+    /// </summary>
     public int Failures { get; set; }
+    /// <summary>1 once every run in the hour was counted by outcome (<see cref="FleetRunOutcome"/>); 0 for an hour from before.</summary>
+    public int OutcomeVersion { get; set; }
+    /// <summary>Runs that passed (exit 0, a released hold).</summary>
+    public int Passed { get; set; }
+    /// <summary>Runs whose code under test failed (<c>failed-verdict</c>): the work's result, a success for the fleet.</summary>
+    public int Verdicts { get; set; }
+    /// <summary>Runs the fleet failed (<c>infra-failed</c>), and why, by cause (bounded: <see cref="FleetRunHistory.MaxCauses"/>).</summary>
+    public int InfraFailures { get; set; }
+    public Dictionary<string, int> InfraCauses { get; set; } = new(StringComparer.Ordinal);
+    /// <summary>
+    /// Cancelled outcomes by who cancelled: the owner, the system (its caller gone while it queued — a fleet fault),
+    /// or a relocation (moved to another runner; the work went on). They cover the never-started <see cref="Cancelled"/>
+    /// ones and runs that started and were then stopped (those are also in <see cref="Runs"/>).
+    /// </summary>
+    public int CancelledByOwner { get; set; }
+    public int CancelledBySystem { get; set; }
+    public int Relocated { get; set; }
+    /// <summary>Runs whose end proves nothing either way (a crash signal, an exit tman never saw). Never a failure.</summary>
+    public int Unknown { get; set; }
+    /// <summary>Σ booked MB × wall and Σ peak MB × wall over the runs that reported both: how much memory bookings overstate use.</summary>
+    public double BookedMemMbSeconds { get; set; }
+    public double PeakMemMbSeconds { get; set; }
+    /// <summary>
+    /// Runs that ended while still queued, before anything started for them (<see cref="TmanRunRecord.Cancelled"/>):
+    /// counted here alone — not in <see cref="Runs"/>, the kinds, the failures, the cpu or the waits.
+    /// </summary>
+    public int Cancelled { get; set; }
     public double CpuSeconds { get; set; }
     public double WallSeconds { get; set; }
     /// <summary>Σ booked cores × wall: what the runs held, against <see cref="CpuSeconds"/>, what they used.</summary>
@@ -38,6 +74,7 @@ internal sealed class FleetRunHour
     {
         var c = (FleetRunHour)MemberwiseClone();
         c.Kinds = new Dictionary<string, int>(Kinds, StringComparer.Ordinal);
+        c.InfraCauses = new Dictionary<string, int>(InfraCauses, StringComparer.Ordinal);
         c.WaitHist = (int[])WaitHist.Clone();
         c.Open = Open?.ToList();
         return c;
@@ -107,8 +144,23 @@ internal static class FleetRunWaits
 /// <para>
 /// <b>What is a run:</b> a finished tman run or hold that is work — not an agent's slot (<c>agent</c>/<c>subagent</c>
 /// kinds, the <c>agents</c> queue), not a service (a dev server is not a build), and not nested inside
-/// another tman run (its cpu is its parent's already). A failure: a nonzero exit, or an end tman imposed
-/// (<c>max-time</c>, <c>stall</c>, <c>mem</c>, <c>cpu</c>, <c>queue-timeout</c>, <c>killed</c>, <c>start-failed</c>).
+/// another tman run (its cpu is its parent's already).
+/// </para>
+/// <para>
+/// <b>Outcomes, not "failures".</b> Each run is counted by its <see cref="RunOutcome"/>: a failing test is a
+/// <c>failed-verdict</c> — the fleet did its job — and only <c>infra-failed</c> and system-cancelled runs are the
+/// fleet's faults (<see cref="FleetRunHour.Failures"/>).
+/// </para>
+/// <para>
+/// <b>Not a failure: a cancelled run.</b> One that ended while still queued — fleet-run moving or withdrawing it,
+/// its caller or runner gone — ran nothing. It is counted in <see cref="FleetRunHour.Cancelled"/> only.
+/// </para>
+/// <para>
+/// <b>One piece of work, one run.</b> A wrapper that starts its work as a tman run of its own, un-nested so the work
+/// queues for its own booking (five's <c>./test</c> around <c>test-run</c>), leaves two records; the inner one names
+/// the wrapper (<c>wrapperId</c>, tman 0.23's <c>TMAN_WRAPPER_RUN</c>). The inner run is the work and is counted;
+/// the wrapper it names is not. A wrapper named only by a run still live is left for a later read, so a wrapper that
+/// ends first is not counted while its work runs on.
 /// </para>
 /// </summary>
 internal sealed class FleetRunHistory
@@ -124,16 +176,16 @@ internal sealed class FleetRunHistory
     /// <summary>Runs one machine-hour counts at most; past it a run is skipped (and said), never half-counted.</summary>
     internal const int MaxRunsPerHour = 5_000;
 
-    internal static readonly IReadOnlySet<string> FailureReasons = new HashSet<string>(StringComparer.Ordinal)
-        { "max-time", "stall", "mem", "cpu", "queue-timeout", "killed", "start-failed" };
+    /// <summary>Distinct infra causes one hour keeps; past it a cause is counted under <c>other</c>.</summary>
+    internal const int MaxCauses = 24;
 
     private readonly object _gate = new();
     private readonly Dictionary<string, FleetRunHour> _rows = new(StringComparer.Ordinal);
 
     /// <summary>What one <see cref="Ingest"/> did.</summary>
-    internal readonly record struct IngestResult(int Added, int AlreadyCounted, int TooOld, int Skipped)
+    internal readonly record struct IngestResult(int Added, int AlreadyCounted, int TooOld, int Skipped, int Cancelled = 0, int Wrapped = 0)
     {
-        public bool Changed => Added > 0;
+        public bool Changed => Added > 0 || Cancelled > 0 || Wrapped > 0;
     }
 
     private static string Key(string machine, long hour) => machine.ToLowerInvariant() + "|" + hour;
@@ -149,8 +201,40 @@ internal sealed class FleetRunHistory
     internal static bool Counts(TmanRunRecord r) =>
         !r.Service && !r.Nested && r.Kind is not ("agent" or "subagent") && r.Queue != FleetAllocations.AgentsQueue;
 
-    internal static bool Failed(TmanRunRecord r) =>
-        r.ExitCode is { } c && c != 0 || r.EndReason is { } why && FailureReasons.Contains(why);
+    /// <summary>A fault of the fleet's own (<see cref="RunOutcome.Alerts"/>) — never a failing test.</summary>
+    internal static bool Failed(TmanRunRecord r) => r.Outcome.Alerts;
+
+    // One outcome into an hour's counters. A cancelled run is counted by who cancelled it whether or not it ran.
+    private static void CountOutcome(FleetRunHour row, RunOutcome o)
+    {
+        switch (o.Outcome)
+        {
+            case RunOutcome.Passed: row.Passed++; break;
+            case RunOutcome.FailedVerdict: row.Verdicts++; break;
+            case RunOutcome.InfraFailed:
+                row.InfraFailures++;
+                var cause = o.Cause ?? "unspecified";
+                if (!row.InfraCauses.ContainsKey(cause) && row.InfraCauses.Count >= MaxCauses - 1) cause = "other";
+                row.InfraCauses[cause] = row.InfraCauses.GetValueOrDefault(cause) + 1;
+                break;
+            case RunOutcome.Cancelled:
+                if (o.CancelledBy == RunOutcome.BySystem) row.CancelledBySystem++;
+                else if (o.CancelledBy == RunOutcome.ByRelocated) row.Relocated++;
+                else row.CancelledByOwner++;
+                break;
+            default: row.Unknown++; break;
+        }
+        if (o.Alerts) row.Failures++;
+    }
+
+    /// <summary>
+    /// The runs a listing's counted work names as its wrapper: each is the same work as the run naming it, which is
+    /// counted instead. Only a finished run that did work names one — a cancelled inner run leaves the wrapper the
+    /// only record of what happened.
+    /// </summary>
+    internal static HashSet<string> WrappersOf(IEnumerable<TmanRunRecord> records) =>
+        records.Where(r => Counts(r) && !r.Cancelled && r.WrapperId is not null && r.WrapperId != r.Id)
+            .Select(r => r.WrapperId!).ToHashSet(StringComparer.Ordinal);
 
     /// <summary>The kind a run is counted under: its kind label when it is one shown, <c>ci</c> for a CI runner's, else <c>other</c>.</summary>
     internal static string KindKey(TmanRunRecord r)
@@ -161,13 +245,16 @@ internal sealed class FleetRunHistory
 
     /// <summary>
     /// Counts the finished runs of one machine's listing that are not counted yet. <paramref name="capacityCores"/>
-    /// is the machine's cores now (recorded on each hour it touches). Then closes hours past the window and
-    /// applies the bounds.
+    /// is the machine's cores now (recorded on each hour it touches). <paramref name="wrappersOfLiveRuns"/> is the
+    /// wrapper ids the listing's live runs name (<see cref="TmanRunListing"/>): such a wrapper waits for its work to
+    /// end. Then closes hours past the window and applies the bounds.
     /// </summary>
-    public IngestResult Ingest(string machine, string host, double? capacityCores, IReadOnlyList<TmanRunRecord> records, DateTimeOffset now)
+    public IngestResult Ingest(string machine, string host, double? capacityCores, IReadOnlyList<TmanRunRecord> records, DateTimeOffset now,
+        IReadOnlySet<string>? wrappersOfLiveRuns = null)
     {
         var horizon = now - AcceptWindow;
-        int added = 0, already = 0, old = 0, skipped = 0;
+        var wrapped = WrappersOf(records);
+        int added = 0, already = 0, old = 0, skipped = 0, cancelled = 0, wrappers = 0;
         lock (_gate)
         {
             var touched = new HashSet<FleetRunHour>();
@@ -180,22 +267,47 @@ internal sealed class FleetRunHistory
                 var key = Key(machine, hour);
                 if (!_rows.TryGetValue(key, out var row))
                 {
-                    row = new FleetRunHour { Machine = machine, Host = host, Hour = hour, Open = [] };
+                    row = new FleetRunHour { Machine = machine, Host = host, Hour = hour, Open = [], OutcomeVersion = 1 };
                     _rows[key] = row;
                 }
                 if (row.Open is null) { old++; continue; }
                 if (!seen.TryGetValue(row, out var ids)) seen[row] = ids = new HashSet<string>(row.Open.Select(o => o.Id), StringComparer.Ordinal);
                 if (ids.Contains(r.Id)) { already++; continue; }
+                var isWrapper = wrapped.Contains(r.Id);
+                // its work is still running: counted (as that work) once it ends, so nothing is decided yet
+                if (!isWrapper && wrappersOfLiveRuns?.Contains(r.Id) == true) continue;
                 if (row.Open.Count >= MaxRunsPerHour) { skipped++; continue; }
 
-                var wait = r.WaitSeconds;
                 ids.Add(r.Id);
+                if (isWrapper || r.Cancelled)
+                {
+                    // listed so a re-read finds it counted; no wait — neither is a run of its own that queued
+                    row.Open.Add(new FleetRunSeen(r.Id, null));
+                    if (isWrapper) wrappers++;
+                    else
+                    {
+                        row.Cancelled++;
+                        cancelled++;
+                        // never started: counted by who cancelled it (a released never-started hold is its owner's end)
+                        var o = r.Outcome;
+                        CountOutcome(row, o.Outcome == RunOutcome.Cancelled ? o : new RunOutcome(RunOutcome.Cancelled, o.Cause, RunOutcome.ByOwner));
+                    }
+                    row.Host = host;
+                    touched.Add(row);
+                    continue;
+                }
+                var wait = r.WaitSeconds;
                 row.Open.Add(new FleetRunSeen(r.Id, wait is { } w ? Math.Round(w, 3) : null));
                 row.Runs++;
                 var kind = KindKey(r);
                 row.Kinds[kind] = row.Kinds.GetValueOrDefault(kind) + 1;
-                if (Failed(r)) row.Failures++;
+                CountOutcome(row, r.Outcome);
                 var wall = r.Wall;
+                if (r.AdmittedMemMb is { } bm && r.PeakMemMb is { } pm && wall > 0)
+                {
+                    row.BookedMemMbSeconds = row.BookedMemMbSeconds + bm * wall;
+                    row.PeakMemMbSeconds = row.PeakMemMbSeconds + pm * wall;
+                }
                 row.CpuSeconds = row.CpuSeconds + r.CpuSeconds;
                 row.WallSeconds = row.WallSeconds + wall;
                 row.BookedCoreSeconds = row.BookedCoreSeconds + (r.AdmittedCores is { } c && c > 0 ? c : 0) * wall;
@@ -210,11 +322,13 @@ internal sealed class FleetRunHistory
                 added++;
             }
             foreach (var row in touched) Recompute(row);
-            // A row made for runs that were all already counted elsewhere cannot exist: rows are only made when a run is added.
-            foreach (var (key, row) in _rows.Where(kv => kv.Value.Runs == 0).ToList()) _rows.Remove(key);
+            // A row made for a run that was then not counted holds nothing; one that lists a cancelled run or a
+            // wrapper is kept, or the next read would count them again.
+            foreach (var (key, row) in _rows.Where(kv => kv.Value.Runs == 0 && kv.Value.Cancelled == 0 && kv.Value.Open is { Count: 0 }).ToList())
+                _rows.Remove(key);
             MaintainLocked(now);
         }
-        return new IngestResult(added, already, old, skipped);
+        return new IngestResult(added, already, old, skipped, cancelled, wrappers);
     }
 
     // The exact percentiles of an hour, from the waits it still lists; an hour that dropped its list keeps what it had.

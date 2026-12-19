@@ -251,6 +251,12 @@ export function formatResetIn(resetsAt: number, now: number): string {
   return ms <= 0 ? 'now' : `in ${formatDuration(ms)}`;
 }
 
+/** "in 4h12m" / "in 12m" / "in <1m" / "now", for a minute clock. */
+export function formatResetInMinutes(resetsAt: number, now: number): string {
+  const ms = resetsAt - now;
+  return ms <= 0 ? 'now' : `in ${formatMinutes(ms)}`;
+}
+
 export interface StatItem {
   key: string;
   /** Short text for the strip. */
@@ -265,12 +271,22 @@ export interface StatItem {
  * The strip, in reading order. Only what is known is shown. `compact` (the dock card) keeps the
  * few that answer "is this costing me / is it stuck": time, tokens, cost or quota, tools.
  */
-export function statItems(s: AgentStatsSnapshot, now: number, compact = false): StatItem[] {
+/** Minutes, for a clock that ticks once a minute: "<1m", "12m", "2h05m", "3d4h". */
+export function formatMinutes(ms: number): string {
+  return ms < 60_000 ? '<1m' : formatDuration(Math.floor(ms / 60_000) * 60_000).replace(/m00s$/, 'm');
+}
+
+/**
+ * `coarse`: the caller's clock ticks once a minute (nothing on the strip is moving by the second), so what
+ * moves with it is said in minutes rather than as seconds that would stand still for a minute.
+ */
+export function statItems(s: AgentStatsSnapshot, now: number, compact = false, coarse = false): StatItem[] {
   const items: StatItem[] = [];
   const up = now - s.startedAt;
+  const upText = coarse ? formatMinutes(up) : formatDuration(up);
   items.push({
     key: 'time',
-    text: compact ? formatDuration(s.workingMs) : `${formatDuration(s.workingMs)} / ${formatDuration(up)}`,
+    text: compact ? formatDuration(s.workingMs) : `${formatDuration(s.workingMs)} / ${upText}`,
     title: `Agent working ${formatDuration(s.workingMs)} of ${formatDuration(up)} open, over ${s.turns} turn${s.turns === 1 ? '' : 's'}`
   });
   if (s.blockedMs >= 1000 || s.blockedSince !== null) {
@@ -310,7 +326,7 @@ export function statItems(s: AgentStatsSnapshot, now: number, compact = false): 
   const quotas = compact ? s.quotas.slice(0, 1) : s.quotas;
   for (const q of quotas) {
     const left = q.remainingPct !== undefined ? `${Math.round(q.remainingPct)}% left` : (q.status ?? '');
-    const reset = q.resetsAt !== undefined ? `resets ${formatResetIn(q.resetsAt, now)}` : '';
+    const reset = q.resetsAt !== undefined ? `resets ${coarse ? formatResetInMinutes(q.resetsAt, now) : formatResetIn(q.resetsAt, now)}` : '';
     items.push({
       key: `quota:${q.label}`,
       text: [q.label, left, compact ? '' : reset].filter(Boolean).join(' '),

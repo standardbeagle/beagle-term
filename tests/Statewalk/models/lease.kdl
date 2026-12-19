@@ -1,0 +1,144 @@
+// A lease on one shared machine (docs/features/fleet-leases.md): queued or held, then released by its
+// holder, released by the user from the window, ended because its holder's process went, or expired
+// because nobody renewed it within its TTL (default 2 min, swept every 15 s). One resource, runner-a
+// (kind e2e, capacity 1), and two leases l1, l2, each asked for by its own terminal, so "the second one
+// waits" and "the waiter is granted the machine when the first ends" both show.
+//
+// Observed through the daemon's own wire, never its tables: `fleet.status` (the lease's state, held or
+// queued, and runner-a's held list) while a lease lives, and the `fleet.released` event's `why`
+// (released, released-by-user, holder-exited, expired) once it ends, since an ended lease leaves
+// fleet.status. Refusals are `data.reason` on the JSON-RPC error. A holder whose terminal exited cannot
+// renew or release at all: its token went with it (`no-identity`), so `not-found` is for the others.
+//
+// `lease` and `leaseWaits` are one request, `fleet.lease`: which one the model takes depends on the room
+// on runner-a, so each carries the room as a bound guard (the model's split, never probed). The same goes
+// for an ending with or without a waiter behind it (`...Handoff`): with a waiter, runner-a passes to it,
+// so its held count does not move.
+//
+// Roles: `owner` is the terminal that asked for the lease (its token proves it); `stranger` is another
+// terminal of the same daemon that holds nothing; `user` is the window acting as the user (force: "user",
+// no token). Not modelled: kind targets over several resources, capacity above 1, the queued lease tied to
+// a waiting connection (whileConnected), restore after the owner's restart, forwarding through a window.
+model "fleet-lease"
+fixture "runner-a-e2e"
+
+actor "owner" role="owner"
+actor "other" role="stranger"
+actor "user" role="user"
+
+machine "Box" {
+    state "Listed" initial=#true observe="fleet.status lists runner-a among its resources"
+    field "held" type="int" initial=0 bound=3 observe="the number of lease ids in runner-a's held list in fleet.status"
+    invariant "capacity" "held <= 1"
+    instance "box"
+}
+
+machine "Lease" {
+    state "Absent" unborn=#true observe="no lease of fleet.status carries the id, and none was ever granted one"
+    state "Queued" observe="fleet.status lists the lease with state queued"
+    state "Held" observe="fleet.status lists the lease with state held on runner-a"
+    state "Released" terminal=#true observe="gone from fleet.status; fleet.released why released"
+    state "ReleasedByUser" terminal=#true observe="gone from fleet.status; fleet.released why released-by-user"
+    state "HolderGone" terminal=#true observe="gone from fleet.status; fleet.released why holder-exited"
+    state "Expired" terminal=#true observe="gone from fleet.status; fleet.released why expired"
+
+    instance "l1" initial="Absent"
+    instance "l2" initial="Absent"
+
+    action "lease" creates=#true description="fleet.lease {target: runner-a}: held at once when runner-a is free and nobody waits" {
+        move from="Absent" to="Held"
+        roles "owner"
+        no-route "stranger"
+        requires "count(Lease, Held) == 0" bound=#true
+        add "box.held" "1"
+        refusal "no-identity" reason="role" role="user" text="This client is not a BeagleTerm terminal"
+    }
+    action "leaseWaits" creates=#true description="fleet.lease while runner-a is held: the lease waits in line" {
+        move from="Absent" to="Queued"
+        roles "owner"
+        no-route "stranger" "user"
+        requires "count(Lease, Held) == 1" bound=#true
+    }
+    action "renew" description="fleet.renew {leaseId}: the holder says it is alive; nothing else changes" {
+        move from="Held" to="Held"
+        move from="Queued" to="Queued"
+        roles "owner"
+        refusal "no-identity" from="HolderGone" reason="state" text="its terminal is gone, and with it the token that proved it"
+        refusal "not-found" from="Released,ReleasedByUser,Expired" reason="state" text="No such lease: it was released, it expired, or the daemon restarted"
+        refusal "not-yours" reason="role" role="stranger"
+        refusal "no-identity" reason="role" role="user"
+    }
+    action "release" description="fleet.release {leaseId} by its holder" {
+        move from="Held" to="Released" {
+            add "box.held" "-1"
+        }
+        move from="Queued" to="Released"
+        roles "owner"
+        requires "self is Queued or count(Lease, Queued) == 0" bound=#true
+        refusal "no-identity" from="HolderGone" reason="state" text="its terminal is gone, and with it the token that proved it"
+        refusal "not-found" from="Released,ReleasedByUser,Expired" reason="state"
+        refusal "not-yours" reason="role" role="stranger" text="Refused: that lease belongs to another terminal"
+        refusal "no-identity" reason="role" role="user"
+    }
+    // Its Queued move is never taken (the guard needs self Held); it keeps a release of the waiter from
+    // being probed as this variant, which is the same request as `release`.
+    action "releaseHandoff" description="fleet.release on the held lease while the other waits: runner-a passes to the waiter" {
+        move from="Held" to="Released"
+        move from="Queued" to="Released"
+        roles "owner"
+        requires "self is Held and count(Lease, Queued) >= 1" bound=#true
+        effect machine="Lease" from="Queued" to="Held"
+        refusal "no-identity" from="HolderGone" reason="state" text="its terminal is gone, and with it the token that proved it"
+        refusal "not-found" from="Released,ReleasedByUser,Expired" reason="state"
+        refusal "not-yours" reason="role" role="stranger"
+        refusal "no-identity" reason="role" role="user"
+    }
+    action "releaseByUser" description="fleet.release {leaseId, force: user} from the window, after its confirm" {
+        move from="Held" to="ReleasedByUser" {
+            add "box.held" "-1"
+        }
+        move from="Queued" to="ReleasedByUser"
+        roles "user"
+        // A terminal's force:"user" is no force at all: for it this is a plain release.
+        no-route "owner" "stranger"
+        requires "self is Queued or count(Lease, Queued) == 0" bound=#true
+        refusal "not-found" from="Released,ReleasedByUser,HolderGone,Expired" reason="state"
+    }
+    action "releaseByUserHandoff" {
+        move from="Held" to="ReleasedByUser"
+        move from="Queued" to="ReleasedByUser"
+        roles "user"
+        no-route "owner" "stranger"
+        requires "self is Held and count(Lease, Queued) >= 1" bound=#true
+        effect machine="Lease" from="Queued" to="Held"
+        refusal "not-found" from="Released,ReleasedByUser,HolderGone,Expired" reason="state"
+    }
+    action "holderExits" environment=#true description="the holder's terminal exits (ProcessRpcHandler.ProcessGone): its leases end now" {
+        move from="Held" to="HolderGone" {
+            add "box.held" "-1"
+        }
+        move from="Queued" to="HolderGone"
+        roles "owner"
+        requires "self is Queued or count(Lease, Queued) == 0" bound=#true
+    }
+    action "holderExitsHandoff" environment=#true {
+        move from="Held" to="HolderGone"
+        move from="Queued" to="HolderGone"
+        roles "owner"
+        requires "self is Held and count(Lease, Queued) >= 1" bound=#true
+        effect machine="Lease" from="Queued" to="Held"
+    }
+    action "lapse" environment=#true description="2 min 15 s pass with no renew: the sweep ends every live lease, held or waiting" {
+        move from="Held" to="Expired"
+        move from="Queued" to="Expired"
+        roles "owner"
+        clock by="PT2M15S"
+        effect machine="Lease" from="Held" to="Expired"
+        effect machine="Lease" from="Queued" to="Expired"
+        set "box.held" "0"
+    }
+}
+
+invariant "one-holder" "count(Lease, Held) <= 1"
+invariant "held-is-counted" "box.held == count(Lease, Held)"
+invariant "nobody-waits-for-a-free-box" "count(Lease, Queued) >= 1 => count(Lease, Held) == 1"

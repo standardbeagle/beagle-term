@@ -3,9 +3,12 @@
   import Terminal from '$lib/components/Terminal.svelte';
   // FileEditor (CodeMirror) is loaded the first time an editor opens, not at startup.
   import { loadFileEditor } from '$lib/components/lazy-components';
+  import { whileVisible } from '$lib/stores/page-visibility.svelte';
   import { describeLoadError } from '$lib/utils/lazy-module';
-  import ViewerOverlay from '$lib/components/viewers/ViewerOverlay.svelte';
-  import { viewerOwnerState } from '$lib/utils/viewer-owner';
+  import { viewerPanels } from '$lib/stores/viewer-panels';
+  import { liveViewerHosts } from '$lib/stores/viewer-host-lookup';
+  import ViewerPanelBody from '$lib/components/viewers/ViewerPanelBody.svelte';
+  import PaneControls from './PaneControls.svelte';
   import DatabaseBrowser from '$lib/components/database/DatabaseBrowser.svelte';
   import ClaudeChat from '$lib/components/ClaudeChat.svelte';
   import LegacyCopilotChat from '$lib/components/LegacyCopilotChat.svelte';
@@ -27,17 +30,28 @@
   import ChatPaneSlot from './ChatPaneSlot.svelte';
   import type { ChatPaneControls } from './chat-pane-context';
   import { desktopStore } from '$lib/stores/desktop.svelte';
+  import { connectedShellHosts } from '$lib/stores/windows-shells';
   import { dockStore } from '$lib/stores/dock.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { provideDesktopLifecycle } from '$lib/utils/desktop-lifecycle';
   import { databaseSessionResolver, getOverlayManager } from '$lib/stores/overlay-manager.svelte';
   import type { DesktopOverlayState } from '$lib/stores/desktop-overlay.svelte';
   import { on } from '$lib/stores/messages';
-  import { remoteConnectionKey, connectionStore, formatFailureReason } from '$lib/stores/connection.svelte';
+  import { remoteConnectionKey, connectionStore, formatFailureReason, processConnectionKey } from '$lib/stores/connection.svelte';
   import { uploadPercent } from '$lib/utils/connection-stages';
   import { hostReconnect } from '$lib/utils/connection-summary';
   import ConnectionProgressDetail from '$lib/components/ConnectionProgressDetail.svelte';
 
+
+  /** The host a widget panel's owner terminal is on (its row's), for the panel's `Waiting for <host>…`. */
+  function panelOwnerHostKey(ownerProcessId: string | null | undefined): string | null {
+    if (!ownerProcessId) return null;
+    for (const d of desktopStore.desktops) {
+      const p = d.processes.find((x) => x.id === ownerProcessId);
+      if (p) return processConnectionKey(p);
+    }
+    return null;
+  }
   const activeSessionManagerId = $derived(desktopStore.activeForegroundProcess?.sessionManagerId);
   // NOTE: agents are deliberately passed NO cwd. The backend resolves it from the session named
   // by sessionManagerId, by asking the session server (sm.get-env) for that session manager's
@@ -99,10 +113,11 @@
   // Panels are per desktop, so a panel spawned on one desktop does not follow the user to another.
   const widgetPanels = $derived(widgetPanelStore.panelsFor(desktopId ?? null));
   const browserPanels = $derived(browserPanelStore.panelsFor(desktopId ?? null));
-  // A viewer asks for its file once, through its owner's session: after a reload it waits for
-  // that session rather than asking without one (viewer-owner.ts).
-  const viewerOwner = $derived(viewerOwnerState(
-    desktopStore.desktops.find((d) => d.id === desktopId)?.processes, overlay.viewerOwnerProcessId));
+  // Viewer panels: `viewer` desktop processes of this desktop, each mounted in the park below.
+  const viewerProcesses = $derived(desktopStore.desktops.find((d) => d.id === desktopId)
+    ?.processes.filter((p) => p.type === 'viewer') ?? []);
+  /** Every desktop's processes: a viewer's owner terminal may have moved to another desktop. */
+  const allProcesses = $derived(desktopStore.desktops.flatMap((d) => d.processes));
   // The editor answers a Program Edit round: its conflict choices then include ending the round.
   const editRoundBound = $derived(editRounds.answers(desktopId ?? null, overlay.editingFilePath));
   const editorSessionId = $derived(desktopStore.desktops.find((d) => d.id === desktopId)
@@ -249,9 +264,14 @@
    * is not. The attachment re-runs when the host changes, because `hostOf` reads the registry.
    */
   function hostedIn(slot: AgentChatSlot): Attachment<HTMLElement> {
+    return hostedInProcess(slot.processId);
+  }
+
+  /** Moves the element into the pane that shows `processId` while one does (a chat). */
+  function hostedInProcess(processId: string | null | undefined): Attachment<HTMLElement> {
     return (el) => {
       const home = el.parentElement;
-      const host = agentProcesses.hostOf(slot.processId);
+      const host = agentProcesses.hostOf(processId);
       if (!host || !home) return;
       host.appendChild(el);
       return () => {
@@ -274,11 +294,14 @@
   let browserLayerEl: HTMLDivElement | undefined = $state();
   const modalPanels = $derived(browserPanels.filter((p) => p.modal));
 
+  /** A pane that moves without changing size (a neighbour docked away) is caught up with this often. */
+  const BROWSER_PLACE_POLL_MS = 250;
+
   type Placement = { kind: 'park' } | { kind: 'modal' } | { kind: 'pane'; x: number; y: number; w: number; h: number };
 
   /** Where a page is drawn this frame. A host that is not on screen (zoomed out, glanced) parks it. */
-  function placementOf(panel: BrowserPanelState, host: HTMLElement | undefined, covered: boolean): Placement {
-    if (panel.modal) return { kind: 'modal' };
+  function placementOf(modal: boolean, host: HTMLElement | undefined, covered: boolean): Placement {
+    if (modal) return { kind: 'modal' };
     if (!host || covered || !browserLayerEl || !host.isConnected) return { kind: 'park' };
     if (typeof host.checkVisibility === 'function' && !host.checkVisibility({ visibilityProperty: true })) return { kind: 'park' };
     const r = host.getBoundingClientRect();
@@ -301,31 +324,51 @@
 
   /**
    * Keeps one page over its pane. The pane's box moves without telling anyone (a split, a border
-   * drag, a sidebar opening), so while it is hosted the box is re-read each frame and written only
-   * when it changed; parked or modal, nothing is polled.
+   * drag, a sidebar opening), so while it is hosted the box is re-read and written only when it changed.
+   * It is re-read when the pane or the layer is resized, when the window is, and on a slow poll for a
+   * move that changes no size; parked behind an overlay or modal, nothing is polled. It used to be
+   * re-read on every animation frame, which kept the page's frame loop running at 60 Hz for as long
+   * as a browser panel was open: the renderer and the GPU process never went idle.
    */
   function browserPlaced(panel: BrowserPanelState): Attachment<HTMLElement> {
+    return placedOver(panel.id, () => panel.modal);
+  }
+
+  /**
+   * Lays `el` over the pane that hosts `processId` (or over the desktop as a modal, or parks it),
+   * and keeps it there as the pane moves or resizes. Never reparents it: a browser panel's page and a
+   * viewer panel's PDF are iframes, and moving an iframe in the DOM reloads it.
+   */
+  function placedOver(processId: string, modalOf: () => boolean = () => false): Attachment<HTMLElement> {
     return (el) => {
-      const host = agentProcesses.hostOf(panel.id);
+      const host = agentProcesses.hostOf(processId);
       const covered = hasOverlay;
-      void panel.modal; // re-place on a modal change
+      const modal = modalOf(); // read here, so a modal change re-places
       let last = '';
-      let frame = 0;
-      const tick = () => {
-        const p = placementOf(panel, host, covered);
+      const place = () => {
+        const p = placementOf(modal, host, covered);
         const key = JSON.stringify(p);
         if (key !== last) {
           last = key;
           applyPlacement(el, p);
         }
-        if (p.kind === 'pane' || (host && p.kind === 'park' && !covered)) frame = requestAnimationFrame(tick);
       };
-      tick();
-      return () => cancelAnimationFrame(frame);
+      place();
+      if (modal || !host || covered) return;
+      const resized = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(place);
+      resized?.observe(host);
+      if (browserLayerEl) resized?.observe(browserLayerEl);
+      window.addEventListener('resize', place);
+      const stopPoll = whileVisible(place, BROWSER_PLACE_POLL_MS);
+      return () => {
+        resized?.disconnect();
+        window.removeEventListener('resize', place);
+        stopPoll();
+      };
     };
   }
 
-  /** A press anywhere on a page's frame focuses its pane, as a press on a terminal's pane does. */
+  /** A press anywhere on a page's frame (or a viewer panel) focuses its pane, as a press on a terminal's pane does. */
   function focusBrowserPane(panelId: string): void {
     if (!desktopId) return;
     const d = desktopOf();
@@ -337,13 +380,17 @@
     if (desktopId) centerFocus.request(desktopId);
   }
 
-  /** The process a chat steps aside for: the one it was opened from, else the desktop's fallback. */
+  /**
+   * The process a chat steps aside for: the one it was opened from, else the desktop's fallback. Not a
+   * docked one: bringing it to the front would take it off the dock, and the user acted on the chat.
+   */
   function returnTarget(slot: AgentChatSlot): string | null {
     const d = desktopOf();
     if (!d || !slot.processId) return null;
     if (slot.ownerProcessId && slot.ownerProcessId !== slot.processId
-        && d.processes.some((p) => p.id === slot.ownerProcessId)) return slot.ownerProcessId;
-    const next = successorForegroundProcessId(d.processes, slot.processId);
+        && d.processes.some((p) => p.id === slot.ownerProcessId)
+        && !dockStore.isDocked(d.id, slot.ownerProcessId)) return slot.ownerProcessId;
+    const next = successorForegroundProcessId(d.processes, slot.processId, (id) => dockStore.isDocked(d.id, id));
     return next !== slot.processId ? next : null;
   }
 
@@ -399,7 +446,8 @@
         const other = splitOther(slot);
         if (other) desktopStore.focusSplitPane(desktopId, other);
         else {
-          const target = returnTarget(slot);
+          // Nothing else is on the desktop: stepping aside is then asking for the shell, docked or not.
+          const target = returnTarget(slot) ?? slot.ownerProcessId;
           if (target) desktopStore.foregroundProcess(desktopId, target);
         }
         focusTerminalSoon();
@@ -410,8 +458,14 @@
         // the viewer reads the file there (and its Edit button opens the editor there too).
         overlayManager.openViewer(overlay, path, { ownerProcessId: slot.ownerProcessId ?? undefined });
       },
-      openTerminalBeside() {
-        openTerminalBeside(slot);
+      openTerminalBeside(cwd?: string) {
+        openTerminalBeside(slot, cwd);
+      },
+      openGitPanel(root: string) {
+        // Bound to the chat's host and owner process, like a panel a `git status` there spawns.
+        const smId = chatSessionManagerId(slot);
+        if (!desktopId || !smId) return;
+        widgetPanelStore.open(desktopId, 'gitStatus', { sessionManagerId: smId, repoPath: root }, null, slot.ownerProcessId ?? null);
       }
     };
   }
@@ -436,14 +490,14 @@
    * chat. Its own session on that host (the tile's own key, so it restores like any `/tile`), never
    * the agent's session — closing the shell must not disturb the agent.
    */
-  function openTerminalBeside(slot: AgentChatSlot) {
+  function openTerminalBeside(slot: AgentChatSlot, at?: string) {
     if (!desktopId) return;
     const smId = chatSessionManagerId(slot);
     const sm = smId ? sessionManagerStore.getSessionManager(smId) : undefined;
     const source = sm && sm.connectionKind !== 'local' && sm.connectionUri
       ? { kind: sm.connectionKind, uri: sm.connectionUri }
       : undefined;
-    const cwd = chatCwd(slot);
+    const cwd = at || chatCwd(slot);
     if (slot.processId) desktopStore.foregroundProcess(desktopId, slot.processId);
     desktopStore.createPtyProcess(desktopId, undefined, undefined, undefined, {
       ...(source ? { source } : {}),
@@ -469,6 +523,7 @@
     onSelectConnection={onSelectConnection}
     onRunCommand={onRunCommand}
     onClose={() => {}}
+    shellHosts={connectedShellHosts()}
   />
 {:else}
   <div class="overlay-layer terminal-layer" class:hidden={hasOverlay} bind:this={terminalLayerEl}>
@@ -589,6 +644,9 @@
         {#each widgetPanels as panel (panel.id)}
           <WidgetPanel
             {panel}
+            ownerHostKey={panelOwnerHostKey(panel.ownerProcessId)}
+            ownerHostFailed={connectionStore.getConnectionState(panelOwnerHostKey(panel.ownerProcessId) ?? 'local')?.state === 'failed'}
+            onRetryHost={(key) => void hostReconnect().reconnectHost(key)}
             onDisconnect={(id) => widgetPanelStore.disconnect(desktopId!, id)}
             onReconnect={(id) => widgetPanelStore.reconnect(desktopId!, id)}
             onClose={(id) => { widgetPanelStore.close(desktopId!, id); centerFocus.request(desktopId); }}
@@ -617,6 +675,39 @@
   {#if modalPanels.length > 0}
     <!-- svelte-ignore a11y_no_static_element_interactions, a11y_click_events_have_key_events -->
     <div class="browser-backdrop" data-testid="browser-modal" onclick={dismissModals}></div>
+  {/if}
+  <!--
+    Viewer panels (`viewer` desktop processes): mounted here, keyed by process id, and laid over the
+    pane that shows their process (ViewerHost) like a browser panel's page — never moved into it. A
+    PDF is an iframe, and moving an iframe in the DOM reloads it: a PDF moved to another pane, split
+    or unsplit, docked and brought back, used to start again at page one. A video keeps playing and
+    a folder listing keeps its scroll for the same reason. ViewerPanelBody keys the viewer again by its
+    binding as it resolves NOW (owner, live session, path): a folder panel pointing its file panel at
+    another file is a new viewer, and so is the same file after its owner's session reconnects.
+  -->
+  {#if desktopId}
+    {#each viewerProcesses as vp (vp.id)}
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <div class="browser-slot viewer-panel-slot" data-testid="viewer-panel-slot" data-process-id={vp.id}
+        onpointerdown={() => focusBrowserPane(vp.id)}
+        {@attach placedOver(vp.id)}>
+        <div class="viewer-panel-bar">
+          <span class="viewer-panel-name" title={vp.command}>{vp.name}</span>
+          <PaneControls desktopId={desktopId} processId={vp.id} />
+        </div>
+        <ViewerPanelBody
+          process={vp}
+          processes={allProcesses}
+          lookup={liveViewerHosts}
+          onClose={() => desktopStore.killProcess(desktopId!, vp.id)}
+          onResolvedPath={(path) => viewerPanels.pin(vp.id, path)}
+          onOpenUrl={(url) => { void browserPanelStore.open(desktopId!, url).catch(() => {}); }}
+          onOpenFile={(path) => viewerPanels.open(desktopId!, path, { owner: vp.viewerOwnerProcessId ?? null, host: vp.viewerHost ?? null, beside: vp.id })}
+          onOpenFromFolder={(path) => viewerPanels.openFromFolder(desktopId!, vp.id, path)}
+          onEdit={(path) => overlayManager.openEditor(overlay, path, { ownerProcessId: vp.viewerOwnerProcessId ?? null })}
+        />
+      </div>
+    {/each}
   {/if}
   {#each browserPanels as panel (panel.id)}
     <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -671,18 +762,15 @@
 <!-- File Viewer overlay (for /view command) -->
 {#if overlay.viewerFilePath}
   <div class="overlay-layer viewer-layer" tabindex="-1">
-    <!-- Keyed by its DURABLE binding, like the editor: a new file or owner is a new request, and
-         the old instance's destroy aborts its in-flight load. -->
-    {#if viewerOwner.kind === 'waiting'}
-      <div class="lazy-state" role="status" data-testid="viewer-waiting">
-        <span>Waiting for {viewerOwner.ownerName} to connect…</span>
-        <button type="button" class="reconnect-btn cancel" onclick={() => overlayManager.closeViewer(overlay)}>Close</button>
-      </div>
-    {:else}
-    {#key `${overlay.viewerOwnerProcessId}:${overlay.viewerFilePath}`}
-    <ViewerOverlay
-      filePath={overlay.viewerFilePath}
-      sessionId={viewerOwner.sessionId}
+    <!-- Drawn through ViewerPanelBody, as a panel is: keyed by its DURABLE binding (owner, path) and
+         by the session that binding resolves to NOW, so a new file or owner is a new request (the
+         old instance's destroy aborts its in-flight load), and so is the same file once its owner's
+         session reconnects under a new id or its host comes back while the overlay is open. -->
+    <ViewerPanelBody
+      overlay
+      process={{ id: `viewer:${desktopId ?? ''}`, command: overlay.viewerFilePath, viewerOwnerProcessId: overlay.viewerOwnerProcessId ?? undefined, viewerHost: overlay.viewerHost ?? undefined }}
+      processes={allProcesses}
+      lookup={liveViewerHosts}
       binding={overlay.viewerBinding}
       cache={overlay.viewerCache}
       onCacheChange={(cache, binding) => { if (binding === overlay.viewerBinding) overlay.viewerCache = cache; }}
@@ -690,11 +778,18 @@
       onClose={() => overlayManager.closeViewer(overlay)}
       onResolvedPath={(path) => overlayManager.pinViewerPath(overlay, path)}
       onOpenUrl={(url) => { if (desktopId) void browserPanelStore.open(desktopId, url).catch(() => {}); }}
-      onOpenFile={(path) => overlayManager.openViewer(overlay, path, { ownerProcessId: overlay.viewerOwnerProcessId, fromViewer: true })}
+      onOpenFile={(path) => overlayManager.openViewer(overlay, path, { ownerProcessId: overlay.viewerOwnerProcessId, host: overlay.viewerHost, fromViewer: true })}
+      onOpenFromFolder={(path) => overlayManager.openViewer(overlay, path, { ownerProcessId: overlay.viewerOwnerProcessId, host: overlay.viewerHost, fromViewer: true })}
       onEdit={(path) => overlayManager.switchViewerToEditor(overlay, path)}
+      onPanel={(path) => {
+        // The same file as a pane beside the terminal it came from, bound as the overlay was (owner
+        // and host); the overlay goes.
+        if (!desktopId) return;
+        const owner = overlay.viewerOwnerProcessId ?? null;
+        viewerPanels.open(desktopId, path, { owner, host: overlay.viewerHost, ...(owner ? { beside: owner } : {}) });
+        overlayManager.closeViewer(overlay, { all: true });
+      }}
     />
-    {/key}
-    {/if}
   </div>
 {/if}
 
@@ -745,6 +840,22 @@
             onClose={() => overlay.closeChat('claude', slot.id)}
             onBackground={() => controlsFor(slot).dock()}
             onInsertCommand={(command) => insertCommand(slot, command)}
+            onOpenTerminal={(terminalProcessId, info) => {
+              // D8: the terminal the daemon started for this chat, as an inline block in the chat's owner's transcript —
+              // same desktop, same owner — shown beside the chat (a split with the owner), so both stay in view.
+              if (!slot.ownerProcessId) return;
+              desktopStore.attachInlineTerminal(slot.ownerProcessId, 'claude (continued from chat)', {
+                attachSessionId: terminalProcessId,
+                ...(info.sessionManagerId ? { sessionManagerId: info.sessionManagerId } : {}),
+                ...(info.cwd ? { cwd: info.cwd } : {})
+              });
+              const controls = controlsFor(slot);
+              if (!controls.split) controls.toggleSplit();
+              // Pinned half and half. Left to follow focus, the owner's pane (unfocused, and ready while claude waits
+              // at its prompt) was drawn as a 200px strip — no terminal at all, so the conversation the user was
+              // sent to continue was nowhere on screen.
+              if (desktopId && controls.split) desktopStore.setSplitRatio(desktopId, 0.5);
+            }}
           />
           </ChatPaneSlot>
         {/if}
@@ -793,9 +904,19 @@
             attachSessionId={slot.session.init?.attachSessionId as string | undefined}
             resumeAgentSessionId={slot.session.init?.resumeAgentSessionId as string | undefined}
             cwd={slot.session.init?.cwd as string | undefined}
+            permission={slot.session.init?.permission as string | undefined}
+            openedByCaller={slot.session.init?.openedByCaller as boolean | undefined}
             onRestart={(init) => void overlay.restartChat('acp', slot.id, {
               ...init,
               sessionManagerId: slot.session.init?.sessionManagerId
+            })}
+            onContinueInClaude={(init) => overlayManager.handlePtyRequest(overlay, {
+              type: 'claude',
+              args: [],
+              ...(typeof init.cwd === 'string' ? { cwd: init.cwd } : {}),
+              ...(Array.isArray(init.resumeArgv) ? { resumeArgv: init.resumeArgv as string[] } : {}),
+              sessionManagerId: slot.session.init?.sessionManagerId as string | undefined,
+              ownerProcessId: slot.ownerProcessId
             })}
             onClose={() => overlay.closeChat('acp', slot.id)}
             onBackground={() => controlsFor(slot).dock()}
@@ -855,6 +976,26 @@
 
   .chat-home {
     display: contents;
+  }
+
+  /* A viewer panel's own bar: its name and the placement controls every panel process carries. */
+  .viewer-panel-bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 6px;
+    border-bottom: 1px solid var(--border-color);
+    background: var(--bg-secondary);
+    font-size: 12px;
+    flex-shrink: 0;
+  }
+  .viewer-panel-name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--fg-secondary);
   }
 
   /* One chat's body. In a pane it fills the host; the class names its kind for tests and themes. */
@@ -979,7 +1120,7 @@
 
   .reconnect-btn.primary {
     background-color: var(--accent);
-    color: white;
+    color: var(--text-on-accent);
   }
 
   .reconnect-btn.primary:hover {

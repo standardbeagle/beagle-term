@@ -241,6 +241,14 @@ func TestNoticeWithdrawNeedsExactlyOneOfIDOrKey(t *testing.T) {
 	if p := c.last("notice.withdraw"); p["key"] != "build" || p["project"] != "beagle" || p["id"] != nil {
 		t.Fatalf("params %v", p)
 	}
+	// --scope reaches the daemon as given: --scope host names the host's queue, where `post --scope host` filed it.
+	c3 := &fakeCaller{answers: map[string][]string{"notice.withdraw": {`{"withdrawn":1}`}}}
+	if code, _, _ := runNoticeTest(t, c3, noticeTestEnv("", nil), "withdraw", "--key", "disk", "--scope", "host"); code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+	if p := c3.last("notice.withdraw"); p["key"] != "disk" || p["scope"] != "host" || p["project"] != nil {
+		t.Fatalf("params %v", p)
+	}
 	for _, args := range [][]string{{"withdraw"}, {"withdraw", "--id", "a", "--key", "b"}} {
 		c := &fakeCaller{}
 		if code, _, _ := runNoticeTest(t, c, noticeTestEnv("", nil), args...); code != 1 || len(c.calls) != 0 {

@@ -112,6 +112,62 @@ public class AcpServiceLifecycleTests
         Assert.False(svc.HasSession("acp-silent"));
     }
 
+    /// <summary>
+    /// A chat closed while its agent's terminal is still starting: the close released the chat's
+    /// terminals before this one existed, so the create itself must, or the command runs on unowned.
+    /// </summary>
+    [SkippableFact]
+    public async Task ATerminalThatFinishesStartingAfterItsChatClosed_IsReleased()
+    {
+        var command = ResolveMockCommand();
+        Skip.If(command is null, "Node or space-free mock-acp.js path unavailable");
+
+        var host = new SlowTerminalHost();
+        await using var svc = new AcpService { Terminals = host };
+        svc.PermissionRequested += (sid, json) =>
+            svc.RespondPermission(sid, System.Text.Json.JsonDocument.Parse(json).RootElement.GetProperty("requestId").GetString()!,
+                "allow-once", false);
+        await svc.CreateSessionAsync(null, Cwd, command, "acp-term-late", sendInitialPrompt: false).WaitAsync(Timeout);
+        var turn = svc.StartTurn("acp-term-late", """/term {"command":"anything"}""");
+        await host.Starting.Task.WaitAsync(Timeout);
+
+        await svc.CloseSessionAsync("acp-term-late").WaitAsync(Timeout);
+        await host.ReleasedBeforeStart.Task.WaitAsync(Timeout);
+        host.Start.TrySetResult();
+
+        await host.ReleasedAfterStart.Task.WaitAsync(Timeout);
+        try { await turn.WaitAsync(Timeout); } catch (Exception ex) when (ex is not TimeoutException) { /* the turn died with its agent */ }
+    }
+
+    /// <summary>A host whose terminal starts only when the test says so, and that reports its releases.</summary>
+    private sealed class SlowTerminalHost : IAcpTerminalHost
+    {
+        private static TaskCompletionSource New() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Starting { get; } = New();
+        public TaskCompletionSource Start { get; } = New();
+        public TaskCompletionSource ReleasedBeforeStart { get; } = New();
+        public TaskCompletionSource ReleasedAfterStart { get; } = New();
+
+        public async Task<string> CreateAsync(string chatId, AcpTerminalSpec spec, CancellationToken ct)
+        {
+            Starting.TrySetResult();
+            await Start.Task.WaitAsync(Timeout, ct);
+            return "late";
+        }
+
+        public Task ReleaseAllAsync(string chatId)
+        {
+            (Start.Task.IsCompleted ? ReleasedAfterStart : ReleasedBeforeStart).TrySetResult();
+            return Task.CompletedTask;
+        }
+
+        public AcpTerminalOutput Output(string chatId, string terminalId) => new("", false, null);
+        public Task<AcpTerminalExit> WaitForExitAsync(string chatId, string terminalId, CancellationToken ct) => Task.FromResult(new AcpTerminalExit(0, null));
+        public Task KillAsync(string chatId, string terminalId, CancellationToken ct) => Task.CompletedTask;
+        public Task ReleaseAsync(string chatId, string terminalId, CancellationToken ct) => Task.CompletedTask;
+        public bool HasRunning(string chatId) => false;
+    }
+
     [SkippableFact]
     public async Task SendMessage_StreamsDelta_AndFiresIdle()
     {
@@ -300,6 +356,130 @@ public class AcpServiceLifecycleTests
 
         await idle.Task.WaitAsync(Timeout);
         await turn.WaitAsync(Timeout);
+    }
+
+    /// <summary>
+    /// An agent's question mid-turn (elicitation/create) reaches the client as a pending prompt
+    /// and the user's answer goes back as the protocol's accept with the form content.
+    /// </summary>
+    [SkippableFact]
+    public async Task AgentQuestion_IsAskedAndTheAnswerReachesTheAgent()
+    {
+        var command = ResolveMockCommand();
+        Skip.If(command is null, "Node or space-free mock-acp.js path unavailable");
+
+        await using var svc = new AcpService();
+        var asked = new TaskCompletionSource<string>();
+        var idle = new TaskCompletionSource();
+        var deltas = new List<string>();
+        svc.PermissionRequested += (_, json) => asked.TrySetResult(json);
+        svc.DeltaReceived += (_, content) => { lock (deltas) deltas.Add(content); };
+        svc.SessionIdle += (_, _) => idle.TrySetResult();
+
+        await svc.CreateSessionAsync(null, Cwd, command, "acp-q", sendInitialPrompt: false).WaitAsync(Timeout);
+        var turn = svc.SendMessageAsync("acp-q", "/question");
+
+        using var request = System.Text.Json.JsonDocument.Parse(await asked.Task.WaitAsync(Timeout));
+        Assert.Equal("elicitation", request.RootElement.GetProperty("kind").GetString());
+        var requestId = request.RootElement.GetProperty("requestId").GetString()!;
+        Assert.Equal(new[] { requestId }, svc.PendingPermissionRequestIds("acp-q"));
+
+        var content = System.Text.Json.JsonDocument.Parse("{\"color\":\"Blue\"}").RootElement;
+        Assert.True(svc.RespondPermission("acp-q", requestId, null, cancelled: false, new AcpQuestionAnswer("accept", content)));
+
+        await idle.Task.WaitAsync(Timeout);
+        await turn.WaitAsync(Timeout);
+        lock (deltas)
+            Assert.Contains(deltas, d => d.Contains("""QUESTION: {"action":"accept","content":{"color":"Blue"}}""", StringComparison.Ordinal));
+    }
+
+    /// <summary>Stop answers an open question "cancel", so the agent's turn can end.</summary>
+    [SkippableFact]
+    public async Task Abort_AnswersAnOpenQuestionCancel()
+    {
+        var command = ResolveMockCommand();
+        Skip.If(command is null, "Node or space-free mock-acp.js path unavailable");
+
+        await using var svc = new AcpService();
+        var asked = new TaskCompletionSource();
+        var idle = new TaskCompletionSource();
+        var deltas = new List<string>();
+        svc.PermissionRequested += (_, _) => asked.TrySetResult();
+        svc.DeltaReceived += (_, content) => { lock (deltas) deltas.Add(content); };
+        svc.SessionIdle += (_, _) => idle.TrySetResult();
+
+        await svc.CreateSessionAsync(null, Cwd, command, "acp-qc", sendInitialPrompt: false).WaitAsync(Timeout);
+        var turn = svc.SendMessageAsync("acp-qc", "/question");
+        await asked.Task.WaitAsync(Timeout);
+
+        svc.Abort("acp-qc");
+
+        await idle.Task.WaitAsync(Timeout);
+        await turn.WaitAsync(Timeout);
+        lock (deltas)
+            Assert.Contains(deltas, d => d.Contains("""QUESTION: {"action":"cancel"}""", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// Declining a question sends the protocol's bare decline — no content, and not wrapped in a
+    /// permission outcome.
+    /// </summary>
+    [SkippableFact]
+    public async Task AgentQuestion_Declined_ReachesTheAgentAsDecline()
+    {
+        var command = ResolveMockCommand();
+        Skip.If(command is null, "Node or space-free mock-acp.js path unavailable");
+
+        await using var svc = new AcpService();
+        var asked = new TaskCompletionSource<string>();
+        var idle = new TaskCompletionSource();
+        var deltas = new List<string>();
+        svc.PermissionRequested += (_, json) => asked.TrySetResult(json);
+        svc.DeltaReceived += (_, content) => { lock (deltas) deltas.Add(content); };
+        svc.SessionIdle += (_, _) => idle.TrySetResult();
+
+        await svc.CreateSessionAsync(null, Cwd, command, "acp-qd", sendInitialPrompt: false).WaitAsync(Timeout);
+        var turn = svc.SendMessageAsync("acp-qd", "/question");
+
+        using var request = System.Text.Json.JsonDocument.Parse(await asked.Task.WaitAsync(Timeout));
+        var requestId = request.RootElement.GetProperty("requestId").GetString()!;
+        var content = System.Text.Json.JsonDocument.Parse("{\"color\":\"Blue\"}").RootElement;
+        Assert.True(svc.RespondPermission("acp-qd", requestId, null, cancelled: false, new AcpQuestionAnswer("decline", content)));
+
+        await idle.Task.WaitAsync(Timeout);
+        await turn.WaitAsync(Timeout);
+        lock (deltas)
+            Assert.Contains(deltas, d => d.Contains("""QUESTION: {"action":"decline"}""", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// A turn's token counts are in its session/prompt result; they reach the client as a
+    /// <c>_turn_usage</c> update, before the idle that ends the turn.
+    /// </summary>
+    [SkippableFact]
+    public async Task TurnUsage_IsForwardedBeforeTheIdle()
+    {
+        var command = ResolveMockCommand();
+        Skip.If(command is null, "Node or space-free mock-acp.js path unavailable");
+
+        await using var svc = new AcpService();
+        var order = new List<string>();
+        string? usage = null;
+        var idle = new TaskCompletionSource();
+        svc.SessionUpdateReceived += (_, kind, update) =>
+        {
+            if (kind != AcpService.TurnUsageKind) return;
+            lock (order) order.Add("usage");
+            usage = update.GetRawText();
+        };
+        svc.SessionIdle += (_, _) => { lock (order) order.Add("idle"); idle.TrySetResult(); };
+
+        await svc.CreateSessionAsync(null, Cwd, command, "acp-usage", sendInitialPrompt: false).WaitAsync(Timeout);
+        await svc.SendMessageAsync("acp-usage", "hello").WaitAsync(Timeout);
+        await idle.Task.WaitAsync(Timeout);
+
+        lock (order) Assert.Equal(new[] { "usage", "idle" }, order);
+        Assert.Contains("\"outputTokens\":2", usage);
     }
 
     [SkippableFact]

@@ -67,7 +67,8 @@ public sealed class FleetSnapshotContractTests
         var boxReport = TmanJson.ParseQueue(BoxQueue)!;
         var machines = new List<(FleetMachineSpec, MachinePoll)>
         {
-            (hub, new MachinePoll("ok", null, Now.AddSeconds(-2), hubReport, [], TmanCaps.From(hubReport, false, false))),
+            // The hub's home drive is nearly full: a volume at `error` and the disk alert. The others' disks are unknown.
+            (hub, new MachinePoll("ok", null, Now.AddSeconds(-2), hubReport, [], TmanCaps.From(hubReport, false, false), new FleetDiskReading("C:\\", 488000, 3000))),
             (wsl, new MachinePoll("no-tman", "tman is not installed there", Now.AddSeconds(-2), null, null, TmanCaps.NoTman)),
             (runner, new MachinePoll("unreachable", "did not answer in time", Now.AddMinutes(-1), null, null, TmanCaps.Unknown)),
             (box, new MachinePoll("ok", null, Now.AddSeconds(-5), boxReport, [], TmanCaps.From(boxReport, false, false))),

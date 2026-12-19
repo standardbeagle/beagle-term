@@ -11,11 +11,13 @@ vi.mock('./desktop.svelte', () => ({
   desktopStore: {
     locateDaemonProcess: (id: string) => located.get(id),
     locateDaemonProcessPane: () => undefined,
-    desktops: []
+    desktops: [],
+    activeDesktopId: 'desk-1'
   }
 }));
 
 import { notices, parsePost, MAX_GONE_NOTICES } from './posts.svelte';
+import { noticeColumn } from './notice-column.svelte';
 import { windowEffectOf } from '$lib/components/rail/ProjectNotices.svelte';
 import { noticeHeadline, noticeTldr } from '$lib/utils/notice-acts';
 
@@ -56,6 +58,41 @@ describe('notices', () => {
     expect(notices.forProject('folder:u@widgetco:22|/w/notes').map((n) => n.id)).toEqual(['c']);
     expect(notices.unreadCount('origin:github.com/acme/app')).toBe(2);
     expect(mockTryRequest).toHaveBeenCalledWith('post:list', { sessionManagerId: 'sm-widgetco' });
+  });
+
+  describe('the default list is what is unread or still needs the user', () => {
+    const key = 'origin:github.com/acme/app';
+    const read = { readAt: '2026-12-01T09:30:00Z' };
+    const ids = (l: ReadonlyArray<{ id: string }>) => l.map((n) => n.id).sort();
+
+    it('drops a read notice to Earlier and deletes nothing; a read question or call to act stays until it is settled', async () => {
+      noticeColumn.reset();
+      await listed('sm', null, [
+        wire('unread'), wire('read', read),
+        wire('asked', { ...read, question: { options: [], recommended: [], multiple: false, freeText: true }, answerable: true }),
+        wire('answered', { ...read, question: { options: [], recommended: [], multiple: false, freeText: true }, answerable: false, state: 'answered' }),
+        wire('act', { ...read, kind: 'action' }),
+        wire('acted', { ...read, kind: 'action', resolved: { reason: 'pressed', at: '2026-12-01T09:40:00Z' } })
+      ]);
+      expect(ids(notices.listsFor(key).current)).toEqual(['act', 'asked', 'unread']);
+      expect(ids(notices.listsFor(key).earlier)).toEqual(['acted', 'answered', 'read']);
+      expect(notices.forProject(key)).toHaveLength(6);
+    });
+
+    it('keeps the one being read in place until its column closes or moves on', async () => {
+      noticeColumn.reset();
+      await listed('sm', null, [wire('a'), wire('b')]);
+      const a = notices.find('local', 'a')!;
+      noticeColumn.open('desk-1', a);
+      mockTryRequest.mockResolvedValueOnce({ ok: true, value: {} });
+      await notices.markRead([a]);
+      expect(ids(notices.listsFor(key).current)).toEqual(['a', 'b']);
+      noticeColumn.open('desk-1', notices.find('local', 'b')!);
+      expect(ids(notices.listsFor(key).current)).toEqual(['b']);
+      noticeColumn.open('desk-1', notices.find('local', 'a')!);
+      noticeColumn.close('desk-1');
+      expect(ids(notices.listsFor(key).earlier)).toEqual(['a']);
+    });
   });
 
   it('applies changes and removals heard from a host, and ignores frames from a manager it never listed', async () => {

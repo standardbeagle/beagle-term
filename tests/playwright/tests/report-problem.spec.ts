@@ -3,7 +3,7 @@
  * Nothing is sent anywhere: the form only previews and saves locally.
  */
 import { test, expect } from '../fixtures/shared';
-import { resetAppState } from '../fixtures';
+import { appMenu, openSettings, resetAppState } from '../fixtures';
 
 test.describe.configure({ mode: 'serial' });
 
@@ -12,7 +12,7 @@ test.beforeEach(async ({ localPage }) => {
 });
 
 test('Settings has a Report a problem button that opens the form, and Close dismisses it', async ({ localPage: page }) => {
-  await page.locator('.settings-btn').click();
+  await openSettings(page);
   await page.getByRole('button', { name: /Report a problem/ }).click();
 
   const dialog = page.getByRole('dialog', { name: 'Report a problem' });
@@ -21,6 +21,14 @@ test('Settings has a Report a problem button that opens the form, and Close dism
   await expect(page.getByRole('dialog', { name: /Settings/i })).toHaveCount(0);
   await expect(dialog.getByRole('checkbox', { name: /Hide my user name/ })).toBeChecked();
 
+  await dialog.getByRole('button', { name: 'Close' }).click();
+  await expect(dialog).toHaveCount(0);
+});
+
+test('the app menu opens the same form', async ({ localPage: page }) => {
+  await appMenu(page, 'report');
+  const dialog = page.getByRole('dialog', { name: 'Report a problem' });
+  await expect(dialog).toBeVisible({ timeout: 10_000 });
   await dialog.getByRole('button', { name: 'Close' }).click();
   await expect(dialog).toHaveCount(0);
 });

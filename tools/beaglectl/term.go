@@ -9,6 +9,11 @@ import (
 	"strings"
 )
 
+func init() {
+	declareTargets("term", map[string]int{"read": 1, "send": 1, "key": 1, "wait": 1, "watch": 1, "kill": 1,
+		"rename": 1, "split": 1}, "--report-to")
+}
+
 // cmdTerm implements `beaglectl term list|read|send|key|wait|kill`: the verbs an agent (or a script)
 // needs to drive the terminals a session-server daemon owns. They talk to the daemon, so they work with
 // the GUI closed, on any host (--host wsl://… | ssh://…), and for terminals another client started.

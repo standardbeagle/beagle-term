@@ -34,6 +34,7 @@
   // The place, unless it already is the headline (a shell nothing names is headed by where it works).
   const lead = $derived(identity.leadKind === 'none' || identity.lead === identity.headline ? null : middleTruncate(identity.lead, LEAD_CHARS));
   const branch = $derived(identity.branch ? middleTruncate(identity.branch, BRANCH_CHARS) : null);
+  const showAgent = $derived(identity.agent.label.trim().toLowerCase() !== identity.headline.trim().toLowerCase());
   const secondary = $derived(identity.secondary.map((s) => middleTruncate(s, SECONDARY_CHARS)));
 </script>
 
@@ -50,9 +51,10 @@
       {#if lead}
         <span class="project" title={identity.lead} data-testid="mobile-card-project">{lead}</span>
         {#if branch}<span class="branch" title={identity.branch} data-testid="mobile-card-branch">{branch}</span>{/if}
-        <span class="sep" aria-hidden="true">·</span>
+        {#if showAgent}<span class="sep" aria-hidden="true">·</span>{/if}
       {/if}
-      <span class="agent" data-testid="mobile-card-agent">{identity.agent.label}</span>
+      <!-- Not a second time: a terminal the program named after itself is headed by that name already. -->
+      {#if showAgent}<span class="agent" data-testid="mobile-card-agent">{identity.agent.label}</span>{/if}
       {#if hostChip}
         <span class="host-chip" title={identity.host} data-testid="mobile-card-host">{hostChip}</span>
       {/if}

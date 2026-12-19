@@ -74,3 +74,20 @@ func TestBrowserCall_SendsTheVerbOverTheControlSocket(t *testing.T) {
 		t.Fatalf("args = %v", p["args"])
 	}
 }
+
+// `browser open --new` (and the MCP ui new: true) asks the session server for another panel; it decides the rest.
+func TestOpenReuseArgs_NewIsReuseFalse(t *testing.T) {
+	got := openReuseArgs("open", map[string]any{"url": "http://localhost:8765/", "new": true})
+	if got["reuse"] != false || got["new"] != nil {
+		t.Fatalf("--new must send reuse:false and nothing else: %v", got)
+	}
+	if got := openReuseArgs("open", map[string]any{"url": "u", "new": false}); got["reuse"] != nil || got["new"] != nil {
+		t.Fatalf("new:false leaves the session server's default: %v", got)
+	}
+	if got := openReuseArgs("open", map[string]any{"url": "u"}); got["reuse"] != nil {
+		t.Fatalf("no flag leaves the session server's default: %v", got)
+	}
+	if got := openReuseArgs("click", map[string]any{"new": true}); got["new"] != true {
+		t.Fatalf("other verbs are untouched: %v", got)
+	}
+}

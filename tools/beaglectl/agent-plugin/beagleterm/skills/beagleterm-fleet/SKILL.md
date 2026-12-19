@@ -29,17 +29,30 @@ nothing is free.
 
 ## Hold one across several commands
 
-    beaglectl fleet lease e2e-windows --hold 45m     # prints the machine's name
-    beaglectl fleet renew                             # before the hold runs out
-    beaglectl fleet release                           # as soon as you are done
+    beaglectl fleet lease e2e-windows --hold 45m     # prints the machine, and the lease id on stderr
+    beaglectl fleet renew <lease-id>                  # before the hold runs out
+    beaglectl fleet release <lease-id>                # as soon as you are done
 
 Without `--`, the lease is printed and kept for `--hold` (default 30m). Renew it before then, and
 release it the moment you finish: others are waiting.
+
+Release BY ID. Your terminal is shared: every subagent of your session runs in it under the same
+token, so its leases may be other agents' too. A bare `beaglectl fleet release` ends the terminal's
+lease only when it holds exactly one; with several it is refused, releases nothing, and lists them
+(id, machine, reason) so you can name yours. `--all` ends every one of them - only when you know
+they are all yours.
 
 ## See who has what
 
     beaglectl fleet status
     beaglectl fleet status --json
+
+After the leases, `fleet status` lists every fleet machine with its free disk (the filesystem holding
+its home: `675 MB free of 467.9 GB on / [error]`, `unknown` where it could not be read) and the
+daemon's warnings (`error runner-a disk: / 675 MB free (0.1%)`). A machine under the floor (under
+10% or 20 GB free is a warning, under 3% or 5 GB an error) is no place for a build: pick another or
+free space first. `--json` is the lease table only; the disk figures are in `fleet top --json` /
+`fleet_allocation` (`machines[].volumes`, `machines[].alerts`).
 
 ## Machines
 
@@ -54,7 +67,8 @@ Only add or remove machines when the user asks.
 `fleet_lease` (target, reason, wait_seconds up to 600, hold_minutes; returns the held lease, or the
 queued one with its `lease_id` - call `fleet_lease` again with it within 2 minutes to keep your
 place), `fleet_renew`, `fleet_release` and `fleet_status`. An MCP lease is held for hold_minutes;
-renew it or release it.
+renew it or release it. Pass `fleet_release` the `lease_id` you got: without one it ends the
+terminal's only lease and is refused when there are several; `all: true` ends every one.
 
 ## What every machine is running: allocation
 
@@ -63,6 +77,9 @@ fleet inventory and shows one picture: the machines and their queues, every run 
 it, and the agents tree. Look before starting heavy work:
 
     beaglectl fleet top             # table; --watch to follow it, --json for the snapshot
+
+Its DISK column is each machine's free disk with the daemon's level (`[warning]`, `[error]`), and
+the daemon's alerts follow the machine table.
 
 An agent terminal (claude, codex, ...) started in BeagleTerm waits for a slot in its host's
 `agents` queue before the program starts; the tile says it is waiting and the user can cancel it.

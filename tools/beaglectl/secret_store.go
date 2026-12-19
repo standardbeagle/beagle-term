@@ -13,7 +13,7 @@ import (
 // beaglectl secret set / import — add secrets to the user's vault from the command line.
 //
 // The value is never an argument: it comes from an environment variable (--from-env, which is how
-// `devkey run <key> -- beaglectl secret import VAR...` migrates a key without it passing through a
+// `direnv exec . beaglectl secret import VAR...` stores a key without it passing through a
 // terminal), from a pipe on stdin, or from a prompt that does not echo. On the computer that runs
 // BeagleTerm it is stored at once; on a WSL or SSH host the daemon there has no vault, so the
 // request goes to the BeagleTerm window and waits for the user to press Store (secret.store).
@@ -166,7 +166,7 @@ func runSecretStore(c caller, sub string, args []string, in storeInput, out, err
 		}
 		if len(args) == 0 {
 			return fail(1, "usage: beaglectl secret import <VAR>... [--description d] [--hosts scope,...] [--replace]\n"+
-				"  e.g. devkey run b2 -- beaglectl secret import B2_APPLICATION_KEY_ID B2_APPLICATION_KEY")
+				"  e.g. direnv exec . beaglectl secret import B2_APPLICATION_KEY_ID B2_APPLICATION_KEY")
 		}
 		if len(missing) > 0 {
 			return fail(2, "secret import: not set in this environment: %s; nothing stored", strings.Join(missing, ", "))

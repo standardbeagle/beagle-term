@@ -6,6 +6,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"time"
 )
 
 type fakeHookCaller struct {
@@ -34,7 +35,7 @@ func TestBackgroundReport_RelaysEveryTask_WithoutCommands(t *testing.T) {
 	}
 	raw, _ := json.Marshal(params)
 	got := string(raw)
-	for _, want := range []string{`"processId":"p-1"`, `"type":"subagent"`, `"agentType":"general-purpose"`,
+	for _, want := range []string{`"processId":"p-1"`, `"id":"a1"`, `"id":"b1"`, `"id":"m1"`, `"type":"subagent"`, `"agentType":"general-purpose"`,
 		`"description":"Run the suites"`, `"type":"shell"`, `"status":"completed"`, `"description":"tail"`} {
 		if !strings.Contains(got, want) {
 			t.Errorf("report %s lacks %s", got, want)
@@ -85,7 +86,8 @@ func TestActivityHook_ReportsToTheDaemon_AndNeverFailsTheTurn(t *testing.T) {
 	if f.method != "process.reportActivity" || !f.closed {
 		t.Fatalf("method=%q closed=%v", f.method, f.closed)
 	}
-	if p := f.params.(map[string]any); p["processId"] != "p-9" {
+	// It says whose hook it is: the daemon drops a Claude hook for a terminal whose own agent is another (agy).
+	if p := f.params.(map[string]any); p["processId"] != "p-9" || p["hook"] != "claude" {
 		t.Fatalf("params = %v", p)
 	}
 
@@ -163,10 +165,17 @@ func TestActivityHook_ASubagentsToolCalls_AreNotTheTerminalsTurn_ItsPermissionPr
 	t.Setenv(ProcessTokenEnv, "tok")
 	for _, event := range []string{"pre-tool-use", "post-tool-use"} {
 		f := &fakeHookCaller{}
-		activityHook([]string{event}, strings.NewReader(`{"tool_name":"Bash","agent_id":"agent-abc123","agent_type":"general-purpose"}`),
+		activityHook([]string{event}, strings.NewReader(`{"tool_name":"Bash","tool_use_id":"toolu_1","agent_id":"agent-abc123","agent_type":"general-purpose"}`),
 			io.Discard, func() (hookCaller, error) { return f, nil })
-		if f.method != "" {
-			t.Errorf("%s inside a subagent was reported as the terminal's: %v", event, f.params)
+		p, _ := f.params.(map[string]any)
+		if _, has := p["state"]; has {
+			t.Errorf("%s inside a subagent was reported as the terminal's turn: %v", event, p)
+		}
+		// It is still a sign the subagent is alive: the event goes, with the subagent it fired in (AgentWork), and its
+		// state as agentState — the daemon, which knows the ids SubagentStart announced, decides whose turn it is (an
+		// agent_id is also on every hook of a `claude --agent` session's own).
+		if p == nil || p["event"] != hookEvents[event] || p["agentId"] != "agent-abc123" || p["agentState"] != "working" || p["agentLifecycle"] != "hook:"+hookEvents[event] {
+			t.Errorf("%s inside a subagent: params = %v", event, p)
 		}
 	}
 	f := &fakeHookCaller{}
@@ -175,5 +184,97 @@ func TestActivityHook_ASubagentsToolCalls_AreNotTheTerminalsTurn_ItsPermissionPr
 		io.Discard, func() (hookCaller, error) { return f, nil })
 	if p, _ := f.params.(map[string]any); p == nil || p["state"] != "needs-input" {
 		t.Fatalf("a subagent's permission prompt must still stop the terminal: %v", f.params)
+	}
+}
+
+func TestBackgroundReport_AnIdNoRecordCouldHaveIsNotSent(t *testing.T) {
+	params, ok := backgroundReportParams("p-1", strings.NewReader(`{"background_tasks":[{"id":"bad id;rm","type":"shell","status":"running"}]}`))
+	if !ok {
+		t.Fatal("the task must still be reported")
+	}
+	task := params["background"].(map[string]any)["tasks"].([]map[string]any)[0]
+	if _, has := task["id"]; has {
+		t.Fatalf("an id outside the protocol's id set was relayed: %v", task)
+	}
+}
+
+// The ids a hook names go to the daemon as they are, with the event, so it can tell which tool call or subagent is
+// running (AgentWork.cs) — a Bash call that prints nothing for twenty minutes is not a stalled agent.
+func TestActivityHook_RelaysTheToolCallAndSubagentItNames(t *testing.T) {
+	t.Setenv("BEAGLE_PROCESS_ID", "p-9")
+	t.Setenv(ProcessTokenEnv, "tok")
+	cases := []struct {
+		event, payload, state, evidence string
+		want                            map[string]string
+	}{
+		{"pre-tool-use", `{"tool_name":"Bash","tool_use_id":"toolu_01"}`, "working", "",
+			map[string]string{"event": "PreToolUse", "toolUseId": "toolu_01", "toolName": "Bash"}},
+		{"post-tool-use-failure", `{"tool_name":"Bash","tool_use_id":"toolu_01","error":"exit 1"}`, "working", "",
+			map[string]string{"event": "PostToolUseFailure", "toolUseId": "toolu_01"}},
+		{"subagent-start", `{"agent_id":"a-7","agent_type":"Explore"}`, "", "",
+			map[string]string{"event": "SubagentStart", "agentId": "a-7", "agentType": "Explore"}},
+		{"session-end", `{"reason":"prompt_input_exit"}`, "", "", map[string]string{"event": "SessionEnd"}},
+		{"interrupt", `{"source":"user","reason":"stop"}`, "idle", "interrupted", map[string]string{"event": "Interrupt"}},
+		{"stop-failure", `{"error":"rate_limit"}`, "idle", "the turn stopped on an error", map[string]string{"event": "StopFailure"}},
+		{"permission-request", `{"tool_name":"Bash","tool_input":{"command":"rm -rf x"}}`, "needs-input", "Permission: Bash",
+			map[string]string{"event": "PermissionRequest"}},
+	}
+	for _, c := range cases {
+		f := &fakeHookCaller{}
+		activityHook([]string{c.event}, strings.NewReader(c.payload), io.Discard, func() (hookCaller, error) { return f, nil })
+		p, _ := f.params.(map[string]any)
+		if p == nil {
+			t.Errorf("%s: nothing reported", c.event)
+			continue
+		}
+		for k, v := range c.want {
+			if p[k] != v {
+				t.Errorf("%s: %s = %v, want %q (params %v)", c.event, k, p[k], v, p)
+			}
+		}
+		state, _ := p["state"].(string)
+		evidence, _ := p["evidence"].(string)
+		if state != c.state || evidence != c.evidence {
+			t.Errorf("%s: state %q evidence %q, want %q %q", c.event, state, evidence, c.state, c.evidence)
+		}
+		// The tool's input never leaves the host's hook.
+		if raw, _ := json.Marshal(p); strings.Contains(string(raw), "rm -rf") {
+			t.Errorf("%s: params carry the tool's input: %s", c.event, raw)
+		}
+	}
+}
+
+// Each hook says when it fired, by this machine's clock: hooks run as separate processes on separate connections and
+// can land out of order, and the daemon orders them by this, never by arrival.
+func TestActivityHook_SaysWhenItFired(t *testing.T) {
+	t.Setenv("BEAGLE_PROCESS_ID", "p-9")
+	t.Setenv(ProcessTokenEnv, "tok")
+	before := time.Now().UnixMilli()
+	f := &fakeHookCaller{}
+	activityHook([]string{"post-tool-use"}, strings.NewReader(`{"tool_name":"Bash","tool_use_id":"toolu_1"}`), io.Discard,
+		func() (hookCaller, error) { return f, nil })
+	p, _ := f.params.(map[string]any)
+	at, ok := p["at"].(int64)
+	if !ok || at < before || at > time.Now().UnixMilli() {
+		t.Fatalf("at = %v (%T), want a unix-ms time of the hook's start", p["at"], p["at"])
+	}
+}
+
+// The agent's own word on where it works (the hook input's cwd) goes to the daemon, which ranks it first while the
+// agent is in front; a relative or garbled one is not sent.
+func TestActivityHook_RelaysTheAgentsCwd(t *testing.T) {
+	t.Setenv("BEAGLE_PROCESS_ID", "p-9")
+	t.Setenv(ProcessTokenEnv, "tok")
+	f := &fakeHookCaller{}
+	activityHook([]string{"post-tool-use"}, strings.NewReader(`{"cwd":"/home/u/work/repo","tool_name":"Bash"}`), io.Discard,
+		func() (hookCaller, error) { return f, nil })
+	if p := f.params.(map[string]any); p["cwd"] != "/home/u/work/repo" {
+		t.Fatalf("params = %v", p)
+	}
+	f = &fakeHookCaller{}
+	activityHook([]string{"post-tool-use"}, strings.NewReader(`{"cwd":"relative/dir","tool_name":"Bash"}`), io.Discard,
+		func() (hookCaller, error) { return f, nil })
+	if _, has := f.params.(map[string]any)["cwd"]; has {
+		t.Fatalf("a relative cwd was sent: %v", f.params)
 	}
 }

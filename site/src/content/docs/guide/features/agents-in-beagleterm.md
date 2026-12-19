@@ -20,7 +20,7 @@ The plugin steers the agent to the right one of these without being told. You ca
 | show you a web page or dev server | the browser | The page opens in your own browser or in a browser panel beside the terminal, as your "Open web pages in" setting says. On a WSL or SSH host, `localhost` is forwarded for you. Sign-in pages always open in your system browser. |
 | show you a file or a diff | the editor and viewer | The file opens in an editor overlay at the right line, or an offer on the agent's terminal opens a diff. When the agent replaces the text of an open editor, the change stays unsaved so you see it first. |
 | run a long build or test suite | operations and checks | The run keeps going if the agent or the window closes. Its results, with failed tests and `file:line` diagnostics, appear in the Checks panel. |
-| ask another agent something | the mailbox | Nothing is typed into the other agent's prompt. The message waits in its mailbox, and the dock card shows a message badge. |
+| ask another agent something | the mailbox | Nothing is typed into the other agent's prompt. The message waits in its mailbox, and an envelope with the unread count marks that terminal in every view until the agent reads it. |
 | use an API key | secrets | The agent runs the command with the key you stored in Settings > Secrets. It never sees the value and never asks you to paste one. |
 | start helpers | panes | Each helper opens as a tile beside the agent's terminal (agent teams and other tmux tools work as is). You can watch it, answer it and stop it. |
 

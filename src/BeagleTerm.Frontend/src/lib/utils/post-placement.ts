@@ -65,7 +65,7 @@ export function askingPostsOf(list: readonly Post[], owners: readonly (string | 
   const ids = new Set(owners.filter((o): o is string => !!o));
   if (ids.size === 0) return [];
   return list
-    .filter((p) => p.answerable && p.dismissedAt === null && !!p.from.processId && ids.has(p.from.processId))
+    .filter((p) => !postFinished(p) && p.dismissedAt === null && !!p.from.processId && ids.has(p.from.processId))
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 }
 

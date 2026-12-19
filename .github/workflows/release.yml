@@ -254,7 +254,8 @@ jobs:
     defaults:
       run:
         shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
-    timeout-minutes: 60
+    # 60m for the work, 95m for the queue: the runner waits for room on the machine inside the job (dotnet-tests.yml).
+    timeout-minutes: 155
     env:
       RELEASES_REPO: standardbeagle/beagle-term-releases
       BEAGLE_UPDATE_SIGNING_KEY: ${{ secrets.BEAGLE_UPDATE_SIGNING_KEY }}

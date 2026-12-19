@@ -94,7 +94,8 @@ public sealed class BridgeSessionContext : ISessionContext
 
         _fileContext = new BridgeFileContext(GetBridgeAsync,
             () => string.IsNullOrEmpty(SessionManagerId) ? null : SessionManagerId);
-        _aiContext = new BridgeAiContext(GetBridgeAsync);
+        _aiContext = new BridgeAiContext(GetBridgeAsync,
+            () => string.IsNullOrEmpty(SessionManagerId) ? null : SessionManagerId);
         _envContext = new BridgeEnvContext(GetBridgeAsync, () => WireSessionId);
 
         // Through the tracker (.claude/rules/event-subscriptions.md): the manager is a singleton

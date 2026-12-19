@@ -21,7 +21,7 @@ vi.mock('$lib/stores/messages', () => ({
 // covers that): stand the renderer in with a component that records what it was handed.
 const { rendererProps, sessionManagers } = vi.hoisted(() => ({
   rendererProps: [] as Record<string, unknown>[],
-  sessionManagers: new Map<string, { connectionKind: string; connectionUri?: string }>()
+  sessionManagers: new Map<string, { connectionKind: string; connectionUri?: string; connectionKey?: string }>()
 }));
 vi.mock('./WidgetRenderer.svelte', () => ({
   default: (_anchor: Node, props: Record<string, unknown>) => { rendererProps.push(props); }
@@ -67,11 +67,11 @@ function panel(over: Record<string, unknown> = {}) {
   };
 }
 
-function render(p: Record<string, unknown>) {
+function render(p: Record<string, unknown>, extra: Record<string, unknown> = {}) {
   const handlers = { onDisconnect: vi.fn(), onReconnect: vi.fn(), onClose: vi.fn(), onData: vi.fn() };
   host = document.createElement('div');
   document.body.appendChild(host);
-  mounted = mount(WidgetPanel as never, { target: host, props: { panel: p, ...handlers } }) as Record<string, unknown>;
+  mounted = mount(WidgetPanel as never, { target: host, props: { panel: p, ...handlers, ...extra } }) as Record<string, unknown>;
   return { el: host, ...handlers };
 }
 
@@ -100,16 +100,39 @@ describe('WidgetPanel', () => {
     expect(onData).toHaveBeenCalledWith('panel-1', { Branch: 'dev' });
   });
 
-  it('a remote panel names its host', async () => {
-    sessionManagers.set('sm-1', { connectionKind: 'ssh', connectionUri: 'ssh://me@box' });
+  // Decision 3: by THE host-name rule, never the connection's URI.
+  it('a remote panel names its host by the host-name rule', async () => {
+    sessionManagers.set('sm-1', { connectionKind: 'ssh', connectionUri: 'ssh://me@box', connectionKey: 'me@box:22' });
     const { el } = render(panel());
     await until(() => el.querySelector('.panel-host') !== null, 'the host label');
-    expect(el.querySelector('.panel-host')?.textContent).toBe('ssh://me@box');
-    expect(el.querySelector('section')?.getAttribute('aria-label')).toContain(' on ssh://me@box');
+    expect(el.querySelector('.panel-host')?.textContent).toBe('box');
+    expect(el.querySelector('section')?.getAttribute('aria-label')).toContain(' on box');
+    expect(text(el)).not.toContain('ssh://');
+  });
+
+  // Decision 7: a panel waiting for its host after a reload says so, muted, with Retry; red only once the connect failed.
+  it('a panel waiting for its host says so and offers Retry, not frozen', async () => {
+    const onRetryHost = vi.fn();
+    const { el } = render(panel({ connected: false, wantsConnection: true, target: { sessionManagerId: '', repoPath: '/w/' } }),
+      { ownerHostKey: 'me@box:22', onRetryHost });
+    await until(() => el.querySelector('[data-testid="widget-panel-waiting"]') !== null, 'the waiting line');
+    expect(el.querySelector('[data-testid="widget-panel-waiting"]')?.textContent?.trim()).toBe('Waiting for box…');
+    expect(el.querySelector('.frozen-badge')).toBeNull();
+    el.querySelector<HTMLButtonElement>('[data-testid="widget-panel-retry"]')!.click();
+    expect(onRetryHost).toHaveBeenCalledWith('me@box:22');
+  });
+
+  it('a panel whose host failed to connect says it in red', async () => {
+    const { el } = render(panel({ connected: false, wantsConnection: true, target: { sessionManagerId: '', repoPath: '/w/' } }),
+      { ownerHostKey: 'me@box:22', ownerHostFailed: true, onRetryHost: vi.fn() });
+    await until(() => el.querySelector('[data-testid="widget-panel-waiting"]') !== null, 'the waiting line');
+    const line = el.querySelector('[data-testid="widget-panel-waiting"]')!;
+    expect(line.textContent?.trim()).toBe('Could not reach box');
+    expect(line.classList.contains('failed')).toBe(true);
   });
 
   it('a frozen panel shows the badge and offers Reconnect, not Disconnect', async () => {
-    const { el, onReconnect } = render(panel({ connected: false, stale: true }));
+    const { el, onReconnect } = render(panel({ connected: false, wantsConnection: false, stale: true }));
     await until(() => text(el).includes('frozen'), 'the frozen badge');
     expect(el.querySelector('.frozen-badge')?.textContent?.trim()).toBe('frozen · repo changed');
     expect(el.querySelector('section')?.classList.contains('frozen')).toBe(true);

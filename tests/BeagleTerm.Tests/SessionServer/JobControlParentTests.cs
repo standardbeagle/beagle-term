@@ -105,6 +105,8 @@ public class JobControlParentTests
         public readonly ProcessRpcHandler Handler;
         public readonly ManagedProcess Proc;
         public readonly MemoryStream Sink = new();
+        private readonly QuietPty _pty = new();
+        public byte[] Written => ((MemoryStream)_pty.WriterStream).ToArray();
         public readonly ServerClient Owner;
         public volatile bool Stopped;
         public readonly List<int> Continued = [];
@@ -118,7 +120,7 @@ public class JobControlParentTests
                 Id = "p1", SessionManagerId = "sm", Kind = ProcessKind.Pty, Command = "claude", Name = "claude",
                 StartedAt = DateTime.UtcNow, Cols = 100, Rows = 30,
             };
-            Proc = new ManagedProcess(model, new QuietPty(), onExited: null)
+            Proc = new ManagedProcess(model, _pty, onExited: null)
             {
                 UnderJobParent = true,
                 StoppedProbe = _ => Stopped,
@@ -187,6 +189,41 @@ public class JobControlParentTests
         Assert.Equal([4242], rig.Continued);
         Assert.False(rig.Proc.IsSuspended);
         Assert.Equal(["process.suspended", "process.resumed"], await ToldEventually(rig.Sink, 2));
+    }
+
+    [Fact]
+    public void SignalKeys_AreNotWrittenToAStoppedProgram_AndAreToARunningOne()
+    {
+        var rig = new Rig();
+        rig.Stopped = true;
+        rig.Proc.WriteInput(Convert.ToBase64String([0x03, (byte)'a', 0x1C, 0x1A]));
+        rig.Proc.WriteInput(Convert.ToBase64String([0x03]));
+        Assert.Equal("a"u8.ToArray(), rig.Written);
+        Assert.True(rig.Proc.IsSuspended); // noticed on the way, not a tick later
+
+        rig.Stopped = false;
+        rig.Proc.WriteInput(Convert.ToBase64String([0x03]));
+        Assert.Equal([(byte)'a', 0x03], rig.Written);
+    }
+
+    [Theory]
+    [InlineData(true)]   // the user's window: a phone resumes what the desktop shows
+    [InlineData(false)]  // any other client must still hold the terminal
+    public async Task Resume_OfATerminalAnotherClientHolds_IsTheUsersWindowsToAsk(bool window)
+    {
+        var rig = new Rig();
+        rig.Stopped = true;
+        rig.Proc.RefreshSuspended();
+        rig.Proc.AttachAndStartReading(rig.Owner);
+        var sink = new MemoryStream();
+        var other = rig.NewClient(sink);
+        var request = BeagleTerm.Terminal.JsonRpcProtocol.TryParseRequest(BeagleTerm.Terminal.JsonRpcProtocol.SerializeRequest(
+            7, "process.resume", window ? new { processId = "p1", window = true, remote = true } : (object)new { processId = "p1" }))!;
+
+        await rig.Handler.HandleAsync("process.resume", other, request, CancellationToken.None);
+
+        Assert.Equal(window ? 1 : 0, rig.Continued.Count);
+        Assert.Equal(!window, rig.Proc.IsSuspended);
     }
 
     [Fact]

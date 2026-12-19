@@ -1,0 +1,148 @@
+// A terminal's program status records (OSC 7501, docs/features/program-status.md) as an agent leaves them:
+// Claude Code, running under a shell, opens one child record per background shell or subagent it starts, and
+// often never closes one when the task ends. The daemon keeps such records honest three ways
+// (ProgramStatusSet): the agent's own Stop hook says which background tasks still run, and the records of the
+// ones that ended go (CloseEndedTasks); a working record nobody has renewed in 12 hours goes, unless the last
+// Stop vouched for its task as still running (ExpireStaleWorking); and when the agent under the shell quits,
+// what it said it was doing goes with it — working, blocked and idle records — while done and error stay
+// (DropTransient). And the turn: after a Stop that says work still runs, the agent's own "working" is that
+// background work, not a new turn — process.listActivity says phase "background" until a new turn starts.
+//
+// Two child records, t1 and t2, each reported with app claude-code (the agent's own: a Stop speaks only for
+// its agent's records). Observed through process.listActivity from the window: each record's state in
+// programStatus (no record: Absent), the terminal's agent (claude while it runs), and its phase.
+//
+// Roles: `agent` is the terminal itself — its program printing OSC 7501, and its hooks sent with its token;
+// `stranger` is another terminal's token sending a hook for it (not-you); `user` is the window with no token
+// (no-identity). Not modelled: a root record (its app is what children inherit; here they carry their own),
+// two tasks vouched for at once, a vouched task that changes its record before the next Stop, a blocked
+// record while the turn is in the background (needs-input outranks it), the aliases (OSC 9;4, BeagleState),
+// capacity eviction, a full reset and the shell's prompt mark, and an agent that comes back after quitting.
+model "program-status"
+fixture "claude-under-bash"
+
+actor "agent" role="agent"
+actor "other" role="stranger"
+actor "user" role="user"
+
+machine "Terminal" {
+    state "Present" initial=#true observe="process.listActivity's agent is claude"
+    state "Gone" terminal=#true observe="agent is null: claude is no longer under the shell"
+    instance "term"
+
+    action "agentQuits" environment=#true description="claude leaves the process tree under the shell: its working, blocked and idle records go" {
+        move from="Present" to="Gone"
+        roles "agent"
+        effect machine="Task" from="Working" to="Absent"
+        effect machine="Task" from="Running" to="Absent"
+        effect machine="Task" from="Blocked" to="Absent"
+        effect instance="turn" from="Background" to="Rest"
+    }
+}
+
+machine "Turn" {
+    state "Busy" initial=#true observe-as="Foreground" observe="phase is not background (a turn is under way)"
+    state "Background" observe-as="Background" observe="phase background: the turn is over and the agent's own working is work it left running"
+    state "Rest" observe-as="Foreground" observe="phase is not background (the turn is over, nothing left running)"
+    instance "turn"
+
+    action "newTurn" description="process.reportActivity {state: working, lifecycle: hook:UserPromptSubmit}: a new turn" {
+        move from="Busy" to="Busy"
+        move from="Background" to="Busy"
+        move from="Rest" to="Busy"
+        roles "agent"
+        requires "term is Present" bound=#true
+        refusal "not-you" reason="role" role="stranger" text="Refused: that names another terminal; a terminal acts only as itself"
+        refusal "no-identity" reason="role" role="user"
+    }
+    action "stopNothingRuns" environment=#true description="the Stop hook, no background task running: every working child record of the agent's goes" {
+        move from="Busy" to="Rest"
+        move from="Background" to="Rest"
+        move from="Rest" to="Rest"
+        roles "agent"
+        requires "term is Present" bound=#true
+        effect machine="Task" from="Working" to="Absent"
+        effect machine="Task" from="Running" to="Absent"
+    }
+    action "lapse" environment=#true description="12 hours and a minute pass with no report: every working record goes, except the task the last Stop vouched for" {
+        move from="Busy" to="Busy"
+        move from="Background" to="Background"
+        move from="Rest" to="Rest"
+        roles "agent"
+        clock by="PT12H1M"
+        effect machine="Task" from="Working" to="Absent"
+    }
+}
+
+machine "Task" {
+    // Running: working, and the last Stop named its task as still running (vouched for: not aged out).
+    state "Absent" initial=#true observe="no record with its id in programStatus"
+    state "Working" observe-as="Working" observe="its record says working"
+    state "Running" observe-as="Working" observe="its record says working; the last Stop said its task still runs"
+    state "Blocked" observe="its record says blocked (kind question)"
+    state "Done" observe="its record says done"
+
+    instance "t1"
+    instance "t2"
+
+    action "reportWorking" environment=#true description="the agent prints OSC 7501 state=working:id=<task>:app=claude-code" {
+        move from="Absent" to="Working"
+        move from="Working" to="Working"
+        move from="Running" to="Running"
+        move from="Blocked" to="Working"
+        move from="Done" to="Working"
+        roles "agent"
+        requires "term is Present" bound=#true
+    }
+    action "reportBlocked" environment=#true description="OSC 7501 state=blocked:kind=question:id=<task>: a question the user must answer" {
+        move from="Absent" to="Blocked"
+        move from="Working" to="Blocked"
+        move from="Blocked" to="Blocked"
+        move from="Done" to="Blocked"
+        roles "agent"
+        requires "term is Present and not (turn is Background)" bound=#true
+    }
+    action "reportDone" environment=#true description="OSC 7501 state=done:id=<task>: a result, which outlives the agent" {
+        move from="Absent" to="Done"
+        move from="Working" to="Done"
+        move from="Blocked" to="Done"
+        move from="Done" to="Done"
+        roles "agent"
+        requires "term is Present" bound=#true
+    }
+    action "clear" environment=#true description="OSC 7501 state=clear:id=<task>" {
+        move from="Absent" to="Absent"
+        move from="Working" to="Absent"
+        move from="Blocked" to="Absent"
+        move from="Done" to="Absent"
+        roles "agent"
+        requires "term is Present" bound=#true
+    }
+    action "stopRunning" environment=#true description="the Stop hook, its background_tasks naming this task running: the turn rests on it; the agent's other working records go" {
+        move from="Working" to="Running"
+        move from="Running" to="Running"
+        roles "agent"
+        requires "term is Present and count(Task, Blocked) == 0" bound=#true
+        effect machine="Task" from="Working" to="Absent"
+        effect machine="Task" from="Running" to="Absent"
+        effect instance="turn" from="Busy" to="Background"
+        effect instance="turn" from="Rest" to="Background"
+    }
+    action "stopEnded" environment=#true description="the Stop hook, its background_tasks naming this task completed: its record goes, blocked too; nothing runs, so every working one goes" {
+        move from="Absent" to="Absent"
+        move from="Working" to="Absent"
+        move from="Running" to="Absent"
+        move from="Blocked" to="Absent"
+        move from="Done" to="Done"
+        roles "agent"
+        requires "term is Present" bound=#true
+        effect machine="Task" from="Working" to="Absent"
+        effect machine="Task" from="Running" to="Absent"
+        effect instance="turn" from="Busy" to="Rest"
+        effect instance="turn" from="Background" to="Rest"
+    }
+}
+
+invariant "background-rests-on-a-task" "turn is Background => count(Task, Running) == 1"
+invariant "one-vouched" "count(Task, Running) <= 1"
+invariant "gone-leaves-only-results" "term is Gone => count(Task, Working, Running, Blocked) == 0"

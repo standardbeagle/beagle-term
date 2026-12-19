@@ -349,8 +349,11 @@
 </article>
 
 <style>
+  /* The card in front: an outline clear of the card's own state ring, so the needs ring's orange and the focus
+     green never touch in one doubled frame. */
   .item[data-current] {
-    border-color: var(--accent, var(--intent-info));
+    outline: 2px solid var(--focus-ring, var(--accent));
+    outline-offset: 3px;
   }
 
   /* A panel's title is its grip: a drag that starts there is the swipe's in every direction (up skips or
@@ -575,5 +578,13 @@
   .error {
     font-size: 14px;
     color: var(--intent-error);
+  }
+
+  /* The card's own action row: its button sits on the left edge like every other row's controls. */
+  .acts {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
   }
 </style>

@@ -10,7 +10,9 @@
  * deletes cells.
  */
 import { processDisplayName } from '$lib/utils/process-name';
+import type { HostSetup } from '$lib/stores/connection.svelte';
 import type { ProcessState, ProcessType } from '$lib/types/desktop';
+import { desktopHomeKey } from '$lib/utils/desktop-home';
 
 // --- Cell shapes -------------------------------------------------------------------------------
 
@@ -34,6 +36,11 @@ export interface ProcessCell {
 
 export interface StructureCell {
   name: string;
+  /**
+   * The desktop's home machine as a connection key (`utils/desktop-home.ts`): the daemon's stored fact, else the
+   * first terminal's host. Null for a desktop that has never held a terminal.
+   */
+  homeHostKey?: string | null;
   foregroundProcessId: string | null;
   splitProcessId: string | null;
   processes: ProcessCell[];
@@ -94,6 +101,8 @@ export interface HostCell {
   failureReason: string | null;
   error: string | null;
   stageMessage: string | null;
+  /** What the host lacks (failureReason `hostsetupneeded`), and the command that fixes it. */
+  setup?: HostSetup | null;
 }
 
 // --- Projections -------------------------------------------------------------------------------
@@ -104,6 +113,7 @@ export interface DesktopLike {
   name: string;
   foregroundProcessId?: string | null;
   splitProcessId?: string | null;
+  homeHostKey?: string | null;
   processes: ReadonlyArray<{
     id: string;
     type: ProcessType;
@@ -126,6 +136,7 @@ export function projectStructure(
 ): StructureCell {
   return {
     name: desktop.name,
+    homeHostKey: desktopHomeKey(desktop, (p) => hostOf(p).key),
     foregroundProcessId: desktop.foregroundProcessId ?? null,
     splitProcessId: desktop.splitProcessId ?? null,
     // An agent process is the view of a chat the rail already lists as a chat (railSources'
@@ -253,6 +264,7 @@ export interface ConnectionStateLike {
   failureReason?: string;
   error?: string;
   stageMessage?: string;
+  setup?: HostSetup | null;
 }
 
 export function projectHosts(
@@ -268,7 +280,8 @@ export function projectHosts(
       olderServer: olderServer(key),
       failureReason: s.failureReason ?? null,
       error: s.error ?? null,
-      stageMessage: s.stageMessage ?? null
+      stageMessage: s.stageMessage ?? null,
+      ...(s.setup ? { setup: { ...s.setup } } : {})
     });
   }
   return out;

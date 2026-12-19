@@ -51,14 +51,19 @@
     return reduce ? { duration: 0 } : { delay: SETTLE_DELAY_MS, duration: SETTLE_DURATION_MS, easing: cubicOut };
   }
   import { inboxStore } from '$lib/stores/inbox.svelte';
+  import { processActivity } from '$lib/stores/process-activity.svelte';
   import { railClock, railStore } from '$lib/stores/rail.svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
   import { actGoes, performInboxAct } from '$lib/utils/inbox-open';
-  import { isStalled, LEAF_TONE, shortAge, STALLED_WORD, type LeafStatus } from '$lib/utils/rail-nodes';
-  import { lastOutputOf } from '$lib/stores/rail.svelte';
+  import { isStalled, LEAF_TONE, shortAge, stalledWord, type LeafStatus, type Quiet } from '$lib/utils/rail-nodes';
+  import { quietOf } from '$lib/stores/rail.svelte';
   import type { OrbState } from './StateOrb.svelte';
   import StateOrb from './StateOrb.svelte';
+  import CountMark from '../marks/CountMark.svelte';
+  import { processMessages } from '$lib/stores/process-messages.svelte';
+  import { openMessages } from '$lib/stores/terminal-marks';
+  import { unreadWords } from '$lib/utils/unread-messages';
   import MetaLine, { type MetaPhrase } from './MetaLine.svelte';
   import RailIcon, { type RailIconName } from './rail-icons.svelte';
   import InboxHistory from './InboxHistory.svelte';
@@ -175,8 +180,17 @@
    * threshold. Computed here rather than in `buildInbox` so output does not rebuild the lists; the
    * entry stays in Working, as the leaf stays working.
    */
-  function stalledOf(entry: InboxEntry): boolean {
-    return entry.item.kind === 'thread' && isStalled(entry.item.node.status, lastOutputOf(entry.item.node), now);
+  /** The daemon's quiet for a working thread row (ActivityQuiet), or null: never decided here from a timestamp. */
+  function stalledOf(entry: InboxEntry): Quiet | null {
+    if (entry.item.kind !== 'thread') return null;
+    const quiet = quietOf(entry.item.node, now);
+    return isStalled(entry.item.node.status, quiet) ? quiet : null;
+  }
+
+  /** "no output for 12m", with what the daemon checked before it said so ("no tool or subagent is running"). */
+  function stalledPhrase(quiet: Quiet): MetaPhrase {
+    const text = stalledWord(quiet, now);
+    return { key: 'p0', text, ...(quiet.why ? { title: `${text}, and ${quiet.why}` } : {}) };
   }
 
   function orbOf(entry: InboxEntry): OrbState {
@@ -223,7 +237,11 @@
     const card = entry.card;
     if (!card) return [];
     const out: MetaPhrase[] = [];
-    if (card.context) out.push({ key: 'ctx', text: card.context, title: card.context, elide: true });
+    // Not the card's own title a second time: a program named after its terminal is its own "agent"
+    // ("shop-api · claude-auth-tokens" under "claude-auth-tokens").
+    const suffix = ` · ${entry.title}`;
+    const context = card.context === entry.title ? '' : card.context?.endsWith(suffix) ? card.context.slice(0, -suffix.length) : card.context;
+    if (context) out.push({ key: 'ctx', text: context, title: card.context ?? context, elide: true });
     entry.where.forEach((text, i) => out.push({ key: `w${i}`, text, title: entry.whereTitle ?? text }));
     return out;
   }
@@ -237,7 +255,7 @@
     const out: MetaPhrase[] = [];
     const stalled = stalledOf(entry);
     const [state, ...rest] = entry.phrases;
-    if (state) out.push(stalled ? { key: 'p0', text: STALLED_WORD } : { key: 'p0', text: state, tone: toneOf(entry) });
+    if (state) out.push(stalled ? stalledPhrase(stalled) : { key: 'p0', text: state, tone: toneOf(entry) });
     if (card.said && card.said !== state) out.push({ key: 'said', text: card.said, title: card.said, elide: true });
     if (card.onTask) out.push({ key: 'task', text: card.onTask });
     rest.forEach((text, i) => {
@@ -248,12 +266,23 @@
     return out;
   }
 
+  /**
+   * What a terminal waiting on you is asking, in its own words: the daemon's evidence for the wait (an agent's hook,
+   * `beaglectl activity report --evidence`). "terminal waits for input" said that something waited, not what.
+   */
+  function askOf(entry: InboxEntry): string | null {
+    if (entry.section !== 'needs' || entry.item.kind !== 'thread') return null;
+    const id = (entry.item.node as { activityId?: string | null }).activityId;
+    const a = id ? processActivity.get(id) : undefined;
+    return a?.state === 'needs-input' && a.evidence ? a.evidence : null;
+  }
+
   function metaOf(entry: InboxEntry): MetaPhrase[] {
     if (entry.card) return activityOf(entry);
     const out: MetaPhrase[] = [];
     const stalled = stalledOf(entry);
     entry.phrases.forEach((text, i) => {
-      if (i === 0 && stalled) out.push({ key: 'p0', text: STALLED_WORD });
+      if (i === 0 && stalled) out.push(stalledPhrase(stalled));
       else out.push({ key: `p${i}`, text, tone: i === 0 ? toneOf(entry) : undefined });
     });
     entry.where.forEach((text, i) => out.push({ key: `w${i}`, text, title: text, elide: i === 0 }));
@@ -275,6 +304,14 @@
     return entry.since !== undefined ? shortAge(entry.since, now) : null;
   }
 
+  /** The terminal a row is about, when it is about one. */
+  function terminalOf(entry: InboxEntry): string | null {
+    const it = entry.item;
+    return (it.kind === 'thread' || it.kind === 'outcome') && 'activityId' in it.node ? it.node.activityId : null;
+  }
+  /** Messages that terminal's agent has not read (the daemon's count). */
+  const unreadOf = (entry: InboxEntry): number => processMessages.unread(terminalOf(entry));
+
   function secondsLeft(entry: InboxEntry): number | null {
     return entry.deadline !== undefined ? Math.max(0, Math.ceil((entry.deadline - now) / 1000)) : null;
   }
@@ -289,11 +326,20 @@
     const card = entry.card;
     const lead = card ? [entry.title, card.context, card.host, ...entry.where].filter(Boolean) as string[] : [entry.title];
     const meta = card ? activityOf(entry).map((p) => p.text) : [...entry.phrases, ...entry.where];
-    return [...lead, ...meta, entry.status, age ? `${age} ago` : null]
+    const unread = unreadOf(entry);
+    return [...lead, ...meta, entry.status, unread ? unreadWords(unread) : null, age ? `${age} ago` : null]
       .filter(Boolean)
       .join(', ');
   }
 </script>
+
+{#snippet mailMark(entry: InboxEntry)}
+  {@const id = terminalOf(entry)}
+  {#if id}
+    <CountMark kind="message" size="small" count={unreadOf(entry)} label={unreadWords(unreadOf(entry))}
+      tabindex={entry.key === stop ? 0 : -1} onopen={(el) => openMessages([id], entry.title, el)} />
+  {/if}
+{/snippet}
 
 <div class="inbox" bind:this={listEl} data-testid="inbox-lens">
   {#if empty}
@@ -332,10 +378,11 @@
               <span class="tx">
                 <span class="l1">
                   <span class="t" title={titleOf(entry)}>{entry.title}</span>
-                  {#if ageOf(entry)}<span class="age">{ageOf(entry)}</span>{/if}
+                  {@render mailMark(entry)}{#if ageOf(entry)}<span class="age">{ageOf(entry)}</span>{/if}
                 </span>
                 {#if entry.card}<span class="ctx" data-testid="inbox-card-context"><MetaLine phrases={contextOf(entry)} />{#if entry.card.host}<span class="host-chip" title={entry.card.hostTitle} data-testid="inbox-card-host">{entry.card.host}</span>{/if}</span>{/if}
                 <MetaLine phrases={metaOf(entry)} />
+                {#if askOf(entry)}<span class="ask" data-testid="inbox-ask" title={askOf(entry)}>{askOf(entry)}</span>{/if}
                 {#if entry.hostLine && entry.hostLine.length > 0}
                   <span class="host-line">{entry.hostLine.join(' · ')}</span>
                 {/if}
@@ -445,7 +492,7 @@
     <span class="tx">
       <span class="l1">
         <span class="t" title={titleOf(entry)}>{entry.title}</span>
-        {#if ageOf(entry)}<span class="age">{ageOf(entry)}</span>{/if}
+        {@render mailMark(entry)}{#if ageOf(entry)}<span class="age">{ageOf(entry)}</span>{/if}
       </span>
       {#if entry.card}<span class="ctx" data-testid="inbox-card-context"><MetaLine phrases={contextOf(entry)} />{#if entry.card.host}<span class="host-chip" title={entry.card.hostTitle} data-testid="inbox-card-host">{entry.card.host}</span>{/if}</span>{/if}
       <MetaLine phrases={metaOf(entry)} />
@@ -743,6 +790,9 @@
     font-variant-numeric: tabular-nums;
   }
 
+  .l1 :global(.count-mark) { margin: -1px 0 -1px auto; }
+  .l1 :global(.count-mark + .age) { margin-left: 0; }
+
   .host-line {
     color: var(--text-muted);
     overflow: hidden;
@@ -773,5 +823,18 @@
 
   .zero-sub {
     max-width: 24ch;
+  }
+
+  /* The question itself, under the card's state line: two lines at most, in the body text colour. */
+  .ask {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    margin-top: 2px;
+    font-size: var(--fs-meta);
+    line-height: 1.4;
+    color: var(--text-primary);
   }
 </style>

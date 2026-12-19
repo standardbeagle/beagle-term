@@ -66,8 +66,11 @@ if ($SshTestState) {
         Write-Host "SSH test state missing: $stateDir" -ForegroundColor Yellow
         Write-Host "Run 'tman fixtures' first." -ForegroundColor Yellow
     }
-    $env:BEAGLETERM_SSH_CONFIG = Join-Path $stateDir 'config.windows'
+    # setup.sh writes one per client: Windows paths for a Windows backend, POSIX ones elsewhere.
+    $env:BEAGLETERM_SSH_CONFIG = Join-Path $stateDir $(if ($IsWindows) { 'config.windows' } else { 'config.posix' })
     $env:BEAGLETERM_SSH_KNOWN_HOSTS = Join-Path $stateDir 'known_hosts'
+    # "Set up key login" makes its key here, never in the user's ~/.ssh (SshLoginKey).
+    $env:BEAGLETERM_SSH_LOGIN_KEY = Join-Path $stateDir 'login-key\id_ed25519'
     Write-Host "SSH fixtures: $env:BEAGLETERM_SSH_CONFIG" -ForegroundColor Gray
 }
 

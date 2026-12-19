@@ -347,6 +347,32 @@ describe('rule b: a terminal the user started', () => {
     expect(store.adoptSpawn('d1', 'proc-1')).toBeNull();
   });
 
+  it('the docked tile handing its own claim on as it unmounts does not take back the keyboard the undock asked for', () => {
+    // Undock into the main panel: the click asks for the keyboard, then the tile's block (which still
+    // holds the claim the terminal was started with) unmounts and hands that on, with focus on the
+    // card's button rather than in the tile. The block that mounts must still take the keyboard.
+    const store = createCenterFocus();
+    const d1 = desktop('d1');
+    d1.input.focus();
+    store.noteSubmit('d1');
+    const tile = block(d1.out, 'tile');
+    const claim = store.claimSpawn(tile.container, { spawned: true });
+    store.giveToAttach('d1', 'proc-1');
+    store.handOverSpawn('d1', 'proc-1', { claim, pending: 'ab', hadFocus: false });
+    expect(store.adoptSpawn('d1', 'proc-1')).toMatchObject({ claim, pending: 'ab', hadFocus: true });
+
+    // The other order keeps it too, and the tile's real claim over the bare grant.
+    store.handOverSpawn('d1', 'proc-1', { claim, pending: 'cd', hadFocus: false });
+    store.giveToAttach('d1', 'proc-1');
+    expect(store.adoptSpawn('d1', 'proc-1')).toMatchObject({ claim, pending: 'cd', hadFocus: true });
+
+    // Another process's hand-over still replaces it: only one block mounts next.
+    store.giveToAttach('d1', 'proc-1');
+    store.handOverSpawn('d1', 'proc-2', { claim, pending: '', hadFocus: false });
+    expect(store.adoptSpawn('d1', 'proc-1')).toBeNull();
+    expect(store.adoptSpawn('d1', 'proc-2')).toMatchObject({ hadFocus: false });
+  });
+
   it('is refused when the user moved on since the submit, or the desktop is not on screen', () => {
     const store = createCenterFocus();
     const d1 = desktop('d1');

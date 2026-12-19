@@ -84,7 +84,7 @@ type RailNode =
   | (RailNodeBase & { kind: 'panel';    panelId: string; repoPath: string });                           // widget panel: a project binding, Projects lens only
 ```
 
-**How long an ended turn stays in the tree.** A `terminal` node exists only while its turn is live. When a command turn or inline PTY ends, its row leaves the tree; if it **failed** (non-zero exit, or lost), the owning shell's row shows a meta line "last command failed · exit 1" until the next command starts on that process. That is one cell per process (`turnIndex.lastOutcome(processId)`), overwritten by the next `started`, so it is bounded and it is what keeps a failure you watched visible where it happened (3.1). A success leaves nothing.
+**How long an ended turn stays in the tree.** A `terminal` node exists only while its turn is live. When a command turn or inline PTY ends, its row leaves the tree; if it **failed** (lost, failed to start, or an outcome the session daemon says alerts — a missing program, a kill, a lost link; see `RunOutcome`), the owning shell's row shows a meta line "last command failed to run · exit 127" until the next command starts on that process. A command that ran and exited non-zero — failing tests, a lint finding — delivered its verdict: that is a finding shown on its block, never a failure of the terminal, and leaves no row. That is one cell per process (`turnIndex.lastOutcome(processId)`), overwritten by the next `started`, so it is bounded and it is what keeps a failure you watched visible where it happened (3.1). A success leaves nothing.
 
 There is no `casualty` node any more. An interruption **overrides the status of the node it is about** (matched by session id / `ownerProcessId`); only when no node matches does the Inbox show it as a standalone return record. One fact, one row.
 
@@ -424,7 +424,7 @@ Rules:
 - **When it is measured.** Once, after the end transition: `turnIndex.onEnded` (terminals) and an applied agent `ended` message (the daemon's completion for that ordinal, 3.7; never the chat's `isProcessing`). **For an agent the measurement waits until that turn's output is on screen** (`whenRendered`, 3.7): at most the 2s grace, and not at all when the document or the chat's layer is hidden or nothing is subscribed to the process; each of those, and the bound being reached, is **not watched**. The answer is captured into the transition before the agent's 2s grace. A pane revealed during the grace does not make the turn "watched"; if the turn is still current when the grace ends, the row is created **already seen**.
 - **Present again.** When the only fact missing was `present`, and input arrives within 60s while a second measurement still finds both targets readable, the row is **settled automatically**, with no toast. It is listed in Settled today with the reason **"watched"**, so someone who wonders where it went can see why. Away-from-desk keeps its row.
 - `MIN_TURN_MS` (5s) is only a floor under this: an unwatched command shorter than 5s still creates nothing.
-- A watched failure stays visible where it happened: the block is red, and its shell row says "last command failed" until the next command (2.3). It does not become Inbox work.
+- A watched failure stays visible where it happened: the block is red, and its shell row says "last command failed to run" until the next command (2.3). Only the machinery's failures are red; failing tests are a finding on the block. It does not become Inbox work.
 - **Cost.** One measurement per ending, on the surface that ended, inside one forced layout: a rectangle for each of the two targets and for each distinct clip root. A terminal's two targets share one root (three rectangles); a chat's two targets have different roots (four). A terminal adds the two reads it already needed before measuring: the block-taller-than-pane comparison that decides whether a result line exists, and the scroll height for the re-pin. So **at most six layout reads per ending**, and the mounted budget test counts them. Nothing is scanned.
 - Tests (mounted, real layout):
   - **a fully visible chat whose geometry does not change at completion** → watched, no row (the case a callback-based rule fails);
@@ -1207,8 +1207,9 @@ async function reconnectHost(key, preferSessionManagerId?): Promise<'started' | 
 
 ### 4.3 "Not open here", and what the rail does not watch
 
-Sub-groups: **Closed here** (detached desktops; keeps `.detached-list/-item/-header/-action`) and **On <host>**.
+Sub-groups: **Closed here** (detached desktops; keeps `.detached-list/-item/-header/-action`) and **On <host>**. Below them, hosts configured to always show that nothing is connected to are one line each, with Connect, under one collapsed heading, **Hosts not connected**. A connected host with nothing to offer takes no space, and a host reached by its alias and by its address is one host (`connection:resolve`'s `endpoints`).
 
+- A desktop a host lists is shown under **On <host>** and not again under Closed here, even when it was closed in this window. Every row offers Shut down where it stands. A group with two or more closed or empty desktops offers **Shut down closed desktops…**: one question listing each and what it would end; a desktop open somewhere with work on it is never included, and the result says which were kept and why.
 - Closing has no confirm (it destroys nothing). The toast is specific and always names the desktop:
   - nothing live: "Closed "scratch" · Undo"
   - live or blocked work: "Closed "web". 2 agents keep working; 1 is waiting on you and you won't be told here. · Undo" (`mockup-states`, Close toast)
@@ -1478,7 +1479,8 @@ effects the window performs only `open-file` (in the viewer, through the posting
 **The window.** `notices.svelte.ts` lists each host on `sm:connected` (subscribing to
 `notice.changed` / `notice.removed`) and merges hosts by the window's project key (`windowKeyOf`).
 A project row and a Recent row carry an unread count; the row's menu ("Show notices") or the count
-opens the project's queue at the top of the Projects lens — newest first, markdown body (sanitized
+opens the project's queue at the top of the Projects lens — what is unread or still needs the user,
+newest first, with the read ones behind "Earlier" — markdown body (sanitized
 as a surface's), an HTML page opened in the viewer (or, with no terminal of that host on screen,
 inline in a sandboxed frame), the actions, Mark read / Dismiss, and Mark all read / Dismiss all.
 Unread notices are Inbox rows: `update` and `answer` under To review; **`action` under Needs you**,

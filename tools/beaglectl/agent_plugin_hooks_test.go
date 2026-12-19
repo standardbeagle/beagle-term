@@ -98,6 +98,15 @@ func TestPluginCarriesTheTurnAndActivityHooksOnEveryEventTheyNeed(t *testing.T) 
 		"PreToolUse":       {"beaglectl activity hook pre-tool-use"},
 		"Notification":     {"beaglectl activity hook notification"},
 		"SubagentStop":     {"beaglectl activity hook subagent-stop"},
+		// What tells the daemon a tool or subagent is running, the turn was interrupted, or the agent is gone: without
+		// them a Bash call that fails, an Esc and a quit read as a tool still running, a turn still open, an agent
+		// still working (AgentWork.cs, ActivityQuiet.cs).
+		"PostToolUseFailure": {"beaglectl activity hook post-tool-use-failure"},
+		"SubagentStart":      {"beaglectl activity hook subagent-start"},
+		"SessionEnd":         {"beaglectl activity hook session-end"},
+		"Interrupt":          {"beaglectl activity hook interrupt"},
+		"StopFailure":        {"beaglectl activity hook stop-failure"},
+		"PermissionRequest":  {"beaglectl activity hook permission-request"},
 	}
 	for event, commands := range want {
 		for _, c := range commands {

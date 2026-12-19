@@ -508,7 +508,7 @@ describe('clearing the inbox from the phone', () => {
     expect(row).toMatchObject({ kind: 'outcome', key: 'term:p-done' });
 
     expect(await store.dismiss(row)).toBeNull();
-    expect(t.sent.find((s) => s.method === 'process:settle-outcome')?.payload).toEqual({ processId: 'p-done', sessionManagerId: 'sm-1' });
+    expect(t.sent.find((s) => s.method === 'process:settle-outcome')?.payload).toEqual({ processId: 'p-done', sessionManagerId: 'sm-1', at: NOW - 10_000 });
     expect(store.inbox.done).toEqual([]);
     store.stop();
   });
@@ -537,7 +537,7 @@ describe('clearing the inbox from the phone', () => {
     expect(dismisses).toHaveLength(2);
     expect(dismisses).toContainEqual({ sessionManagerId: 'sm-1', ids: ['l-1', 'l-2'] });
     expect(dismisses).toContainEqual({ sessionManagerId: route, ids: ['r-1'] });
-    expect(t.sent.filter((s) => s.method === 'process:settle-outcome').map((s) => s.payload)).toEqual([{ processId: 'p-done', sessionManagerId: 'sm-1' }]);
+    expect(t.sent.filter((s) => s.method === 'process:settle-outcome').map((s) => s.payload)).toEqual([{ processId: 'p-done', sessionManagerId: 'sm-1', at: NOW - 10_000 }]);
     expect(store.inbox.done).toEqual([]);
     store.stop();
   });
@@ -672,6 +672,26 @@ describe('every terminal, grouped by project', () => {
     store.stop();
   });
 
+  it('a WSL host\'s Windows shell is started by its name; only the ones it can open are offered', async () => {
+    const t = fakeTransport({
+      'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [] }),
+      'shell:list': () => ok({ windows: { shells: [
+        { command: 'windows:pwsh', name: 'p', title: 'PowerShell 7 (Windows · DEVBOX)', available: true },
+        { command: 'windows:ps-bash', name: 'b', title: 'b', available: false }
+      ] } }),
+      'process:spawnInProject': () => ok({ processId: 'p-win', sessionManagerId: 'sm-r', name: 'windows:pwsh' })
+    });
+    const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
+    store.start();
+    await settle();
+    const project = { key: 'repo:/w/web', name: 'web', hostKey: 'wsl:Ubuntu', via: 'sm-r' };
+    expect((await store.windowsShells(project)).map((s) => s.command)).toEqual(['windows:pwsh']);
+    expect(await store.newTerminal(project, 'windows:pwsh')).toBeNull();
+    expect(t.sent.find((s) => s.method === 'process:spawnInProject')?.payload)
+      .toEqual({ project: 'repo:/w/web', shell: 'windows:pwsh', sessionManagerId: 'sm-r' });
+    store.stop();
+  });
+
   it('says why when the web host refuses it (no Full terminal scope)', async () => {
     const t = fakeTransport({
       'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [] }),
@@ -703,8 +723,8 @@ describe('answering from the inbox card', () => {
     store.stop();
   });
 
-  it('a quick reply goes as the user’s words at the agent’s prompt, and a refusal is said in words', async () => {
-    let reply: RpcOutcome<unknown> = ok({ status: 'queued' });
+  it('a quick reply goes into the agent’s terminal at once as the user’s words, and a refusal is said in words', async () => {
+    let reply: RpcOutcome<unknown> = ok({ status: 'delivered', submitted: true });
     const t = fakeTransport({
       'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [] }),
       'msg:send': () => reply

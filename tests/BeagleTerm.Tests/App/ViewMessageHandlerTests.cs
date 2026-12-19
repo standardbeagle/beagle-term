@@ -339,6 +339,29 @@ public class ViewMessageHandlerTests
     }
 
     [Fact]
+    public async Task ViewOpen_UnknownSession_SaysTheHostIsUnavailable_NotTheRawError()
+    {
+        // A viewer panel restored after a daemon handover asked with a session id minted before it:
+        // the panel showed "Session '<id>' is not registered." as its whole content. The reply now
+        // flags the session as unavailable, so the viewer waits for its host instead.
+        var routes = new Dictionary<string, Func<JsonElement, Task>>();
+        new ViewMessageHandler(_sender, id => throw new UnknownSessionException(id ?? ""))
+            .Register((type, h) => routes[type] = h);
+        await routes["view:open"](JsonDocument.Parse(JsonSerializer.Serialize(
+            new { path = "/home/u/notes/SKILL.md", sessionId = "sm-before-handover", correlationId = "c1" })).RootElement);
+
+        var msgs = GetMessages();
+        Assert.Single(msgs);
+        Assert.Equal("view:info", msgs[0].Type);
+        Assert.False(msgs[0].Payload.GetProperty("exists").GetBoolean());
+        Assert.True(msgs[0].Payload.GetProperty("sessionUnavailable").GetBoolean());
+        Assert.Equal("c1", msgs[0].Payload.GetProperty("correlationId").GetString());
+        // No error text at all: the page would read it as a failed request and show it as the content.
+        Assert.False(msgs[0].Payload.TryGetProperty("error", out _));
+        Assert.DoesNotContain("not registered", msgs[0].Payload.GetRawText());
+    }
+
+    [Fact]
     public async Task ViewOpen_TraversalPath_FailsOnViewInfo()
     {
         // ViewerOverlay waits on view:info only; a rejection on any other type leaves it spinning.

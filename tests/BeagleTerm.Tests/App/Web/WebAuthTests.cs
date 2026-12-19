@@ -385,11 +385,13 @@ public sealed class DeviceGateTests
     [InlineData("notice:list")]
     [InlineData("desktop:list")]
     [InlineData("process:listActivity")]
+    [InlineData("process:messages")]
     [InlineData("notice:answer")]
     [InlineData("post:answer")]
     [InlineData("screen:watch")]
     [InlineData("screen:unwatch")]
     [InlineData("screen:input")]
+    [InlineData("screen:resume")]
     [InlineData("msg:send")]
     public void WhatThePhoneNeeds_IsAllowed(string type) => Assert.Null(DeviceGate.Refuse(Phone, type, P(new { })));
 
@@ -428,6 +430,7 @@ public sealed class DeviceGateTests
         Assert.Null(DeviceGate.Refuse([DeviceGate.Observe], "screen:watch", P(new { })));
         Assert.Equal("scope", DeviceGate.Refuse([DeviceGate.Observe], "screen:input", P(new { })));
         Assert.Equal("scope", DeviceGate.Refuse([DeviceGate.Observe], "msg:send", P(new { })));
+        Assert.Equal("scope", DeviceGate.Refuse([DeviceGate.Observe], "screen:resume", P(new { })));
         Assert.Equal("scope", DeviceGate.Refuse(Phone, "screen:inputAny", P(new { })));
         Assert.Null(DeviceGate.Refuse([.. Phone, DeviceGate.Terminal], "screen:inputAny", P(new { })));
         Assert.True(DeviceGate.MaySend("screen:event"));
@@ -477,7 +480,7 @@ public sealed class DeviceGateTests
         var union = DeviceGate.Scopes.Values.SelectMany(s => s).ToHashSet();
         Assert.Equal(union.OrderBy(t => t), WebHost.Gate.AllowedTypes!.OrderBy(t => t));
         Assert.Empty(DeviceGate.Scopes[DeviceGate.Approve]);
-        Assert.Equal(["process:spawnInProject", "prompt:answer", "screen:inputAny"], DeviceGate.Scopes[DeviceGate.Terminal].Order(StringComparer.Ordinal));
+        Assert.Equal(["process:spawnInProject", "prompt:answer", "screen:inputAny", "shell:list"], DeviceGate.Scopes[DeviceGate.Terminal].Order(StringComparer.Ordinal));
     }
 
     [Theory]

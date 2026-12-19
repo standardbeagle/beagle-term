@@ -333,6 +333,60 @@ public class WindowCallRpcTests
     }
 
     [Fact]
+    public async Task ABrowserOpen_CarriesTheDaemonsReuseDecision_AndTheCallerItGoesBeside()
+    {
+        var rig = new Rig();
+        rig.Handler.HostIdentity = "host-test";
+        rig.Handler.ProjectOf = pid => pid == "p-wc-browser" ? "origin:example/tool" : null;
+        var window = rig.NewWindow();
+        var token = ProcessTokens.Issue("p-wc-browser");
+        try
+        {
+            // Two opens of one site from the terminal (a caller's own reusePanelId / besideProcessId are dropped).
+            var a = rig.NewPeer();
+            var callA = Send(rig, a, "window.call", Call("browser", "open",
+                new { url = "http://localhost:8765/open.html", reusePanelId = "browser-victim", besideProcessId = "p-victim" }, token: token));
+            var reqA = await RequestedAsync(window, 0);
+            var b = rig.NewPeer();
+            var callB = Send(rig, b, "window.call", Call("browser", "open", new { url = "http://localhost:8765/pricing" }, token: token));
+            var reqB = await RequestedAsync(window, 1);
+
+            var idA = reqA.GetProperty("args").GetProperty("reusePanelId").GetString();
+            Assert.Equal(BrowserPanelReuse.PanelIdFor("host-test", "project:origin:example/tool", "http://localhost:8765"), idA);
+            Assert.Equal(idA, reqB.GetProperty("args").GetProperty("reusePanelId").GetString());
+            Assert.Equal("p-wc-browser", reqA.GetProperty("args").GetProperty("besideProcessId").GetString());
+            Assert.DoesNotContain("victim", reqA.GetRawText());
+
+            // --new: no panel named.
+            var c = rig.NewPeer();
+            var callC = Send(rig, c, "window.call", Call("browser", "open", new { url = "http://localhost:8765/", reuse = false }, token: token));
+            Assert.False((await RequestedAsync(window, 2)).GetProperty("args").TryGetProperty("reusePanelId", out _));
+
+            // No token: nothing reused, nobody to go beside, and the reply says so.
+            var d = rig.NewPeer();
+            var callD = Send(rig, d, "window.call", Call("browser", "open", new { url = "http://localhost:8765/" }), id: 9);
+            var reqD = await RequestedAsync(window, 3);
+            Assert.False(reqD.GetProperty("args").TryGetProperty("reusePanelId", out _));
+            Assert.False(reqD.GetProperty("args").TryGetProperty("besideProcessId", out _));
+            await Send(rig, window, "window.callResult", new
+            {
+                callId = reqD.GetProperty("callId").GetString(), ok = true,
+                result = new { panelId = "browser-x", reused = false, notes = new[] { "Port 8765 is forwarded from the host." } },
+            }, id: 10);
+            await callD.WaitAsync(Bound);
+            var notes = (await ReplyAsync(d, 9)).GetProperty("result").GetProperty("notes").EnumerateArray().Select(n => n.GetString()).ToArray();
+            Assert.Equal(["Port 8765 is forwarded from the host.", BrowserPanelReuse.NoCallerNote], notes);
+
+            rig.Handler.CleanupClient(window.Client.Id);
+            await Task.WhenAll(callA, callB, callC).WaitAsync(Bound);
+        }
+        finally
+        {
+            ProcessTokens.Revoke("p-wc-browser");
+        }
+    }
+
+    [Fact]
     public async Task TheWindowHoldingTheCaller_IsPreferred_OverTheNewest()
     {
         var rig = new Rig();

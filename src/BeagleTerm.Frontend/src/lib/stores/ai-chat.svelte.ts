@@ -13,6 +13,7 @@ import { tick } from 'svelte';
 import { AgentStats } from './agent-stats.svelte';
 import type { ClaudePermissionRequest, ClaudeQuestion } from '$lib/utils/claude-messages';
 import { resolveActivityState, type ActivityState } from '$lib/utils/activity-state';
+import type { ChatTurnFold } from './chat-turn-fold';
 
 /** Provider-specific initial state passed when opening a session. */
 export interface AiChatInit {
@@ -25,17 +26,21 @@ export interface AiChatInit {
 export interface ChatMessage {
   id: string;
   /**
-   * `tools` is a marker, not text: it holds the place in the transcript where a run of tool
-   * calls happened, and the provider renders it through AiChat's `toolBatch` snippet. Keeping
-   * it in the message list is what makes tools interleave with the prose they produced instead
-   * of collecting in a panel underneath it.
+   * `tools` is a marker, not text: where a turn's work began on the wire. AiChat draws the turn's
+   * work fold (design §4.6) there, or earlier — before the first prose the fold names
+   * (chat-turn-fold.ts `layoutTranscript`).
    */
   role: 'user' | 'assistant' | 'system' | 'tools';
   content: string;
   timestamp: Date;
   isStreaming?: boolean;
-  /** Set on `tools` messages: which batch to render at this point in the transcript. */
-  toolBatchId?: string;
+  /** Set on `tools` markers: whose turn's fold (a key of {@link AiChatSession.turnFolds}). */
+  turnKey?: string;
+  /**
+   * The daemon's name for the text segment this prose is (`segKey` on `acp:delta`). The turn's fold
+   * says by it whether the passage is short narration folded with the work.
+   */
+  segKey?: string;
   usage?: {
     inputTokens?: number;
     outputTokens?: number;
@@ -77,6 +82,12 @@ export interface AiChatSession {
   isConnected: boolean;
   /** Whether a response is being processed. */
   isProcessing: boolean;
+  /**
+   * Work the agent started that runs outside a turn — an ACP agent's terminals still running
+   * (ACP client terminals). Nonzero is the chat working even between turns; it never reads as
+   * stalled, because that output is the terminal's, shown in its own block, not the agent's.
+   */
+  backgroundWork: number;
   /** Whether the initial prompt has been sent. */
   initialPromptSent: boolean;
   /**
@@ -148,6 +159,15 @@ export interface AiChatSession {
    */
   takeFocusRequest(): { origin: Element | null } | null;
   /**
+   * Bumped by {@link requestRecheck}: the chat's daemon may no longer hold the agent this chat is bound to (a reconnect's
+   * re-verify found it only as a recovered transcript — the daemon was restarted or replaced under it). A chat that
+   * still shows itself live re-attaches, so the daemon's own answer (`*:attached {recovered}`) puts it right.
+   */
+  readonly recheckRequest: number;
+  requestRecheck(): void;
+  /** The request {@link requestRecheck} made, once — so a remount does not re-run an old one. */
+  takeRecheck(): boolean;
+  /**
    * When the agent last produced ANYTHING, of any kind. Shared across /acp and /claude
    * so "has this gone quiet?" is one question with one answer, rather than three
    * providers each inventing their own clock. Advanced by updateStatus (which every provider
@@ -159,6 +179,20 @@ export interface AiChatSession {
 
   /** Bridge failure info when remote session creation failed (user can choose local fallback). */
   bridgeFailure: { provider: string; reason: string } | null;
+
+  /**
+   * Each turn's work fold as the daemon last sent it (design §4.6), keyed by turn. Rendered by AiChat;
+   * never computed here. On the session so a desktop switch keeps it.
+   */
+  readonly turnFolds: Record<string, ChatTurnFold>;
+  /**
+   * Applies one fold snapshot — the whole turn, replacing what was held — and puts the turn's marker
+   * in the transcript the first time the turn has work to show.
+   */
+  applyTurnFold(fold: ChatTurnFold): void;
+  /** Which folds the user opened. On the session, not the DOM: a desktop switch must not close them. */
+  readonly openFolds: Record<string, boolean>;
+  toggleFold(turnKey: string): void;
 
   /**
    * Ends the running turn HERE, without the agent's word: the user pressed Stop and the agent did
@@ -246,6 +280,8 @@ export interface AiChatSession {
  * trim is what this page shows, never what the agent's host keeps.
  */
 export const MAX_CHAT_MESSAGES = 1_000;
+/** Folds kept past which those whose turn is no longer on screen are dropped. */
+export const MAX_TURN_FOLDS = 200;
 export const MAX_CHAT_CHARS = 4_000_000;
 
 /** The id of the marker standing where trimmed messages were; at most one per chat, always first. */
@@ -310,14 +346,17 @@ export function noteHeldDropped(session: Pick<AiChatSession, 'messages'>, count:
  * `now` comes from the caller's clock (the shared `activityClock`, or a test's fixed time).
  */
 export function chatActivityState(
-  session: Pick<AiChatSession, 'isConnected' | 'isProcessing' | 'blockedOnUser' | 'lastActivityAt'>,
+  session: Pick<AiChatSession, 'isConnected' | 'isProcessing' | 'blockedOnUser' | 'lastActivityAt'>
+    & Partial<Pick<AiChatSession, 'backgroundWork'>>,
   now: number
 ): ActivityState {
+  const background = (session.backgroundWork ?? 0) > 0;
   return resolveActivityState({
     connected: session.isConnected,
-    busy: session.isProcessing,
+    busy: session.isProcessing || background,
     blockedOnUser: session.blockedOnUser,
-    lastActivityAt: session.lastActivityAt,
+    // A running terminal's silence is not the agent's: with no turn in flight it is working, never stalled.
+    lastActivityAt: !session.isProcessing && background ? now : session.lastActivityAt,
     now
   });
 }
@@ -369,6 +408,7 @@ export function createAiChatSession(
   let _inputValue = $state('');
   let _isConnected = $state(false);
   let _isProcessing = $state(false);
+  let _backgroundWork = $state(0);
   let _initialPromptSent = $state(false);
   let _scrollTop = $state(0);
   let _agentCwd: string | null = $state(null);
@@ -379,10 +419,15 @@ export function createAiChatSession(
   let _pendingInputRequest: { question: string } | null = $state(null);
   let _providerNeedsInput = $state(false);
   let _focusRequest = $state(0);
+  let _recheckRequest = $state(0);
+  // Plain: consumed once by the chat (takeRecheck).
+  let _recheckPending = false;
   // Plain: where focus was at the request, consumed once by AiChat.
   let _pendingFocus: { origin: Element | null } | null = null;
   let _lastActivityAt = $state(Date.now());
   let _bridgeFailure: { provider: string; reason: string } | null = $state(null);
+  let _turnFolds: Record<string, ChatTurnFold> = $state({});
+  let _openFolds: Record<string, boolean> = $state({});
   // Plain: read by message handlers, never rendered.
   let _turnAbandoned = false;
   const _stats = new AgentStats();
@@ -407,6 +452,7 @@ export function createAiChatSession(
     _inputValue = '';
     _isConnected = false;
     _isProcessing = false;
+    _backgroundWork = 0;
     _initialPromptSent = false;
     _scrollTop = 0;
     _agentCwd = null;
@@ -417,6 +463,8 @@ export function createAiChatSession(
     _providerNeedsInput = false;
     _lastActivityAt = Date.now();
     _bridgeFailure = null;
+    _turnFolds = {};
+    _openFolds = {};
     _stats.reset();
   }
 
@@ -443,6 +491,8 @@ export function createAiChatSession(
     set isConnected(v) { _isConnected = v; },
     get isProcessing() { return _isProcessing; },
     set isProcessing(v) { _isProcessing = v; syncStats(); },
+    get backgroundWork() { return _backgroundWork; },
+    set backgroundWork(v) { _backgroundWork = Math.max(0, v); },
     get initialPromptSent() { return _initialPromptSent; },
     set initialPromptSent(v) { _initialPromptSent = v; },
     get pendingStart() { return _pendingStart; },
@@ -482,9 +532,39 @@ export function createAiChatSession(
       _pendingFocus = null;
       return pending;
     },
+    get recheckRequest() { return _recheckRequest; },
+    requestRecheck() {
+      _recheckPending = true;
+      _recheckRequest++;
+    },
+    takeRecheck() {
+      const pending = _recheckPending;
+      _recheckPending = false;
+      return pending;
+    },
 
     get bridgeFailure() { return _bridgeFailure; },
     set bridgeFailure(v) { _bridgeFailure = v; },
+
+    get turnFolds() { return _turnFolds; },
+    applyTurnFold(fold: ChatTurnFold) {
+      const key = String(fold.ordinal);
+      const next: Record<string, ChatTurnFold> = { ..._turnFolds, [key]: fold };
+      // Bounded like the transcript: a fold whose turn has been trimmed off the view goes with it.
+      const keys = Object.keys(next);
+      if (keys.length > MAX_TURN_FOLDS) {
+        const shown = new Set(_messages.filter((m) => m.turnKey).map((m) => m.turnKey));
+        for (const k of keys) if (k !== key && !shown.has(k)) delete next[k];
+      }
+      _turnFolds = next;
+      if (fold.hasFold && !_messages.some((m) => m.role === 'tools' && m.turnKey === key)) {
+        setMessages([..._messages, { id: crypto.randomUUID(), role: 'tools', content: '', timestamp: new Date(), turnKey: key }]);
+      }
+    },
+    get openFolds() { return _openFolds; },
+    toggleFold(turnKey: string) {
+      _openFolds = { ..._openFolds, [turnKey]: !_openFolds[turnKey] };
+    },
 
     settleTurnLocally(message: string) {
       _isProcessing = false;
@@ -533,6 +613,8 @@ export function createAiChatSession(
       _pendingInputRequest = null;
       _providerNeedsInput = false;
       _bridgeFailure = null;
+      _turnFolds = {};
+      _openFolds = {};
       _stats.reset();
     },
 

@@ -11,10 +11,10 @@ using Xunit;
 namespace BeagleTerm.Tests.AgentEnvironment;
 
 /// <summary>
-/// Design D7 end to end, through a real daemon and a real (mock) agent process: the agent receives
-/// <c>beaglectl mcp</c> in <c>mcpServers</c> with its token in that entry's <c>env</c>, its own environment
-/// carries the same token, a <c>notice.post</c> made with that token is attributed to the chat, the token
-/// never reaches the chat or the daemon log, and closing the chat revokes it.
+/// Design D7 end to end, through a real daemon and a real (mock) agent process: the agent's own environment
+/// carries the same identity as the <c>beaglectl mcp</c> entry it was offered (<c>AcpMcpOffer</c>), a
+/// <c>notice.post</c> made with that token is attributed to the chat, the token never reaches the chat or the
+/// daemon log, and closing the chat (or the agent exiting) revokes it.
 /// </summary>
 [Trait("Category", "Integration")]
 [Collection("IntegrationServer")]
@@ -30,7 +30,9 @@ public sealed class AcpAgentIdentityIntegrationTests : IAsyncLifetime
         // A beaglectl for the daemon to name; the agent never runs it, it only reports what it was handed.
         File.WriteAllText(Path.Combine(_tools, OperatingSystem.IsWindows() ? "beaglectl.exe" : "beaglectl"), "");
         _server = BeagleTerm.SessionServer.SessionServer.CreateIsolatedForTests();
-        Handler.ToolDirectoryForTest = _tools;
+        Handler.McpToolDirectory = _tools;
+        // Not the test host's own BEAGLE_AGENT_PLUGIN: the offer is under test, not the developer's switch.
+        Handler.McpEnvironment = _ => null;
         _client = await DaemonWireClient.ConnectAsync(_server);
     }
 
@@ -56,7 +58,7 @@ public sealed class AcpAgentIdentityIntegrationTests : IAsyncLifetime
         Assert.False(created.TryGetProperty("error", out var createError), createError.ToString());
         var announced = await _client.WaitForNotificationAsync("acp.created");
         var processId = announced.GetProperty("params").GetProperty("processId").GetString()!;
-        Assert.StartsWith(AgentChatIdentities.IdPrefix, processId);
+        Assert.Equal(AgentChatCallers.CallerIdOf("d7-chat"), processId);
         var token = ProcessTokens.TokenOf(processId);
         Assert.NotNull(token);
 
@@ -99,7 +101,7 @@ public sealed class AcpAgentIdentityIntegrationTests : IAsyncLifetime
         var closed = await _client.RequestAsync("acp.close", new { sessionId = "d7-chat" });
         Assert.False(closed.TryGetProperty("error", out var closeError), closeError.ToString());
         Assert.Null(ProcessTokens.ProcessOf(token));
-        Assert.False(Handler.Identities.IsLive(processId));
+        Assert.False(AgentChatCallers.IsLive(processId));
         var refused = await _client.RequestAsync("notice.post", new { callerToken = token, scope = "host", title = "after close" });
         Assert.Equal("no-identity", refused.GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
     }
@@ -120,7 +122,7 @@ public sealed class AcpAgentIdentityIntegrationTests : IAsyncLifetime
         await _client.WaitForNotificationAsync("acp.exited");
 
         Assert.Null(ProcessTokens.ProcessOf(token));
-        Assert.False(Handler.Identities.IsLive(processId));
+        Assert.False(AgentChatCallers.IsLive(processId));
     }
 
     private int AgentPid(string sessionId)

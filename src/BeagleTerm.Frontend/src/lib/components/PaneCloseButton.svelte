@@ -5,6 +5,8 @@
    * ends running work.
    */
   import { closeActFor, type CloseAct } from '$lib/stores/process-close';
+  import { cliOf } from '$lib/stores/console.svelte';
+  import { desktopStore } from '$lib/stores/desktop.svelte';
 
   interface Props {
     desktopId: string;
@@ -20,7 +22,9 @@
 
   let { desktopId, processId, beforeClose, close }: Props = $props();
 
-  const act = $derived(close ?? closeActFor(desktopId, processId));
+  // The desktop's CLI has no ×: closing it is closing the desktop (its ⋯ offers that). docs/features/cli.md
+  const isCli = $derived(!close && cliOf(desktopStore.desktops.find((d) => d.id === desktopId))?.id === processId);
+  const act = $derived(isCli ? null : close ?? closeActFor(desktopId, processId));
 </script>
 
 {#if act}

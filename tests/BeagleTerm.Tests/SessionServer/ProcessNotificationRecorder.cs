@@ -20,6 +20,7 @@ internal sealed class ProcessNotificationRecorder : IDisposable
     private readonly ISessionBridge _bridge;
     private readonly ConcurrentDictionary<string, TaskCompletionSource<int?>> _exits = new();
     private readonly ConcurrentDictionary<string, StringBuilder> _output = new();
+    private readonly ConcurrentDictionary<string, System.Text.Json.JsonElement> _outcomes = new();
     private readonly ConcurrentDictionary<string, TaskCompletionSource> _outputSignals = new();
 
     public ProcessNotificationRecorder(ISessionBridge bridge)
@@ -53,6 +54,8 @@ internal sealed class ProcessNotificationRecorder : IDisposable
                         codeEl.ValueKind == System.Text.Json.JsonValueKind.Number
                 ? codeEl.GetInt32()
                 : null;
+            if (p.TryGetProperty("outcome", out var outcomeEl) && outcomeEl.ValueKind == System.Text.Json.JsonValueKind.Object)
+                _outcomes[processId] = outcomeEl.Clone();
             ExitEntry(processId).TrySetResult(code);
             if (_outputSignals.TryRemove(processId, out var signal)) signal.TrySetResult();
         }
@@ -64,6 +67,10 @@ internal sealed class ProcessNotificationRecorder : IDisposable
         if (!_output.TryGetValue(processId, out var sb)) return "";
         lock (sb) return sb.ToString();
     }
+
+    /// <summary>The <c>outcome</c> object its <c>process.exited</c> carried, or null.</summary>
+    public System.Text.Json.JsonElement? Outcome(string processId) =>
+        _outcomes.TryGetValue(processId, out var o) ? o : null;
 
     public bool HasExited(string processId) =>
         _exits.TryGetValue(processId, out var tcs) && tcs.Task.IsCompleted;

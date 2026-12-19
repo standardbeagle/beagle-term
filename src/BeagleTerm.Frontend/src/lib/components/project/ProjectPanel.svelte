@@ -11,6 +11,7 @@
    */
   import { onMount } from 'svelte';
   import { projectSummaryStore, PROJECT_DETAIL_POLL_MS } from '$lib/stores/project-summary.svelte';
+  import { whileVisible } from '$lib/stores/page-visibility.svelte';
   import type { ProjectView } from '$lib/types/project-summary';
   import { hostLabelOf } from '$lib/utils/host-name';
   import { agoText, countBadges, countsWithSharedRead, projectActivityState } from '$lib/utils/project-summary';
@@ -69,10 +70,9 @@
     const stopList = projectSummaryStore.start();
     closeBtn?.focus();
     void loadDetail();
-    const detailTimer = setInterval(() => {
-      if (typeof document === 'undefined' || document.visibilityState === 'visible') void loadDetail();
-    }, pollMs);
-    const tick = setInterval(() => { now = Date.now(); }, 1_000);
+    // Neither runs while the window cannot be seen (minimized included): see whileVisible.
+    const stopDetail = whileVisible(() => void loadDetail(), pollMs);
+    const stopTick = whileVisible(() => { now = Date.now(); }, 1_000);
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.stopPropagation();
@@ -83,8 +83,8 @@
     return () => {
       destroyed = true;
       stopList();
-      clearInterval(detailTimer);
-      clearInterval(tick);
+      stopDetail();
+      stopTick();
       window.removeEventListener('keydown', onKey, { capture: true });
     };
   });

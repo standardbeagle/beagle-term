@@ -37,7 +37,8 @@ function parseTiming(v: unknown): ProjectTiming {
 
 const COUNT_KEYS: Array<keyof ProjectCounts> = [
   'terminals', 'agents', 'agentsWorking', 'agentsNeedsInput', 'agentsIdle', 'agentsUnknown', 'unreadNotices',
-  'operationsRunning', 'operationsDone', 'operationsFailed', 'operationsCancelled', 'checksRunning'
+  'operationsRunning', 'operationsDone', 'operationsFailed', 'operationsCancelled', 'checksRunning',
+  'operationsWithFindings'
 ];
 
 function parseCounts(v: unknown): ProjectCounts {
@@ -295,13 +296,19 @@ export interface CountBadge { id: string; text: string; label: string; tone: 'at
 
 export function countBadges(c: ProjectCounts): CountBadge[] {
   const b: CountBadge[] = [];
-  if (c.agentsNeedsInput > 0) b.push({ id: 'waiting', text: `${c.agentsNeedsInput}?`, label: `${c.agentsNeedsInput} waiting for you`, tone: 'attention' });
+  const needs = `${c.agentsNeedsInput} need${c.agentsNeedsInput === 1 ? 's' : ''} you`;
+  if (c.agentsNeedsInput > 0) b.push({ id: 'waiting', text: needs, label: needs, tone: 'attention' });
   if (c.unreadNotices > 0) b.push({ id: 'notices', text: `✉${c.unreadNotices}`, label: `${c.unreadNotices} unread notice${c.unreadNotices === 1 ? '' : 's'}`, tone: 'attention' });
-  if (c.agents > 0) b.push({ id: 'agents', text: `${c.agentsWorking}/${c.agents}A`, label: `${c.agentsWorking} of ${c.agents} agent${c.agents === 1 ? '' : 's'} working`, tone: c.agentsWorking > 0 ? 'busy' : 'plain' });
+  // Words, not `1/1A 1T` (core-state UI, Decision 7): how many agents; the breakdown is the tooltip.
+  if (c.agents > 0) b.push({ id: 'agents', text: `${c.agents} agent${c.agents === 1 ? '' : 's'}`, label: `${c.agentsWorking} of ${c.agents} agent${c.agents === 1 ? '' : 's'} working · ${c.terminals} terminal${c.terminals === 1 ? '' : 's'}`, tone: c.agentsWorking > 0 ? 'busy' : 'plain' });
   const running = c.operationsRunning + c.checksRunning;
   if (running > 0) b.push({ id: 'running', text: `▶${running}`, label: `${running} check${running === 1 ? '' : 's'} or operation${running === 1 ? '' : 's'} running`, tone: 'busy' });
+  // Failed is the machinery's fault only (the daemon's outcome); an operation that ran and reported failing tests
+  // delivered its result, so it is a finding in a plain tone, never the red failed badge.
   if (c.operationsFailed > 0) b.push({ id: 'failed', text: `✕${c.operationsFailed}`, label: `${c.operationsFailed} operation${c.operationsFailed === 1 ? '' : 's'} failed`, tone: 'failed' });
-  b.push({ id: 'terminals', text: `${c.terminals}T`, label: `${c.terminals} terminal${c.terminals === 1 ? '' : 's'}`, tone: 'plain' });
+  if (c.operationsWithFindings > 0) b.push({ id: 'findings', text: `◆${c.operationsWithFindings}`, label: `${c.operationsWithFindings} operation${c.operationsWithFindings === 1 ? '' : 's'} reported findings`, tone: 'plain' });
+  // The terminal count only when there are no agents to name (then it is the one count left to say).
+  if (c.agents === 0 && c.terminals > 0) b.push({ id: 'terminals', text: `${c.terminals} terminal${c.terminals === 1 ? '' : 's'}`, label: `${c.terminals} terminal${c.terminals === 1 ? '' : 's'}`, tone: 'plain' });
   return b;
 }
 
