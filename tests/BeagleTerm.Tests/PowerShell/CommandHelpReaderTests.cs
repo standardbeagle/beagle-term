@@ -280,6 +280,102 @@ public sealed class CommandHelpReaderRunspaceTests : IDisposable
         Assert.Equal("string[]", path.Type);
     }
 
+    private void Run(string script)
+    {
+        using var ps = System.Management.Automation.PowerShell.Create();
+        ps.Runspace = _runspace;
+        ps.AddScript(script).Invoke();
+    }
+
+    [Theory]
+    [InlineData("function Arg-Free { Write-Output $args }", "free")]
+    [InlineData("function Arg-Splat { Get-Item @args }", "free")]
+    [InlineData("function Arg-EmptyParam { param() $args[0] }", "free")]
+    [InlineData("function Arg-None { 'hi' }", "none")]
+    [InlineData("function Arg-Advanced { [CmdletBinding()] param() 'hi' }", "none")]
+    // A nested block's $args are that block's, not the command's.
+    [InlineData("function Arg-Nested { 1..2 | ForEach-Object { $args } }", "none")]
+    [InlineData("function Arg-Declared($a) { $args }", null)]
+    [InlineData("function Arg-Block { param($a) }", null)]
+    public void ReadCommand_SaysHowAFunctionTakesArguments(string definition, string? expected)
+    {
+        Run(definition);
+        var name = definition.Split(' ', '(')[1];
+
+        var help = _reader.ReadCommand(name)!;
+
+        Assert.Equal(expected, help.Arguments);
+    }
+
+    [Fact]
+    public void ReadCommand_ANativeProgram_IsNativeWithItsPath()
+    {
+        var help = _reader.ReadCommand("dotnet");
+
+        Assert.NotNull(help);
+        Assert.Equal("native", help.Arguments);
+        Assert.False(string.IsNullOrEmpty(help.Path));
+    }
+
+    [Fact]
+    public void ReadCommand_ADynamicModule_IsNeverNamed()
+    {
+        Run("New-Module -ScriptBlock { function Get-DynProbe { $args } } | Import-Module");
+
+        var help = _reader.ReadCommand("Get-DynProbe")!;
+
+        Assert.Null(help.Module);
+        Assert.DoesNotContain("__DynamicModule_", help.Source ?? "");
+        Assert.Equal("free", help.Arguments);
+    }
+
+    [Fact]
+    public void ReadCommand_AFunctionFromAProfileFile_SaysProfile_AndFromAnyOtherFile_ItsPath()
+    {
+        var dir = Directory.CreateTempSubdirectory("bt-cmd-origin-");
+        try
+        {
+            var profile = Path.Combine(dir.FullName, "Microsoft.PowerShell_profile.ps1");
+            File.WriteAllText(profile, "New-Module -ScriptBlock { function Get-ProfileProbe { $args } } | Import-Module");
+            var other = Path.Combine(dir.FullName, "tools.ps1");
+            File.WriteAllText(other, "function global:Get-FileProbe { param([string]$Name) }");
+            Run($". '{profile}'; . '{other}'");
+
+            var fromProfile = _reader.ReadCommand("Get-ProfileProbe")!;
+            Assert.Equal("profile", fromProfile.Source);
+            Assert.Equal(Path.GetFileName(profile), Path.GetFileName(fromProfile.SourcePath));
+            Assert.Null(fromProfile.Module);
+
+            var fromFile = _reader.ReadCommand("Get-FileProbe")!;
+            Assert.EndsWith("tools.ps1", fromFile.Source);
+            Assert.Equal("tools.ps1", Path.GetFileName(fromFile.SourcePath));
+        }
+        finally { dir.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public void ReadCommand_AFunctionThePsBashRcDefined_SaysProfile_UntilItIsRedefined()
+    {
+        const string rc = "function cdsp-probe { $args }";
+        Run(rc);
+        CommandOrigin.RecordProfileFunctions(_runspace, "/home/u/.psbashrc", rc);
+
+        var help = _reader.ReadCommand("cdsp-probe")!;
+        Assert.Equal("profile", help.Source);
+        Assert.Equal("/home/u/.psbashrc", help.SourcePath);
+
+        Run("function cdsp-probe { 'mine now' }");
+        Assert.Null(_reader.ReadCommand("cdsp-probe")!.Source);
+    }
+
+    [Fact]
+    public void ReadCommand_ACmdlet_NamesItsModule()
+    {
+        var help = _reader.ReadCommand("Get-ChildItem")!;
+        Assert.Equal("Microsoft.PowerShell.Management", help.Source);
+        Assert.Null(help.Arguments);
+    }
+
     [Fact]
     public void Read_NoCommand_IsEmpty()
     {

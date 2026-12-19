@@ -37,7 +37,7 @@ internal sealed partial class AcpRpcHandler
             {
                 _chatCallers[sessionId] = 0;
                 return AgentChatCallers.Begin(sessionId, AgentChatCallers.NameFor(command), AgentChatCallers.AgentFor(command), cwd);
-            }, McpToolDirectory, McpSecrets, McpEnvironment, PtyEnvironment.DaemonSocketPath);
+            }, McpToolDirectory, McpSecrets, McpEnvironment, PtyEnvironment.DaemonSocketPath, AgentDefinitionOf(command));
         }
         catch (ArgumentException ex)
         {
@@ -56,9 +56,20 @@ internal sealed partial class AcpRpcHandler
         {
             offered = offered.ToArray(),
             withheld = offer.Withheld.Concat(filtered).Select(w => new { name = w.Name, reason = w.Reason }).ToArray(),
-            identity = AgentChatCallers.IsLive(AgentChatCallers.CallerIdOf(sessionId)) ? AgentChatCallers.CallerIdOf(sessionId) : null,
+            identity = ChatProcessIdOf(sessionId),
         };
     }
+
+    /// <summary>The registry entry <paramref name="command"/> resolves to, or null (unknown, or a bad command the create reports).</summary>
+    private static BeagleTerm.Acp.AcpAgentDefinition? AgentDefinitionOf(string? command)
+    {
+        try { return BeagleTerm.Acp.AcpService.ResolveAgent(command).Agent; }
+        catch (Exception ex) when (ex is BeagleTerm.Acp.AcpUserFacingException or ArgumentException) { return null; }
+    }
+
+    /// <summary>The caller id a live chat acts as (its <c>BEAGLE_PROCESS_ID</c>), or null when it has no identity.</summary>
+    internal static string? ChatProcessIdOf(string sessionId) =>
+        AgentChatCallers.IsLive(AgentChatCallers.CallerIdOf(sessionId)) ? AgentChatCallers.CallerIdOf(sessionId) : null;
 
     /// <summary>The chat ended (closed, exited, failed to start, the daemon disposed): revoke its identity. Idempotent.</summary>
     private void EndChatCaller(string sessionId)

@@ -146,7 +146,47 @@ public sealed class ConsolePromptBrokerTests
 
         broker.TryAnswer(open.PromptId, new ConsolePromptAnswer(new Dictionary<string, string> { ["token"] = Secret }));
         await asking.WaitAsync(TestTimeouts.Hang);
+        // Taken back once the answer is on its way, not before it (below): so eventually, and exactly once.
+        await AssertEventually(() => !withdrawn.IsEmpty);
         Assert.Equal(open.PromptId, Assert.Single(withdrawn));
+    }
+
+    /// <summary>
+    /// Taking the notice back writes the post store, which on a busy disk took 1.8 s; it ran before the answer was
+    /// handed to the host, so a Read-Host answered on the phone (and reported answered there) kept the desktop's block
+    /// asking (#478). The answer and <c>sm.promptClosed</c> must not wait on it.
+    /// </summary>
+    [Fact]
+    public async Task ASlowNoticeWithdraw_DelaysNeitherTheAnswerNorTheClose()
+    {
+        var broker = new ConsolePromptBroker { NoticeAfter = TimeSpan.Zero };
+        var noticed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        var withdrawn = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        broker.Waiting = (_, _) => noticed.TrySetResult();
+        // A withdraw that is still writing when the answer arrives; bounded past the wait below, so a regression fails
+        // there instead of hanging the run.
+        broker.Closed = (id, _, _) =>
+        {
+            release.Wait(TestTimeouts.Hang * 2);
+            withdrawn.TrySetResult(id);
+        };
+        var sink = new Sink();
+        var request = new ConsolePromptRequest(ConsolePromptKind.Fields, null, null, [new ConsolePromptField("name", "name")]);
+        var asking = broker.For("sm-1", "ex-1", sink.Reporter).AskAsync(request, CancellationToken.None);
+        var open = await OpenedPrompt(broker, sink);
+        await noticed.Task.WaitAsync(TestTimeouts.Hang);
+
+        Assert.True(broker.TryAnswer(open.PromptId, new ConsolePromptAnswer(new Dictionary<string, string> { ["name"] = "ada" }), ClientKinds.Desktop));
+
+        var answer = await asking.WaitAsync(TestTimeouts.Hang);
+        Assert.Equal("ada", answer.Values["name"]);
+        Assert.Contains(sink.Notifications, n => n.Contains("sm.promptClosed") && n.Contains("answered"));
+        Assert.Equal("name: ada", Assert.Single(sink.Transcript));
+        Assert.False(withdrawn.Task.IsCompleted);
+
+        release.Set();
+        Assert.Equal(open.PromptId, await withdrawn.Task.WaitAsync(TestTimeouts.Hang));
     }
 
     [Fact]

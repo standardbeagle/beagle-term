@@ -34,7 +34,10 @@ internal static class AgentChatCallers
     /// <summary>The caller id of the chat <paramref name="sessionId"/>.</summary>
     public static string CallerIdOf(string sessionId) => Prefix + sessionId;
 
-    /// <summary>Registers a chat and mints its token. Returns the token: put it ONLY in what the chat's own tools receive.</summary>
+    /// <summary>
+    /// Registers a chat and mints its token. Returns the token: put it ONLY in what the chat itself runs — its agent's
+    /// environment (<see cref="AcpAgentEnvironment"/>) and the tools it is offered — never on the wire, in a log or a transcript.
+    /// </summary>
     public static string Begin(string sessionId, string name, string? agent, string? cwd)
     {
         var id = CallerIdOf(sessionId);

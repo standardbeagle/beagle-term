@@ -30,10 +30,21 @@ public sealed record FormProblem(string Parameter, string Message);
 /// so no secret is ever in the line.</item>
 /// </list>
 /// Parameters are always written by name: a form's line should read the same as the form.
+/// <para>
+/// A command that takes free text after its name — a native program, or a function that reads <c>$args</c>
+/// (<see cref="ArgumentStyle.TakesFreeText"/>) — has one more value, <see cref="ArgumentsKey"/>: the words to put after
+/// it, written as typed (exactly what typing them on the command line would do), on one line.
+/// </para>
 /// </summary>
 public static class CommandLineBuilder
 {
     public const int MaxValueChars = 8192;
+
+    /// <summary>
+    /// The value holding a free-text command's arguments. No parameter can be named this: a parameter name is a
+    /// variable name, and <c>$</c> is not part of one.
+    /// </summary>
+    public const string ArgumentsKey = "$args";
     private static readonly TimeSpan PatternBudget = TimeSpan.FromMilliseconds(100);
 
     public static FormBuild Build(CommandFormSchema schema, string? setName, IReadOnlyDictionary<string, JsonElement> values)
@@ -84,6 +95,21 @@ public static class CommandLineBuilder
             if (problem is not null) { problems.Add(new FormProblem(p.Name, problem)); continue; }
             if (text is null) { if (p.Mandatory) missing.Add(p.Name); continue; }
             args.Append(" -").Append(p.Name).Append(p.Kind == FormKind.Bool ? ":" : " ").Append(text);
+        }
+
+        if (values.TryGetValue(ArgumentsKey, out var free) && !IsEmpty(free))
+        {
+            var text = free.ValueKind == JsonValueKind.String ? free.GetString()!.Trim() : null;
+            if (!ArgumentStyle.TakesFreeText(schema.Arguments))
+                problems.Add(new FormProblem(ArgumentsKey, $"{schema.Name} takes no free arguments"));
+            else if (text is null)
+                problems.Add(new FormProblem(ArgumentsKey, "Arguments are text"));
+            else if (text.Length > MaxValueChars)
+                problems.Add(new FormProblem(ArgumentsKey, "Too long"));
+            else if (text.Contains('\n') || text.Contains('\r'))
+                problems.Add(new FormProblem(ArgumentsKey, "Arguments go on one line"));
+            else if (text.Length > 0)
+                args.Append(' ').Append(text);
         }
 
         if (usesSelection) line.Append("$sel | ");

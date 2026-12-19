@@ -111,3 +111,71 @@ describe('command form', () => {
     expect((host!.querySelector('#cf-Name') as HTMLInputElement).value).toBe('bits');
   });
 });
+
+describe('command form for a command that takes free text', () => {
+  function setupFree(schema: CommandFormSchema, values: Record<string, unknown> = {}) {
+    const builds: Array<Record<string, unknown>> = [];
+    tryRequest.mockImplementation(async (type: string, payload: Record<string, unknown>) => {
+      if (type === 'sm:form-read') return { ok: true, value: { form: schema, values, fromSelection: false } };
+      builds.push(payload);
+      const args = (payload.values as Record<string, unknown>)['$args'];
+      return { ok: true, value: { commandLine: `${schema.name}${args ? ` ${args}` : ''}`, missing: [], problems: [], usesSelection: false, ready: true } };
+    });
+    const onRun = vi.fn();
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    mounted = mount(CommandForm as never, { target: host, props: { line: `${schema.name} work`, sessionManagerId: 'sm-1', onRun, onInsert: vi.fn(), onClose: vi.fn() } }) as Record<string, unknown>;
+    return { onRun, builds };
+  }
+
+  const cdsp = {
+    name: 'cdsp', commandType: 'Function', module: null, source: 'profile', sourcePath: '/home/u/.psbashrc', arguments: 'free',
+    synopsis: null, description: null, hasCommonParameters: false, hasDynamicParameters: false, noParameters: false, examples: [],
+    parameterSets: [{ name: '__AllParameterSets', isDefault: true, parameters: [] }],
+  } as CommandFormSchema;
+
+  it('a profile function that reads $args gets an Arguments field, prefilled from the line, and runs with it', async () => {
+    const { onRun, builds } = setupFree(cdsp, { $args: 'work' });
+    await settle(200);
+
+    const input = host!.querySelector('[data-testid="form-arguments"] input') as HTMLInputElement;
+    expect(input.value).toBe('work');
+    expect(host!.querySelector('[data-testid="form-source"]')?.textContent).toBe('profile');
+    expect(host!.querySelector('[data-testid="form-no-parameters"]')).toBeNull();
+    expect(builds.at(-1)?.values).toEqual({ $args: 'work' });
+
+    input.value = 'work --deep';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await settle(200);
+    expect(builds.at(-1)?.values).toEqual({ $args: 'work --deep' });
+    expect(host!.querySelector('[data-testid="form-line"]')?.textContent).toContain('cdsp work --deep');
+
+    const run = host!.querySelector('[data-testid="form-run"]') as HTMLButtonElement;
+    expect(run.disabled).toBe(false);
+    run.click();
+    expect(onRun).toHaveBeenCalledWith('cdsp work --deep');
+  });
+
+  it('a native program gets the same field, says what it is, and can be run', async () => {
+    const git = { ...cdsp, name: 'git', commandType: 'Application', source: null, sourcePath: null, arguments: 'native',
+      path: '/usr/bin/git', noParameters: true, parameterSets: [] } as CommandFormSchema;
+    const { onRun } = setupFree(git, { $args: 'work' });
+    await settle(200);
+
+    expect(host!.querySelector('[data-testid="form-arguments-note"]')?.textContent).toContain('/usr/bin/git');
+    expect(host!.textContent).not.toContain('is not a PowerShell command');
+    (host!.querySelector('[data-testid="form-run"]') as HTMLButtonElement).click();
+    expect(onRun).toHaveBeenCalledWith('git work');
+  });
+
+  it('a function that takes nothing says so, and the form still runs it', async () => {
+    const plain = { ...cdsp, arguments: 'none' } as CommandFormSchema;
+    const { onRun } = setupFree(plain);
+    await settle(200);
+
+    expect(host!.querySelector('[data-testid="form-arguments"]')).toBeNull();
+    expect(host!.querySelector('[data-testid="form-no-parameters"]')?.textContent).toContain('cdsp takes no parameters');
+    (host!.querySelector('[data-testid="form-run"]') as HTMLButtonElement).click();
+    expect(onRun).toHaveBeenCalledWith('cdsp');
+  });
+});

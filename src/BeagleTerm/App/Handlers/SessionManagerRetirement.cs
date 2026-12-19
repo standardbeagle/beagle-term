@@ -168,13 +168,20 @@ internal static class SessionManagerRetirement
     }
 
     /// <summary>
-    /// Of <paramref name="processIds"/>, the ones the daemon behind <paramref name="bridge"/> runs live
-    /// under a session manager it proves it does not hold (<c>sm.reconcile</c> says <c>known: false</c>):
-    /// terminals a live upgrade handed over without their manager. A restore that verifies them against
-    /// their owner's current manager does not find them in its list, and read them as casualties of a
-    /// restart while they ran. Empty on any answer that proves nothing; never throws.
+    /// Of <paramref name="processIds"/>, the ones the daemon behind <paramref name="bridge"/> runs live under a
+    /// session manager OTHER than the one a restore asked (<c>process.listActivity</c> names every live process
+    /// with its manager). A live process is never a casualty, whichever manager holds it:
+    /// <list type="bullet">
+    /// <item>a manager the daemon does not hold — a live upgrade handed the terminal over without it;</item>
+    /// <item>a manager it does hold that is not the owner's current one — the shell's manager was replaced on a
+    /// reconnect while the terminal it had started ran on under the old id, which every live upgrade then
+    /// rebuilt for that one terminal (the tablet's <c>/claude</c> in a local PowerShell, 2026-12-19: idle and
+    /// live, reported "lost · daemon restarted" because its record carried the pre-upgrade daemon's id).</item>
+    /// </list>
+    /// Only ever asked of the host that recorded the terminal, so the id is that host's own. Empty on any answer
+    /// that proves nothing; never throws.
     /// </summary>
-    internal static async Task<IReadOnlyList<string>> FindOrphanedAsync(ISessionBridge bridge,
+    internal static async Task<IReadOnlyList<string>> FindLiveElsewhereAsync(ISessionBridge bridge,
         IReadOnlyCollection<string> processIds, CancellationToken ct = default)
     {
         if (processIds.Count == 0) return [];
@@ -185,29 +192,14 @@ internal static class SessionManagerRetirement
             var live = LiveProcessManagers(await bridge.SendRequestAsync("process.listActivity", new { }, budget.Token)
                 .ConfigureAwait(false));
             if (live is null) return [];
-            var candidates = processIds.Distinct(StringComparer.Ordinal)
-                .Where(id => live.TryGetValue(id, out var sm) && !string.IsNullOrEmpty(sm))
-                .ToList();
-            var absent = new Dictionary<string, bool>(StringComparer.Ordinal);
-            var orphaned = new List<string>();
-            foreach (var id in candidates)
-            {
-                var sm = live[id]!;
-                if (!absent.TryGetValue(sm, out var gone))
-                {
-                    var reply = await bridge.SendRequestAsync("sm.reconcile", new { sessionManagerId = sm }, budget.Token)
-                        .ConfigureAwait(false);
-                    absent[sm] = gone = ProvesAbsent(reply);
-                }
-                if (gone) orphaned.Add(id);
-            }
-            if (orphaned.Count > 0)
-                DiagnosticLog.Log($"[SessionManagerRetirement] {orphaned.Count} recorded terminal(s) run under a manager the daemon does not hold: counted alive");
-            return orphaned;
+            var found = processIds.Distinct(StringComparer.Ordinal).Where(live.ContainsKey).ToList();
+            if (found.Count > 0)
+                DiagnosticLog.Log($"[SessionManagerRetirement] {found.Count} recorded terminal(s) run live under another manager: counted alive");
+            return found;
         }
         catch (Exception ex)
         {
-            DiagnosticLog.Log($"[SessionManagerRetirement] could not look for orphaned terminals: {ex.GetType().Name}");
+            DiagnosticLog.Log($"[SessionManagerRetirement] could not look for recorded terminals under other managers: {ex.GetType().Name}");
             return [];
         }
     }

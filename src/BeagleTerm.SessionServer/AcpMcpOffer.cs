@@ -14,8 +14,9 @@ namespace BeagleTerm.SessionServer;
 /// <item><b>BeagleTerm's own server</b>, always, as stdio: <c>beaglectl mcp</c> from this install, with the chat's
 /// own identity (<see cref="AgentChatCallers"/>) and this daemon's socket — what a terminal's agent gets through
 /// <see cref="AgentPluginEnvironment"/>. Off with <c>BEAGLE_AGENT_PLUGIN=off</c> (the daemon's environment, the
-/// same switch as a terminal's), with <c>mcp.beagleterm: false</c> (the Settings switch), or when this install
-/// has no <c>beaglectl</c>.</item>
+/// same switch as a terminal's), with <c>mcp.beagleterm: false</c> (the Settings switch), for an agent whose own
+/// configuration already registers it (<see cref="AcpAgentDefinition.SkipBeagleMcp"/>), or when this install has no
+/// <c>beaglectl</c>.</item>
 /// <item><b>The user's servers</b>, only those listed in Settings. Their environment and headers come from
 /// BeagleTerm secrets BY NAME, resolved from this daemon's own leases (<see cref="Secrets.SecretLeaseCache"/>) —
 /// a value never crosses the wire from the window and is never stored in settings, logged or journaled. A server
@@ -66,7 +67,8 @@ internal static partial class AcpMcpOffer
     /// is called only when BeagleTerm's server is offered, so a chat that gets none is minted nothing.
     /// </summary>
     internal static Result Build(string callerId, JsonElement? mcp, Func<string> token, string toolDirectory,
-        Secrets.SecretLeaseCache secrets, Func<string, string?>? environment = null, string? daemonSocket = null)
+        Secrets.SecretLeaseCache secrets, Func<string, string?>? environment = null, string? daemonSocket = null,
+        AcpAgentDefinition? agent = null)
     {
         environment ??= Environment.GetEnvironmentVariable;
         var servers = new List<AcpMcpServer>();
@@ -76,7 +78,7 @@ internal static partial class AcpMcpOffer
         var facts = mcp is { ValueKind: JsonValueKind.Object } o ? o : (JsonElement?)null;
 
         var wantOwn = facts is not { } f || !f.TryGetProperty("beagleterm", out var own) || own.ValueKind != JsonValueKind.False;
-        if (wantOwn && !SwitchedOff(environment) && BeaglectlPath(toolDirectory) is { } beaglectl)
+        if (wantOwn && agent?.SkipBeagleMcp != true && !SwitchedOff(environment) && BeaglectlPath(toolDirectory) is { } beaglectl)
         {
             var env = new List<AcpNameValue>
             {

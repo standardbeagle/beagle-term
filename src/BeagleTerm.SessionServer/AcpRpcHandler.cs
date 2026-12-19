@@ -103,6 +103,9 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
 
     private int _disposed;
 
+    /// <summary>Test seam: the environment the agent's is built from (default: the daemon's own).</summary>
+    internal System.Collections.IDictionary? ParentEnvironmentForTest { get; set; }
+
     public AcpRpcHandler(ConcurrentDictionary<string, ServerClient> clients, TranscriptStore? transcripts = null)
     {
         _journal = new AgentSessionJournal("acp", transcripts);
@@ -111,7 +114,12 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
         // recovered chats, never the daemon (and every live PTY it would otherwise host).
         try { _journal.RecoverFromStore(); }
         catch (Exception ex) { RpcErrorScrub.LogFault("acp transcript recovery", ex); }
-        _acp = new AcpService(msg => ServerLog.Log(msg));
+        // Redacted: the agent's stderr and its error texts reach this log, and an agent can print its own token.
+        _acp = new AcpService(msg => ServerLog.Log(ProcessTokens.Redact(msg)))
+        {
+            // D7: the terminal environment without `auto` secrets and, when the chat has one, its identity.
+            LaunchEnvironment = request => AcpAgentEnvironment.Build(request, parent: ParentEnvironmentForTest),
+        };
         // Before every handler below subscribes: the final fold then goes out ahead of acp.idle.
         _turns = new AcpTurnTracker(_acp);
         Action<string, ChatTurnFoldSnapshot> onTurnFold = (sid, fold) =>
@@ -754,6 +762,8 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
                 sessionId, correlationId, continued, contextRestored, place = PlaceNow(sessionId), queues = true,
                 permission = AcpPermissionPolicy.Wire(permission.Level), permissionSource = permission.Source,
                 mcp = McpWire(sessionId, mcp),
+                // The identity this agent posts and reports as (D7), null when it has none; a notice it posts names it.
+                processId = ChatProcessIdOf(sessionId),
             });
             ServerLog.Log($"ACP session created: id={sessionId} owner={client.Id[..Math.Min(8, client.Id.Length)]} " +
                 $"permission={AcpPermissionPolicy.Wire(permission.Level)} ({permission.Source})");
@@ -1097,6 +1107,8 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
             recoveredFromDaemonInstanceId = s.RecoveredFromDaemonInstanceId,
             agentSessionId = s.AgentSessionId,
             permission = _acp.PermissionOf(s.SessionId) is { } level ? AcpPermissionPolicy.Wire(level) : null,
+            // The identity a running agent posts and reports as (D7): its notices name this as their poster.
+            processId = ChatProcessIdOf(s.SessionId),
             // B11. Null for a recovered conversation: its agent is gone and so are its turns.
             turnState = _acp.TurnState(s.SessionId)?.ToWire(),
             // What a list of chats shows without opening one (the phone's): working, waiting on the user, where.
