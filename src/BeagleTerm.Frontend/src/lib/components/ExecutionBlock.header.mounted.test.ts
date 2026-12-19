@@ -318,10 +318,39 @@ describe('the one-row tile header (Decision 2)', () => {
     expect(onToggleFullscreen).toHaveBeenCalledTimes(1);
   });
 
-  it('leaves its place to the pane header when that header already shows it', async () => {
-    terminalPlaces.note('p-1', { folder: 'x', cwd: '/w/x', cwdSource: 'foreground' });
-    render({ placeShownByPane: true, homeHost: 'This PC' });
+  // The terminal in front of a console pane is its own identity: its block header says ITS place, whatever the pane's
+  // header (the shell's) says. It used to leave its place to the pane header, which then showed the program's place
+  // in the shell's row.
+  it('says its own place and project even when it is the live terminal in front of a console pane', async () => {
+    terminalPlaces.note('p-1', {
+      project: { key: 'k', name: 'tool', branch: 'fix/deploy' }, folder: null, cwd: '/w/tool/src', cwdSource: 'foreground'
+    });
+    render({ homeHost: 'This PC' });
     await tick();
-    expect(q('[data-testid="pty-cwd"]')).toBeNull();
+    expect(q('[data-testid="pty-cwd"]')?.getAttribute('data-path')).toBe('/w/tool/src');
+    expect(q('[data-testid="pane-project"]')?.textContent).toBe('tool');
+    expect(q('[data-testid="pane-branch"]')?.textContent).toContain('fix/deploy');
+  });
+
+  // Two kinds of container: a terminal in a shell's transcript is a card nested in the shell's frame; a terminal
+  // tile's block IS its pane and is not nested.
+  it('a terminal in a shell is an inset card of its own; a tile\'s block is not', async () => {
+    render({ inShell: true });
+    await tick();
+    expect(q('.execution-block')?.classList.contains('xterm-card')).toBe(true);
+    if (mounted) unmount(mounted);
+    host?.remove();
+    render({});
+    await tick();
+    expect(q('.execution-block')?.classList.contains('xterm-card')).toBe(false);
+  });
+
+  it('a plain command block in a shell is not a card', async () => {
+    render({ inShell: true, liveSessionId: undefined }, {
+      outputs: [{ type: 'text', block: { content: 'ok', stream: 'stdout', timestamp: '' } }], endTime: new Date(), exitCode: 0
+    });
+    await tick();
+    expect(q('.execution-block')?.classList.contains('xterm-card')).toBe(false);
   });
 });
+

@@ -1002,16 +1002,12 @@ import type { Execution } from '$lib/types';
     return paneHeaderFacts({
       process: p,
       chat: p.type === 'agent' ? overlay?.chatForProcess(processId) : undefined,
-      liveTerminalId: live ? liveSessionOf(live.id) ?? null : null,
+      fronted: !!live && !!liveSessionOf(live.id),
       state: paneStateOf(processId),
       homeHost
     });
   }
 
-  /** The pane's own header is drawn (a console pane in a split, or alone with its title). */
-  function paneHasHeader(processId: string): boolean {
-    return splitActive ? paneIds.includes(processId) : processId === foregroundId && splitsFromTitle(processId);
-  }
 
   const newestLivePty = (processId: string) => (paneLists.get(processId) ?? []).filter((e) => hasLivePty(e)).at(-1);
 
@@ -2245,8 +2241,8 @@ import type { Execution } from '$lib/types';
         onHeaderDrag={tile && !execution.endTime ? (e, el) => processDrag.press(e, desktopId!, tile, { el }) : undefined}
         focused={!!tile && !parked && (splitActive ? ownerId === foregroundId : true)}
         {homeHost}
+        inShell={!tile}
         headerTestId={tile && splitActive && !parked ? 'pane-title' : undefined}
-        placeShownByPane={!!inline && newestLivePty(ownerId)?.id === execution.id && paneHasHeader(ownerId)}
         mail={tile ? tileMail : undefined}
         {desktopId}
         ownerProcessId={ownerId || null}
@@ -2535,10 +2531,6 @@ import type { Execution } from '$lib/types';
     order: -1;
   }
 
-  .terminal.input-top :global(.command-input) {
-    border-top: none;
-    border-bottom: 1px solid var(--border-color);
-  }
 
   .executing {
     display: flex;

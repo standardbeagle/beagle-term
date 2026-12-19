@@ -122,10 +122,11 @@
     desktopId?: string | null;
     ownerProcessId?: string | null;
     /**
-     * Its pane's header already shows this terminal's place (it is the live terminal in front of a console pane):
-     * the block header leaves the place out, so it is said once.
+     * Drawn in a shell's transcript (its owner is a console pane, not a terminal tile): a terminal block is then a
+     * container of its own NESTED in the shell's frame — an inset card with its own header bar — so the CLI wrapper
+     * and the terminal running in it read as two things, never one.
      */
-    placeShownByPane?: boolean;
+    inShell?: boolean;
   }
 
   let {
@@ -134,7 +135,7 @@
     onPtySessionCreated, onPtySessionExited, liveSessionId, onStop, onDock, placementControls, closeControl, endedControls, onHeaderDrag, fillsPane = false, hiddenAttention = 0,
     stretched = false, onToggleStretch, onShowEarlier,
     focused = false, homeHost = null, headerTestId, mail, desktopId = null, ownerProcessId = null,
-    placeShownByPane = false
+    inShell = false
   }: Props = $props();
 
   // Drawn full size: the user's Fullscreen, a pane the block fills, or an agent terminal stretched to its pane.
@@ -341,6 +342,7 @@
   class:fills-pane={fillsPane}
   class:stretched={stretched && !isFullscreen}
   class:running-terminal={hasPty && !execution.endTime}
+  class:xterm-card={inShell && hasPty}
   class:recovered={!!execution.recovered}
   data-execution-id={execution.id}
   data-session-manager-id={execution.sessionManagerId || undefined}
@@ -487,9 +489,9 @@
         name={tileName}
         nameTitle={tileFacts.nameTitle}
         headerState={tileFacts.state}
-        place={placeShownByPane ? null : tileFacts.place}
-        project={placeShownByPane ? null : tileFacts.project}
-        machine={placeShownByPane && !tileFacts.machine.chip ? null : tileFacts.machine}
+        place={tileFacts.place}
+        project={tileFacts.project}
+        machine={tileFacts.machine}
         {desktopId}
         {ownerProcessId}
         badges={tileBadges}
@@ -794,6 +796,33 @@
 
   .running-terminal.fullscreen > .command-header {
     background: var(--bg-tertiary);
+  }
+
+  /* A terminal in a shell's transcript is a container nested in the shell's frame (inShell): an inset card one
+     border in, its own header bar on top, the terminal's background below. Neutral greys only (focus is not state);
+     the needs-you bar stays the header's own. */
+  .execution-block.xterm-card {
+    border: 1px solid var(--border-strong, var(--border-color));
+    border-radius: 6px;
+    background: var(--term-bg, var(--bg-primary));
+    overflow: clip;
+    margin: var(--spacing-xs) 0 var(--spacing-sm);
+  }
+  .execution-block.xterm-card > .command-header { background: var(--bg-secondary); }
+  .execution-block.xterm-card > .command-header:not(.tile-row) { padding: 2px var(--spacing-sm); border-bottom: 1px solid var(--border-color); border-radius: 0; }
+  .execution-block.xterm-card > .command-header.tile-row.focused { background: var(--bg-elevated); }
+  .execution-block.xterm-card:focus-within { border-color: var(--border-focus); }
+  /* Full size it is still a card in the shell's frame: inset, the frame's edge in sight around it. */
+  .execution-block.xterm-card.fullscreen:not(.stretched),
+  .execution-block.xterm-card.fullscreen:not(.stretched):has(.command-header.has-content) {
+    inset: var(--spacing-xs);
+    margin: 0;
+    /* The strip between the card and the frame is the frame's, not the transcript showing through. */
+    box-shadow: 0 0 0 var(--spacing-xs) var(--bg-primary);
+  }
+  .execution-block.xterm-card.fullscreen.stretched,
+  .execution-block.xterm-card.fullscreen.stretched:has(.command-header.has-content) {
+    margin: 0;
   }
 
   .earlier-btn {
