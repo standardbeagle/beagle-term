@@ -190,10 +190,10 @@ static void ConfigurePtyHost() =>
 
 static async Task<int> RunDaemonAsync(string[] args)
 {
+    ConfigurePowerShellSdk();
     // Outside every user project (LaunchDirectory.ForDaemon): the launch already put it there; this
     // covers a launcher that did not.
     LaunchDirectory.EnterDaemonDirectory();
-    ConfigurePowerShellSdk();
     // Before the first await, so the main thread does it (see ProcessTitle): a low-memory killer
     // matching `dotnet` — what builds are called — must be able to tell this process apart.
     ProcessTitle.Set(ProcessTitle.Daemon);
@@ -419,8 +419,8 @@ static async Task DisposeDaemonAsync(BeagleTerm.SessionServer.SessionServer serv
 
 static async Task<int> RunLocalAsync(string[] args)
 {
-    LaunchDirectory.EnterDaemonDirectory(); // as RunDaemonAsync
     ConfigurePowerShellSdk();
+    LaunchDirectory.EnterDaemonDirectory(); // as RunDaemonAsync
     ProcessTitle.Set(ProcessTitle.Daemon); // before the first await, on the main thread: see RunDaemonAsync
     if (ProcessTitle.OomStanding() is { } standing) ServerLog.Log(standing);
     SessionServer.LaunchArgs = args;

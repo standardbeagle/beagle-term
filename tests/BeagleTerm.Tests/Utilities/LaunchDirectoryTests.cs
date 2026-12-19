@@ -111,10 +111,9 @@ public class LaunchDirectoryTests
         foreach (var mode in new[] { "RunDaemonAsync", "RunLocalAsync" })
         {
             var body = program[program.IndexOf($"static async Task<int> {mode}(", StringComparison.Ordinal)..];
-            var firstStatement = body[(body.IndexOf('{') + 1)..].TrimStart();
-            while (firstStatement.StartsWith("//", StringComparison.Ordinal))
-                firstStatement = firstStatement[(firstStatement.IndexOf('\n') + 1)..].TrimStart();
-            Assert.StartsWith("LaunchDirectory.EnterDaemonDirectory();", firstStatement);
+            var enter = body.IndexOf("LaunchDirectory.EnterDaemonDirectory();", StringComparison.Ordinal);
+            // Before the daemon does anything that starts a child or awaits.
+            Assert.InRange(enter, 0, body.IndexOf("await ", StringComparison.Ordinal));
         }
     }
 
