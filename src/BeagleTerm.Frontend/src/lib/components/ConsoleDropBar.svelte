@@ -100,7 +100,7 @@
   .target.lit {
     border-style: solid;
     border-color: var(--accent, #8ab4f8);
-    color: var(--fg, #e8eaed);
+    color: var(--fg-primary, #e8eaed);
   }
   @media (prefers-reduced-motion: no-preference) {
     .target { transition: border-color 0.1s; }
