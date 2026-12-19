@@ -952,6 +952,39 @@ public sealed partial class FleetOveruseTests
     }
 
     [Fact]
+    public async Task AChainOfNestedRuns_IsCountedOnce_NotOncePerLink()
+    {
+        // runner-a, 2026-12-19: fleet-run's job ran `tman gate`, whose wrapper ran the shimmed `dotnet test` — a nested
+        // run inside a nested run, each tree holding the next. The job's scope held the work to a 4.5-core quota, and the
+        // check read 8.9 (gate + dotnet test) against 2 booked, three incidents in a row. Here 3 are booked, so the
+        // threshold is max(4.5, 5) = 5: 4.4 cores counted once is no incident, counted twice (8.7) it was one.
+        var rig = new Rig();
+        rig.Runs.Add(new Run { Id = "outer", Booked = 3, CoresNow = 4.4, BookedMem = 8192, MemNow = 3000 });
+        rig.Runs.Add(Nested("gate", "outer", 4.4, mem: 3000));
+        rig.Runs.Add(Nested("dotnet-test", "gate", 4.3, mem: 2900));
+        await rig.PollForAsync(TimeSpan.FromMinutes(10));
+        Assert.Empty(rig.Check.Episodes);
+    }
+
+    [Fact]
+    public void Subjects_SumsTheNestedRunsNearestTheRoot_AndOneWhoseNestedParentIsNotRunning()
+    {
+        Run[] runs =
+        [
+            new() { Id = "outer", Booked = 2, CoresNow = 0.1, MemNow = 100 },
+            Nested("gate", "outer", 4, mem: 2000),
+            Nested("dotnet", "gate", 3.9, mem: 1900),               // in gate's tree: not summed again
+            new() { Id = "ended", Parent = "outer", Booked = 0, BookedMem = 0, CoresNow = 0, State = "exited", Queue = null!, Pid = null },
+            Nested("orphaned", "ended", 1.5, mem: 500),               // its parent ended, so it left that tree: its own
+        ];
+        var allocs = runs.Select(r => new FleetAllocationWire(r.Id, Box, r.Queue, r.Kind, r.State, null, null, [], null, null, null, null,
+            r.Booked, r.BookedMem, null, null, null, null, null, null, r.Hold, false, false, "tman", TmanId: r.Id,
+            CurrentCores: r.CoresNow, CurrentMemMb: r.MemNow, TmanParentId: r.Parent));
+        var only = Assert.Single(OveruseRule.Subjects(allocs));
+        Assert.Equal(("outer", 3, 5.5, 2500L), (only.Run.Id, only.Nested, only.CurrentCores!.Value, only.CurrentMemMb!.Value));
+    }
+
+    [Fact]
     public async Task NestedRunsInAnAdmittedHold_AreJudgedAgainstTheHoldsBooking()
     {
         // `fleet-run hold -- <cmd>` books a hold; tman measures nothing for the hold, so its nested runs are its use.
