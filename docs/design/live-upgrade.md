@@ -109,7 +109,7 @@ The handover moves **terminals**: `process.*` PTY processes (`ManagedProcess` wi
 | Screen and scrollback | `PtyScreen.TrySerialize()` — the same snapshot an attach paints — fed into the new daemon's fresh screen. The ring is not moved: it is a hand-off buffer behind the screen |
 | Geometry, cell size | `cols`/`rows`, `cellWidth`/`cellHeight` |
 | Identity | process id, session-manager id, command, args, name, start time, launch cwd |
-| `BEAGLE_PROCESS_TOKEN`, `PROGRAM_QUESTION_TOKEN` | the token strings, re-registered under the same process id (`ProcessTokens.Restore`), so a `beaglectl` already running in the terminal still proves who it is |
+| `BEAGLE_PROCESS_TOKEN`, `PROGRAM_QUESTION_TOKEN` | the token strings, re-registered under the same process id (`ProcessTokens.Restore`), so a `bctl` already running in the terminal still proves who it is |
 | tmux pane | number, window, title, cwd (`PaneRegistry.Restore`, which also moves the allocator past them) |
 | Where the terminal is | what its shell last reported (`OSC 7` / `OSC 9;9`: `reportedCwd`, `reportedCwdHost`) — the only fact that follows a PowerShell's `Set-Location`; the adopter asks the foreground of an adopted master exactly as before (`PtyScreenOwners.For`), so the Claude a shell started elsewhere is still placed where it runs. Without them an adopted terminal fell back to its shell's own directory: the wrong project on the terminal list, the wrong start for a split beside it (`process.spawn {cwdOf}`), and the wrong directory for a restart to resume a conversation in |
 | What the program said about itself | status line, progress, OSC 1337 user variables, badges, OSC 7501 status records (oldest first) and whether a real report muted the aliases (`HandedProgramState`; restored after the screen, since a reset in the snapshot clears records). The window title rides the screen snapshot (OSC 0) |
@@ -120,7 +120,7 @@ The handover moves **terminals**: `process.*` PTY processes (`ManagedProcess` wi
 | An agent terminal's fleet slot | the hold itself where tman has `tman hold transfer` and the adopter's `hello` says `slots: "transfer"`: the manifest's `agentSlot` names the booking (`tmanId`, `holdLabel`), the donor moves it to the successor's pid once it serves (`--from <donor> --to <successor>`), and the adopter claims it (`--to <self>`, a success if it is already there) once the donor has exited (or after 30 s) — the booking never leaves the queue, so no waiter takes the slot in between. Otherwise (an older tman or peer, a failed move) the donor releases it once the successor serves and the adopter books it again with `tman hold --running`; that rebook left a gap a waiter could take. Either way exactly one daemon books each terminal. A second upgrade before the claim hands the record on |
 | Session managers that own a terminal | id, index key, connection kind/URI, cwd — the new daemon rebuilds each (a fresh runspace) under the **same id and index key**, so a reconnecting GUI's `sm.connect` reattaches it and `sm.stop` still finds its terminals |
 | The agent's activity | `HandedActivity`: the lifecycle report its hooks sent (`ReportLifecycle`) with the number of writes since it — the input mark is a per-process counter, so it moves as a distance and is re-based on the adopter's counter; an RPC report; the background work it reported and the hold that put the verdict under; when output last came; and the questions waiting on the user (below) |
-| Questions waiting on the user | each open `BeginUserWait` (a `surface.waitEvent` long-poll, a notice's answer thread) and the last lapsed one with its time. The long-poll itself was a connection to the donor and dies with it, so the adopter holds each handed question (`HandedUserWaitHold`, 3 min — `beaglectl`'s reconnect window) until it is settled, its caller polls again (the poll's own wait takes over), or the hold runs out. An unanswered question therefore reads `needs-input` across the upgrade (#134), never `working` |
+| Questions waiting on the user | each open `BeginUserWait` (a `surface.waitEvent` long-poll, a notice's answer thread) and the last lapsed one with its time. The long-poll itself was a connection to the donor and dies with it, so the adopter holds each handed question (`HandedUserWaitHold`, 3 min — `bctl`'s reconnect window) until it is settled, its caller polls again (the poll's own wait takes over), or the hold runs out. An unanswered question therefore reads `needs-input` across the upgrade (#134), never `working` |
 | Surfaces | every surface a moving process has up, its review state, and the user's acts queued on it (`HandedSurfaceOwner`): a caller that polls again finds its question, and an answer given during the upgrade is waiting for it |
 
 The environment, the cwd and the open files of a child are the child's own and never move.
@@ -381,7 +381,7 @@ drains the master, and reports the exit (with the code if the donor had collecte
 
 The adopter binds the same socket path, so every client's reconnect lands on it: the GUI's
 `LocalSessionBridge` / `WslConnection` / `WorkspaceConnection` reconnect loop, beagle-web through
-the GUI, and `beaglectl` on its next call. The donor tells its clients `server.upgrading
+the GUI, and `bctl` on its next call. The donor tells its clients `server.upgrading
 {instanceId, successorPid}` before it releases the endpoint, so a GUI knows the drop is an upgrade
 and reconnects at once instead of backing off.
 
@@ -421,7 +421,7 @@ under that id, so `sm.reconcile` knows it and `sm.attach` can name it.
 current, and the runspaces really were rebuilt; the transcript seeding rule ("seed when the file is
 another daemon's") is exactly right for them.
 
-A `beaglectl` already running inside a terminal (an agent's MCP server) keeps its token, which the
+A `bctl` already running inside a terminal (an agent's MCP server) keeps its token, which the
 adopter resolves to the same process.
 
 ## 8. Limits, stated
@@ -447,9 +447,9 @@ adopter resolves to the same process.
   state, which only a handover writes.
 - **A kernel older than 5.3** (no pidfd) refuses the handover.
 - **A handed question is held 3 minutes** for its caller to poll again (§4). A caller that does
-  not follow the daemon (a `beaglectl` older than this, or a script's own client) finds the
+  not follow the daemon (a `bctl` older than this, or a script's own client) finds the
   question still asked when it next polls, but the terminal stops reading `needs-input` once the
-  hold runs out. `beaglectl`'s `surface wait`, `surface_ask`, `surface_wait_event` and interviews
+  hold runs out. `bctl`'s `surface wait`, `surface_ask`, `surface_wait_event` and interviews
   follow a replace (`followingCaller`), as `op wait` does.
 
 ## 9. Status
@@ -469,7 +469,7 @@ adopter resolves to the same process.
 | Windows: PTY host (§10), versioned host protocol, host-mode handover over a named pipe (manifest format 2), `server.upgrade` enabled off Linux | phase 3 (stacked PR) |
 | Installer swaps first, then runs the NEW build's `--stop-local --live-first` (§10.5) | phase 3 |
 | PowerShell runspaces surviving an upgrade: one runspace host per session (§11) | phases A-B (stacked PRs) |
-| The agent's activity (lifecycle report, input marks, background hold), questions waiting on the user and the surfaces behind them carried; `beaglectl` surface waits follow a replace | done |
+| The agent's activity (lifecycle report, input marks, background hold), questions waiting on the user and the surfaces behind them carried; `bctl` surface waits follow a replace | done |
 | Pipes processes in the PTY host (`spawn {stdio: true}`, feature `stdio`) and handed over with their line-protocol state (manifest `pipes`, adopter feature `pipes`) | done |
 | ACP agents over the host's stdio session (§8) | later |
 | Adopting a crashed daemon's host sessions (today a fresh daemon ends them), pipes processes included | later |
@@ -590,7 +590,7 @@ daemon ever runs from `<appDir>` or `<appDir>.old`.
 
 - Each image names its install in `.image-source`. The installer and `push-windows-apply.ps1` find
   the install's daemons by it (`Get-ImageDaemons`), and terminals get the install's tools
-  (`beaglectl`, the tmux shim, the agent plugin: `ServerImage.ToolDirectory`), which outlive the
+  (`bctl`, the tmux shim, the agent plugin: `ServerImage.ToolDirectory`), which outlive the
   image.
 - An image is removed only when a rename of the whole directory succeeds — refused while anything
   runs from it — so a sweep never deletes part of a running daemon. Sweeps run whenever an image is

@@ -6,7 +6,7 @@ head:
     content: How BeagleTerm compares - terminals, tmux and agents
 ---
 
-BeagleTerm keeps your shells and coding agents running after you close the terminal window. Its session server runs on your own machine. Use `/wsl` for a Linux x64 WSL distro or `/workspace user@host` for a Linux x64 SSH host, and BeagleTerm deploys the server there for you; raw `/ssh` and `/docker` tabs do not persist. It also collects your coding agents' approvals and questions in one Inbox and exposes an MCP server (`beaglectl mcp`) the agents can call. Start with the table below to compare BeagleTerm with what you run today.
+BeagleTerm keeps your shells and coding agents running after you close the terminal window. Its session server runs on your own machine. Use `/wsl` for a Linux x64 WSL distro or `/workspace user@host` for a Linux x64 SSH host, and BeagleTerm deploys the server there for you; raw `/ssh` and `/docker` tabs do not persist. It also collects your coding agents' approvals and questions in one Inbox and exposes an MCP server (`bctl mcp`) the agents can call. Start with the table below to compare BeagleTerm with what you run today.
 
 ## Which tool to look at
 

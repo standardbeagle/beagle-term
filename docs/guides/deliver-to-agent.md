@@ -9,7 +9,7 @@ proven.
 
 ## The entry point
 
-    beaglectl msg deliver --to <target> [--from-label <tool>] [--thread <id>] [--json] -- <text>
+    bctl msg deliver --to <target> [--from-label <tool>] [--thread <id>] [--json] -- <text>
 
 | `--to` | Means |
 |---|---|
@@ -27,28 +27,28 @@ typed, or, on standard error, `<messageId> failed: <why>` with exit code 1. `--j
 
 Then ask what became of it:
 
-    beaglectl msg status <messageId…> [--json]
+    bctl msg status <messageId…> [--json]
 
 | state | Means |
 |---|---|
 | `queued` | in the agent's mailbox, not yet handed over |
-| `read` | taken. `via` says how: `hook` (the agent was shown it), `socket` (pushed into its inbox), `recv` / `ack` (the agent read it with `beaglectl msg` or the MCP tools) |
+| `read` | taken. `via` says how: `hook` (the agent was shown it), `socket` (pushed into its inbox), `recv` / `ack` (the agent read it with `bctl msg` or the MCP tools) |
 | `dropped` | the terminal exited with it unread |
 | `unknown` | never sent from here, or past the receipt window (the last 4096 messages) |
 
 The same is available on the daemon socket and over MCP:
 
-- **JSON-RPC** on the session server socket that `beaglectl` dials:
+- **JSON-RPC** on the session server socket that `bctl` dials:
   `msg.send {to, text, label?, thread?}` → `{messageId, results: [{address, status, …}]}`, and
   `msg.status {ids}`. Inside a BeagleTerm terminal, pass the terminal's `BEAGLE_PROCESS_TOKEN` as
-  `callerToken` so the daemon knows which process you are. `beaglectl` does this for you.
-- **MCP** (`beaglectl mcp`): `message_deliver {to, text, label?}` and `message_status {ids}`.
+  `callerToken` so the daemon knows which process you are. `bctl` does this for you.
+- **MCP** (`bctl mcp`): `message_deliver {to, text, label?}` and `message_status {ids}`.
 
 ## How the agent receives it (no typing)
 
 The daemon puts the message in the terminal's mailbox. What happens next depends on the agent:
 
-- **Claude Code, with the beagleterm plugin** (`beaglectl agents setup claude`, or the plugin directory
+- **Claude Code, with the beagleterm plugin** (`bctl agents setup claude`, or the plugin directory
   BeagleTerm names in every terminal). The plugin's hooks hand the mail over after each tool call and
   on each new prompt, as context. They also hand it over when the agent is about to stop: the stop is
   blocked with the mail as its reason, so the agent reads it before it goes idle. Each message is acked
@@ -57,9 +57,9 @@ The daemon puts the message in the terminal's mailbox. What happens next depends
   its terminal naming the message ids (never the text), only while it is idle and the user has no
   unsent line there. Turn it off for a session server with `BEAGLE_MAILBOX_PING=off`. The user decides
   that.
-- **Codex, Gemini and other agents** read their mailbox with `beaglectl msg recv` or the MCP tools
+- **Codex, Gemini and other agents** read their mailbox with `bctl msg recv` or the MCP tools
   `message_read` / `message_ack`. Where their CLI has a hook that can add context, the same
-  `beaglectl msg hook <event>` command prints Claude Code's hook format. Adapting it to another CLI's
+  `bctl msg hook <event>` command prints Claude Code's hook format. Adapting it to another CLI's
   format is a small wrapper. The idle ping covers Codex and Gemini too.
 
 Nothing is typed into the agent's prompt by this route, apart from that idle-ping line.
@@ -90,7 +90,7 @@ The hooks hand over the daemon's framing (the same for every route):
 
 `host/target` is relayed by the BeagleTerm window. Session servers never talk to each other directly.
 If no window is open, delivery fails with `no-window` and names the host. Messages are queued only on
-the target's host, not held on yours. `beaglectl msg peers --agents` lists the agents on every
+the target's host, not held on yours. `bctl msg peers --agents` lists the agents on every
 connected host with the addresses to use.
 
 ## Experimental: pushing into Claude Code's own inbox (off by default)
@@ -112,6 +112,6 @@ the user. Treat this as a preview. The hooks are the supported route.
 
 ## Checking that BeagleTerm can do this
 
-`beaglectl capabilities` (or the daemon's `server.capabilities`) lists `msg.deliver` (`self`, `pid:N`,
+`bctl capabilities` (or the daemon's `server.capabilities`) lists `msg.deliver` (`self`, `pid:N`,
 `label`, `msg.status`, agent framing) and `msg.remote` (`host/target`). An older session server
 refuses `pid:`/`self` as `no-recipient`.

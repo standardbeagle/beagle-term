@@ -76,7 +76,7 @@ A test fails because the mechanism is wrong, never because the machine was slow.
 `scripts/test-resources.ps1` beside every run: every 5s it writes the machine's CPU split into the
 run's own process tree and everything else (`foreignCpuPct`, the top foreign processes), memory,
 load or processor queue, and — through the optional fleet side, `scripts/test-resources-fleet.ps1` —
-what the scheduler had booked beside the run (BeagleTerm's `beaglectl fleet top`, else the host's
+what the scheduler had booked beside the run (BeagleTerm's `bctl fleet top`, else the host's
 `tman queue`). The samples land in `test-results/runs/<runId>.resources.jsonl` and are kept while
 an overrun or failure of that run needs them. `perf-budgets.ps1` classifies each overrun at its
 nearest sample: `overloaded` (foreign CPU >= 25%, memory under 10%, other runs admitted, or

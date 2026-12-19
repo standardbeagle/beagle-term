@@ -19,13 +19,13 @@ percentage, a stable `app` name, and a base64 one-line `title` and `msg`. With a
 becomes a separate task record, such as `build/test`.
 
 ```sh
-beaglectl activity status working --app cargo --msg "Compiling 12 crates" --progress 40
-beaglectl activity status blocked --kind permission --app terraform --msg "Apply 3 to add?"
-beaglectl activity status blocked --kind question --msg "Which branch should I rebase onto?"
-beaglectl activity status done  --app cargo --msg "Built in 41s"
-beaglectl activity status error --app cargo --msg "2 errors in src/main.rs"
+bctl activity status working --app cargo --msg "Compiling 12 crates" --progress 40
+bctl activity status blocked --kind permission --app terraform --msg "Apply 3 to add?"
+bctl activity status blocked --kind question --msg "Which branch should I rebase onto?"
+bctl activity status done  --app cargo --msg "Built in 41s"
+bctl activity status error --app cargo --msg "2 errors in src/main.rs"
 
-# Without beaglectl:
+# Without bctl:
 printf '\033]7501;state=working:app=cargo:progress=40:msg=%s\033\\' \
   "$(printf %s 'Compiling 12 crates' | base64 | tr -d '\n')" > /dev/tty
 ```
@@ -98,27 +98,27 @@ or you close it. It survives the daemon restarting: it is kept in the daemon's t
 After a restart, the lost terminal's marker offers **Resume** instead of **Restart**. Resume runs
 that argv in that directory as a new terminal in the same place. Nothing is relaunched
 automatically. Without a record, the marker offers Restart, which runs the recorded command line.
-The token is a secret: it never appears in logs, events or RPC replies, and `beaglectl` never
+The token is a secret: it never appears in logs, events or RPC replies, and `bctl` never
 prints it. A daemon that runs as root, or on a host where owners cannot be checked (macOS,
 Windows), sets no token.
 
-#### Reporting from a script: `beaglectl resume`
+#### Reporting from a script: `bctl resume`
 
 ```sh
-beaglectl resume set --cwd "$PWD" -- nvim -S "$HOME/.local/state/nvim/session.vim"
-beaglectl resume clear
+bctl resume set --cwd "$PWD" -- nvim -S "$HOME/.local/state/nvim/session.vim"
+bctl resume clear
 ```
 
 `set` writes the report to `/dev/tty` with the MAC computed from `$OSC7577_TOKEN`. Each word after
 `--` is one argument, never shell text. The program must be a bare command name or an absolute
 path: a relative path is refused, because it would mean something else wherever the resume runs.
 `--cwd` must be absolute, and no environment variables are ever sent. The owner is the caller's
-parent process (the shell or program that ran `beaglectl`); name another with `--pid N`. Outside
+parent process (the shell or program that ran `bctl`); name another with `--pid N`. Outside
 a terminal that offers resume (no token) both verbs do nothing and succeed, unless `--strict`.
 
 #### Claude Code: the SessionStart hook
 
-`beaglectl resume claude-hook` is a Claude Code `SessionStart` hook. It reads the hook's JSON on
+`bctl resume claude-hook` is a Claude Code `SessionStart` hook. It reads the hook's JSON on
 stdin and reports `claude <the flags your claude had> --resume <session_id>`, in the session's
 directory. The flags are your own: `--dangerously-skip-permissions` comes back only if the claude
 you started had it, `--model` and `--add-dir` keep their values, and the options that pick a
@@ -128,7 +128,7 @@ up from the hook through its shell, so the record clears when claude exits. A ne
 `/clear` reports again, so the record always names the conversation on screen. The hook never
 writes to stdout (that becomes Claude's context) and always succeeds.
 
-The beagleterm agent plugin installs it, and so does `beaglectl hooks install claude`.
+The beagleterm agent plugin installs it, and so does `bctl hooks install claude`.
 
 #### Agent chats use the same records
 
@@ -145,17 +145,17 @@ daemon running as root or elevated keeps no records unless `BEAGLE_RESUME_ALLOW_
 
 ## Ready-made hooks
 
-`beaglectl hooks print <claude|codex|gemini>` prints the config for that CLI.
+`bctl hooks print <claude|codex|gemini>` prints the config for that CLI.
 
-`beaglectl hooks install <claude|codex|gemini>` merges it into that CLI's settings file (`~/.claude/settings.json`, `~/.gemini/settings.json`, `~/.codex/config.toml`). It keeps your existing settings and hooks, skips an event that already reports to BeagleTerm, and saves the previous file as `<name>.beagle-bak-<time>` before writing. `--dry-run` shows the result without writing, and `--project` targets the current directory's `.claude/settings.json` or `.gemini/settings.json`. It refuses a settings file that is not plain JSON, and a Codex config that already sets `notify`, and tells you to merge by hand with `hooks print`.
+`bctl hooks install <claude|codex|gemini>` merges it into that CLI's settings file (`~/.claude/settings.json`, `~/.gemini/settings.json`, `~/.codex/config.toml`). It keeps your existing settings and hooks, skips an event that already reports to BeagleTerm, and saves the previous file as `<name>.beagle-bak-<time>` before writing. `--dry-run` shows the result without writing, and `--project` targets the current directory's `.claude/settings.json` or `.gemini/settings.json`. It refuses a settings file that is not plain JSON, and a Codex config that already sets `notify`, and tells you to merge by hand with `hooks print`.
 
 | CLI | Mapping |
 |---|---|
-| Claude Code | `UserPromptSubmit` -> working, `Notification` -> needs-input (with Claude's message), `Stop` -> idle, `SessionStart` -> resume record (`beaglectl resume claude-hook`) |
+| Claude Code | `UserPromptSubmit` -> working, `Notification` -> needs-input (with Claude's message), `Stop` -> idle, `SessionStart` -> resume record (`bctl resume claude-hook`) |
 | Codex | `notify` program: turn complete -> idle + a notification |
 | Gemini CLI | notification hook -> needs-input, after-agent hook -> idle (event names vary by release; check your version) |
 
-On native Windows there is no `/dev/tty`; use `beaglectl activity report --state working|needs-input|idle
+On native Windows there is no `/dev/tty`; use `bctl activity report --state working|needs-input|idle
 [--status text] [--progress N] [--notify body] [--notify-title title]` instead. It reads `BEAGLE_PROCESS_ID` from the
 terminal's environment.
 

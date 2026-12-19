@@ -1,10 +1,10 @@
 # Read-only terminals fed from a stream
 
-`beaglectl term create --readonly --from-stdin` makes a terminal that runs nothing and shows what is
+`bctl term create --readonly --from-stdin` makes a terminal that runs nothing and shows what is
 piped into it. It exists so a tool that already owns some processes (agnt's dev servers) can give each
 one its own BeagleTerm pane without a shell and a monitor process per pane.
 
-    npm run dev 2>&1 | beaglectl term create --readonly --from-stdin --title web --desktop Dev
+    npm run dev 2>&1 | bctl term create --readonly --from-stdin --title web --desktop Dev
 
 The command prints one JSON line (the `process.createReadonly` reply, below), then streams stdin into the
 terminal until EOF.
@@ -52,8 +52,8 @@ Both methods are on the session-server socket (JSON-RPC, one object per line), l
 
 `process.createReadonly {sessionManagerId, title?, cols?, rows?, onEnd?, desktop?, tags?}`
 
-- `sessionManagerId`: any session manager on the daemon; `beaglectl` uses `sm.connect {connectionKind:
-  "local", sessionKey: "beaglectl-cli"}`, the same one `op start` uses.
+- `sessionManagerId`: any session manager on the daemon; `bctl` uses `sm.connect {connectionKind:
+  "local", sessionKey: "bctl-cli"}`, the same one `op start` uses.
 - `cols` / `rows`: the screen's size, default 120x40. A window that shows it may resize it.
 - `onEnd`: `"keep"` (default) or `"close"` — see Ending.
 - `desktop`: a desktop reference (name, id or id prefix). The windows are asked to show the terminal there
@@ -88,7 +88,7 @@ Only the creator: the connection that called `process.createReadonly`, or a call
 `BEAGLE_PROCESS_TOKEN` proves it is the terminal that created it (security requirement 6 — a claimed id
 counts for nothing). Anyone else is `not-feeder`.
 
-There is no separate "feed this terminal by id" verb in `beaglectl`: a feed belongs to its creating
+There is no separate "feed this terminal by id" verb in `bctl`: a feed belongs to its creating
 connection's lifetime (see Ending), so a second command could only feed while the first still runs. A tool
 that wants several feeds keeps one connection and feeds them all over it, as agnt's daemon would.
 
@@ -96,7 +96,7 @@ that wants several feeds keeps one connection and feeds them all over it, as agn
 
 When the creating connection goes away, or a feed carries `eof`, the feed ends:
 
-- `onEnd: "keep"` (default; `beaglectl`'s `--keep`): the terminal stays, live, with its final screen. It
+- `onEnd: "keep"` (default; `bctl`'s `--keep`): the terminal stays, live, with its final screen. It
   reads `idle` with evidence `feed ended`, is never reaped, and goes when someone closes it (`term kill
   <id>` / `process.kill`, or closing its tile; the usual ownership rules apply).
 - `onEnd: "close"` (`--close-on-eof`): it exits with code 0 once every byte it was sent is on its screen,

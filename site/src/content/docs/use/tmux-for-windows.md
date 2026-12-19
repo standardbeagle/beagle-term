@@ -56,10 +56,10 @@ See [Session persistence](../../guide/features/persistence/) and [Remoting to WS
 You can keep using tmux beside BeagleTerm, and tools that drive tmux work without extra setup:
 
 - **Real tmux on a host:** `/ssh user@host` opens a raw SSH terminal where you attach to tmux as usual. Inside a BeagleTerm terminal, bare `tmux`, `tmux new-session` without `-d`, `tmux attach`, and `-L`/`-S` targeting another server pass through to a real `tmux` binary when installed.
-- **Built-in tmux for agent teams:** every terminal in an installed BeagleTerm sets `TMUX` and `TMUX_PANE` and puts a tmux shim first on `PATH`. It answers the commands agent tools rely on, such as `split-window`, `new-window`, `send-keys`, `capture-pane`, `list-panes`, `select-layout`, `resize-pane`, and `kill-pane`. The [`beaglectl tmux` reference](../../guide/reference/beaglectl/#tmux) lists the rest.
+- **Built-in tmux for agent teams:** every terminal in an installed BeagleTerm sets `TMUX` and `TMUX_PANE` and puts a tmux shim first on `PATH`. It answers the commands agent tools rely on, such as `split-window`, `new-window`, `send-keys`, `capture-pane`, `list-panes`, `select-layout`, `resize-pane`, and `kill-pane`. The [`bctl tmux` reference](../../guide/reference/bctl/#tmux) lists the rest.
 - **Panes become tiles:** Claude Code agent teams and other tmux-driving tools open teammates as visible tiles (up to 12 tiled panes per desktop; more become taskbar tabs), and new windows open as desktops. Set `BEAGLE_FAKE_TMUX=off` to opt out.
 
-See [Coding agents](../../guide/features/coding-agents/) and [`beaglectl tmux`](../../guide/reference/beaglectl/#tmux).
+See [Coding agents](../../guide/features/coding-agents/) and [`bctl tmux`](../../guide/reference/bctl/#tmux).
 
 ## Which to choose
 

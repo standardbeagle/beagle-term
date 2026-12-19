@@ -34,10 +34,10 @@ A web host on another computer, such as a server you reach over SSH, is paired f
 ## From the command line
 
 ```
-beaglectl web start [--port N] [--allow-host <name:port>]... [--at-login]
-beaglectl web status [--json]
-beaglectl web stop
-beaglectl web autostart off|status
+bctl web start [--port N] [--allow-host <name:port>]... [--at-login]
+bctl web status [--json]
+bctl web stop
+bctl web autostart off|status
 ```
 
-`--at-login` starts the web host when you log in. `beaglectl` looks for `beagle-web` beside itself; set `BEAGLE_WEB` to its path if it lives elsewhere.
+`--at-login` starts the web host when you log in. `bctl` looks for `beagle-web` beside itself; set `BEAGLE_WEB` to its path if it lives elsewhere.

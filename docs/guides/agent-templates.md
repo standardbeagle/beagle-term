@@ -4,9 +4,9 @@ A template is a named agent role: the command that starts an agent, plus the rol
 it plays. Save it once, then start a specialist with one name and a task:
 
 ```sh
-beaglectl templates
-beaglectl op start --template reviewer --name review "Review src/x.rs only. Read-only."
-beaglectl term split --template reviewer "Review src/x.rs only."    # in a pane beside this terminal
+bctl templates
+bctl op start --template reviewer --name review "Review src/x.rs only. Read-only."
+bctl term split --template reviewer "Review src/x.rs only."    # in a pane beside this terminal
 ```
 
 From an agent, use the MCP tools: `templates_list`, then `run_command` or `terminal_split` with
@@ -26,7 +26,7 @@ same `reviewer`. `BeagleTerm.SessionServer --paths` prints where it is.
 
 **Templates belong to the host that runs the agent.** A WSL distro or SSH host reads its own
 `~/.config/beagleterm/templates/`. A template you save on Windows is not used for an agent started
-on WSL. Pass `--host wsl://…` to `beaglectl templates` or `op start` to choose the host.
+on WSL. Pass `--host wsl://…` to `bctl templates` or `op start` to choose the host.
 
 Files are read again every time a template is used, so an edit applies to the next start.
 
@@ -40,7 +40,7 @@ command "claude" "--permission-mode" "plan" "--append-system-prompt" "{role}" "{
 role "You are a focused review agent. Read the code before giving findings.
 Do not edit files or start other agents.
 Report bugs with file paths, line numbers and a short reason, most serious first.
-When a parent assigned the review, send your findings back with beaglectl msg."
+When a parent assigned the review, send your findings back with bctl msg."
 name-prefix "review"
 ```
 
@@ -67,7 +67,7 @@ starts a comment. A string can run over several lines. `\n`, `\t`, `\"` and `\\`
 | Node | Required | Meaning |
 | --- | --- | --- |
 | `command "prog" "arg" …` | yes | The program and its arguments, each quoted. This is argv, not a shell line. |
-| `description "…"` | no | One line for `beaglectl templates`. |
+| `description "…"` | no | One line for `bctl templates`. |
 | `role "…"` | no | The role or system prompt. |
 | `cwd "…"` | no | Working directory: an absolute path or `~/…`. `--cwd` on the command line wins. |
 | `env "NAME" "value"` | no | An environment variable. Repeat the node for more. Names starting with `BEAGLE_` are refused. |
@@ -105,12 +105,12 @@ Check your agent's `--help`, because these flags change between versions.
 - File: at most 64 KB, UTF-8. Role: at most 8,192 characters. Task: at most 16,384 characters.
   At most 64 `command` arguments of 4,096 characters each, and 32 `env` entries.
 - A listing reads at most 100 templates. The rest are reported, not read.
-- A bad file does not stop the listing. `beaglectl templates` prints each one on stderr with the
+- A bad file does not stop the listing. `bctl templates` prints each one on stderr with the
   reason, for example `template broken.kdl not usable: 'command' is required …`. The MCP and JSON
   output put these under `problems`.
 - An unknown name fails with `No template named 'x' on this host`.
 - A started terminal is tagged `template:<name>`, so
-  `beaglectl events watch --select tag:template:reviewer` follows every reviewer.
+  `bctl events watch --select tag:template:reviewer` follows every reviewer.
 
 ## Wire reference
 

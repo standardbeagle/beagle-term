@@ -6,7 +6,7 @@ full HTML page. Surfaces can carry **actions**. When the user presses one, the p
 it, so an agent can ask a question and wait for the answer without typing into anyone's prompt.
 
 Agent instructions:
-`tools/beaglectl/agent-plugin/beagleterm/skills/beagleterm-surfaces/SKILL.md`.
+`tools/bctl/agent-plugin/beagleterm/skills/beagleterm-surfaces/SKILL.md`.
 
 ## Where it lives
 
@@ -24,11 +24,11 @@ survive GUI reloads and reconnects but not a daemon restart.
 | Drawing | `src/BeagleTerm.Frontend/src/lib/components/surfaces/` (`SurfaceStrip`, `SurfaceCard`, `SurfaceChart`, `SurfaceFrame`) |
 | Chart geometry | `src/BeagleTerm.Frontend/src/lib/utils/surface-chart.ts` |
 | Strict markdown | `renderSurfaceMarkdown` in `src/BeagleTerm.Frontend/src/lib/utils/markdown.ts` |
-| MCP tools | `tools/beaglectl/surface_mcp.go`, `tools/beaglectl/widget_mcp.go` (`widget_publish`, `widget_remove`) |
-| CLI | `tools/beaglectl/surface_cli.go` (`beaglectl surface`), `tools/beaglectl/widget_cli.go` (`beaglectl widget publish/remove/list`) |
+| MCP tools | `tools/bctl/surface_mcp.go`, `tools/bctl/widget_mcp.go` (`widget_publish`, `widget_remove`) |
+| CLI | `tools/bctl/surface_cli.go` (`bctl surface`), `tools/bctl/widget_cli.go` (`bctl widget publish/remove/list`) |
 | Published widget documents: schema, caps, sanitising | `src/BeagleTerm.SessionServer/Surfaces/PublishedWidget.cs` |
 | Table rows (plain or typed) | `src/BeagleTerm.Frontend/src/lib/components/surfaces/surface-table.ts` |
-| Apps on surfaces | `tools/beaglectl/docs.go` (`beaglectl docs`), `tools/beaglectl/top.go` + `procstat.go` (`beaglectl top`) |
+| Apps on surfaces | `tools/bctl/docs.go` (`bctl docs`), `tools/bctl/top.go` + `procstat.go` (`bctl top`) |
 
 ## The record
 
@@ -62,8 +62,8 @@ survive GUI reloads and reconnects but not a daemon restart.
 
 | Carrier | Who | Status |
 |---|---|---|
-| `mcp` | `beaglectl mcp` tools (`surface_post`, `surface_update`, `surface_close`, `note_pin`, `surface_ask`, `surface_wait_event`) | done |
-| `rpc` | anything speaking JSON-RPC to the daemon (`surface.post {as, carrier:"rpc", …}`), including `beaglectl surface`, `docs` and `top` | done |
+| `mcp` | `bctl mcp` tools (`surface_post`, `surface_update`, `surface_close`, `note_pin`, `surface_ask`, `surface_wait_event`) | done |
+| `rpc` | anything speaking JSON-RPC to the daemon (`surface.post {as, carrier:"rpc", …}`), including `bctl surface`, `docs` and `top` | done |
 | `socket` | the terminal socket (`BEAGLE_TERMINAL_SOCKET`) | not yet: daemon-hosted terminals have no socket yet |
 | `osc` | `OSC 1337;BeagleSurface=` | not yet. A frame is refused from it even then. |
 
@@ -125,9 +125,9 @@ surface, not a second system: the same store, owner rule, bounds, broadcast, pla
 above the publisher's terminal output, so on its desktop or its dock card) and card. What publishing
 adds is a **typed document** and a **lifetime past the publisher**.
 
-    surface.publish {as?, name, document, carrier?}   → {surface}     (beaglectl widget publish, widget_publish)
-    surface.close   {as?, id: name}                   → {closed}      (beaglectl widget remove, widget_remove)
-    surface.list                                       → published: true on each widget (beaglectl widget list)
+    surface.publish {as?, name, document, carrier?}   → {surface}     (bctl widget publish, widget_publish)
+    surface.close   {as?, id: name}                   → {closed}      (bctl widget remove, widget_remove)
+    surface.list                                       → published: true on each widget (bctl widget list)
 
 The **name** is the surface id (`A-Za-z0-9-_.:`, ≤ 64). Publishing it again replaces the record in
 place: `seq` rises, the window gets one `surface.changed` for the same key and no removal, and the
@@ -167,7 +167,7 @@ first, each removal logged and announced — and anyone may close a gone owner's
 and the lifetime already existed for surfaces and was already token-proven, bounded, broadcast and
 drawn. A separate `widget.*` store would have duplicated the owner rule, the window subscription, the
 ended-record bounds and the renderer, and the two would drift. The CLI keeps the name a publisher
-looks for (`beaglectl widget publish`), and `beaglectl widget <id>` still reads a drawn widget's data
+looks for (`bctl widget publish`), and `bctl widget <id>` still reads a drawn widget's data
 from the window.
 
 ## Lifetime
@@ -182,7 +182,7 @@ from the window.
 
 A **review** is a surface its emitter is waiting on: `surface.waitEvent {surfaceId, waitMs>0}` on a
 live surface marks it `review: {state:"pending", since, cwd, repo}` (`SurfaceRpcHandler.HandleWaitEvent`).
-`surface_ask`, `beaglectl surface ask`, interviews and `beaglectl docs` all wait this way, so they
+`surface_ask`, `bctl surface ask`, interviews and `bctl docs` all wait this way, so they
 are all reviews. A surface nobody waits on — a pinned note, a progress bar — is not one. Consent
 questions the daemon posts itself are not reviews either. `since` is the first wait, kept across
 retried waits. `cwd` and `repo` are the asking terminal's (its pane's cwd, else its launch
@@ -228,7 +228,7 @@ The window shows "not saved" for it rather than losing it silently.
 - `surface.archiveGet {archiveId}` → `{entry}`, with `data` and its page put back. An unknown id is refused as `no-review`.
 - `surface.archived {entry}` and `surface.archiveRemoved` broadcast to subscribers. The GUI relays them host-wide as `surface:archived` / `surface:archiveRemoved`.
 - `surface:listArchive` / `surface:getArchived` are the window's relays.
-- From an agent: `beaglectl surface list --archived` and `beaglectl surface archived <id>`.
+- From an agent: `bctl surface list --archived` and `bctl surface archived <id>`.
 
 **In the window.**
 - The **Inbox** lists each pending review under "To review": the title, "waiting for your answer", who asked, the desktop and project, and since when.
@@ -239,12 +239,12 @@ The window shows "not saved" for it rather than losing it silently.
 
 ## Apps
 
-- `beaglectl docs`: reviewing plans. `review <file>` posts the doc as a form (Approve / Request
+- `bctl docs`: reviewing plans. `review <file>` posts the doc as a form (Approve / Request
   changes, comment), with its fenced `chart` and `html` blocks as chart and frame surfaces beside it,
   and writes the verdict into the doc's Status line (bold, plain or front-matter spelling kept) and
   the comment under `## Review notes`. Exit 0 approved, 3 changes requested, 2 dismissed, 124 timeout.
   `list` prints the index, and the bare command browses (an index table and a picker).
-- `beaglectl top`: `process.listActivity` (which carries `pid` and `startedAt` for this) plus `/proc`
+- `bctl top`: `process.listActivity` (which carries `pid` and `startedAt` for this) plus `/proc`
   on the daemon's host. It shows the CPU and memory of each terminal's process tree, the deepest
   process's cwd, the git working tree and branch read from `.git`, and the listening ports from
   `/proc/net/tcp{,6}` matched to the tree's socket fds. It posts a table with an Open action per port,
@@ -252,16 +252,16 @@ The window shows "not saved" for it rather than losing it silently.
   dismissed. `--once --json` is for agents. On a remote host it shows the daemon's view without
   resources.
 
-- `beaglectl interview` (MCP `interview_ask`, `interview_summary`, `interview_done`; skill
+- `bctl interview` (MCP `interview_ask`, `interview_summary`, `interview_done`; skill
   `beagleterm-interview`): a back-and-forth with the user. One frame surface (the page is embedded in
-  beaglectl, `interview.html`) holds the whole conversation. Each round is a `surface.update` of its
+  bctl, `interview.html`) holds the whole conversation. Each round is a `surface.update` of its
   data (`round`, `status`, `questions` or `summary`, `history`) under the same `html`, so the page
   re-renders without reloading and keeps what the user is typing. The conversation's state is that
   data, read back with `surface.list` (owner = `BEAGLE_PROCESS_ID`), so a CLI call and an MCP server
-  continue the same interview and nothing is kept in beaglectl. Answers are frame actions (`answer`,
+  continue the same interview and nothing is kept in bctl. Answers are frame actions (`answer`,
   `end`, `revisit`, `confirm`, `revise`), each carrying the `round` it answers, so a late press from an
   earlier round is skipped rather than taken as the answer to a new one, and the queue is drained
-  before a round goes up, as `surface ask` does. beaglectl resolves option labels, whether the
+  before a round goes up, as `surface ask` does. bctl resolves option labels, whether the
   recommendation was taken, and one decision line per question. After an answer the page shows
   "thinking" until the next round. While a round waits, the owner process reads as needs-input: the
   daemon counts a `surface.waitEvent` on a surface the process has up as the process waiting on the
@@ -287,7 +287,7 @@ The window shows "not saved" for it rather than losing it silently.
   drawn as before. The native renderer (`surfaces/interview/InterviewSurface.svelte`) uses the app's
   theme, touch-sized targets and the shared `SortableList` for every ranking, and answers through
   `surfaces.act` with the same frame actions and the same values the page sends (`round`, `sid`,
-  `answers`), so beaglectl, the daemon and the needs-input attention path are unchanged. Drafts live
+  `answers`), so bctl, the daemon and the needs-input attention path are unchanged. Drafts live
   in `interview-state.svelte.ts`, keyed by surface, so a desktop switch keeps a half-answered round.
 
   **An interview opens in a popup, never in the pane.** Drawn in the strip it took a fixed-height
@@ -309,7 +309,7 @@ The window shows "not saved" for it rather than losing it silently.
   the window's own document, where an `onerror` attribute would run in the app.
   A new question kind plugs in as one component in `interview/kinds/index.ts` plus one `KindLogic`
   entry in `interview-model.ts` (draft, answered, recommendation, wire shape); a test fails when the
-  two tables disagree, and beaglectl may ship a kind first, since an unknown kind falls back to the page.
+  two tables disagree, and bctl may ship a kind first, since an unknown kind falls back to the page.
   Two more kinds: `buckets` (sort items into 2-6 named columns; the answer is `buckets: {id: [ids]}`
   with `labels`, `unplaced` and the user's `added` items) and `pickorder` (choose `min`..`max` of the
   options, then order only those; the answer is the chosen ids in order).
@@ -317,17 +317,17 @@ The window shows "not saved" for it rather than losing it silently.
   **Four kinds react to something the agent drew.** `statechart` (states and at most 20 arrows, laid
   out in layers by `statechart-layout.ts` as plain SVG, no graph library; the user confirms it or
   sends `corrections` — rename, remove, add an arrow, flag one wrong), `tree` (a decision tree walked
-  one node at a time; the answer is the `path`, and beaglectl adds `steps`, `complete` and the leaf's
+  one node at a time; the answer is the `path`, and bctl adds `steps`, `complete` and the leaf's
   `outcome`), `chart` (a bar or line chart drawn by `surface-chart.ts`; points or ranges are annotated
   `wrong` / `why` / `note` and the chart gets a `verdict`) and `sketch` (a canvas and a voice
-  recording). All four are checked by beaglectl when the round is posted (`interview_kinds.go`), and
+  recording). All four are checked by bctl when the round is posted (`interview_kinds.go`), and
   none takes a `recommended` except `tree`.
 
   **A sketch's drawing and recording go to the asking host, and are transcribed there.** An action's
   values are capped at 16 KB, so the window sends each file first as `upload` actions —
   `{round, sid, upload, part, parts, kind: sketch|audio, mime, data}`, 12000 base64 characters a part,
   retried while the daemon's per-owner queue is full — and the `answer` then names them
-  (`sketch: {upload, bytes, width, height}`, `audio: {upload, bytes, mime, seconds}`). beaglectl
+  (`sketch: {upload, bytes, width, height}`, `audio: {upload, bytes, mime, seconds}`). bctl
   assembles them per interview and round, checks every bound before it allocates (declared part
   count against the kind's cap: sketch 1 MiB, audio 2 MiB, 8 MiB and 24 uploads a round; the mime
   allowlist and the file's magic bytes), and writes them owner-only and atomically under
@@ -341,7 +341,7 @@ The window shows "not saved" for it rather than losing it silently.
 
   **Rounds are sized by the user's attention.** "Send what I've answered" sends a question the user
   has not answered — or not touched: a slider or ranking always holds a value — as `{skipped: true}`;
-  beaglectl returns it in `skipped` for a later round and records no decision. Each answer carries
+  bctl returns it in `skipped` for a later round and records no decision. Each answer carries
   `seconds`, the active time on that question (each interaction is credited with the gap before it,
   capped at 45s idle). The result carries `nextRoundHint`: about two minutes of attention at the
   measured pace, capped at what was answered when anything was skipped, clamped to 2-8.
@@ -355,5 +355,5 @@ simulated, not yet in the window.
 - Overlay and inline placements, and moving a surface between placements.
 - A `surface` keymap context (action `key`s are shown in tooltips but not bound).
 - Surfaces in agent chats (`/claude`): the strip is drawn for terminals only.
-- E2E on WSL and SSH. A local daemon + `beaglectl mcp` round trip (post, pin, refuse, ask → press →
+- E2E on WSL and SSH. A local daemon + `bctl mcp` round trip (post, pin, refuse, ask → press →
   answer) has been run by hand. The frontend is covered by unit tests only.

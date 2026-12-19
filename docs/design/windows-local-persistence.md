@@ -210,7 +210,7 @@ Each of these is a requirement. "Today" was read from the code and, where marked
 
 | File | Where it runs from today | Signed by the release |
 |---|---|---|
-| `BeagleTerm.exe`, `beaglectl.exe`, `beagle-web.exe`, `program-ask.exe`, `tmux-shim\tmux.exe` | the per-user install folder | yes (every packed `.exe` and `.dll`, when the signing secrets are set) |
+| `BeagleTerm.exe`, `bctl.exe`, `beagle-web.exe`, `program-ask.exe`, `tmux-shim\tmux.exe` | the per-user install folder | yes (every packed `.exe` and `.dll`, when the signing secrets are set) |
 | `Update.exe`, `Setup.exe` | the per-user install root | yes |
 | `dotnet.exe` running `BeagleTerm.SessionServer.dll` | a copy per build in `%USERPROFILE%\.config\beagleterm\server-images\<hash>\` | `dotnet.exe` by Microsoft; the DLLs as above |
 | `BeagleTerm.PtyHost.exe`, its DLLs, `conpty.dll`, `OpenConsole.exe` | `…\.config\beagleterm\ptyhost\<hash>\` | to be verified file by file (PR J) |

@@ -86,11 +86,11 @@ with three differences that make it a chat rather than a shell:
 - **No `auto` secrets.** As for `/claude`, an agent gets only the secrets named for it; the
   `auto` secrets a terminal receives are left out.
 - **The chat's identity.** When the chat is offered BeagleTerm's tools, the agent's
-  `BEAGLE_PROCESS_ID` names the chat and its `BEAGLE_PROCESS_TOKEN` proves it, so `beaglectl`
+  `BEAGLE_PROCESS_ID` names the chat and its `BEAGLE_PROCESS_TOKEN` proves it, so `bctl`
   run from the agent's own shell acts as the chat. The token is revoked when the agent exits or
   the chat is closed, and a token the agent prints is masked before the chat, its transcript or
   a log sees it.
-- **BeagleTerm's tools.** The chat hands the agent `beaglectl mcp` as an MCP server named
+- **BeagleTerm's tools.** The chat hands the agent `bctl mcp` as an MCP server named
   `beagleterm`, plus any servers listed in Settings → Agent tools; see
   [MCP servers for `/acp` agents](acp-mcp-servers.md). Set `BEAGLE_AGENT_PLUGIN=off`, or turn
   the Settings switch off, to leave BeagleTerm's server out; the agent then has no identity.
@@ -169,7 +169,7 @@ Agent behaviour is configured with environment variables, not a config file:
 | Variable | Effect |
 |----------|--------|
 | `BEAGLE_ACP_COMMAND` | Agent CLI used by a bare `/acp` |
-| `BEAGLE_AGENT_PLUGIN=off` | No `beaglectl mcp` server for ACP agents (and no agent plugin for terminals) |
+| `BEAGLE_AGENT_PLUGIN=off` | No `bctl mcp` server for ACP agents (and no agent plugin for terminals) |
 
 ## Troubleshooting
 

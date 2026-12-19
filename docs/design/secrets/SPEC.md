@@ -162,7 +162,7 @@ Older clients: every RPC that takes `aliases` also takes a legacy `envName` as o
 never replacing the list). Replies keep `envName` for one release: `secret.list` sends the name
 (what an older GUI shows), and the value-bearing wires (`secret.lease`, `secret.resolve`,
 `secret.status`) send the first alias, else the name — the one variable an older daemon or
-`beaglectl` sets.
+`bctl` sets.
 
 ### 4.4 Recovery key, backups and restore
 
@@ -262,7 +262,7 @@ self-contained):
 **Restore** (`secret.restore.inspect` then `secret.restore`; Settings › Secrets › Restore, also
 offered in the empty state):
 
-1. **Read and check the file** (by path from the window, or its bytes from `beaglectl`).
+1. **Read and check the file** (by path from the window, or its bytes from `bctl`).
    - Bounds are checked before anything is allocated. The file must be at most 16 MiB, every
      base64 field at most its expected length, and `secretCount` at most 2000.
    - The recovery key's check group must pass.
@@ -286,7 +286,7 @@ offered in the empty state):
    just typed, so backups from here keep working with the key the user already keeps. When it
    already has a different one, that one is kept and the reply says so.
 
-**From another host.** `beaglectl secret restore <file>` on a WSL/SSH host decrypts there.
+**From another host.** `bctl secret restore <file>` on a WSL/SSH host decrypts there.
 That daemon has no vault, so the secrets go through the `secret.store` question exactly as
 `secret set` does. The user approves in the window, and scopes are narrowed to this computer and
 that host. Typing a recovery key on a host the user does not trust is the user's call, and the CLI
@@ -309,7 +309,7 @@ A user who wants the backup off-site (a cloud bucket) configures a command that 
 backup. BeagleTerm runs it; it does not ship an uploader.
 
 - **Configure** it in Settings › Secrets › Backups ("After each backup, run"), or with
-  `beaglectl secret backup-hook set <command> [--secret NAME]... [--timeout 5m]`, plus `show`,
+  `bctl secret backup-hook set <command> [--secret NAME]... [--timeout 5m]`, plus `show`,
   `clear` and `test`.
   - It is stored in `backup.json`, and the command is shown in Settings exactly as typed.
   - Only the local daemon takes it. That means the window, or the user's own processes on this
@@ -330,7 +330,7 @@ backup. BeagleTerm runs it; it does not ship an uploader.
   The file is the **encrypted** backup. The hook never sees a decrypted secret, the vault key or the
   recovery key, which is why copying it to a cloud bucket is safe.
 - **Credentials for the upload.** The hook may name secrets (`--secret B2_APPLICATION_KEY`). They
-  are resolved through the local daemon's lease cache, the grant path `beaglectl secret run` uses
+  are resolved through the local daemon's lease cache, the grant path `bctl secret run` uses
   (`secret.resolve`'s cache, `local` scope).
   - Each listed secret is set in the hook's environment under its name and its aliases. Only the
     listed ones are set; an unlisted secret is never set.
@@ -421,7 +421,7 @@ so a value never passes through the frontend, the recorded command line, or the 
 **on-request — fetched by the program that needs it.** For a secret the user does not want in
 every process's environment (a cloud admin key), nothing is injected. A program gets it by asking:
 
-- `beaglectl secret run [NAME...] -- cmd args` — runs `cmd` with the variables set (every held
+- `bctl secret run [NAME...] -- cmd args` — runs `cmd` with the variables set (every held
   secret when none is named), and nothing else gets them; exit status is `cmd`'s, 2 when a named
   secret is not held. This is the form scripts, docs and agents use (built: the daemon's
   `secret.resolve`, by secret name or alias). `secret list` / `secret has NAME` say what the
@@ -433,10 +433,10 @@ every process's environment (a cloud admin key), nothing is injected. A program 
   A `$secret:NAME` provider drive (`Get-Item secret:GITHUB_TOKEN`) for use in a command line —
   the reference is what history records.
 - Helpers for tools that already ask: a **git credential helper**
-  (`git config credential.helper '!beaglectl secret git-helper'`), and an **askpass**
+  (`git config credential.helper '!bctl secret git-helper'`), and an **askpass**
   (`SSH_ASKPASS` / `SUDO_ASKPASS` / `GIT_ASKPASS`) that maps a prompt to a secret by rule.
 
-An on-request fetch goes `beaglectl` → host daemon (its socket, uid-checked as today) → cache, or,
+An on-request fetch goes `bctl` → host daemon (its socket, uid-checked as today) → cache, or,
 on a miss, → `secret.request` up the bridge → the local daemon's policy → lease back. A request the
 policy has no answer for becomes a consent prompt (§6.2); the caller blocks under the same
 human-budget rules `CredentialPrompter` already uses (three minutes, the machine deadline
@@ -472,7 +472,7 @@ BeagleTerm implements (ps-bash stays usable without BeagleTerm; the default is "
    reaches `Environment.SetEnvironmentVariable`.
 2. **Handing it to a child.** `ApplyTo` appends the overlay's **granted** secrets after
    `RemoveUnexported` — `auto` secrets for every child, an `on-request` one only inside
-   `beaglectl secret run --with` or a `NAME=$secret:NAME cmd` temp export. A secret is
+   `bctl secret run --with` or a `NAME=$secret:NAME cmd` temp export. A secret is
    "exported" by grant, never by the export table: `export OPENAI_API_KEY` does not change who
    gets it, and `env -i cmd` (§11 there, the command's own store) gives it to nobody.
 3. **Listing.** `env`, `printenv`, `declare -x`, `Get-ChildItem env:` show a granted secret's NAME
@@ -571,7 +571,7 @@ it comes, it re-prompts the OS (Windows Hello / the login password) first.
   its tooltip lists the names. That answers "which of my processes have this key".
 - The Inbox shows consent requests (§6.2) and, in Review, "OPENAI_API_KEY was rotated; 3 processes
   still run with the old value".
-- The command bar completes `$secret:` names and `beaglectl secret` subcommands from the vault's
+- The command bar completes `$secret:` names and `bctl secret` subcommands from the vault's
   metadata (names only).
 
 ### 8.3 Frontend ↔ GUI messages (`domain:action`)
@@ -607,7 +607,7 @@ two puts never race on the file; `secret.lease` / `secret.request` take none. No
   and `sessions.db`, for the canary and its encodings. Zero hits is the assertion. Local, WSL and
   SSH fixture variants (`backend-e2e`, the dedicated distro, never a developer's own).
 - **E2E:** add a secret in Settings; open an SSH fixture terminal; answer the consent prompt;
-  `printenv` shows `‹secret:…›` on screen while `beaglectl secret run --with … -- sh -c 'test
+  `printenv` shows `‹secret:…›` on screen while `bctl secret run --with … -- sh -c 'test
   "$X" = canary'` exits 0; revoke; the next fetch fails.
 
 ## 10. Phases
@@ -625,16 +625,16 @@ two puts never race on the file; `secret.lease` / `secret.request` take none. No
    the recommendation to exclude agents; no consent prompt (a secret goes wherever its scope says);
    no history scrubbing (§7.2); no Keychain / libsecret.
 
-   **Built (1b):** `secret.resolve` and `beaglectl secret list|has|run`, taught to agents by the
+   **Built (1b):** `secret.resolve` and `bctl secret list|has|run`, taught to agents by the
    plugin's `beagleterm-secrets` skill (which tells them never to ask for a key or print one).
 
    **Built (1c, with most of phase 2):** the consent question (§6.2) for secrets that reach a host
    only through `hosts:*` — its own dialog, not the Inbox; Allow on this host / Allow once / Deny,
    and a timeout is never a Deny. A pipes process (`/claude`) now gets no `auto` secrets, as
    recommended (it did, through the shared environment builder). `process.spawn {secrets}` resolves
-   named secrets inside the daemon, so `beaglectl op start --secret` and MCP `run_command {secrets}`
-   never carry a value; MCP `secret_list`. `beaglectl secret run --askpass` (ssh / sudo / git
-   prompts) and `beaglectl secret git-helper`. `Get-BeagleSecret` in the command bar (SecureString,
+   named secrets inside the daemon, so `bctl op start --secret` and MCP `run_command {secrets}`
+   never carry a value; MCP `secret_list`. `bctl secret run --askpass` (ssh / sudo / git
+   prompts) and `bctl secret git-helper`. `Get-BeagleSecret` in the command bar (SecureString,
    or `-AsPlainText`); command-bar output, objects, errors and the console timeline are redacted, and
    a history line holding a held value is not written (§7.2). The 🔑 badge on a terminal (§8.2) and
    Settings' "N processes still run with the previous value" (§5.5), from `secret.usage`.
@@ -651,7 +651,7 @@ two puts never race on the file; `secret.lease` / `secret.request` take none. No
    session gets the drive and `Get-BeagleSecret` only, and no child gets a secret — it fails
    closed. The read-only `secret:` drive (`Get-ChildItem secret:` lists names and delivery, never
    values; `$secret:NAME` reads one, by name or variable) and `$secret:` tab completion work with
-   any ps-bash. **Not yet:** `beaglectl` has no shell completion at all, so secret names are not
+   any ps-bash. **Not yet:** `bctl` has no shell completion at all, so secret names are not
    completed there.
 
    **Built (1d):** every other path that relays command-bar text is redacted too — `ps.execute`'s
@@ -668,10 +668,10 @@ two puts never race on the file; `secret.lease` / `secret.request` take none. No
    - the recovery key: its wrap, and Settings' setup with Copy, the LastPass CSV and the confirmation;
    - backups to a chosen folder: debounced and daily, staged, verified and renamed, with retention,
      warnings in Settings and Inbox notices;
-   - restore with per-secret choices, in Settings and with `beaglectl secret restore` (through the
+   - restore with per-secret choices, in Settings and with `bctl secret restore` (through the
      window on a WSL/SSH host);
-   - the after-backup hook (`beaglectl secret backup-hook`);
-   - `beaglectl secret backup-status`.
+   - the after-backup hook (`bctl secret backup-hook`);
+   - `bctl secret backup-status`.
 
    **Not yet:** a hook set from a WSL/SSH host through a window question. It is refused there; set it
    in Settings.
