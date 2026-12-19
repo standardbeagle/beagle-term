@@ -1870,10 +1870,15 @@ import type { Execution } from '$lib/types';
   $effect(() => {
     if (!dragHere) { consoleRect = null; return; }
     if (consoleRect) return;
-    const el = splitActive && cliRow ? paneEls[cliRow.id] : outputContainer;
+    const el = consoleBoxEl();
     const r = el?.getBoundingClientRect();
     consoleRect = r ? { left: r.left, top: r.top, width: r.width, height: r.height } : null;
   });
+  /** The console's box on screen: its whole pane in a split (header included; a pane that is not focused is short), else the list. */
+  function consoleBoxEl(): HTMLElement | undefined {
+    if (splitActive && cliRow) return paneEls[cliRow.id]?.closest<HTMLElement>('[data-testid="layout-pane"]') ?? paneEls[cliRow.id];
+    return outputContainer;
+  }
   const barApplies = (d: { desktopId: string; processId: string }) => !!cliRow && d.processId !== cliRow.id
     && (!d.processId.startsWith(STAND_IN) || renderedExecutions.some((r) => r.execution.id === d.processId.slice(STAND_IN.length)));
   function dropOnBar(target: BarTarget, processId: string): boolean {
@@ -1906,7 +1911,7 @@ import type { Execution } from '$lib/types';
       result: 'console',
       // The list's middle: its edge bands stay the pane drop's (split the console's pane on that side).
       contains: (x, y) => {
-        const el = splitActive && cliRow ? paneEls[cliRow.id] : outputContainer;
+        const el = consoleBoxEl();
         const r = el?.getBoundingClientRect();
         return !!r && dropZoneAt({ left: r.left, top: r.top, width: r.width, height: r.height }, x, y) === 'center';
       },
