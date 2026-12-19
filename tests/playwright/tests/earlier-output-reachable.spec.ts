@@ -24,9 +24,10 @@ const SHOTS = resolve(__dirname, '../../../test-results/earlier-output-shots');
 const SCROLL_TUI = resolve(__dirname, '../fixtures/mock-scroll-tui.js');
 
 const scroller = (page: Page) => page.locator(`${active} .output-container`);
+// By the command it runs: an inline terminal is an inset card whose header title is a template (project first, #450),
+// so the header's text no longer names the command.
 const blockOf = (page: Page, command: string) =>
-  page.locator(`${active} .exec-slot:not(.parked) .execution-block`).filter({ has: page.locator('.xterm') })
-    .filter({ has: page.locator('[data-block-header]', { hasText: command }) }).last();
+  page.locator(`${active} .exec-slot:not(.parked) .execution-block[data-command*="${command}"]`).filter({ has: page.locator('.xterm') }).last();
 const agentBlock = (page: Page) => page.locator(`${active} .exec-slot:not(.parked) .execution-block.stretched`);
 
 /** A program named `name`: prints `lines` numbered lines, `everyMs` apart, then stays running. */
@@ -228,7 +229,8 @@ test.describe('output above a terminal stays reachable', () => {
     const cut = await cutOff(block);
     const before = await size(block);
 
-    await wheelOver(page, scroller(page), -300);
+    // Over the card's own header: the terminal under it takes the wheel for its program (the inset card, #449).
+    await wheelOver(page, block.locator('[data-block-header]'), -300);
     await page.waitForTimeout(500);
     await shoot(page, 'inline-scrolled-up');
     expect.soft(await seen(page, 'early-200'), 'the output above the terminal cannot be scrolled to').toBe(true);
