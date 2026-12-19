@@ -7,6 +7,7 @@ import type { ConnectionKind, SessionManagerState, SessionManagerModel } from '$
 import type { DesktopProcess } from '$lib/types/desktop';
 import type { RepoIdentity } from '$lib/types';
 import type { PlaceDelivery } from '$lib/types/session-models';
+import { parseFolderChange } from '$lib/types/session-models';
 import { learnConnectionKey, managerConnectionKey } from '$lib/utils/connection';
 import type { EndingProcess } from '$lib/stores/desktop-shared';
 import { recordDiagnostic } from '$lib/utils/client-diagnostics';
@@ -61,6 +62,8 @@ interface SmCompletePayload {
   cwd?: string;
   repo?: RepoIdentity;
   repoSeq?: number;
+  /** `{ failed, command, cwd }` when the command was a folder change that failed (the daemon's FolderChangeVerdict). */
+  folderChange?: unknown;
 }
 
 /** Hosts already told about each setup gap in this page, so a desktop per connect is not a toast per connect. */
@@ -458,14 +461,18 @@ function createSessionManagerStore() {
 
         // The identity describes THIS cwd, so it is replaced along with it — and dropped when
         // the message carries none, rather than left describing the directory before.
-        const { repo: _repo, repoSeq: _seq, ...rest } = existing;
+        // The failed-folder-change mark is replaced by every completion: the daemon decided this one, and a
+        // completion that carries none says the session's latest command was not a failed `cd` (the clear rule).
+        const { repo: _repo, repoSeq: _seq, folderChangeFailed: _fc, ...rest } = existing;
         const keptSeq = seq ?? existing.repoSeq;
+        const folderChangeFailed = parseFolderChange(payload.folderChange);
         const next = new Map(managers);
         next.set(payload.sessionId, {
           ...rest,
           cwd: payload.cwd,
           ...(payload.repo ? { repo: payload.repo } : {}),
-          ...(keptSeq !== undefined ? { repoSeq: keptSeq } : {})
+          ...(keptSeq !== undefined ? { repoSeq: keptSeq } : {}),
+          ...(folderChangeFailed ? { folderChangeFailed } : {})
         });
         managers = next;
         flushSync();

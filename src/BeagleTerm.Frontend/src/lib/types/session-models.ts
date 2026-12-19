@@ -77,6 +77,27 @@ export interface SessionManagerModel {
   repoSeq?: number;
   /** Where `cwd` is as a project · branch, else a folder (the daemon's rule, `place`); absent from an older daemon. */
   place?: PlaceDelivery;
+  /**
+   * The session's last command was a folder change (`cd`, `Set-Location`, `pushd`, `popd`) that failed and left the
+   * shell where it was — as the DAEMON decided it (`FolderChangeVerdict`, `sm:complete`'s `folderChange`). The command
+   * bar draws it. Replaced by every completion, so it clears when the session's next command finishes.
+   */
+  folderChangeFailed?: FolderChangeFailure;
+}
+
+/** `sm:complete`'s `folderChange`: the folder-changing command as typed and the folder the shell is still in. */
+export interface FolderChangeFailure {
+  failed: true;
+  command: string;
+  cwd: string;
+}
+
+/** Reads `sm:complete`'s `folderChange` off the wire; anything else (absent, null, malformed) is "nothing failed". */
+export function parseFolderChange(raw: unknown): FolderChangeFailure | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const r = raw as Record<string, unknown>;
+  if (r.failed !== true || typeof r.cwd !== 'string' || !r.cwd) return undefined;
+  return { failed: true, command: typeof r.command === 'string' && r.command ? r.command : 'cd', cwd: r.cwd };
 }
 
 export interface ProcessModel {

@@ -42,6 +42,15 @@ internal sealed class SmExecutionRecord(string sessionId, CancellationTokenSourc
     /// </summary>
     public volatile string? CancelReason;
 
+    /// <summary>
+    /// The folder the command's turn started in, set by the drain loop just before it runs; null while queued (and for
+    /// a command that never ran). With <see cref="ErrorReported"/>, what <see cref="FolderChangeVerdict"/> judges.
+    /// </summary>
+    public volatile string? CwdBefore;
+
+    /// <summary>The command reported an error while it ran (<c>sm.error</c>), whatever its exit code.</summary>
+    public volatile bool ErrorReported;
+
     /// <summary>The process of the terminal the command's programs run on (<c>sm.terminal</c>), once one was opened.</summary>
     public volatile string? TerminalProcessId;
 

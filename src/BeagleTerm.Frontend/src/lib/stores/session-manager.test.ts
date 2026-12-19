@@ -41,6 +41,7 @@ function emit(type: string, payload: unknown) {
 
 import { sessionManagerStore, EPHEMERAL_SESSION } from './session-manager.svelte';
 import { connectionKeyFromUri, resetLearnedConnectionKeys } from '$lib/utils/connection';
+import { parseFolderChange } from '$lib/types/session-models';
 
 describe('sessionManagerStore', () => {
   beforeEach(() => {
@@ -492,6 +493,52 @@ describe('sessionManagerStore', () => {
 
       expect(sessionManagerStore.getSessionManager('sm-1')!.cwd).toBe('/home/host1/projects');
       expect(sessionManagerStore.getSessionManager('sm-2')!.cwd).toBe('/home/wsl');
+    });
+  });
+
+  // The command bar's failed-cd state is the daemon's verdict (FolderChangeVerdict), held per session manager until
+  // the session's next command completes.
+  describe('failed folder change', () => {
+    async function connected(id: string, cwd: string) {
+      const promise = sessionManagerStore.createSessionManager('local', null, undefined, EPHEMERAL_SESSION);
+      const correlationId = mockSend.mock.calls.at(-1)![1].correlationId;
+      emit('sm:connected', { correlationId, sessionManagerId: id, cwd, env: {}, shell: '/bin/bash' });
+      await promise;
+    }
+
+    it('marks the session when a cd failed, and clears it when the next command completes', async () => {
+      await connected('sm-cd', '/home/dev/work/core/agnt');
+
+      emit('sm:complete', {
+        sessionId: 'sm-cd', executionId: 'e1', exitCode: 1, cwd: '/home/dev/work/core/agnt',
+        folderChange: { failed: true, command: 'cd', cwd: '/home/dev/work/core/agnt' }
+      });
+      expect(sessionManagerStore.getSessionManager('sm-cd')!.folderChangeFailed)
+        .toEqual({ failed: true, command: 'cd', cwd: '/home/dev/work/core/agnt' });
+
+      // Any later completion replaces it — here a good cd, which also moves the cwd.
+      emit('sm:complete', { sessionId: 'sm-cd', executionId: 'e2', exitCode: 0, cwd: '/home/dev/work/personal/story', folderChange: null });
+      expect(sessionManagerStore.getSessionManager('sm-cd')!.folderChangeFailed).toBeUndefined();
+      expect(sessionManagerStore.getSessionManager('sm-cd')!.cwd).toBe('/home/dev/work/personal/story');
+    });
+
+    it('clears after an unrelated command completes too, and an older daemon (no field) never marks it', async () => {
+      await connected('sm-cd2', '/home/dev');
+      emit('sm:complete', {
+        sessionId: 'sm-cd2', executionId: 'e1', exitCode: 1, cwd: '/home/dev',
+        folderChange: { failed: true, command: 'Set-Location', cwd: '/home/dev' }
+      });
+      expect(sessionManagerStore.getSessionManager('sm-cd2')!.folderChangeFailed?.command).toBe('Set-Location');
+
+      emit('sm:complete', { sessionId: 'sm-cd2', executionId: 'e2', exitCode: 0, cwd: '/home/dev' });
+      expect(sessionManagerStore.getSessionManager('sm-cd2')!.folderChangeFailed).toBeUndefined();
+    });
+
+    it('reads nothing into a malformed field', () => {
+      expect(parseFolderChange(undefined)).toBeUndefined();
+      expect(parseFolderChange({ failed: false, cwd: '/x' })).toBeUndefined();
+      expect(parseFolderChange({ failed: true })).toBeUndefined();
+      expect(parseFolderChange({ failed: true, cwd: '/x' })).toEqual({ failed: true, command: 'cd', cwd: '/x' });
     });
   });
 

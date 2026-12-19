@@ -109,6 +109,19 @@
   );
   const promptGitBranch = $derived(promptEnv?.gitBranch);
   /**
+   * The session's last command was a folder change that failed and left the shell where it was — decided by the daemon
+   * (`FolderChangeVerdict`) and held on the session manager until its next command completes. The bar only draws it:
+   * an icon with a label, a tinted background, and a line naming where the shell still is, so a `cd` typo cannot go
+   * unseen before the next command (an agent, a build) starts in the wrong project.
+   */
+  const folderFailure = $derived(promptSm?.folderChangeFailed);
+  const folderFailureText = $derived.by(() => {
+    if (!folderFailure) return '';
+    const where = collapseHome(folderFailure.cwd, promptHome,
+      isCaseInsensitivePlatform(promptSm?.env?.platform ?? promptEnv?.platform)) ?? folderFailure.cwd;
+    return `${folderFailure.command} failed: still in ${where}`;
+  });
+  /**
    * Where the program running in front of this shell works (Decision 5): the newest live terminal started at its
    * prompt, by the one accessor. When it is somewhere else, the prompt says `shell` — the next typed command runs
    * HERE, and the running program is THERE (its header says where). The prompt is the shell's, never a third copy of
@@ -1210,7 +1223,18 @@
   />
 {/if}
 
-<div class="command-input" class:at-top={settingsStore.inputPosition === 'top'} bind:this={rootElement} data-ready={desktopStore.activeSessionId ? '' : undefined}>
+<div class="command-input" class:at-top={settingsStore.inputPosition === 'top'} class:folder-failed={!!folderFailure} bind:this={rootElement} data-ready={desktopStore.activeSessionId ? '' : undefined} data-folder-failed={folderFailure ? '' : undefined}>
+  {#if folderFailure}
+    <!-- Not colour alone: an icon with a spoken label, and words saying what happened and where the shell is. -->
+    <div class="folder-failed-line" role="status" data-testid="folder-change-failed">
+      <svg class="folder-failed-icon" role="img" aria-label="Warning" viewBox="0 0 16 16" width="14" height="14">
+        <path d="M8 1.5 15 14.5H1z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
+        <path d="M8 6v4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+        <circle cx="8" cy="12.25" r="0.9" fill="currentColor" />
+      </svg>
+      <span class="folder-failed-text" title={folderFailure.cwd}>{folderFailureText}</span>
+    </div>
+  {/if}
   {#if isCli && !consoleStore.isUnsupported(cli?.id)}
     <ConsoleTarget
       bind:this={targetRef}
@@ -1564,6 +1588,32 @@
     position: relative;
   }
   .command-input:focus-within { border-color: var(--border-focus); }
+  /* A folder change that failed (the daemon's verdict): the bar is tinted with the theme's warning pair and carries
+     a line of its own above the prompt, so the next command is not typed believing the shell moved. The text stays in
+     --text-primary on --intent-warning-bg, which every theme pairs for contrast; the icon and border carry the hue. */
+  .command-input.folder-failed {
+    flex-wrap: wrap;
+    background-color: var(--intent-warning-bg);
+    border-color: var(--intent-warning);
+  }
+  .command-input.folder-failed:focus-within { border-color: var(--intent-warning); }
+  .folder-failed-line {
+    flex-basis: 100%;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    color: var(--text-primary);
+    font-size: 0.85em;
+    line-height: 1.4;
+  }
+  .folder-failed-icon { flex-shrink: 0; color: var(--intent-warning); }
+  .folder-failed-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 600;
+  }
   /* At the top of the frame (Settings → input position) the same inset, its margins mirrored. */
   .command-input.at-top { margin: var(--spacing-sm) var(--spacing-sm) var(--spacing-xs); }
 

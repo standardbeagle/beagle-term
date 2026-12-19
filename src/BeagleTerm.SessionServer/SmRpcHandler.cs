@@ -1066,6 +1066,10 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             var repo = ReadRepo(cwd, refreshRepo);
             // Where that is as a project (the terminals' rule), read with it: the tab's row names it.
             var place = PlaceWire(cwd);
+            // A folder change that failed and left the shell where it was (FolderChangeVerdict, the one rule): the
+            // command bar shows it until the session's next command completes, whose sm.complete replaces it.
+            var folderChange = FolderChangeVerdict.Judge(record.Command, record.CwdBefore, cwd, exitCode,
+                record.ErrorReported || error is not null, cancelled, abandoned);
             // Appended and SENT (started — the client's write queue is FIFO) under the record's
             // report lock, so no output the pipeline reports concurrently can follow them; awaited
             // outside it.
@@ -1103,6 +1107,9 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                         // Additive: an older client reads exitCode -1 as it always has.
                         cancelled,
                         abandoned,
+                        // Additive: { failed, command, cwd } when a cd / Set-Location / pushd / popd failed and the
+                        // shell stayed in `cwd`; null otherwise. The command bar draws it; nothing re-decides it.
+                        folderChange,
                         // Additive: { outcome, cause, cancelledBy, alerts } — what the block, the dock and the tab render.
                         outcome = outcome.Wire()
                     }));
@@ -1251,6 +1258,9 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                     // The reports pass their state rather than capture it: these run once per
                     // output line / object, and a capturing lambda here was a closure plus a
                     // delegate for every row of a listing.
+                    // Where the turn starts: the client's directory when it sent one (applied inside the turn; a failed
+                    // sync throws before the command runs), else where the session is. FolderChangeVerdict reads it.
+                    record.CwdBefore = string.IsNullOrEmpty(cwd) ? sm.Cwd : cwd;
                     await sm.ExecuteAsync(
                         effectiveCommand,
                         output => record.TryReport((console, sm, sessionId, executionId, record, output: Secrets.SecretText.Redact(output)), static s =>
@@ -1282,6 +1292,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                         }),
                         error => record.TryReport((console, sm, sessionId, executionId, record, error: Secrets.SecretText.Redact(error)), static s =>
                         {
+                            s.record.ErrorReported = true;
                             s.record.FlushHeldLocked();
                             s.console.AppendError(s.error, s.executionId);
                             _ = s.sm.SendNotificationAsync(JsonRpcProtocol.SerializeNotification("sm.error", new
