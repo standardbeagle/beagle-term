@@ -75,8 +75,29 @@ export interface PaneDropHit {
   preview: Box;
 }
 
+/**
+ * A drop target of its own (the console's drop bar — `Pane right · Pane below · Dock · New desktop` — and the
+ * console's list, which takes back a tile it started). Checked before the dock, the panes and the rail, so while
+ * the pointer is over one, only it is lit.
+ */
+export interface ExtraDropZone {
+  id: string;
+  /** Higher is checked first (the bar over the list it sits on). */
+  priority: number;
+  contains(x: number, y: number): boolean;
+  /** Whether this zone has anything to say about this drag at all (else it is not a target, lit or refused). */
+  applies(d: { desktopId: string; processId: string }): boolean;
+  /** Null: a release here drops. A sentence: lit as refused, with why, and a release moves nothing. */
+  refusal(d: { desktopId: string; processId: string }): string | null;
+  /** The carried thing may be a stand-in (a terminal block not yet a tile): the zone places it itself. */
+  takesStandIn?: boolean;
+  drop(desktopId: string, processId: string): boolean;
+  /** What a drop here did, as `end` reports it. */
+  result: Exclude<ProcessDropResult, null>;
+}
+
 /** What a released drag did. */
-export type ProcessDropResult = 'dock' | 'pane' | 'desktop' | null;
+export type ProcessDropResult = 'dock' | 'pane' | 'desktop' | 'console' | null;
 
 export interface ProcessDragState {
   desktopId: string;
@@ -98,6 +119,8 @@ export interface ProcessDragState {
   pane: PaneDropHit | null;
   /** Over another desktop's row in the rail: a release moves it there (header drags only). */
   desktop: string | null;
+  /** Over an extra zone (ExtraDropZone): its id, and why it refuses this drag (null: it takes it). */
+  zone?: { id: string; refused: string | null } | null;
 }
 
 export interface ProcessDragDeps {
@@ -125,6 +148,15 @@ export function createProcessDrag(deps: ProcessDragDeps) {
   let zone: DockDropZone | null = null;
   const paneTargets = new Map<string, PaneDropTargets>();
   let desktopTargets: DesktopDropTargets | null = null;
+  const extraZones = new Set<ExtraDropZone>();
+
+  function zoneHit(x: number, y: number, d: { desktopId: string; processId: string }): ExtraDropZone | null {
+    let best: ExtraDropZone | null = null;
+    for (const z of extraZones) {
+      if ((best === null || z.priority > best.priority) && z.applies(d) && z.contains(x, y)) best = z;
+    }
+    return best;
+  }
 
   function hit(x: number, y: number, d: { desktopId: string; processId: string }) {
     const z = zone;
@@ -174,7 +206,7 @@ export function createProcessDrag(deps: ProcessDragDeps) {
   }
 
   function begin(desktopId: string, processId: string, x: number, y: number, ghost = true, label?: string): void {
-    current = { desktopId, processId, x, y, ghost, ...(label ? { label } : {}), overDock: false, index: null, column: null, pane: null, desktop: null };
+    current = { desktopId, processId, x, y, ghost, ...(label ? { label } : {}), overDock: false, index: null, column: null, pane: null, desktop: null, zone: null };
     // From a window pointer listener, outside Svelte's events: draw now, so the dock (shown for the
     // drop while it was put away) has a place on screen before the next move is measured.
     flushSync();
@@ -184,12 +216,15 @@ export function createProcessDrag(deps: ProcessDragDeps) {
   function move(x: number, y: number): void {
     const d = current;
     if (!d) return;
-    const { overDock, index, column } = hit(x, y, d);
-    const pane = overDock ? null : paneHit(x, y, d);
-    const desktop = overDock || pane ? null : desktopHit(x, y, d);
+    const z = zoneHit(x, y, d);
+    const zone = z ? { id: z.id, refused: z.refusal(d) } : null;
+    const { overDock, index, column } = z ? { overDock: false, index: null, column: null } : hit(x, y, d);
+    const pane = z || overDock ? null : paneHit(x, y, d);
+    const desktop = z || overDock || pane ? null : desktopHit(x, y, d);
     if (d.x === x && d.y === y && d.overDock === overDock && d.index === index && samePane(d.pane, pane)
-      && d.desktop === desktop && d.column?.column === column?.column && d.column?.before === column?.before) return;
-    current = { ...d, x, y, overDock, index, column, pane, desktop };
+      && d.desktop === desktop && d.column?.column === column?.column && d.column?.before === column?.before
+      && d.zone?.id === zone?.id && d.zone?.refused === zone?.refused) return;
+    current = { ...d, x, y, overDock, index, column, pane, desktop, zone };
     flushSync();
   }
 
@@ -199,6 +234,11 @@ export function createProcessDrag(deps: ProcessDragDeps) {
     current = null;
     flushSync();
     if (!d || !commit) return null;
+    if (d.zone) {
+      const z = [...extraZones].find((x) => x.id === d.zone!.id);
+      if (!z || d.zone.refused) return null;
+      return z.drop(d.desktopId, d.processId) ? z.result : null;
+    }
     if (d.overDock) {
       dropOnDock(d.desktopId, d.processId, d.index, d.column);
       return 'dock';
@@ -235,8 +275,10 @@ export function createProcessDrag(deps: ProcessDragDeps) {
       onStart: () => begin(desktopId, processId, e.clientX, e.clientY, true, opts.label),
       onMove: (ev) => move(ev.clientX, ev.clientY),
       onEnd: (commit) => {
-        const placed = commit && !!(current?.overDock || current?.pane || current?.desktop);
-        if (placed && opts.resolve && current) {
+        const onZone = current?.zone && !current.zone.refused ? [...extraZones].find((x) => x.id === current!.zone!.id) : undefined;
+        const placed = commit && !!(current?.overDock || current?.pane || current?.desktop || onZone);
+        // A zone that places a stand-in itself (the console's drop bar lifts the block its own way) is given it as is.
+        if (placed && opts.resolve && current && !onZone?.takesStandIn) {
           const real = opts.resolve();
           if (!real) { end(false); return; }
           current = { ...current, processId: real };
@@ -261,6 +303,11 @@ export function createProcessDrag(deps: ProcessDragDeps) {
     registerPanes(t: PaneDropTargets): () => void {
       paneTargets.set(t.desktopId, t);
       return () => { if (paneTargets.get(t.desktopId) === t) paneTargets.delete(t.desktopId); };
+    },
+    /** An extra drop target (ExtraDropZone) takes drops while registered; returns the unregister. */
+    registerZone(z: ExtraDropZone): () => void {
+      extraZones.add(z);
+      return () => { extraZones.delete(z); };
     },
     /** The rail's desktop rows take header drags; returns the unregister. */
     registerDesktops(t: DesktopDropTargets): () => void {

@@ -112,3 +112,63 @@ test('with two live terminals the focused card is the larger one, the other a gl
   }
   await expect(cards).toHaveCount(0, { timeout: 30_000 });
 });
+
+test('a terminal carried by its grip offers the drop bar; Pane below splits the console under it, and dropped on the list it comes back', async ({ localPage: page }) => {
+  test.setTimeout(120_000);
+  const active = '.desktop-content:not(.hidden)';
+  const centre = async (l: ReturnType<typeof page.locator>) => {
+    const b = (await l.boundingBox())!;
+    return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+  };
+  await textarea(page).fill('/x pwsh -NoLogo -NoProfile');
+  await textarea(page).press('Enter');
+  const card = page.locator(`${active} .exec-slot:not(.parked) .inline-pty:not(.exited)`);
+  await expect(card).toHaveCount(1, { timeout: 20_000 });
+  await expect(card.locator('.xterm-rows')).toContainText('PS ', { timeout: 30_000 });
+
+  // Picked up by its grip: the bar's four targets appear, labelled, and the slot says how to leave it.
+  const grip = page.locator(`${active} .exec-slot:not(.parked)`).getByTestId('pane-drag-handle').first();
+  const from = await centre(grip);
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(from.x + 15, from.y + 15, { steps: 4 });
+  const bar = page.getByTestId('console-drop-bar');
+  await expect(bar).toBeVisible({ timeout: 5_000 });
+  await expect(bar.locator('[data-target]')).toHaveText(['Pane right', 'Pane below', 'Dock', 'New desktop']);
+  await expect(page.getByTestId('lift-label')).toHaveText('Release here or press Esc to leave it');
+  const below = page.getByTestId('drop-pane-below');
+  const at = await centre(below);
+  await page.mouse.move(at.x, at.y, { steps: 8 });
+  await expect(below).toHaveClass(/\blit\b/);
+  await page.mouse.up();
+  await expect(bar).toHaveCount(0);
+
+  // A real split of the console's pane, the tile UNDER it, and the trail left in the console.
+  const panes = page.locator(`${active} [data-testid="layout-pane"]`);
+  await expect(panes).toHaveCount(2, { timeout: 10_000 });
+  const tilePane = panes.filter({ has: page.locator('.inline-pty:not(.exited)') });
+  const consolePane = panes.filter({ hasNot: page.locator('.inline-pty:not(.exited)') });
+  const tileBox = (await tilePane.boundingBox())!;
+  const consoleBox = (await consolePane.boundingBox())!;
+  expect(tileBox.y).toBeGreaterThan(consoleBox.y + consoleBox.height / 2);
+  expect(Math.abs(tileBox.x - consoleBox.x)).toBeLessThan(4);
+
+  // Carried onto the console's list (its middle), the tile it started goes back in.
+  const tileGrip = tilePane.getByTestId('pane-drag-handle').first();
+  const tFrom = await centre(tileGrip);
+  await page.mouse.move(tFrom.x, tFrom.y);
+  await page.mouse.down();
+  await page.mouse.move(tFrom.x + 15, tFrom.y - 15, { steps: 4 });
+  const middle = await centre(consolePane);
+  await page.mouse.move(middle.x, middle.y, { steps: 8 });
+  await expect(page.getByTestId('process-drag-ghost')).toContainText('back into this console');
+  await page.mouse.up();
+  await expect(panes).toHaveCount(0, { timeout: 10_000 });
+  await expect(card).toHaveCount(1);
+  await expect(page.locator(`${active} [data-testid="move-stub"]`)).toHaveCount(0);
+
+  await card.click();
+  await page.keyboard.type('exit');
+  await page.keyboard.press('Enter');
+  await expect(card).toHaveCount(0, { timeout: 30_000 });
+});
