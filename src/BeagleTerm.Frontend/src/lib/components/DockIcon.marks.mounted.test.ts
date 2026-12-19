@@ -86,6 +86,14 @@ describe('a docked terminal’s marks', () => {
     expect(surfaces.all).toHaveLength(1);
   });
 
+  // Decision 8: the icon gains the StateOrb badge, in the shapes the header and the rail draw.
+  it('wears its state as an orb badge at the lower right', () => {
+    const orb = icon().querySelector<HTMLElement>('[data-testid="dock-icon-orb"]');
+    expect(orb).not.toBeNull();
+    expect(orb!.querySelector('svg.orb')).not.toBeNull();
+    expect(orb!.dataset.orb).toBeTruthy();
+  });
+
   it('a submitted review and a closed surface wait on nobody', () => {
     const s = (over: Record<string, unknown>) => ({ ...interview('asking'), sessionManagerId: 'sm', ...over }) as never;
     expect(surfaceWaits(s({}))).toBe(true);
