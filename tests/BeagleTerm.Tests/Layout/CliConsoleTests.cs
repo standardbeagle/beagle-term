@@ -166,13 +166,13 @@ public sealed class CliConsoleTests
         using var _ = store;
         layout.AddProcess(d, Proc("cli", d));
 
-        var b3 = layout.AddMachineShell("cli", "local", "u@build3:22", Proc("s3", d));
+        var b3 = layout.AddMachineShell("cli", "local", "u@buildhost3:22", Proc("s3", d));
         Assert.True(b3.Created);
         Assert.Equal(2, b3.Host.Number);
-        Assert.Equal("u@build3:22", b3.Settings.Target);
+        Assert.Equal("u@buildhost3:22", b3.Settings.Target);
 
         // A second add for the same machine (two quick Enters) answers the same shell.
-        var again = layout.AddMachineShell("cli", "local", "u@build3:22", Proc("s3b", d));
+        var again = layout.AddMachineShell("cli", "local", "u@buildhost3:22", Proc("s3b", d));
         Assert.False(again.Created);
         Assert.Equal("s3", again.Host.ProcessId);
         Assert.Null(store.GetDesktopProcess("s3b"));
@@ -180,12 +180,12 @@ public sealed class CliConsoleTests
         Assert.Equal(CliRoles.MachineShell, RoleOf(layout, d, "s3"));
         Assert.Equal("cli", store.GetDesktopProcess("s3")!.ConsoleOf);
 
-        var closed = layout.CloseMachineShell("cli", "u@build3:22");
+        var closed = layout.CloseMachineShell("cli", "u@buildhost3:22");
         Assert.Equal("s3", closed.Removed!.Id);
         Assert.Equal("local", closed.Settings.Target);
         Assert.Null(store.GetDesktopProcess("s3"));
 
-        var b3Again = layout.AddMachineShell("cli", "local", "u@build3:22", Proc("s3c", d));
+        var b3Again = layout.AddMachineShell("cli", "local", "u@buildhost3:22", Proc("s3c", d));
         Assert.Equal(3, b3Again.Host.Number); // 2 is retired and leaves a gap
     }
 

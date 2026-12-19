@@ -75,7 +75,7 @@ export function displayLabels(machines: ConsoleMachine[], max = 14): Map<string,
 }
 
 /**
- * What a typed line says about a one-shot machine (`@build3 cmd`). Read only at the very start of the line:
+ * What a typed line says about a one-shot machine (`@buildhost3 cmd`). Read only at the very start of the line:
  *
  * - `none`: the line does not start with a machine token (also `@(`, `@{`, `@'`, and `@"…"` not followed by a
  *   space: PowerShell arrays, hashtables, here-strings and splatting are never a machine).
@@ -156,7 +156,7 @@ export function machineByNumber(machines: ConsoleMachine[], n: number): ConsoleM
 
 /**
  * Filtering the dialog's machine list: digits jump to a number only while the filter is EMPTY; once a letter is
- * typed, digits are filter text, so `build3` and `Ubuntu-24.04` filter as expected.
+ * typed, digits are filter text, so `buildhost3` and `Ubuntu-24.04` filter as expected.
  */
 export function digitJumps(filter: string, key: string): boolean {
   return filter === '' && /^[1-9]$/.test(key);
