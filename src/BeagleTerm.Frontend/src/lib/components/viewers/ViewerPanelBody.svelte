@@ -8,10 +8,17 @@
    * session is resolved again from the live state. The viewer is keyed on that session as well as
    * on its path, so a rebound session remounts it and it asks for its file again — a viewer that
    * asked once through a dead id used to keep "Session '…' is not registered." for good.
+   *
+   * The modal viewer overlay is drawn through this too (`overlay`), so it rebinds by the same rule
+   * while it is open: its owner's session reconnecting under a new id, or the file's host coming
+   * back, remounts it against the live session. It keeps its own extras — the folder cache, the
+   * binding generation, "Open in panel" — and its waiting state offers Close, since it covers the
+   * terminal.
    */
   import ViewerOverlay from './ViewerOverlay.svelte';
   import { viewerOwnerState, type ViewerHostLookup } from '$lib/utils/viewer-owner';
   import type { DesktopProcess } from '$lib/types/desktop';
+  import type { ViewerCache } from '$lib/stores/desktop-overlay.svelte';
 
   interface Props {
     process: Pick<DesktopProcess, 'id' | 'command' | 'viewerOwnerProcessId' | 'viewerHost'>;
@@ -24,9 +31,21 @@
     onOpenFile?: (path: string) => void;
     onOpenFromFolder?: (path: string) => void;
     onEdit?: (path: string) => void;
+    /** Drawn as the modal overlay instead of a panel. */
+    overlay?: boolean;
+    /** The overlay's: its binding generation and folder cache (ViewerOverlay). */
+    binding?: number;
+    cache?: ViewerCache | null;
+    onCacheChange?: (cache: ViewerCache | null, binding: number) => void;
+    topmost?: boolean;
+    /** The overlay's "Open in panel". */
+    onPanel?: (path: string) => void;
   }
 
-  let { process, processes, lookup, onClose, onResolvedPath, onOpenUrl, onOpenFile, onOpenFromFolder, onEdit }: Props = $props();
+  let {
+    process, processes, lookup, onClose, onResolvedPath, onOpenUrl, onOpenFile, onOpenFromFolder, onEdit,
+    overlay = false, binding = 0, cache = null, onCacheChange = () => {}, topmost = true, onPanel
+  }: Props = $props();
 
   const owner = $derived(viewerOwnerState(processes, process.viewerOwnerProcessId, lookup, process.viewerHost));
 </script>
@@ -34,16 +53,20 @@
 {#if owner.kind === 'waiting'}
   <div class="viewer-panel-waiting" role="status" data-testid="viewer-waiting">
     <span>Waiting for {owner.ownerName} to connect…</span>
+    {#if overlay}<button type="button" class="waiting-close" onclick={onClose}>Close</button>{/if}
   </div>
 {:else}
   {#key `${process.viewerOwnerProcessId ?? ''}:${owner.sessionId ?? ''}:${process.command}`}
     <ViewerOverlay
-      panel
+      panel={!overlay}
       filePath={process.command}
       sessionId={owner.sessionId}
       host={process.viewerHost ?? null}
-      cache={null}
-      onCacheChange={() => {}}
+      {binding}
+      {cache}
+      {onCacheChange}
+      {topmost}
+      {onPanel}
       {onClose}
       {onResolvedPath}
       {onOpenUrl}
@@ -65,5 +88,14 @@
     color: var(--fg-secondary);
     font-family: var(--font-mono);
     font-size: 0.9em;
+  }
+  .waiting-close {
+    padding: 4px 10px;
+    border: 1px solid var(--border-color);
+    border-radius: 4px;
+    font: inherit;
+    cursor: pointer;
+    background: var(--bg-secondary);
+    color: var(--fg-secondary);
   }
 </style>

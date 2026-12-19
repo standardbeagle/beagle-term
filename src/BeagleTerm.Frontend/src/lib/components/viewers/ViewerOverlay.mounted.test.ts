@@ -566,6 +566,57 @@ describe('ViewerOverlay as a panel', () => {
     expect(onPanel).toHaveBeenCalledWith('/srv/clips/take1.mp4');
   });
 
+  it('"Open in panel" carries on from the moment the overlay was playing, instead of starting over', async () => {
+    const onPanel = vi.fn();
+    let el = await openVideo({ onPanel });
+    const overlayVideo = el.querySelector('video') as HTMLVideoElement;
+    Object.defineProperty(overlayVideo, 'currentTime', { value: 83.7, configurable: true, writable: true });
+    Object.defineProperty(overlayVideo, 'paused', { value: false, configurable: true });
+    (el.querySelector('[data-testid="viewer-to-panel"]') as HTMLButtonElement).click();
+    expect(onPanel).toHaveBeenCalledWith('/srv/clips/take1.mp4');
+    // The overlay goes; the panel loads the file afresh in its own player.
+    destroy();
+    host.remove();
+    mockSend.mockReset();
+    el = await openVideo({ panel: true });
+    const panelVideo = el.querySelector('video') as HTMLVideoElement;
+    let seekedTo: number | undefined;
+    Object.defineProperty(panelVideo, 'currentTime', { configurable: true, get: () => seekedTo ?? 0, set: (v: number) => { seekedTo = v; } });
+    const play = vi.fn().mockResolvedValue(undefined);
+    panelVideo.play = play;
+    panelVideo.dispatchEvent(new Event('loadedmetadata'));
+    expect(seekedTo).toBe(83.7);
+    expect(play).toHaveBeenCalledTimes(1);
+  });
+
+  it('a paused video handed to a panel lands on the same moment, still paused; the next viewer of it starts over', async () => {
+    let el = await openVideo({ onPanel: vi.fn() });
+    const overlayVideo = el.querySelector('video') as HTMLVideoElement;
+    Object.defineProperty(overlayVideo, 'currentTime', { value: 12, configurable: true, writable: true });
+    Object.defineProperty(overlayVideo, 'paused', { value: true, configurable: true });
+    (el.querySelector('[data-testid="viewer-to-panel"]') as HTMLButtonElement).click();
+    destroy(); host.remove(); mockSend.mockReset();
+
+    el = await openVideo({ panel: true });
+    let video = el.querySelector('video') as HTMLVideoElement;
+    let seekedTo: number | undefined;
+    Object.defineProperty(video, 'currentTime', { configurable: true, get: () => seekedTo ?? 0, set: (v: number) => { seekedTo = v; } });
+    const play = vi.fn().mockResolvedValue(undefined);
+    video.play = play;
+    video.dispatchEvent(new Event('loadedmetadata'));
+    expect(seekedTo).toBe(12);
+    expect(play).not.toHaveBeenCalled();
+
+    // Taken once: another viewer of the same file is not resumed from it.
+    destroy(); host.remove(); mockSend.mockReset();
+    el = await openVideo({ panel: true });
+    video = el.querySelector('video') as HTMLVideoElement;
+    seekedTo = undefined;
+    Object.defineProperty(video, 'currentTime', { configurable: true, get: () => seekedTo ?? 0, set: (v: number) => { seekedTo = v; } });
+    video.dispatchEvent(new Event('loadedmetadata'));
+    expect(seekedTo).toBeUndefined();
+  });
+
   it('"Copy time" copies the file name and the moment playing, never typing it anywhere', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });

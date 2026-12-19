@@ -7,10 +7,12 @@
  *
  * Opening a path that a panel on the desktop already shows (same path, same owner) puts that one back
  * on screen instead of adding a second. A folder panel opens the files clicked in it in ONE panel
- * beside it (`reuse`), so stepping through a folder of videos does not pile up panes.
+ * beside it (`reuse`), so stepping through a folder of videos does not pile up panes. Which panel
+ * that is, is recorded on the desktop (viewer-folder-links.ts), so a reload does not forget it.
  */
 import { desktopStore } from './desktop.svelte';
 import { dockStore } from './dock.svelte';
+import { viewerFolderLinks } from './viewer-folder-links';
 import { baseName } from '$lib/utils/path-display';
 import type { DesktopProcess, ProcessSource } from '$lib/types/desktop';
 
@@ -42,7 +44,13 @@ export function viewerPanelName(path: string): string {
   return baseName(path.replace(/[\\/]+$/, '')) || path;
 }
 
-export function createViewerPanels(panelHost: ViewerPanelHost) {
+/** Where a folder panel's file panel is remembered (viewer-folder-links.ts). */
+export interface FolderLinks {
+  fileOf(folderPanelId: string): string | undefined;
+  set(desktopId: string, folderPanelId: string, filePanelId: string): void;
+}
+
+export function createViewerPanels(panelHost: ViewerPanelHost, links: FolderLinks = viewerFolderLinks) {
   function viewersOn(desktopId: string): DesktopProcess[] {
     return panelHost.desktopsNow().find((d) => d.id === desktopId)?.processes.filter((p) => p.type === 'viewer') ?? [];
   }
@@ -72,9 +80,6 @@ export function createViewerPanels(panelHost: ViewerPanelHost) {
       opts.beside ? { beside: opts.beside } : {});
   }
 
-  /** Per folder panel: the panel the files clicked in it open in. In memory: a reload starts afresh. */
-  const fileOfFolder = new Map<string, string>();
-
   /**
    * A file's View in a folder panel's listing: opened beside the folder, in the one panel that
    * folder opens its files in, bound exactly as the folder panel is — its owner AND its host. The
@@ -85,14 +90,15 @@ export function createViewerPanels(panelHost: ViewerPanelHost) {
   function openFromFolder(desktopId: string, folderPanelId: string, path: string): string | null {
     const folder = viewersOn(desktopId).find((p) => p.id === folderPanelId);
     if (!folder) return null;
-    const previous = fileOfFolder.get(folderPanelId);
+    // The panel this folder opens its files in, remembered across a reload.
+    const previous = links.fileOf(folderPanelId);
     const id = open(desktopId, path, {
       owner: folder.viewerOwnerProcessId ?? null,
       host: folder.viewerHost ?? null,
       beside: folderPanelId,
       reuse: previous && previous !== folderPanelId ? previous : null
     });
-    if (id && id !== folderPanelId) fileOfFolder.set(folderPanelId, id);
+    if (id && id !== folderPanelId) links.set(desktopId, folderPanelId, id);
     return id;
   }
 

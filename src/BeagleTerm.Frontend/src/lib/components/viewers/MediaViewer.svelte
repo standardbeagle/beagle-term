@@ -14,6 +14,7 @@
   import { isZoomable } from '$lib/utils/image-zoom';
   import { notificationStore } from '$lib/stores/notifications.svelte';
   import { mediaNote } from './media-note';
+  import { handOffMedia, takeMediaHandoff } from './media-handoff';
 
   interface Props {
     kind: 'image' | 'video' | 'audio';
@@ -28,6 +29,23 @@
   }
 
   let { kind, filePath, url, sizeBytes = null, onClose, onSave, onPanel }: Props = $props();
+
+  /**
+   * "Open in panel": the panel's player carries on where this one is (media-handoff.ts) — the same
+   * moment, still playing if it was — instead of starting the file over.
+   */
+  function toPanel() {
+    if (mediaEl) handOffMedia(filePath, { time: mediaEl.currentTime, playing: !mediaEl.paused && !mediaEl.ended });
+    onPanel?.();
+  }
+
+  /** A player opened by "Open in panel" picks up the moment the overlay's was at, once its metadata allows a seek. */
+  function resumeHandedOff(el: HTMLMediaElement) {
+    const handed = takeMediaHandoff(filePath);
+    if (!handed) return;
+    if (handed.time > 0) el.currentTime = handed.time;
+    if (handed.playing) void el.play()?.catch?.(() => {});
+  }
 
   /** "Copy mm:ss": the file and the moment playing, for a comment the user types beside it. */
   async function copyNote() {
@@ -121,7 +139,7 @@
     {#if kind !== 'image'}
       <button type="button" class="hdr-btn" data-testid="media-copy-time" title="Copy the file name and the time playing now, to paste into a comment" onclick={copyNote}>Copy time</button>
     {/if}
-    {#if onPanel}<button type="button" class="hdr-btn" data-testid="viewer-to-panel" title="Show it beside the terminal instead, so you can type while it plays" onclick={onPanel}>Open in panel</button>{/if}
+    {#if onPanel}<button type="button" class="hdr-btn" data-testid="viewer-to-panel" title="Show it beside the terminal instead, so you can type while it plays" onclick={toPanel}>Open in panel</button>{/if}
     {#if onSave}<button type="button" class="hdr-btn" data-testid="viewer-save" title="Save a copy of this file to this computer's Downloads folder" onclick={onSave}>Save to computer</button>{/if}
     <button type="button" class="hdr-btn" title="Close (Esc)" onclick={onClose}>Close</button>
   </div>
@@ -152,13 +170,14 @@
     {:else if kind === 'video'}
       <!-- svelte-ignore a11y_media_has_caption -->
       <video bind:this={mediaEl} src={url} controls preload="metadata"
-        onloadedmetadata={(e) => { const v = e.currentTarget as HTMLVideoElement; natural = { w: v.videoWidth, h: v.videoHeight }; }}
+        onloadedmetadata={(e) => { const v = e.currentTarget as HTMLVideoElement; natural = { w: v.videoWidth, h: v.videoHeight }; resumeHandedOff(v); }}
         onerror={() => (failed = true)}></video>
     {:else}
       <div class="audio-card">
         <div class="audio-icon" aria-hidden="true">♪</div>
         <div class="audio-name">{fileName}</div>
-        <audio bind:this={mediaEl} src={url} controls preload="metadata" onerror={() => (failed = true)}></audio>
+        <audio bind:this={mediaEl} src={url} controls preload="metadata"
+          onloadedmetadata={(e) => resumeHandedOff(e.currentTarget as HTMLAudioElement)} onerror={() => (failed = true)}></audio>
       </div>
     {/if}
   </div>

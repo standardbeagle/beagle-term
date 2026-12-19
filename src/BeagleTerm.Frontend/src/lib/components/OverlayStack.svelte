@@ -5,8 +5,6 @@
   import { loadFileEditor } from '$lib/components/lazy-components';
   import { whileVisible } from '$lib/stores/page-visibility.svelte';
   import { describeLoadError } from '$lib/utils/lazy-module';
-  import ViewerOverlay from '$lib/components/viewers/ViewerOverlay.svelte';
-  import { viewerOwnerState } from '$lib/utils/viewer-owner';
   import { viewerPanels } from '$lib/stores/viewer-panels';
   import { liveViewerHosts } from '$lib/stores/viewer-host-lookup';
   import ViewerPanelBody from '$lib/components/viewers/ViewerPanelBody.svelte';
@@ -110,11 +108,6 @@
     ?.processes.filter((p) => p.type === 'viewer') ?? []);
   /** Every desktop's processes: a viewer's owner terminal may have moved to another desktop. */
   const allProcesses = $derived(desktopStore.desktops.flatMap((d) => d.processes));
-  // A viewer asks for its file once, through its owner's session: after a reload it waits for
-  // that session rather than asking without one (viewer-owner.ts). The owner is looked for on every
-  // desktop (a terminal moves), and with no owner the viewer reads on the host its file is on —
-  // looking only on this desktop, with no host, read a remote file's path on this machine.
-  const viewerOwner = $derived(viewerOwnerState(allProcesses, overlay.viewerOwnerProcessId, liveViewerHosts, overlay.viewerHost));
   // The editor answers a Program Edit round: its conflict choices then include ending the round.
   const editRoundBound = $derived(editRounds.answers(desktopId ?? null, overlay.editingFilePath));
   const editorSessionId = $derived(desktopStore.desktops.find((d) => d.id === desktopId)
@@ -264,7 +257,7 @@
     return hostedInProcess(slot.processId);
   }
 
-  /** Moves the element into the pane that shows `processId` while one does (a chat, a viewer panel). */
+  /** Moves the element into the pane that shows `processId` while one does (a chat). */
   function hostedInProcess(processId: string | null | undefined): Attachment<HTMLElement> {
     return (el) => {
       const home = el.parentElement;
@@ -297,8 +290,8 @@
   type Placement = { kind: 'park' } | { kind: 'modal' } | { kind: 'pane'; x: number; y: number; w: number; h: number };
 
   /** Where a page is drawn this frame. A host that is not on screen (zoomed out, glanced) parks it. */
-  function placementOf(panel: BrowserPanelState, host: HTMLElement | undefined, covered: boolean): Placement {
-    if (panel.modal) return { kind: 'modal' };
+  function placementOf(modal: boolean, host: HTMLElement | undefined, covered: boolean): Placement {
+    if (modal) return { kind: 'modal' };
     if (!host || covered || !browserLayerEl || !host.isConnected) return { kind: 'park' };
     if (typeof host.checkVisibility === 'function' && !host.checkVisibility({ visibilityProperty: true })) return { kind: 'park' };
     const r = host.getBoundingClientRect();
@@ -328,13 +321,22 @@
    * as a browser panel was open: the renderer and the GPU process never went idle.
    */
   function browserPlaced(panel: BrowserPanelState): Attachment<HTMLElement> {
+    return placedOver(panel.id, () => panel.modal);
+  }
+
+  /**
+   * Lays `el` over the pane that hosts `processId` (or over the desktop as a modal, or parks it),
+   * and keeps it there as the pane moves or resizes. Never reparents it: a browser panel's page and a
+   * viewer panel's PDF are iframes, and moving an iframe in the DOM reloads it.
+   */
+  function placedOver(processId: string, modalOf: () => boolean = () => false): Attachment<HTMLElement> {
     return (el) => {
-      const host = agentProcesses.hostOf(panel.id);
+      const host = agentProcesses.hostOf(processId);
       const covered = hasOverlay;
-      void panel.modal; // re-place on a modal change
+      const modal = modalOf(); // read here, so a modal change re-places
       let last = '';
       const place = () => {
-        const p = placementOf(panel, host, covered);
+        const p = placementOf(modal, host, covered);
         const key = JSON.stringify(p);
         if (key !== last) {
           last = key;
@@ -342,7 +344,7 @@
         }
       };
       place();
-      if (panel.modal || !host || covered) return;
+      if (modal || !host || covered) return;
       const resized = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(place);
       resized?.observe(host);
       if (browserLayerEl) resized?.observe(browserLayerEl);
@@ -356,7 +358,7 @@
     };
   }
 
-  /** A press anywhere on a page's frame focuses its pane, as a press on a terminal's pane does. */
+  /** A press anywhere on a page's frame (or a viewer panel) focuses its pane, as a press on a terminal's pane does. */
   function focusBrowserPane(panelId: string): void {
     if (!desktopId) return;
     const d = desktopOf();
@@ -661,6 +663,39 @@
     <!-- svelte-ignore a11y_no_static_element_interactions, a11y_click_events_have_key_events -->
     <div class="browser-backdrop" data-testid="browser-modal" onclick={dismissModals}></div>
   {/if}
+  <!--
+    Viewer panels (`viewer` desktop processes): mounted here, keyed by process id, and laid over the
+    pane that shows their process (ViewerHost) like a browser panel's page — never moved into it. A
+    PDF is an iframe, and moving an iframe in the DOM reloads it: a PDF moved to another pane, split
+    or unsplit, docked and brought back, used to start again at page one. A video keeps playing and
+    a folder listing keeps its scroll for the same reason. ViewerPanelBody keys the viewer again by its
+    binding as it resolves NOW (owner, live session, path): a folder panel pointing its file panel at
+    another file is a new viewer, and so is the same file after its owner's session reconnects.
+  -->
+  {#if desktopId}
+    {#each viewerProcesses as vp (vp.id)}
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <div class="browser-slot viewer-panel-slot" data-testid="viewer-panel-slot" data-process-id={vp.id}
+        onpointerdown={() => focusBrowserPane(vp.id)}
+        {@attach placedOver(vp.id)}>
+        <div class="viewer-panel-bar">
+          <span class="viewer-panel-name" title={vp.command}>{vp.name}</span>
+          <PaneControls desktopId={desktopId} processId={vp.id} />
+        </div>
+        <ViewerPanelBody
+          process={vp}
+          processes={allProcesses}
+          lookup={liveViewerHosts}
+          onClose={() => desktopStore.killProcess(desktopId!, vp.id)}
+          onResolvedPath={(path) => viewerPanels.pin(vp.id, path)}
+          onOpenUrl={(url) => { void browserPanelStore.open(desktopId!, url).catch(() => {}); }}
+          onOpenFile={(path) => viewerPanels.open(desktopId!, path, { owner: vp.viewerOwnerProcessId ?? null, host: vp.viewerHost ?? null, beside: vp.id })}
+          onOpenFromFolder={(path) => viewerPanels.openFromFolder(desktopId!, vp.id, path)}
+          onEdit={(path) => overlayManager.openEditor(overlay, path, { ownerProcessId: vp.viewerOwnerProcessId ?? null })}
+        />
+      </div>
+    {/each}
+  {/if}
   {#each browserPanels as panel (panel.id)}
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div class="browser-slot" data-testid="browser-slot" data-panel-id={panel.id}
@@ -714,19 +749,15 @@
 <!-- File Viewer overlay (for /view command) -->
 {#if overlay.viewerFilePath}
   <div class="overlay-layer viewer-layer" tabindex="-1">
-    <!-- Keyed by its DURABLE binding, like the editor: a new file or owner is a new request, and
-         the old instance's destroy aborts its in-flight load. -->
-    {#if viewerOwner.kind === 'waiting'}
-      <div class="lazy-state" role="status" data-testid="viewer-waiting">
-        <span>Waiting for {viewerOwner.ownerName} to connect…</span>
-        <button type="button" class="reconnect-btn cancel" onclick={() => overlayManager.closeViewer(overlay)}>Close</button>
-      </div>
-    {:else}
-    {#key `${overlay.viewerOwnerProcessId}:${viewerOwner.sessionId ?? ''}:${overlay.viewerFilePath}`}
-    <ViewerOverlay
-      filePath={overlay.viewerFilePath}
-      sessionId={viewerOwner.sessionId}
-      host={overlay.viewerHost}
+    <!-- Drawn through ViewerPanelBody, as a panel is: keyed by its DURABLE binding (owner, path) and
+         by the session that binding resolves to NOW, so a new file or owner is a new request (the
+         old instance's destroy aborts its in-flight load), and so is the same file once its owner's
+         session reconnects under a new id or its host comes back while the overlay is open. -->
+    <ViewerPanelBody
+      overlay
+      process={{ id: `viewer:${desktopId ?? ''}`, command: overlay.viewerFilePath, viewerOwnerProcessId: overlay.viewerOwnerProcessId ?? undefined, viewerHost: overlay.viewerHost ?? undefined }}
+      processes={allProcesses}
+      lookup={liveViewerHosts}
       binding={overlay.viewerBinding}
       cache={overlay.viewerCache}
       onCacheChange={(cache, binding) => { if (binding === overlay.viewerBinding) overlay.viewerCache = cache; }}
@@ -746,8 +777,6 @@
         overlayManager.closeViewer(overlay, { all: true });
       }}
     />
-    {/key}
-    {/if}
   </div>
 {/if}
 
@@ -888,39 +917,6 @@
 </div>
 
 <!-- Iframe overlay (from terminal socket API) -->
-<!--
-  Viewer panels (`viewer` desktop processes): the park. Each is mounted here, keyed by process id, and
-  moved into the pane that shows its process (ViewerHost) while one does, so a split, an unsplit or a
-  dock never restarts a video. ViewerPanelBody keys the viewer again by its binding as it resolves NOW
-  (owner, live session, path): a folder panel pointing its file panel at another file is a new viewer,
-  and so is the same file after its owner's session reconnects under a new id.
--->
-{#if desktopId}
-<div class="chat-park" aria-hidden="true">
-  {#each viewerProcesses as vp (vp.id)}
-    <div class="chat-home">
-      <div class="chat-slot viewer-panel-slot" data-testid="viewer-panel-slot" data-process-id={vp.id} {@attach hostedInProcess(vp.id)}>
-        <div class="viewer-panel-bar">
-          <span class="viewer-panel-name" title={vp.command}>{vp.name}</span>
-          <PaneControls desktopId={desktopId} processId={vp.id} />
-        </div>
-        <ViewerPanelBody
-          process={vp}
-          processes={allProcesses}
-          lookup={liveViewerHosts}
-          onClose={() => desktopStore.killProcess(desktopId!, vp.id)}
-          onResolvedPath={(path) => viewerPanels.pin(vp.id, path)}
-          onOpenUrl={(url) => { void browserPanelStore.open(desktopId!, url).catch(() => {}); }}
-          onOpenFile={(path) => viewerPanels.open(desktopId!, path, { owner: vp.viewerOwnerProcessId ?? null, host: vp.viewerHost ?? null, beside: vp.id })}
-          onOpenFromFolder={(path) => viewerPanels.openFromFolder(desktopId!, vp.id, path)}
-          onEdit={(path) => overlayManager.openEditor(overlay, path, { ownerProcessId: vp.viewerOwnerProcessId ?? null })}
-        />
-      </div>
-    </div>
-  {/each}
-</div>
-{/if}
-
 {#if overlay.iframeState}
   <div class="overlay-layer iframe-layer">
     <IframeView
