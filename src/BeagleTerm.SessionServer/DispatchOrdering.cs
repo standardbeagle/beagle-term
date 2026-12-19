@@ -432,7 +432,10 @@ internal static class DispatchOrdering
             BeagleTerm.Capabilities.ProcessInfoCapabilityMethods.Sample,
             BeagleTerm.Capabilities.ProcessInfoCapabilityMethods.ClaudeSessionCwd,
             BeagleTerm.Capabilities.ProcessInfoCapabilityMethods.Host,
-            BeagleTerm.Capabilities.AgentCommandCapabilityMethods.List);
+            BeagleTerm.Capabilities.AgentCommandCapabilityMethods.List,
+            // A few named config reads in one folder, and a bounded wait on a terminal's ports: no stream.
+            BeagleTerm.Capabilities.ServeCapabilityMethods.Detect,
+            BeagleTerm.Capabilities.ServeCapabilityMethods.WaitListening);
 
         // Code intelligence: reads of a provider's index. Which index server serves a root is the
         // provider's state, shared by every client and safe for concurrent use, so none of these

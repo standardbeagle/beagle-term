@@ -5,6 +5,8 @@
   import Self from './FileTreeNode.svelte';
   import ContextMenu, { type ContextMenuItem } from './ContextMenu.svelte';
   import { transferStore } from '$lib/stores/transfer.svelte';
+  import ServeMenu from './ServeMenu.svelte';
+  import { hasServeEntries, serveStore } from '$lib/stores/serve.svelte';
 
   interface Props {
     sessionManagerId: string;
@@ -100,9 +102,16 @@
     if (isDir && !expanded && isAncestorOrSelf(entry.path, request.path)) void toggle();
   });
 
-  // A folder's context menu (right-click, Shift+F10 or the Menu key on a focused row).
+  // A folder's context menu (right-click, Shift+F10 or the Menu key on a focused row). "Serve ▸" opens the Serve
+  // submenu where this one was. (A file row is inert here — it has no menu; a page is served from a listing.)
   let menu = $state<{ x: number; y: number } | null>(null);
+  let serveAt = $state<{ x: number; y: number } | null>(null);
+  const serveState = $derived(serveStore.get(sessionManagerId, entry.path));
   const menuItems = $derived<ContextMenuItem[]>([
+    ...(hasServeEntries(serveState)
+      ? [{ label: 'Serve ▸', title: 'Start a server for this in a new terminal', testId: 'filetree-serve', keepOpen: true,
+          action: () => { serveAt = menu; menu = null; } }]
+      : []),
     { label: 'Download folder', title: `Download ${entry.path} to this computer`, testId: 'filetree-download-folder',
       action: downloadFolder }
   ]);
@@ -110,6 +119,8 @@
   function openMenu(e: MouseEvent) {
     if (!isDir) return;
     e.preventDefault();
+    // Asked as the menu opens; "Serve ▸" joins it once the host answers that the folder can be served.
+    void serveStore.ensure(sessionManagerId, entry.path);
     const rect = rowEl?.getBoundingClientRect();
     // A keyboard-raised contextmenu has no pointer position: open it at the row.
     menu = e.clientX || e.clientY ? { x: e.clientX, y: e.clientY } : { x: rect?.left ?? 0, y: rect?.bottom ?? 0 };
@@ -153,6 +164,10 @@
 
 {#if menu}
   <ContextMenu items={menuItems} x={menu.x} y={menu.y} label="Folder actions" onClose={() => (menu = null)} />
+{/if}
+{#if serveAt}
+  <!-- The tree is the window's, not a desktop's: the terminal goes on the active desktop, beside what is in front. -->
+  <ServeMenu {sessionManagerId} path={entry.path} x={serveAt.x} y={serveAt.y} onClose={() => (serveAt = null)} />
 {/if}
 
 {#if isDir && expanded}
