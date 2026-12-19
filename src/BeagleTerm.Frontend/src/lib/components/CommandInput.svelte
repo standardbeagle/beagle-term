@@ -35,6 +35,9 @@
   import { completeMachine, matchMachine, parseOneShot, type ConsoleMachine } from '$lib/utils/console-target';
   import { historyAcrossMachines, targetHistory } from '$lib/utils/console-history';
   import { parseCommandLine } from '$lib/utils/command-line';
+  import { groupCompletions } from '$lib/utils/completion-groups';
+  import { onSmartCdJump, cdLineFor, retargetForJump, type SmartCdJump } from '$lib/stores/smart-cd-jumps';
+  import { sessionStore } from '$lib/stores/session.svelte';
   import { splitOptionsFor } from '$lib/stores/pane-actions';
   import { sessionManagerStore as smStore } from '$lib/stores/session-manager.svelte';
 
@@ -108,6 +111,34 @@
     ),
   );
   const promptGitBranch = $derived(promptEnv?.gitBranch);
+  /**
+   * The last command run on this session failed — decided by the daemon (`CommandFailureVerdict`) and held on the
+   * session manager until the session's next command starts. The bar only draws it: an icon with a label, the theme's
+   * warning tint, and a line saying what failed — most specifically "cd failed: still in <folder>", so a `cd` typo
+   * cannot go unseen before the next command (an agent, a build) starts in the wrong project. The line takes the user
+   * to the failed block.
+   */
+  const lastFailure = $derived(promptSm?.lastFailure);
+  const lastFailureText = $derived.by(() => {
+    const f = lastFailure;
+    if (!f) return '';
+    if (f.kind === 'folder-change') {
+      const where = collapseHome(f.cwd, promptHome,
+        isCaseInsensitivePlatform(promptSm?.env?.platform ?? promptEnv?.platform)) ?? f.cwd;
+      return `${f.command} failed: still in ${where}`;
+    }
+    // The wire carries no command text; the block this page shows for the execution names it.
+    const typed = desktopStore.executionsForDesktop(desktopId ?? '').find((e) => e.id === f.executionId)?.command ?? '';
+    const name = typed.trim().split(/\s+/)[0]?.slice(0, 40) || 'Command';
+    return f.exitCode !== 0 ? `${name} failed (exit ${f.exitCode})` : `${name} reported an error`;
+  });
+  function showFailedBlock() {
+    const id = lastFailure?.executionId;
+    if (!id) return;
+    const block = document.querySelector<HTMLElement>(
+      `.desktop-content:not(.hidden) [data-execution-id="${id.replace(/["\\]/g, '\\$&')}"]`);
+    block?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }
   /**
    * Where the program running in front of this shell works (Decision 5): the newest live terminal started at its
    * prompt, by the one accessor. When it is somewhere else, the prompt says `shell` — the next typed command runs
@@ -240,6 +271,28 @@
       name: command, ...(source ? { source } : {}), beside: cliRow.id, split: splitOptionsFor('right')
     });
   }
+
+  /**
+   * The smart cd decided a place on another host (smart-cd-jumps.ts): this console retargets to that host — adding it,
+   * through its saved connection when there is one, and connecting it in the background when it is not one of the
+   * console's machines — and runs the cd there. A command for a machine still connecting waits for it (dispatch).
+   */
+  async function performSmartCdJump(processId: string, jump: SmartCdJump) {
+    const cliRow = cli;
+    if (!cliRow || (consoleStore.shellInfo(processId)?.cliId ?? processId) !== cliRow.id) return;
+    const line = cdLineFor(jump.path);
+    const outcome = await retargetForJump(cliRow, jump, {
+      machinesOf: (c) => consoleStore.machinesOf(c),
+      setTarget: (c, hostKey) => consoleStore.setTarget(c, hostKey, null),
+      addMachine: (c, other) => consoleStore.addMachine(c, other),
+      profileIdFor: (hostKey) => sessionStore.profiles.find((p) => p.connectionKey === hostKey)?.id
+    });
+    if ('message' in outcome) { desktopStore.addSystemError(line, outcome.message); return; }
+    const target = desktopStore.captureExecutionTarget();
+    if (!target) return;
+    await dispatch(target, outcome.machine, line, performance.now());
+  }
+  $effect(() => onSmartCdJump((processId, jump) => { void performSmartCdJump(processId, jump); }));
 
   /** What the entry asks before sending anything (an unknown `@word`, a disconnected target). Never silent. */
   let entryQuestion = $state<{ text: string; actions: { label: string; run: () => void }[] } | null>(null);
@@ -1064,14 +1117,6 @@
     inputElement?.focus();
   }
 
-  function isPipelineCompletion(item: CompletionItem): boolean {
-    return item.completionKind != null && item.completionKind.startsWith('pipeline');
-  }
-
-  function isHistoryCompletion(item: CompletionItem): boolean {
-    return item.completionKind === 'history';
-  }
-
   function getCompletionIcon(resultType: string): string {
     switch (resultType) {
       case 'command': return '⌘';
@@ -1092,53 +1137,6 @@
       case 'history': return '↺';
       default: return '·';
     }
-  }
-
-  function getCompletionKindLabel(kind: string | undefined): string {
-    switch (kind) {
-      case 'pipelineFilter': return 'filters';
-      case 'pipelineProperty': return 'properties';
-      case 'pipelineSort': return 'sort keys';
-      case 'pipelineForEach': return 'transforms';
-      case 'history': return 'history';
-      default: return 'suggestions';
-    }
-  }
-
-  // Group completions: smart pipeline completions first, then history, then native
-  function getGroupedCompletions(list: CompletionItem[]): {
-    smartGroup: { typeName: string; kindLabel: string; items: { item: CompletionItem; globalIndex: number }[] } | null;
-    historyGroup: { items: { item: CompletionItem; globalIndex: number }[] } | null;
-    nativeItems: { item: CompletionItem; globalIndex: number }[];
-  } {
-    const smart: { item: CompletionItem; globalIndex: number }[] = [];
-    const history: { item: CompletionItem; globalIndex: number }[] = [];
-    const native: { item: CompletionItem; globalIndex: number }[] = [];
-    let typeName = '';
-    let completionKind: string | undefined;
-
-    for (let i = 0; i < list.length; i++) {
-      const item = list[i];
-      if (isPipelineCompletion(item)) {
-        smart.push({ item, globalIndex: i });
-        if (!typeName && item.sourceTypeName) {
-          typeName = item.sourceTypeName;
-        }
-        if (!completionKind && item.completionKind) {
-          completionKind = item.completionKind;
-        }
-      } else if (isHistoryCompletion(item)) {
-        history.push({ item, globalIndex: i });
-      } else {
-        native.push({ item, globalIndex: i });
-      }
-    }
-
-    return {
-      smartGroup: smart.length > 0 ? { typeName: typeName || 'Pipeline', kindLabel: getCompletionKindLabel(completionKind), items: smart } : null,
-      historyGroup: history.length > 0 ? { items: history } : null,
-      nativeItems: native
-    };
   }
 
   const bashMode = $derived(overlayManager.activeOverlay?.bashMode ?? false);
@@ -1210,7 +1208,20 @@
   />
 {/if}
 
-<div class="command-input" class:at-top={settingsStore.inputPosition === 'top'} bind:this={rootElement} data-ready={desktopStore.activeSessionId ? '' : undefined}>
+<div class="command-input" class:at-top={settingsStore.inputPosition === 'top'} class:command-failed={!!lastFailure} bind:this={rootElement} data-ready={desktopStore.activeSessionId ? '' : undefined} data-command-failed={lastFailure ? lastFailure.kind : undefined}>
+  {#if lastFailure}
+    <!-- Not colour alone: an icon with a spoken label, and words saying what failed (and for a cd, where the shell is). -->
+    <button type="button" class="failed-line" data-testid="command-failed" data-failure-kind={lastFailure.kind}
+      title={lastFailure.kind === 'folder-change' ? lastFailure.cwd : 'Show the failed command'}
+      onclick={showFailedBlock}>
+      <svg class="failed-icon" role="img" aria-label="Warning" viewBox="0 0 16 16" width="14" height="14">
+        <path d="M8 1.5 15 14.5H1z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
+        <path d="M8 6v4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+        <circle cx="8" cy="12.25" r="0.9" fill="currentColor" />
+      </svg>
+      <span class="failed-text" role="status">{lastFailureText}</span>
+    </button>
+  {/if}
   {#if isCli && !consoleStore.isUnsupported(cli?.id)}
     <ConsoleTarget
       bind:this={targetRef}
@@ -1389,7 +1400,7 @@
 
   {#if (showDropdown && completions.length > 1) || ghostCompletions.length > 1}
     {@const live = showDropdown && completions.length > 1}
-    {@const grouped = getGroupedCompletions(live ? completions : ghostCompletions)}
+    {@const grouped = groupCompletions(live ? completions : ghostCompletions)}
     <div
       class="completion-dropdown"
       class:ghost={!live}
@@ -1398,6 +1409,32 @@
       style:max-height="{dropdownMaxHeight}px"
       role="listbox"
     >
+      {#if grouped.frecencyGroup}
+        <div class="completion-group-header" data-testid="completion-frecency-header">
+          <span class="group-type-badge frecency-badge">★</span>
+          <span class="group-label">frequent places</span>
+        </div>
+        {#each grouped.frecencyGroup.items as { item, globalIndex }}
+          <button
+            type="button"
+            class="completion-item frecency-completion"
+            class:selected={globalIndex === selectedIndex}
+            role="option"
+            aria-selected={globalIndex === selectedIndex}
+            title={item.toolTip || ''}
+            data-testid="completion-frecency-item"
+            onclick={() => handleCompletionClick(globalIndex)}
+            onmouseenter={() => { selectedIndex = globalIndex; updatePhantomText(); }}
+          >
+            <span class="completion-icon">★</span>
+            <span class="completion-text">{item.listItemText}</span>
+            <span class="completion-type">frecent</span>
+          </button>
+        {/each}
+        {#if grouped.smartGroup || grouped.historyGroup || grouped.nativeItems.length > 0}
+          <div class="completion-separator"></div>
+        {/if}
+      {/if}
       {#if grouped.smartGroup}
         <div class="completion-group-header">
           <span class="group-type-badge">{grouped.smartGroup.typeName}</span>
@@ -1564,6 +1601,41 @@
     position: relative;
   }
   .command-input:focus-within { border-color: var(--border-focus); }
+  /* The last command failed (the daemon's verdict): the bar is tinted with the theme's warning pair and carries a line
+     of its own above the prompt, so the next command is not typed believing the last one worked (or that a cd moved
+     the shell). The text stays in --text-primary on --intent-warning-bg, which every theme pairs for contrast; the icon
+     and border carry the hue. */
+  .command-input.command-failed {
+    flex-wrap: wrap;
+    background-color: var(--intent-warning-bg);
+    border-color: var(--intent-warning);
+  }
+  .command-input.command-failed:focus-within { border-color: var(--intent-warning); }
+  .failed-line {
+    flex-basis: 100%;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--text-primary);
+    font: inherit;
+    font-size: 0.85em;
+    line-height: 1.4;
+    text-align: left;
+    cursor: pointer;
+  }
+  .failed-line:hover .failed-text { text-decoration: underline; }
+  .failed-line:focus-visible { outline: 1px solid var(--intent-warning); outline-offset: 2px; }
+  .failed-icon { flex-shrink: 0; color: var(--intent-warning); }
+  .failed-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 600;
+  }
   /* At the top of the frame (Settings → input position) the same inset, its margins mirrored. */
   .command-input.at-top { margin: var(--spacing-sm) var(--spacing-sm) var(--spacing-xs); }
 
@@ -1952,6 +2024,11 @@
   .history-badge {
     color: var(--intent-warning);
     background: color-mix(in srgb, var(--intent-warning) 15%, var(--bg-secondary));
+  }
+
+  .frecency-badge {
+    color: var(--accent-blue);
+    background: color-mix(in srgb, var(--accent-blue) 15%, var(--bg-secondary));
   }
 
   .history-completion .completion-type {

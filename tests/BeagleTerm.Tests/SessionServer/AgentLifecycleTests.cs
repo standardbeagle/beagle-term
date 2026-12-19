@@ -620,4 +620,30 @@ public class AgentLifecycleTests
         Assert.Equal((ActivityClassifier.Working, true), (v.State, v.InBackground));
         Assert.Equal(2, v.Background?.Shells);
     }
+    /// <summary>
+    /// The agent's own Stop lists its running subagents with their ids (<c>background_tasks</c>) — the agent_id those
+    /// subagents' hooks carry. A subagent this daemon never saw start (it started before a live upgrade, or before the
+    /// plugin was installed) used to be taken for the terminal's own agent: its first tool call after the Stop replaced
+    /// "working · background" with a live turn that held until the agent's next Stop, an hour later on the hub.
+    /// </summary>
+    [Fact]
+    public async Task ASubagentTheStopNames_NeverRestartsTheTurn_ThoughItsStartWasNeverSeen()
+    {
+        var rig = Make();
+        await ShowAsync(rig, IdleClaude, "bypass permissions");
+        await CallAsync(rig, new
+        {
+            processId = rig.Id, callerToken = ProcessTokens.Issue(rig.Id), hook = "claude", @event = "Stop",
+            state = "idle", lifecycle = "hook:Stop",
+            background = new { tasks = new object[] { new { id = "a25d51c06237b85a1", type = "subagent", status = "running", agentType = "general-purpose" } } },
+        });
+        var v = rig.Proc.CurrentActivity(Later(1))!;
+        Assert.Equal((ActivityClassifier.Working, true), (v.State, v.InBackground));
+
+        await AgentScopedAsync(rig, "PreToolUse", "a25d51c06237b85a1", "toolu_sub");
+        await AgentScopedAsync(rig, "PostToolUse", "a25d51c06237b85a1", "toolu_sub");
+        v = rig.Proc.CurrentActivity(Later(2))!;
+        Assert.Equal((ActivityClassifier.Working, true), (v.State, v.InBackground));
+        Assert.Equal("hook:Stop", rig.Proc.LifecycleForTest?.Source);
+    }
 }

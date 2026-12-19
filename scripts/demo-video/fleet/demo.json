@@ -1,0 +1,29 @@
+{
+  "name": "agent-fleet",
+  "viewport": {"width": 1440, "height": 900},
+  "fps": 25,
+  "captionBand": 90,
+  "poster": 14,
+  "brand": {"image": "../assets/sb-logo-light.png", "position": "band"},
+  "cardBrand": {"name": "BeagleTerm", "sub": "standard beagle"},
+  "setup": {"upstream": "../start-demo-stack.mjs", "waitFor": "http://127.0.0.1:5373/", "upstreamReadyMs": 180000},
+  "segments": [
+    {"id": "card-intro", "type": "card", "dur": 3.2, "kicker": "BeagleTerm · agent fleet",
+     "title": "Run a team of agents. Answer the one that needs you.",
+     "sub": "One set of states for every agent: working, needs input, ready, stalled, disconnected."},
+    {"id": "fleet", "type": "browser", "raw": true, "contentFrame": "top", "url": "http://127.0.0.1:5373/",
+     "script": "./segments/fleet.mjs", "keep": [["mark:go-0.2", "end"]]},
+    {"id": "card-outro", "type": "card", "dur": 3, "kicker": "BeagleTerm",
+     "title": "Agents you can leave running", "sub": "Their state on every card, their questions brought to you"}
+  ],
+  "narration": {
+    "voice": "en-US-AndrewNeural", "rate": "+4%", "optional": true,
+    "segments": [
+      {"id": "n1", "text": "Four coding agents in BeagleTerm, docked here as cards. These are scripted stand-ins, not a real model."},
+      {"id": "n2", "text": "Every card shows the same states: working, ready for the next prompt, gone quiet, or gone."},
+      {"id": "n3", "text": "This one needs permission to run its tests. Its card turns orange."},
+      {"id": "n4", "text": "Look away, and the request follows you to its desktop tab."},
+      {"id": "n5", "text": "Open it, answer, and it carries on."}
+    ]
+  }
+}

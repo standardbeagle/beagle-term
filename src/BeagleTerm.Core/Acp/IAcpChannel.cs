@@ -168,6 +168,13 @@ public interface IAcpChannel
     Task<AcpSessionListing> ListSessionsAsync(CancellationToken ct = default);
 
     /// <summary>
+    /// What bare <c>/acp</c> does in the session's project on this channel's host (D10): start
+    /// <c>BEAGLE_ACP_COMMAND</c>, or offer the registry's agents with the project's last one preselected. The host
+    /// decides (<see cref="AcpAgentChoice"/>); the caller renders.
+    /// </summary>
+    Task<AcpAgentMenu> ListAgentsAsync(SessionScope scope, CancellationToken ct = default);
+
+    /// <summary>
     /// Reclaims a surviving session and replays what it produced while nobody was attached.
     /// <para>
     /// Emits <c>acp:created</c> carrying <paramref name="correlationId"/> before any replayed

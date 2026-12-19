@@ -18,9 +18,10 @@ import { interruptions } from '$lib/stores/interruptions.svelte';
 import type { AgentProcessKind, DesktopProcess, ProcessSource } from '$lib/types/desktop';
 import { agentProcesses } from './agent-processes.svelte';
 import { browserPanelStore } from './browser-panels.svelte';
+import { servedPageLinks } from './served-page-links.svelte';
 import { viewerSourceOf } from './viewer-host-lookup';
 import type { DesktopContext } from './desktop-shared';
-import { endingOf, processPresence, successorForegroundProcessId } from './desktop-shared';
+import { endingOf, inlinePtyProcessOf, processPresence, successorForegroundProcessId } from './desktop-shared';
 import type { ConnectionKind } from '$lib/types/session-models';
 import type { TileCommandSource } from '$lib/utils/desktop-pty-tile';
 import type { OpenSessionRequest } from './process-session';
@@ -302,6 +303,11 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
        * Split down. Without it, `beside` keeps the old two-way split and the keyboard where it was.
        */
       split?: SplitOptions;
+      /**
+       * Start it on the dock, leaving the desktop as it was: work that runs for something else (the
+       * static server behind a served HTML page) and should be visible and stoppable, not in front.
+       */
+      docked?: boolean;
     },
     processId?: string,
     /** The key `sessionManagerId` was connected under, when this module chose it. */
@@ -362,9 +368,14 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
         : {})
     };
 
+    const previousForeground = desktop.foregroundProcessId;
     // addProcess makes the tile the desktop's foreground process, so its terminal is on screen.
     ctx.addProcess(desktopId, process);
-    const beside = options?.beside;
+    if (options?.docked) {
+      if (previousForeground) ctx.setForeground(desktopId, previousForeground);
+      dockProcess(desktopId, resolvedProcessId);
+    }
+    const beside = options?.docked ? undefined : options?.beside;
     if (beside && ctx.getDesktops().find((d) => d.id === desktopId)?.processes.some((p) => p.id === beside)) {
       ctx.setForeground(desktopId, beside);
       if (options?.split) {
@@ -475,8 +486,9 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
 
   /** The daemon ids of the live inline terminals `processId`'s blocks hold (facts for `endingOf`). */
   function liveInlineDaemonIds(processId: string): string[] {
+    // A block not yet on screen since a reload has no live binding but still runs its terminal.
     return (ctx.getProcessState(processId)?.executions ?? [])
-      .map((e) => ctx.getLiveInlinePtySession(e.id))
+      .map((e) => inlinePtyProcessOf(ctx, e))
       .filter((id): id is string => !!id);
   }
 
@@ -503,6 +515,8 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     } else if (proc.type === 'browser') {
       // A page in the window: nothing in any session manager. Its page, caller and watch go here.
       browserPanelStore.forget(processId);
+      // A served HTML page's static server, when this panel started it, goes with it.
+      servedPageLinks.panelClosed(processId);
     } else if (proc.type === 'powershell') {
       // Names its own shell (and the inline terminals it shows); sm:disconnect routes through the
       // bridge registry keyed by sessionManagerId, not the process .sessionId.

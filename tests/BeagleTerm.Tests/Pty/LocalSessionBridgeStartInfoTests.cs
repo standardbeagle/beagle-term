@@ -104,4 +104,18 @@ public class LocalSessionBridgeStartInfoTests
         Assert.Equal("/opt/beagle/BeagleTerm.SessionServer", psi.FileName);
         Assert.Equal("--local", psi.ArgumentList[0]);
     }
+
+    /// <summary>
+    /// The daemon starts outside every user project, from its first instruction (see
+    /// <c>LaunchDirectory.ForDaemon</c>): a daemon started in <c>~</c> was claimed and stopped by a tool that groups
+    /// same-named processes by working directory.
+    /// </summary>
+    [Fact]
+    public void BuildServerStartInfo_StartsTheDaemonInTheNeutralDirectory()
+    {
+        var psi = LocalSessionBridge.BuildServerStartInfo("/opt/beagle/BeagleTerm.SessionServer.dll");
+
+        Assert.Equal(BeagleTerm.Utilities.LaunchDirectory.ForDaemon(), psi.WorkingDirectory);
+        if (!OperatingSystem.IsWindows()) Assert.Equal("/", psi.WorkingDirectory);
+    }
 }

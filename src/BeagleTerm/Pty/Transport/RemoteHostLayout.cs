@@ -179,6 +179,21 @@ internal sealed class RemoteHostLayout
                $"{globalization} {minimal}{command}";
     }
 
+    /// <summary>
+    /// The working directory every remote daemon and relay is launched in: <c>/</c>, outside every user project
+    /// (<see cref="LaunchDirectory.ForDaemon"/>, which says why). An SSH exec channel and a WSL shell start in
+    /// <c>~</c>, and a daemon launched from there kept <c>~</c> for life — where a tool that claims same-named
+    /// processes by working directory found it and stopped it. Every path these commands name is
+    /// <c>~</c>-anchored or absolute, so nothing they run reads the directory they start in.
+    /// </summary>
+    public const string NeutralDirectory = "/";
+
+    /// <summary>
+    /// <paramref name="command"/>, run from <see cref="NeutralDirectory"/>. <c>cd /;</c> rather than <c>&amp;&amp;</c>:
+    /// the relays run under the user's login shell, and fish before 3.0 has no <c>&amp;&amp;</c>.
+    /// </summary>
+    public static string FromNeutralDirectory(string command) => $"cd {NeutralDirectory}; {command}";
+
     /// <summary>The glibc arena cap every remote daemon and relay is launched with.</summary>
     public const string MallocArenaMax = "MALLOC_ARENA_MAX=2";
 

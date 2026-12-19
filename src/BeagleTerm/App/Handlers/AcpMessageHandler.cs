@@ -146,6 +146,7 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
         register("acp:queue", HandleQueueAsync);
         register("acp:list", HandleListAsync);
         register("acp:attach", HandleAttachAsync);
+        register("acp:agents", HandleAgentsAsync);
         register("acp:place", HandlePlaceAsync);
     }
 
@@ -402,6 +403,49 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
             _sender.ReplyErrorAs("acp:error", ids, ListFailedError);
         }
     }
+
+    /// <summary>
+    /// What bare <c>/acp</c> does in a session's project (D10), asked of the daemon on that session's host and answered
+    /// as <c>acp:agents:result</c> — <c>useEnvCommand</c> (start <c>BEAGLE_ACP_COMMAND</c>, no picker), else the
+    /// agents to offer and the one to preselect. Like <c>acp:list</c> it is addressed by <c>sessionManagerId</c> and
+    /// owns no session. The frontend renders the answer; it never decides which agent a project means.
+    /// </summary>
+    private async Task HandleAgentsAsync(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var sessionManagerId = JsonPayload.String(payload, "sessionManagerId");
+        var channel = await ResolveChannelAsync(sessionManagerId);
+        if (channel is null)
+        {
+            _sender.ReplyError("acp:agents", ids, UnknownSessionManagerError);
+            return;
+        }
+
+        var scope = SessionScope.For(sessionManagerId ?? string.Empty);
+        if (JsonPayload.String(payload, "cwd") is { Length: > 0 } explicitCwd)
+            scope = scope.DeriveAt(explicitCwd);
+
+        try
+        {
+            var menu = await channel.ListAgentsAsync(scope);
+            _sender.Reply("acp:agents", ids, new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["sessionManagerId"] = sessionManagerId,
+                ["agents"] = menu.Agents.Select(a => new { id = a.Id, displayName = a.DisplayName, installHint = a.InstallHint }).ToList(),
+                ["lastAgentId"] = menu.LastAgentId,
+                ["preselect"] = menu.Preselect,
+                ["useEnvCommand"] = menu.UseEnvCommand,
+            });
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"acp:agents failed for sm={sessionManagerId}: {ex}");
+            _sender.ReplyError("acp:agents", ids, AgentsFailedError);
+        }
+    }
+
+    /// <summary>Allowlisted text for a picker the host could not answer.</summary>
+    internal const string AgentsFailedError = "Could not ask that host which agents it offers";
 
     /// <summary>Allowlisted <c>acp:error</c> text for a list that could not be answered.</summary>
     internal const string ListFailedError = "Could not list the agent sessions on that host";

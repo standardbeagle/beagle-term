@@ -169,11 +169,17 @@ internal sealed record HandedActivity
     public DateTime? LastHookAt { get; init; }
     public DateTime? TurnEndedAt { get; init; }
     public DateTime? SessionEndedAt { get; init; }
+    /// <summary>
+    /// Every subagent id the agent announced (AgentWork's bounded set), running or ended: whose hooks are a subagent's.
+    /// An ended subagent's late hooks, and every hook of one still running, would otherwise be read as the terminal's
+    /// own turn after the upgrade.
+    /// </summary>
+    public List<string>? Announced { get; init; }
 
     [JsonIgnore]
     internal bool IsEmpty => Lifecycle is null && Reported is null && !HasReportedBackground && HeldFor is null
         && UserWaits is null && LapsedWait is null && LastOutputAt is null && Tools is null && Subagents is null
-        && LastHookAt is null && SessionEndedAt is null;
+        && LastHookAt is null && SessionEndedAt is null && Announced is null;
 }
 
 /// <summary>One tool call or subagent the agent's hooks said is running: its id, what it is, and since when.</summary>

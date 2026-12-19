@@ -29,7 +29,7 @@
   import { unreadWords } from '$lib/utils/unread-messages';
   import CountMark from './marks/CountMark.svelte';
   import MarkIcon from './marks/MarkIcon.svelte';
-  import { INTERRUPTION_LABEL, processHoverRows, processIdentity, processListName, processRingState } from '$lib/stores/process-identity';
+  import { INTERRUPTION_LABEL, processHoverRows, processIdentity, processInBackground, processListName, processRingState } from '$lib/stores/process-identity';
   import type { AgentChatSlot } from '$lib/stores/desktop-overlay.svelte';
   import { chatNeedsClock } from '$lib/stores/ai-chat.svelte';
   import { activityClock } from '$lib/stores/activity-clock.svelte';
@@ -96,7 +96,9 @@
 
   const ringAlert = $derived(dockRingAlert({ asks, status: status?.key }));
   /** Its state in the shapes every other surface draws (Decision 8), as a badge at the face's lower right. */
-  const orb = $derived(dockOrb({ state: ringState, exited: process.state === 'exited', exitCode: process.exitCode, agent: identity.agent !== null }));
+  /** Working only for its agent's background work (the daemon's `phase`): a still ring and the calm orb, never a live turn's. */
+  const inBackground = $derived(ringState === 'working' && processInBackground(process));
+  const orb = $derived(dockOrb({ state: ringState, exited: process.state === 'exited', exitCode: process.exitCode, agent: identity.agent !== null, background: inBackground }));
 
   const badges = $derived(dockStatusBadges({ status: daemon?.badges ?? [] }));
   const figures = $derived(dockFigures({ cpuPercent: usage?.cpuPercent, rssBytes: usage?.rssBytes }));
@@ -169,7 +171,7 @@
   onpointerdown={() => hover.cancel()}
 >
   <div class="icon-face">
-    <StateRing state={ringState} alert={ringAlert} announce={false} tooltip={false} />
+    <StateRing state={ringState} alert={ringAlert} still={inBackground} announce={false} tooltip={false} />
     <span class="icon-mark" data-testid="dock-mark" data-mark={identity.mark} aria-hidden="true"></span>
     {#if status && !orbSaysStatus(status.key)}
       <span class="icon-status" data-testid="dock-icon-status" data-tone={status.tone} aria-hidden="true">{status.icon}</span>

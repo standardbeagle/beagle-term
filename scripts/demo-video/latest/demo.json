@@ -1,0 +1,77 @@
+{
+  "name": "latest-features",
+  "viewport": {"width": 1440, "height": 900},
+  "fps": 25,
+  "captionBand": 90,
+  "poster": 10,
+  "brand": {"image": "../assets/sb-logo-light.png", "position": "band"},
+  "cardBrand": {"name": "BeagleTerm", "sub": "standard beagle"},
+  "setup": {"upstream": "../start-demo-stack.mjs", "waitFor": "http://127.0.0.1:5373/", "upstreamReadyMs": 180000, "pageLoadMs": 180000},
+  "segments": [
+    {"id": "card-intro", "type": "card", "dur": 3.4, "kicker": "BeagleTerm · what's new",
+     "title": "The latest in BeagleTerm",
+     "sub": "Dock columns, a slimmer status bar, project names everywhere, and terminals that end gracefully."},
+
+    {"id": "card-columns", "type": "card", "dur": 2.2, "kicker": "1 · Dock columns",
+     "title": "The dock is columns beside your tiles", "sub": "Preview: live screens. Compact: icons with state and badges."},
+    {"id": "columns", "type": "browser", "raw": true, "contentFrame": "top", "url": "http://127.0.0.1:5373/",
+     "script": "./segments/columns.mjs", "keep": [["mark:go-0.2", "end"]]},
+
+    {"id": "card-rail", "type": "card", "dur": 2.2, "kicker": "2 · Rail lenses",
+     "title": "Fleet and Projects live in the left rail", "sub": "Opened from the status bar's ⋯ menu; rows lead with their project."},
+    {"id": "rail", "type": "browser", "raw": true, "contentFrame": "top", "url": "http://127.0.0.1:5373/",
+     "script": "./segments/rail.mjs", "keep": [["mark:go-0.2", "end"]]},
+
+    {"id": "card-statusbar", "type": "card", "dur": 2.2, "kicker": "3 · Settings and the app menu",
+     "title": "Named, described, one key away", "sub": "A ⋯ menu for the rest · a ≡ menu for the window · Settings on Ctrl+,"},
+    {"id": "statusbar", "type": "browser", "raw": true, "contentFrame": "top", "url": "http://127.0.0.1:5373/",
+     "script": "./segments/statusbar.mjs", "keep": [["mark:go-0.2", "end"]]},
+
+    {"id": "card-panes", "type": "card", "dur": 2.2, "kicker": "4 · Project chips",
+     "title": "Every pane says which project it is", "sub": "Two agents on two repositories no longer look alike."},
+    {"id": "panes", "type": "browser", "raw": true, "contentFrame": "top", "url": "http://127.0.0.1:5373/",
+     "script": "./segments/panes.mjs", "keep": [["mark:go-0.2", "end"]]},
+
+    {"id": "card-inline", "type": "card", "dur": 2.2, "kicker": "5 · Inline terminals and pages",
+     "title": "A grip and a close on every live block", "sub": "And closing a browser page leaves the layout alone."},
+    {"id": "inline", "type": "browser", "raw": true, "contentFrame": "top", "url": "http://127.0.0.1:5373/",
+     "script": "./segments/inline.mjs", "keep": [["mark:go-0.2", "end"]]},
+
+    {"id": "card-viewer", "type": "card", "dur": 2.2, "kicker": "6 · Image viewer",
+     "title": "Zoom only when there is something to zoom", "sub": ""},
+    {"id": "viewer", "type": "browser", "raw": true, "contentFrame": "top", "url": "http://127.0.0.1:5373/",
+     "script": "./segments/viewer.mjs", "keep": [["mark:go-0.2", "end"]]},
+
+    {"id": "card-exited", "type": "card", "dur": 2.2, "kicker": "7 · Exited terminals",
+     "title": "Resume or dismiss a tile that ended", "sub": "And an unknown exit status reads \"ended\", not a failure."},
+    {"id": "exited", "type": "browser", "raw": true, "contentFrame": "top", "url": "http://127.0.0.1:5373/",
+     "script": "./segments/exited.mjs", "keep": [["mark:go-0.2", "end"]]},
+
+    {"id": "card-outro", "type": "card", "dur": 3.4, "kicker": "BeagleTerm",
+     "title": "Your terminal, kept", "sub": "Local, WSL and SSH hosts · standardbeagle.com"}
+  ],
+  "narration": {
+    "voice": "en-US-AndrewNeural", "rate": "+4%", "optional": true,
+    "segments": [
+      {"id": "n1", "text": "BeagleTerm's dock is now columns beside your tiles. A preview column shows each docked terminal's live screen."},
+      {"id": "n2", "text": "Move a card to a compact column, and it becomes an icon with its state ring and badges."},
+      {"id": "n3", "text": "Hover an icon for one card that says it all."},
+      {"id": "n4", "text": "Background work waits on a strip with a count. The dock never jumps."},
+      {"id": "n5", "text": "The status bar is slimmer: state on the left, and one menu on the right for the rest."},
+      {"id": "n6", "text": "Fleet opens in the left rail: machines, agents and builds at a glance."},
+      {"id": "n7", "text": "So does Projects, headed by each project's live gauges."},
+      {"id": "n8", "text": "And every session row leads with its project."},
+      {"id": "n9", "text": "Everything the bar dropped is one click away, in this menu."},
+      {"id": "n10", "text": "Settings has a name, first in the menu at the top of the rail, and Control comma opens it."},
+      {"id": "n11", "text": "That menu holds the window's acts, and says what each one does. Only Close all stops your sessions, and it asks first."},
+      {"id": "n12", "text": "Each pane's title now names its project, so two agents on two repositories never look alike."},
+      {"id": "n13", "text": "A running inline terminal has the same grip and close as a tile."},
+      {"id": "n14", "text": "Close a browser page, and the rest of the layout stays put."},
+      {"id": "n15", "text": "A small image that already fits shows no zoom controls at all."},
+      {"id": "n16", "text": "A large one, scaled to fit, gets them."},
+      {"id": "n17", "text": "When an agent quits, its tile offers Resume and Dismiss. Dismiss clears one away."},
+      {"id": "n18", "text": "Resume picks the other conversation back up, in the same tile."},
+      {"id": "n19", "text": "And a terminal whose exit status can't be known now says ended, not a failure."}
+    ]
+  }
+}

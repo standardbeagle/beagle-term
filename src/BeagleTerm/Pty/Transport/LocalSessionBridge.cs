@@ -737,6 +737,9 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader, ITreeD
             RedirectStandardError = true,
             UseShellExecute = false,
             CreateNoWindow = true,
+            // Outside every user project, from its first instruction: a tool that claims processes by
+            // working directory must never see the daemon under ~ (LaunchDirectory.ForDaemon).
+            WorkingDirectory = LaunchDirectory.ForDaemon(),
         };
 
         // Set PSHOME for the child process (PS SDK needs it to find assemblies)

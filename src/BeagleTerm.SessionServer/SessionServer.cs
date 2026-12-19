@@ -92,7 +92,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _sessionHandler, _psHandler, _smRuntimeHandler, _smHandler, _fileHandler,
         _processHandler, _operationHandler, _checkHandler, _eventHandler, _fleetHandler, _desktopHandler, _desktopHandler.Window, _messageHandler, _surfaceHandler, _aiHandler, _copilotTranscripts, _acpHandler, _netHandler, _secretHandler, _webDeviceHandler,
         _projectHandler, _noticeHandler, _backlogHandler, _statusHandler,
-        _browserWatchHandler, _provenanceHandler,
+        _browserWatchHandler, _provenanceHandler, _smartCdHandler,
         _shutdownHandler,
         _capabilities.Capabilities, _capabilities.FileTree, _capabilities.Git,
         _capabilities.Db, _capabilities.ProcessInfo, _capabilities.Paste, _capabilities.CodeIntel, _capabilities.Http,
@@ -233,6 +233,8 @@ public sealed partial class SessionServer : IAsyncDisposable
     private readonly SessionStore _desktopStore;
     private readonly MessageRpcHandler _messageHandler;
     private readonly Provenance.ProvenanceRpcHandler _provenanceHandler;
+    /// <summary>The smart cd across hosts (smartcd.lookup, and lookups relayed through the window).</summary>
+    private readonly SmartCd.SmartCdRpcHandler _smartCdHandler;
 
     /// <summary>Usage counts kept in memory for the window's backend to collect (<c>telemetry.drain</c>).</summary>
     private readonly TelemetryRpcHandler _telemetryHandler = new();
@@ -347,6 +349,18 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// temp root, or in memory for a seeded local test daemon with no root — fed by every repository
     /// identity the daemon reads and every program it starts.
     /// </summary>
+    /// <summary>
+    /// The agent each project last started on this host (D10): <c>acp-agents.db</c> beside <c>projects.db</c> (a test
+    /// daemon's in its temp root), keyed by the project registry's key for a chat's directory.
+    /// </summary>
+    private void WireAcpLastAgents()
+    {
+        var dir = _isolatedStateRoot ?? BeagleTermPaths.DataDirectory;
+        _acpHandler.LastAgents = new AcpLastAgentStore(Path.Combine(dir, "acp-agents.db"));
+        var repos = _smHandler.Repos;
+        _acpHandler.ProjectKeyOf = cwd => Projects.ProjectRegistry.KeyOf(repos.Get(cwd), cwd);
+    }
+
     private static (Projects.ProjectRpcHandler Projects, Posts.PostRpcHandler Notices) OpenProjects(string? isolatedStateRoot,
         Capabilities.RepoIdentityCache repos, ProcessRpcHandler processes)
     {
@@ -566,6 +580,11 @@ public sealed partial class SessionServer : IAsyncDisposable
         {
             Feed = _desktopHandler.Feed,
         };
+        // A real daemon's engine only (Program): a test daemon answers smartcd.lookup with nothing.
+        _smartCdHandler = new SmartCd.SmartCdRpcHandler(() => _isolatedStateRoot is null ? SmartCd.SmartCdEngine.Current : null)
+        {
+            Feed = _desktopHandler.Feed,
+        };
         // A test daemon reads templates from its own temp root, never the developer's config.
         if (_isolatedStateRoot is { } templatesRoot)
             _processHandler.Templates = new Templates.AgentTemplateStore(() => Path.Combine(templatesRoot, "templates"));
@@ -594,6 +613,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         WireChatPlaces();
         _inboxFollow = WireInboxFollow();
         WireNoticeAnswers();
+        WireAcpLastAgents();
         // desktop.shutdown ends the work its rows record here through the stop RPCs' own paths.
         _desktopHandler.WorkStop = new DesktopWorkStop(_smHandler, _acpHandler, localHost: _localMode, resumeStore: _transcripts,
             own: new OwnHostProof(Path.Combine(isolatedStateRoot ?? BeagleTermPaths.DataDirectory, OwnHostProof.LedgerFile), _transcripts,
@@ -689,6 +709,11 @@ public sealed partial class SessionServer : IAsyncDisposable
         {
             Feed = _desktopHandler.Feed,
         };
+        // A real daemon's engine only (Program): a test daemon answers smartcd.lookup with nothing.
+        _smartCdHandler = new SmartCd.SmartCdRpcHandler(() => _isolatedStateRoot is null ? SmartCd.SmartCdEngine.Current : null)
+        {
+            Feed = _desktopHandler.Feed,
+        };
         // A test daemon reads templates from its own temp root, never the developer's config.
         if (_isolatedStateRoot is { } templatesRoot)
             _processHandler.Templates = new Templates.AgentTemplateStore(() => Path.Combine(templatesRoot, "templates"));
@@ -717,6 +742,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         WireChatPlaces();
         _inboxFollow = WireInboxFollow();
         WireNoticeAnswers();
+        WireAcpLastAgents();
         // desktop.shutdown ends the work its rows record here through the stop RPCs' own paths.
         _desktopHandler.WorkStop = new DesktopWorkStop(_smHandler, _acpHandler, localHost: _localMode, resumeStore: _transcripts,
             own: new OwnHostProof(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, OwnHostProof.LedgerFile), _transcripts,
@@ -962,6 +988,13 @@ public sealed partial class SessionServer : IAsyncDisposable
         _desktopHandler.Feed.Bus = _events;
         WireChecks();
         WireProjectSummary();
+        // The smart cd offers this host's projects by name (SmartCdResolver), and every other host's through the
+        // window (SmartCdRpcHandler); a test daemon's registry is its own and it has no engine.
+        if (_isolatedStateRoot is null && SmartCd.SmartCdEngine.Current is { } smartCd)
+        {
+            smartCd.Projects = () => _projectHandler.Registry.List();
+            smartCd.OtherHosts = _smartCdHandler.ForwardLookupAsync;
+        }
         WireAgentCommands();
         WireServe();
         WireBacklog();
@@ -1380,6 +1413,27 @@ public sealed partial class SessionServer : IAsyncDisposable
     }
 
     /// <summary>
+    /// A termination signal (SIGTERM, SIGINT) arrived: record what it cuts off in the shutdown ledger NOW, then save.
+    /// <para>
+    /// Dispose records the ledger too, but late — after the listeners and watches are torn down — and a signal sender
+    /// does not wait for that: a TERM-then-KILL, a supervisor's short grace, a cgroup stop. A daemon on an SSH host took
+    /// a SIGTERM from outside (2026-12-19), wrote nothing after it, and its inline <c>claude</c> died with it; with no
+    /// ledger the next daemon had nothing to bring back, and the terminal stayed a tombstone the user had to resume by
+    /// hand. Recording is idempotent per terminal, so dispose's record adds only what started since. Never throws: the
+    /// caller still has the run loop to end.
+    /// </para>
+    /// </summary>
+    public void RecordAndSaveOnSignal()
+    {
+        if (!HandedOver)
+        {
+            try { _shutdown?.RecordAtFinalStop(); }
+            catch (Exception ex) { ServerLog.Log($"signal: ledger not recorded: {ex.GetType().Name}"); }
+        }
+        SaveState();
+    }
+
+    /// <summary>
     /// Saves all session metadata to the registry for crash recovery.
     ///
     /// <para>
@@ -1405,6 +1459,8 @@ public sealed partial class SessionServer : IAsyncDisposable
         try { _transcripts?.FlushBlocking(TimeSpan.FromSeconds(3)); }
         catch (Exception ex) { ServerLog.Log($"SaveState: transcript flush failed: {ex.GetType().Name}: {ex.Message}"); }
         // Agent titles are written behind the activity tick; land the last change.
+        if (SmartCd.SmartCdEngine.Current is { } smartCdRecord && !smartCdRecord.Store.Flush(TimeSpan.FromSeconds(2)))
+            ServerLog.Log("SaveState: the smart cd record did not finish writing in 2s (slow disk?); the last visits may be lost");
         if (!_processHandler.NameMemory.Flush(TimeSpan.FromSeconds(2)))
             ServerLog.Log("SaveState: terminal names did not finish writing in 2s (slow disk?); the last title change may be lost");
     }
@@ -2021,6 +2077,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         RunCleanupStep("desktop", () => _desktopHandler.CleanupClient(client.Id));
         RunCleanupStep("msg", () => _messageHandler.CleanupClient(client.Id));
         RunCleanupStep("provenance", () => _provenanceHandler.CleanupClient(client.Id));
+        RunCleanupStep("smartcd", () => _smartCdHandler.CleanupClient(client.Id));
         RunCleanupStep("browser", () => _browserWatchHandler.CleanupClient(client.Id));
         RunCleanupStep("surface", () => _surfaceHandler.CleanupClient(client.Id));
         RunCleanupStep("project", () => _projectHandler.CleanupClient(client.Id));

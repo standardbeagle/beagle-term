@@ -88,6 +88,16 @@ export interface DesktopMenuActs {
  * host is already down. Disconnect is the host's act, not the desktop's: it leaves every desktop
  * on the host, and the host's sessions keep running there.
  */
+/**
+ * What closing a desktop with work on it asks. Closing DETACHES (it keeps running, listed under
+ * Detached); "Close anyway?" read as ending the work, and a user who meant to end an agent closed
+ * the desktop and left it running. Shut Down is the act that ends it, and the question says so.
+ */
+export function closeDesktopQuestion(name: string, running: number): string {
+  return `"${name}" has ${running} running process(es). Closing detaches it: they keep running, listed under Detached `
+    + `(use Shut Down to end them). Close anyway?`;
+}
+
 export function buildDesktopMenu(facts: DesktopMenuFacts, acts: DesktopMenuActs): DesktopMenuItem[] | null {
   const { desktops, desktopId } = facts;
   const idx = desktops.findIndex((d) => d.id === desktopId);
@@ -109,7 +119,7 @@ export function buildDesktopMenu(facts: DesktopMenuFacts, acts: DesktopMenuActs)
     disabled: desktops.length <= 1,
     action: () => {
       if (desktop.processCount > 0
-        && !acts.confirm(`"${desktop.name}" has ${desktop.processCount} running process(es). Close anyway?`)) {
+        && !acts.confirm(closeDesktopQuestion(desktop.name, desktop.processCount))) {
         return;
       }
       acts.close(desktopId);
@@ -128,7 +138,7 @@ export function buildDesktopMenu(facts: DesktopMenuFacts, acts: DesktopMenuActs)
       const others = desktops.filter((d) => d.id !== desktopId);
       const othersWithProcesses = others.filter((d) => d.processCount > 0);
       if (othersWithProcesses.length > 0
-        && !acts.confirm(`${othersWithProcesses.length} other desktop(s) have running processes. Close all others anyway?`)) {
+        && !acts.confirm(`${othersWithProcesses.length} other desktop(s) have running processes. Closing detaches them: they keep running, listed under Detached. Close all others anyway?`)) {
         return;
       }
       for (const other of others) acts.close(other.id);

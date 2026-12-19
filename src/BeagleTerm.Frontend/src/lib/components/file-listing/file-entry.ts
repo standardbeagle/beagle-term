@@ -15,7 +15,7 @@ import type { ObjectActionDef, ObjectData } from '$lib/types';
 
 /** eza-style type families. Drives the name colour and the tile badge. */
 export type FileCategory =
-  | 'dir' | 'link' | 'exec' | 'archive' | 'image' | 'media' | 'doc'
+  | 'dir' | 'link' | 'broken' | 'exec' | 'archive' | 'image' | 'media' | 'doc'
   | 'code' | 'config' | 'data' | 'build' | 'junk' | 'file';
 
 /** How long ago a file changed, bucketed for colour (newer is brighter). */
@@ -34,6 +34,13 @@ export interface FileEntry {
   listPath: string | null;
   isDir: boolean;
   isLink: boolean;
+  /**
+   * A link whose size, type and date are its TARGET's (the host followed it — the viewer's folder
+   * listing). Categorised as the target; the `@` suffix is what says it is a link.
+   */
+  linkFollowed: boolean;
+  /** A link whose target is missing. Categorised 'broken'. */
+  isBrokenLink: boolean;
   isExec: boolean;
   isHidden: boolean;
   category: FileCategory;
@@ -90,7 +97,9 @@ export function extensionOf(name: string): string {
   return base.slice(dot + 1).toLowerCase();
 }
 
-export function categorize(name: string, isDir: boolean, isLink: boolean, isExec: boolean): FileCategory {
+export function categorize(name: string, isDir: boolean, isLink: boolean, isExec: boolean,
+  isBrokenLink = false): FileCategory {
+  if (isBrokenLink) return 'broken';
   if (isDir) return 'dir';
   if (isLink) return 'link';
   const lower = name.toLowerCase();
@@ -207,6 +216,8 @@ export function toFileEntry(obj: ObjectData, now: number): FileEntry {
   const isDir = isDirectoryObject(obj);
   const linkType = str(p.LinkType);
   const isLink = perms.startsWith('l') || mode[5] === 'l' || (linkType !== '' && linkType !== 'null');
+  const isBrokenLink = p.LinkBroken === true;
+  const linkFollowed = isLink && !isBrokenLink && p.LinkFollowed === true;
   const isExec = !isDir && /^-..x|^-.....x|^-........x/.test(perms);
   const isHidden = name.startsWith('.') || mode[3] === 'h' || /\bHidden\b/.test(str(p.Attributes));
 
@@ -217,7 +228,9 @@ export function toFileEntry(obj: ObjectData, now: number): FileEntry {
     ?? parseDate(column(obj, 'LastWriteTime')) ?? parseDate(column(obj, 'Modified'));
   const rawDate = str(p.LastModified) || column(obj, 'Modified') || column(obj, 'LastWriteTime');
 
-  const category = categorize(name, isDir, isLink, isExec);
+  // A followed link is coloured as what it points at (a video, a folder); a raw link row (`ls -l`
+  // of the link itself) stays 'link', a broken one 'broken'.
+  const category = categorize(name, isDir, isLink && !linkFollowed, isExec, isBrokenLink);
   return {
     id: obj.id,
     obj,
@@ -226,6 +239,8 @@ export function toFileEntry(obj: ObjectData, now: number): FileEntry {
     listPath: obj.isExpandable && obj.path ? obj.path : null,
     isDir,
     isLink,
+    linkFollowed,
+    isBrokenLink,
     isExec,
     isHidden,
     category,
@@ -390,7 +405,7 @@ export function actionsWidth(labelsPerRow: readonly (readonly string[])[]): numb
 }
 
 const CATEGORY_LABELS: Record<FileCategory, string> = {
-  dir: 'Folder', link: 'Symbolic link', exec: 'Executable', archive: 'Archive', image: 'Image',
+  dir: 'Folder', link: 'Symbolic link', broken: 'Broken link', exec: 'Executable', archive: 'Archive', image: 'Image',
   media: 'Audio / video', doc: 'Document', code: 'Source code', config: 'Configuration', data: 'Data',
   build: 'Project file', junk: 'Backup / temporary', file: 'File'
 };
@@ -398,7 +413,9 @@ const CATEGORY_LABELS: Record<FileCategory, string> = {
 /** What an entry is, in words, for the details card: `Source code (.ts)`. */
 export function kindLabel(e: FileEntry): string {
   const base = CATEGORY_LABELS[e.category];
-  return e.ext && !e.isDir ? `${base} (.${e.ext})` : base;
+  const label = e.ext && !e.isDir && !e.isBrokenLink ? `${base} (.${e.ext})` : base;
+  // A followed link reads as its target, then says it is a link: `Audio / video (.webm), link`.
+  return e.linkFollowed ? `${label}, link` : label;
 }
 
 /** `-rwxr-xr-x` → `755` (setuid/setgid/sticky add the leading digit). '' when not parseable. */

@@ -245,13 +245,13 @@ public sealed partial class SessionServer
     {
         // Never in an install directory: a working directory pins the directory it is in, so a successor
         // in the donor's would hold the old install open (an installer renames, then deletes it), and one
-        // in its own would block the NEXT install's swap. The user's home, as the Start Menu shortcut uses.
-        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        // in its own would block the NEXT install's swap. Nor under ~: it is the daemon, and goes where
+        // every daemon launch puts it (LaunchDirectory.ForDaemon).
         var psi = new ProcessStartInfo
         {
             UseShellExecute = false,
             CreateNoWindow = true,
-            WorkingDirectory = Directory.Exists(home) ? home : Path.GetTempPath(),
+            WorkingDirectory = LaunchDirectory.ForDaemon(),
         };
         var argv = new List<string>(command) { "--adopt", socketPath };
         if (OperatingSystem.IsLinux() && CommandTerminal.SetsidPath is { } setsid)

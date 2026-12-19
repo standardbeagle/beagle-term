@@ -97,7 +97,8 @@ internal sealed class CommandTerminal : IPtyConnection
         psi.ArgumentList.Add(SlavePath);
         psi.ArgumentList.Add(path);
         foreach (var a in args) psi.ArgumentList.Add(a);
-        if (!string.IsNullOrEmpty(cwd) && Directory.Exists(cwd)) psi.WorkingDirectory = cwd;
+        // Home when none (or a missing one) was named, never the daemon's own working directory (/).
+        psi.WorkingDirectory = !string.IsNullOrEmpty(cwd) && Directory.Exists(cwd) ? cwd : BeagleTerm.Utilities.LaunchDirectory.ForChildren();
         psi.Environment.Clear();
         foreach (var (k, v) in environment) if (v is not null) psi.Environment[k] = v;
 

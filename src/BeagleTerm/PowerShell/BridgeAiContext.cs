@@ -75,6 +75,18 @@ internal sealed class BridgeAiContext : ISessionAgents
         return response.Result;
     }
 
+    /// <summary>The host's answer to what bare <c>/acp</c> offers in <paramref name="cwd"/>'s project (D10).</summary>
+    public async Task<JsonElement?> ListAcpAgentsAsync(string? cwd, CancellationToken ct = default)
+    {
+        var bridge = await _getBridge(ct);
+        var response = await bridge.SendRequestAsync("acp.agents", new { cwd }, ct);
+
+        if (response.IsError)
+            throw new BeagleTerm.Acp.AcpUserFacingException(response.Error!.Message);
+
+        return response.Result;
+    }
+
     /// <summary>
     /// Reclaims a surviving ACP session. The host answers, then streams the notifications the
     /// session produced while detached — beginning with a fresh <c>acp.created</c> bound to

@@ -26,6 +26,48 @@ public static class LaunchDirectory
         return !string.IsNullOrEmpty(home) && Directory.Exists(home) ? home : Path.GetTempPath();
     }
 
+    /// <summary>
+    /// The working directory of the session server daemon and the helper processes it keeps beside it (runspace
+    /// hosts, a live upgrade's successor): <c>/</c> on Unix, the system drive's root on Windows. Outside every user
+    /// project, on purpose.
+    /// <para>
+    /// Developer tools find "their" processes by working directory. agnt's duplicate scanner, for one, groups
+    /// same-named commands (<c>dotnet</c>, <c>node</c>, …) whose working directory is under the project it was
+    /// started for and SIGTERMs all but the lowest pid, without checking it started them. Started from <c>~</c>, its
+    /// project was <c>~</c>, and a daemon launched in <c>~</c> (as every remote one was) was killed with every
+    /// terminal it held. A daemon in <c>/</c> is under no project. Not the install directory, which a working directory
+    /// pins on Windows (see above), and not the data directory, which tests and instances create and delete.
+    /// </para>
+    /// <para>
+    /// Nothing the daemon starts for the user runs here: a session starts at the user's home
+    /// (<see cref="ForChildren"/>) or the folder it was asked for, and every fallback in the daemon names home, never
+    /// the process's own working directory.
+    /// </para>
+    /// </summary>
+    public static string ForDaemon()
+    {
+        if (!OperatingSystem.IsWindows()) return "/";
+        var root = Path.GetPathRoot(Environment.SystemDirectory);
+        return !string.IsNullOrEmpty(root) && Directory.Exists(root) ? root : ForChildren();
+    }
+
+    /// <summary>
+    /// Moves a daemon into <see cref="ForDaemon"/> when its launcher did not start it there (an older GUI, a live
+    /// upgrade started by an older daemon, a hand-run <c>--daemon</c>). Every launcher in this repository names the
+    /// directory at launch, so a scanner never sees the daemon anywhere else; this is the backstop. Best effort.
+    /// </summary>
+    public static void EnterDaemonDirectory()
+    {
+        try
+        {
+            Environment.CurrentDirectory = ForDaemon();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            // A daemon that cannot leave its directory still serves.
+        }
+    }
+
     /// <summary>True when <paramref name="path"/> is <paramref name="root"/> or a directory below it.</summary>
     public static bool IsInside(string path, string root)
     {

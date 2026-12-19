@@ -172,6 +172,8 @@ internal static class TmanExec
             RedirectStandardInput = true,
             UseShellExecute = false,
             CreateNoWindow = true,
+            // Home, where tman ran when the daemon did: the daemon's own directory is / (LaunchDirectory.ForDaemon).
+            WorkingDirectory = BeagleTerm.Utilities.LaunchDirectory.ForChildren(),
             StandardOutputEncoding = Encoding.UTF8,
             StandardErrorEncoding = Encoding.UTF8,
         };

@@ -5,13 +5,13 @@ import {installCursor, openApp, runCommand, reload, waitForPty, sel, newDesktop,
 /** The highest "[ n/600]" the active desktop's terminal shows. */
 const lastStep = (page) => page.evaluate((s) => {
   const text = [...document.querySelectorAll(s)].map((e) => e.textContent).join('\n');
-  const all = [...text.matchAll(/\[\s*(\d+)\/600\]/g)].map((m) => Number(m[1]));
+  const all = [...text.matchAll(/\[\s*(\d+)\/\d+\]/g)].map((m) => Number(m[1]));
   return all.length ? Math.max(...all) : 0;
 }, sel.anyPty);
 
 const waitStepAbove = (page, n, timeout = 60_000) => page.waitForFunction(([s, k]) => {
   const text = [...document.querySelectorAll(s)].map((e) => e.textContent).join('\n');
-  return [...text.matchAll(/\[\s*(\d+)\/600\]/g)].some((m) => Number(m[1]) > k);
+  return [...text.matchAll(/\[\s*(\d+)\/\d+\]/g)].some((m) => Number(m[1]) > k);
 }, [sel.anyPty, n], {timeout});
 
 export default async (d) => {
@@ -20,7 +20,7 @@ export default async (d) => {
   await openApp(page, d.env.UPSTREAM_URL, {ready: false});   // the last desktop is still running
   await newDesktop(page);
   await runCommand(page, 'cd ~/beagle-demo', {delay: 0, jitter: 0});
-  await d.mark('ready');
+  await d.mark('go');
   await d.sleep(500);
   await runCommand(page, './build.sh', {wait: 'started'});
   await waitForPty(page);

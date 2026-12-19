@@ -5,9 +5,10 @@
    * longest when the row runs out of room, the rest secondary — then a state word for the states that ask for a look
    * (unless the template places `{state}` itself), the mail mark, and the controls, which recede: the hover row (Stop,
    * Fullscreen, splits, Dock) fades in on hover or keyboard focus, `⋯` and `✕` rest at 60 %. Identity text is always
-   * at full opacity. The machine piece keeps its rule (muted on the desktop's own machine, a chip elsewhere) and is
-   * never the first thing to go. The piece that carries the place (the directory, else the project or folder) opens
-   * the place card.
+   * at full opacity. The primary piece — the project, in the default terminal title — is the one strong word on the
+   * row, and it keeps its room: the pieces after it (the branch, the machine) drop whole, from the end, before a
+   * letter of it is cut (`tileTitleSegments`). The machine keeps its look (muted on the desktop's own machine, a chip
+   * elsewhere). The piece that carries the place (the directory, else the project or folder) opens the place card.
    *
    * The host row is the drag handle, the focus target and the group.
    */
@@ -16,7 +17,7 @@
   import PlaceCwd from './PlaceCwd.svelte';
   import type { PlaceView } from '$lib/stores/process-identity';
   import type { MachineLabel, TileState } from '$lib/utils/tile-header';
-  import type { TileTitle, TileTitlePiece } from '$lib/utils/tile-title';
+  import { tileTitleSegments, type TileTitle, type TileTitlePiece, type TileTitleSegment } from '$lib/utils/tile-title';
 
   interface Props {
     /** The formatted title (`formatTileTitle`). */
@@ -63,6 +64,8 @@
    * when the template shows none of them — the primary piece, so the card is still one click from the title.
    */
   const ANCHORABLE: ReadonlySet<string> = new Set(['cwd', 'project', 'dir', 'name', 'process', 'branch']);
+  /** The lead (up to the primary piece), which holds its room, and the rest, which drop whole from the end. */
+  const segments = $derived(tileTitleSegments(title));
   const anchorAt = $derived.by(() => {
     if (!place) return -1;
     const at = title.pieces.findIndex((p) => p.key === title.placeKey);
@@ -71,32 +74,46 @@
   });
 </script>
 
+{#snippet segment(seg: TileTitleSegment)}
+  {@const piece = seg.piece}
+  {#if seg.before}<span class="sep" aria-hidden="true">{seg.before}</span>{/if}
+  {#if place && seg.at === anchorAt}
+    <span class="piece place" class:primary={piece.primary} data-piece={piece.key} data-primary={piece.primary ? '' : undefined}>
+      <PlaceCwd bind:this={cwdSlot} {place} {desktopId} {ownerProcessId} hostLine={machine?.title ?? null}
+        testId={testIdOf(piece)} label={piece.key === 'cwd' ? undefined : piece.key === 'branch' ? `⎇ ${piece.text}` : piece.text} />
+    </span>
+  {:else if piece.key === 'host'}
+    <span class="piece machine" class:chip={piece.chip} class:primary={piece.primary} data-piece="host"
+      data-primary={piece.primary ? '' : undefined} data-testid="pty-host" title={piece.title}>{piece.text}</span>
+  {:else if piece.key === 'state'}
+    <span class="piece state-word" class:primary={piece.primary} data-piece="state" data-tone={piece.tone}
+      data-testid="tile-state-word">{piece.text}</span>
+  {:else}
+    <span class="piece" class:primary={piece.primary} class:faint={piece.faint} class:fallback={piece.fallback}
+      data-piece={piece.key} data-primary={piece.primary ? '' : undefined} data-testid={testIdOf(piece)}
+      title={piece.title}>{#if piece.key === 'branch'}<span aria-hidden="true">{'⎇ '}</span>{/if}{piece.text}</span>
+  {/if}
+  {#if seg.after}<span class="sep" aria-hidden="true">{seg.after}</span>{/if}
+{/snippet}
+
 <!-- The host draws the row itself (`.tile-row`, global.css): its focus, drag and keyboard handling are its own. -->
 <div class="th-left">
   <span class="orb-slot" title={headerState.word ?? headerState.label} aria-hidden="true">
     {#if glyph}<span class="glyph">{glyph}</span>{:else}<StateOrb state={headerState.orb} flow={headerState.orb === 'working'} size={14} />{/if}
   </span>
   <span class="th-title" data-testid="tile-title" title={nameTitle}>
-    {#each title.pieces as piece, i (i)}
-      {#if piece.key === 'literal'}
-        <span class="sep" aria-hidden="true">{piece.text}</span>
-      {:else if place && i === anchorAt}
-        <span class="piece place" class:primary={piece.primary} data-piece={piece.key} data-primary={piece.primary ? '' : undefined}>
-          <PlaceCwd bind:this={cwdSlot} {place} {desktopId} {ownerProcessId} hostLine={machine?.title ?? null}
-            testId={testIdOf(piece)} label={piece.key === 'cwd' ? undefined : piece.key === 'branch' ? `⎇ ${piece.text}` : piece.text} />
-        </span>
-      {:else if piece.key === 'host'}
-        <span class="piece machine" class:chip={piece.chip} class:primary={piece.primary} data-piece="host"
-          data-primary={piece.primary ? '' : undefined} data-testid="pty-host" title={piece.title}>{piece.text}</span>
-      {:else if piece.key === 'state'}
-        <span class="piece state-word" class:primary={piece.primary} data-piece="state" data-tone={piece.tone}
-          data-testid="tile-state-word">{piece.text}</span>
-      {:else}
-        <span class="piece" class:primary={piece.primary} class:faint={piece.faint} class:fallback={piece.fallback}
-          data-piece={piece.key} data-primary={piece.primary ? '' : undefined} data-testid={testIdOf(piece)}
-          title={piece.title}>{#if piece.key === 'branch'}<span aria-hidden="true">{'⎇ '}</span>{/if}{piece.text}</span>
-      {/if}
-    {/each}
+    <span class="th-lead">
+      {#each segments.lead as seg (seg.at)}
+        <span class="seg" class:primary={seg.piece.primary}>{@render segment(seg)}</span>
+      {/each}
+    </span>
+    {#if segments.rest.length}
+      <span class="th-rest">
+        {#each segments.rest as seg (seg.at)}
+          <span class="seg">{@render segment(seg)}</span>
+        {/each}
+      </span>
+    {/if}
   </span>
   {#if headerState.word && !title.shows.has('state')}
     <span class="state-word" data-tone={headerState.tone} data-testid="tile-state-word">{headerState.word}</span>
@@ -123,27 +140,45 @@
   .orb-slot { display: inline-flex; align-items: center; justify-content: center; width: 14px; flex: none; }
   .glyph { font-size: 12px; color: var(--fg-faint); }
 
-  /* The title: pieces and separators on one line. The primary piece shrinks last (it keeps the most room), the
-     machine never shrinks, every other piece gives way first. */
+  /* The title: one line, 16px tall. The lead (up to the primary piece) holds its room — only when it alone is wider
+     than the row does its primary piece truncate, and pieces before a starred primary give way before it. The rest
+     (after the primary) drop WHOLE from the end: they wrap onto a second line that is clipped away, so a narrow tile
+     loses its machine, then its branch, and never shows half a chip or a dangling separator. */
   .th-title {
     display: flex;
-    align-items: baseline;
+    align-items: flex-start;
+    height: 18px;
     min-width: 0;
     flex: 0 1 auto;
     overflow: hidden;
     white-space: nowrap;
     font-size: 12px;
+    line-height: 18px;
     color: var(--fg-muted);
   }
-  .piece { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 4 auto; }
+  .th-lead { display: flex; align-items: flex-start; flex: none; max-width: 100%; min-width: 0; overflow: hidden; }
+  .th-rest {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    flex: 0 1 auto;
+    min-width: 0;
+    height: 18px;
+    overflow: hidden;
+  }
+  /* A zero-width first item a line tall: the first segment can then wrap off too, instead of being clipped mid-word. */
+  .th-rest::before { content: ''; width: 0; height: 18px; }
+  .seg { display: flex; align-items: center; height: 18px; min-width: 0; white-space: nowrap; }
+  .th-lead .seg { flex: 0 1 auto; overflow: hidden; }
+  .th-lead .seg.primary { flex: none; max-width: 100%; }
+  .th-rest .seg { flex: none; }
+  .piece { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 auto; }
+  /* The one strong word on the row: full contrast, a step up in size and weight; everything after it is quieter. */
   .piece.primary {
     font-size: 13px;
-    font-weight: 500;
+    font-weight: 600;
     color: var(--fg-primary);
-    flex: 0 1 auto;
-    min-width: min(12ch, 100%);
   }
-  :global(.tile-row.focused) .piece.primary { font-weight: 600; }
   .piece[data-piece='project']:not(.primary) { color: var(--fg-secondary); }
   .piece.fallback:not(.primary) { color: var(--fg-muted); }
   .piece.faint { color: var(--fg-faint, var(--text-subtle)); }
@@ -163,6 +198,7 @@
     border: 1px solid var(--border-strong);
     border-radius: 3px;
     padding: 0 4px;
+    line-height: 14px; /* + its border, inside the title's 18px line */
   }
 
   .th-controls { display: flex; align-items: center; gap: 4px; flex: none; }

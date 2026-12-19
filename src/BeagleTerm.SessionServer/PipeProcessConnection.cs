@@ -113,7 +113,8 @@ internal sealed class PipeProcessConnection : IPtyConnection
             RedirectStandardError = true,
             UseShellExecute = false,
             CreateNoWindow = true,
-            WorkingDirectory = string.IsNullOrEmpty(cwd) ? Environment.CurrentDirectory : cwd
+            // Home when none was named, never the daemon's own working directory (LaunchDirectory.ForDaemon: /).
+            WorkingDirectory = string.IsNullOrEmpty(cwd) ? BeagleTerm.Utilities.LaunchDirectory.ForChildren() : cwd
         };
 
         foreach (var arg in args ?? [])

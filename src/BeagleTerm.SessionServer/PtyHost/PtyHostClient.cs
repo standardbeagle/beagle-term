@@ -127,7 +127,7 @@ internal sealed class PtyHostClient : IAsyncDisposable
             ["stdio"] = true,
             ["app"] = app,
             ["args"] = new JsonArray(args.Select(a => (JsonNode)JsonValue.Create(a)!).ToArray()),
-            ["cwd"] = string.IsNullOrEmpty(cwd) ? Environment.CurrentDirectory : cwd,
+            ["cwd"] = string.IsNullOrEmpty(cwd) ? BeagleTerm.Utilities.LaunchDirectory.ForChildren() : cwd, // home: never the daemon's own (/)
             ["inheritEnv"] = false,
             ["env"] = EnvironmentFor(inherit: true, environment ?? new Dictionary<string, string>()),
         };

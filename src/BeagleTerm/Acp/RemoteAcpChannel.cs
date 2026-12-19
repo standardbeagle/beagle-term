@@ -2,6 +2,7 @@ using System.Text.Json;
 using BeagleTerm.Acp;
 using BeagleTerm.PowerShell;
 using BeagleTerm.Pty.Transport;
+using BeagleTerm.Sessions;
 using BeagleTerm.App;
 using BeagleTerm.Utilities;
 
@@ -129,6 +130,39 @@ internal sealed class RemoteAcpChannel : IAcpChannel, IDisposable
             request.ResumeAgentSessionId, request.AdoptQueueOf, request.AutoContinue, request.Permission, request.DefaultPermission,
             request.RemoteWindow, request.OpenedByCaller, request.Mcp)
             .ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// What bare <c>/acp</c> offers in the session's project, as the session's host decides it (D10). The cwd is
+    /// resolved the way a create resolves it; one that cannot be resolved asks without a project, and the host answers
+    /// with no last agent rather than failing the picker.
+    /// </summary>
+    public async Task<AcpAgentMenu> ListAgentsAsync(SessionScope scope, CancellationToken ct = default)
+    {
+        var cwd = scope.Derivation?.Cwd;
+        if (string.IsNullOrEmpty(cwd))
+            cwd = await SessionCwd.ResolveAsync(_context, ct).ConfigureAwait(false);
+        var result = await _context.Agents.ListAcpAgentsAsync(cwd, ct).ConfigureAwait(false);
+        return ParseAgentMenu(result);
+    }
+
+    /// <summary>Reads an <c>acp.agents</c> result defensively: a missing field is "none", never a throw.</summary>
+    internal static AcpAgentMenu ParseAgentMenu(JsonElement? result)
+    {
+        if (result is not { ValueKind: JsonValueKind.Object } r) return new AcpAgentMenu([], null, null, false);
+        static string? Str(JsonElement e, string name)
+            => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+        var agents = new List<AcpAgentMenuItem>();
+        if (r.TryGetProperty("agents", out var arr) && arr.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var a in arr.EnumerateArray())
+            {
+                if (a.ValueKind != JsonValueKind.Object || Str(a, "id") is not { Length: > 0 } id) continue;
+                agents.Add(new AcpAgentMenuItem(id, Str(a, "displayName") ?? id, Str(a, "installHint")));
+            }
+        }
+        return new AcpAgentMenu(agents, Str(r, "lastAgentId"), Str(r, "preselect"),
+            r.TryGetProperty("useEnvCommand", out var env) && env.ValueKind == JsonValueKind.True);
     }
 
     /// <summary>

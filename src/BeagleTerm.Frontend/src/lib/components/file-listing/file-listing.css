@@ -96,6 +96,8 @@
 :is(.file-listing, .fl-layer) .fname { white-space: pre; }
 :is(.file-listing, .fl-layer) .c-dir { color: var(--ansi-bright-blue, var(--accent-blue)); font-weight: 700; }
 :is(.file-listing, .fl-layer) .c-link { color: var(--ansi-cyan, var(--accent-cyan)); font-style: italic; }
+/* A link whose target is gone: red and struck through, as eza draws one. */
+:is(.file-listing, .fl-layer) .c-broken { color: var(--ansi-red, var(--accent-red)); font-style: italic; text-decoration: line-through; }
 :is(.file-listing, .fl-layer) .c-exec { color: var(--ansi-bright-green, var(--accent-green)); font-weight: 700; }
 :is(.file-listing, .fl-layer) .c-archive { color: var(--ansi-red, var(--accent-red)); }
 :is(.file-listing, .fl-layer) .c-image { color: var(--ansi-magenta, var(--accent-purple)); }
@@ -574,6 +576,7 @@
 
 :is(.file-listing, .fl-layer) .tile-c-dir { --tile-c: var(--ansi-bright-blue, var(--accent-blue)); }
 :is(.file-listing, .fl-layer) .tile-c-link { --tile-c: var(--ansi-cyan, var(--accent-cyan)); }
+:is(.file-listing, .fl-layer) .tile-c-broken { --tile-c: var(--ansi-red, var(--accent-red)); }
 :is(.file-listing, .fl-layer) .tile-c-exec { --tile-c: var(--ansi-bright-green, var(--accent-green)); }
 :is(.file-listing, .fl-layer) .tile-c-archive { --tile-c: var(--ansi-red, var(--accent-red)); }
 :is(.file-listing, .fl-layer) .tile-c-image { --tile-c: var(--ansi-magenta, var(--accent-purple)); }
