@@ -217,9 +217,28 @@ export async function clickNewDesktop(page: Page): Promise<void> {
  * picker is reached from the console's target dialog, "Connect to another machine…".
  */
 export async function openConnectionPicker(page: Page): Promise<void> {
+  await bringConsoleToFront(page);
   await page.locator('.desktop-content:not(.hidden) [data-testid="console-target"]').click();
   await page.getByTestId("console-target-dialog").getByRole("gridcell", { name: "Connect to another machine…" }).click();
   await expect(page.locator(".picker-popover")).toBeVisible({ timeout: 5_000 });
+}
+
+/**
+ * The target button is drawn while the desktop's console is in front. A page restored with `?auto-session` can come
+ * back with another shell in front (an extra shell, or the auto-session's own tab), so the console is put in front
+ * first — as a click on its tab does.
+ */
+export async function bringConsoleToFront(page: Page): Promise<void> {
+  const target = page.locator('.desktop-content:not(.hidden) [data-testid="console-target"]');
+  if (await target.isVisible({ timeout: 3_000 }).catch(() => false)) return;
+  await page.evaluate(async () => {
+    const d = (await import("/src/lib/stores/desktop.svelte.ts" as string)) as {
+      desktopStore: { activeDesktop?: { id: string; processes: { id: string; type: string; cliRole?: string }[] }; foregroundProcess(d: string, p: string): void } };
+    const desk = d.desktopStore.activeDesktop;
+    const cli = desk?.processes.find((p) => p.cliRole === "cli") ?? desk?.processes.find((p) => p.type === "powershell");
+    if (desk && cli) d.desktopStore.foregroundProcess(desk.id, cli.id);
+  });
+  await expect(target).toBeVisible({ timeout: 30_000 });
 }
 
 /**

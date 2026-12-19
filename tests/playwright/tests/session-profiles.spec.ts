@@ -1,5 +1,5 @@
 import { test, expect } from '../fixtures/shared';
-import { resetAppState, sidebar, sidebarToggleBtn } from '../fixtures';
+import { resetAppState, sidebar, sidebarToggleBtn, bringConsoleToFront } from '../fixtures';
 
 test.describe.configure({ mode: 'serial' });
 
@@ -30,6 +30,7 @@ async function openConnectionEditor(page: import('@playwright/test').Page): Prom
   // The "+" button only shows the picker (with "Manage Connections...") when profiles exist.
   // Check if we can get to the picker or need to seed a profile first.
   // The picker is reached from the console's target dialog now (the rail's "+" makes a desktop at once).
+  await bringConsoleToFront(page);
   await page.locator('.desktop-content:not(.hidden) [data-testid="console-target"]').click();
   await page.getByTestId('console-target-dialog').getByRole('gridcell', { name: 'Connect to another machine…' }).click();
 
