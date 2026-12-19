@@ -9,8 +9,8 @@ describe('history per target', () => {
     expect(targetHistory([e('ls'), e('cargo test', 'b3'), e('pwd', 'b3'), e('pwd', 'b3')], 'b3')).toEqual(['cargo test', 'pwd']);
   });
   it('searches every machine, newest first, marked with its machine', () => {
-    const machines = [{ hostKey: 'local', number: 1, label: 'tablet', home: true }, { hostKey: 'b3', number: 2, label: 'build3', home: false }];
+    const machines = [{ hostKey: 'local', number: 1, label: 'tablet', home: true }, { hostKey: 'b3', number: 2, label: 'buildhost3', home: false }];
     expect(historyAcrossMachines([e('git status'), e('git log', 'b3'), e('ls')], machines, 'git'))
-      .toEqual([{ command: 'git log', hostKey: 'b3', machine: 'build3' }, { command: 'git status', hostKey: 'local', machine: 'tablet' }]);
+      .toEqual([{ command: 'git log', hostKey: 'b3', machine: 'buildhost3' }, { command: 'git status', hostKey: 'local', machine: 'tablet' }]);
   });
 });
