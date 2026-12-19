@@ -55,6 +55,9 @@
   import PaneCloseButton from './PaneCloseButton.svelte';
   import { closeTerminalBlockAct } from '$lib/stores/process-close';
   import { processDrag } from '$lib/stores/process-drag-live';
+  import { inputMode } from '$lib/stores/input-mode.svelte';
+  import { dropZoneAt } from '$lib/utils/pane-drop';
+  import ConsoleDropBar, { type BarTarget } from './ConsoleDropBar.svelte';
   import PaneSplitButtons from './PaneSplitButtons.svelte';
   import EndedProcessBar from './EndedProcessBar.svelte';
   import EndedTileActions from './EndedTileActions.svelte';
@@ -1034,8 +1037,8 @@ import type { Execution } from '$lib/types';
     const id = m.executionId;
     const others = desktopStore.desktops.filter((d) => d.id !== desktopId);
     return [
-      { label: 'New pane right (r)', testId: 'move-pane-right', action: () => { const pid = liftBlock(id); if (pid) desktopStore.tileProcess(desktopId!, pid); } },
-      { label: 'New pane below (b)', testId: 'move-pane-below', action: () => { const pid = liftBlock(id); if (pid) desktopStore.tileProcess(desktopId!, pid); } },
+      { label: 'New pane right (r)', testId: 'move-pane-right', action: () => { const pid = liftBlock(id); if (pid) tileBeside(pid, 'h'); } },
+      { label: 'New pane below (b)', testId: 'move-pane-below', action: () => { const pid = liftBlock(id); if (pid) tileBeside(pid, 'v'); } },
       { label: 'Dock (d)', testId: 'move-dock', action: () => dockBlock(id) },
       ...others.slice(0, 9).map((d, i) => ({ label: `Desktop "${d.name}" (${i + 1})`, testId: 'move-desktop', action: () => moveBlock(id, d.id) })),
       { label: 'New desktop (n)', testId: 'move-new-desktop', action: () => moveBlock(id, desktopStore.createDesktop()) }
@@ -1838,6 +1841,96 @@ import type { Execution } from '$lib/types';
     desktopStore.addSystemError('move', outcome.reason);
     return null;
   }
+  /**
+   * A terminal placed beside the console: a real split of the console's pane, to its right (`h`) or under it (`v`)
+   * — desktop-panes `movePane`, tmux join-pane. Where the console cannot be split (no CLI row), the ordinary tiling.
+   */
+  function tileBeside(processId: string, dir: 'h' | 'v'): void {
+    if (!desktopId) return;
+    if (cliRow && cliRow.id !== processId && desktopStore.dropProcessOnPane(desktopId, processId, desktopId, cliRow.id, { dir })) return;
+    desktopStore.tileProcess(desktopId, processId);
+  }
+
+  // ── Drag drop zones (docs/features/cli.md, Decision 4) ──────────────────────
+  // While something is carried out of this console (a terminal block by its grip) or a tile of this desktop is
+  // dragged, the four big targets appear (ConsoleDropBar), and the console's list takes back a tile it started
+  // (its stub's `Back into this console`) — and says why it refuses any other.
+  const STAND_IN = 'block:';
+  const dragHere = $derived.by(() => {
+    const d = processDrag.current;
+    if (!d || !desktopId || !cliRow || d.desktopId !== desktopId || d.processId === cliRow.id) return null;
+    // The console is on screen: in front, or one of the panes of a split.
+    if (!cliInFront && !(splitActive && paneIds.includes(cliRow.id))) return null;
+    return d;
+  });
+  /** The block carried out of this console's list, while it is still inline. */
+  const liftingExecution = $derived(dragHere?.processId.startsWith(STAND_IN) ? dragHere.processId.slice(STAND_IN.length) : null);
+  /** Where the console is on screen, for the bar on its edge (read when the drag starts). */
+  let consoleRect = $state<{ left: number; top: number; width: number; height: number } | null>(null);
+  $effect(() => {
+    if (!dragHere) { consoleRect = null; return; }
+    if (consoleRect) return;
+    const el = consoleBoxEl();
+    const r = el?.getBoundingClientRect();
+    consoleRect = r ? { left: r.left, top: r.top, width: r.width, height: r.height } : null;
+  });
+  /** The console's box on screen: its whole pane in a split (header included; a pane that is not focused is short), else the list. */
+  function consoleBoxEl(): HTMLElement | undefined {
+    if (splitActive && cliRow) return paneEls[cliRow.id]?.closest<HTMLElement>('[data-testid="layout-pane"]') ?? paneEls[cliRow.id];
+    return outputContainer;
+  }
+  const barApplies = (d: { desktopId: string; processId: string }) => !!cliRow && d.processId !== cliRow.id
+    && (!d.processId.startsWith(STAND_IN) || renderedExecutions.some((r) => r.execution.id === d.processId.slice(STAND_IN.length)));
+  function dropOnBar(target: BarTarget, processId: string): boolean {
+    if (!desktopId) return false;
+    if (processId.startsWith(STAND_IN)) {
+      const executionId = processId.slice(STAND_IN.length);
+      if (target === 'dock') { dockBlock(executionId); return true; }
+      if (target === 'new-desktop') { moveBlock(executionId, desktopStore.createDesktop()); return true; }
+      const pid = liftBlock(executionId);
+      if (!pid) return false;
+      tileBeside(pid, target === 'pane-below' ? 'v' : 'h');
+      return true;
+    }
+    if (target === 'dock') { desktopStore.dockProcess(desktopId, processId); return true; }
+    if (target === 'new-desktop') return desktopStore.moveProcess(processId, desktopStore.createDesktop());
+    tileBeside(processId, target === 'pane-below' ? 'v' : 'h');
+    return true;
+  }
+  /** The live stub a tile left in this console, if it is one this console started. */
+  function stubOfTile(processId: string): MoveStub | undefined {
+    return (cliRow ? consoleMoves.of(cliRow.id) : []).find((st) => !st.endedAt && desktopStore.locateDaemonProcessPane(st.daemonProcessId)?.processId === processId);
+  }
+  const REFUSE_BACK = 'Started by another shell: it can go to a pane, the dock or a desktop';
+  $effect(() => {
+    if (!dragHere || !desktopId) return;
+    const id = desktopId;
+    return processDrag.registerZone({
+      id: 'console-list',
+      priority: 1,
+      result: 'console',
+      // The list's middle: its edge bands stay the pane drop's (split the console's pane on that side).
+      contains: (x, y) => {
+        const el = consoleBoxEl();
+        const r = el?.getBoundingClientRect();
+        return !!r && dropZoneAt({ left: r.left, top: r.top, width: r.width, height: r.height }, x, y) === 'center';
+      },
+      // A block still inline is not coming back: over its own list a release is a cancel (its slot says so). In a
+      // split, a tile this console did not start keeps the middle's swap; only the console alone says why it refuses.
+      applies: (d) => d.desktopId === id && !d.processId.startsWith(STAND_IN) && d.processId !== cliRow?.id
+        && (!splitActive || !!stubOfTile(d.processId)),
+      refusal: (d) => (stubOfTile(d.processId) ? null : REFUSE_BACK),
+      drop: (_d, processId) => {
+        const stub = stubOfTile(processId);
+        if (!stub) return false;
+        bringBack(stub);
+        return true;
+      }
+    });
+  });
+  const backOffer = $derived(dragHere?.zone?.id === 'console-list' ? dragHere.zone : null);
+  const backStub = $derived(backOffer && !backOffer.refused && dragHere ? stubOfTile(dragHere.processId) : undefined);
+
   function mergeTile(processId: string) {
     if (!desktopId) return;
     const outcome = desktopStore.mergeTerminal(desktopId, processId);
@@ -2487,7 +2580,8 @@ import type { Execution } from '$lib/types';
     {/snippet}
     {#snippet stubsList()}
       {#each (liveOnly ? cliStubs.filter((st) => !st.endedAt) : cliStubs) as st (st.daemonProcessId)}
-        <div class="stub-row" data-testid="move-stub">
+        <div class="stub-row" class:drop-back={backStub?.daemonProcessId === st.daemonProcessId} data-testid="move-stub">
+          {#if backStub?.daemonProcessId === st.daemonProcessId}<span class="drop-back-line" data-testid="drop-back-line">Back into this console</span>{/if}
           <span>↗ {st.name} · {st.endedAt ? 'ended' : 'in'} {st.place.kind === 'desktop' ? st.place.desktopName ?? 'another desktop' : st.place.kind}</span>
           <span class="stub-actions">
             {#if !st.endedAt}
@@ -2514,7 +2608,13 @@ import type { Execution } from '$lib/types';
            it is the terminal the user is looking at, whatever process's transcript holds it. -->
       {@const inline = !tile && desktopId && ownerId && execution.outputs.some((o) => o.type === 'pty')
         && desktopStore.getLiveInlinePtySession(execution.id) ? ownerId : null}
-      <div class="exec-slot" class:parked use:observeVisibility={{ id: execution.id, parked }} use:followBlock={!parked && !execution.endTime}>
+      <div class="exec-slot" class:parked class:lifting={liftingExecution === execution.id} use:observeVisibility={{ id: execution.id, parked }} use:followBlock={!parked && !execution.endTime}>
+      {#if liftingExecution === execution.id}
+        <div class="lift-label" data-testid="lift-label">Release here or press Esc to leave it</div>
+        {#if inputMode.touch && desktopId}
+          <ConsoleDropBar {desktopId} applies={barApplies} onDrop={dropOnBar} placement="inline" />
+        {/if}
+      {/if}
       <ExecutionBlock
         {execution}
         {fillsPane}
@@ -2727,6 +2827,13 @@ import type { Execution } from '$lib/types';
     <DropZone label={dropZoneLabel} />
   {/if}
 
+  {#if dragHere && desktopId && !(inputMode.touch && liftingExecution)}
+    <ConsoleDropBar {desktopId} applies={barApplies} onDrop={dropOnBar} placement={listAtTop ? 'bottom' : 'top'} rect={consoleRect} />
+  {/if}
+  {#if backOffer?.refused}
+    <div class="drop-refused" role="status" data-testid="drop-refused">{backOffer.refused}</div>
+  {/if}
+
   {#if cliInFront && !splitActive}
     <div class="strip-slot">
       <!-- (the strip) -->
@@ -2913,6 +3020,28 @@ import type { Execution } from '$lib/types';
     order: -1;
   }
 
+  .exec-slot.lifting { opacity: 0.45; }
+  .lift-label {
+    font-size: 12px;
+    color: var(--fg-muted, #9aa0a6);
+    padding: 2px var(--spacing-md, 12px);
+  }
+  .stub-row.drop-back { box-shadow: inset 0 2px 0 var(--accent, #8ab4f8); }
+  .drop-back-line { color: var(--accent, #8ab4f8); font-size: 12px; }
+  .drop-refused {
+    position: fixed;
+    left: 50%;
+    bottom: 64px;
+    transform: translateX(-50%);
+    z-index: 60;
+    padding: 6px 12px;
+    border-radius: 6px;
+    background: var(--bg-elevated, #202124);
+    border: 1px solid var(--border, #3c4043);
+    color: var(--fg-secondary, #c4c7c5);
+    font-size: 12px;
+    pointer-events: none;
+  }
   .stub-row {
     display: flex;
     align-items: center;

@@ -237,6 +237,17 @@ Accepted commands are the daemon's. After a reload, or in a second window, the C
 - **`m`** on a focused block, or **`Ctrl+Alt+M`** from anywhere (an inline terminal included), opens `Move to` for the
   focused (else the newest) live inline terminal: `New pane right (r)`, `New pane below (b)`, `Dock (d)`,
   `Desktop "<name>" (1–9)`, `New desktop (n)`. Each leaves the stub and the undo offer described above.
+- **Drop targets.** A terminal carried by its grip out of the console — or a tile of this desktop dragged while the
+  console is on screen — brings up four big targets, `Pane right · Pane below · Dock · New desktop` (120×44 px,
+  labelled; `ConsoleDropBar`): with a mouse a bar on the console's edge opposite the entry, in touch mode a row beside
+  the lifted item's slot (2×2 when narrow). Hovering one lights only it (they are process-drag zones checked before
+  the panes and the dock). The lifted block's slot is dimmed, `Release here or press Esc to leave it` — a release there
+  is a cancel. **Dropping a tile on the console's list** (its middle; the edges still split its pane) brings back a
+  tile this console started — its stub shows `Back into this console` — through the same `Bring back`; any other tile
+  is refused with `Started by another shell: it can go to a pane, the dock or a desktop` while the console is alone
+  (in a split the middle keeps its swap). **`New pane below`** (menu, `b`, the bar) is a real split of the console's
+  pane under it, and `New pane right` one to its right (desktop-panes `movePane`, tmux join-pane). Each leaves the stub
+  and the undo offer.
 - **An extra shell** in front shows a notice: `This desktop's console is "<name>". This shell keeps its history and
   running work.` with **Fold into the console** — its session becomes the console's shell for its machine and its rows
   join the console's list marked `order approximate`; nothing restarts — disabled with its reason when the console
