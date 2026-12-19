@@ -31,8 +31,12 @@ async function startLongTerminal(page: Page) {
     `/x pwsh -NoProfile -NoLogo -EncodedCommand ${encodedPwsh("Write-Output 'shelf-marker'; Start-Sleep -Seconds 300")}`
   );
   await textarea(page).press('Enter');
-  const block = page.locator(`${ACTIVE} .exec-slot:not(.parked) .execution-block`).filter({ hasText: '/x pwsh' });
+  // By its command: the inset card's header title is a template (project first, #450). Its Stop is a hover control of
+  // the card's header (mouse/pen), so the header is hovered first, as a user reaching for it does.
+  const block = page.locator(`${ACTIVE} .exec-slot:not(.parked) .execution-block[data-command*="EncodedCommand"]`);
   const stop = block.locator('[data-testid="execution-stop"]');
+  await expect(block.locator('.xterm')).toBeVisible({ timeout: 30_000 });
+  await block.locator('[data-block-header]').hover();
   await expect(stop).toBeVisible({ timeout: 30_000 });
   return { block, stop };
 }
@@ -64,6 +68,7 @@ test('a running block scrolled out of view gets a stub that jumps back to it, an
   await expect(stub).toHaveCount(0, { timeout: 5_000 });
 
   // End it, then scroll it away again: an ended block is not live, so no stub returns.
+  await block.locator('[data-block-header]').hover();
   await stop.click();
   await expect(stop).toHaveCount(0, { timeout: 30_000 });
   await page.locator(HISTORY).evaluate((el) => { el.scrollTop = el.scrollHeight; });
