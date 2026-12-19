@@ -85,6 +85,13 @@ import type { Execution } from '$lib/types';
   import { reportDialog } from '$lib/stores/report-dialog.svelte';
   import { feedbackDialog } from '$lib/stores/feedback-dialog.svelte';
   import LiveShelf from './LiveShelf.svelte';
+  import LiveStrip from './LiveStrip.svelte';
+  import { cleanLine } from '$lib/utils/live-shelf';
+  import { consoleMoves, type MoveStub } from '$lib/stores/console-moves.svelte';
+  import { consoleStore, cliOf } from '$lib/stores/console.svelte';
+  import { consoleUi } from '$lib/stores/console-ui.svelte';
+  import { planList, lastOutputLine as lastLineOf, failureTail as failureTailOf } from '$lib/utils/console-list';
+  import { SvelteSet } from 'svelte/reactivity';
   import SurfaceStrip from './surfaces/SurfaceStrip.svelte';
   import AgentCarousel from './surfaces/AgentCarousel.svelte';
   import { agentDetail } from '$lib/stores/agent-detail.svelte';
@@ -344,6 +351,9 @@ import type { Execution } from '$lib/types';
         // toast and a retry when it fails, and a disconnect if the tab is gone by the time it
         // lands. The hand-rolled connect this replaced had none of the three — `/wsl NoSuchDistro`
         // cleared the input and did nothing.
+        // One CLI per desktop (docs/features/cli.md): the machine joins the CLI and becomes its target. A daemon
+        // without console ops keeps the old tab.
+        if (addMachineToCli(command, { kind: 'wsl', uri, label: distro ?? 'WSL', detail: 'WSL' })) return true;
         desktopStore.createAndConnectProcess(desktopId, 'wsl', uri, distro ?? 'WSL');
         return true;
       }
@@ -370,6 +380,7 @@ import type { Execution } from '$lib/types';
         // `workspace://`, not `ssh://`: only the workspace scheme has a session server behind it
         // (ssh:// is raw-PTY-only), so the ssh:// this used to send was refused by sm:connect
         // every time — and with no failure handler, silently. See the /wsl case above.
+        if (addMachineToCli(command, { kind: 'ssh', uri: `workspace://${rest}`, label: rest, detail: 'SSH' })) return true;
         desktopStore.createAndConnectProcess(desktopId, 'ssh', `workspace://${rest}`, rest);
         return true;
       }
@@ -630,10 +641,12 @@ import type { Execution } from '$lib/types';
   function getContextFor(target: ExecutionTarget | null): { process: typeof desktopStore.ptyProcesses[0] | undefined; host: string | undefined; sessionManagerId: string | undefined } {
     const activeProc = target ? desktopStore.resolveExecutionTarget(target) : undefined;
 
-    const ctxSm = activeProc?.sessionManagerId ? sessionManagerStore.getSessionManager(activeProc.sessionManagerId) : undefined;
+    const smId = target?.shell?.sessionManagerId ?? activeProc?.sessionManagerId;
+    const ctxSm = smId ? sessionManagerStore.getSessionManager(smId) : undefined;
     const host = ctxSm?.connectionKind === 'wsl' ? ctxSm.connectionUri ?? undefined : undefined;
 
-    return { process: activeProc, host, sessionManagerId: activeProc?.sessionManagerId };
+    // A CLI command for another machine (target.shell) spawns its terminal there too.
+    return { process: activeProc, host, sessionManagerId: smId };
   }
 
   /**
@@ -934,6 +947,43 @@ import type { Execution } from '$lib/types';
   const parkedList = $derived(renderedExecutions.filter((r) => r.pane === 'parked'));
   const desktopForSplit = $derived(desktopId ? desktopStore.desktops.find((d) => d.id === desktopId) : undefined);
   const foregroundId = $derived(desktopForSplit?.foregroundProcessId ?? null);
+
+  // The CLI's list (docs/features/cli.md, Decision 2): when the desktop's CLI is in front, its rows are one feed
+  // across its machines in the daemon's order, finished rows fold away, and with the entry at the top the list is
+  // mirrored (newest first, anchored at the top).
+  const cliRow = $derived(cliOf(desktopForSplit));
+  const cliInFront = $derived(!!cliRow && foregroundId === cliRow.id);
+  const listAtTop = $derived(cliInFront && settingsStore.inputPosition === 'top');
+  const cliMachinesShown = $derived(cliInFront ? consoleStore.machinesOf(cliRow) : []);
+  const userOpenedRows = new SvelteSet<string>();
+  let earlierOpen = $state(false);
+  // `All │ Live`: Live hides finished rows, ended stubs and the fold, so the list becomes the running list.
+  let liveOnly = $state(false);
+  const cliStubs = $derived(cliInFront && cliRow ? consoleMoves.of(cliRow.id) : []);
+  const cliLive = $derived(cliInFront ? renderedExecutions.filter((r) => !r.parked && !r.execution.endTime).map((r) => r.execution) : []);
+  let liveStrip = $state<{ focusStrip: () => boolean } | undefined>(undefined);
+  const cliPlan = $derived(cliInFront
+    ? planList(renderedExecutions.filter((r) => !r.parked && (!liveOnly || !r.execution.endTime)), {
+        userOpened: userOpenedRows,
+        entryAtTop: listAtTop,
+        earlierOpen,
+        machineOf: (e) => e.hostKey ?? cliMachinesShown.find((m) => m.home)?.hostKey
+      })
+    : null);
+  const cliRowsShown = $derived(cliPlan
+    ? [...cliPlan.rows, ...renderedExecutions.filter((r) => r.parked)]
+    : renderedExecutions);
+  function machineLabelFor(execution: Execution): string | null {
+    if (!cliPlan?.machineColumn) return null;
+    const key = execution.hostKey ?? cliMachinesShown.find((m) => m.home)?.hostKey;
+    return cliMachinesShown.find((m) => m.hostKey === key)?.label ?? key ?? null;
+  }
+  const waitingRows = $derived(cliInFront && cliRow ? consoleUi.waitingOf(cliRow.id) : []);
+  $effect(() => {
+    // Entry at the top: the newest row is at the top, so the view starts there (and the browser's scroll anchoring
+    // keeps a scrolled-away reader's place as rows are inserted above).
+    if (listAtTop && outputContainer) outputContainer.scrollTop = 0;
+  });
   /** The desktop's home machine (Decision 3): tiles name it in plain text, any other machine as a chip. */
   const homeHost = $derived(desktopHomeHost(desktopForSplit?.processes));
   const processById = $derived(new Map((desktopForSplit?.processes ?? []).map((p) => [p.id, p])));
@@ -1597,18 +1647,78 @@ import type { Execution } from '$lib/types';
   }
 
   // A terminal block's placement acts (inline-pty-dock.ts); a refusal says why rather than nothing.
+  /** `/wsl`, `/workspace`: adds the machine to the desktop's CLI and targets it. False when the CLI cannot (an older daemon). */
+  function addMachineToCli(command: string, other: { kind: 'wsl' | 'ssh'; uri: string; label: string; detail: string }): boolean {
+    const desktop = desktopStore.desktops.find((d) => d.id === desktopStore.activeDesktopId);
+    const cli = cliOf(desktop);
+    if (!cli || consoleStore.isUnsupported(cli.id) || !consoleStore.settingsOf(cli.id)) return false;
+    void consoleStore.addMachine(cli, other).then((r) => {
+      if ('message' in r) desktopStore.addSystemError(command, r.message);
+      else desktopStore.addSystemInfo(command, `Next command runs on ${other.label}. It connects in the background.`);
+    });
+    return true;
+  }
+
+  /**
+   * What a move out of the CLI leaves behind (docs/features/cli.md, Decision 4): a stub at the item's place in the
+   * list, its chip in the strip, and Undo for 10 s. Captured BEFORE the move, which takes the block out of the list.
+   */
+  function stubFor(executionId: string, place: MoveStub['place']): MoveStub | null {
+    if (!cliInFront || !cliRow) return null;
+    const row = renderedExecutions.find((r) => r.execution.id === executionId && r.processId === cliRow.id);
+    const daemonProcessId = liveSessionOf(executionId);
+    if (!row || !daemonProcessId) return null;
+    return {
+      daemonProcessId, consoleId: cliRow.id, executionId, name: cleanLine(row.execution.command, 40) || 'terminal',
+      ...(row.execution.hostKey ? { hostKey: row.execution.hostKey } : {}),
+      ...(row.execution.consoleSeq ? { seq: row.execution.consoleSeq } : {}),
+      place
+    };
+  }
+  function bringBack(stub: MoveStub): void {
+    const at = desktopStore.locateDaemonProcessPane(stub.daemonProcessId);
+    if (!at || !desktopId || at.desktopId !== desktopId || at.processId === cliRow?.id) {
+      desktopStore.addSystemError('bring back', 'Bring back works while the terminal is on this desktop. Show it, then move it here first.');
+      return;
+    }
+    const outcome = desktopStore.mergeTerminal(desktopId, at.processId);
+    if (outcome.ok) consoleMoves.forget(stub.daemonProcessId);
+    else desktopStore.addSystemError('bring back', outcome.reason);
+  }
+  function showMoved(target: { daemonProcessId?: string; executionId?: string }): void {
+    if (target.executionId) {
+      // As the shelf's jump did: the block comes into view and its header takes the keyboard (block keys, then on).
+      const block = outputContainer?.querySelector<HTMLElement>(`[data-execution-id="${CSS.escape(target.executionId)}"]`);
+      block?.scrollIntoView({ block: 'nearest' });
+      block?.querySelector<HTMLElement>('[data-block-header]')?.focus({ preventScroll: true });
+      return;
+    }
+    const at = target.daemonProcessId ? desktopStore.locateDaemonProcessPane(target.daemonProcessId) : undefined;
+    if (!at) return;
+    desktopStore.setActiveDesktop(at.desktopId);
+    desktopStore.foregroundProcess(at.desktopId, at.processId);
+  }
   function dockBlock(executionId: string) {
+    const stub = stubFor(executionId, { kind: 'dock' });
     const outcome = desktopStore.dockTerminal(executionId);
     if (!outcome.ok) desktopStore.addSystemError('dock', outcome.reason);
+    else if (stub) consoleMoves.record(stub, () => bringBack(stub));
   }
   function moveBlock(executionId: string, toDesktopId: string) {
+    const name = desktopStore.desktops.find((d) => d.id === toDesktopId)?.name;
+    const stub = stubFor(executionId, { kind: 'desktop', desktopId: toDesktopId, ...(name ? { desktopName: name } : {}) });
     const outcome = desktopStore.moveTerminal(executionId, toDesktopId);
     if (!outcome.ok) desktopStore.addSystemError('move', outcome.reason);
+    else if (stub) consoleMoves.record(stub, () => bringBack(stub));
   }
   /** A block carried by its grip becomes a tile at the release; the drop places it. */
   function liftBlock(executionId: string): string | null {
+    const stub = stubFor(executionId, { kind: 'pane' });
     const outcome = desktopStore.liftTerminal(executionId);
-    if (outcome.ok) return outcome.processId;
+    if (outcome.ok) {
+      if (stub) consoleMoves.record(stub, () => bringBack(stub));
+      return outcome.processId;
+    }
     desktopStore.addSystemError('move', outcome.reason);
     return null;
   }
@@ -1832,6 +1942,19 @@ import type { Execution } from '$lib/types';
       if (stick && followsAfterResize(el, stick.following, STICK_THRESHOLD_PX)) stick.jumpToEnd();
     });
   }
+  // With the console in front the live strip replaces the main pane's shelf (docs/features/cli.md, Decision 3). The
+  // shelf is unmounted then without telling its last height, and what it took would stay in `--shelf-took`: the
+  // full-pane agent card was drawn that much taller than its pane, so no scroll could bring its bottom into view.
+  // Its height is forgotten when the strip takes over (the strip does not change with scrolling, so it takes nothing).
+  $effect(() => {
+    if (!cliInFront || splitActive) return;
+    untrack(() => {
+      shelfHeight[MAIN] = 0;
+      shelfAtEnd[MAIN] = 0;
+      if (shelfTook[MAIN]) shelfTook[MAIN] = 0;
+    });
+  });
+
   // The shelf runs only while this terminal is on screen. A background desktop is mounted with
   // `display: none` and a covered terminal is `visibility: hidden`: listing their blocks would poll
   // previews and hold the clock for stubs nobody can see, and Ctrl+Alt+L would scroll a terminal
@@ -1921,6 +2044,8 @@ import type { Execution } from '$lib/types';
 
   /** Jump to the first stub of the focused pane's shelf (Ctrl+Alt+L). False when it is empty. */
   export function jumpToLive(): boolean {
+    // With the CLI in front, Ctrl+Alt+L focuses its live strip (the strip replaced the shelf there).
+    if (cliInFront && !splitActive) return liveStrip?.focusStrip() ?? false;
     if (!shelfActive) return false;
     const shelf = splitActive && foregroundId ? paneShelves[foregroundId] : mainShelf;
     return shelf?.jumpFirst() ?? false;
@@ -2184,9 +2309,11 @@ import type { Execution } from '$lib/types';
     {:else}
       <SurfaceStrip processId={foregroundId} owners={surfaceOwnersOf(foregroundId, 'main')} />
     {/if}
+    {#if !cliInFront}
     <LiveShelf bind:this={mainShelf} rendered={renderedExecutions} pane="main" paneProcessId={foregroundId}
       foregroundProcessId={foregroundId} scroller={() => outputContainer} {liveSessionOf} {overlay}
       active={shelfActive} onHeightChange={(h) => shelfChanged(MAIN, h)} focusFallback={focusInput} />
+    {/if}
   {/if}
   {#if endedForeground}
     <EndedProcessBar process={endedForeground.process} action={endedForeground.action} resume={endedForeground.resume} />
@@ -2211,6 +2338,31 @@ import type { Execution } from '$lib/types';
         sessionManagerId={unverifiedProcess.sessionManagerId}
       />
     {/if}
+    {#snippet earlierFold(count: number)}
+      <button type="button" class="earlier-fold" data-testid="earlier-fold" onclick={() => (earlierOpen = true)}>
+        ▸ {count} earlier command{count === 1 ? '' : 's'}
+      </button>
+    {/snippet}
+    {#snippet stubsList()}
+      {#each (liveOnly ? cliStubs.filter((st) => !st.endedAt) : cliStubs) as st (st.daemonProcessId)}
+        <div class="stub-row" data-testid="move-stub">
+          <span>↗ {st.name} · {st.endedAt ? 'ended' : 'in'} {st.place.kind === 'desktop' ? st.place.desktopName ?? 'another desktop' : st.place.kind}</span>
+          <span class="stub-actions">
+            {#if !st.endedAt}
+              <button type="button" onclick={() => showMoved({ daemonProcessId: st.daemonProcessId })}>Show</button>
+              <button type="button" data-testid="stub-bring-back" onclick={() => bringBack(st)}>Bring back</button>
+            {:else}
+              <button type="button" aria-label="Dismiss" onclick={() => consoleMoves.forget(st.daemonProcessId)}>✕</button>
+            {/if}
+          </span>
+        </div>
+      {/each}
+    {/snippet}
+    {#snippet waiting()}
+      {#each waitingRows as w (w.command + w.since)}
+        <div class="waiting-row" data-testid="waiting-row">◌ {w.command} · waiting for {w.machine}</div>
+      {/each}
+    {/snippet}
     {#snippet execSlot(execution: Execution, parked: boolean, fillsPane = false, ownerId = '')}
       {@const tile = desktopId && processById.get(ownerId)?.type === 'pty' ? ownerId : null}
       <!-- An inline terminal (started at a shell's prompt) gets the same controls, done to the block:
@@ -2246,6 +2398,11 @@ import type { Execution } from '$lib/types';
         mail={tile ? tileMail : undefined}
         {desktopId}
         ownerProcessId={ownerId || null}
+        autoCollapsed={!parked && !!cliPlan?.collapsed.has(execution.id)}
+        onUserToggle={cliPlan ? (open) => { if (open) userOpenedRows.add(execution.id); else userOpenedRows.delete(execution.id); } : undefined}
+        rowMachine={cliPlan && !parked ? machineLabelFor(execution) : null}
+        lastLine={cliPlan && execution.endTime ? lastLineOf(execution) : ''}
+        failureTail={cliPlan ? failureTailOf(execution) : []}
       />
       {#snippet tileMail()}{@render mailMark(tile!)}{/snippet}
       {#snippet tileEnded()}
@@ -2355,7 +2512,11 @@ import type { Execution } from '$lib/types';
       {#if agentInFront}<AgentHost processId={foregroundId!} {desktopId} {overlay} />{/if}
       {#if browserInFront}<BrowserHost processId={foregroundId!} {desktopId} />{/if}
       {#if viewerInFront}<ViewerHost processId={foregroundId!} />{/if}
-      {#each renderedExecutions as { execution, parked, processId } (execution.id)}{@render execSlot(execution, parked, false, processId)}{/each}
+      {#if listAtTop}{@render waiting()}{@render stubsList()}{/if}
+      {#if cliPlan && cliPlan.earlier.length > 0 && !listAtTop}{@render earlierFold(cliPlan.earlier.length)}{/if}
+      {#each cliRowsShown as { execution, parked, processId } (execution.id)}{@render execSlot(execution, parked, false, processId)}{/each}
+      {#if cliPlan && cliPlan.earlier.length > 0 && listAtTop}{@render earlierFold(cliPlan.earlier.length)}{/if}
+      {#if !listAtTop}{@render stubsList()}{@render waiting()}{/if}
       {#if !agentInFront && !browserInFront && !viewerInFront && renderedExecutions.length === 0 && assistOn(assistTips)}<EmptyStateTip />{/if}
     {/if}
 
@@ -2413,12 +2574,40 @@ import type { Execution } from '$lib/types';
     <DropZone label={dropZoneLabel} />
   {/if}
 
+  {#if cliInFront && !splitActive}
+    <div class="strip-slot">
+      <LiveStrip bind:this={liveStrip} live={cliLive} stubs={cliStubs} machines={cliMachinesShown} {liveOnly}
+        onToggleFilter={() => (liveOnly = !liveOnly)} onGoTo={showMoved} {liveSessionOf} />
+    </div>
+  {/if}
   <div class="command-input-slot" class:input-hidden={inputHidden} data-input-hidden={inputHidden || undefined}>
     <CommandInput bind:this={commandInputRef} {desktopId} />
   </div>
 </div>
 
 <style>
+  .earlier-fold {
+    display: block;
+    width: 100%;
+    text-align: left;
+    height: 24px;
+    padding: 0 var(--spacing-md, 12px);
+    background: transparent;
+    border: 0;
+    color: var(--fg-muted, #9aa0a6);
+    font-size: 12px;
+    cursor: pointer;
+  }
+
+  .waiting-row {
+    height: 24px;
+    line-height: 24px;
+    padding: 0 var(--spacing-md, 12px);
+    font-size: 13px;
+    font-family: var(--font-mono, monospace);
+    color: var(--fg-muted, #9aa0a6);
+  }
+
   .terminal {
     position: relative;
     height: 100%;
@@ -2528,11 +2717,48 @@ import type { Execution } from '$lib/types';
      divider from a top border to a bottom border so it reads as a header. */
   .terminal.input-top .command-input-slot {
     display: block;
+    order: -2;
+  }
+
+  /* The strip sits on the entry's side: under it at the top, above it at the bottom. */
+  .terminal.input-top .strip-slot {
     order: -1;
   }
-  /* The shell's own header stays on top: the entry is inset INSIDE the frame, under its header, never above it. */
+
+  .stub-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 24px;
+    padding: 0 var(--spacing-md, 12px);
+    font-size: 13px;
+    color: var(--fg-muted, #9aa0a6);
+  }
+
+  .stub-row .stub-actions {
+    display: flex;
+    gap: 4px;
+    opacity: 0;
+  }
+
+  .stub-row:hover .stub-actions,
+  .stub-row:focus-within .stub-actions {
+    opacity: 1;
+  }
+
+  .stub-row button {
+    background: transparent;
+    border: 1px solid var(--border-color, #3c4043);
+    border-radius: 3px;
+    color: inherit;
+    cursor: pointer;
+    font-size: 12px;
+  }
+
+  /* The shell's own header stays on top: the entry is inset INSIDE the frame, under its header, never above it
+     (then the entry, then the console's live strip). */
   .terminal.input-top > .pane-title.lone {
-    order: -2;
+    order: -3;
   }
 
 

@@ -777,7 +777,14 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         // A connection owns the request, not the running command. sm.cancel or manager disposal
         // ends execution; losing this bridge must leave it available to the next bridge.
         var execCts = new CancellationTokenSource();
-        var record = new SmExecutionRecord(sessionId, execCts) { Command = command };
+        var record = new SmExecutionRecord(sessionId, execCts)
+        {
+            Command = command,
+            // The CLI order this command was accepted under (desktop.consoleAccept), kept on its Command entry so a
+            // reload sorts the CLI's list by it. Opaque and bounded; a positive number or nothing.
+            ConsoleSeq = request.GetParam("consoleSeq") is { ValueKind: JsonValueKind.Number } cs && cs.TryGetInt64(out var seqValue) && seqValue > 0 ? seqValue : null,
+            AcceptId = request.GetStringParam("acceptId") is { Length: > 0 and <= 128 } acceptId && !acceptId.Any(char.IsControl) ? acceptId : null,
+        };
         if (objectBatches)
         {
             record.Rows = new ObjectRowBatch(record, sessionId, executionId, frame => _ = sm.SendNotificationAsync(frame),
@@ -1213,7 +1220,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                     // The boundary the transcript is rebuilt from: without this the history is a
                     // flat stream of output nobody can attribute to a command. Recorded as TYPED
                     // (the original), not as transpiled — the transcript shows what the user did.
-                    console.AppendCommand(Secrets.SecretText.Redact(command), executionId);
+                    console.AppendCommand(Secrets.SecretText.Redact(command), executionId, record.ConsoleSeq, record.AcceptId);
 
                     // A program of this command that needs a terminal gets one, shown inline in the command's block
                     // (sm.terminal); the command's end closes it.
@@ -1501,7 +1508,10 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             timestamp = e.Timestamp.ToString("O"),
             kind = e.Kind.ToString().ToLowerInvariant(),
             data = e.Data,
-            executionId = e.ExecutionId
+            executionId = e.ExecutionId,
+            // The CLI order (docs/features/cli.md): absent on every entry not run for a CLI.
+            consoleSeq = e.ConsoleSeq,
+            acceptId = e.AcceptId,
         }).ToArray();
 
         // `recovered` names the cut: entries up to throughSeq came from a transcript a previous

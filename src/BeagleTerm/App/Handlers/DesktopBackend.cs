@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using BeagleTerm.Layout;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.Store;
@@ -68,6 +69,11 @@ internal interface IDesktopBackend
     Task SetPlacementAsync(string processId, string? placement, int? size, bool? pinned, string? column = null);
     /// <summary>A desktop's dock columns, in order (validated by the caller, <see cref="DockColumns.Validate"/>).</summary>
     Task SetDockColumnsAsync(string desktopId, IReadOnlyList<DockColumn> columns);
+    /// <summary>
+    /// A CLI op (<see cref="ConsoleOps"/>) on the owner of the console's desktop. Answers the op's result object;
+    /// throws <see cref="ConsoleOpException"/> (or <see cref="DesktopHostException"/> carrying the owner's refusal).
+    /// </summary>
+    Task<JsonElement> ConsoleAsync(string op, JsonElement payload);
     /// <summary>Test reset: forget every desktop.</summary>
     Task ClearAsync();
     /// <summary>
@@ -170,6 +176,9 @@ internal sealed class LocalDesktopBackend(LayoutService layout) : IDesktopBacken
     public Task SetDockColumnsAsync(string desktopId, IReadOnlyList<DockColumn> columns)
     { layout.SetDockColumns(desktopId, columns); return Task.CompletedTask; }
     public Task ClearAsync() { layout.Clear(); return Task.CompletedTask; }
+    public Task<JsonElement> ConsoleAsync(string op, JsonElement payload) =>
+        Task.FromResult(JsonSerializer.SerializeToElement(ConsoleOps.Invoke(layout, op, payload).Result, ConsoleJson));
+    private static readonly JsonSerializerOptions ConsoleJson = new(JsonSerializerDefaults.Web);
     public Task<JsonElement> UnplacedAsync(string? host, IReadOnlyCollection<string> placed) =>
         throw new DesktopHostException("This store holds no processes", unsupported: true);
 }
@@ -553,6 +562,24 @@ internal sealed partial class DaemonDesktopBackend : IDesktopBackend
 
     public Task<JsonElement> UnplacedAsync(string? host, IReadOnlyCollection<string> placed) =>
         CallAsync(host, "process.unplaced", new { placed }, host is null ? null : _listBudget);
+
+    /// <summary>
+    /// Relays a CLI op to the daemon that owns the console's desktop (found by the console, or by the extra shell
+    /// a fold names). The request's own ids stay in the window; the daemon gets the facts. Its answer is
+    /// <c>{result, rev}</c>; the result is what the window gets.
+    /// </summary>
+    public async Task<JsonElement> ConsoleAsync(string op, JsonElement payload)
+    {
+        var routeId = Str(payload, "consoleId") ?? Str(payload, "processId");
+        var host = routeId is not null && _processHost.TryGetValue(routeId, out var h) ? h : null;
+        var args = new JsonObject();
+        foreach (var property in payload.EnumerateObject())
+            if (property.Name is not ("correlationId" or "requestId" or "type" or "originRequestId"))
+                args[property.Name] = JsonNode.Parse(property.Value.GetRawText());
+        var reply = await CallAsync(host, "desktop." + op, args).ConfigureAwait(false);
+        return reply.ValueKind == JsonValueKind.Object && reply.TryGetProperty("result", out var r) ? r.Clone() : reply;
+    }
+
 
     public Task SetPlacementAsync(string processId, string? placement, int? size, bool? pinned, string? column = null) =>
         CallAsync(_processHost.TryGetValue(processId, out var h) ? h : null, "desktop.setPlacement",

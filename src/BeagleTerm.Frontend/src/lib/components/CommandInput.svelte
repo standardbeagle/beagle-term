@@ -28,6 +28,10 @@
   import { queryBashModeStatus } from '$lib/utils/bash-mode-status';
   import { centerFocus } from '$lib/stores/center-focus.svelte';
   import { isTerminalFocused, TERMINAL_ESCAPE_CHORD } from '$lib/utils/terminal-focus';
+  import ConsoleTarget from './ConsoleTarget.svelte';
+  import { consoleStore, cliOf } from '$lib/stores/console.svelte';
+  import { consoleUi } from '$lib/stores/console-ui.svelte';
+  import { matchMachine, parseOneShot, type ConsoleMachine } from '$lib/utils/console-target';
 
   interface Props {
     /**
@@ -50,9 +54,24 @@
   // the prompt — it's per-session/per-desktop, not global. The status bar used
   // to show it, which read confusingly as global state across desktops.
   const promptProcess = $derived(desktopStore.activeForegroundProcess);
+  // The desktop's CLI (docs/features/cli.md). When it is in front, the entry runs the next command on its target
+  // machine, in that machine's shell; an extra shell in front keeps its own minimal entry (its own shell, the old
+  // PS / bash toggle).
+  const cli = $derived(cliOf(desktopStore.activeDesktop));
+  const isCli = $derived(!!cli && promptProcess?.id === cli.id);
+  const cliMachines = $derived(isCli ? consoleStore.machinesOf(cli) : []);
+  // `@buildhost3 cmd` names one command's machine; read only at the very start of the line.
+  const oneShotToken = $derived(isCli ? parseOneShot(desktopStore.inputBuffer) : { kind: 'none' as const });
+  const oneShotMatch = $derived(oneShotToken.kind === 'token' ? matchMachine(oneShotToken, cliMachines) : null);
+  const oneShot = $derived<ConsoleMachine | null>(oneShotMatch?.kind === 'one' ? oneShotMatch.machine : null);
+  const unknownOneShot = $derived(oneShotToken.kind === 'token' && oneShotMatch?.kind !== 'one' ? oneShotToken.name : null);
+  /** effectiveTarget = oneShot ?? consoleTarget: everything the entry shows reads this one. */
+  const effectiveMachine = $derived(isCli ? oneShot ?? consoleStore.targetOf(cli) : undefined);
+  const promptSmId = $derived(isCli ? consoleStore.sessionManagerOf(effectiveMachine, cli) : promptProcess?.sessionManagerId);
+  const targetConnecting = $derived(isCli && !!effectiveMachine && !effectiveMachine.home && consoleStore.statusOf(effectiveMachine, cli) === 'connecting');
   const promptSm = $derived(
-    promptProcess?.sessionManagerId
-      ? sessionManagerStore.getSessionManager(promptProcess.sessionManagerId)
+    promptSmId
+      ? sessionManagerStore.getSessionManager(promptSmId)
       : undefined,
   );
   const promptEnv = $derived(environmentStore.getInfo(promptProcess?.sessionId));
@@ -60,7 +79,7 @@
   // cwd source at all: it is a separate runspace that never sees `cd`, so it both lags and
   // leaks across desktops, and having it as a fallback here while other call sites PREFERRED
   // it for local sessions is how the prompt and `/acp` ended up showing different directories.
-  const promptRawCwd = $derived(sessionManagerStore.getCwd(promptProcess?.sessionManagerId));
+  const promptRawCwd = $derived(sessionManagerStore.getCwd(promptSmId));
   // Collapse $HOME using the session manager's home (known from sm:connected, so the
   // collapse is stable from first paint) with the legacy env as fallback.
   const promptHome = $derived(promptSm?.env?.home ?? promptEnv?.home);
@@ -144,11 +163,104 @@
       }
     }
 
+    // The CLI: the command runs on its target machine (or the line's `@machine`), in that machine's shell, in
+    // the order the desktop's daemon hands out.
+    if (target && cli && target.processId === cli.id && !consoleStore.isUnsupported(cli.id) && consoleStore.settingsOf(cli.id)) {
+      await runOnCliMachine(target, command, submittedAt);
+      return;
+    }
+
     // Normal execution, on the captured tab. executeOn drops the command with a notice if that
     // tab closed while the handler was out; it never reroutes it.
     if (target) {
       desktopStore.executeOn(target, command, bashMode, submittedAt, ptyRouteFor?.(command, target));
     }
+  }
+
+  /** What the entry asks before sending anything (an unknown `@word`, a disconnected target). Never silent. */
+  let entryQuestion = $state<{ text: string; actions: { label: string; run: () => void }[] } | null>(null);
+
+  async function runOnCliMachine(target: ExecutionTarget, line: string, submittedAt: number) {
+    const cliRow = cli!;
+    const token = parseOneShot(line);
+    let machine = consoleStore.targetOf(cliRow);
+    let command = line;
+    if (token.kind === 'token') {
+      const hit = matchMachine(token, consoleStore.machinesOf(cliRow));
+      if (hit.kind === 'one') {
+        machine = hit.machine;
+        command = token.rest;
+      } else {
+        const home = consoleStore.targetOf(cliRow);
+        entryQuestion = {
+          text: hit.kind === 'ambiguous' ? `More than one machine is named ${token.name}. Pick it from the machine list.`
+            : `No machine named ${token.name}.`,
+          actions: [
+            { label: `Run it as typed on ${home?.label ?? 'this machine'}`, run: () => { entryQuestion = null; void dispatch(target, home, line, submittedAt); } },
+            { label: 'Cancel', run: () => { entryQuestion = null; desktopStore.setInput(line); } }
+          ]
+        };
+        return;
+      }
+    }
+    if (!command.trim()) return;
+    await dispatch(target, machine, command, submittedAt);
+  }
+
+  async function dispatch(target: ExecutionTarget, machine: ConsoleMachine | undefined, command: string, submittedAt: number) {
+    const cliRow = cli;
+    if (!cliRow || !machine) return;
+    const status = consoleStore.statusOf(machine, cliRow);
+    if (status === 'failed') {
+      // Runs nothing, and never re-routes it: the user picks.
+      entryQuestion = {
+        text: `${machine.label} is disconnected.`,
+        actions: [
+          { label: 'Pick another machine', run: () => { entryQuestion = null; desktopStore.setInput(command); consoleUi.openTarget(); } },
+          { label: 'Dismiss', run: () => { entryQuestion = null; desktopStore.setInput(command); } }
+        ]
+      };
+      return;
+    }
+    const accepted = await consoleStore.accept(cliRow, machine.hostKey, command);
+    if (accepted && 'message' in accepted) {
+      desktopStore.addSystemError(command, accepted.message);
+      return;
+    }
+    const shellBash = consoleStore.shellOf(cliRow, overlayManager.activeOverlay?.bashMode ?? false) === 'ps-bash';
+    const run = (sessionManagerId: string | undefined) => {
+      const onShell = machine.home ? undefined : sessionManagerId ? { sessionManagerId, hostKey: machine.hostKey } : undefined;
+      const routed: ExecutionTarget = {
+        ...target,
+        ...(onShell ? { shell: onShell } : {}),
+        ...(accepted ? { consoleSeq: accepted.seq, acceptId: accepted.acceptId } : {})
+      };
+      desktopStore.executeOn(routed, command, shellBash, submittedAt, ptyRouteFor?.(command, routed));
+    };
+    const sm = consoleStore.sessionManagerOf(machine, cliRow);
+    if (sm || machine.home) {
+      // Claimed before it runs, so a second window dispatching the same row runs it once.
+      if (accepted && !(await consoleStore.claim(cliRow, accepted.acceptId, 'started'))) return;
+      run(sm);
+      return;
+    }
+    // Still connecting: the accepted row waits with the daemon and starts by itself when the shell is up, in ~.
+    consoleUi.noteWaiting(cliRow.id, machine.label, command);
+    const off = consoleStore.onShellSettled((processId) => {
+      if (processId !== machine.processId) return;
+      off();
+      consoleUi.clearWaiting(cliRow.id, command);
+      const ready = consoleStore.sessionManagerOf(machine, cliRow);
+      if (!ready) {
+        if (accepted) void consoleStore.claim(cliRow, accepted.acceptId, 'failed', 'never-connected');
+        desktopStore.addSystemError(command, `failed · ${machine.label} never connected`);
+        return;
+      }
+      void (async () => {
+        if (accepted && !(await consoleStore.claim(cliRow, accepted.acceptId, 'started'))) return;
+        run(ready);
+      })();
+    });
   }
 
   let inputElement: HTMLTextAreaElement;
@@ -916,6 +1028,42 @@
 
   const bashMode = $derived(overlayManager.activeOverlay?.bashMode ?? false);
   const bashWarning = $derived(bashMode && !psBashLoaded);
+  let targetRef = $state<{ openDialog: () => void; retargetNumber: (n: number) => Promise<boolean> } | undefined>(undefined);
+  let announcement = $state('');
+
+  // The CLI's settings exist on its daemon from first sight, seeded with this desktop's old toggle (once).
+  $effect(() => {
+    const c = cli;
+    if (!c || !isCli) return;
+    const seed = overlayManager.activeOverlay?.bashMode ?? true;
+    untrack(() => void consoleStore.ensure(c, seed));
+  });
+
+  // Ctrl+Alt+H / Ctrl+Alt+1…9 reach the active desktop's entry from anywhere (App.svelte → consoleUi).
+  $effect(() => {
+    if (!isCli || desktopStore.activeDesktopId !== desktopId) return;
+    return consoleUi.register({
+      openTarget: () => targetRef?.openDialog(),
+      retarget: async (n: number) => {
+        const had = parseOneShot(desktopStore.inputBuffer);
+        const ok = (await targetRef?.retargetNumber(n)) ?? false;
+        // An explicit switch beats a one-shot: the typed token goes, and the choice is sticky.
+        if (ok && had.kind === 'token') desktopStore.setInput(had.rest);
+        return ok;
+      }
+    });
+  });
+
+  function onTargetApplied(text: string) {
+    const had = parseOneShot(desktopStore.inputBuffer);
+    if (had.kind === 'token') {
+      desktopStore.setInput(had.rest);
+      announcement = `@${had.name} removed; ${text.charAt(0).toLowerCase()}${text.slice(1)}`;
+    } else {
+      announcement = text;
+    }
+    inputElement?.focus();
+  }
 
   function toggleBashMode() {
     const overlay = overlayManager.activeOverlay;
@@ -948,6 +1096,22 @@
 {/if}
 
 <div class="command-input" class:at-top={settingsStore.inputPosition === 'top'} bind:this={rootElement} data-ready={desktopStore.activeSessionId ? '' : undefined}>
+  {#if isCli && !consoleStore.isUnsupported(cli?.id)}
+    <ConsoleTarget
+      bind:this={targetRef}
+      {cli}
+      {oneShot}
+      {unknownOneShot}
+      fallbackBash={bashMode}
+      {psBashLoaded}
+      {psBashError}
+      entryAtTop={settingsStore.inputPosition === 'top'}
+      onApplied={onTargetApplied}
+      onToggleBash={toggleBashMode}
+      onConnectOther={() => consoleUi.connectOther()}
+      onClosed={() => inputElement?.focus()}
+    />
+  {:else}
   <button
     class="mode-toggle"
     class:bash-active={bashMode}
@@ -957,7 +1121,20 @@
   >
     {bashMode ? 'bash' : 'PS'}
   </button>
-  {#if !desktopStore.isSessionReady && desktopStore.connectionStatus}
+  {/if}
+  <span class="sr-only" aria-live="polite" data-testid="console-announce">{announcement}</span>
+  {#if entryQuestion}
+    <div class="entry-question" role="alert" data-testid="console-entry-question">
+      <span>{entryQuestion.text}</span>
+      {#each entryQuestion.actions as a (a.label)}
+        <button type="button" onclick={a.run}>{a.label}</button>
+      {/each}
+    </div>
+  {/if}
+  {#if targetConnecting}
+    <span class="prompt-cwd" data-testid="prompt-cwd">connecting… · will start in ~</span>
+    <span class="prompt" aria-hidden="true">❯</span>
+  {:else if !desktopStore.isSessionReady && desktopStore.connectionStatus}
     <span class="prompt connecting-prompt" title={desktopStore.connectionStatus}>
       <span class="connecting-dot"></span>
     </span>
@@ -1165,6 +1342,38 @@
     cursor: pointer;
     font: inherit;
     font-size: 0.85em;
+  }
+
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+
+  .entry-question {
+    position: absolute;
+    left: var(--spacing-md);
+    bottom: calc(100% + 4px);
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    padding: 4px 8px;
+    font-size: 12px;
+    background: var(--bg-elevated, #202124);
+    border: 1px solid var(--border, #3c4043);
+    border-radius: 4px;
+    z-index: 40;
+  }
+
+  .entry-question button {
+    background: transparent;
+    border: 1px solid var(--border, #3c4043);
+    border-radius: 3px;
+    color: inherit;
+    cursor: pointer;
   }
 
   /* The shell's command entry sits INSET in the console pane's frame — padded in from its edges, bordered and rounded

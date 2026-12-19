@@ -84,6 +84,10 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
         Register("desktop.moveProcess", RpcWork.Plumbing, Mutate("moveProcess", HandleMoveProcess));
         Register("desktop.setPlacement", RpcWork.Plumbing, Mutate("setPlacement", HandleSetPlacement));
         Register("desktop.setDockColumns", RpcWork.Plumbing, Mutate("setDockColumns", HandleSetDockColumns));
+        // The CLI (docs/features/cli.md): its machines, target and shell, the accepted-command order and the move
+        // trail. One table of ops shared with the GUI's own layout (ConsoleOps); each is desktop.{op}.
+        foreach (var op in ConsoleOps.All)
+            Register("desktop." + op, RpcWork.Plumbing, ConsoleMutate(op));
         // Live updates, window requests and cross-host forwarding (DesktopRpcHandler.Live.cs).
         Register("desktop.subscribe", RpcWork.Plumbing, HandleSubscribe);
         Register("desktop.focus", RpcWork.Plumbing, HandleFocus);
@@ -138,6 +142,36 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
             foreach (var vacated in outcome.Vacated ?? [])
                 CloseIfEmptiedTmuxWindow(vacated);
             if (!request.IsNotification) await client.WriteResponseAsync(request.Id, WithRev(outcome.Result, rev), ct);
+        };
+
+    /// <summary>
+    /// A CLI op on this client's <c>desktop:layout</c> chain, so two windows' accepts get one order. A refusal is
+    /// InvalidParams with fixed text and a <c>reason</c> word; an op that changed the console's rows is announced
+    /// as <c>desktop.changed</c> (the rows carry the machines and target), and a queue or trail change as one naming
+    /// the console, so a second window re-reads it.
+    /// </summary>
+    private Func<ServerClient, JsonRpcRequest, CancellationToken, Task> ConsoleMutate(string op) =>
+        async (client, request, ct) =>
+        {
+            ConsoleOpResult result;
+            try
+            {
+                result = ConsoleOps.Invoke(_layout, op, request.Params ?? default);
+            }
+            catch (ConsoleOpException refused)
+            {
+                if (!request.IsNotification)
+                    await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, refused.Message, new { reason = refused.Reason }, ct);
+                return;
+            }
+            long? rev = null;
+            if (result.DesktopId is { } desktopId)
+            {
+                var consoleId = request.GetStringParam("consoleId");
+                rev = Publish(result.ChangedRows ? op : "console", client.Id, OriginRequestId(request),
+                    ForDesktop(desktopId, new Dictionary<string, object?> { ["consoleId"] = consoleId, ["consoleOp"] = op }));
+            }
+            if (!request.IsNotification) await client.WriteResponseAsync(request.Id, new { result = result.Result, rev }, ct);
         };
 
     /// <summary>The origin a daemon-made close is announced under: no window's own echo.</summary>

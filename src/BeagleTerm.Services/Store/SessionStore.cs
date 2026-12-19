@@ -427,7 +427,13 @@ public sealed partial class SessionStore : IDisposable
         lock (_connectionLock)
         {
             using var cmd = _connection.CreateCommand();
-            cmd.CommandText = "DELETE FROM desktops WHERE id = @id";
+            // A console's queue and move records go with its row: they are keyed by the console, not by a
+            // foreign key the cascade could follow.
+            cmd.CommandText = """
+                DELETE FROM console_queue WHERE console_id IN (SELECT id FROM desktop_processes WHERE desktop_id = @id);
+                DELETE FROM console_moved WHERE console_id IN (SELECT id FROM desktop_processes WHERE desktop_id = @id);
+                DELETE FROM desktops WHERE id = @id;
+                """;
             cmd.Parameters.AddWithValue("@id", id);
             return cmd.ExecuteNonQuery() > 0;
         }
@@ -443,7 +449,7 @@ public sealed partial class SessionStore : IDisposable
         {
             using var cmd = _connection.CreateCommand();
             // desktop_processes has ON DELETE CASCADE so deleting desktops clears both.
-            cmd.CommandText = "DELETE FROM desktops";
+            cmd.CommandText = "DELETE FROM console_queue; DELETE FROM console_moved; DELETE FROM desktops";
             cmd.ExecuteNonQuery();
         }
     }
@@ -457,12 +463,14 @@ public sealed partial class SessionStore : IDisposable
                 (id, desktop_id, name, type, command, connection_profile_id,
                  source_kind, source_uri, cwd, state, pid, is_foreground,
                  sort_order, created_at, daemon_process_id, daemon_instance_id, session_key,
-                 args_json, placement_json, tags_json, name_source, place_json)
+                 args_json, placement_json, tags_json, name_source, place_json,
+                 is_cli, console_of, console_json)
             VALUES
                 (@id, @desktopId, @name, @type, @command, @connectionProfileId,
                  @sourceKind, @sourceUri, @cwd, @state, @pid, @isForeground,
                  @sortOrder, @createdAt, @daemonProcessId, @daemonInstanceId, @sessionKey,
-                 @argsJson, @placementJson, @tagsJson, @nameSource, @placeJson)
+                 @argsJson, @placementJson, @tagsJson, @nameSource, @placeJson,
+                 @isCli, @consoleOf, @consoleJson)
             ON CONFLICT(id) DO UPDATE SET
                 desktop_id = excluded.desktop_id,
                 name = excluded.name,
@@ -483,7 +491,10 @@ public sealed partial class SessionStore : IDisposable
                 placement_json = excluded.placement_json,
                 tags_json = excluded.tags_json,
                 name_source = excluded.name_source,
-                place_json = excluded.place_json
+                place_json = excluded.place_json,
+                is_cli = excluded.is_cli,
+                console_of = excluded.console_of,
+                console_json = excluded.console_json
             """;
 
         lock (_connectionLock)
@@ -512,6 +523,9 @@ public sealed partial class SessionStore : IDisposable
             cmd.Parameters.AddWithValue("@tagsJson", process.Tags is { Count: > 0 } tags ? SerializeArgs(tags)! : DBNull.Value);
             cmd.Parameters.AddWithValue("@nameSource", (object?)ProcessNameSources.Normalize(process.NameSource) ?? DBNull.Value);
             cmd.Parameters.AddWithValue("@placeJson", (object?)ProcessPlaces.Normalize(process.Place) ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("@isCli", process.IsCli ? 1 : DBNull.Value);
+            cmd.Parameters.AddWithValue("@consoleOf", (object?)process.ConsoleOf ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("@consoleJson", (object?)process.Console?.ToJson() ?? DBNull.Value);
             cmd.ExecuteNonQuery();
         }
     }
@@ -550,7 +564,11 @@ public sealed partial class SessionStore : IDisposable
         lock (_connectionLock)
         {
             using var cmd = _connection.CreateCommand();
-            cmd.CommandText = "DELETE FROM desktop_processes WHERE id = @id";
+            cmd.CommandText = """
+                DELETE FROM console_queue WHERE console_id = @id;
+                DELETE FROM console_moved WHERE console_id = @id;
+                DELETE FROM desktop_processes WHERE id = @id;
+                """;
             cmd.Parameters.AddWithValue("@id", id);
             return cmd.ExecuteNonQuery() > 0;
         }
@@ -1157,6 +1175,10 @@ public sealed partial class SessionStore : IDisposable
             Tags = DeserializeArgs(GetNullableString(reader, "tags_json")),
             NameSource = ProcessNameSources.Normalize(GetNullableString(reader, "name_source")),
             Place = ProcessPlaces.Normalize(GetNullableString(reader, "place_json")),
+            IsCli = GetNullableLong(reader, "is_cli") is 1,
+            ConsoleOf = GetNullableString(reader, "console_of"),
+            Console = ConsoleSettings.FromJson(GetNullableString(reader, "console_json")),
+            ConsoleNextSeq = GetNullableLong(reader, "console_next_seq") ?? 1,
         };
     }
 
@@ -1237,6 +1259,12 @@ public sealed partial class SessionStore : IDisposable
 
     private static string GetString(SqliteDataReader reader, string column)
         => reader.GetString(reader.GetOrdinal(column));
+
+    private static long? GetNullableLong(SqliteDataReader reader, string column)
+    {
+        var ordinal = reader.GetOrdinal(column);
+        return reader.IsDBNull(ordinal) ? null : reader.GetInt64(ordinal);
+    }
 
     private static int GetInt(SqliteDataReader reader, string column)
         => reader.GetInt32(reader.GetOrdinal(column));
@@ -1576,6 +1604,52 @@ public sealed partial class SessionStore : IDisposable
         // on it or connected to it. Opt-in, so an existing profile changes nothing.
         (21, """
             ALTER TABLE connection_profiles ADD COLUMN always_show INTEGER NOT NULL DEFAULT 0;
+            """),
+
+        // The CLI frame (docs/features/cli.md): each desktop has exactly one console, its CLI, which
+        // owns one shell per machine. `is_cli` marks the CLI row (LayoutService.Load assigns it once
+        // per desktop); `console_of` marks a machine shell with the CLI it belongs to; `console_json`
+        // holds the CLI's machines (sticky numbers), target and shell; `console_next_seq` is the next
+        // acceptance number, bumped only by SessionStore.AcceptConsoleCommand so the upsert never
+        // writes it back stale. `console_queue` holds accepted commands (durable waiting rows), keyed
+        // by (console, requestId) so a retry gets the same row; `console_moved` records where an item
+        // a console started went. All additive and nullable: an older build reads none of it and its
+        // upsert (which names its own columns only) leaves it alone.
+        (22, """
+            ALTER TABLE desktop_processes ADD COLUMN is_cli INTEGER;
+            ALTER TABLE desktop_processes ADD COLUMN console_of TEXT;
+            ALTER TABLE desktop_processes ADD COLUMN console_json TEXT;
+            ALTER TABLE desktop_processes ADD COLUMN console_next_seq INTEGER;
+            CREATE TABLE console_queue (
+                console_id TEXT NOT NULL,
+                request_id TEXT NOT NULL,
+                seq INTEGER NOT NULL,
+                host_key TEXT NOT NULL,
+                command TEXT NOT NULL,
+                place TEXT NOT NULL,
+                state TEXT NOT NULL,
+                execution_id TEXT,
+                reason TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (console_id, request_id)
+            );
+            CREATE INDEX idx_console_queue_seq ON console_queue(console_id, seq);
+            CREATE TABLE console_moved (
+                daemon_process_id TEXT PRIMARY KEY,
+                console_id TEXT NOT NULL,
+                execution_id TEXT,
+                host_key TEXT,
+                seq INTEGER,
+                name TEXT,
+                place_json TEXT NOT NULL,
+                pending_json TEXT,
+                ended_at TEXT,
+                ended_how TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX idx_console_moved_console ON console_moved(console_id);
             """),
     ];
 }

@@ -64,6 +64,7 @@ import { restartNeedsChoice, startCwdFor, type StartCwd, type StartCwdDeps } fro
 import { followBackgroundRefusal, restartInlinePty, resumeInlinePty } from './inline-pty-restart';
 import { createDetachedRestart, type DetachedDesktopWire, type DetachedProcessWire } from './detached-restart';
 import { agentProcesses } from './agent-processes.svelte';
+import { consoleStore } from './console.svelte';
 import { dockStore } from './dock.svelte';
 import {
   rebuildExecutionsFromHistory,
@@ -559,7 +560,13 @@ export function createDesktopRestore(deps: RestoreDeps) {
 
         let foregroundId: string | null = null;
         let agentFront: string | null = null;
+        // The CLI's machine shells are never tabs: the console store connects them, and their commands land in
+        // the CLI's list (docs/features/cli.md).
+        const machineShells = (d.processes ?? []).filter((p: any) => p.role === 'machine-shell');
+        for (const p of d.processes ?? []) if (p.role === 'cli' && p.console) consoleStore.applyRow(p.id, p.console);
+        if (machineShells.length > 0) consoleStore.restoreShells(machineShells);
         const processes = d.processes
+          .filter((p: any) => p.role !== 'machine-shell')
           .filter((p: any) => {
             if (seenProcessIds.has(p.id)) return false;
             seenProcessIds.add(p.id);
@@ -623,6 +630,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
             if (p.isForeground && (!isPty || p.daemonProcessId || Array.isArray(p.args))) foregroundId = p.id;
             return {
               id: p.id, sessionId: undefined, type: p.type,
+              ...(p.role === 'cli' || p.role === 'extra-shell' ? { cliRole: p.role as 'cli' | 'extra-shell' } : {}),
+              ...(p.role === 'cli' && p.console ? { console: p.console } : {}),
               name: p.name, ...(p.nameSource === 'user' || p.nameSource === 'auto' ? { nameSource: p.nameSource } : {}), command: p.command, state: 'detached' as const,
               sessionManagerId: undefined,
               connectionProfileId: p.connectionProfileId,
@@ -1909,6 +1918,28 @@ export function createDesktopRestore(deps: RestoreDeps) {
    * all). A failure leaves the tab as it already was — history is a record of the past, and not
    * getting it deletes nothing.
    */
+  /**
+   * A CLI machine shell's history joins the CLI's list (docs/features/cli.md): each command keeps its machine and the
+   * CLI order its daemon stored with it. Only commands the CLI does not already show are added; nothing is replaced.
+   */
+  consoleStore.onShellSettled((shellId) => {
+    const info = consoleStore.shellInfo(shellId);
+    if (!info?.sessionManagerId) return;
+    const sessionManagerId = info.sessionManagerId;
+    listRequest<{ entries: HistoryEntryWire[] | null; recovered?: HistoryRecoveryWire | null }>(
+      'sm:get-history', 'sm:history', ['sm:error'], { sessionManagerId }, sessionManagerId, (outcome) => {
+        if (!outcome.ok || !Array.isArray(outcome.value.entries) || outcome.value.entries.length === 0) return;
+        const rebuilt = rebuildExecutionsFromHistory(outcome.value.entries, sessionManagerId, sessionManagerId, outcome.value.recovered);
+        ctx.updateProcessState(info.cliId, (state) => {
+          const have = new Set(state.executions.map((e) => e.id));
+          for (const e of rebuilt) {
+            if (have.has(e.id) || isStillRunning(e)) continue;
+            state.executions.push({ ...e, hostKey: info.hostKey });
+          }
+        });
+      });
+  });
+
   function restoreTranscript(processId: string, sessionManagerId: string) {
     // A command still running when the history was read comes back open (see `isStillRunning`).
     // If it finishes while the reply is in flight, its `sm:complete` reaches a page that has no
