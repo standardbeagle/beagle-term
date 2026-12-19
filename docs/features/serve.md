@@ -18,6 +18,7 @@ type into it and kill it like any other terminal.
 | Where | Menu |
 |-------|------|
 | An `.html`, `.htm`, `.xhtml` or `.svg` file in a listing | Its action menu (right-click, `.`, the Menu key, or long-press) has **Serve ▸** |
+| A file in the file tree | Click it, press Enter, right-click it or press the Menu key: its **File actions** menu has **Serve ▸** for a page file, and **Download file** |
 | A folder in a listing or in the file tree | Its menu has **Serve ▸** when the folder is a web-app root or has an `index.html` |
 | The folder a listing shows | The listing's toolbar shows a **▶ Serve ▸** button once you point at or focus the listing and its folder can be served |
 
@@ -46,8 +47,9 @@ first, in this order: `dev`, `start`, `serve`, `watch`, `preview`, `develop`, `s
 | `deno.json` / `deno.jsonc` `tasks` | `deno task <name>` |
 | `Procfile` | Each process type, run by the host's shell (`sh -c`, or `cmd /c` on Windows) |
 | `manage.py` | `python3 manage.py runserver` (`py -3` on Windows; `uv run python …` with `uv.lock`, `poetry run python …` with `poetry.lock`) |
+| `pyproject.toml` depending on `fastapi` or `flask` | One entry per app object defined at module level (`app = FastAPI()`, `app = Flask(__name__)`) in `main.py`, `app.py`, `server.py`, `wsgi.py` or `asgi.py` directly in the folder: `python3 -m uvicorn main:app --reload` or `python3 -m flask --app app:app run --debug` (`uv run …` with `uv.lock`, `poetry run …` with `poetry.lock`, `py -3` on Windows). An app built by a factory or in a package below the folder is not guessed at |
 | An ASP.NET `*.csproj` (`Microsoft.NET.Sdk.Web`) | `dotnet watch run` and `dotnet run` (`--project` when there are several) |
-| `Cargo.toml` | `cargo leptos watch` with Leptos metadata; `trunk serve` with a `Trunk.toml`. Nothing otherwise |
+| `Cargo.toml` | `cargo leptos watch` with Leptos metadata; `trunk serve` with a `Trunk.toml`; `dx serve` with a `Dioxus.toml`; `cargo run` for a single binary crate (`src/main.rs`, no `[workspace]`) that depends on `axum`, `actix-web`, `rocket`, `warp`, `poem` or `salvo`. Nothing otherwise |
 | `Makefile` | Targets named `dev`, `serve`, `watch`, `start`, `run`, `preview` |
 | `index.html` in the folder, or a page file | **Serve folder (static)** / **Serve page.html** |
 
@@ -63,8 +65,9 @@ says what to install.
 ## Opening the page
 
 After a start, the session server waits up to two minutes for the terminal to listen. It reads the
-listening ports of the terminal's processes from `/proc` (the same reading the project view uses
-for a terminal's resources). For the static server it also checks whether its port accepts a
+listening ports of the terminal's processes (the same reading the project view uses for a
+terminal's resources): from `/proc` on Linux and WSL, and on Windows from the system's TCP table
+(`GetExtendedTcpTable`), matched to the terminal's process tree. For the static server it also checks whether its port accepts a
 connection.
 
 - **Static server**: the page opens in a browser panel as soon as the port answers.
@@ -75,9 +78,9 @@ connection.
 A port on a WSL or SSH host is forwarded to this computer first, as for any page opened from a
 host.
 
-On a Windows host the session server cannot read a terminal's ports, so **open in browser** is not
-offered for a running dev server there, and no **Server Ready** notification comes from Serve. A
-dev server that prints its `Local:` address still raises one.
+On a macOS host the session server cannot read a terminal's ports yet, so **open in browser** is
+not offered for a running dev server there, and no **Server Ready** notification comes from Serve.
+A dev server that prints its `Local:` address still raises one.
 
 ## From a terminal or an agent
 
@@ -89,6 +92,10 @@ dev server that prints its `Local:` address still raises one.
 `--host wsl://Distro` or `--host ssh://host` asks another host; give the folder's absolute path
 there. `serve run` does not start an entry that is already running: it prints `alreadyRunning`
 and the terminal's id. Open the URL with `beaglectl open --panel <url>`.
+
+An agent has the same two acts as MCP tools: `serve_list {path}` returns the session server's
+answer, and `serve_run {path, entry}` starts one and returns its `url`, `operationId` and
+`processId` (`no_wait`, `timeout` and `host` as on the CLI).
 
 ## Where it lives
 
@@ -102,4 +109,6 @@ and the terminal's id. Open the URL with `beaglectl open --panel <url>`.
   - `lib/utils/serve-menu.ts`: the items.
   - `lib/components/ServeMenu.svelte`: the submenu.
   - It is opened from `FilePopoverLayer`, `FileListing` and `FileTreeNode`.
-- CLI: `tools/beaglectl/serve.go`.
+- Ports on Windows: `WindowsListeningPorts` beside `ProcessTreeProbe` in
+  `src/BeagleTerm.SessionServer/Capabilities/ProjectView/`.
+- CLI and MCP tools (`serve_list`, `serve_run`): `tools/beaglectl/serve.go`.
