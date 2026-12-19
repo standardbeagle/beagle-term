@@ -40,7 +40,11 @@
   import { composeBlockCopy, copySourcesIn } from '$lib/utils/block-copy';
   import PaneInterruptionMarker from './PaneInterruptionMarker.svelte';
   import PaneControls from './PaneControls.svelte';
-  import type { ContextMenuItem } from './ContextMenu.svelte';
+  import ContextMenu, { type ContextMenuItem } from './ContextMenu.svelte';
+  import { portal } from '$lib/actions/portal';
+  import { endProcess } from '$lib/stores/process-close';
+  import { processConnectionKey } from '$lib/stores/connection.svelte';
+  import { hostLabelOf } from '$lib/utils/host-name';
   import { desktopHomeHost } from '$lib/stores/desktop-home';
   import { paneHeaderFacts, type PaneHeaderFacts } from '$lib/stores/pane-header';
   import TileHeader from './TileHeader.svelte';
@@ -981,6 +985,59 @@ import type { Execution } from '$lib/types';
     return cliMachinesShown.find((m) => m.hostKey === key)?.label ?? key ?? null;
   }
   const waitingRows = $derived(cliInFront && cliRow ? consoleUi.waitingOf(cliRow.id) : []);
+
+  // An extra shell (a console from before one-console-per-desktop) in front: a notice naming the console, Fold into
+  // the console (refused, with the reason, when the console already has a shell on its machine), and Close.
+  const extraShell = $derived(foregroundId ? desktopForSplit?.processes.find((p) => p.id === foregroundId && p.cliRole === 'extra-shell') : undefined);
+  const foldBlocked = $derived(!!extraShell && !!cliRow && consoleStore.holdsMachineOf(cliRow, extraShell));
+  let foldError = $state<string | null>(null);
+  async function foldExtraShell() {
+    if (!extraShell || !cliRow || !desktopId) return;
+    const refused = await consoleStore.foldIntoCli(cliRow, extraShell);
+    if (refused) { foldError = refused.message; return; }
+    desktopStore.foldShellIntoCli(desktopId, extraShell.id, cliRow.id, processConnectionKey(extraShell));
+  }
+
+  // Move to (docs/features/cli.md, Decision 4): `m` on a focused block, Ctrl+Alt+M from anywhere. One menu with keys.
+  let moveMenu = $state<{ executionId: string; x: number; y: number } | null>(null);
+  const moveItems = $derived.by((): ContextMenuItem[] => {
+    const m = moveMenu;
+    if (!m || !desktopId) return [];
+    const id = m.executionId;
+    const others = desktopStore.desktops.filter((d) => d.id !== desktopId);
+    return [
+      { label: 'New pane right (r)', testId: 'move-pane-right', action: () => { const pid = liftBlock(id); if (pid) desktopStore.tileProcess(desktopId!, pid); } },
+      { label: 'New pane below (b)', testId: 'move-pane-below', action: () => { const pid = liftBlock(id); if (pid) desktopStore.tileProcess(desktopId!, pid); } },
+      { label: 'Dock (d)', testId: 'move-dock', action: () => dockBlock(id) },
+      ...others.slice(0, 9).map((d, i) => ({ label: `Desktop "${d.name}" (${i + 1})`, testId: 'move-desktop', action: () => moveBlock(id, d.id) })),
+      { label: 'New desktop (n)', testId: 'move-new-desktop', action: () => moveBlock(id, desktopStore.createDesktop()) }
+    ];
+  });
+  function onMoveMenuKey(e: KeyboardEvent) {
+    if (!moveMenu) return;
+    const keys: Record<string, string> = { r: 'move-pane-right', b: 'move-pane-below', d: 'move-dock', n: 'move-new-desktop' };
+    let item = keys[e.key] ? moveItems.find((x) => x.testId === keys[e.key]) : undefined;
+    if (!item && /^[1-9]$/.test(e.key)) item = moveItems.filter((x) => x.testId === 'move-desktop')[Number(e.key) - 1];
+    if (!item) return;
+    e.preventDefault();
+    e.stopPropagation();
+    moveMenu = null;
+    item.action();
+  }
+  $effect(() => {
+    if (!moveMenu) return;
+    window.addEventListener('keydown', onMoveMenuKey, true);
+    return () => window.removeEventListener('keydown', onMoveMenuKey, true);
+  });
+  /** Ctrl+Alt+M: the move menu for the focused inline terminal, else the CLI's newest live one. */
+  export function openMoveMenu(executionId?: string): boolean {
+    if (!cliInFront) return false;
+    const id = executionId ?? focusedPtyExecutionId ?? [...cliLive].reverse().find((e) => liveSessionOf(e.id))?.id;
+    if (!id || !liveSessionOf(id)) return false;
+    const el = outputContainer?.querySelector(`[data-execution-id="${CSS.escape(id)}"]`)?.getBoundingClientRect();
+    moveMenu = { executionId: id, x: el?.left ?? 100, y: (el?.top ?? 100) + 24 };
+    return true;
+  }
   // The CLI's daemon-held rows come back into this window once (a reload, a second window): waiting rows run when
   // their machine is up, old ones ask, and the move stubs return (console-dispatch.svelte.ts).
   $effect(() => {
@@ -1423,6 +1480,10 @@ import type { Execution } from '$lib/types';
     // inside it belong to that element.
     if (!header?.matches?.('[data-block-header]')) return;
     if (event.ctrlKey || event.metaKey || event.altKey) return;
+    if (event.key === 'm') {
+      const id = header.closest<HTMLElement>('.execution-block')?.dataset.executionId;
+      if (id && openMoveMenu(id)) { event.preventDefault(); event.stopPropagation(); return; }
+    }
 
     const action = keybindingsStore.matchBlockAction(event);
     if (!action) return;
@@ -2351,6 +2412,22 @@ import type { Execution } from '$lib/types';
       onShow={(st) => showMoved({ daemonProcessId: st.daemonProcessId })} onBringBack={bringBack}
       onStopAll={() => { if (foregroundId && confirm('Stop everything running in this console?')) desktopStore.stopAllExecutions(foregroundId); }} />
   {/if}
+  {#if extraShell && cliRow}
+    <div class="extra-shell-notice" data-testid="extra-shell-notice">
+      <span>This desktop's console is "{cliRow.name}". This shell keeps its history and running work.</span>
+      <button type="button" data-testid="fold-into-cli" disabled={foldBlocked}
+        title={foldBlocked ? `The console already has a ${hostLabelOf(processConnectionKey(extraShell))} shell.` : 'Make this the console\'s shell for its machine; nothing restarts'}
+        onclick={foldExtraShell}>Fold into the console</button>
+      {#if foldBlocked}<span class="why">The console already has a shell on this machine.</span>{/if}
+      <button type="button" data-testid="close-extra-shell" onclick={() => { if (desktopId && extraShell) endProcess(desktopId, extraShell.id); }}>Close this shell…</button>
+      {#if foldError}<span class="why" role="alert">{foldError}</span>{/if}
+    </div>
+  {/if}
+  {#if moveMenu}
+    <div use:portal data-testid="move-menu">
+      <ContextMenu items={moveItems} x={moveMenu.x} y={moveMenu.y} label="Move to" onClose={() => (moveMenu = null)} />
+    </div>
+  {/if}
   {#if endedForeground}
     <EndedProcessBar process={endedForeground.process} action={endedForeground.action} resume={endedForeground.resume} />
   {/if}
@@ -2629,6 +2706,29 @@ import type { Execution } from '$lib/types';
 </div>
 
 <style>
+  .extra-shell-notice {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 4px var(--spacing-md, 12px);
+    font-size: 12px;
+    color: var(--fg-muted, #9aa0a6);
+    border-bottom: 1px solid var(--border-color, #3c4043);
+  }
+
+  .extra-shell-notice button {
+    background: transparent;
+    border: 1px solid var(--border-color, #3c4043);
+    border-radius: 3px;
+    color: inherit;
+    cursor: pointer;
+  }
+
+  .extra-shell-notice .why {
+    color: var(--fg-faint, #6f7378);
+  }
+
   .earlier-fold {
     display: block;
     width: 100%;

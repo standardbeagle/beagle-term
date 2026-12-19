@@ -129,7 +129,7 @@ export interface DesktopOverlayState {
   // Iframe overlay
   iframeState: IframeRequestPayload | null;
   // Terminal ref for focus management
-  terminalRef: { focusInput: () => void; jumpToLive?: () => boolean; movePaneFocusToward?: (arrowKey: string) => boolean; toggleZoom?: () => boolean; frontTerminal?: () => string | null } | undefined;
+  terminalRef: { focusInput: () => void; jumpToLive?: () => boolean; movePaneFocusToward?: (arrowKey: string) => boolean; toggleZoom?: () => boolean; frontTerminal?: () => string | null; openMoveMenu?: (executionId?: string) => boolean } | undefined;
   /** Every open chat of a kind, in the order they were opened. */
   chatsOf(kind: AgentChatKind): readonly AgentChatSlot[];
   /**
@@ -281,7 +281,7 @@ export function createDesktopOverlayState(onBackground?: () => void): DesktopOve
   let editorReturnsTo: ViewerReturn[] | null = null;
   let _database = $state<DatabaseOverlayTarget | null>(null);
   let _iframeState = $state<IframeRequestPayload | null>(null);
-  let _terminalRef = $state<{ focusInput: () => void; jumpToLive?: () => boolean; movePaneFocusToward?: (arrowKey: string) => boolean; toggleZoom?: () => boolean; frontTerminal?: () => string | null } | undefined>(undefined);
+  let _terminalRef = $state<{ focusInput: () => void; jumpToLive?: () => boolean; movePaneFocusToward?: (arrowKey: string) => boolean; toggleZoom?: () => boolean; frontTerminal?: () => string | null; openMoveMenu?: (executionId?: string) => boolean } | undefined>(undefined);
 
   // `$state.raw`, replaced rather than mutated: a deep `$state` proxy would wrap each session
   // object, whose fields are accessors over their own signals.

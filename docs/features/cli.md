@@ -224,3 +224,21 @@ Accepted commands are the daemon's. After a reload, or in a second window, the C
   while it does.
 - **Entry at the top.** A `ResizeObserver` keeps the list anchored at the top through every height change while the
   reader is there; scrolled away, the browser's scroll anchoring keeps their place.
+
+## Moving by keyboard, extra shells, and making desktops
+
+- **`m`** on a focused block, or **`Ctrl+Alt+M`** from anywhere (an inline terminal included), opens `Move to` for the
+  focused (else the newest) live inline terminal: `New pane right (r)`, `New pane below (b)`, `Dock (d)`,
+  `Desktop "<name>" (1–9)`, `New desktop (n)`. Each leaves the stub and the undo offer described above.
+- **An extra shell** in front shows a notice: `This desktop's console is "<name>". This shell keeps its history and
+  running work.` with **Fold into the console** — its session becomes the console's shell for its machine and its rows
+  join the console's list marked `order approximate`; nothing restarts — disabled with its reason when the console
+  already has a shell on that machine, and **Close this shell…** (asks when it still runs something).
+- **The rail's `+`** makes a desktop at once with the name prompt, like `Ctrl+T`. The connection picker it used to
+  open is reached from the target dialog's `Connect to another machine…`. A host chosen in the picker still opens a
+  desktop on it (as `New desktop on …` does); adding it to the current console instead is not done yet — the target
+  dialog's *Other machines* rows and `/wsl`, `/workspace` do that.
+
+A page opened with a local `?auto-session` uses (and connects) the desktop's console when the desktop has one,
+leaving in front whatever was in front; only a desktop without a console gets a new shell. A remote `?auto-session=wsl://…` still opens a tab on that
+machine.
