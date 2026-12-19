@@ -57,7 +57,7 @@ test('a machine stuck connecting can be cancelled from its row in the target dia
   await addTarpitFromPicker(page, tarpit.port);
   // No tab: the machine is the console's target, connecting.
   // By its accessible name: the button's own text shortens a long label in the middle.
-  await expect(target(page), 'the picked host did not become the target').toHaveAttribute('aria-label', /Runs on beagle@127\.0\.0\.1:/, { timeout: 10_000 });
+  await expect(target(page), 'the picked host did not become the target').toHaveAttribute('aria-label', /Runs on 127\.0\.0\.1,/, { timeout: 10_000 });
   await expect(target(page)).toHaveAttribute('data-status', 'connecting');
   await expect(tabs(page)).toHaveCount(tabsBefore);
   // The connect has reached the host and is waiting in the handshake: what is cancelled below is
@@ -99,7 +99,7 @@ test('a machine stuck connecting can be cancelled from its row in the target dia
 test('a machine whose connect fails says so on the button, its row and a toast, and offers Retry', async ({ localPage: page }) => {
   test.setTimeout(120_000);
   await addTarpitFromPicker(page, tarpit.port);
-  await expect(target(page)).toHaveAttribute('aria-label', /Runs on beagle@127\.0\.0\.1:/, { timeout: 10_000 });
+  await expect(target(page)).toHaveAttribute('aria-label', /Runs on 127\.0\.0\.1,/, { timeout: 10_000 });
   await expect(target(page)).toHaveAttribute('data-status', 'connecting');
 
   // Left alone, the tarpit holds the connect for the handshake budget and the backend fails it.
