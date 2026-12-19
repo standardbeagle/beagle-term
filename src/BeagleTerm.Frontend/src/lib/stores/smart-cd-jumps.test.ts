@@ -12,8 +12,8 @@ function row(properties: Record<string, unknown>, typeName = SMART_CD_JUMP_TYPE)
 }
 
 const jumpRow = row({
-  Host: 'beagle@devbox:22', HostKind: 'workspace', HostUri: 'workspace://beagle@devbox', HostLabel: 'devbox',
-  Path: '/home/beagle/work/core/agnt', Label: 'devbox:/home/beagle/work/core/agnt'
+  Host: 'dev@devbox:22', HostKind: 'workspace', HostUri: 'workspace://dev@devbox', HostLabel: 'devbox',
+  Path: '/home/dev/work/core/agnt', Label: 'devbox:/home/dev/work/core/agnt'
 });
 
 const cli = { id: 'cli-1' } as DesktopProcess;
@@ -38,8 +38,8 @@ beforeEach(() => resetSmartCdJumpsForTest());
 describe('smart cd jumps', () => {
   it('reads a jump row: the host as the console targets it, the path, the line to show', () => {
     expect(jumpOf(jumpRow)).toEqual({
-      hostKey: 'beagle@devbox:22', kind: 'ssh', uri: 'workspace://beagle@devbox', label: 'devbox',
-      path: '/home/beagle/work/core/agnt', display: 'devbox:/home/beagle/work/core/agnt'
+      hostKey: 'dev@devbox:22', kind: 'ssh', uri: 'workspace://dev@devbox', label: 'devbox',
+      path: '/home/dev/work/core/agnt', display: 'devbox:/home/dev/work/core/agnt'
     });
   });
 
@@ -66,19 +66,19 @@ describe('smart cd jumps', () => {
   });
 
   it('cross-host jump: a host already in the console is targeted, not added again', async () => {
-    const d = deps([machine('local', 1, true), machine('beagle@devbox:22', 2)]);
+    const d = deps([machine('local', 1, true), machine('dev@devbox:22', 2)]);
     const outcome = await retargetForJump(cli, jumpOf(jumpRow)!, d);
-    expect(outcome).toEqual({ machine: expect.objectContaining({ hostKey: 'beagle@devbox:22' }) });
-    expect(d.targeted).toEqual(['beagle@devbox:22']);
+    expect(outcome).toEqual({ machine: expect.objectContaining({ hostKey: 'dev@devbox:22' }) });
+    expect(d.targeted).toEqual(['dev@devbox:22']);
     expect(d.added).toEqual([]);
   });
 
   it('cross-host jump: a host the console lacks is added through its saved connection', async () => {
-    const d = deps([machine('local', 1, true)], { profileIdFor: (k) => (k === 'beagle@devbox:22' ? 'prof-devbox' : undefined) });
+    const d = deps([machine('local', 1, true)], { profileIdFor: (k) => (k === 'dev@devbox:22' ? 'prof-devbox' : undefined) });
     const outcome = await retargetForJump(cli, jumpOf(jumpRow)!, d);
-    expect('machine' in outcome && outcome.machine.hostKey).toBe('beagle@devbox:22');
+    expect('machine' in outcome && outcome.machine.hostKey).toBe('dev@devbox:22');
     expect(d.added).toEqual([expect.objectContaining({
-      kind: 'ssh', uri: 'workspace://beagle@devbox', hostKey: 'beagle@devbox:22', label: 'devbox', profileId: 'prof-devbox'
+      kind: 'ssh', uri: 'workspace://dev@devbox', hostKey: 'dev@devbox:22', label: 'devbox', profileId: 'prof-devbox'
     })]);
   });
 
