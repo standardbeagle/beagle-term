@@ -330,6 +330,31 @@ public class StatusRpcTests
     }
 
     [Fact]
+    public async Task ReorderedCommands_ReorderTheBar_WithoutRunningAnythingAgain()
+    {
+        var (h, runs, _) = Rig();
+        using var _h = h;
+        var w = NewPeer();
+        const string ab = """{"window":true,"items":[{"id":"a","label":"A","command":"a","intervalSeconds":null},{"id":"b","label":"B","command":"b","intervalSeconds":null}]}""";
+        const string ba = """{"window":true,"items":[{"id":"b","label":"B","command":"b","intervalSeconds":null},{"id":"a","label":"A","command":"a","intervalSeconds":null}]}""";
+        await Call(h, w, "status.configure", ab);
+        Assert.Equal(["c:a", "c:b"], h.Store.List().Select(i => i.Id));
+        var changes = 0;
+        h.Store.Changed += () => Interlocked.Increment(ref changes);
+
+        await Call(h, w, "status.configure", ba);
+        Assert.Equal(["c:b", "c:a"], h.Store.List().Select(i => i.Id));
+        Assert.True(changes > 0, "a reorder is announced to the windows");
+        Assert.Equal(0, runs.Calls);
+        Assert.Equal(["a", "b"], h.Runner.ConfiguredIds.Order());
+
+        // The same order again announces nothing.
+        changes = 0;
+        await Call(h, w, "status.configure", ba);
+        Assert.Equal(0, changes);
+    }
+
+    [Fact]
     public async Task AClickOnlyCommand_WaitsForTheClick()
     {
         var (h, runs, _) = Rig();
