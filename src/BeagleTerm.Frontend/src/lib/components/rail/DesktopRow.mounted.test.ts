@@ -120,7 +120,8 @@ describe('a desktop row names what it shows (WCAG 2.5.3, axe label-content-name-
 
   it('carries the meta line\'s branch and path, in the order shown', async () => {
     const row = await rowFor({ gitBranch: 'main', cwd: '~/work/app' });
-    expect(row.getAttribute('aria-label')).toBe('Desktop 1, main, ~/work/app, Enter to open, Delete to close');
+    // The state first, always (core-state UI Decision 7): an idle desktop says so.
+    expect(row.getAttribute('aria-label')).toBe('Desktop 1, idle, main, ~/work/app, Enter to open, Delete to close');
   });
 });
 
@@ -134,7 +135,7 @@ describe('a desktop row says where it runs', () => {
     const tag = row.querySelector('.connection-badge')!;
     expect(tag.textContent?.trim()).toBe('devbox');
     expect(tag.getAttribute('data-c')).toBe('ok');
-    expect(row.getAttribute('aria-label')).toBe('Desktop 1, devbox, Enter to open, Delete to close');
+    expect(row.getAttribute('aria-label')).toBe('Desktop 1, devbox, idle, Enter to open, Delete to close');
   });
 
   it('a reconnecting host is dashed, a lost one is down', async () => {
@@ -150,7 +151,7 @@ describe('a desktop row says where it runs', () => {
   it('a phrase after the host tag carries a separator; the first phrase never does', async () => {
     const row = await rowFor({ gitBranch: 'main', cwd: '~/src' });
     const phrases = [...row.querySelectorAll('.m .sg')];
-    expect(phrases.map((p) => p.textContent)).toEqual(['main', '~/src']);
+    expect(phrases.map((p) => p.textContent)).toEqual(['idle', 'main', '~/src']);
     expect(phrases[0].classList).not.toContain('d');
     expect(phrases[1].classList).toContain('d');
   });
@@ -221,13 +222,13 @@ describe('a desktop of several terminals describes the desktop, not one of them'
 
   it('says what its terminals are doing, what needs the user first, and no branch or path', async () => {
     const row = await rowFor({ desktop, gitBranch: 'main', cwd: '~/src', aggregate: agg({ total: 3, needs: 1, working: 2 }) });
-    expect(line(row)).toEqual(['1 needs you', '2 working', '3 terminals']);
+    expect(line(row)).toEqual(['1 needs you', '2 working']);
     expect(row.querySelector('.m .sg')!.classList).toContain('needs');
-    expect(row.getAttribute('aria-label')).toBe('build, 1 needs you, 2 working, 3 terminals, Enter to open, Delete to close');
+    expect(row.getAttribute('aria-label')).toBe('build, 1 needs you, 2 working, Enter to open, Delete to close');
   });
 
-  it('a quiet one only counts them', async () => {
-    expect(line(await rowFor({ desktop, cwd: '~/src', aggregate: agg({ total: 3 }) }))).toEqual(['3 terminals']);
+  it('a quiet one says idle, never nothing', async () => {
+    expect(line(await rowFor({ desktop, cwd: '~/src', aggregate: agg({ total: 3 }) }))).toEqual(['idle']);
   });
 });
 

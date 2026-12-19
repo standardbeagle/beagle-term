@@ -3,7 +3,7 @@ import type { BrowserContext, Page } from '@playwright/test';
 import {
   leaveOneShell, resetAppState, textarea, runCommand, waitForSession, checkWslFixture, checkWslSessionServer,
   getDefaultWslDistro, xtermContainer, focusXterm, isWindows, statusMenu, closeDockedProcesses,
-  hostLabelPattern
+  hostLabelPattern, foregroundHostLabel
 } from '../fixtures/index';
 
 /**
@@ -516,7 +516,7 @@ test.describe('Docking an inline terminal on a WSL tab', () => {
     await closeDockedProcesses(page);
     await expect(dockCards(page)).toHaveCount(0, { timeout: 10_000 });
     // The proof the command bar is the WSL tab's: the status bar names the FOREGROUND process's host.
-    await expect(page.locator('.status-bar .connection-indicator .connection-label'))
+    await expect(foregroundHostLabel(page))
       .toHaveText(hostLabelPattern(wslDistro!), { timeout: 10_000 });
 
     // Other processes on this desktop keep their terminals mounted in parked (hidden) slots, so the

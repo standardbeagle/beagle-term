@@ -189,7 +189,9 @@ function createProjectsStore() {
    * path. Undefined when the daemon has said nothing, or that the terminal is in no project.
    */
   function daemonPlaced(host: string | null | undefined, activityId: string | null | undefined): { path: string | null; repo: RepoIdentity; name: string } | undefined {
-    const project = processActivity.placeOf(activityId)?.project;
+    // Filed where the tree last put it while a new project holds (terminal-places `filed`): rows never jump.
+    const placed = processActivity.placeOf(activityId);
+    const project = placed?.filed !== undefined ? placed.filed : placed?.project;
     if (!project?.key) return undefined;
     const { key, name } = project;
     if (key.startsWith('folder:')) return { path: key.slice(7), repo: { state: 'none' }, name };

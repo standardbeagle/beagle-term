@@ -195,7 +195,7 @@ test.describe('question panels: the next one opens, and Skip', () => {
     // Esc on a question closes the queue and answers nothing: it still asks.
     await page.keyboard.press('Escape');
     await expect(queue(page)).toBeHidden();
-    await expect(page.getByTestId('questions-pill')).toContainText('1 question');
+    await expect(page.getByTestId('questions-pill')).toContainText('1 needs you');
 
     // Back by keyboard (closing gave the keyboard back to where it was, a terminal: leave it first), the key list,
     // and the last answer: All caught up.

@@ -1,88 +1,60 @@
 <script lang="ts">
   /**
-   * "❓ 3 questions" — at the head of the window, above every desktop, while anything is asking the
-   * user: an agent's question or interview, a form, a permission prompt, a credential or replace
-   * question, a terminal waiting at a prompt, on any host. Questions are the highest-priority thing the
-   * window says, so this never fades and is never only in a list; it goes when the last is answered.
-   * It opens the queue (`QuestionQueueDialog`), oldest first. It never opens anything by itself — a
-   * new question changes the count, beside the tab light the daemon's needs-input already raises.
+   * `! 2 need you` — the one global needs-you count, in the status bar (core-state UI, Decision 6). Everything asking
+   * the user is counted: an agent's question or interview, a form, a permission prompt, a credential or replace
+   * question, a terminal waiting at a prompt, on any host. Its tooltip lists each as `where › asker: first 60
+   * characters · age`, so the question text the old top-of-window pill showed is one hover away; the rail banner and
+   * that pill are gone. A press opens the queue on the oldest (‹ › walk the rest; a terminal's row goes to its tile).
+   * Only this count announces, politely: the newest question's asker and words.
+   *
+   * Amber, bold, the only amber in the bar. Nothing is shown while nothing asks.
    */
   import { questionsStore } from '$lib/stores/questions.svelte';
-  import { questionCountText } from '$lib/utils/questions';
+  import { activityClock } from '$lib/stores/activity-clock.svelte';
+  import StateOrb from './rail/StateOrb.svelte';
+  import { needsYouCountText, needsYouLine } from '$lib/utils/needs-you';
 
   const questions = questionsStore();
   const count = $derived(questions.count);
-  const label = $derived(
-    count === 0
-      ? ''
-      : `${questionCountText(count)} waiting on you: ${questions.items.slice(0, 5).map((q) => q.title).join('; ')}${count > 5 ? '…' : ''}`
-  );
+  const title = $derived(questions.items.map((q) => needsYouLine(q, activityClock.now)).join('\n'));
+  const newest = $derived(questions.items.length ? questions.items[questions.items.length - 1] : undefined);
+  const announcement = $derived(newest ? `${newest.asker ?? newest.where ?? 'Something'}: ${newest.title} needs you` : '');
 </script>
 
 {#if count > 0}
-  <div class="questions-bar" role="status">
-    <button
-      type="button"
-      class="pill"
-      data-testid="questions-pill"
-      aria-label={`${label}. Open the questions`}
-      title={label}
-      onclick={() => questions.show()}
-    >
-      <span class="mark" aria-hidden="true">?</span>
-      <span class="count">{questionCountText(count)}</span>
-    </button>
-    <span class="first">{questions.items[0]?.title}</span>
-  </div>
+  <button
+    type="button"
+    class="needs-count"
+    data-testid="questions-pill"
+    aria-label={`${needsYouCountText(count)}. Open the questions`}
+    {title}
+    onclick={() => questions.show()}
+  >
+    <StateOrb state="needs" size={12} />
+    <span class="count">{needsYouCountText(count)}</span>
+  </button>
 {/if}
+<span class="live" role="status" aria-live="polite">{announcement}</span>
 
 <style>
-  .questions-bar {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    min-width: 0;
-    padding: 3px 10px;
-    border-bottom: 1px solid var(--border);
-    background: color-mix(in srgb, var(--st-needs) 10%, var(--bg-secondary, transparent));
-    font-size: 12px;
-  }
-
-  .pill {
-    flex: none;
+  .needs-count {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    padding: 2px 10px 2px 3px;
+    gap: 5px;
+    padding: 1px 6px;
     border: 0;
-    border-radius: 999px;
-    background: var(--st-needs);
-    color: var(--bg-primary, #000);
+    border-radius: 3px;
+    background: none;
+    color: var(--state-needs);
     font: inherit;
-    font-weight: 600;
+    font-weight: 700;
     cursor: pointer;
-  }
-
-  .pill:focus-visible {
-    outline: 2px solid var(--focus-ring);
-    outline-offset: 2px;
-  }
-
-  .mark {
-    display: grid;
-    place-items: center;
-    width: 16px;
-    height: 16px;
-    border-radius: 50%;
-    background: color-mix(in srgb, var(--bg-primary, #000) 25%, transparent);
-    font-size: 11px;
-  }
-
-  .first {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
     white-space: nowrap;
-    color: var(--text-muted, var(--fg-muted));
+  }
+  .needs-count:hover { background: var(--surface-hover-scrim); }
+  .needs-count:focus-visible { outline: 1px solid var(--border-focus); outline-offset: 1px; }
+  .live {
+    position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden;
+    clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
   }
 </style>

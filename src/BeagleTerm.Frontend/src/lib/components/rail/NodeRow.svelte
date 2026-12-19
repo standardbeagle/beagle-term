@@ -149,8 +149,12 @@
     const place = processActivity.placeOf(node.activityId);
     if (!place) return null;
     if (place.project) {
-      const parts = [place.project.name === title ? null : place.project.name, place.project.branch].filter(Boolean);
-      return parts.length ? parts.join(' · ') : null;
+      // `project ⎇ branch`, as the tile header writes it.
+      const name = place.project.name === title ? null : place.project.name;
+      const branch = place.project.branch ? `⎇ ${place.project.branch}` : null;
+      const parts = [name, branch].filter(Boolean);
+      // Moving to another project that has not held 5 s yet: the line already says where, the tree has not moved.
+      return parts.length ? `${place.moving ? '→ ' : ''}${parts.join(' ')}` : null;
     }
     return place.folder && place.folder !== title ? place.folder : null;
   });
@@ -253,11 +257,11 @@
     const word = inBackground ? IN_BACKGROUND_WORD : stalled && quiet ? stalledWord(quiet, now) : STATUS_WORD[node.status];
     if (word) {
       const state: MetaPhrase = { key: 'state', text: word, tone: LEAF_TONE[node.status], ...(stalled && quiet?.why ? { title: `${word}, and ${quiet.why}` } : {}) };
-      // A state that asks something of the user (waiting on you, lost, disconnected) leads the line: the line drops
-      // phrases from its end when the rail is narrow, and "waits for you" behind a project and a branch was the
-      // phrase dropped, leaving a row that needed the user looking like every working one beside it.
-      if (state.tone === 'needs' || state.tone === 'err' || state.tone === 'warn') out.unshift(state);
-      else out.push(state);
+      // The state word leads the line (core-state UI, Decision 7): the rail is narrow and the line drops phrases from
+      // its end, so the fact that matters most comes first — `needs you · beagle-term ⎇ fix/inbox-reconnect`. A
+      // quiet row (gone quiet while working) leads with its place instead.
+      if (stalled) out.push(state);
+      else out.unshift(state);
     }
     const why = lostReason(node);
     if (why) out.push({ key: 'why', text: why });

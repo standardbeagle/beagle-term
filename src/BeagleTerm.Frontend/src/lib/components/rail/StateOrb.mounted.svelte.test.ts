@@ -68,10 +68,15 @@ describe('StateOrb: a stopped spinner is a solid ring', () => {
     expect((await orb({ state: 'running', flow: true })).classList.contains('flow')).toBe(false);
   });
 
-  it('under reduced motion closes the arc into the solid ring rather than freezing it', async () => {
+  // Decision 4 of the core-state UI: under reduced motion the arc stops and stays an arc, and gains a centre dot, so
+  // working and idle still differ by shape (it used to close into the solid ring, which read as idle).
+  it('under reduced motion keeps the arc still and shows its centre dot', async () => {
     const { readFileSync } = await import('node:fs');
     const css = readFileSync('src/lib/components/rail/StateOrb.svelte', 'utf8').split('<style>')[1].replace(/\/\*[\s\S]*?\*\//g, '');
     const media = css.slice(css.indexOf('@media (prefers-reduced-motion: reduce)'));
-    expect(media).toMatch(/\.orb\.flow \.spin circle\s*\{\s*stroke-dasharray:\s*none;/);
+    expect(media).toMatch(/\.orb\.flow \.still-dot\s*\{\s*display:\s*inline;/);
+    expect(media).not.toMatch(/stroke-dasharray:\s*none/);
+    const el = await orb({ state: 'working', flow: true });
+    expect(el.querySelector('.still-dot')).not.toBeNull();
   });
 });

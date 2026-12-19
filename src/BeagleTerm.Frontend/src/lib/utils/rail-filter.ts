@@ -208,7 +208,8 @@ export function filterCandidates(src: FilterSources): Candidate[] {
       key: `filter:desktop:${d.id}`,
       target: { to: 'desktop', desktopId: d.id },
       title: d.name,
-      meta: phrases(...d.hosts.map(said), said(d.branch), ...aggregatePhrases(d.aggregate).map(said)),
+      // `idle` is the row's word for nothing happening: no reason for a typed letter to match it.
+      meta: phrases(...d.hosts.map(said), said(d.branch), ...aggregatePhrases(d.aggregate).filter((p) => p !== 'idle').map(said)),
       crumb: null,
       verb: 'open'
     });

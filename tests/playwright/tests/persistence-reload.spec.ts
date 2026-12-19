@@ -16,6 +16,7 @@ import {
   checkSshFixture,
   checkWorkspaceServer,
   clickNewDesktop,
+  statusMenu,
 } from '../fixtures';
 import { installBackendSocketSeam, waitForLayoutPersisted, waitForRestoreSettled, type PersistedDesktop } from '../fixtures/layout-signals';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -626,7 +627,7 @@ test.describe('user-started port forward survives a reload', () => {
       );
 
       // Forward it by hand — an Ask-policy one-off, the case that used to die with the GUI.
-      await page.locator('.status-btn.ports-btn').click();
+      await statusMenu(page, 'ports');
       const drawer = page.locator(`${active}[data-testid="ports-panel"]`);
       await expect(drawer).toBeVisible({ timeout: 5_000 });
       const prompt = drawer.locator(`[data-testid="forward-prompt"][data-remote-port="${port}"]`);
@@ -641,7 +642,7 @@ test.describe('user-started port forward survives a reload', () => {
       await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 60_000 });
 
       // Back without asking: re-detection finds the listener, the started record re-forwards.
-      await page.locator('.status-btn.ports-btn').click();
+      await statusMenu(page, 'ports');
       await expect(
         page
           .locator(`${active}[data-testid="ports-panel"]`)

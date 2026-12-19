@@ -125,7 +125,7 @@ export interface TerminalGroup {
 
 const GROUP_LABEL: Record<ShutdownTerminalState, string> = {
   working: 'Working',
-  'needs-input': 'Waiting for you',
+  'needs-input': 'Needs you',
   idle: 'Idle',
   unknown: 'Other'
 };

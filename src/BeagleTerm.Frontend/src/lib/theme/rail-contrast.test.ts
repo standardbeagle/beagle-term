@@ -199,8 +199,8 @@ describe('the resolver itself', () => {
   const v = resolver(darkTheme);
 
   it('reads a slot through a legacy alias', () => {
-    // --st-needs → --accent-orange → --obj-process
-    expect(v('--st-needs')).toEqual([0xce, 0x91, 0x78, 1]);
+    // --accent-orange → --obj-process
+    expect(v('--accent-orange')).toEqual([0xce, 0x91, 0x78, 1]);
   });
 
   it('mixes in srgb by the stated percentage', () => {
