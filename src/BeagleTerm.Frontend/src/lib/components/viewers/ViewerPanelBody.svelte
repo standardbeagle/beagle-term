@@ -40,11 +40,13 @@
     topmost?: boolean;
     /** The overlay's "Open in panel". */
     onPanel?: (path: string) => void;
+    /** Show an HTML page as a served page in a browser panel (ViewerOverlay). */
+    onServeHtml?: (path: string, sessionManagerId: string) => Promise<{ ok: true } | { ok: false; reason: string }>;
   }
 
   let {
     process, processes, lookup, onClose, onResolvedPath, onOpenUrl, onOpenFile, onOpenFromFolder, onEdit,
-    overlay = false, binding = 0, cache = null, onCacheChange = () => {}, topmost = true, onPanel
+    overlay = false, binding = 0, cache = null, onCacheChange = () => {}, topmost = true, onPanel, onServeHtml
   }: Props = $props();
 
   const owner = $derived(viewerOwnerState(processes, process.viewerOwnerProcessId, lookup, process.viewerHost));
@@ -67,6 +69,7 @@
       {onCacheChange}
       {topmost}
       {onPanel}
+      {onServeHtml}
       {onClose}
       {onResolvedPath}
       {onOpenUrl}
