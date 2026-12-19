@@ -194,3 +194,16 @@ Accepted commands are the daemon's. After a reload, or in a second window, the C
 - A row accepted more than ten minutes ago asks first: `Still run? accepted 2h ago · Run · Cancel`.
 - A moved terminal that exits marks its stub ended (`endConsoleMove`), and the stub stays until dismissed.
 - The daemon refuses to move the desktop's CLI to another desktop (`reason: cli-not-movable`).
+
+## Entry extras
+
+- **History follows the target.** `↑` / `↓` recall only the effective target's commands; for another machine, the
+  commands the CLI ran there. `Ctrl+R` lists every machine's commands (filtered by what is typed), each with its
+  machine; choosing one from another machine inserts it as `@build3 …`.
+- **`@` completion.** From two characters, `@bu` shows a ghost of the machine's label; `Tab` takes it.
+- **`Ctrl+Enter`** runs the line as a terminal in a new pane to the right, on the effective target, accepted in the
+  CLI's order (`place: pane-right`).
+- **PsBash check.** With `ps-bash` and another machine as the target, Enter first asks that machine's session whether
+  PsBash loaded (`bashMode:status`); if it did not: `PsBash didn't load on build1. Run this as pwsh · Cancel`.
+- **The home shell** is the CLI's own runspace; `exit` does not end it (the host ignores `SetShouldExit`), and a shell
+  lost to a daemon restart comes back through the recovered-transcript path, history kept.
