@@ -3,6 +3,7 @@
   import { onMount, tick, flushSync, untrack } from 'svelte';
   import { startProcessLook } from '$lib/stores/process-look.svelte';
   import { startProcessPlaces } from '$lib/stores/process-places.svelte';
+  import { startInputMode } from '$lib/stores/input-mode.svelte';
   import type { ExecutionTarget } from '$lib/stores/execution-actions.svelte';
   import { setFocusTrapFallback } from '$lib/utils/focus-trap';
   import { centerFocus } from '$lib/stores/center-focus.svelte';
@@ -790,6 +791,8 @@
     const stopProcessLook = startProcessLook();
     // Where each terminal was last seen working goes on its layout row, so it keeps its project while its host is down.
     const stopProcessPlaces = startProcessPlaces();
+    // Touch or pointer by the last input (input-mode.svelte.ts): the tile headers' hit areas follow it.
+    const stopInputMode = startInputMode();
     // Reading an ended turn settles it where it is kept, the daemon, so it does not return on the next reload.
     turnOutcomes.setSettler((o) => {
       // `at` names the outcome read: a turn that ended since is not settled with it.
@@ -980,6 +983,7 @@
       stopLiveUpgrades();
       stopProcessLook();
       stopProcessPlaces();
+      stopInputMode();
       sessionStore.cleanup();
       sessionManagerStore.cleanup();
       smProcessStore.cleanup();
@@ -1016,7 +1020,6 @@
       <!-- The page's one heading, for screen readers (a page with none fails axe's page-has-heading-one). -->
       <h1 class="visually-hidden">BeagleTerm</h1>
       <!-- Questions waiting on the user, from every terminal and host: the highest-priority line, first. -->
-      <IsolatedRegion name="questions pill"><QuestionsPill /></IsolatedRegion>
       <!-- The one Action bar: what waits on the user's decision about a host or the window (a held local server,
            a shutdown countdown, older servers, a restore that did not finish), most urgent first. -->
       <ActionBar />
@@ -1124,50 +1127,24 @@
   <!-- Every running transfer, whatever started it, with its progress and a Cancel. -->
   <TransfersTray />
   <IsolatedRegion name="status bar">
-  <StatusBar
-    onOpenConnectionPicker={() => { showConnectionPopup = true; }}
-    onOpenProcessPicker={() => { showProcessPicker = true; }}
-  >
+  <StatusBar>
+    {#snippet middleSlot()}
+      <!-- A port waiting to be forwarded is a status item until it is answered (Decision 6). -->
+      {#if portForwardStore.prompts.length > 0}
+        {@const first = portForwardStore.prompts[0]}
+        <button type="button" class="status-btn port-prompt" data-testid="status-port-prompt"
+          title="A program is listening on a port that is not forwarded yet. Click to answer."
+          onclick={() => (showPorts = true)}>
+          <span class="port-dot" aria-hidden="true"></span>port {first.remotePort} wants forwarding{portForwardStore.prompts.length > 1 ? ` +${portForwardStore.prompts.length - 1}` : ''}
+        </button>
+      {/if}
+    {/snippet}
     {#snippet rightSlot()}
+      <!-- `! N need you` (every question, any host: the old top pill's words are in its tooltip) · `N working`. -->
+      <QuestionsPill />
       <AgentSummary desktops={desktopStore.desktops} activeDesktopId={desktopStore.activeDesktopId} onOpen={openGoto} />
       <!-- The running build and what is coming: the app's update state, and a deploy pipeline's when one is set up. -->
       <BuildChip />
-      <button
-        type="button"
-        class="status-btn ports-btn"
-        class:active={showPorts}
-        class:has-pending={portForwardStore.prompts.length > 0}
-        onclick={() => (showPorts = !showPorts)}
-        title="Toggle forwarded ports for this desktop"
-        aria-label="Toggle forwarded ports"
-      >
-        PORTS
-        {#if portForwardStore.prompts.length > 0}
-          <span class="ports-badge">{portForwardStore.prompts.length}</span>
-        {/if}
-      </button>
-      <span class="status-separator">|</span>
-      <!-- Fleet and Projects open their rail lens (the one view of each; DesktopSidebar). -->
-      <button
-        type="button"
-        class="status-btn fleet-btn"
-        data-testid="status-fleet"
-        onclick={() => railStore.showLens('fleet')}
-        title="Fleet: shared machines, their load, and what agents hold or wait for"
-      >
-        FLEET
-      </button>
-      <span class="status-separator">|</span>
-      <button
-        type="button"
-        class="status-btn projects-btn"
-        data-testid="status-projects"
-        onclick={() => railStore.showLens('projects')}
-        title="Projects: your work by repository, with each project's live gauges"
-      >
-        PROJECTS
-      </button>
-      <span class="status-separator">|</span>
       <!-- The panels the bar used to carry, one click away. Settings and leaving are on the app menu (≡, rail). -->
       {#if dockStore.visible && dockStore.hiddenDocked.count > 0}
         {@const h = dockStore.hiddenDocked}
@@ -1190,7 +1167,7 @@
           class:active={showMoreMenu || showFileTree || showPlugins || showModules || showEnvVars}
           data-testid="status-more"
           onclick={() => { showMoreMenu = !showMoreMenu; }}
-          title="More: new session, file tree, dock, plugins, modules, environment"
+          title="More: new session, switch process, ports, projects, file tree, dock, plugins, modules, environment"
           aria-label="More"
           aria-haspopup="menu"
           aria-expanded={showMoreMenu}
@@ -1205,6 +1182,32 @@
             <button type="button" role="menuitem" class="new-session-btn" data-testid="status-menu-new"
               onclick={() => { showMoreMenu = false; showConnectionPopup = true; }}>
               New session… <small>a terminal on this computer, WSL or SSH</small>
+            </button>
+            <button type="button" role="menuitem" data-testid="status-menu-switch-process"
+              onclick={() => { showMoreMenu = false; showProcessPicker = true; }}>
+              Switch process… <small>Ctrl+Shift+P</small>
+            </button>
+            <button type="button" role="menuitemcheckbox" aria-checked={showPorts} class="ports-btn" data-testid="status-menu-ports"
+              onclick={() => { showMoreMenu = false; showPorts = !showPorts; }}>
+              Forwarded ports{#if portForwardStore.prompts.length > 0} <span class="ports-badge">{portForwardStore.prompts.length}</span>{/if}
+              <small>this desktop</small>
+            </button>
+            <!-- Fleet and Projects are rail lenses (their one view; DesktopSidebar): the bar's buttons moved here. -->
+            <button type="button" role="menuitem" class="projects-btn" data-testid="status-projects"
+              onclick={() => { showMoreMenu = false; railStore.showLens('projects'); }}
+              title="Projects: your work by repository, with each project's live gauges">
+              Projects <small>rail</small>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              class="status-btn fleet-btn"
+              data-testid="status-fleet"
+              onclickcapture={() => (showMoreMenu = false)}
+              onclick={() => railStore.showLens('fleet')}
+              title="Fleet: shared machines, their load, and what agents hold or wait for"
+            >
+              FLEET
             </button>
             <button type="button" role="menuitemcheckbox" aria-checked={showFileTree} class="filetree-btn" data-testid="status-menu-filetree"
               onclick={() => { showMoreMenu = false; showFileTree = !showFileTree; }}>
@@ -1521,6 +1524,9 @@
     border-left: 1px solid var(--border);
     background: var(--surface-base);
   }
+
+  .port-prompt { display: inline-flex; align-items: center; gap: 6px; border: none; color: var(--fg-secondary); font-size: 1em; }
+  .port-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--intent-info); flex: none; }
 
   .ports-badge {
     margin-left: 4px;

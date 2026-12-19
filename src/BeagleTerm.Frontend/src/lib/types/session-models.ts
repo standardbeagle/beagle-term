@@ -18,6 +18,16 @@ export type HistoryEntryKind = 'output' | 'object' | 'error' | 'snapshot' | 'sys
 export interface PlaceDelivery {
   project?: { key?: string | null; name?: string | null; branch?: string | null } | null;
   folder?: string | null;
+  /** The directory itself (a terminal's push or listing row; `PlaceObserver` on the daemon). */
+  cwd?: string | null;
+  /** Which fact said it: agent, foreground, osc7, remote, process, start, unknown, pending. */
+  cwdSource?: string | null;
+  /** The host a `remote` report named (OSC 7's `file://host/path`). */
+  cwdHost?: string | null;
+  /** How long before the daemon sent this it observed the directory (its clock; the page subtracts from its own). */
+  cwdObservedAgoMs?: number | null;
+  /** Where the terminal was started, when the daemon knows. */
+  startedIn?: string | null;
 }
 
 export interface SessionManagerModel {

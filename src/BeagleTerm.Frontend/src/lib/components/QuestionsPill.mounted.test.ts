@@ -12,7 +12,7 @@ vi.mock('svelte', async () => {
 });
 
 const { fake } = vi.hoisted(() => ({
-  fake: { items: [] as { key: string; title: string }[], show: vi.fn() }
+  fake: { items: [] as { key: string; title: string; asker?: string | null; where?: string | null; since?: number }[], show: vi.fn() }
 }));
 vi.mock('$lib/stores/questions.svelte', () => ({
   questionsStore: () => ({
@@ -50,13 +50,19 @@ describe('QuestionsPill', () => {
     expect(host!.querySelector('[data-testid="questions-pill"]')).toBeNull();
   });
 
-  it('says how many and the oldest, and opens the queue', () => {
-    fake.items = [{ key: 'a', title: 'Which database?' }, { key: 'b', title: 'Allow Bash?' }, { key: 'c', title: 'Password for host-b' }];
+  // The one needs-you count (core-state UI Decision 6): the words moved from the old pill into its tooltip.
+  it('says how many need you, lists each question in its tooltip, and opens the queue', () => {
+    fake.items = [
+      { key: 'a', title: 'Which database?', where: 'Desktop 1', asker: 'plan', since: Date.now() },
+      { key: 'b', title: 'Allow Bash?', where: null, asker: null, since: Date.now() },
+      { key: 'c', title: 'Password for host-b', where: null, asker: null, since: Date.now() }
+    ];
     render();
     const pill = host!.querySelector<HTMLButtonElement>('[data-testid="questions-pill"]')!;
-    expect(pill.textContent).toContain('3 questions');
-    expect(pill.getAttribute('aria-label')).toContain('Which database?; Allow Bash?; Password for host-b');
-    expect(host!.querySelector('.first')?.textContent).toBe('Which database?');
+    expect(pill.textContent).toContain('3 need you');
+    expect(pill.getAttribute('title')).toContain('Desktop 1 › plan: Which database? · now');
+    expect(pill.getAttribute('title')).toContain('Password for host-b');
+    expect(host!.querySelector('[role="status"]')?.textContent).toContain('Password for host-b needs you');
 
     pill.click();
     expect(fake.show).toHaveBeenCalledOnce();

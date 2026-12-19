@@ -1,8 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import {
   closeAllSessions, waitForSession, runCommand, addDesktop, tabs,
-  checkWslFixture, checkWslSessionServer, getDefaultWslDistro,
-} from '../fixtures';
+  checkWslFixture, checkWslSessionServer, getDefaultWslDistro, foregroundHostLabel } from '../fixtures';
 
 /**
  * Attaching a discovered PowerShell session adopts THAT shell (B07).
@@ -94,7 +93,7 @@ test.describe('attaching a discovered PowerShell session', () => {
         await expect(dialog).toHaveCount(0, { timeout: 60_000 });
 
         // The adopted tab is the desktop's foreground, on the WSL host (`<computer> (WSL <distro>)`).
-        const connLabel = page.locator('.status-bar .connection-indicator .connection-label');
+        const connLabel = foregroundHostLabel(page);
         await expect(connLabel).toContainText(distro!, { timeout: 90_000 });
         await expect(page.locator(`${active}.command-input textarea`))
           .toHaveAttribute('placeholder', /Enter command/, { timeout: 90_000 });

@@ -87,7 +87,8 @@
       aria-label={d.title}
       onclick={() => press(item)}
     >
-      {#if item.running}<span class="run-dot" aria-hidden="true"></span>{/if}
+      <!-- The tone is a 6 px dot, never the text's colour: green text means "done" and nothing else (Decision 4). -->
+      {#if item.running || item.tone}<span class="run-dot" class:still={!item.running} aria-hidden="true"></span>{/if}
       <span class="status-text">{d.text}</span>
     </button>
   {/each}
@@ -170,10 +171,12 @@
     white-space: nowrap;
   }
 
-  .tone-ok { color: var(--intent-success); }
-  .tone-warn { color: var(--intent-warning); }
-  .tone-bad { color: var(--intent-error); }
-  .tone-info { color: var(--intent-info); }
+  .tone-ok .run-dot { background-color: var(--intent-success); }
+  .tone-warn .run-dot { background-color: var(--intent-warning); }
+  .tone-bad .run-dot { background-color: var(--intent-error); }
+  .tone-info .run-dot { background-color: var(--intent-info); }
+  .menu-item.tone-ok { color: var(--fg-secondary); }
+  .run-dot.still { animation: none; }
 
   .run-dot {
     width: 6px;

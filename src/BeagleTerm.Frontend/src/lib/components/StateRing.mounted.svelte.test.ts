@@ -40,7 +40,7 @@ describe('StateRing seen', () => {
     const el = await ring({ state: 'needs-input', seen: true });
     expect(el.dataset.state).toBe('needs-input');
     expect(el.hasAttribute('data-seen')).toBe(true);
-    expect(host!.textContent).toContain('Waiting for you');
+    expect(host!.textContent).toContain('Needs you');
   });
 
   it('marks nothing seen for any other state', async () => {
@@ -111,7 +111,7 @@ describe('StateRing: when the light stops, a solid border in the state colour', 
     expect(host.querySelector<HTMLElement>('.state-ring')).toBe(el);
     expect(el.dataset.state).toBe('ready');
     expect(el.hasAttribute('data-still')).toBe(false);
-    expect(host.textContent).toContain('Ready');
+    expect(host.textContent).toContain('Idle');
   });
 
   it('draws the resting states of an icon or card at full strength, and keeps a pane quiet', async () => {

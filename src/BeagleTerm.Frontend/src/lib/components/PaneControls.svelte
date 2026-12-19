@@ -57,9 +57,16 @@
        */
       drag?: { id: string; label: string; lift(): string | null };
     };
+    /**
+     * The tile header's own acts (Stop, Fullscreen, Earlier output, Location…, Copy path), first in this ⋯ menu:
+     * one ⋯ per header (core-state UI, Decision 2).
+     */
+    extraItems?: ContextMenuItem[];
+    /** In a tile header: the grip, splits and Dock recede to the hover row; ⋯ is always drawn. */
+    recede?: boolean;
   }
 
-  let { desktopId, processId, modal, noSplit = false, merge, inline }: Props = $props();
+  let { desktopId, processId, modal, noSplit = false, merge, inline, extraItems = [], recede = false }: Props = $props();
 
   const own = $derived(paneActions.state(desktopId, processId));
   // A block is never split or docked itself; it shares only where the shell could move to.
@@ -87,12 +94,16 @@
   }
 
   const items = $derived.by((): ContextMenuItem[] => {
-    const out: ContextMenuItem[] = pane.targets.map((d) => ({
+    const out: ContextMenuItem[] = [...extraItems];
+    if (recede) {
+      out.push({ label: pane.docked ? 'Restore from the dock' : 'Dock', testId: 'pane-menu-dock', action: dock });
+    }
+    out.push(...pane.targets.map((d) => ({
       label: `Move to ${d.name}`,
       title: `Move to the desktop "${d.name}", still running`,
       testId: 'pane-move-to',
       action: () => moveTo(d.id)
-    }));
+    })));
     if (!noSplit && !inline) {
       out.push({
         label: pane.split ? 'Show alone' : 'Show beside what is in front',
@@ -149,6 +160,7 @@
     <!-- The keyboard's way to the dock is the Dock button beside it (and Ctrl+Shift+D). -->
     <span
       class="grip"
+      class:pane-reveal={recede}
       data-testid="pane-drag-handle"
       aria-hidden="true"
       title="Drag to a pane, the dock or another desktop"
@@ -162,6 +174,7 @@
     {@const carry = inline.drag}
     <span
       class="grip"
+      class:pane-reveal={recede}
       data-testid="pane-drag-handle"
       aria-hidden="true"
       title="Drag to a pane, the dock or another desktop"
@@ -178,6 +191,7 @@
   {/if}
   <button
     type="button"
+    class:pane-reveal={recede}
     data-testid="pane-dock"
     aria-pressed={pane.docked}
     title={pane.docked ? 'Restore from the dock' : 'Dock to the right rail'}
@@ -193,12 +207,13 @@
     <button
       type="button"
       class="more"
+      class:header-icon={recede}
       data-testid="pane-more"
       bind:this={moreButton}
       aria-haspopup="menu"
       aria-expanded={menu !== null}
-      title="More: move to another desktop, other placements, and Close"
-      aria-label="More placement actions"
+      title={recede ? 'More: Stop, Fullscreen, Location, Dock, Move and Close' : 'More: move to another desktop, other placements, and Close'}
+      aria-label={recede ? 'More actions' : 'More placement actions'}
       onclick={() => (menu ? closeMenu() : openMenu())}
     >
       <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true" focusable="false">

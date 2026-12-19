@@ -184,7 +184,7 @@ test('rail rows do not move while their place, project and activity load', async
     // Every terminal row ends up saying where it works: the project the shells were started in, on its branch.
     const terminalTexts = finalTexts.filter((x) => x.includes('|terminal|'));
     expect(terminalTexts.length).toBeGreaterThanOrEqual(SHELLS);
-    for (const t of terminalTexts) expect(t, `a terminal row without its place: ${t}`).toContain(`${project} · main`);
+    for (const t of terminalTexts) expect(t, `a terminal row without its place: ${t}`).toContain(`${project} ⎇ main`);
 
     // No row moved after first paint.
     const first = new Map(samples[0].rows.map((r) => [r.key, r]));

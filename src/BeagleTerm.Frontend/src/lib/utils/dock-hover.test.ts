@@ -36,7 +36,7 @@ describe('dockHoverRows', () => {
   it('shows what it is waiting on, as attention, when it needs input', () => {
     const rows = dockHoverRows(input({ state: 'needs-input', stateSince: NOW - 2 * 60_000, waitingOn: 'Do you want to proceed?', lastLine: 'Do you want to proceed?' }));
     const k = byKey(rows);
-    expect(k.state.value).toBe('Waiting for you since 2m');
+    expect(k.state.value).toBe('Needs you since 2m');
     expect(k.state.attention).toBe(true);
     expect(k.waiting).toMatchObject({ value: 'Do you want to proceed?', attention: true });
     // The same line is not repeated as the last line.
@@ -91,8 +91,8 @@ describe('helpers', () => {
   });
 
   it('leaves out a duration it does not know', () => {
-    expect(stateLine('ready', undefined, NOW)).toBe('Ready');
-    expect(stateLine('ready', NOW + 1000, NOW)).toBe('Ready');
+    expect(stateLine('ready', undefined, NOW)).toBe('Idle');
+    expect(stateLine('ready', NOW + 1000, NOW)).toBe('Idle');
   });
 
   it('names hosts by kind', () => {

@@ -40,12 +40,15 @@
   import { composeBlockCopy, copySourcesIn } from '$lib/utils/block-copy';
   import PaneInterruptionMarker from './PaneInterruptionMarker.svelte';
   import PaneControls from './PaneControls.svelte';
+  import type { ContextMenuItem } from './ContextMenu.svelte';
+  import { desktopHomeHost } from '$lib/stores/desktop-home';
+  import { paneHeaderFacts, type PaneHeaderFacts } from '$lib/stores/pane-header';
+  import TileHeader from './TileHeader.svelte';
   import CountMark from './marks/CountMark.svelte';
   import { processMessages } from '$lib/stores/process-messages.svelte';
   import { openMessages, terminalIdsOf } from '$lib/stores/terminal-marks';
   import { unreadWords } from '$lib/utils/unread-messages';
   import PaneCloseButton from './PaneCloseButton.svelte';
-  import { paneTerminalProject, processProjectName } from '$lib/stores/process-identity';
   import { closeTerminalBlockAct } from '$lib/stores/process-close';
   import { processDrag } from '$lib/stores/process-drag-live';
   import PaneSplitButtons from './PaneSplitButtons.svelte';
@@ -931,6 +934,8 @@ import type { Execution } from '$lib/types';
   const parkedList = $derived(renderedExecutions.filter((r) => r.pane === 'parked'));
   const desktopForSplit = $derived(desktopId ? desktopStore.desktops.find((d) => d.id === desktopId) : undefined);
   const foregroundId = $derived(desktopForSplit?.foregroundProcessId ?? null);
+  /** The desktop's home machine (Decision 3): tiles name it in plain text, any other machine as a chip. */
+  const homeHost = $derived(desktopHomeHost(desktopForSplit?.processes));
   const processById = $derived(new Map((desktopForSplit?.processes ?? []).map((p) => [p.id, p])));
   // An agent process (a chat) has no executions: its pane is the chat itself (AgentHost).
   const agentIds = $derived(new Set(
@@ -989,22 +994,23 @@ import type { Execution } from '$lib/types';
     return owners.filter((x): x is string => !!x);
   }
 
-  /**
-   * The project a pane's process is in, for its title (process-identity `processProjectName`, the
-   * Projects list's naming): tiles showed only their command, so two `claude` panes on two repos
-   * read the same. Left out when the process's own name already says it.
-   */
-  function paneProjectOf(processId: string): string | null {
+  /** A pane's own header (not a tile's): the same row, from the same accessors (pane-header.ts). */
+  function paneHeaderOf(processId: string): PaneHeaderFacts | null {
     const p = processById.get(processId);
     if (!p) return null;
-    const project = processProjectName(p, p.type === 'agent' ? overlay?.chatForProcess(processId) : undefined);
-    // A shell showing a live inline terminal (an agent typed at its prompt) is titled with THAT terminal's project.
-    if (p.type !== 'pty' && !isViewProcess(p)) {
-      const live = newestLivePty(processId);
-      const own = live ? paneTerminalProject(liveSessionOf(live.id), project) : null;
-      if (own) return own;
-    }
-    return project && project !== p.name ? project : null;
+    const live = p.type !== 'pty' && !isViewProcess(p) ? newestLivePty(processId) : undefined;
+    return paneHeaderFacts({
+      process: p,
+      chat: p.type === 'agent' ? overlay?.chatForProcess(processId) : undefined,
+      liveTerminalId: live ? liveSessionOf(live.id) ?? null : null,
+      state: paneStateOf(processId),
+      homeHost
+    });
+  }
+
+  /** The pane's own header is drawn (a console pane in a split, or alone with its title). */
+  function paneHasHeader(processId: string): boolean {
+    return splitActive ? paneIds.includes(processId) : processId === foregroundId && splitsFromTitle(processId);
   }
 
   const newestLivePty = (processId: string) => (paneLists.get(processId) ?? []).filter((e) => hasLivePty(e)).at(-1);
@@ -2134,23 +2140,30 @@ import type { Execution } from '$lib/types';
         onopen={(el) => openMessages(owners, process?.name ?? 'this terminal', el)} />
     {/snippet}
     {#snippet paneHeader(processId: string, focused: boolean, lone: boolean)}
-      <div class="pane-title pane-reveal-host" class:focused class:lone data-testid={lone ? 'lone-pane-title' : 'pane-title'}
+      {@const h = paneHeaderOf(processId)}
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+      <div class="pane-title tile-row pane-reveal-host" class:focused class:lone class:needs={h?.state.tone === 'needs'}
+        data-testid={lone ? 'lone-pane-title' : 'pane-title'}
         data-process-id={processId}
-        title={processById.get(processId)?.name ? `${processById.get(processId)?.name} · drag to a pane, the dock or another desktop` : ''}
+        role="group" tabindex="-1" aria-label={h?.label ?? ''}
         onpointerdown={(e) => { if (desktopId) processDrag.press(e, desktopId, processId, { el: e.currentTarget as HTMLElement }); }}
-        >{#if paneProjectOf(processId)}<span class="pane-project" data-testid="pane-project"
-          title={`Project: ${paneProjectOf(processId)}`}>{paneProjectOf(processId)}</span>{/if}<span
-          class="pane-name">{processById.get(processId)?.name ?? ''}</span>
-        {@render mailMark(processId)}
+        >{#if h}<TileHeader name={h.name} nameTitle={`${h.name} · drag to a pane, the dock or another desktop`} headerState={h.state}
+          glyph={h.glyph} place={h.place} project={h.project} machine={h.machine} {desktopId} ownerProcessId={processId}
+          cwdTestId="pane-cwd" mail={paneMail} hover={paneHover} trailing={paneTrailing} />{/if}</div>
+      {#snippet paneMail()}{@render mailMark(processId)}{/snippet}
+      {#snippet paneHover()}
         {#if desktopId && splitsFromTitle(processId)}
           <PaneSplitButtons {desktopId} {processId} testIdPrefix="pane-title"
             zoom={lone ? undefined : { zoomed: paneLayout?.zoomed === processId, toggle: () => desktopStore.togglePaneZoom(desktopId!, processId) }} />
         {/if}
+      {/snippet}
+      {#snippet paneTrailing()}
         <!-- A page drawn small is a glance (its page parked): its own bar, with the ✕, is not on
              screen, so the title carries the one Close (process-close.ts). -->
         {#if desktopId && !lone && (isBrowser(processId) || isViewer(processId)) && modeOf(processId) !== 'live'}
           <PaneCloseButton {desktopId} {processId} />
-        {/if}</div>
+        {/if}
+      {/snippet}
     {/snippet}
 
 <!-- svelte-ignore a11y_click_events_have_key_events -->
@@ -2230,21 +2243,29 @@ import type { Execution } from '$lib/types';
         closeControl={tile ? tileClose : inline ? inlineClose : undefined}
         endedControls={tile ? tileEnded : undefined}
         onHeaderDrag={tile && !execution.endTime ? (e, el) => processDrag.press(e, desktopId!, tile, { el }) : undefined}
+        focused={!!tile && !parked && (splitActive ? ownerId === foregroundId : true)}
+        {homeHost}
+        headerTestId={tile && splitActive && !parked ? 'pane-title' : undefined}
+        placeShownByPane={!!inline && newestLivePty(ownerId)?.id === execution.id && paneHasHeader(ownerId)}
+        mail={tile ? tileMail : undefined}
+        {desktopId}
+        ownerProcessId={ownerId || null}
       />
+      {#snippet tileMail()}{@render mailMark(tile!)}{/snippet}
       {#snippet tileEnded()}
         <!-- An exited tile's header: Resume its conversation, or Dismiss it — nothing to drag. -->
         <EndedTileActions desktopId={desktopId!} processId={tile!} />
       {/snippet}
-      {#snippet tileControls()}
+      {#snippet tileControls(extra: ContextMenuItem[])}
         <!-- A terminal tile is a desktop process like a chat or a browser panel: the same Move /
              Dock controls (pane-actions.ts), docked or not — a docked terminal's view had none, so
              it could neither be moved nor put back from where it was. Split right / down open a new
              terminal in the new half; there is no "Show beside what is in front" (noSplit): a
              terminal's place is the main panel, and "Into the main panel" is the way back there when
              a shell on its session can hold it (inline-pty-dock.ts mergeTile). -->
-        <!-- Alone on screen a tile has no pane title: its own header carries the messages mark. -->
-        {#if !splitActive}{@render mailMark(tile!)}{/if}
-        <PaneControls desktopId={desktopId!} processId={tile!} noSplit
+        <!-- Its header is the pane's one header: the messages mark is after its name (mail), and its own acts are
+             first in this ⋯ (extra), so the header has one ⋯. -->
+        <PaneControls desktopId={desktopId!} processId={tile!} noSplit recede extraItems={extra}
           merge={desktopStore.canMergeTerminal(desktopId!, tile!) ? () => mergeTile(tile!) : undefined} />
       {/snippet}
       {#snippet tileClose()}
@@ -2256,8 +2277,8 @@ import type { Execution } from '$lib/types';
         <PaneCloseButton desktopId={desktopId!} processId={inline!}
           close={closeTerminalBlockAct(execution.id, execution.command)} />
       {/snippet}
-      {#snippet inlineControls()}
-        <PaneControls desktopId={desktopId!} processId={inline!} inline={{
+      {#snippet inlineControls(extra: ContextMenuItem[])}
+        <PaneControls desktopId={desktopId!} processId={inline!} recede extraItems={extra} inline={{
           dock: () => dockBlock(execution.id),
           move: (to) => moveBlock(execution.id, to),
           drag: { id: `block:${execution.id}`, label: execution.command, lift: () => liftBlock(execution.id) }
@@ -2288,7 +2309,8 @@ import type { Execution } from '$lib/types';
             onfocusout={(e) => { if (paneWithFocus === processId && !(e.relatedTarget instanceof Node && (e.currentTarget as HTMLElement).contains(e.relatedTarget))) paneWithFocus = null; }}
             data-asking={highlightsQuestion(paneState, paneWithFocus === processId) ? '' : undefined}>
             {#if paneState}<StateRing state={paneState} still announce={false} seen={!highlightsQuestion(paneState, paneWithFocus === processId)} />{/if}
-            {@render paneHeader(processId, processId === foregroundId, false)}
+            <!-- A terminal tile's block header IS the pane's header (one row, Decision 2): no title strip above it. -->
+            {#if !(mode === 'live' && list.length === 1 && processById.get(processId)?.type === 'pty')}{@render paneHeader(processId, processId === foregroundId, false)}{/if}
             {#if mode === 'live'}
               {#if agentBlocks.has(processId)}
                 <AgentCarousel owners={surfaceOwnersOf(processId, processId)} {desktopId} />
@@ -2434,16 +2456,9 @@ import type { Execution } from '$lib/types';
   .pane-col.glance { cursor: pointer; }
   /* Hidden, never unmounted: the pane's terminal stays attached while its glance is shown. */
   .pane.glanced { display: none; }
-  .pane-title { flex: 0 0 auto; font-size: 11px; line-height: 18px; padding: 0 6px; color: var(--fg-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: grab; touch-action: none; -webkit-user-select: none; user-select: none; }
-  .pane-title.focused { color: var(--fg-primary, inherit); }
-  .pane-title { display: flex; align-items: center; gap: 4px; }
-  .pane-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-  /* The project gives way first (shrink 10 to the name's 1), down to a few letters, then the name. */
-  .pane-project { flex: 0 10 auto; min-width: 4ch; max-width: 40%; overflow: hidden; text-overflow: ellipsis;
-    padding: 0 5px; border-radius: 3px; font-weight: 600; color: var(--fg-secondary, inherit);
-    background: color-mix(in srgb, var(--fg-muted) 14%, transparent); }
-  /* A shell shown alone keeps a header too (herdr's lone pane), a line above its transcript. */
-  .pane-title.lone { flex: 0 0 auto; line-height: 22px; padding: 0 8px; border-bottom: 1px solid var(--border-color); }
+  /* A pane's own header is a tile row (global.css `.tile-row`, TileHeader inside): the pane's drag handle. */
+  .pane-title { flex: 0 0 auto; cursor: grab; touch-action: none; }
+  .pane-title.lone { border-bottom: 1px solid var(--border-color); }
   .split-handle { position: absolute; z-index: 2; width: 6px; margin-left: -3px; cursor: col-resize; background: var(--border-color, #444); border-radius: 3px; opacity: 0; }
   .split-handle.horizontal { width: auto; height: 6px; margin-left: 0; margin-top: -3px; cursor: row-resize; }
   .split-handle:hover, .split-handle:focus-visible { opacity: 0.8; }
@@ -2451,7 +2466,8 @@ import type { Execution } from '$lib/types';
      its terminal to the width it sees; when the output then grew past the pane the scrollbar took
      that width back, and every finished block stuck out sideways (nested scrollbars on a long git pull). */
   .pane { flex: 1 1 0; min-width: 0; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; border: 1px solid transparent; border-radius: 4px; padding: 0 var(--view-pad); --view-pad: var(--spacing-xs); }
-  .pane.focused { border-color: var(--accent, var(--border-color)); }
+  /* Focus is not state (Decision 2): a neutral border, never the accent green or the needs-you amber. */
+  .pane.focused { border-color: var(--border-focus); box-shadow: 0 0 0 0.5px var(--border-focus); }
   /* A terminal tile's pane: its block is drawn full size inside it (ExecutionBlock fillsPane). */
   .pane.fill { position: relative; overflow: hidden; padding: 0; }
   /* The agent detail view: the pane's agent terminal is drawn to every edge of what the carousel leaves

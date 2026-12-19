@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -294,6 +295,9 @@ type hookPayload struct {
 	Message          string `json:"message"`
 	ToolName         string `json:"tool_name"`
 	ToolUseID        string `json:"tool_use_id"`
+	// Cwd is where the agent works when the hook fires (Claude Code's common input field cwd): the daemon's first
+	// source for the terminal's place while the agent is in front.
+	Cwd string `json:"cwd"`
 }
 
 // lifecycleState is where an agent's turn is, by the hook that fired — the authority the daemon holds until the
@@ -361,6 +365,9 @@ func hookFacts(params map[string]any, hookName string, h hookPayload) {
 		if v != "" && len(v) <= 128 && !strings.ContainsAny(v, "\x00\r\n\t") {
 			params[key] = v
 		}
+	}
+	if h.Cwd != "" && len(h.Cwd) <= 4096 && !strings.ContainsAny(h.Cwd, "\x00\r\n\t") && filepath.IsAbs(h.Cwd) {
+		params["cwd"] = h.Cwd
 	}
 }
 

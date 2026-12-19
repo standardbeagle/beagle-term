@@ -75,13 +75,16 @@ export interface Quiet {
   why?: string;
 }
 
-/** Short human labels — tooltips, aria-labels, status lines. */
+/**
+ * Short human labels — tooltips, aria-labels, status lines. One vocabulary everywhere (core-state UI, Decision 4):
+ * `needs you` is the one phrase for blocked-on-the-user (never "needs input", "Waiting for you", "Action needed").
+ */
 export const ACTIVITY_STATE_LABEL: Record<ActivityState, string> = {
   disconnected: 'Disconnected',
-  'needs-input': 'Waiting for you',
-  stalled: 'No output for a while',
+  'needs-input': 'Needs you',
+  stalled: 'Quiet',
   working: 'Working',
-  ready: 'Ready'
+  ready: 'Idle'
 };
 
 /**

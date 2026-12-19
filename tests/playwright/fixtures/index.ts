@@ -287,7 +287,7 @@ async function expectActiveTabOn(page: Page, remoteUri: string, timeoutMs: numbe
   const name = hostNameIn(remoteUri);
   if (name) {
     await expect(
-      page.locator(".status-bar .connection-indicator .connection-label"),
+      foregroundHostLabel(page),
       `foreground process never bound to ${remoteUri}`
     ).toHaveText(hostLabelPattern(name), { timeout: timeoutMs });
   }
@@ -324,7 +324,19 @@ export function hostLabelPattern(name: string): RegExp {
  * The status bar's ⋯ menu (App.svelte): the dock, the file tree, plugins, modules, environment and
  * New session live there since the bar was pared down. Opens the menu and picks the item.
  */
-export type StatusMenuItem = "new" | "filetree" | "dock" | "plugins" | "modules" | "env" | "background";
+export type StatusMenuItem = "new" | "filetree" | "dock" | "plugins" | "modules" | "env" | "background" | "ports" | "switch-process";
+
+/**
+ * The machine the FOREGROUND process runs on, as its pane header names it (core-state UI: every tile and pane header
+ * names its machine; the status bar no longer describes the foreground). The lone pane's header when one pane shows,
+ * else the focused pane's.
+ */
+export function foregroundHostLabel(page: Page): Locator {
+  const active = ".desktop-content:not(.hidden) ";
+  return page
+    .locator(`${active}[data-testid="lone-pane-title"] [data-testid="pty-host"], ${active}.tile-row.focused [data-testid="pty-host"]`)
+    .first();
+}
 
 export async function statusMenu(page: Page, item: StatusMenuItem): Promise<void> {
   const menu = page.getByTestId("status-more-menu");
